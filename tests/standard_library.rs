@@ -42,20 +42,21 @@ fn replacement_std_keeps_implicit_impls_outside_the_imported_module() {
     )
     .unwrap();
     let entry = root.join("main.hue");
-    fs::write(
-        &entry,
+    for input in [
         "use std::lib::value; fn main() -> i32 { value().echo() }",
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_hue"))
-        .current_dir(&root)
-        .env("HUE_STD_PATH", library)
-        .arg("verify")
-        .arg(entry)
-        .arg("--clean")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
+        "fn f(std: i32) -> i32 { std.echo() } fn main() -> i32 { f(0) }",
+    ] {
+        fs::write(&entry, input).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+            .current_dir(&root)
+            .env("HUE_STD_PATH", &library)
+            .arg("verify")
+            .arg(&entry)
+            .arg("--clean")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{input}: {output:?}");
+    }
 }
 
 #[test]

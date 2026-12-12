@@ -1478,7 +1478,7 @@ impl Loader<'_> {
         }
     }
 
-    fn load_standard_library(&mut self, span: Span) {
+    fn load_standard_library(&mut self, span: Span, bare_name_only: bool) {
         let lookup_start = Instant::now();
         let selected = standard_entry();
         let lookup_time = lookup_start.elapsed();
@@ -1486,6 +1486,7 @@ impl Loader<'_> {
         self.project.std_discovery_time += lookup_time;
         let path = match selected {
             Ok(path) => path,
+            Err(_) if bare_name_only => return,
             Err(message) => {
                 self.std_discovery = modules::StdDiscovery::Missing;
                 self.diagnostics
@@ -1507,6 +1508,9 @@ impl Loader<'_> {
                     || dir
                         .canonicalize()
                         .is_ok_and(|p| checkout.canonicalize().is_ok_and(|c| p == c))));
+        if bare_name_only && shipped {
+            return;
+        }
         let library = self.mount_package("std".into(), path, &dir);
         self.project.std_root = Some(library);
         self.read_module(library, Some(span));

@@ -727,26 +727,27 @@ impl Loader<'_> {
                 break;
             }
             // Pattern macros can assemble paths from separate tokens after
-            // imports are frozen. Preserve implicit primitive methods for
-            // programs that previously brought std in through a bare name.
+            // imports are frozen. A bare std name can also enable implicit
+            // methods. Only the distributed library has a known provider list.
             let pattern = self
                 .project
                 .macros
                 .iter()
                 .any(|m| matches!(m.kind, super::MacroKind::Pattern(_)));
-            if (pattern || !self.std_hints.providers.is_empty())
-                && self.project.std_root.is_none()
+            if self.project.std_root.is_none()
                 && let Some(span) = self.std_hints.token
             {
-                self.load_standard_library(span);
+                let bare_name_only = !pattern && self.std_hints.providers.is_empty();
+                self.load_standard_library(span, bare_name_only);
+                if self.project.std_root.is_some() {
+                    continue;
+                }
             }
             let Some(entry) = self.project.std_root else {
                 break;
             };
             if pattern {
-                if self.std_discovery == StdDiscovery::Lazy {
-                    self.discover_standard_modules(entry);
-                }
+                self.discover_standard_modules(entry);
             } else if !self.std_hints.providers.is_empty() {
                 let namespace = self.project.namespaces[&entry];
                 for (name, span) in std::mem::take(&mut self.std_hints.providers) {
@@ -793,7 +794,7 @@ impl Loader<'_> {
             && self.std_discovery == StdDiscovery::Lazy
             && path.first().is_some_and(|name| name == "std")
         {
-            self.load_standard_library(span);
+            self.load_standard_library(span, false);
         }
         let (mut current, offset) = self.project.path_start(from, path).ok()?;
         let mut target = Target::Module(current);
