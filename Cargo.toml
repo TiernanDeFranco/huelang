@@ -1,0 +1,13 @@
+[package]
+name = "hue"
+version = "0.1.0"
+edition = "2024"
+description = "Hue language frontend and static memory verifier"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bench]]
+name = "frontend"
+harness = false
