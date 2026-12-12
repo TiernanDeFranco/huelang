@@ -1120,6 +1120,7 @@ impl ParseCache {
 
 struct CachedSyntax {
     file: usize,
+    source_os: SourceOs,
     text: Arc<String>,
     body: Module,
     has_staging: bool,
@@ -1659,11 +1660,15 @@ impl Loader<'_> {
 
     fn source_syntax(&mut self, module: usize, file: usize, identity: &FileIdentity) -> Module {
         let text = &self.sources.files[file].text;
+        // An entry edit can change which declarations and paths are active
+        // in otherwise byte-identical children. Key on the incoming projection.
+        let source_os = self.project.source_os;
         if let Some(entry) = self
             .cache
             .as_ref()
             .and_then(|cache| cache.files.get(identity))
             && entry.file == file
+            && entry.source_os == source_os
             && Arc::ptr_eq(&entry.text, text)
         {
             self.project.parse_cache_hits += 1;
@@ -1727,6 +1732,7 @@ impl Loader<'_> {
                 identity.clone(),
                 CachedSyntax {
                     file,
+                    source_os,
                     text: text.clone(),
                     body: body.clone(),
                     has_staging,
@@ -3497,6 +3503,46 @@ mod tests {
         assert!(errors.is_empty());
         assert_eq!(edited.functions[0].function.name, "two");
         assert_eq!(edited.parse_cache_misses, 1);
+    }
+
+    #[test]
+    fn cached_children_follow_the_entry_target_when_selecting_std_paths() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "child.hue",
+            "#target[Windows] fn win() -> i32 { std::primitive::min_i32(0, 1) }",
+        );
+        let mut cache = ParseCache::default();
+        for (target, windows) in [
+            ("hosted", true),
+            ("freestanding", false),
+            ("freestanding", false),
+            ("hosted", true),
+        ] {
+            fixture.write(
+                "main.hue",
+                &format!("#target[{target}] use child; fn main() {{}}"),
+            );
+            let (project, diagnostics) = load_cached_with_externs(
+                &fixture.0,
+                &mut Sources::default(),
+                Some(&mut cache),
+                &BTreeMap::new(),
+                None,
+                None,
+                LoadOptions {
+                    os: SourceOs::Windows,
+                    ..Default::default()
+                },
+            );
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert_eq!(project.std_root.is_some(), windows, "{target}");
+            assert_eq!(
+                project.functions.iter().any(|f| f.function.name == "win"),
+                windows,
+                "{target}"
+            );
+        }
     }
 
     #[test]
