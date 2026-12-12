@@ -1124,7 +1124,7 @@ struct CachedSyntax {
     text: Arc<String>,
     body: Module,
     has_staging: bool,
-    std_use: Option<Span>,
+    std_hints: modules::StdHints,
     diagnostics: Vec<Diagnostic>,
     paths: Arc<Vec<modules::PathRequest>>,
 }
@@ -1215,7 +1215,8 @@ pub(crate) fn load_cached_with_externs(
         // Visit every source expression for the APE inline-C gate, including
         // unused functions and syntax produced by macro expansion.
         needs_staging: ape,
-        std_use: None,
+        std_hints: modules::StdHints::default(),
+        std_discovery: modules::StdDiscovery::Lazy,
         syntax_globs: Vec::new(),
         entry_text,
         path_requests: Vec::new(),
@@ -1253,11 +1254,6 @@ pub(crate) fn load_cached_with_externs(
                 loader.load_package_graph(module, packages);
             } else {
                 loader.load_external_packages(externs);
-            }
-            if loader.project.std_root.is_none()
-                && let Some(span) = loader.std_use
-            {
-                loader.load_standard_library(span);
             }
             loader.discover_paths();
             if !ape && loader.diagnostics.is_empty() && !loader.project.c_modules.is_empty() {
@@ -1445,7 +1441,8 @@ struct Loader<'a> {
     impl_uses: Vec<(usize, Span, syntax::Type, syntax::Type)>,
     attributes: Vec<(usize, Option<usize>, Attribute)>,
     needs_staging: bool,
-    std_use: Option<Span>,
+    std_hints: modules::StdHints,
+    std_discovery: modules::StdDiscovery,
     syntax_globs: Vec<(usize, Visibility, Span)>,
     entry_text: Option<String>,
     path_requests: Vec<(usize, modules::PathRequest)>,
@@ -1490,6 +1487,7 @@ impl Loader<'_> {
         let path = match selected {
             Ok(path) => path,
             Err(message) => {
+                self.std_discovery = modules::StdDiscovery::Missing;
                 self.diagnostics
                     .push(Diagnostic::error("HUE-R011", message, span));
                 return;
@@ -1499,10 +1497,26 @@ impl Loader<'_> {
             .parent()
             .expect("absolute standard-library path")
             .to_path_buf();
+        // The distributed library's implicit providers are covered by the
+        // full-library regression. An arbitrary replacement may define global
+        // implementations in unrelated files, so retain its original discovery.
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src");
+        let shipped = crate::installation::portable_root().is_some()
+            || (path.file_name().is_some_and(|file| file == "lib.hue")
+                && (dir == checkout
+                    || dir
+                        .canonicalize()
+                        .is_ok_and(|p| checkout.canonicalize().is_ok_and(|c| p == c))));
         let library = self.mount_package("std".into(), path, &dir);
         self.project.std_root = Some(library);
         self.read_module(library, Some(span));
-        self.discover_standard_modules(library);
+        if shipped {
+            // std::alloc exports an impl. Keep scoped method selection and
+            // coherence diagnostics independent of whether alloc was requested.
+            self.project.scoped.has_exports = true;
+        } else {
+            self.discover_standard_modules(library);
+        }
     }
 
     fn resolve_syntax_globs(&mut self) {
@@ -1673,7 +1687,7 @@ impl Loader<'_> {
         {
             self.project.parse_cache_hits += 1;
             self.needs_staging |= entry.has_staging;
-            self.std_use = self.std_use.or(entry.std_use);
+            self.std_hints.merge(&entry.std_hints);
             self.diagnostics.extend(entry.diagnostics.iter().cloned());
             self.path_requests
                 .extend(entry.paths.iter().cloned().map(|path| (module, path)));
@@ -1709,18 +1723,8 @@ impl Loader<'_> {
                     .is_some_and(|span| span.start <= token.span.start)
             });
         }
-        let std_use = if text.contains("std") {
-            tokens
-                .iter()
-                .find(|token| {
-                    token.kind == syntax::TokenKind::Ident
-                        && &text[token.span.start..token.span.end] == "std"
-                })
-                .map(|token| token.span)
-        } else {
-            None
-        };
-        self.std_use = self.std_use.or(std_use);
+        let std_hints = modules::StdHints::collect(&tokens, text);
+        self.std_hints.merge(&std_hints);
         let paths = Arc::new(modules::qualified_paths(&tokens, text));
         self.path_requests
             .extend(paths.iter().cloned().map(|path| (module, path)));
@@ -1736,7 +1740,7 @@ impl Loader<'_> {
                     text: text.clone(),
                     body: body.clone(),
                     has_staging,
-                    std_use,
+                    std_hints,
                     diagnostics: diagnostics.clone(),
                     paths,
                 },
@@ -1830,7 +1834,7 @@ impl Loader<'_> {
             span,
         } in body.items
         {
-            // std discovery loads native shims eagerly. Only reachable std
+            // A loaded std module may include native shims. Only reachable std
             // boundaries matter. APE accepts C sources but never host header bindgen.
             if self.project.ape {
                 let forbidden = match &kind {
@@ -1866,7 +1870,6 @@ impl Loader<'_> {
                 ItemKind::Function(function) if function.async_contract.is_some() => {
                     match async_tasks::lower(function, visibility, span, &tasks) {
                         Ok(items) => {
-                            self.std_use = self.std_use.or(Some(span));
                             self.path_requests.push((
                                 module,
                                 modules::PathRequest {
@@ -1881,7 +1884,6 @@ impl Loader<'_> {
                 }
                 ItemKind::Function(function) => {
                     if associated::may_need_protocol(&function) {
-                        self.std_use = self.std_use.or(Some(span));
                         self.path_requests.push((
                             module,
                             modules::PathRequest {
@@ -1932,9 +1934,6 @@ impl Loader<'_> {
                             span,
                         },
                     ));
-                    if path.first().is_some_and(|part| part == "std") {
-                        self.std_use = self.std_use.or(Some(span));
-                    }
                     if path.last().is_some_and(|name| name == "*") {
                         if path.as_slice() == ["std", "syntax", "*"] && alias.is_none() {
                             self.syntax_globs.push((module, visibility, span));
@@ -3543,6 +3542,86 @@ mod tests {
                 "{target}"
             );
         }
+    }
+
+    #[test]
+    fn std_consumers_load_only_requested_modules_and_their_dependencies() {
+        let fixture = Fixture::new();
+        let mut cache = ParseCache::default();
+        for (input, files) in [
+            ("fn f() { let std = 1; }", &[][..]),
+            (
+                "fn f() -> i32 { std::primitive::min_i32(3, 4) }",
+                &["lib", "primitive"],
+            ),
+            (
+                "use std::serialize::Serialize;",
+                &["lib", "result", "serialize"],
+            ),
+            ("use std::syntax::*;", &["lib", "syntax"]),
+            (
+                "use std as s; fn f() -> i32 { s::primitive::min_i32(0, 1) }",
+                &["lib", "primitive"],
+            ),
+            (
+                "use std::collections as c; fn f() { let a: [Option<i32>; 2] = [None, None]; let x = c::buffer::get(&a, 1); }",
+                &["collections", "collections::buffer", "lib"],
+            ),
+            (
+                "fn f(std: i32) -> i32 { std.to_c() }",
+                &["ffi", "lib", "result"],
+            ),
+            (
+                "use std::parallel as p; use p::pool::map_u64;",
+                &[
+                    "lib",
+                    "parallel",
+                    "parallel::disjoint",
+                    "parallel::handle",
+                    "parallel::pool",
+                ],
+            ),
+            (
+                "use std::{array::get_i32, option::or_i32};",
+                &["array", "lib", "option"],
+            ),
+            (
+                "use std::primitive::min_i32; fn f(x: i32) -> i32 { x.to_c() }",
+                &["ffi", "lib", "primitive", "result"],
+            ),
+            (
+                "use std::primitive::min_i32; @fn f(x: i32) -> i32 { (&x).clone@() }",
+                &["clone", "lib", "primitive"],
+            ),
+        ] {
+            fixture.write("main.hue", input);
+            for _ in 0..2 {
+                let mut sources = Sources::default();
+                let (project, errors) = load_cached(&fixture.0, &mut sources, &mut cache);
+                assert!(errors.is_empty(), "{input}: {errors:?}");
+                let mut loaded: Vec<_> = (0..project.modules.len())
+                    .filter(|&id| project.is_std_module(id) && project.module_source(id).is_some())
+                    .map(|id| project.module_path(id).join("::"))
+                    .collect();
+                loaded.sort();
+                assert_eq!(loaded, files, "{input}");
+                assert_eq!(sources.files.len(), 1 + files.len(), "{input}");
+            }
+        }
+    }
+
+    #[test]
+    fn std_pattern_macros_can_assemble_paths_after_import_resolution() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "main.hue",
+            r#"
+            macro pick { ($m: ident) => { std::$m::min_i32(7, 4) } }
+            fn main() -> i32 { #pick[primitive] }
+        "#,
+        );
+        let checked = crate::Session::default().check(&fixture.0, Default::default());
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     }
 
     #[test]

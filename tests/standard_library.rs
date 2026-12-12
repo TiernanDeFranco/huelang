@@ -1,4 +1,4 @@
-use hue::{Session, Settings};
+use hue::{Check, Session, Settings};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -11,13 +11,69 @@ fn fixture(relative: &str) -> PathBuf {
         .join(relative)
 }
 
+fn assert_std_sources(check: &Check, expected: &[&str]) {
+    let project = &check.project;
+    let mut actual: Vec<_> = (0..project.modules.len())
+        .filter(|&id| project.is_std_module(id) && project.module_source(id).is_some())
+        .map(|id| project.qualified_module(id))
+        .collect();
+    actual.sort();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn replacement_std_keeps_implicit_impls_outside_the_imported_module() {
+    let root = std::env::temp_dir().join(format!("hue-std-override-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let library = root.join("custom");
+    fs::create_dir(&library).unwrap();
+    fs::write(library.join("lib.hue"), "export fn value() -> i32 { 1 }").unwrap();
+    fs::write(
+        library.join("elsewhere.hue"),
+        "export trait Echo { export fn echo(self) -> i32; }
+         impl Echo for i32 { fn echo(self) -> i32 { self } }",
+    )
+    .unwrap();
+    let entry = root.join("main.hue");
+    fs::write(
+        &entry,
+        "use std::lib::value; fn main() -> i32 { value().echo() }",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+        .current_dir(&root)
+        .env("HUE_STD_PATH", library)
+        .arg("verify")
+        .arg(entry)
+        .arg("--clean")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
 #[test]
 fn source_library_pass_cases_and_negative_obligations() {
-    for relative in [
-        "pass/std_freestanding.hue",
-        "pass/inferred_and_staged_std.hue",
-        "../examples/valid/std_inline_buffer.hue",
-        "../examples/data_stacks",
+    for (relative, expected) in [
+        (
+            "pass/std_freestanding.hue",
+            &["std::array", "std::lib", "std::option", "std::string"][..],
+        ),
+        (
+            "pass/inferred_and_staged_std.hue",
+            &["std::lib", "std::primitive"],
+        ),
+        (
+            "../examples/valid/std_inline_buffer.hue",
+            &["std::collections", "std::collections::buffer", "std::lib"],
+        ),
+        ("../examples/data_stacks", &["std::array", "std::lib"]),
     ] {
         let check = Session::default().check(&fixture(relative), Settings::default());
         assert!(
@@ -25,8 +81,7 @@ fn source_library_pass_cases_and_negative_obligations() {
             "{relative}: {:#?}",
             check.diagnostics
         );
-        assert!(check.project.std_root.is_some());
-        assert!(check.std_cache.misses >= 15);
+        assert_std_sources(&check, expected);
     }
     for (relative, code) in [
         ("fail/std_hosted_capability.hue", "HUE-R004"),
@@ -91,9 +146,16 @@ fn library_call_json_points_at_source_contract_and_reports_known_values() {
 fn standard_proofs_rebase_between_projects_and_incremental_diagnostics_match() {
     let settings = Settings::default();
     let mut session = Session::default();
-    let first = session.check(&fixture("incremental/prime.hue"), settings);
-    assert!(first.diagnostics.is_empty());
-    assert!(first.std_cache.misses >= 15);
+    // Same std closure, but fewer application functions before the library.
+    let first = session.check_edited_entry(
+        &fixture("incremental/prime.hue"),
+        settings,
+        &Default::default(),
+        "use std::array::get_i32; fn first() -> i32 { let a = [1, 2]; get_i32(&a, 1) }".into(),
+    );
+    assert!(first.diagnostics.is_empty(), "{:#?}", first.diagnostics);
+    assert_std_sources(&first, &["std::array", "std::lib"]);
+    assert!(first.std_cache.misses > 0);
 
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -114,15 +176,9 @@ fn standard_proofs_rebase_between_projects_and_incremental_diagnostics_match() {
     let entry = root.join("main.hue");
     let reused = session.check(&entry, settings);
     assert!(reused.diagnostics.is_empty(), "{:#?}", reused.diagnostics);
-    assert!(reused.std_portable_hits >= 15);
-    assert!(
-        reused.std_cache.misses > 0,
-        "trusted native interfaces must be rechecked"
-    );
-    assert_eq!(
-        reused.std_portable_hits + reused.std_cache.misses,
-        first.std_cache.misses,
-    );
+    assert_std_sources(&reused, &["std::array", "std::lib"]);
+    assert_eq!(reused.std_portable_hits, first.std_cache.misses);
+    assert_eq!(reused.std_cache.misses, 0);
     assert!(reused.cache.misses >= 3);
     let clean = Session::default().check(&entry, settings);
     assert_eq!(reused.summaries, clean.summaries);
@@ -143,6 +199,63 @@ fn standard_proofs_rebase_between_projects_and_incremental_diagnostics_match() {
     assert_eq!(invalid.diagnostics[0].code, "HUE-M009");
     assert_eq!(invalid.cache.misses, 2);
     assert_eq!(invalid.std_cache.misses, 0);
+
+    let edit = include_str!("incremental/prime.hue");
+    let changed = session.check_edited_entry(&entry, settings, &Default::default(), edit.into());
+    let fresh = Session::check_entry_text(&entry, settings, &Default::default(), edit.into());
+    assert!(changed.diagnostics.is_empty(), "{:#?}", changed.diagnostics);
+    assert_std_sources(&changed, &["std::lib", "std::primitive"]);
+    assert_eq!(changed.std_portable_hits, 0);
+    assert_eq!(changed.summaries, fresh.summaries);
+    assert_eq!(changed.diagnostics, fresh.diagnostics);
+}
+
+#[test]
+fn portable_std_proofs_exclude_foreign_wrappers_and_preserve_caller_trust() {
+    let source = r#"
+use std::fs::read_all;
+use std::ffi::CStr;
+@fn main() {
+    let mut data: [u8; 4] = [0, 0, 0, 0];
+    let _transfer = read_all@(CStr::literal("asset.bin"), &mut data);
+}
+"#;
+    let mut session = Session::default();
+    session.explain_cache(true);
+    for (index, path) in ["incremental/prime.hue", "incremental/main.hue"]
+        .into_iter()
+        .enumerate()
+    {
+        let check = session.check_edited_entry(
+            &fixture(path),
+            Settings::default(),
+            &Default::default(),
+            source.into(),
+        );
+        assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+        assert_std_sources(&check, &["std::ffi", "std::fs", "std::lib", "std::result"]);
+        assert!(check.assumes_foreign_contracts());
+        if index == 1 {
+            assert!(check.std_portable_hits > 0);
+        }
+        for name in ["main", "read_all", "hue_fs_open"] {
+            let id = check
+                .functions
+                .iter()
+                .find(|f| f.signature.name == name)
+                .unwrap()
+                .id;
+            if name == "hue_fs_open" {
+                assert_eq!(
+                    check.summaries[id].status,
+                    hue::VerificationStatus::Declared
+                );
+            } else {
+                assert!(check.summaries[id].assumes_foreign_contracts, "{name}");
+            }
+            assert_eq!(check.cache_decisions[id], "cold", "{name}");
+        }
+    }
 }
 
 #[test]
