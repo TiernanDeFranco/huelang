@@ -14,7 +14,7 @@ Start with a counted unit-stride loop over initialized `f32` arrays or slices. R
 
 Use native four-lane operations on supported x64 targets in both backends. Keep the scalar tail for lengths not divisible by four. A later explicit portable mode can allow scalar lowering on unsupported targets; the strict spelling must never silently ignore the request. Use unaligned-safe memory operations unless alignment is proven. Keep lane-local arithmetic in source order and do not contract a multiply and add into an FMA without explicit permission. Reductions, scatter/gather, and integer overflow policies are not part of the first slice.
 
-The [scalar reference](../examples/simd_reference/main.hue) puts the same rounding-sensitive values inside the first two four-lane groups and the tail. A separate multiplication and addition produces zero; an FMA produces −2⁻⁴⁶. The acceptance suite will compare scalar and vector results for lengths 0, 1, 3, 4, 5, 11 and 1,003, and check emitted instructions to make sure strict mode produced a vector loop. Include rejection tests for a shifted overlap, unproven bounds and an unsupported target. This isn't a benchmark yet.
+The [scalar reference](../examples/simd_reference/main.hue) puts the same rounding-sensitive values inside the first two four-lane groups and the tail. A separate multiplication and addition produces zero; an FMA produces −2⁻⁴⁶. The current scalar fixture checks lengths 0, 1, 3, 4, 5, 8 and 11, including untouched elements after the logical end. The future directive acceptance suite will compare scalar and vector results at those lengths and at 1,003, and check emitted instructions to make sure strict mode produced a vector loop. Include rejection tests for a shifted overlap, unproven bounds and an unsupported target. This isn't a benchmark yet.
 
 ## First compiler SoA slice
 
@@ -33,3 +33,9 @@ Run these from the repository root with a compiler that uses this checkout's sta
     hue run examples/simd_reference/main.hue --backend cranelift --release --deny-trusted-c --out scalar.exe
 
 On supported hosted targets, repeat each with the other backend. All three examples should exit zero. The layout and SIMD reference cases do not import std.
+
+To run the automated reference checks, set HUE_TEST_PORTABLE_CLI to a Hue executable with its native tools, then run:
+
+    cargo test --test native_cranelift reference -- --include-ignored
+
+The suite covers both native backends in dev and release, as well as verifier rejection of bad bounds and layout claims. It does not exercise directive lowering.

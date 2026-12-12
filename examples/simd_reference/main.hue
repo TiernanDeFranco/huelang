@@ -1,11 +1,8 @@
 // Scalar reference for the planned #simd[4] loop. The mixed data exercises
 // two full groups and a three-element tail when lowered to four lanes.
-fn mul_add_separate(a: f32, b: f32, c: f32) -> f32 {
-    let product = a * b;
-    product + c
-}
-
-fn main() -> i32 {
+fn evaluate(count: usize) -> i32
+    req: [count <= 11]
+{
     // (1 + 2^-23) * (1 - 2^-23) - 1 rounds to zero with separate
     // operations; it is -2^-46 with a fused multiply-add.
     let above: f32 = 1.00000011920928955078125;
@@ -15,21 +12,26 @@ fn main() -> i32 {
     let c: [f32; 11] = [-1.0, 1.0, 2.0, 1.0, -1.0, -2.0, 0.0, 1.0, 0.0, -1.0, -1.0];
     let expected: [f32; 11] = [0.0, 7.0, 14.0, -2.0, 0.0, 8.0, -6.0, 9.0, 12.0, 11.0, 0.0];
     let mut out: [f32; 11] = [99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0, 99.0];
-    for i in 0..11 {
+    for i in 0..count {
         let product = a[i] * b[i];
         out[i] = product + c[i];
     }
-    for i in 0..11 {
+    for i in 0..count {
         if out[i] != expected[i] { return 1; }
     }
+    for i in count..11 {
+        if out[i] != 99.0 { return 2; }
+    }
+    0
+}
 
-    // The separate call is shorter than a SIMD register.
-    let mut short: [f32; 3] = [99.0, 99.0, 99.0];
-    for i in 0..3 {
-        short[i] = mul_add_separate(a[i], b[i], c[i]);
-    }
-    if short[0] != 0.0 || short[1] != 7.0 || short[2] != 14.0 {
-        return 2;
-    }
+fn main() -> i32 {
+    if evaluate(0) != 0 { return 10; }
+    if evaluate(1) != 0 { return 11; }
+    if evaluate(3) != 0 { return 13; }
+    if evaluate(4) != 0 { return 14; }
+    if evaluate(5) != 0 { return 15; }
+    if evaluate(8) != 0 { return 18; }
+    if evaluate(11) != 0 { return 21; }
     0
 }

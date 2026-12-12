@@ -53,9 +53,26 @@ fn main() -> i32 {
     #assert offset_of::<Columns>(y) == 28;
     #assert offset_of::<Columns>(tag) == 56;
 
+    let first = Sample { x: 5, y: 13, tag: 17 };
+    rows[0] = first;
+    set_row(&mut columns, 0, first);
+
     let last = Sample { x: 11, y: 29, tag: 3 };
     rows[6] = last;
     set_row(&mut columns, 6, last);
+
+    let mut copy = get_row(&columns, 0);
+    if copy.x != 5 || copy.y != 13 || copy.tag != 17 { return 3; }
+    copy.x = 101;
+    let unchanged = get_row(&columns, 0);
+    if copy.x != 101 || unchanged.x != 5 { return 4; }
+
+    for i in 0..7 {
+        let row = get_row(&columns, i);
+        if row.x != rows[i].x || row.y != rows[i].y || row.tag != rows[i].tag {
+            return 5;
+        }
+    }
 
     for i in 0..7 {
         rows[i].x = 0;
