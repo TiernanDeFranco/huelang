@@ -22,6 +22,32 @@ fn assert_std_sources(check: &Check, expected: &[&str]) {
 }
 
 #[test]
+fn std_math_example_verifies_with_only_the_math_module() {
+    let check = Session::default().check(
+        &fixture("../examples/valid/std_math.hue"),
+        Settings::default(),
+    );
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    assert_std_sources(&check, &["std::lib", "std::math"]);
+}
+
+#[test]
+fn scalar_simd_and_dense_storage_references_are_verified_without_std() {
+    for relative in [
+        "../examples/dense_storage/main.hue",
+        "../examples/simd_reference/main.hue",
+    ] {
+        let check = Session::default().check(&fixture(relative), Settings::default());
+        assert!(
+            check.diagnostics.is_empty(),
+            "{relative}: {:#?}",
+            check.diagnostics
+        );
+        assert_std_sources(&check, &[]);
+    }
+}
+
+#[test]
 fn replacement_std_keeps_implicit_impls_outside_the_imported_module() {
     let root = std::env::temp_dir().join(format!("hue-std-override-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

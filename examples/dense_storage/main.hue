@@ -1,0 +1,72 @@
+// Same logical rows, two distinct layouts. This models the proposed #soa
+// lowering with ordinary Hue source; it does not use the directive.
+struct Sample {
+    x: u32,
+    y: u32,
+    tag: u32,
+}
+
+struct Columns {
+    x: [u32; 7],
+    y: [u32; 7],
+    tag: [u32; 7],
+}
+
+fn set_row(columns: &mut Columns, index: usize, value: Sample)
+    req: [index < 7]
+{
+    (*columns).x[index] = value.x;
+    (*columns).y[index] = value.y;
+    (*columns).tag[index] = value.tag;
+}
+
+fn get_row(columns: &Columns, index: usize) -> Sample
+    req: [index < 7]
+{
+    Sample {
+        x: (*columns).x[index],
+        y: (*columns).y[index],
+        tag: (*columns).tag[index],
+    }
+}
+
+// A hot-column pass needn't load tags or y coordinates.
+fn clear_x(column: &mut [u32; 7]) {
+    for i in 0..7 {
+        (*column)[i] = 0;
+    }
+}
+
+fn main() -> i32 {
+    let sample = Sample { x: 19, y: 23, tag: 7 };
+    let mut rows: [Sample; 7] = [
+        sample, sample, sample, sample, sample, sample, sample,
+    ];
+    let mut columns = Columns {
+        x: [19, 19, 19, 19, 19, 19, 19],
+        y: [23, 23, 23, 23, 23, 23, 23],
+        tag: [7, 7, 7, 7, 7, 7, 7],
+    };
+    #assert size_of::<Sample>() == 12;
+    #assert size_of::<[Sample; 7]>() == 84;
+    #assert size_of::<Columns>() == 84;
+    #assert offset_of::<Columns>(y) == 28;
+    #assert offset_of::<Columns>(tag) == 56;
+
+    let last = Sample { x: 11, y: 29, tag: 3 };
+    rows[6] = last;
+    set_row(&mut columns, 6, last);
+
+    for i in 0..7 {
+        rows[i].x = 0;
+    }
+    clear_x(&mut columns.x);
+    for i in 0..7 {
+        let row = get_row(&columns, i);
+        if row.x != rows[i].x || row.y != rows[i].y || row.tag != rows[i].tag {
+            return 1;
+        }
+    }
+    if rows[6].y != 29 || rows[6].tag != 3 { return 2; }
+    0
+}
