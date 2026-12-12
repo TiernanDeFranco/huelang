@@ -7,7 +7,7 @@ use crate::{
     reflection::{RecordShape, RecordTypes},
     syntax::{
         self, AllocationEffect, BinOp, Block, Expr, ExprKind as E, ItemKind, ProceduralMacro,
-        StmtKind as S, TokenKind, TokenTree, TypeKind, UnOp,
+        StmtKind as S, TokenKind, TokenTree, TypeKind, UnOp, Visibility,
     },
 };
 
@@ -21,6 +21,34 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
     let mut bytes = 0;
     let mut count = 0;
     for (module, record, attr) in std::mem::take(&mut loader.attributes) {
+        if attr.path.as_slice() == ["soa"] {
+            count += 1;
+            if count > MAX_INVOCATIONS {
+                loader.diagnostics.push(Diagnostic::error(
+                    "HUE-X006",
+                    "too many generated declarations",
+                    attr.span,
+                ));
+                break;
+            }
+            match generate_soa(loader, &attr, record) {
+                Ok((output, definition, storage)) => install(
+                    loader,
+                    module,
+                    record,
+                    attr.span,
+                    definition,
+                    "soa".into(),
+                    &output,
+                    GeneratedItem::Soa(storage),
+                    &mut bytes,
+                ),
+                Err(diagnostic) => loader
+                    .diagnostics
+                    .push(with_invocation(*diagnostic, attr.span)),
+            }
+            continue;
+        }
         if attr.path.as_slice() == ["derive"] {
             count += 1;
             if count > MAX_INVOCATIONS {
@@ -162,6 +190,7 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
 enum GeneratedItem {
     Function(String),
     Impl,
+    Soa(String),
 }
 
 fn install(
@@ -232,6 +261,10 @@ fn install(
         (GeneratedItem::Function(expected), [item]) => matches!(&item.kind,
                 ItemKind::Function(function) if function.name == expected
                     && function.foreign.is_none()),
+        (GeneratedItem::Soa(expected), [storage, methods]) => {
+            matches!(&storage.kind, ItemKind::Struct(record) if record.name == expected)
+                && matches!(&methods.kind, ItemKind::InherentImpl(_))
+        }
         (GeneratedItem::Impl, [item]) if matches!(item.kind, ItemKind::Impl(_)) => {
             // Coherence diagnostics point at the handwritten derive.
             // Its method body retains the expansion spans for proof errors.
@@ -253,6 +286,126 @@ fn install(
             .map(|path| (module, path)),
     );
     loader.discover(module, body);
+}
+
+fn generate_soa(
+    loader: &Loader<'_>,
+    attr: &syntax::Attribute,
+    record: Option<usize>,
+) -> Result<(Expansion, Span, String), Box<Diagnostic>> {
+    let fail = |span, message| Box::new(Diagnostic::error("HUE-X014", message, span));
+    let Some(record) = record.map(|id| &loader.project.records[id]) else {
+        return Err(fail(attr.span, "#soa must be attached to a record"));
+    };
+    let [
+        TokenTree::Token {
+            kind: TokenKind::Ident,
+            text: storage,
+            ..
+        },
+        TokenTree::Token {
+            kind: TokenKind::Comma,
+            ..
+        },
+        TokenTree::Token {
+            kind: TokenKind::Integer,
+            text: size,
+            span: size_span,
+        },
+    ] = attr.arguments.as_deref().unwrap_or_default()
+    else {
+        return Err(fail(attr.span, "use #soa[StorageName, capacity]"));
+    };
+    let Ok(capacity) = size.parse::<u32>() else {
+        return Err(fail(*size_span, "#soa needs a positive decimal capacity"));
+    };
+    if capacity == 0 {
+        return Err(fail(*size_span, "#soa needs a positive decimal capacity"));
+    }
+    let declaration = &record.declaration;
+    if !declaration.generics.is_empty()
+        || declaration.capacity_param.is_some()
+        || declaration.c_layout
+        || declaration.fields.is_empty()
+    {
+        return Err(fail(
+            record.span,
+            "#soa requires a nonempty, concrete Hue record without C layout",
+        ));
+    }
+    let visibility = |visibility| match visibility {
+        Visibility::Private => "",
+        Visibility::Package => "pkg ",
+        Visibility::Export => "export ",
+    };
+    let mut output = empty_expansion();
+    let contents = &mut output.text;
+    let access = visibility(record.visibility);
+    let row = &declaration.name;
+    writeln!(contents, "{access}struct {storage} {{").unwrap();
+    for field in &declaration.fields {
+        let TypeKind::Named(path) = &field.ty.kind else {
+            return Err(fail(
+                field.span,
+                "#soa currently requires primitive scalar fields",
+            ));
+        };
+        let [scalar] = path.as_slice() else {
+            return Err(fail(
+                field.span,
+                "#soa currently requires primitive scalar fields",
+            ));
+        };
+        if !matches!(
+            scalar.as_str(),
+            "bool"
+                | "char"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "usize"
+                | "f32"
+                | "f64"
+        ) {
+            return Err(fail(
+                field.span,
+                "#soa currently requires primitive scalar fields",
+            ));
+        }
+        writeln!(
+            contents,
+            "    {}{}: [{scalar}; {capacity}],",
+            visibility(field.visibility),
+            field.name
+        )
+        .unwrap();
+    }
+    writeln!(contents, "}}\nimpl self::{storage} {{").unwrap();
+    writeln!(
+        contents,
+        "    {access}fn get_row(&self, index: usize) -> self::{row}\n        req: [index < {capacity}]\n    {{\n        self::{row} {{"
+    )
+    .unwrap();
+    for field in &declaration.fields {
+        writeln!(contents, "            {0}: self.{0}[index],", field.name).unwrap();
+    }
+    contents.push_str("        }\n    }\n");
+    writeln!(
+        contents,
+        "    {access}fn set_row(&mut self, index: usize, value: self::{row})\n        req: [index < {capacity}]\n    {{"
+    )
+    .unwrap();
+    for field in &declaration.fields {
+        writeln!(contents, "        self.{0}[index] = value.{0};", field.name).unwrap();
+    }
+    contents.push_str("    }\n}\n");
+    Ok((output, record.span, storage.clone()))
 }
 
 fn derive_serialize(

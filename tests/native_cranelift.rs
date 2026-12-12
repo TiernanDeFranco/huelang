@@ -301,6 +301,75 @@ fn compare_native(fixture: &Fixture, expected_exit: i32) {
     }
 }
 
+const SOA_DIRECTIVE: &str = include_str!("../examples/soa/main.hue");
+
+#[test]
+fn soa_directive_expands_and_rejects_invalid_shape_and_access() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_hue"));
+    let fixture = Fixture::new(SOA_DIRECTIVE);
+    let (output, payload) = fixture.cli(compiler, &["verify", "main.hue", "--clean"]);
+    assert!(output.status.success(), "{payload:#}");
+    for (before, after, code) in [
+        ("#soa[Columns, 7]", "#soa[Columns, 0]", "HUE-X014"),
+        ("tag: u32", "tag: @u32", "HUE-X014"),
+        ("columns.get_row(0)", "columns.get_row(7)", "HUE-M009"),
+    ] {
+        let source = SOA_DIRECTIVE.replacen(before, after, 1);
+        assert_ne!(source, SOA_DIRECTIVE);
+        let fixture = Fixture::new(&source);
+        let (output, payload) = fixture.cli(compiler, &["verify", "main.hue", "--clean"]);
+        assert!(!output.status.success(), "{after}: {payload:#}");
+        assert_eq!(payload["diagnostics"][0]["code"], code, "{payload:#}");
+    }
+}
+
+#[test]
+fn soa_directive_keeps_the_row_schema_exportable_across_modules() {
+    let fixture =
+        Fixture::new("use schema::Columns;\nfn main() { #assert offset_of::<Columns>(y) == 4; }");
+    fixture.write(
+        "schema.hue",
+        "#soa[Columns, 3]\nexport struct Sample { export x: u8, export y: u32 }",
+    );
+    let (output, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["verify", "main.hue", "--clean"],
+    );
+    assert!(output.status.success(), "{payload:#}");
+}
+
+#[test]
+fn soa_directive_capacity_edit_rechecks_dependent_layout() {
+    let fixture =
+        Fixture::new("use schema::Columns;\nfn main() { #assert offset_of::<Columns>(y) == 4; }");
+    let schema = "#soa[Columns, 3]\nexport struct Sample { export x: u8, export y: u32 }";
+    fixture.write("schema.hue", schema);
+    let mut session = Session::default();
+    let first = session.check(&fixture.0, Settings::default());
+    assert!(first.diagnostics.is_empty(), "{:#?}", first.diagnostics);
+
+    fixture.write("schema.hue", &schema.replace("Columns, 3", "Columns, 7"));
+    let stale = session.check(&fixture.0, Settings::default());
+    assert_eq!(
+        stale.diagnostics[0].code, "HUE-M009",
+        "{:#?}",
+        stale.diagnostics
+    );
+
+    fixture.write(
+        "main.hue",
+        "use schema::Columns;\nfn main() { #assert offset_of::<Columns>(y) == 8; }",
+    );
+    let updated = session.check(&fixture.0, Settings::default());
+    assert!(updated.diagnostics.is_empty(), "{:#?}", updated.diagnostics);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn soa_directive_matches_the_reference_on_both_backends() {
+    compare_native(&Fixture::new(SOA_DIRECTIVE), 0);
+}
+
 const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");
 const SIMD_REFERENCE: &str = include_str!("../examples/simd_reference/main.hue");
 
