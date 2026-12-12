@@ -1,0 +1,30 @@
+use std::alloc::Refuse;
+
+@fn extend(old: &[u8; 2]) -> Option<@[u8; 4]> {
+    let next: [u8; 4] = [old[0], old[1], 0, 0];
+    try_alloc@(next)
+}
+
+@fn main() -> i32 {
+    let start: [u8; 2] = [11, 17];
+    let created = try_alloc@(start);
+    if created == None { return 0; }
+    let original = created.inner();
+    let view = &(*original)[0];
+
+    let refused = {
+        #allocator[Refuse]
+        extend@(&*original)
+    };
+    if refused != None { return 1; }
+    #assert[*view == 11];
+
+    let grown = extend@(&*original);
+    if grown == None {
+        if *view == 11 { return 0; }
+        return 2;
+    }
+    let replacement = grown.inner();
+    ~original;
+    if (*replacement)[0] == 11 && (*replacement)[1] == 17 { 0 } else { 3 }
+}

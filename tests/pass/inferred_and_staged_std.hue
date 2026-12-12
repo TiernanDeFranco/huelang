@@ -1,0 +1,15 @@
+use std::primitive::min_i32;
+
+fn private_get(items: &[i32], i: usize) -> i32 {
+    items[i]
+}
+
+[#ensures: { result == 5 }]
+fn staged_minimum() -> i32 {
+    #min_i32(9, 5)
+}
+
+fn known() -> i32 {
+    let items = [10, 20, 30];
+    private_get(&items, 2)
+}

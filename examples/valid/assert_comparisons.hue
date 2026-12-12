@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    let total = 12 + 30;
+    #assert_eq[total, 42];
+    #assert_ne[total, 0];
+    0
+}

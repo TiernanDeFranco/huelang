@@ -1,0 +1,72 @@
+#assert_fail["HUE-M001": {
+    struct Arena { words: [i32; 4], used: usize }
+    fn lookup(arena: &Arena, key: usize) -> i32 {
+        // Missing link: used is an ordinary scalar and could exceed four.
+        // arena.hue checks both halves instead of trusting this count.
+        if key < (*arena).used { return (*arena).words[key]; }
+        0
+    }
+}]
+
+#assert_fail["HUE-M006": {
+    fn stale_tag() -> i32 {
+        let mut selected: Option<i32> = 3;
+        let alias = &mut selected;
+        if selected != None {
+            *alias = None;
+            // Lost presence: checking before a write does not guard this read.
+            // Save the scalar before the write, as in selection.hue.
+            return selected.inner();
+        }
+        0
+    }
+}]
+
+#assert_fail["HUE-M009": {
+    static mut count: u32 = 0;
+    fn bump()
+        req: [count < 255]
+        ens: [count == old(count) + 1]
+    {
+        count += 1;
+    }
+    fn main() {
+        let before = count;
+        bump();
+        // Stale static: the callee explicitly promises a changed value.
+        // Compare with before + 1, as in the static_storage project.
+        #assert[count == before];
+    }
+}]
+
+#assert_fail["HUE-M001": {
+    fn copy_prefix(src: &[i32], dst: &mut [i32])
+        req: [Disjoint(src, src.len(), dst, dst.len())]
+        req: [Uninitialized(dst, dst.len())]
+        ens: [Initialized(dst, dst.len())]
+    {
+        let mut i: usize = 0;
+        while i < dst.len() {
+            // Missing proof: separation says nothing about source length.
+            // copy_prefix.hue requires dst.len() <= src.len().
+            dst[i] = src[i];
+            i += 1;
+        }
+    }
+}]
+
+#assert_fail["HUE-M007": {
+    fn increment(src: &[i32], dst: &mut [i32])
+        req: [dst.len() <= src.len(), Disjoint(src, src.len(), dst, dst.len())]
+        req: [Uninitialized(dst, dst.len())]
+        ens: [Initialized(dst, dst.len())]
+    {
+        let mut i: usize = 0;
+        while i < dst.len() {
+            // Valid slots do not imply valid arithmetic. An unrestricted i32
+            // can be its maximum. Bound the input or use a wider output type.
+            dst[i] = src[i] + 1;
+            i += 1;
+        }
+    }
+}]

@@ -1,0 +1,25 @@
+use std::parallel::JoinedU64;
+use std::parallel::join_u64;
+
+fn squared(value: u64) -> u64 {
+    let bounded = value % 10000;
+    bounded * bounded
+}
+
+fn triangular(value: u64) -> u64 {
+    let bounded = value % 10000;
+    bounded * (bounded + 1) / 2
+}
+
+@fn main() -> i32 {
+    let mut result = JoinedU64 { left: 0, right: 0 };
+    let status = join_u64@(squared, 35000, triangular, 35000, &mut result);
+    if status != 0 {
+        return 1;
+    }
+    if result.left == 25000000 && result.right == 12502500 {
+        0
+    } else {
+        2
+    }
+}

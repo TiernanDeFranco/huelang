@@ -1,0 +1,7 @@
+@fn measure() -> usize {
+    let owned: @str = @"Hello";
+    let view: &str = &owned;
+    let bytes = view.len();
+    ~owned;
+    bytes
+}

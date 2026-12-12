@@ -1,0 +1,67 @@
+trait Shape {
+    fn metric(self: &Self, alternate: i8) -> i8;
+    fn inspect(self: &Self);
+}
+
+struct Circle { radius: i8 }
+struct Rectangle { width: i8 }
+
+impl Shape for Circle {
+    fn metric(self: &Circle, alternate: i8) -> i8 {
+        if alternate != 0 { return alternate; };
+        (*self).radius
+    }
+    fn inspect(self: &Circle) {
+        let radius = (*self).radius;
+    }
+}
+
+impl Shape for Rectangle {
+    fn metric(self: &Rectangle, alternate: i8) -> i8 {
+        if alternate != 0 { return alternate; };
+        (*self).width
+    }
+    fn inspect(self: &Rectangle) {
+        let width = (*self).width;
+    }
+}
+
+fn measure_at(shapes: &[&Shape], index: usize, alternate: i8) -> i8
+    req: [index < shapes.len()]
+{
+    shapes[index].inspect();
+    shapes[index].metric(alternate)
+}
+
+fn measure_pair(pair: &[&Shape; 2]) -> i8 {
+    pair[1].metric(0)
+}
+
+fn measure_one(shape: &Shape) -> i8 {
+    shape.metric(0)
+}
+
+fn measure_concrete(circle: &Circle) -> i8 {
+    circle.metric(0)
+}
+
+fn known_circle() -> i8 {
+    let circle = Circle { radius: -9 };
+    let value: &Shape = &circle;
+    value.metric(0)
+}
+
+fn main() -> i32 {
+    let circle = Circle { radius: -9 };
+    let rectangle = Rectangle { width: 23 };
+    let shapes: [&Shape; 2] = [&circle, &rectangle];
+
+    if measure_at(&shapes, 0, 0) != -9 { return 1; }
+    if measure_at(&shapes, 1, 0) != 23 { return 2; }
+    if measure_at(&shapes, 1, -4) != -4 { return 3; }
+    if measure_pair(&shapes) != 23 { return 4; }
+    if measure_one(shapes[0]) != -9 { return 5; }
+    if known_circle() != -9 { return 6; }
+    if measure_concrete(&circle) != -9 { return 7; }
+    0
+}

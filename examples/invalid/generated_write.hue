@@ -1,0 +1,17 @@
+use std::syntax::*;
+
+macro fn Broken(item: StructSyntax, name: IdentSyntax) -> DeclSyntax {
+    let count = item.field_count();
+    quote {
+        fn $(name)(out: &mut [i32; 2])
+        {
+            out[$(count)] = 0;
+        }
+    }
+}
+
+#Broken[broken]
+struct Packet {
+    first: i32,
+    second: i32,
+}

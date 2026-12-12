@@ -1,0 +1,3 @@
+export trait ReadAs<T> {
+    export fn read(&self) -> T;
+}

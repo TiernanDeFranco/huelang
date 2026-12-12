@@ -1,0 +1,29 @@
+use std::math::Vec2i;
+
+export struct Transform {
+    export position: Vec2i,
+    export layer: usize,
+}
+
+export trait LayerCount {
+    export fn count(&self) -> usize ens: [result < 3];
+}
+
+impl LayerCount for Transform {
+    fn count(&self) -> usize { 2 }
+}
+
+export fn set_y(transform: &mut Transform, height: i32) {
+    let primary = &mut (*transform).position.y;
+    let secondary = &mut (*transform).position.y;
+    *primary = height;
+    *secondary = height;
+    #assert[*primary == height];
+}
+
+export fn layer_weight(weights: &[i32], layer: usize) -> Option<i32> {
+    if layer < weights.len() {
+        return weights[layer];
+    }
+    None
+}

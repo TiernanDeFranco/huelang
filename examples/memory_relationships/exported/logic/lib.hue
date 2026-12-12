@@ -1,0 +1,52 @@
+// The selected element must belong to this table, not just any table.
+export fn pick(table: &[i32], index: usize) -> i32
+    req: [index < table.len()]
+{
+    table[index]
+}
+
+export fn tail(table: &[i32]) -> usize
+    req: [table.len() > 0]
+    ens: [result < table.len()]
+{
+    table.len() - 1
+}
+
+fn put_first(part: &mut [usize])
+    req: [part.len() > 0]
+{
+    part[0] = 99;
+}
+
+export fn stamp(pair: &mut [usize])
+    req: [pair.len() == 2]
+{
+    // The private helper writes just pair[1]. Change to pair[0..1]
+    // and the caller's saved index proof no longer holds (HUE-M009).
+    put_first(pair[1..2]);
+}
+
+export struct Slot { export generation: usize, export value: i32 }
+
+export fn update(slot: &mut Slot) {
+    set_payload(slot);
+}
+
+// Simulate a refresh from an external record. It might still be the
+// same generation or it might now refer to another occupant.
+export fn refresh(slot: &mut Slot, incoming: usize) {
+    (*slot).generation = incoming;
+    (*slot).value = 55;
+}
+
+export fn read(slot: &Slot, token: usize) -> i32
+    req: [(*slot).generation == token]
+{
+    (*slot).value
+}
+
+fn set_payload(slot: &mut Slot) {
+    // Change this private store to (*slot).generation = 7; and lookup
+    // must revalidate before read. No public signature changes.
+    (*slot).value = 42;
+}

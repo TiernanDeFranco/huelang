@@ -1,0 +1,69 @@
+//! Allocation-free slot storage for small pools.
+
+/// Creates four empty slots. Each slot can independently hold an integer.
+export fn empty_i32x4() -> [Option<i32>; 4] {
+    [None, None, None, None]
+}
+
+/// Inserts into the first empty slot and returns its index.
+/// Returns None when all four slots are occupied.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::collections::slots::empty_i32x4;
+/// use std::collections::slots::try_insert_i32x4;
+/// use std::collections::slots::take_i32x4;
+///
+/// fn example() -> Option<i32> {
+///     let mut slots = empty_i32x4();
+///     match try_insert_i32x4(&mut slots, 17) {
+///         Some(index) => take_i32x4(&mut slots, index),
+///         None => None,
+///     }
+/// }
+/// ```
+export fn try_insert_i32x4(slots: &mut [Option<i32>; 4], value: i32) -> Option<usize>
+    ens: [result == None || result.inner() < 4]
+{
+    let mut index: usize = 0;
+    while index < slots.len() {
+        if slots[index] == None {
+            slots[index] = value;
+            return index;
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Reads a slot. Returns None for an empty slot or an index outside the pool.
+///
+/// ```hue,check
+/// use std::collections::slots::empty_i32x4;
+/// use std::collections::slots::get_i32x4;
+///
+/// fn example() {
+///     let slots = empty_i32x4();
+///     let outside = get_i32x4(&slots, 4);
+///     #assert[outside == None];
+/// }
+/// ```
+export fn get_i32x4(slots: &[Option<i32>; 4], index: usize) -> Option<i32>
+    ens: [index < 4 || result == None]
+{
+    if index < slots.len() {
+        return slots[index];
+    }
+    None
+}
+
+/// Clears a slot and returns its previous value.
+/// Returns None for an empty slot or an index outside the pool.
+export fn take_i32x4(slots: &mut [Option<i32>; 4], index: usize) -> Option<i32> {
+    if index < slots.len() {
+        let previous = slots[index];
+        slots[index] = None;
+        return previous;
+    }
+    None
+}

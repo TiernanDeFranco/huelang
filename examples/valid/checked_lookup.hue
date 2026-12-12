@@ -1,0 +1,13 @@
+fn read_at(items: &[i32], i: usize) -> i32
+    req: [i < items.len()]
+{
+    items[i]
+}
+
+export fn get(items: &[i32], i: usize) -> Option<i32> {
+    if i < items.len() {
+        #assert[i < items.len()];
+        return read_at(items, i);
+    }
+    None
+}

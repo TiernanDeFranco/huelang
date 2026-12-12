@@ -1,0 +1,5 @@
+macro out_of_bounds { ($a: expr) => { $a[4] } }
+fn invalid() -> i32 {
+    let items = [8];
+    #out_of_bounds[items]
+}

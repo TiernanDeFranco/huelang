@@ -1,0 +1,6 @@
+fn all_positive() {
+    let items = [3, 1, 4];
+    #assert[for i in 0..items.len() { items[i] > 0 }];
+    #assert[for i in 0..2 { for j in 0..i { j < i } }];
+    #assert[for i in 2..1 { items[10] == 0 }];
+}

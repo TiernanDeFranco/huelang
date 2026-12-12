@@ -1,0 +1,10 @@
+fn escaped() -> i32 {
+    let mut saved: &mut i32;
+    let _ = if true {
+        let mut local = [17];
+        for item in &mut local {
+            saved = item;
+        }
+    } else {};
+    *saved
+}

@@ -1,0 +1,1287 @@
+//! Shared, verified runtime closure consumed by both native backends.
+
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
+
+use crate::{
+    Check,
+    diag::{Diagnostic, Span},
+    generics,
+    ir::{
+        AllocatorMode, Block, Expr, ExprKind as E, Function, InlineC, InstrKind as I, Signature,
+        Static, Terminator, TraitObjectMethod, Type,
+    },
+    syntax::AllocationEffect,
+};
+
+use super::{
+    Optimizations, check_assumption_closure, explicit_extern, ffi_export, ffi_link_name, optimizer,
+    require_assumptions, shared, unsupported,
+};
+
+pub(super) struct Program<'a> {
+    pub(super) check: &'a Check,
+    pub(super) entry: Option<usize>,
+    pub(super) root: Span,
+    pub(super) slot_providers: BTreeSet<usize>,
+    pub(super) slot_payloads: Vec<(Type, Span)>,
+    pub(super) slot_arrays: Vec<(Type, usize, Span)>,
+    pub(super) functions: Vec<Arc<Function>>,
+    pub(super) statics: BTreeMap<usize, Arc<Static>>,
+    pub(super) trait_tables: BTreeMap<Vec<usize>, (usize, Span)>,
+    pub(super) inline_trait_payloads: Vec<Type>,
+    pub(super) inline: Vec<InlineC>,
+    pub(super) promoted_storage: usize,
+    pub(super) shared_count_pairs_elided: usize,
+    origins: HashMap<usize, usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SlotLayout<'a> {
+    payloads: &'a [(Type, Span)],
+    arrays: &'a [(Type, usize, Span)],
+}
+
+impl SlotLayout<'_> {
+    pub(super) fn payload(self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
+        self.payloads
+            .iter()
+            .position(|(item, _)| item == ty)
+            .ok_or_else(|| {
+                unsupported(
+                    span,
+                    "custom allocator has no declared slot for this payload",
+                )
+            })
+    }
+
+    pub(super) fn array(self, ty: &Type, span: Span) -> Result<usize, Diagnostic> {
+        self.arrays
+            .iter()
+            .position(|(item, _, _)| item == ty)
+            .map(|index| self.payloads.len() + index)
+            .ok_or_else(|| {
+                unsupported(span, "custom allocator has no declared slot for this array")
+            })
+    }
+}
+
+impl Program<'_> {
+    pub(super) fn slot_layout(&self) -> Option<SlotLayout<'_>> {
+        (!self.slot_providers.is_empty()).then_some(SlotLayout {
+            payloads: &self.slot_payloads,
+            arrays: &self.slot_arrays,
+        })
+    }
+
+    pub(super) fn module(&self, id: usize) -> usize {
+        self.check.project.functions[self.origins.get(&id).copied().unwrap_or(id)].module
+    }
+}
+
+pub(super) fn static_symbol(id: usize) -> String {
+    format!("hue_s{id}")
+}
+
+pub(super) fn trait_table_symbol(id: usize) -> String {
+    format!("hue_trait_table_{id}")
+}
+
+pub(super) fn trait_call_method<'a>(
+    result: &Type,
+    span: Span,
+    receiver: &'a Expr,
+    slot: usize,
+    args: &[Expr],
+) -> Result<&'a TraitObjectMethod, Diagnostic> {
+    let Type::TraitRef(object) = &receiver.ty else {
+        return Err(unsupported(
+            span,
+            "trait dispatch requires a borrowed trait value",
+        ));
+    };
+    let Some(method) = object.methods.get(slot) else {
+        return Err(unsupported(
+            span,
+            "trait dispatch has no method at this slot",
+        ));
+    };
+    if *result != method.ret || !args.iter().map(|arg| &arg.ty).eq(method.params.iter()) {
+        return Err(unsupported(
+            span,
+            "trait dispatch does not match the object signature",
+        ));
+    }
+    Ok(method)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Instance {
+    template: usize,
+    types: Vec<Type>,
+    allocator: AllocatorMode,
+}
+
+pub(super) fn prepare(
+    check: &Check,
+    root: Span,
+    entry: Option<usize>,
+    optimizations: Optimizations,
+) -> Result<Program<'_>, Diagnostic> {
+    let root_allocator = check
+        .project
+        .default_allocator_mode()
+        .unwrap_or(AllocatorMode::Heap);
+    let slot_provider = check.project.slot_provider();
+    let ordinary_allocator = slot_provider.map_or(AllocatorMode::Heap, AllocatorMode::SlotProvider);
+    let mut slot_providers = BTreeSet::new();
+    let mut instances = HashMap::<Instance, usize>::new();
+    let mut runtime_type_parameters = HashMap::<usize, Vec<bool>>::new();
+    let mut pending = Vec::new();
+    let mut originals = vec![false; check.functions.len()];
+    if let Some(entry) = entry {
+        check_assumption_closure(check, entry)?;
+        pending.push((
+            entry,
+            Instance {
+                template: entry,
+                types: Vec::new(),
+                allocator: root_allocator,
+            },
+        ));
+        originals[entry] = true;
+    }
+    if let Some(selector) = slot_provider {
+        slot_providers.insert(selector);
+        if !std::mem::replace(&mut originals[selector], true) {
+            pending.push((
+                selector,
+                Instance {
+                    template: selector,
+                    types: Vec::new(),
+                    allocator: ordinary_allocator,
+                },
+            ));
+        }
+    }
+    for function in &check.functions {
+        if ffi_export(&function.signature)
+            && (entry.is_some()
+                || check
+                    .project
+                    .is_entry_package(check.project.functions[function.id].module))
+            && !std::mem::replace(&mut originals[function.id], true)
+        {
+            check_assumption_closure(check, function.id)?;
+            pending.push((
+                function.id,
+                Instance {
+                    template: function.id,
+                    types: Vec::new(),
+                    allocator: ordinary_allocator,
+                },
+            ));
+        }
+    }
+    let mut external_symbols = BTreeMap::new();
+    let mut origins = HashMap::new();
+    let mut functions = Vec::new();
+    let mut statics = BTreeMap::new();
+    let mut trait_tables = BTreeMap::new();
+    let mut inline_trait_payloads = Vec::new();
+    let mut slot_payloads: Vec<(Type, Span)> = Vec::new();
+    let mut slot_arrays: Vec<(Type, usize, Span)> = Vec::new();
+    let mut trait_witnesses = HashMap::<usize, Option<Vec<usize>>>::new();
+    let mut uses_dynamic_dispatch = Vec::new();
+    let mut inline = Vec::new();
+    let mut forwarders = HashMap::new();
+    let mut value_wrappers = HashMap::new();
+    let mut promoted_storage = 0;
+    let mut shared_count_pairs_elided = 0;
+    let mut index = 0;
+    while index < pending.len() {
+        let (id, instance) = pending[index].clone();
+        index += 1;
+        let original = &check.functions[instance.template];
+        require_assumptions(check, original)?;
+        let export = ffi_export(&original.signature);
+        let import = explicit_extern(&original.signature);
+        if export || import {
+            let symbol = ffi_link_name(&original.signature);
+            if compiler_symbol(symbol) || export && runtime_symbol(symbol) {
+                return Err(unsupported(
+                    original.signature.declaration,
+                    "FFI symbol conflicts with a compiler-generated or runtime identifier",
+                ));
+            }
+            if let Some(previous) = external_symbols.insert(symbol, original.signature.declaration)
+            {
+                let mut error = unsupported(
+                    original.signature.declaration,
+                    format!("FFI symbol '{symbol}' has more than one declaration"),
+                );
+                error.related.push(crate::diag::Related {
+                    span: previous,
+                    message: "Other FFI declaration".into(),
+                });
+                return Err(error);
+            }
+        }
+        if import {
+            let mut declaration = (**original).clone();
+            optimizer::erase_signature(&mut declaration.signature);
+            functions.push(Arc::new(declaration));
+            continue;
+        }
+        if original.signature.foreign.is_some()
+            || original.blocks.is_empty()
+            || check.project.functions[instance.template].function.kind
+                != crate::syntax::FunctionKind::Runtime
+            || original.signature.type_params != instance.types.len()
+        {
+            return Err(unsupported(
+                original.signature.declaration,
+                "function has no supported concrete native body",
+            ));
+        }
+        let mut function = (**original).clone();
+        if !instance.types.is_empty() {
+            instantiate(&mut function, &instance.types);
+        }
+        if id != instance.template {
+            function.id = id;
+            origins.insert(id, instance.template);
+        }
+        devirtualize_locals(check, &mut function, &mut forwarders)?;
+        let summary = &check.summaries[instance.template];
+        let strict = summary.status == super::VerificationStatus::Verified
+            && !summary.assumes_allocation_success
+            && !summary.assumes_foreign_contracts;
+        if strict {
+            shared_count_pairs_elided += shared::legalize_shared(&mut function);
+        }
+        promoted_storage += optimizer::optimize(
+            &mut function,
+            check.proven_branches(instance.template),
+            strict && optimizations.storage_elision,
+        );
+        let mut dynamic_dispatch = false;
+
+        // Only executable operands participate. Erased contracts and dead CFG
+        // edges never introduce machine-code dependencies.
+        for block in &mut function.blocks {
+            let allocator = block.allocator.resolve(instance.allocator);
+            block.allocator = allocator;
+            if let AllocatorMode::SlotProvider(selector) = allocator
+                && slot_providers.insert(selector)
+                && !std::mem::replace(&mut originals[selector], true)
+            {
+                pending.push((
+                    selector,
+                    Instance {
+                        template: selector,
+                        types: Vec::new(),
+                        allocator: ordinary_allocator,
+                    },
+                ));
+            }
+            visit_block_roots(block, &mut |root| {
+                walk_mut(root, &mut |expr| {
+                    inline_value_wrapper(check, expr, &mut value_wrappers);
+                    devirtualize(check, expr, None, &mut forwarders)?;
+                    let (target, mut types, requested) = match &mut expr.kind {
+                        E::Call(target, _, _, types) => (target, std::mem::take(types), allocator),
+                        E::FunctionRef(target) => (target, Vec::new(), ordinary_allocator),
+                        E::Alloc(initializer)
+                            if slot_provider.is_some() && allocator != AllocatorMode::Refuse =>
+                        {
+                            // Verify the concrete payload after specialization too.
+                            if !matches!(allocator, AllocatorMode::SlotProvider(_))
+                                || expr.ty.optional_boxed_payload().is_none()
+                                || crate::layout::value(&initializer.ty).is_none_or(|layout| {
+                                    layout.size > crate::ir::CUSTOM_SLOT_BYTES || layout.align > 16
+                                })
+                            {
+                                return Err(unsupported(
+                                    expr.span,
+                                    "unsupported allocation with a custom slot provider",
+                                ));
+                            }
+                            if !slot_payloads.iter().any(|(ty, _)| *ty == initializer.ty) {
+                                slot_payloads.push((initializer.ty.clone(), expr.span));
+                            }
+                            return Ok(());
+                        }
+                        E::CallIndirect(_, _, AllocationEffect::MayAllocate)
+                            if allocator == AllocatorMode::Refuse =>
+                        {
+                            return Err(unsupported(
+                                expr.span,
+                                "use a direct call so the allocator provider can be selected for this call",
+                            ));
+                        }
+                        E::HeapArray(values) if slot_provider.is_some() && !values.is_empty() => {
+                            return Err(unsupported(
+                                expr.span,
+                                "custom slot storage cannot back owning arrays",
+                            ));
+                        }
+                        E::TryPush(array, _)
+                            if slot_provider.is_some() && allocator != AllocatorMode::Refuse =>
+                        {
+                            let Type::HeapArray(item) = &array.ty else {
+                                return Err(unsupported(
+                                    expr.span,
+                                    "custom growth requires an owning array",
+                                ));
+                            };
+                            let count = crate::layout::value(item)
+                                .filter(|layout| layout.size > 0 && layout.align <= 16)
+                                .map_or(0, |layout| {
+                                    (crate::ir::CUSTOM_SLOT_BYTES / layout.size) as usize
+                                });
+                            if !matches!(allocator, AllocatorMode::SlotProvider(_))
+                                || !item.heap_payload()
+                                || count == 0
+                            {
+                                return Err(unsupported(
+                                    expr.span,
+                                    "custom slot storage needs self-contained bounded array elements",
+                                ));
+                            }
+                            if !slot_arrays.iter().any(|(ty, _, _)| *ty == **item) {
+                                slot_arrays.push(((**item).clone(), count, expr.span));
+                            }
+                            return Ok(());
+                        }
+                        E::Push(..) if slot_provider.is_some() => {
+                            return Err(unsupported(
+                                expr.span,
+                                "custom slot array growth must be fallible",
+                            ));
+                        }
+                        E::Shared(..) if slot_provider.is_some() => {
+                            return Err(unsupported(
+                                expr.span,
+                                "custom slot storage cannot back shared ownership",
+                            ));
+                        }
+                        E::Static(definition) => {
+                            statics
+                                .entry(definition.id)
+                                .or_insert_with(|| Arc::clone(definition));
+                            return Ok(());
+                        }
+                        E::CallTrait { .. } => {
+                            dynamic_dispatch = true;
+                            return Ok(());
+                        }
+                        E::PackTraitRef { reference, methods }
+                        | E::PackTraitOwner {
+                            owner: reference,
+                            methods,
+                        }
+                        | E::PackTraitInline {
+                            value: reference,
+                            methods,
+                        } => {
+                            validate_witness(check, &expr.ty, reference, methods, expr.span)?;
+                            let (Type::TraitRef(object)
+                            | Type::TraitOwner(object)
+                            | Type::TraitInline(object)) = &expr.ty
+                            else {
+                                unreachable!("validated witness");
+                            };
+                            trait_witnesses
+                                .entry(object.id)
+                                .and_modify(|only| {
+                                    if only.as_deref() != Some(methods.as_slice()) {
+                                        *only = None;
+                                    }
+                                })
+                                .or_insert_with(|| Some(methods.clone()));
+                            if matches!(expr.ty, Type::TraitInline(_))
+                                && !inline_trait_payloads.contains(&reference.ty)
+                            {
+                                inline_trait_payloads.push(reference.ty.clone());
+                            }
+                            if !trait_tables.contains_key(methods) {
+                                trait_tables
+                                    .insert(methods.clone(), (trait_tables.len(), expr.span));
+                            }
+                            for &target in methods.iter() {
+                                if !std::mem::replace(&mut originals[target], true) {
+                                    pending.push((
+                                        target,
+                                        Instance {
+                                            template: target,
+                                            types: Vec::new(),
+                                            allocator: ordinary_allocator,
+                                        },
+                                    ));
+                                }
+                            }
+                            return Ok(());
+                        }
+                        E::InlineC(block) => {
+                            inline.push((**block).clone());
+                            return Ok(());
+                        }
+                        _ => return Ok(()),
+                    };
+                    let target_signature = &check.functions[*target].signature;
+                    let original_allocator = if Some(*target) == entry {
+                        root_allocator
+                    } else {
+                        ordinary_allocator
+                    };
+                    let selected = if target_signature.allocation == AllocationEffect::MayAllocate
+                        && target_signature.foreign.is_none()
+                    {
+                        requested
+                    } else {
+                        original_allocator
+                    };
+                    if ffi_export(target_signature) && original_allocator != selected {
+                        return Err(unsupported(
+                            expr.span,
+                            "a native export uses one allocator context across all its calls",
+                        ));
+                    }
+                    if types.is_empty() && original_allocator == selected {
+                        if !std::mem::replace(&mut originals[*target], true) {
+                            pending.push((
+                                *target,
+                                Instance {
+                                    template: *target,
+                                    types,
+                                    allocator: selected,
+                                },
+                            ));
+                        }
+                        return Ok(());
+                    }
+                    if types.iter().any(|ty| !generics::supported_argument(ty)) {
+                        return Err(unsupported(
+                            expr.span,
+                            "generic argument has no verified native specialization",
+                        ));
+                    }
+                    if !types.is_empty() {
+                        let used = runtime_type_parameters
+                            .entry(*target)
+                            .or_insert_with(|| body_type_parameters(&check.functions[*target]));
+                        for (ty, used) in types.iter_mut().zip(used) {
+                            if !*used {
+                                *ty = Type::Unit;
+                            }
+                        }
+                    }
+                    let instance = Instance {
+                        template: *target,
+                        types,
+                        allocator: selected,
+                    };
+                    if let Some(id) = instances.get(&instance) {
+                        *target = *id;
+                    } else {
+                        if instances.len() == 16_384 {
+                            return Err(unsupported(
+                                expr.span,
+                                "native generic specialization budget exceeded",
+                            ));
+                        }
+                        let id = check.functions.len() + instances.len();
+                        instances.insert(instance.clone(), id);
+                        pending.push((id, instance));
+                        *target = id;
+                    }
+                    Ok(())
+                })
+            })?;
+        }
+        function.summarize();
+        if dynamic_dispatch {
+            uses_dynamic_dispatch.push(functions.len());
+        }
+        functions.push(Arc::new(function));
+    }
+    for index in uses_dynamic_dispatch {
+        let function = Arc::get_mut(&mut functions[index]).expect("unshared native function");
+        devirtualize_single_witness(check, function, &trait_witnesses);
+    }
+    Ok(Program {
+        check,
+        entry,
+        root,
+        slot_providers,
+        slot_payloads,
+        slot_arrays,
+        functions,
+        statics,
+        trait_tables,
+        inline_trait_payloads,
+        inline,
+        origins,
+        promoted_storage,
+        shared_count_pairs_elided,
+    })
+}
+
+// The verifier and method resolver have already checked every concrete call.
+// Keep a type parameter if it can affect a runtime value, cleanup or callee.
+// An exact variant stores just its payload. Both backends pass private values
+// using their layout, independent of the parent enum's generic identity.
+fn body_type_parameters(function: &Function) -> Vec<bool> {
+    let mut used = vec![false; function.signature.type_params];
+    if function.signature.ffi.is_some() || function.signature.foreign.is_some() {
+        used.fill(true);
+        return used;
+    }
+    let note = |ty: &Type, used: &mut [bool]| type_parameters(ty, true, used);
+    note(&function.signature.ret, &mut used);
+    for local in &function.locals {
+        note(&local.ty, &mut used);
+    }
+    let mut body = function.clone();
+    let result = visit_roots(&mut body, &mut |root| {
+        walk_mut(root, &mut |expr| {
+            note(&expr.ty, &mut used);
+            match &expr.kind {
+                E::Call(_, _, _, arguments) => {
+                    for argument in arguments {
+                        type_parameters(argument, false, &mut used);
+                    }
+                }
+                E::PackTraitRef { reference, .. }
+                | E::PackTraitOwner {
+                    owner: reference, ..
+                }
+                | E::PackTraitInline {
+                    value: reference, ..
+                } => {
+                    // Native witness validation still uses the nominal receiver type.
+                    type_parameters(&reference.ty, false, &mut used);
+                }
+                E::FunctionRef(_) | E::CallIndirect(..) | E::CallTrait { .. } | E::InlineC(_) => {
+                    return Err(());
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    });
+    if result.is_err() {
+        used.fill(true);
+    }
+    used
+}
+
+fn type_parameters(ty: &Type, erase_phantom_variant_arguments: bool, used: &mut [bool]) {
+    let mut note = |ty: &Type| type_parameters(ty, erase_phantom_variant_arguments, used);
+    match ty {
+        Type::TypeParam(id) => used[*id] = true,
+        Type::Record(record) => {
+            if !erase_phantom_variant_arguments || record.enum_variant.is_none() {
+                record.enum_args.iter().for_each(&mut note);
+            }
+            record.fields.iter().for_each(|field| note(&field.ty));
+        }
+        Type::RawPtr { inner, .. }
+        | Type::Ptr { inner, .. }
+        | Type::Inline(inner, _)
+        | Type::SlotMap(inner, _)
+        | Type::Shared(inner, _)
+        | Type::Watch(inner, _)
+        | Type::HeapArray(inner)
+        | Type::DataArray(inner, _)
+        | Type::Slice(inner)
+        | Type::Owner(inner)
+        | Type::Option(inner) => note(inner),
+        Type::Function { params, ret, .. } => {
+            params.iter().for_each(&mut note);
+            note(ret);
+        }
+        Type::TraitRef(object) | Type::TraitOwner(object) | Type::TraitInline(object) => {
+            for method in &object.methods {
+                method.params.iter().for_each(&mut note);
+                note(&method.ret);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn compiler_symbol(symbol: &str) -> bool {
+    symbol == "main"
+        || (cfg!(windows) && symbol.starts_with("__imp_"))
+        // C calls use these names in the same scope as generated locals.
+        || ["hue_f", "hue_s", "hue_t", "v", "t"].iter().any(|prefix| {
+            symbol.strip_prefix(prefix).is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+        || ["hue_c_", "hue_trait_", "hue_data_stack_"]
+            .iter()
+            .any(|prefix| symbol.starts_with(prefix))
+}
+
+fn runtime_symbol(symbol: &str) -> bool {
+    symbol.starts_with("__")
+        || matches!(
+            symbol,
+            "_start"
+                | "_init"
+                | "_fini"
+                | "_exit"
+                | "_cexit"
+                | "_fpreset"
+                | "abort"
+                | "aligned_alloc"
+                | "atexit"
+                | "calloc"
+                | "exit"
+                | "free"
+                | "malloc"
+                | "memcmp"
+                | "memcpy"
+                | "memmove"
+                | "memset"
+                | "realloc"
+                | "strcpy"
+                | "strlen"
+        )
+}
+
+fn devirtualize_single_witness(
+    check: &Check,
+    function: &mut Function,
+    witnesses: &HashMap<usize, Option<Vec<usize>>>,
+) {
+    // All native descriptors originate in a reachable pack. Their witnesses
+    // cannot be replaced through the C ABI or by user writes.
+    visit_roots(function, &mut |root| {
+        walk_mut(root, &mut |expr| {
+            if let E::CallTrait {
+                receiver,
+                slot,
+                args,
+            } = &mut expr.kind
+                && let Type::TraitRef(interface) = &receiver.ty
+                && let Some(Some(methods)) = witnesses.get(&interface.id)
+            {
+                let target = methods[*slot];
+                let receiver_ty = check.functions[target].signature.params[0].ty.clone();
+                let mut operands = Vec::with_capacity(args.len() + 1);
+                operands.push(Expr {
+                    kind: E::TraitOwnerData(receiver.clone()),
+                    ty: receiver_ty,
+                    span: receiver.span,
+                });
+                operands.append(args);
+                expr.kind = E::Call(target, operands, AllocationEffect::Free, Vec::new());
+            }
+            Ok::<_, std::convert::Infallible>(())
+        })
+    })
+    .expect("native witness rewrite is infallible");
+    function.summarize();
+}
+
+fn validate_witness(
+    check: &Check,
+    ty: &Type,
+    source: &Expr,
+    methods: &[usize],
+    span: Span,
+) -> Result<(), Diagnostic> {
+    let (object, payload) = match (ty, &source.ty) {
+        (
+            Type::TraitRef(object),
+            Type::Ptr {
+                mutable: false,
+                inner,
+            },
+        ) => (object, inner.as_ref()),
+        (Type::TraitOwner(object), owner) if owner.boxed_payload().is_some() => {
+            (object, owner.boxed_payload().unwrap())
+        }
+        (Type::TraitInline(object), payload) if payload.inline_trait_payload() => (object, payload),
+        _ => {
+            return Err(unsupported(
+                span,
+                "trait witnesses require a compatible read-only reference or unique owner",
+            ));
+        }
+    };
+    if matches!(payload, Type::Slice(_) | Type::Str | Type::CStr)
+        || methods.len() != object.methods.len()
+    {
+        return Err(unsupported(
+            span,
+            "trait witness has an incompatible native layout",
+        ));
+    }
+    for (&target, method) in methods.iter().zip(&object.methods) {
+        let Some(function) = check.functions.get(target) else {
+            return Err(unsupported(span, "trait witness has no native method"));
+        };
+        let sig = &function.signature;
+        if !check.summaries.get(target).is_some_and(|summary| {
+            summary.status == super::VerificationStatus::Verified
+                && !summary.assumes_foreign_contracts
+                && !summary.assumes_allocation_success
+        }) || sig.foreign.is_some()
+            || sig.type_params != 0
+            || sig.allocation != AllocationEffect::Free
+            || sig
+                .params
+                .first()
+                .is_none_or(|param| {
+                    !matches!(&param.ty, Type::Ptr { mutable: false, inner } if inner.as_ref() == payload)
+                })
+            || !sig
+                .params
+                .iter()
+                .skip(1)
+                .map(|param| &param.ty)
+                .eq(method.params.iter())
+            || sig.ret != method.ret
+        {
+            return Err(unsupported(
+                span,
+                "trait witness needs a verified native method with the exact object signature",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Dispatch {
+    TraitSlot(usize),
+    Forward(usize),
+}
+
+fn dispatch_operands(expr: &Expr) -> Option<(&Expr, Dispatch, &[Expr])> {
+    match &expr.kind {
+        E::CallTrait {
+            receiver,
+            slot,
+            args,
+        } => Some((receiver, Dispatch::TraitSlot(*slot), args)),
+        E::Call(callee, args, AllocationEffect::Free, types) if types.is_empty() => {
+            let (receiver, args) = args.split_first()?;
+            matches!(receiver.ty, Type::TraitRef(_)).then_some((
+                receiver,
+                Dispatch::Forward(*callee),
+                args,
+            ))
+        }
+        _ => None,
+    }
+}
+
+// The memo borrows verified bodies. Most calls never enter it, and repeated
+// calls to the same forwarding function only inspect its body once.
+type Forwarders<'a> = HashMap<usize, Option<(Dispatch, &'a [Expr])>>;
+
+fn transparent_body(check: &Check, id: usize) -> Option<(&Signature, &Expr)> {
+    let function = check.functions.get(id)?;
+    let signature = &function.signature;
+    let summary = check.summaries.get(id)?;
+    if signature.type_params != 0
+        || signature.foreign.is_some()
+        || signature.allocation != AllocationEffect::Free
+        || check.project.functions[id].function.kind != crate::syntax::FunctionKind::Runtime
+        || summary.status != super::VerificationStatus::Verified
+        || summary.assumes_foreign_contracts
+        || summary.assumes_allocation_success
+    {
+        return None;
+    }
+    let block = function.blocks.first()?;
+    let Terminator::Return(returned) = &block.end else {
+        return None;
+    };
+    let mut body = None;
+    for instruction in &block.instructions {
+        let candidate = match &instruction.kind {
+            I::Assert(_)
+            | I::AssertProof(_)
+            | I::AssertMethodCoverage(_)
+            | I::ApplyContract { .. } => continue,
+            I::End(local) if function.locals[*local].ty.is_copy() => continue,
+            I::Live(local, Some(value))
+                if *local >= signature.params.len()
+                    && matches!(returned.kind, E::Local(id) if *local == id) =>
+            {
+                value
+            }
+            I::Eval(value) if matches!(returned.kind, E::Unit) => value,
+            _ => return None,
+        };
+        if body.replace(candidate).is_some() {
+            return None;
+        }
+    }
+    let body = body.unwrap_or(returned);
+    (body.ty == signature.ret).then_some((signature, body))
+}
+
+fn forwarding_body(check: &Check, id: usize) -> Option<(Dispatch, &[Expr])> {
+    let (signature, body) = transparent_body(check, id)?;
+    let first = signature.params.first()?;
+    if !matches!(first.ty, Type::TraitRef(_)) {
+        return None;
+    }
+    let (receiver, dispatch, args) = dispatch_operands(body)?;
+    if !matches!(receiver.kind, E::Local(0)) || receiver.ty != first.ty {
+        return None;
+    }
+    // Preserve the order and evaluation count of every supplied operand.
+    // Literal arguments may be added because evaluating them has no effects.
+    let mut next = 1;
+    for arg in args {
+        match arg.kind {
+            E::Int(_) | E::Bool(_) | E::Char(_) | E::Unit => {}
+            E::Local(id) if id == next => next += 1,
+            _ => return None,
+        }
+    }
+    (next == signature.params.len()).then_some((dispatch, args))
+}
+
+#[derive(Clone, Copy)]
+enum ValueWrapper {
+    Identity,
+    Forward(usize),
+}
+
+fn value_wrapper(check: &Check, id: usize) -> Option<ValueWrapper> {
+    let (signature, body) = transparent_body(check, id)?;
+    if !signature.params.iter().all(|param| param.ty.is_copy()) || !signature.ret.is_copy() {
+        return None;
+    }
+    match &body.kind {
+        E::Local(0) if matches!(signature.params.as_slice(), [param] if param.ty == body.ty) => {
+            Some(ValueWrapper::Identity)
+        }
+        E::Call(target, args, AllocationEffect::Free, types)
+            if types.is_empty()
+                && *target != id
+                && args.len() == signature.params.len()
+                && args.iter().zip(&signature.params).enumerate().all(
+                    |(index, (argument, param))| {
+                        argument.ty == param.ty
+                            && matches!(argument.kind, E::Local(local) if local == index)
+                    },
+                ) =>
+        {
+            Some(ValueWrapper::Forward(*target))
+        }
+        _ => None,
+    }
+}
+
+fn inline_value_wrapper(
+    check: &Check,
+    expr: &mut Expr,
+    wrappers: &mut HashMap<usize, Option<ValueWrapper>>,
+) {
+    // Direct calls keep the original operands and their evaluation order.
+    // Calls through a function value keep its independently emitted identity.
+    for _ in 0..8 {
+        let E::Call(target, args, AllocationEffect::Free, types) = &mut expr.kind else {
+            return;
+        };
+        if !types.is_empty() {
+            return;
+        }
+        match *wrappers
+            .entry(*target)
+            .or_insert_with(|| value_wrapper(check, *target))
+        {
+            Some(ValueWrapper::Identity) => {
+                expr.kind = args.pop().expect("identity call has one operand").kind;
+            }
+            Some(ValueWrapper::Forward(next)) => *target = next,
+            None => return,
+        }
+    }
+}
+
+fn forwarded_slot<'a>(
+    check: &'a Check,
+    mut callee: usize,
+    operands: &[Expr],
+    forwarders: &mut Forwarders<'a>,
+) -> Option<(usize, Vec<Expr>)> {
+    let mut actuals = None;
+    // Bound recursive or unusually deep forwarding chains, retaining their
+    // ordinary call if a directly reachable dispatch slot cannot be found.
+    for _ in 0..8 {
+        let (dispatch, args) = (*forwarders
+            .entry(callee)
+            .or_insert_with(|| forwarding_body(check, callee)))?;
+        let previous = actuals.take().unwrap_or_else(|| operands.to_vec());
+        let mut previous = previous.into_iter();
+        let mut expanded = Vec::with_capacity(args.len());
+        for arg in args {
+            expanded.push(if matches!(arg.kind, E::Local(_)) {
+                previous.next()?
+            } else {
+                arg.clone()
+            });
+        }
+        match dispatch {
+            Dispatch::TraitSlot(slot) => return Some((slot, expanded)),
+            Dispatch::Forward(next) => {
+                callee = next;
+                actuals = Some(expanded);
+            }
+        }
+    }
+    None
+}
+
+fn concrete_witness<'a>(
+    receiver: &'a Expr,
+    known: Option<&'a HashMap<usize, Expr>>,
+) -> Option<(Cow<'a, Expr>, &'a [usize])> {
+    let packed = match &receiver.kind {
+        E::Local(local) => known?.get(local)?,
+        E::BorrowTraitOwner(owner) | E::BorrowTraitInline(owner) => {
+            let E::Local(local) = owner.kind else {
+                return None;
+            };
+            let (payload, methods) = match &known?.get(&local)?.kind {
+                E::PackTraitOwner {
+                    owner: source,
+                    methods,
+                } => (source.ty.boxed_payload()?, methods),
+                E::PackTraitInline { value, methods } => (&value.ty, methods),
+                _ => return None,
+            };
+            // Borrow the current owner at the original receiver evaluation
+            // point. A previously saved descriptor can outlive this binding
+            // after a move, so never reconstruct one from a former owner.
+            let address = Expr {
+                kind: E::TraitOwnerData(owner.clone()),
+                ty: Type::Ptr {
+                    mutable: false,
+                    inner: Box::new(payload.clone()),
+                },
+                span: receiver.span,
+            };
+            return Some((Cow::Owned(address), methods));
+        }
+        _ => receiver,
+    };
+    match &packed.kind {
+        E::PackTraitRef { reference, methods } => Some((Cow::Borrowed(reference), methods)),
+        _ => None,
+    }
+}
+
+fn devirtualize<'a>(
+    check: &'a Check,
+    expr: &mut Expr,
+    known: Option<&HashMap<usize, Expr>>,
+    forwarders: &mut Forwarders<'a>,
+) -> Result<(), Diagnostic> {
+    let Some((receiver, dispatch, args)) = dispatch_operands(expr) else {
+        return Ok(());
+    };
+    let Some((reference, methods)) = concrete_witness(receiver, known) else {
+        return Ok(());
+    };
+    let (slot, args) = match dispatch {
+        Dispatch::TraitSlot(slot) => (slot, Cow::Borrowed(args)),
+        Dispatch::Forward(callee) => {
+            let Some((slot, args)) = forwarded_slot(check, callee, args, forwarders) else {
+                return Ok(());
+            };
+            (slot, Cow::Owned(args))
+        }
+    };
+    let validation = trait_call_method(&expr.ty, expr.span, receiver, slot, &args)
+        .and_then(|_| validate_witness(check, &receiver.ty, &reference, methods, receiver.span));
+    if let Err(error) = validation {
+        // The local pass runs before dead blocks are removed. Leave rejected
+        // candidates alone so only reachable native operations are validated.
+        return if known.is_some() { Ok(()) } else { Err(error) };
+    }
+    let Some(&target) = methods.get(slot) else {
+        return Err(unsupported(
+            expr.span,
+            "trait dispatch has no method at this slot",
+        ));
+    };
+    let mut operands = Vec::with_capacity(args.len() + 1);
+    operands.push(reference.into_owned());
+    match args {
+        Cow::Borrowed(args) => operands.extend_from_slice(args),
+        Cow::Owned(args) => operands.extend(args),
+    }
+    expr.kind = E::Call(target, operands, AllocationEffect::Free, Vec::new());
+    Ok(())
+}
+
+fn devirtualize_locals<'a>(
+    check: &'a Check,
+    function: &mut Function,
+    forwarders: &mut Forwarders<'a>,
+) -> Result<(), Diagnostic> {
+    if !function
+        .locals
+        .iter()
+        .any(|local| local.ty.contains_trait_handle())
+    {
+        return Ok(());
+    }
+    for block in &mut function.blocks {
+        let mut known = HashMap::new();
+        for instruction in &mut block.instructions {
+            visit_instruction_roots(instruction, &mut |root| {
+                walk_mut(root, &mut |expr| {
+                    devirtualize(check, expr, Some(&known), forwarders)
+                })
+            })?;
+            match &instruction.kind {
+                I::Live(id, Some(pack)) if !function.locals[*id].mutable => {
+                    match &pack.kind {
+                        E::PackTraitRef { reference, .. }
+                            if matches!(&reference.kind, E::Borrow { raw: false, mutable: false, place }
+                            if matches!(place.kind, E::Local(_))) =>
+                        {
+                            // Taking the address again has no observable effect.
+                            known.insert(*id, pack.clone());
+                        }
+                        E::PackTraitOwner { .. } | E::PackTraitInline { .. } => {
+                            known.insert(*id, pack.clone());
+                        }
+                        E::Local(source)
+                            if matches!(pack.ty, Type::TraitOwner(_) | Type::TraitInline(_)) =>
+                        {
+                            if let Some(pack) = known.remove(source) {
+                                known.insert(*id, pack);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                I::End(id) => {
+                    known.remove(id);
+                }
+                _ => {}
+            }
+        }
+        visit_terminator_roots(&mut block.end, &mut |root| {
+            walk_mut(root, &mut |expr| {
+                devirtualize(check, expr, Some(&known), forwarders)
+            })
+        })?;
+    }
+    Ok(())
+}
+
+fn instantiate(function: &mut Function, arguments: &[Type]) {
+    let substitute = |ty: &Type| {
+        generics::substitute(ty, &|id| arguments.get(id).cloned())
+            .expect("verified type arguments cover all parameters")
+    };
+    for local in &mut function.locals {
+        local.ty = substitute(&local.ty);
+    }
+    for local in &mut function.signature.params {
+        local.ty = substitute(&local.ty);
+    }
+    function.signature.ret = substitute(&function.signature.ret);
+    function.signature.type_params = 0;
+    visit_roots(function, &mut |root| {
+        walk_mut(root, &mut |expr| {
+            expr.ty = substitute(&expr.ty);
+            if let E::Call(_, _, _, types) = &mut expr.kind {
+                for ty in types {
+                    *ty = substitute(ty);
+                }
+            }
+            Ok::<_, std::convert::Infallible>(())
+        })
+    })
+    .unwrap();
+}
+
+macro_rules! children {
+    ($kind:expr, $visit:ident) => {
+        match $kind {
+            E::Some(value)
+            | E::Field(value, _)
+            | E::Alloc(value)
+            | E::Deref(value)
+            | E::Neg(value)
+            | E::IntCast(value)
+            | E::Not(value)
+            | E::Len(value)
+            | E::DataCapacity(value)
+            | E::DataPop(value)
+            | E::RawIsNull(value)
+            | E::Inner(value)
+            | E::Slice(value)
+            | E::PackTraitRef {
+                reference: value, ..
+            }
+            | E::PackTraitOwner { owner: value, .. }
+            | E::PackTraitInline { value, .. }
+            | E::BorrowTraitInline(value)
+            | E::BorrowTraitOwner(value)
+            | E::TraitOwnerData(value)
+            | E::Borrow { place: value, .. }
+            | E::RawToRef { pointer: value, .. }
+            | E::Shared(_, value) => $visit(value)?,
+            E::Binary(_, left, right)
+            | E::ArithmeticFits(_, left, right)
+            | E::IntBits(_, left, right)
+            | E::DataPush {
+                array: left,
+                item: right,
+                ..
+            }
+            | E::Push(left, right)
+            | E::TryPush(left, right)
+            | E::PushWithinCapacity(left, right)
+            | E::Index(left, right)
+            | E::RawInit {
+                pointer: left,
+                value: right,
+            } => {
+                $visit(left)?;
+                $visit(right)?;
+            }
+            E::Subslice { base, start, end } => {
+                $visit(base)?;
+                $visit(start)?;
+                $visit(end)?;
+            }
+            E::Record(fields) => {
+                for (_, value) in fields {
+                    $visit(value)?;
+                }
+            }
+            E::Array(values)
+            | E::HeapArray(values)
+            | E::DataArray(values)
+            | E::Call(_, values, ..)
+            | E::Slots(_, values)
+            | E::MemoryPredicate(_, values) => {
+                for value in values {
+                    $visit(value)?;
+                }
+            }
+            E::InlineC(block) => {
+                for value in block.arguments.iter_mut() {
+                    $visit(value)?;
+                }
+            }
+            E::CallIndirect(target, values, _) => {
+                $visit(target)?;
+                for value in values {
+                    $visit(value)?;
+                }
+            }
+            E::CallTrait { receiver, args, .. } => {
+                $visit(receiver)?;
+                for value in args {
+                    $visit(value)?;
+                }
+            }
+            _ => {}
+        }
+    };
+}
+
+pub(super) fn children_mut<T>(
+    expr: &mut Expr,
+    mut visit: impl FnMut(&mut Expr) -> Result<(), T>,
+) -> Result<(), T> {
+    children!(&mut expr.kind, visit);
+    Ok(())
+}
+
+pub(super) fn walk_mut<T>(
+    expr: &mut Expr,
+    visit: &mut impl FnMut(&mut Expr) -> Result<(), T>,
+) -> Result<(), T> {
+    visit(expr)?;
+    children_mut(expr, |child| walk_mut(child, visit))
+}
+
+pub(super) fn visit_roots<T>(
+    function: &mut Function,
+    visit: &mut impl FnMut(&mut Expr) -> Result<(), T>,
+) -> Result<(), T> {
+    for block in &mut function.blocks {
+        visit_block_roots(block, visit)?;
+    }
+    Ok(())
+}
+
+pub(super) fn visit_block_roots<T>(
+    block: &mut Block,
+    visit: &mut impl FnMut(&mut Expr) -> Result<(), T>,
+) -> Result<(), T> {
+    for instruction in &mut block.instructions {
+        visit_instruction_roots(instruction, visit)?;
+    }
+    visit_terminator_roots(&mut block.end, visit)
+}
+
+fn visit_instruction_roots<T>(
+    instruction: &mut crate::ir::Instr,
+    visit: &mut impl FnMut(&mut Expr) -> Result<(), T>,
+) -> Result<(), T> {
+    match &mut instruction.kind {
+        I::Live(_, Some(value)) | I::Eval(value) | I::Destroy(value) => visit(value)?,
+        I::Store { place, value, .. } => {
+            visit(place)?;
+            visit(value)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn visit_terminator_roots<T>(
+    terminator: &mut Terminator,
+    visit: &mut impl FnMut(&mut Expr) -> Result<(), T>,
+) -> Result<(), T> {
+    match terminator {
+        Terminator::Branch { condition, .. } | Terminator::Return(condition) => visit(condition)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) fn reach(blocks: &[Block]) -> Vec<bool> {
+    let mut seen = vec![false; blocks.len()];
+    let mut pending = vec![0];
+    while let Some(id) = pending.pop() {
+        if std::mem::replace(&mut seen[id], true) {
+            continue;
+        }
+        match &blocks[id].end {
+            Terminator::Goto(next) => pending.push(*next),
+            Terminator::Branch { condition, yes, no } => match condition.kind {
+                E::Bool(true) => pending.push(*yes),
+                E::Bool(false) => pending.push(*no),
+                _ => pending.extend([*no, *yes]),
+            },
+            _ => {}
+        }
+    }
+    seen
+}

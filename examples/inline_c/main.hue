@@ -1,0 +1,75 @@
+use C "vendor/image.c";
+use C "vendor/image.h";
+
+#abi[C]
+struct Image {
+    width: i32,
+    height: i32,
+}
+
+#abi[C]
+struct Color {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+contract ValidImage(img: ^Image) {
+    Readable(img, 1) && (*img).width > 0
+}
+
+trusted ffi fn image_width(img: ^Image) -> i32
+    req: [ValidImage(img)]
+    effects: [Read(img)];
+
+trusted C {
+    static uint32_t add_bias(uint32_t n) {
+        return n + HUE_IMAGE_BIAS;
+    }
+}
+
+fn mix(x: u32) -> u32 {
+    trusted C(x) -> u32 effects: [] {
+        return x ^ (x >> 16);
+    }
+}
+
+fn luminance(x: u8) -> u32 ens: [result <= 255] {
+    return trusted C(x) -> u32
+        ens: [result <= 255]
+        effects: []
+    {
+        return (uint32_t)x;
+    };
+}
+
+fn clear_color(color: &mut Color) {
+    trusted C(color) effects: [Write(color)] {
+        color->r = 0;
+        color->g = 0;
+        color->b = 0;
+    }
+}
+
+fn round_trip(x: f64) -> f64 {
+    trusted C(x) -> f64 effects: [] {
+        return x;
+    }
+}
+
+fn main() -> i32 {
+    let image = Image { width: 17, height: 4 };
+    let width = image_width(^image);
+    let mut color = Color { r: 7, g: 9, b: 11, a: 255 };
+    clear_color(&mut color);
+    let level = luminance(91);
+    let x: u32 = 1;
+    let biased = trusted C(x) -> u32 effects: [] { return add_bias(x); };
+    let half = trusted C() -> f64 effects: [] { return 0.5; };
+    let half = round_trip(half);
+    let float_ok = trusted C(half) -> i32 effects: [] { return half == 0.5; };
+    if width == 17 && color.r == 0 && color.g == 0 && color.b == 0 && color.a == 255 &&
+        level == 91 && biased == 6 && mix(65536) == 65537 && float_ok == 1
+    { 0 } else { 1 }
+}

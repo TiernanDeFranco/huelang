@@ -1,0 +1,47 @@
+fn main() -> i32 {
+    let mut world = scene::new();
+    let root = scene::spawn(&mut world, 0, None, 30);
+    if root == None {
+        return 1;
+    }
+    let root_key = root.inner();
+
+    let child = scene::spawn(&mut world, 1, root_key, 12);
+    if child == None {
+        return 2;
+    }
+    let child_key = child.inner();
+    let linked = scene::parent_of(&world, child_key);
+    if linked == None {
+        return 3;
+    }
+    let linked_node = linked.inner();
+    if linked_node.position != 30 { return 3; }
+
+    if !scene::despawn(&mut world, root_key) {
+        return 4;
+    }
+    if scene::spawn(&mut world, 0, None, 99) == None {
+        return 5;
+    }
+    // Reusing slot 0 must not reconnect the child to a different node.
+    if scene::lookup(&world, root_key) != None {
+        return 6;
+    }
+    if scene::parent_of(&world, child_key) != None {
+        return 7;
+    }
+    let remaining = scene::lookup(&world, child_key);
+    if remaining == None {
+        return 8;
+    }
+    let remaining_node = remaining.inner();
+    if remaining_node.position != 12 { return 8; }
+    if scene::spawn(&mut world, 1, None, 18) != None {
+        return 9;
+    }
+    if scene::spawn(&mut world, 4, None, 18) != None {
+        return 10;
+    }
+    0
+}

@@ -1,0 +1,12 @@
+fn fill(items: &mut [i32], value: i32)
+    ens: [for j in 0..items.len() { items[j] == value }]
+{
+    let mut i: usize = 0;
+    while i < items.len() inv: [
+        i <= items.len() &&
+        for j in 0..i { items[j] == value }
+    ] {
+        items[i] = value;
+        i += 1;
+    }
+}

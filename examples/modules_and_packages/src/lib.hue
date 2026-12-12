@@ -1,0 +1,6 @@
+use geometry::lib::{Vec2, unit_vector as unit};
+
+export fn score() -> i32 ens: [result == 1] {
+    let point: Vec2 = unit();
+    point.x
+}

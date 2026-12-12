@@ -1,0 +1,9 @@
+use std::collections::SlotMap;
+
+fn moved() {
+    let mut items: SlotMap<i32; 2> = SlotMap::new();
+    let key = items.try_insert(1).inner();
+    let view = &items;
+    let transferred = items;
+    (*view).get(key);
+}

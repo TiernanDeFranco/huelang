@@ -1,0 +1,4 @@
+fn out_of_bounds() -> i32 {
+    let items = [1, 2, 3];
+    items[3]
+}

@@ -1,0 +1,26 @@
+fn double(n: i32) -> i32
+    req: [n >= -1073741824 && n <= 1073741823]
+{
+    n * 2
+}
+
+fn known() -> i32 ens: [result == 32] {
+    #double[16]
+}
+
+fn counted() -> i32 ens: [result == 33] {
+    #{
+        let mut n = 0;
+        while n < 16 { n += 1; }
+        double(n) + 1
+    }
+}
+
+fn pick(input: bool) -> Option<i32> {
+    if input { return 22; }
+    None
+}
+
+fn compile_time_absence() -> Option<i32> ens: [result == None] {
+    #pick[false]
+}

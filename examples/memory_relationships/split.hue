@@ -1,0 +1,25 @@
+fn mark(left: &mut [i32], right: &mut [i32])
+    req: [left.len() > 0, right.len() > 0]
+    req: [Disjoint(left, left.len(), right, right.len())]
+{
+    left[left.len() - 1] = 10;
+    right[0] = 20;
+}
+
+fn boundary(items: &mut [i32], split: usize) -> bool {
+    if split == 0 { return false; }
+    if split >= items.len() { return false; }
+    // The split is a runtime value. The windows can touch but not overlap.
+    let left = items[0..split];
+    let right = items[split..items.len()];
+    mark(left, right);
+    true
+}
+
+fn main() -> i32 {
+    let mut items = [1, 2, 3, 4];
+    if boundary(&mut items, 0) { return 1; }
+    if boundary(&mut items, 4) { return 2; }
+    if !boundary(&mut items, 2) { return 3; }
+    if items[0] == 1 && items[1] == 10 && items[2] == 20 && items[3] == 4 { 0 } else { 4 }
+}

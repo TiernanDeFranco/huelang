@@ -1,0 +1,39 @@
+trait Shape {
+    fn measure(self: &Self) -> i32;
+}
+
+struct Circle { radius: i32 }
+#align[16]
+struct Rectangle { width: i32 }
+
+impl Shape for Circle {
+    fn measure(self: &Circle) -> i32 { (*self).radius }
+}
+
+impl Shape for Rectangle {
+    fn measure(self: &Rectangle) -> i32 { (*self).width }
+}
+
+fn measure(shape: &Shape) -> i32 {
+    shape.measure()
+}
+
+@fn main() -> i32 {
+    let first = try_alloc@(Circle { radius: 12 });
+    if first == None { return 10; }
+    let owned: @Shape = first.inner();
+    let moved = owned;
+    if measure(&*moved) != 12 { return 1; }
+    if measure(&*moved) == 12 {
+        ~moved;
+    } else {
+        return 2;
+    }
+
+    let second = try_alloc@(Rectangle { width: 21 });
+    if second == None { return 11; }
+    let owned: @Shape = second.inner();
+    let reference: &Shape = &*owned;
+    if reference.measure() != 21 { return 3; }
+    0
+}

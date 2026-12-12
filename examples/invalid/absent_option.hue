@@ -1,0 +1,3 @@
+fn extract(result: Option<i32>) -> i32 {
+    return result.inner();
+}

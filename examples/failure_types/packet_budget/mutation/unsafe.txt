@@ -1,0 +1,12 @@
+// assert-fail: HUE-PKG002
+// Why: the nonallocating export reaches heap_checksum, which allocates scratch.
+@fn heap_checksum(sequence: u8, payload: u8) -> u16 {
+    let scratch = try_alloc@(u16(sequence) + u16(payload) + 1);
+    if scratch == None { return 0; }
+    let owned = scratch.inner();
+    *owned
+}
+
+export fn frame_checksum(sequence: u8, payload: u8) -> u16 {
+    heap_checksum@(sequence, payload)
+}

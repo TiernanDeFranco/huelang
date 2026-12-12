@@ -1,0 +1,19 @@
+// Running this file checks the diagnostic; it does not run the bad code.
+#assert_fail["HUE-M003": {
+    @fn main() -> i32 {
+        let mut readings: @[i32] = @[];
+        if !readings.try_push@(10) { return 1; };
+        if !readings.try_push@(20) { return 1; };
+        if !readings.try_push@(30) { return 1; };
+        if !readings.try_push@(40) { return 1; };
+        let first_four = readings[0..4];
+        let cached_view = first_four;
+
+        if readings.try_push@(50) {
+            // why: successful growth can replace the backing storage. Copying
+            // the slice descriptor does not extend the old storage's lifetime.
+            return cached_view[0];
+        };
+        0
+    }
+}]

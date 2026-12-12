@@ -1,0 +1,19 @@
+use dep::score::lib::b;
+
+fn advance(a: i32) -> i32
+    req: [a < 10]
+    ens: [result == a + 1]
+{
+    b(a)
+}
+
+fn checked_input(a: i32) -> i32 {
+    if a >= 10 { return -1; }
+    let next = advance(a);
+    #assert[next == a + 1];
+    next
+}
+
+fn main() -> i32 {
+    if checked_input(9) == 10 && checked_input(12) == -1 { 0 } else { 1 }
+}

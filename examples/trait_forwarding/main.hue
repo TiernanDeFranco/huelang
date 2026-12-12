@@ -1,0 +1,58 @@
+use adapter_a as A;
+use model::Score;
+use impl A::Score for model::Tile;
+
+fn first(state: &mut i8) -> i8 {
+    if *state == 0 {
+        *state = 1;
+    } else {
+        *state = -1;
+    }
+    return *state;
+}
+
+fn second(state: &mut i8) -> i8 {
+    if *state == 1 {
+        *state = 2;
+    } else {
+        *state = -1;
+    }
+    return *state;
+}
+
+// The compiler sees the packed witness and can call adapter_a directly.
+fn known_direct() -> i8 {
+    let value = model::Tile { value: 42 };
+    let mut state: i8 = 0;
+    let score = consumer::forward(&value, first(&mut state), second(&mut state));
+    if state == 2 { score } else { -1 }
+}
+
+fn known_named() -> i8 {
+    let value = model::Tile { value: 42 };
+    let descriptor: &Score = &value;
+    consumer::read(descriptor, 1, 2)
+}
+
+// Reordering arguments in the callee keeps the ordinary call.
+fn reordered() -> i8 {
+    let value = model::Tile { value: 42 };
+    consumer::swap(&value, 1, 2)
+}
+
+// Indexed descriptors retain the witness that was captured at construction.
+fn indirect(items: &[&Score], index: usize) -> i8
+    req: [index < items.len()]
+{
+    consumer::forward(items[index], 1, 2)
+}
+
+fn main() -> i32 {
+    let value = model::Tile { value: 42 };
+    let descriptor: &Score = &value;
+    let items = [descriptor];
+    if known_direct() != 42 || known_named() != 42 { return 1; }
+    if reordered() != -1 || indirect(&items, 0) != 42 { return 2; }
+    if consumer::default_score() != 9 { return 3; }
+    return 0;
+}

@@ -1,0 +1,5 @@
+macro ambiguous {
+    ($ty: type) => { 1 }
+    ($name: ident) => { 2 }
+}
+fn invalid() -> i32 { #ambiguous[Player] }

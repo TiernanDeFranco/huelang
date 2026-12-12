@@ -1,0 +1,4 @@
+name = "ape_huelib"
+
+[dependencies]
+score = { path = "score.huelib" }

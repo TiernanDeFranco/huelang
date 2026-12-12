@@ -1,0 +1,22 @@
+use rules::lib::ReadAs as SensorRead;
+use model::lib::Sensor as Device;
+use model::lib as hardware;
+
+impl rules::lib::ReadAs<i32> for Device {
+    fn read(&self, channel: usize) -> i32 {
+        (*self).levels[channel]
+    }
+}
+
+impl SensorRead<bool> for hardware::Sensor {
+    fn read(&self, channel: usize) -> bool {
+        (*self).levels[channel] > 0
+    }
+}
+
+fn main() -> bool {
+    let sensor = Device { levels: [12, 28] };
+    let reading = rules::lib::read_channel(&sensor, 1);
+    let active = SensorRead::<bool>::Device::read(&sensor, 1);
+    reading > 0 && active
+}

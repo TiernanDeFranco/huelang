@@ -1,0 +1,46 @@
+struct Player {
+    hp: i32,
+    max_hp: i32,
+}
+
+contract ValidPlayer(player: &Player) {
+    (*player).hp <= (*player).max_hp
+}
+
+fn inspect(player: &Player) -> i32
+{
+    (*player).hp
+}
+
+fn initialize(p: ^mut Player, value: Player)
+    req: [Writable(p, 1), Uninitialized(p, 1)]
+    ens: [Initialized(p, 1)]
+{
+    init(p, value);
+}
+
+fn read_through_raw(player: ^Player) -> i32
+    req: [Readable(player, 1)]
+{
+    inspect(player.as_ref())
+}
+
+fn main() -> i32 {
+    let mut player: Player;
+    let address = ^mut player;
+    initialize(address, Player { hp: 10, max_hp: 100 });
+    #assert[Initialized(address, 1)];
+
+    let first = address.as_mut();
+    let second = address.as_mut();
+    (*first).hp = 20;
+    #assert[(*second).hp == 20];
+    (*second).hp = 30;
+    (*second).max_hp = 100;
+    #assert[(*first).hp == 30];
+    let view = address.as_ref();
+    #assert[ValidPlayer(view)];
+
+    let hp = read_through_raw(^player);
+    if hp == 30 { 0 } else { 1 }
+}

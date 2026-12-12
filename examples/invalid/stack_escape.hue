@@ -1,0 +1,4 @@
+fn expired() -> &i32 {
+    let value = 4;
+    return &value;
+}

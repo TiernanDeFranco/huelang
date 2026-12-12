@@ -1,0 +1,23 @@
+fn translate(position: &mut i32, amount: i32) {
+    *position += amount;
+}
+
+fn sequential_references() {
+    let mut position = 10;
+    let first = &mut position;
+    let second = &mut position;
+    translate(first, 5);
+    translate(second, 3);
+    #assert[position == 18];
+}
+
+fn known_raw_pointer() {
+    let mut value = 10;
+    let pointer: ^mut i32 = ^mut value;
+    *pointer = 20;
+    #assert[value == 20];
+
+    let read_only = &*pointer;
+    let address = ^*read_only;
+    #assert[*address == 20];
+}

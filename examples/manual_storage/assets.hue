@@ -1,0 +1,47 @@
+use std::alloc::Allocator;
+use std::alloc::Reservation;
+use std::alloc::StackArena;
+use std::alloc::arena;
+use std::alloc::grow;
+use std::alloc::length;
+use std::alloc::read;
+use std::alloc::reserve;
+use std::alloc::start;
+use std::alloc::write;
+
+struct AssetAllocator {
+    backing: StackArena,
+}
+
+impl Allocator for AssetAllocator {
+    fn reserve(&mut self, bytes: usize) -> Option<Reservation> {
+        if bytes == 0 || bytes > 32 { return None; }
+        reserve(&mut (*self).backing, bytes)
+    }
+}
+
+export fn custom_allocator() -> bool {
+    let mut allocator = AssetAllocator { backing: arena() };
+    if Allocator::AssetAllocator::reserve(&mut allocator, 33) != None { return false; }
+    let accepted = Allocator::AssetAllocator::reserve(&mut allocator, 12);
+    if accepted == None { return false; }
+    let region = accepted.inner();
+    start(region) == 0 && length(region) == 12
+}
+
+export fn encode(storage: &mut StackArena, tag: u8) -> i32 {
+    let bytes = reserve(storage, 33);
+    if bytes == None { return 1; }
+    let region = bytes.inner();
+    if start(region) != 16 || length(region) != 33 { return 2; }
+    if !write(storage, region, 32, tag) { return 3; }
+    if write(storage, region, 33, tag) { return 4; }
+    if grow(storage, region, 49) != None { return 5; }
+    if (read(&*storage, region, 32) ?? 0) != tag { return 6; }
+    let enlarged = grow(storage, region, 48);
+    if enlarged == None { return 7; }
+    let next = enlarged.inner();
+    if !write(storage, next, 47, tag) || length(next) != 48 { return 8; }
+    if (read(&*storage, region, 32) ?? 0) != tag { return 9; }
+    0
+}

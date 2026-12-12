@@ -1,0 +1,11 @@
+use std::parallel::{map_indices_u64, pool_close, pool_open};
+
+fn identity(value: u64) -> u64 { value }
+
+@fn main() {
+    let pool = pool_open@(4, 1);
+    if pool.is_null() { return; }
+    let mut values: [u64; 2] = [0, 0];
+    pool_close(pool);
+    map_indices_u64@(pool, identity, &mut values);
+}

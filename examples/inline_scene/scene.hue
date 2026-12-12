@@ -1,0 +1,71 @@
+export struct NodeKey {
+    slot: usize,
+    generation: u32,
+}
+
+export struct Node {
+    parent: Option<NodeKey>,
+    export position: i32,
+}
+
+export struct Slot {
+    node: Option<Node>,
+    generation: u32,
+}
+
+export fn new() -> [Slot; 4] {
+    let empty = Slot { node: None, generation: 0 };
+    [empty, empty, empty, empty]
+}
+
+export fn lookup(scene: &[Slot], key: NodeKey) -> Option<Node> {
+    if key.slot >= scene.len() {
+        return None;
+    }
+    let slot = scene[key.slot];
+    if slot.generation != key.generation {
+        return None;
+    }
+    slot.node
+}
+
+export fn parent_of(scene: &[Slot], key: NodeKey) -> Option<Node> {
+    let child = lookup(scene, key);
+    if child == None {
+        return None;
+    }
+    let node = child.inner();
+    let link = node.parent;
+    if link == None {
+        return None;
+    }
+    lookup(scene, link.inner())
+}
+
+export fn spawn(scene: &mut [Slot], index: usize, parent: Option<NodeKey>, position: i32) -> Option<NodeKey> {
+    if index >= scene.len() {
+        return None;
+    }
+    let slot = scene[index];
+    let generation = slot.generation;
+    // Retire a slot before its generation could wrap and revive an old key.
+    if slot.node != None || generation == 4294967295 {
+        return None;
+    }
+    let node = Node { parent: parent, position: position };
+    scene[index] = Slot { node: node, generation: generation };
+    NodeKey { slot: index, generation: generation }
+}
+
+export fn despawn(scene: &mut [Slot], key: NodeKey) -> bool {
+    if key.slot >= scene.len() {
+        return false;
+    }
+    let slot = scene[key.slot];
+    let generation = slot.generation;
+    if slot.node == None || generation != key.generation || generation == 4294967295 {
+        return false;
+    }
+    scene[key.slot] = Slot { node: None, generation: generation + 1 };
+    true
+}

@@ -1,0 +1,339 @@
+//! Binary operations over caller-owned byte slices. Offsets and lengths are
+//! measured in bytes. These functions neither allocate nor access the OS.
+
+/// Read one byte from an in-bounds offset.
+export fn read_u8(bytes: &[u8], offset: usize) -> Option<u8>
+    ens: [offset < bytes.len() implies result != None,
+          offset >= bytes.len() implies result == None]
+{
+    if offset >= bytes.len() { return None; }
+    bytes[offset]
+}
+
+/// Write a byte if it fits. Failed writes leave the buffer unchanged.
+export fn write_u8(bytes: &mut [u8], offset: usize, value: u8) -> bool {
+    if offset >= bytes.len() { return false; }
+    bytes[offset] = value;
+    true
+}
+
+/// Read a little-endian u16. An incomplete field returns None.
+export fn read_u16_le(bytes: &[u8], offset: usize) -> Option<u16> {
+    if offset > bytes.len() { return None; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 2 { return None; }
+    u16(rest[0])
+        + u16(rest[1]).shl(8)
+}
+
+/// Write a little-endian u16. Failed writes leave the buffer unchanged.
+export fn write_u16_le(bytes: &mut [u8], offset: usize, value: u16) -> bool {
+    if offset > bytes.len() { return false; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 2 { return false; }
+    rest[0] = u8(value.bit_and(255));
+    rest[1] = u8(value.shr(8));
+    true
+}
+
+/// Read a big-endian u16. An incomplete field returns None.
+export fn read_u16_be(bytes: &[u8], offset: usize) -> Option<u16> {
+    if offset > bytes.len() { return None; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 2 { return None; }
+    u16(rest[0]).shl(8)
+        + u16(rest[1])
+}
+
+/// Write a big-endian u16. Failed writes leave the buffer unchanged.
+export fn write_u16_be(bytes: &mut [u8], offset: usize, value: u16) -> bool {
+    if offset > bytes.len() { return false; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 2 { return false; }
+    rest[0] = u8(value.shr(8));
+    rest[1] = u8(value.bit_and(255));
+    true
+}
+
+/// Read a little-endian u32. An incomplete field returns None.
+export fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
+    if offset > bytes.len() { return None; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 4 { return None; }
+    u32(rest[0])
+        + u32(rest[1]).shl(8)
+        + u32(rest[2]).shl(16)
+        + u32(rest[3]).shl(24)
+}
+
+/// Write a little-endian u32. Failed writes leave the buffer unchanged.
+export fn write_u32_le(bytes: &mut [u8], offset: usize, value: u32) -> bool {
+    if offset > bytes.len() { return false; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 4 { return false; }
+    rest[0] = u8(value.bit_and(255));
+    rest[1] = u8(value.shr(8).bit_and(255));
+    rest[2] = u8(value.shr(16).bit_and(255));
+    rest[3] = u8(value.shr(24));
+    true
+}
+
+/// Read a big-endian u32. An incomplete field returns None.
+export fn read_u32_be(bytes: &[u8], offset: usize) -> Option<u32> {
+    if offset > bytes.len() { return None; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 4 { return None; }
+    u32(rest[0]).shl(24)
+        + u32(rest[1]).shl(16)
+        + u32(rest[2]).shl(8)
+        + u32(rest[3])
+}
+
+/// Write a big-endian u32. Failed writes leave the buffer unchanged.
+export fn write_u32_be(bytes: &mut [u8], offset: usize, value: u32) -> bool {
+    if offset > bytes.len() { return false; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 4 { return false; }
+    rest[0] = u8(value.shr(24));
+    rest[1] = u8(value.shr(16).bit_and(255));
+    rest[2] = u8(value.shr(8).bit_and(255));
+    rest[3] = u8(value.bit_and(255));
+    true
+}
+
+/// Read a little-endian u64. An incomplete field returns None.
+export fn read_u64_le(bytes: &[u8], offset: usize) -> Option<u64> {
+    if offset > bytes.len() { return None; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 8 { return None; }
+    u64(rest[0])
+        + u64(rest[1]).shl(8)
+        + u64(rest[2]).shl(16)
+        + u64(rest[3]).shl(24)
+        + u64(rest[4]).shl(32)
+        + u64(rest[5]).shl(40)
+        + u64(rest[6]).shl(48)
+        + u64(rest[7]).shl(56)
+}
+
+/// Write a little-endian u64. Failed writes leave the buffer unchanged.
+export fn write_u64_le(bytes: &mut [u8], offset: usize, value: u64) -> bool {
+    if offset > bytes.len() { return false; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 8 { return false; }
+    rest[0] = u8(value.bit_and(255));
+    rest[1] = u8(value.shr(8).bit_and(255));
+    rest[2] = u8(value.shr(16).bit_and(255));
+    rest[3] = u8(value.shr(24).bit_and(255));
+    rest[4] = u8(value.shr(32).bit_and(255));
+    rest[5] = u8(value.shr(40).bit_and(255));
+    rest[6] = u8(value.shr(48).bit_and(255));
+    rest[7] = u8(value.shr(56));
+    true
+}
+
+/// Read a big-endian u64. An incomplete field returns None.
+export fn read_u64_be(bytes: &[u8], offset: usize) -> Option<u64> {
+    if offset > bytes.len() { return None; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 8 { return None; }
+    u64(rest[0]).shl(56)
+        + u64(rest[1]).shl(48)
+        + u64(rest[2]).shl(40)
+        + u64(rest[3]).shl(32)
+        + u64(rest[4]).shl(24)
+        + u64(rest[5]).shl(16)
+        + u64(rest[6]).shl(8)
+        + u64(rest[7])
+}
+
+/// Write a big-endian u64. Failed writes leave the buffer unchanged.
+export fn write_u64_be(bytes: &mut [u8], offset: usize, value: u64) -> bool {
+    if offset > bytes.len() { return false; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < 8 { return false; }
+    rest[0] = u8(value.shr(56));
+    rest[1] = u8(value.shr(48).bit_and(255));
+    rest[2] = u8(value.shr(40).bit_and(255));
+    rest[3] = u8(value.shr(32).bit_and(255));
+    rest[4] = u8(value.shr(24).bit_and(255));
+    rest[5] = u8(value.shr(16).bit_and(255));
+    rest[6] = u8(value.shr(8).bit_and(255));
+    rest[7] = u8(value.bit_and(255));
+    true
+}
+
+/// Decoded unsigned LEB128 with an explicit status and the next byte offset.
+/// Error codes are 0 (success), 1 (truncated), 2 (overflow) and 3 (noncanonical).
+/// On error, value is zero and next is the original input offset.
+export struct VarU32 {
+    export value: u32,
+    export next: usize,
+    export error: u8,
+}
+
+fn var_error(offset: usize, error: u8) -> VarU32 {
+    VarU32 { value: 0, next: offset, error: error }
+}
+
+/// Read the shortest unsigned LEB128 encoding of a u32.
+export fn read_var_u32(bytes: &[u8], offset: usize) -> VarU32 {
+    let mut position = offset;
+    let mut step: usize = 0;
+    let mut value: u32 = 0;
+    let mut scale: u32 = 1;
+    while step < 5 {
+        if position >= bytes.len() { return var_error(offset, 1); }
+        let byte = bytes[position];
+        position += 1;
+        let digit = u32(byte.bit_and(127));
+        if step == 4 && (byte >= 128 || digit > 15) { return var_error(offset, 2); }
+        value += digit * scale;
+        if byte < 128 {
+            if step > 0 && digit == 0 { return var_error(offset, 3); }
+            return VarU32 { value: value, next: position, error: 0 };
+        }
+        scale *= 128;
+        step += 1;
+    }
+    var_error(offset, 2)
+}
+
+/// Byte length of the shortest unsigned LEB128 encoding of a u32.
+export fn size_var_u32(value: u32) -> usize ens: [result >= 1, result <= 5] {
+    if value < 128 { return 1; }
+    if value < 16384 { return 2; }
+    if value < 2097152 { return 3; }
+    if value < 268435456 { return 4; }
+    5
+}
+
+/// Write the shortest unsigned LEB128 encoding of a u32. Returns the next
+/// offset. Capacity is checked before modifying the destination.
+export fn write_var_u32(bytes: &mut [u8], offset: usize, value: u32) -> Option<usize> {
+    if offset > bytes.len() { return None; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < size_var_u32(value) { return None; }
+    let mut position = offset;
+    let mut remaining = value;
+    let mut step: usize = 0;
+    while step < 5 {
+        if position >= bytes.len() { return None; }
+        if remaining < 128 {
+            bytes[position] = u8(remaining);
+            return position + 1;
+        }
+        bytes[position] = u8(remaining.bit_and(127).bit_or(128));
+        remaining = remaining.shr(7);
+        position += 1;
+        step += 1;
+    }
+    None
+}
+
+/// A decoded u64 LEB128 field. Status codes and failure offsets follow VarU32.
+export struct VarU64 {
+    export value: u64,
+    export next: usize,
+    export error: u8,
+}
+
+fn var64_error(offset: usize, error: u8) -> VarU64 {
+    VarU64 { value: 0, next: offset, error: error }
+}
+
+/// Read the shortest unsigned LEB128 encoding of a u64.
+export fn read_var_u64(bytes: &[u8], offset: usize) -> VarU64 {
+    let mut position = offset;
+    let mut step: usize = 0;
+    let mut value: u64 = 0;
+    let mut scale: u64 = 1;
+    while step < 10 {
+        if position >= bytes.len() { return var64_error(offset, 1); }
+        let byte = bytes[position];
+        position += 1;
+        if step == 9 && byte > 1 { return var64_error(offset, 2); }
+        let digit = u64(byte.bit_and(127));
+        value += digit * scale;
+        if byte < 128 {
+            if step > 0 && digit == 0 { return var64_error(offset, 3); }
+            return VarU64 { value: value, next: position, error: 0 };
+        }
+        scale *= 128;
+        step += 1;
+    }
+    var64_error(offset, 2)
+}
+
+/// Byte length of the shortest unsigned LEB128 encoding of a u64.
+export fn size_var_u64(value: u64) -> usize ens: [result >= 1, result <= 10] {
+    let mut remaining = value;
+    let mut count: usize = 1;
+    while remaining >= 128 && count < 10 {
+        remaining = remaining.shr(7);
+        count += 1;
+    }
+    count
+}
+
+/// Write the shortest unsigned LEB128 encoding of a u64. Returns the next
+/// offset. Capacity is checked before modifying the destination.
+export fn write_var_u64(bytes: &mut [u8], offset: usize, value: u64) -> Option<usize> {
+    if offset > bytes.len() { return None; }
+    let rest = bytes[offset..bytes.len()];
+    if rest.len() < size_var_u64(value) { return None; }
+    let mut position = offset;
+    let mut remaining = value;
+    let mut step: usize = 0;
+    while step < 10 {
+        if position >= bytes.len() { return None; }
+        if remaining < 128 {
+            bytes[position] = u8(remaining);
+            return position + 1;
+        }
+        bytes[position] = u8(remaining.bit_and(127).bit_or(128));
+        remaining = remaining.shr(7);
+        position += 1;
+        step += 1;
+    }
+    None
+}
+
+/// Fold a signed value into a u32 for unsigned LEB128. This is the usual
+/// ZigZag mapping: 0 becomes 0, -1 becomes 1, and 1 becomes 2.
+export fn zigzag_i32(value: i32) -> u32 {
+    if value >= 0 { return u32(value).shl(1); }
+    u32(-(value + 1)).shl(1).bit_or(1)
+}
+
+/// Recover a signed value from its ZigZag-encoded u32.
+export fn unzigzag_i32(value: u32) -> i32 {
+    let magnitude = i32(value.shr(1));
+    if value.bit_and(1) != 0 { return -magnitude - 1; }
+    magnitude
+}
+
+/// Fold a signed value into a u64 for unsigned LEB128.
+export fn zigzag_i64(value: i64) -> u64 {
+    if value >= 0 { return u64(value).shl(1); }
+    u64(-(value + 1)).shl(1).bit_or(1)
+}
+
+/// Recover a signed value from its ZigZag-encoded u64.
+export fn unzigzag_i64(value: u64) -> i64 {
+    let magnitude = i64(value.shr(1));
+    if value.bit_and(1) != 0 { return -magnitude - 1; }
+    magnitude
+}
+
+/// Align an offset to a nonzero power of two. None indicates an invalid
+/// alignment or an offset whose rounded value does not fit in usize.
+export fn align_up(offset: usize, alignment: usize) -> Option<usize> {
+    if alignment == 0 { return None; }
+    let mask = alignment - 1;
+    if alignment.bit_and(mask) != 0 { return None; }
+    if offset.bit_and(mask) == 0 { return offset; }
+    let last_in_block = offset.bit_or(mask);
+    if last_in_block == 18446744073709551615 { return None; }
+    last_in_block + 1
+}

@@ -1,0 +1,67 @@
+
+use std::result::Result;
+
+enum Event<T> {
+    Quit,
+    Data(T),
+    Move { x: f32, y: f32 },
+}
+
+impl<T> Event<T>::Quit {
+    export fn is_terminal(&self) -> bool { true }
+}
+
+impl<T> Event<T>::Data {
+    export fn inner(self) -> T { self.0 }
+    fn replace(&mut self, value: T) { self.0 = value; }
+}
+
+impl<T> Event<T>::Move {
+    export fn x(&self) -> f32 { self.x }
+}
+
+fn read(event: Event<i32>) -> i32
+    req: [event is Event::Data]
+{
+    event.inner()
+}
+
+enum Signal {
+    Forward(i32),
+    Disconnected,
+    Reverse(i32),
+}
+
+impl Signal::Forward {
+    fn position(&self) -> i32 { self.0 }
+}
+
+impl Signal::Reverse {
+    fn position(&self) -> i32 { self.0 }
+}
+
+fn position(signal: Signal) -> i32
+    req: [signal is Signal::Forward || signal is Signal::Reverse]
+{
+    signal.position()
+}
+
+fn main() -> i32 {
+    let quit: Event<i32>::Quit = Event::Quit;
+    let mut data: Event<i32>::Data = Event::Data(4);
+    data.replace(7);
+    let move: Event<i32>::Move = Event::Move { x: 2.0, y: 4.0 };
+    let end = quit.is_terminal();
+    let payload = read(data);
+    let x = move.x();
+    let movement = position(Signal::Reverse(6));
+
+    let maybe: Option<i32>::Some = Option::Some(5);
+    let extracted = maybe.inner();
+    let answer: Result<i32, bool>::Ok = Result::Ok(42);
+    let successful = answer.inner();
+
+    if end && payload == 7 && x == 2.0 && movement == 6 &&
+       extracted == 5 && successful == 42 { 0 } else { 1 }
+}
+

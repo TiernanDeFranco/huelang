@@ -1,0 +1,12 @@
+use C "bridge.c";
+
+trusted ffi @fn hue_bundle_sample(out: &mut f64) -> i32
+    effects: [Alloc, Write(out)];
+
+@fn main() -> i32 {
+    let mut value: f64 = 0.0;
+    let status = hue_bundle_sample@(&mut value);
+    if status != 0 { return status; }
+    if value != 15.5 { return 15; }
+    0
+}

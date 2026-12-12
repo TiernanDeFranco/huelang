@@ -1,0 +1,43 @@
+use sha2::{Digest, Sha256};
+use std::{env, fs, path::Path, process::Command};
+
+fn hash_path(path: &Path, hash: &mut Sha256) {
+    if path.is_dir() {
+        let mut children: Vec<_> = fs::read_dir(path)
+            .expect("read verifier source directory")
+            .map(|entry| entry.expect("read source entry").path())
+            .collect();
+        children.sort();
+        for child in children {
+            hash_path(&child, hash);
+        }
+    } else {
+        let name = path.to_string_lossy();
+        let bytes = fs::read(path).expect("read verifier build input");
+        hash.update((name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+    }
+}
+
+fn main() {
+    let mut hash = Sha256::new();
+    for input in ["crates/huec/src", "Cargo.toml", "Cargo.lock", "build.rs"] {
+        println!("cargo:rerun-if-changed={input}");
+        hash_path(Path::new(input), &mut hash);
+    }
+    for key in ["TARGET", "PROFILE", "OPT_LEVEL", "CARGO_ENCODED_RUSTFLAGS"] {
+        hash.update(key.as_bytes());
+        hash.update(env::var_os(key).unwrap_or_default().as_encoded_bytes());
+        hash.update([0]);
+    }
+    let rustc = env::var_os("RUSTC").expect("Cargo sets RUSTC");
+    let version = Command::new(rustc)
+        .arg("-vV")
+        .output()
+        .expect("read Rust compiler version");
+    assert!(version.status.success(), "read Rust compiler version");
+    hash.update(version.stdout);
+    println!("cargo:rustc-env=HUE_PROOF_BUILD={:x}", hash.finalize());
+}

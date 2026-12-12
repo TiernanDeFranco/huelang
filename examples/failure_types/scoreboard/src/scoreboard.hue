@@ -1,0 +1,22 @@
+// Fixed-capacity score history. Storage belongs to the containing record.
+pkg struct Scoreboard {
+    points: [i32; 4],
+    count: usize,
+}
+
+pkg fn new() -> Scoreboard {
+    Scoreboard { points: [0, 0, 0, 0], count: 0 }
+}
+
+pkg fn record(board: &mut Scoreboard, points: i32) -> bool {
+    let slot = (*board).count;
+    if slot >= (*board).points.len() { return false; };
+    (*board).points[slot] = points;
+    (*board).count = slot + 1;
+    true
+}
+
+pkg fn at(board: &Scoreboard, index: usize) -> Option<i32> {
+    if index >= (*board).count || index >= (*board).points.len() { return None; };
+    (*board).points[index]
+}

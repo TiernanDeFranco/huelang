@@ -1,0 +1,9 @@
+[#requires: { value != None }]
+fn extract<T: Copy>(value: Option<T>) -> T {
+    value.inner()
+}
+
+fn invalid() -> bool {
+    let empty: Option<bool> = None;
+    extract(empty)
+}

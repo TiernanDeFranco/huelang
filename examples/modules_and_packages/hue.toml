@@ -1,0 +1,6 @@
+name = "score_demo"
+version = "0.1.0"
+
+[packages]
+score_demo = { path = ".", deps = ["geometry"] }
+geometry = "deps/geometry"

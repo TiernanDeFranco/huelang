@@ -1,0 +1,202 @@
+# Proof functions and contracts
+
+Hue checks contracts during verification. A failed or unproven obligation rejects the program. Successful proofs add no runtime checks. The verifier reasons about a function body under its declared requirements. Each checked call must establish those requirements before using the function's guarantees. External callers will need an explicit boundary that provides the same evidence.
+
+```hue
+use std::proof::InBounds;
+
+fn pick(scores: &[i32], index: usize) -> i32
+    req: [InBounds(scores, index)]
+    ens: [result == scores[index]]
+{
+    scores[index]
+}
+```
+
+Hue has three contract clauses. Each element of `req`, `ens` or `inv` is a separate Boolean clause with its own source span. `req` reads call inputs. `ens` is checked on each normal return and can use `result`. `while`, `loop` and `for` support `inv` before the body. The checker proves the invariant on entry and at every reached back edge, including `continue` paths. An error returned as a value still reaches `ens`. Use a test on the result case and `implies` to state a case-specific fact. Runtime `for i in start..end` evaluates the `usize` endpoints once and iterates a half-open range. Its header binder is visible in `inv`, including at the final header. Safe queries over large, symbolic loops can exhaust the proof budget.
+
+Clauses are processed in declaration order. Boolean and interval analysis can prove a later requirement from earlier ones. The `ValidCount(n)` predicate below also establishes `Positive(n)`. A caller must establish a clause before the verifier can reuse it. A failed clause supplies no new fact.
+
+`hue lint --json` reports proven redundant requirements, checks with a single possible outcome, redundant upper-bound guards, local Copy self-assignments. A reported conditional keeps any observable evaluation when simplified. `hue lint --fix` can remove a redundant clause from an entry-file `req` list when the edit preserves comments and separators. Hue checks the candidate project in memory before replacing the source. Other lints give suggestions. See the [verified game example](../examples/verified_game/main.hue) for a callee guard that can disappear and a caller guard that remains necessary for unknown inputs.
+
+For a runnable walkthrough of a caller proof, a return guarantee, and a runtime input guard, see [Contract calls](../examples/contract_calls.hue).
+
+## Reusing an integer result
+
+```hue
+fn bump(a: i32) -> i32
+    req: [a < 10]
+    ens: [result == a + 1]
+{
+    a + 1
+}
+
+fn checked(i: i32) -> i32 {
+    if i >= 10 { return 0; }
+    let x = bump(i);
+    #assert[x == i + 1];
+    x
+}
+```
+
+The guard establishes the requirement. The caller can prove the exact equality even when `i` is only known at runtime. A verified wrapper can pass the same guarantee on to its callers. The equality refers to the value passed in. Assigning to the variable later, even through an alias, gives it a new value.
+
+This rule covers pure integer calls with a direct equality between the result and an integer argument plus or minus a positive literal. Either side can hold `result`. A bound like `result <= a + 1` alone cannot prove equality. A wrapper over a [trusted native import](../examples/huelib_contract/README.md) retains the foreign assumption.
+
+## Related proof facilities
+
+The `requires`, `ensures` and `invariant` forms are aliases, including their directive spellings. `result`, `old`, `implies`, quantified `for`, memory predicates, and ghost `#let` supply expressions or names for proofs. Named `contract` and `spec fn` declarations supply reusable proofs and observations. `#assert` requests a local proof.
+
+`cost` checks a compiler resource bound using loop structure. Staging directives evaluate compile-time code. `effects` and a `#trust[...]` directive describe trusted foreign behavior. Async task invariants use `inv` and the `inv cancel` checkpoint. [Resource bounds](RESOURCE_BOUNDS.md) · [Foreign boundaries](FFI.md) · [Async checkpoints](ASYNC.md) · [Access audit](PERMISSIONS.md)
+
+## Reusable predicates
+
+For exact proof ranges, the checker can report a violating member. For symbolic ranges, it can prove the predicate under the bounds of an arbitrary member. This supports a checked range read when its index and element facts follow from those bounds. Loop induction currently proves a stable bound and exit counter equality for a narrow counted pattern. It cannot derive a quantified predicate over values written across an arbitrary loop. [Counted loops and quantified ranges](SYMBOLIC_LOOPS.md)
+
+```hue
+export contract InBounds<T>(items: &[T], index: usize) {
+    index < items.len()
+}
+
+contract Positive(n: i32) {
+    n > 0
+}
+
+contract ValidCount(n: i32) {
+    Positive(n) && n <= 99
+}
+
+fn accept(n: i32) req: [ValidCount(n)] {
+    #assert[n <= 99];
+}
+```
+
+Every contract declaration has a braced body. A predicate's final expression supplies its Boolean value. Contracts use ordinary module visibility and imports. Generic arguments are inferred from the supplied expressions in the supported Copy domain. Each declaration is type-checked, including unused definitions. The checker substitutes typed arguments into predicates and resolves names in the defining module. It verifies definedness after substitution and short-circuiting. An unused argument may be type-checked without a proof evaluation. Recursive predicates and excessive expansion are rejected.
+
+`#assert` requests proof at its source position. The checker uses the facts available on each reachable path, including facts about runtime parameters such as `n`. `#expression` and `#{ ... }` evaluate supported code with concrete inputs. Proof functions and assertions are erased. Proof code can observe storage through verified reads. Mutable operations, foreign calls, and effectful helpers are rejected. Pass a view into a reusable specification when it needs to observe storage.
+
+Predicates support unary `!`, short-circuiting `&&` and `||`, and bounded `for` quantifiers in proof contexts. Write `premise implies conclusion` for lazy implication. Conditions can call other visible predicates. Verification may fail when a valid condition needs reasoning outside the current analysis budget. [Inventory example](../examples/valid/inventory_contracts.hue)
+
+```hue
+contract AllPositive(items: &[i32; 3]) {
+    for i in 0..items.len() { Positive(items[i]) }
+}
+
+fn check_sample() {
+    let items = [1, 2, 3];
+    #assert[AllPositive(&items)];
+}
+```
+
+## Specification values and named proofs
+
+```hue
+spec fn MaxCount() -> i32 = 99;
+
+contract ValidCount(n: i32) {
+    0 < n && n <= MaxCount()
+}
+
+contract CountCap(n: i32)
+    req: [ValidCount(n)]
+    ens: [n <= MaxCount()]
+{
+    #assert[n <= MaxCount()];
+}
+
+fn accept(n: i32) -> i32
+    req: [ValidCount(n)]
+    ens: [result <= MaxCount()]
+{
+    #assert[CountCap(n)];
+    n
+}
+```
+
+Use `spec fn` for pure values in a model and `contract` for Boolean predicates and named proofs. A named proof uses `req` and `ens` to state its obligations. A successful use proves the requirements for the supplied values and makes the verified guarantees available at that point. Compose named proofs with `OtherProof(value);` in a proof body or apply one in an ordinary function using `#assert[OtherProof(value)];`. A named proof produces no value. Apply it as a standalone proof statement. Cycles, false guarantees and unproven requirements fail verification. See the [rejected proof](../examples/invalid/false_reusable_proof.hue).
+
+`spec fn` calls belong in proof contexts. The current subset supports pure, acyclic expression bodies with integer, Boolean, or character results. Named proofs use concrete scalar or supported read-only reference parameters and declare at least one guarantee. Their bodies support assertions and named proof calls. Use an explicit `&*view` to pass a read-only reference when a binding holds a writable reference. Arguments and guarantees must be free of runtime calls and effects. A proof can reason about an argument without knowing its value at compile time. An ordinary staged call through `#expression` or `#{ ... }` needs concrete inputs. Concrete evaluation rejects a reached named proof application because those applications require completed symbolic verification.
+
+The verifier checks named proofs in callee-first order. A failed or conditional proof supplies no postconditions. An application imports guarantees about the current arguments, which follow the ordinary invalidation rules when storage changes. Persistent proofs depend on expanded specification terms and the verified proof interface. A verified body edit that preserves the interface can keep callers' proof-cache hits.
+
+## Pre-state
+
+`old(x)` in `ens` captures a scalar input at entry. `old(*view)` captures the scalar pointee of a verified reference parameter. Write `old((*view).position.x)` to capture one scalar field through a verified reference. The verifier copies only the scalar projections used by the postcondition. Their values survive subsequent writes to the same fields. With a known write footprint for checked references, the verifier applies supported postcondition facts to the post-call state. It snapshots explicit `old` expressions before writes. Opaque writes and raw entries retain more limited postcondition reasoning.
+
+## Trait models
+
+A trait can declare a pure model method with `spec fn` and a shared predicate with `contract`. The supported model methods take only `&self`. An empty trait contract block, such as `contract Valid(&self) {}`, delegates the predicate to each implementation. A Boolean tail in the trait body defines a sealed default. The checker substitutes the selected model into call requirements and verifies inherited guarantees on the implementation. The stack example proves the exact subtraction in its return guarantee. Hue can reuse the identity of matching checked integer expressions with unchanged operands within a block. General algebraic equivalence, abstract generic dispatch over model contracts and trait-associated named proofs remain unsupported. See the [stack model example](../examples/valid/trait_models.hue).
+
+## Ghost bindings
+
+```hue
+fn main() -> i32 {
+    let scores = [4, 7];
+    #assert[: {
+        let first = scores[0];
+        let second = scores[1];
+        first <= second
+    }];
+    scores[1]
+}
+```
+
+A proof block contains initialized, immutable `let` bindings followed by a Boolean expression. The verifier checks each initializer once, including unused ones, and keeps its scalar value available to later bindings and the final condition. A binding has lexical scope, no addressable storage, and no generated runtime instructions.
+
+Use a block expression in clause lists, such as `ens: [{ let before = old((*view).hp); (*view).hp == before }]`. The same initialized, immutable bindings are available directly in predicate bodies. Proof blocks can read live storage through verified accesses. For modular narrowing outside a block, express the fact as a plain predicate that the current checker can reuse. Trait contract refinement of ghost blocks remains future work.
+
+## Memory predicates
+
+| Form | Evidence |
+| --- | --- |
+| `Allocated(p)` | A live tracked storage instance, including stack storage |
+| `Aligned(p)` | Live typed provenance sufficient for the pointee alignment |
+| `Readable(p, n)` | An initialized readable prefix of `n` typed elements |
+| `Writable(p, n)` | A prefix of `n` elements in live typed storage with write permission, regardless of initialization |
+| `Initialized(p, n)` | The prefix lies in initialized storage |
+| `Uninitialized(p, n)` | The prefix lies in live, uninitialized storage. Raw `init` initializes a whole object. A [checked output slice](SYMBOLIC_LOOPS.md#initializing-a-fresh-prefix) can also initialize a runtime-sized prefix. |
+| `Disjoint(p, n, q, m)` | The two typed prefixes do not overlap |
+| `Disjoint(p, i, n, q, j, m)` | The two element ranges starting at `i` and `j` do not overlap |
+
+These built-ins consult the current checker state. An invalidated address loses its liveness facts. A raw address without verified provenance gives no access evidence. An incoming pair of references may alias even if the checker uses separate abstract roots for them. Predicate definitions and declared requirements cannot create or broaden access permission. Actual reads and writes still have to pass the memory checker. No extra traits or runtime checks provide these facts.
+
+Use `^mut T` when a raw handle is writable. `init(p, value)` requires write permission and uninitialized storage for the whole typed object. For a scalar or record, the corresponding predicates are `Writable(p, 1)` and `Uninitialized(p, 1)`. A successful initialization establishes `Initialized(p, 1)` for every alias to that object. Raw pointer offsets, general partial initialization and copying between a pair of externally supplied raw regions still need additional proof rules. Libraries can compose these primitives over known provenance and the supported ordinary reference and slice interfaces.
+
+```hue
+struct Player { hp: i32, max_hp: i32 }
+
+contract ValidPlayer(player: &Player) {
+    (*player).hp <= (*player).max_hp
+}
+
+fn initialize(address: ^mut Player, value: Player)
+    req: [Writable(address, 1), Uninitialized(address, 1)]
+    ens: [Initialized(address, 1)]
+{
+    init(address, value);
+}
+
+fn check_player() {
+    let mut player: Player;
+    let address = ^mut player;
+    initialize(address, Player { hp: 9, max_hp: 10 });
+    let view = address.as_ref();
+    #assert[Readable(view, 1)];
+}
+```
+
+The initializer guarantees initialized storage. To use a field value across this boundary, establish the relevant value fact separately. The same language accepts `ValidPlayer(&player)` directly when the caller initializes `player` with a known value.
+
+## Read a failure and repair it
+
+The unchecked lookup below reads beyond what its interface establishes.
+
+```hue
+fn pick(scores: &[i32], index: usize) -> i32 {
+    scores[index]
+}
+```
+
+`hue verify --json` reports `HUE-M001` with `UNPROVEN`, the read span, known bounds and the missing `index < scores.len()` proof. Prove it with a guard before reading, or declare an `InBounds` requirement and prove that condition at each call. An exact out-of-bounds index instead gives a `VIOLATION`. FFI and allocator assumptions remain visible in reports.
+
+The [proof-driven example](../examples/proof_driven/main.hue) imports std predicates and a local module, checks the call and returns a score. The second module also verifies a range-loop invariant. The [specification and named proof example](../examples/valid/spec_contracts.hue) combines specification values, a reusable proof, ordinary function contracts, and staged constants. Run `hue verify examples/valid/spec_contracts.hue --json` and `hue doc std/src/lib.hue --test`.

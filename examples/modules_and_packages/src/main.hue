@@ -1,0 +1,6 @@
+use pkg::lib::score;
+
+fn main() {
+    let points = score();
+    #assert[points == 1];
+}

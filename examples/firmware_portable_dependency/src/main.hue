@@ -1,0 +1,6 @@
+use packet::lib::decode;
+
+fn main() -> i32 {
+    let bytes: [u8; 4] = [72, 117, 101, 10];
+    decode(&bytes)
+}

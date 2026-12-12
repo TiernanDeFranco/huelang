@@ -1,0 +1,8 @@
+fn get(items: &[i32], i: usize) -> i32 req: [i < items.len()]
+{
+    return items[i];
+}
+
+fn call_without_bound(items: &[i32], i: usize) -> i32 {
+    return get(items, i);
+}

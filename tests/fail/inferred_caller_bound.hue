@@ -1,0 +1,7 @@
+fn private_get(items: &[i32], i: usize) -> i32 {
+    items[i]
+}
+fn invalid() -> i32 {
+    let items = [10, 20, 30];
+    private_get(&items, 3)
+}

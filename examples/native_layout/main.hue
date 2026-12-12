@@ -1,0 +1,35 @@
+#align[16]
+struct Sample {
+    kind: u8,
+    ticks: u64,
+    quality: u16,
+}
+
+#abi[C]
+struct WireSample {
+    kind: u8,
+    ticks: u64,
+    quality: u16,
+}
+
+fn main() -> i32 {
+    #assert[align_of::<Sample>() == 16];
+    #assert[size_of::<Sample>() == 32];
+    #assert[offset_of::<Sample>(ticks) == 8];
+    #assert[offset_of::<Sample>(quality) == 16];
+    #assert[size_of::<[Sample; 2]>() == 64];
+    #assert[size_of::<WireSample>() == 24];
+
+    let samples = [
+        Sample { kind: 1, ticks: 25, quality: 3 },
+        Sample { kind: 2, ticks: 42, quality: 4 },
+    ];
+    let first = &samples[0].kind;
+    let second = &samples[1].kind;
+    let aligned = trusted C(first, second) -> u8 effects: [Read(first), Read(second)] {
+        return ((uintptr_t)first % 16 == 0) &&
+               ((uintptr_t)second - (uintptr_t)first == 32) &&
+               (*first == 1 && *second == 2);
+    };
+    if aligned == 1 && samples[1].ticks == 42 { 0 } else { 1 }
+}

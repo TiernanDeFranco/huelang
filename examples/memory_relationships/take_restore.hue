@@ -1,0 +1,29 @@
+use std::collections::buffer;
+
+// The slot is *logically* empty during processing. T is Copy: this is not
+// a claim of exclusive ownership of every copy of its value.
+fn cycle<T: Copy>(slots: &mut [Option<T>], index: usize) -> bool {
+    let saved = buffer::take(slots, index);
+    if saved == None { return false; }
+    if buffer::get(slots, index) != None { return false; }
+    buffer::try_push(slots, index, saved.inner()) != None
+}
+
+struct Job { code: i32 }
+
+fn main() -> i32 {
+    let mut jobs: [Option<Job>; 2] = [Job { code: 7 }, None];
+    if cycle(&mut jobs, 1) { return 1; }
+    if cycle(&mut jobs, 2) { return 1; }
+    if !cycle(&mut jobs, 0) { return 2; }
+    // Do not assume the helper restored an occupied slot: check its state.
+    let restored = jobs[0];
+    if restored == None { return 3; }
+    let job = restored.inner();
+    if job.code != 7 { return 4; }
+
+    let mut flags: [Option<bool>; 1] = [true];
+    if !cycle(&mut flags, 0) { return 5; }
+    if !(flags[0] ?? false) { return 5; }
+    0
+}

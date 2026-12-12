@@ -1,9 +1,34 @@
-// Concrete helpers over built-in Option until generic bodies can be lowered.
+//! Helpers for the built-in option type.
 
-pub fn or_i32(value: Option<i32>, fallback: i32) -> i32 {
+/// Uses the fallback when the option is absent.
+///
+/// ```hue,fail,HUE-M006,VIOLATION,3
+/// fn missing() -> i32 {
+///     let value: Option<i32> = None;
+///     value.inner()
+/// }
+/// ```
+///
+/// ```hue,check
+/// fn recover() -> i32 {
+///     let value: Option<i32> = None;
+///     let result = value ?? 42;
+///     #assert[result == 42];
+///     result
+/// }
+/// ```
+export fn or_i32(value: Option<i32>, fallback: i32) -> i32 {
     value ?? fallback
 }
 
-pub fn is_some_i32(value: Option<i32>) -> bool {
+/// Check whether the option has a payload.
+///
+/// ```hue,check
+/// fn extract(value: Option<i32>) -> i32 req: [value is Option::Some] {
+///     let some: Option<i32>::Some = value;
+///     some.inner()
+/// }
+/// ```
+export fn is_some_i32(value: Option<i32>) -> bool {
     value != None
 }

@@ -1,0 +1,30 @@
+struct Item { count: u32, }
+
+trait Stackable {
+    spec fn count(&self) -> u32;
+    spec fn capacity(&self) -> u32;
+
+    contract Valid(&self) {
+        self.count() <= self.capacity()
+    }
+
+    fn remaining(&self) -> u32
+        req: [Valid(self)]
+        ens: [result == self.capacity() - self.count()]
+       ;
+}
+
+impl Stackable for Item {
+    spec fn count(&self) -> u32 = (*self).count;
+    spec fn capacity(&self) -> u32 = 99;
+
+    fn remaining(&self) -> u32 {
+        99 - (*self).count
+    }
+}
+
+fn main() -> i32 {
+    let stack = Item { count: 1, };
+    let left = Stackable::Item::remaining(&stack);
+    if left == 98 { 0 } else { 1 }
+}

@@ -1,0 +1,2 @@
+macro cycle { () => { #cycle[] } }
+fn invalid() -> i32 { #cycle[] }

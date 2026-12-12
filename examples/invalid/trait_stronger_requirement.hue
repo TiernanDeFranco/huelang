@@ -1,0 +1,7 @@
+trait Positive {
+    fn make(input: i32) -> i32 req: [input >= 0] ens: [result >= 0];
+}
+
+impl Positive for i32 {
+    fn make(n: i32) -> i32 req: [n >= 1] ens: [result >= 1] { 1 }
+}

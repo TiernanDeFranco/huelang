@@ -1,0 +1,75 @@
+
+enum Shape {
+    Dot,
+    Circle { radius: f32 },
+    Rect { width: f32, height: f32 },
+}
+
+trait Area {
+    fn area(&self) -> f32;
+}
+
+impl Area for Shape {
+    fn area(&self: Shape::Circle) -> f32 { 3.14159 * self.radius * self.radius }
+    fn area(&self: Shape::Rect) -> f32 { self.width * self.height }
+}
+
+fn area_of(shape: Shape) -> Option<f32> {
+    if shape is Shape::Circle {
+        let circle: Shape::Circle = shape;
+        return (&circle).area();
+    }
+    if shape is Shape::Rect {
+        let rectangle: Shape::Rect = shape;
+        return (&rectangle).area();
+    }
+    None
+}
+
+enum Recording {
+    Open { commands: u32 },
+    Finished { commands: u32 },
+}
+
+fn finish(recording: Recording::Open) -> Recording::Finished
+    ens: [result.commands == recording.commands]
+{
+    Recording::Finished { commands: recording.commands }
+}
+
+enum Expr {
+    Number(u32),
+    Add(usize, usize),
+}
+
+fn eval(nodes: &[Expr], at: usize) -> Option<u32>
+    req: [at < nodes.len()]
+{
+    match nodes[at] {
+        Expr::Number(n) => n,
+        Expr::Add(left, right) => {
+            if left < at && right < at {
+                let a = eval(nodes, left);
+                let b = eval(nodes, right);
+                if a != None && b != None {
+                    let a = a.inner();
+                    let b = b.inner();
+                    if a <= 1000000 && b <= 1000000 {
+                        return a + b;
+                    }
+                }
+            }
+            None
+        },
+    }
+}
+
+fn main() -> i32 {
+    let opened: Recording::Open = Recording::Open { commands: 3 };
+    let finished = finish(opened);
+    let ast: [Expr; 3] = [Expr::Number(20), Expr::Number(22), Expr::Add(0, 1)];
+    let (count, score) = (finished.commands, eval(&ast, 2) ?? 0);
+    let area = area_of(Shape::Rect { width: 2.0, height: 3.0 }) ?? 0.0;
+    if count == 3 && score == 42 && area == 6.0 { 0 } else { 1 }
+}
+

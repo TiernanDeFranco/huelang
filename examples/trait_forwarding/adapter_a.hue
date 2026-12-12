@@ -1,0 +1,7 @@
+export use pkg::model::Score;
+use pkg::model::Tile;
+export impl Score for Tile {
+    fn score(&self, first: i8, second: i8) -> i8 {
+        if first == 1 && second == 2 { (*self).value } else { -1 }
+    }
+}

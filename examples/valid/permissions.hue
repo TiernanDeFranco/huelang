@@ -1,0 +1,31 @@
+use std::array::try_get_i32;
+
+struct Player {
+    hp: i32,
+    gold: i32,
+}
+
+fn set_health(player: &mut Player, hp: i32)
+{
+    let alias = &mut (*player).hp;
+    *alias = hp;
+}
+
+fn inspect_gold(player: &Player) -> i32
+{
+    (*player).gold
+}
+
+fn heal(player: &mut Player, hp: i32)
+    ens: [(*player).gold == old((*player).gold)]
+{
+    set_health(player, hp);
+}
+
+fn main() -> i32 {
+    let mut player = Player { hp: 10, gold: 25 };
+    let health_levels = [15, 20];
+    let hp = try_get_i32(&health_levels, 0) ?? 10;
+    heal(&mut player, hp);
+    inspect_gold(&player)
+}

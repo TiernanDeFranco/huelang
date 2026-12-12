@@ -1,0 +1,3 @@
+fn unknown_size(n: usize) {
+    #assert[for i in 0..n { i < 4 }];
+}

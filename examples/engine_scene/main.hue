@@ -1,0 +1,32 @@
+use std::math::Vec2i;
+use std::math::x;
+use scene::Transform;
+use scene::LayerCount;
+
+macro position {
+    ($x: expr, $y: expr) => { std::math::Vec2i { x: $x, y: $y } }
+}
+
+fn tick_count() -> usize {
+    1 + 1
+}
+
+@fn main() -> i32 {
+    let ticks = #tick_count[];
+    #assert[ticks == 2];
+    let spawn = #position[3, 7];
+    let mut transform = Transform { layer: 1, position: spawn };
+    scene::set_y(&mut transform, 8);
+
+    let layer_count = LayerCount::count(&transform);
+    let layers = [10, 20];
+    let layer_weight = scene::layer_weight(&layers, layer_count);
+    let active_position: Vec2i = transform.position;
+    let horizontal = x(&active_position);
+
+    resources::check_mesh@();
+    match layer_weight {
+        Some(weight) => weight,
+        None => horizontal,
+    }
+}

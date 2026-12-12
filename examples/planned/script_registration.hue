@@ -1,0 +1,15 @@
+use std::syntax::*;
+
+macro fn script(item: StructSyntax) -> DeclListSyntax {
+    return quote {
+        $(item)
+        fn register_player() {
+            ScriptRegistry::register::<$(item.name())>("player");
+        }
+    };
+}
+
+#script[]
+struct Player {
+    health: i32,
+}

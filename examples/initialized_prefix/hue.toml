@@ -1,0 +1,4 @@
+name = "initialized_prefix"
+
+[dependencies]
+sequence = { path = "sequence" }

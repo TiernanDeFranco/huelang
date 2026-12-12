@@ -1,0 +1,270 @@
+use std::collections::VecDeque;
+
+use crate::{
+    diag::{Diagnostic, Related, Span},
+    ir::ExprKind as E,
+    resolve::TargetKind,
+    syntax::FunctionKind,
+};
+
+use super::Check;
+
+/// Freestanding excludes reachable filesystem and loader calls. APE also
+/// permits explicit trusted imports backed by portable C source. Standard
+/// library discovery also loads unrelated shims, so inspect actual edges.
+pub(super) fn check(result: &Check) -> Option<Diagnostic> {
+    let ape = result.project.ape;
+    let hosted = |id| {
+        result.project.is_hosted_fs_module(id)
+            || (result.project.is_std_module(id)
+                && result.project.qualified_module(id) == "std::dylib")
+    };
+    if result.functions.len() != result.reports.len()
+        || (!ape
+            && (result.project.target != TargetKind::Freestanding
+                || !(0..result.project.modules.len()).any(&hosted)))
+    {
+        return None;
+    }
+
+    let mut visited = vec![false; result.functions.len()];
+    let mut parents = vec![None; result.functions.len()];
+    let mut pending = VecDeque::new();
+    let slot_provider = result.project.slot_provider();
+    for function in &result.functions {
+        let id = function.id;
+        let entry = &result.project.functions[id];
+        if entry.function.kind == FunctionKind::Runtime
+            && (result.project.is_runtime_entry(entry)
+                || result.project.library_entry() && result.project.is_entry_package(entry.module)
+                || slot_provider == Some(id)
+                || function
+                    .signature
+                    .ffi
+                    .as_ref()
+                    .is_some_and(|ffi| ffi.export))
+        {
+            visited[id] = true;
+            pending.push_back(id);
+        }
+    }
+
+    let mut opaque = None;
+    while let Some(id) = pending.pop_front() {
+        let function = &result.functions[id];
+        let entry = &result.project.functions[id];
+        if ape && ape_project_c_import(result, id) {
+            // The checked signature is the entire Hue/C boundary. The C
+            // implementation and its native effects are explicitly trusted.
+            continue;
+        }
+        if ape && (function.signature.ffi.is_some() || function.signature.foreign.is_some()) {
+            return Some(diagnose(
+                result,
+                &parents,
+                id,
+                function.signature.declaration,
+                format!(
+                    "target 'ape' does not support the native FFI boundary '{}'",
+                    qualified_name(result, id)
+                ),
+            ));
+        }
+        if !ape && hosted(entry.module) {
+            return Some(diagnose(
+                result,
+                &parents,
+                id,
+                function.signature.declaration,
+                format!("'{}' requires a hosted target", qualified_name(result, id)),
+            ));
+        }
+        if function.signature.foreign.is_some() {
+            opaque.get_or_insert((
+                id,
+                function.signature.declaration,
+                "a foreign function can call code outside Hue's call graph",
+            ));
+        }
+        let mut edges = Vec::new();
+        let mut selectors = Vec::new();
+        crate::native::capability_operands(
+            function,
+            |expr| match &expr.kind {
+                E::Call(target, ..) | E::FunctionRef(target) => edges.push((*target, expr.span)),
+                E::PackTraitRef { methods, .. }
+                | E::PackTraitOwner { methods, .. }
+                | E::PackTraitInline { methods, .. } => {
+                    edges.extend(methods.iter().map(|target| (*target, expr.span)));
+                }
+                E::CallIndirect(..) | E::CallTrait { .. } => {
+                    opaque.get_or_insert((id, expr.span, "the call uses indirect dispatch"));
+                }
+                E::InlineC(_) => {
+                    opaque.get_or_insert((
+                        id,
+                        expr.span,
+                        "inline C can call code outside Hue's call graph",
+                    ));
+                }
+                _ => {}
+            },
+            |id| selectors.push(id),
+        );
+        edges.extend(
+            selectors
+                .into_iter()
+                .map(|id| (id, function.signature.declaration)),
+        );
+        for (target, span) in edges {
+            // Check the caller on every edge, not merely the first visit to a
+            // symbol. Direct access to a handle API is not a whole-file call.
+            if ape && ape_file_edge(result, id, target) {
+                continue;
+            }
+            if let Some(was_seen) = visited.get_mut(target) {
+                if !std::mem::replace(was_seen, true) {
+                    parents[target] = Some((id, span));
+                    pending.push_back(target);
+                }
+            } else {
+                opaque.get_or_insert((id, span, "the compiler did not resolve the call target"));
+            }
+        }
+    }
+    let (id, span, reason) = opaque?;
+    if ape {
+        return Some(diagnose(
+            result,
+            &parents,
+            id,
+            span,
+            format!("Cannot prove target 'ape' uses only supported native calls: {reason}"),
+        ));
+    }
+    // Standard-library discovery mounts hosted modules even for a pure std project.
+    // Keep the indirect-edge restriction scoped to projects actually using
+    // a hosted API; direct edges above are checked regardless.
+    if !result
+        .project
+        .dependencies
+        .iter()
+        .any(|edge| !result.project.is_std_module(edge.from) && hosted(edge.to))
+    {
+        return None;
+    }
+    Some(diagnose(
+        result,
+        &parents,
+        id,
+        span,
+        format!("Cannot prove hosted filesystem or dynamic loader code is unreachable: {reason}"),
+    ))
+}
+
+pub(super) fn ape_project_c_import(result: &Check, id: usize) -> bool {
+    let signature = &result.functions[id].signature;
+    let entry = &result.project.functions[id];
+    signature.ffi.as_ref().is_some_and(|ffi| {
+        !ffi.export && ffi.library.is_none() && ffi.abi == crate::syntax::FfiAbi::C
+    }) && signature
+        .foreign
+        .as_ref()
+        .is_some_and(|ffi| ffi.trust.is_some())
+        && !result.project.is_std_module(entry.module)
+        && result
+            .project
+            .c_modules
+            .get(&entry.module)
+            .is_some_and(|c| !c.sources.is_empty() && c.headers.is_empty() && c.blocks.is_empty())
+}
+
+fn ape_file_edge(result: &Check, caller: usize, target: usize) -> bool {
+    let Some(function) = result.functions.get(target) else {
+        return false;
+    };
+    let signature = &function.signature;
+    let Some(ffi) = &signature.ffi else {
+        return false;
+    };
+    let project = &result.project;
+    let module = project.functions[target].module;
+    if module != project.functions[caller].module
+        || !project.is_std_module(module)
+        || project.qualified_module(module) != "std::fs"
+        || ffi.export
+        || ffi.library.is_some()
+        || ffi.symbol != signature.name
+        || signature.foreign.is_none()
+    {
+        return false;
+    }
+    let valid_call = matches!(
+        (
+            result.functions[caller].signature.name.as_str(),
+            signature.name.as_str()
+        ),
+        (
+            "read_all",
+            "hue_fs_open" | "hue_fs_read_all_into" | "hue_fs_close"
+        ) | (
+            "write_all",
+            "hue_fs_create" | "hue_fs_write_all_bytes" | "hue_fs_finish" | "hue_fs_close"
+        )
+    );
+    let Some(c) = project.c_modules.get(&module) else {
+        return false;
+    };
+    let [(source, _)] = c.sources.as_slice() else {
+        return false;
+    };
+    valid_call
+        && c.blocks.is_empty()
+        && c.headers.is_empty()
+        && project.modules[module]
+            .path
+            .with_extension("")
+            .join("native.c")
+            .canonicalize()
+            .is_ok_and(|path| path == *source)
+}
+
+fn diagnose(
+    result: &Check,
+    parents: &[Option<(usize, Span)>],
+    mut id: usize,
+    span: Span,
+    message: String,
+) -> Diagnostic {
+    let mut diagnostic = Diagnostic::error("HUE-PKG004", message, span);
+    let mut trace = Vec::new();
+    while let Some((caller, span)) = parents[id] {
+        trace.push(Related {
+            span,
+            message: format!(
+                "{} references {}",
+                qualified_name(result, caller),
+                qualified_name(result, id)
+            ),
+        });
+        id = caller;
+    }
+    trace.reverse();
+    diagnostic.related = trace;
+    diagnostic.help.push(if result.project.ape {
+        "Use direct Hue calls or build for the native host instead of 'ape'.".into()
+    } else {
+        "Call the portable API directly, or select a hosted environment for files and dynamic libraries."
+            .into()
+    });
+    diagnostic
+}
+
+fn qualified_name(result: &Check, id: usize) -> String {
+    let entry = &result.project.functions[id];
+    format!(
+        "{}::{}",
+        result.project.qualified_module(entry.module),
+        entry.function.name,
+    )
+}

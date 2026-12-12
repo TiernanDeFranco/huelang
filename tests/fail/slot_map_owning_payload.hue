@@ -1,0 +1,5 @@
+use std::collections::SlotMap;
+
+fn invalid() {
+    let slots: SlotMap<@i32; 256> = SlotMap::new();
+}

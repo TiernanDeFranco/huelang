@@ -1,0 +1,23 @@
+// Raw inputs are 12-bit encoder counts, not degrees.
+const COUNTS: i32 = 4096;
+const HALF_TURN: i32 = 2048;
+const DEAD_ZONE: i32 = 16;
+const LIMIT: i32 = 512;
+
+/// Read and calibrate one sample. Missing or malformed samples have no axis.
+export fn axis(samples: &[i32], index: usize, center: i32) -> Option<i32> {
+    if index >= samples.len() { return None; };
+    let raw = samples[index];
+    if raw < 0 || raw >= COUNTS || center < 0 || center >= COUNTS { return None; };
+
+    let difference = raw - center;
+    let delta = if difference >= HALF_TURN {
+        difference - COUNTS
+    } else {
+        if difference < -HALF_TURN { difference + COUNTS } else { difference }
+    };
+    if delta >= -DEAD_ZONE && delta <= DEAD_ZONE { return 0; };
+    if delta < -LIMIT { return -LIMIT; };
+    if delta > LIMIT { return LIMIT; };
+    delta
+}

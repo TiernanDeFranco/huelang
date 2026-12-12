@@ -1,0 +1,20 @@
+use std::thread::{start_u64, wait_u64, close};
+
+fn square(input: u64) -> u64 {
+    let value = input % 1000000;
+    value * value
+}
+
+@fn main() -> i32 {
+    let thread = start_u64@(square, 37);
+    if thread.is_null() { return 1; }
+    let caller_work = square(12);
+    let result = wait_u64(thread);
+    close(thread);
+    if result != 1369 || caller_work != 144 { return 2; }
+
+    let discarded = start_u64@(square, 99);
+    if discarded.is_null() { return 3; }
+    close(discarded);
+    0
+}

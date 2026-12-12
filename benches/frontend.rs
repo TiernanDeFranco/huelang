@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FUNCTIONS_PER_MODULE: usize = 16;
-const SAMPLES: usize = 5;
+const SAMPLES: usize = 25;
 
 struct Fixture {
     directory: PathBuf,
@@ -31,7 +31,7 @@ impl Fixture {
         for group in 0..functions.div_ceil(FUNCTIONS_PER_MODULE) {
             let start = group * FUNCTIONS_PER_MODULE;
             let end = (start + FUNCTIONS_PER_MODULE).min(functions);
-            writeln!(root, "mod group_{group};").unwrap();
+            writeln!(root, "use group_{group};").unwrap();
             fixture.write(
                 &format!("group_{group}.hue"),
                 &module_source(start, end, 17),
@@ -63,20 +63,20 @@ fn module_source(start: usize, end: usize, first_constant: i32) -> String {
         if index == start + 2 {
             writeln!(
                 text,
-                "pub fn case_{index}() -> i32 {{ return case_{start}(); }}"
+                "pkg fn case_{index}() -> i32 {{ return case_{start}(); }}"
             )
             .unwrap();
         } else if index.is_multiple_of(2) {
             let constant = if index == 0 { first_constant } else { 17 };
             writeln!(
                 text,
-                "pub fn case_{index}() -> i32 {{ let n = {constant}; return n + 3; }}"
+                "pkg fn case_{index}() -> i32 {{ let n = {constant}; return n + 3; }}"
             )
             .unwrap();
         } else {
             writeln!(
                 text,
-                "pub fn case_{index}(items: &[i32], i: usize) -> i32 {{ if i < items.len() {{ return items[i]; }} return 0; }}"
+                "pkg fn case_{index}(items: &[i32], i: usize) -> i32 {{ if i < items.len() {{ return items[i]; }} return 0; }}"
             )
             .unwrap();
         }
@@ -124,10 +124,15 @@ fn measure(session: &mut Session, project: &Path) -> Measurement {
     }
 }
 
-fn median_duration(samples: &[Measurement], get: impl Fn(&Measurement) -> Duration) -> f64 {
+fn duration_percentile(
+    samples: &[Measurement],
+    percent: usize,
+    get: impl Fn(&Measurement) -> Duration,
+) -> f64 {
     let mut ordered: Vec<_> = samples.iter().map(get).collect();
     ordered.sort_unstable();
-    ordered[ordered.len() / 2].as_secs_f64() * 1000.0
+    let rank = (ordered.len() * percent).div_ceil(100);
+    ordered[rank - 1].as_secs_f64() * 1000.0
 }
 
 fn median_count(samples: &[Measurement], get: impl Fn(&Measurement) -> usize) -> usize {
@@ -137,12 +142,13 @@ fn median_count(samples: &[Measurement], get: impl Fn(&Measurement) -> usize) ->
 }
 
 fn report(functions: usize, scenario: &str, samples: &[Measurement]) {
-    let total = median_duration(samples, |m| m.total);
-    let lex = median_duration(samples, |m| m.lex);
-    let parse = median_duration(samples, |m| m.parse);
-    let resolve = median_duration(samples, |m| m.resolve);
-    let types = median_duration(samples, |m| m.types);
-    let verify = median_duration(samples, |m| m.verify);
+    let total = duration_percentile(samples, 50, |m| m.total);
+    let p95 = duration_percentile(samples, 95, |m| m.total);
+    let lex = duration_percentile(samples, 50, |m| m.lex);
+    let parse = duration_percentile(samples, 50, |m| m.parse);
+    let resolve = duration_percentile(samples, 50, |m| m.resolve);
+    let types = duration_percentile(samples, 50, |m| m.types);
+    let verify = duration_percentile(samples, 50, |m| m.verify);
     let parse_hits = median_count(samples, |m| m.parse_hits);
     let parse_misses = median_count(samples, |m| m.parse_misses);
     let type_hits = median_count(samples, |m| m.type_hits);
@@ -150,13 +156,13 @@ fn report(functions: usize, scenario: &str, samples: &[Measurement]) {
     let verify_hits = median_count(samples, |m| m.verify_hits);
     let verify_misses = median_count(samples, |m| m.verify_misses);
     println!(
-        "{functions},{scenario},{total:.3},{lex:.3},{parse:.3},{resolve:.3},{types:.3},{verify:.3},{parse_hits},{parse_misses},{type_hits},{type_misses},{verify_hits},{verify_misses}"
+        "{functions},{scenario},{SAMPLES},{total:.3},{p95:.3},{lex:.3},{parse:.3},{resolve:.3},{types:.3},{verify:.3},{parse_hits},{parse_misses},{type_hits},{type_misses},{verify_hits},{verify_misses}"
     );
 }
 
 fn main() {
     println!(
-        "functions,scenario,total_ms,lex_ms,parse_ms,resolve_ms,type_ms,verify_ms,parse_cache_hits,parse_cache_misses,type_cache_hits,type_cache_misses,verify_cache_hits,verify_cache_misses"
+        "functions,scenario,samples,total_ms,total_p95_ms,lex_ms,parse_ms,resolve_ms,type_ms,verify_ms,parse_cache_hits,parse_cache_misses,type_cache_hits,type_cache_misses,verify_cache_hits,verify_cache_misses"
     );
     for functions in [16, 128, 512, 2048] {
         let fixture = Fixture::new(functions);

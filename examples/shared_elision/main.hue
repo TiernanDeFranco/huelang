@@ -1,0 +1,23 @@
+use std::memory::Shared;
+
+fn inspect(value: &i32) -> i32 {
+    *value
+}
+
+@fn main() -> i32 {
+    let pending = Shared::try_local@(42);
+    if pending == None { return 11; }
+    let owner = pending.inner();
+    let temporary = owner.share();
+    let first = inspect(temporary.borrow());
+    ~temporary;
+    ~owner;
+
+    let pending = Shared::try_atomic@(13);
+    if pending == None { return 12; }
+    let owner = pending.inner();
+    let moved = owner;
+    let second = inspect(moved.borrow());
+    if first == 42 && second == 13 { return 0; }
+    1
+}

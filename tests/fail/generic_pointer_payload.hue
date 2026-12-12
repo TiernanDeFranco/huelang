@@ -1,0 +1,8 @@
+fn same<T: Copy>(value: T) -> T {
+    value
+}
+
+fn invalid() {
+    let value = 1;
+    same(&value);
+}

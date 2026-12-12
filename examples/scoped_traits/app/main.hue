@@ -1,0 +1,18 @@
+use adapter_a::lib as A;
+use adapter_b::lib as B;
+use model::lib::Foo;
+
+use impl A::Bar for Foo;
+
+fn example(foo: &Foo) {
+    let local = foo.bar();
+    let fallback = B::Bar::bar(foo);
+    let forwarded = protocol::lib::outer(foo);
+    let from_dependency = A::read(foo);
+    #assert[local >= 0 && fallback == 0 && forwarded >= 0 && from_dependency >= 0];
+}
+
+fn main() {
+    let foo = Foo { value: 42 };
+    example(&foo);
+}

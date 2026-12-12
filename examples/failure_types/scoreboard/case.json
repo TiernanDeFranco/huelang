@@ -1,0 +1,4 @@
+{
+  "source": "src/scoreboard.hue",
+  "behavior": "An empty shot history has no readable scores. Record exactly four signed scores in insertion order, including zero; reject a fifth without changing any stored score. Reads at or above capacity return None."
+}

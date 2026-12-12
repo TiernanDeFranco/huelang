@@ -1,0 +1,24 @@
+struct Item {
+    count: i32,
+}
+
+struct Inventory {
+    slots: [&Item; 2],
+    limit: usize,
+}
+
+contract ValidItem(item: &Item) {
+    0 < (*item).count && (*item).count <= 99
+}
+
+contract ValidInventory(inv: &Inventory) {
+    (*inv).slots.len() <= (*inv).limit &&
+        for i in 0..(*inv).slots.len() { ValidItem((*inv).slots[i]) }
+}
+
+fn check_inventory() {
+    let first = Item { count: 1 };
+    let second = Item { count: 99 };
+    let inv = Inventory { slots: [&first, &second], limit: 2 };
+    #assert[ValidInventory(&inv)];
+}

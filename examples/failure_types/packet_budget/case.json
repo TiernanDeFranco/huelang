@@ -1,0 +1,4 @@
+{
+  "source": "codec/src/lib.hue",
+  "behavior": "Packet checksum is the sequence byte plus the payload byte plus one, computed in u16 without heap allocation. The app calls into a real dependency package and independently tests zero, typical bytes, and maximum bytes."
+}

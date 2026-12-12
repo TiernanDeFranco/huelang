@@ -1,0 +1,7 @@
+enum Event { Quit, Damage(u32) }
+
+fn handle(event: Event) -> u32 {
+    match event {
+        Event::Quit => 0,
+    }
+}

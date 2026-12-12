@@ -1,0 +1,45 @@
+use std::alloc::Refuse;
+
+#allocator[choose_slot]
+
+// Deliberately use just two slots, in this order. The runtime safely
+// refuses an already-occupied candidate even if another slot is free.
+fn choose_slot(bytes: u64, alignment: u64, occupied: u64) -> u64 {
+    if bytes > 32 || alignment > 16 { return 64; }
+    if occupied.bit_and(8) == 0 { return 3; }
+    1
+}
+
+#align[16]
+struct Record {
+    a: i32,
+    b: i32,
+}
+
+@fn allocate(value: u64) -> Option<@u64> {
+    try_alloc@(value)
+}
+
+fn release(owner: @u64) {
+    #allocator[Refuse]
+    ~owner;
+}
+
+@fn main() -> i32 {
+    let a = allocate@(123);
+    let b = try_alloc@(Record { a: 456, b: 789 });
+    if a == None || b == None { return 1; }
+    if allocate@(999) != None { return 2; }
+    let a = a.inner();
+    let b = b.inner();
+    if *a != 123 || (*b).a != 456 { return 3; }
+    release(a);
+
+    let c = allocate@(789);
+    if c == None { return 4; }
+    let c = c.inner();
+    if *c != 789 || (*b).b != 789 { return 5; }
+    ~c;
+    ~b;
+    0
+}

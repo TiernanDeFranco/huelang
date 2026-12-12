@@ -1,0 +1,24 @@
+fn calculate() -> i32 {
+    return 42;
+}
+
+@fn create() -> @i32 {
+    return @42;
+}
+
+fn release(owner: @i32) {
+    ~owner;
+}
+
+@fn main() {
+    let a = calculate();
+    let b = @calculate();
+    let c = create@();
+    let d = @create@();
+    let readback = *b;
+    #assert[a == 42 && readback == 42];
+    let callback: @fn() -> @i32 = create;
+    let e = callback@();
+    release(c);
+    release(e);
+}

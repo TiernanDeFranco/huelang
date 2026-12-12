@@ -1,0 +1,2 @@
+macro needs_type { ($ty: type) => { 1 } }
+fn invalid() -> i32 { #needs_type[42] }

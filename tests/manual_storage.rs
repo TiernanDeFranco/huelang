@@ -1,0 +1,158 @@
+use hue::{Session, Settings, VerificationStatus, native};
+use std::{env, fs, path::PathBuf, process::Command, time::SystemTime};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let path = env::temp_dir().join(format!("hue-manual-{}-{now}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn example() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/manual_storage")
+}
+
+#[test]
+fn manual_storage_uses_checked_inline_data_on_both_backends() {
+    let check = Session::default().check(&example(), Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    for (summary, function) in check.summaries.iter().zip(&check.project.functions) {
+        if check.project.is_std_module(function.module) {
+            continue;
+        }
+        assert_eq!(summary.status, VerificationStatus::Verified);
+        assert!(!summary.effects.may_allocate);
+        assert!(!summary.assumes_foreign_contracts);
+    }
+    let c = native::emit(&check).unwrap().units.join("\n");
+    assert!(!c.contains("malloc(") && !c.contains("free("));
+    let clif = native::emit_cranelift(&check, true, false).unwrap();
+    assert!(!clif.code.bytes.is_empty());
+}
+
+#[test]
+fn writes_through_a_record_with_inline_storage_invalidate_alias_facts() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("main.hue");
+    let source = r#"
+struct Storage { bytes: [u8; 4], capacity: usize, }
+fn update(storage: &mut Storage) {
+    (*storage).bytes[0] = 9;
+}
+fn main() {
+    let mut storage = Storage { bytes: [1, 2, 3, 4], capacity: 4 };
+    let byte = &storage.bytes[0];
+    #assert *byte == 1;
+    update(&mut storage);
+    #assert storage.capacity == 4;
+}
+"#;
+    let mut session = Session::default();
+    let settings = Settings::default();
+    fs::write(&path, source).unwrap();
+    assert!(session.check(&path, settings).diagnostics.is_empty());
+    fs::write(
+        &path,
+        source.replace("#assert storage.capacity == 4;", "#assert *byte == 1;"),
+    )
+    .unwrap();
+    let warm = session.check(&path, settings);
+    let fresh = Session::default().check(&path, settings);
+    assert_eq!(warm.diagnostics, fresh.diagnostics);
+    assert_eq!(warm.diagnostics[0].code, "HUE-M009");
+    assert_eq!(warm.diagnostics[0].status.as_deref(), Some("UNPROVEN"));
+    assert!(native::emit(&warm).is_err());
+    assert!(native::emit_cranelift(&warm, false, false).is_err());
+}
+
+#[test]
+fn backing_references_cannot_escape_local_storage() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("main.hue");
+    fs::write(
+        &path,
+        r#"
+struct Storage { bytes: [u8; 4], }
+fn dangling() -> &u8 {
+    let storage = Storage { bytes: [1, 2, 3, 4] };
+    &storage.bytes[0]
+}
+"#,
+    )
+    .unwrap();
+    let check = Session::default().check(&path, Settings::default());
+    assert!(check.diagnostics.iter().any(|err| err.code == "HUE-M004"));
+}
+
+#[test]
+fn pool_release_rejects_an_arena_coordinate() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("main.hue");
+    fs::write(
+        &path,
+        r#"
+use std::alloc::arena;
+use std::alloc::pool;
+use std::alloc::reserve;
+
+fn main() {
+    let mut scratch = arena();
+    let mut slots = pool::new();
+    let region = reserve(&mut scratch, 1);
+    if region != None {
+        pool::release(&mut slots, region.inner());
+    }
+}
+"#,
+    )
+    .unwrap();
+    let check = Session::default().check(&path, Settings::default());
+    assert!(
+        check.diagnostics.iter().any(|err| err.code == "HUE-T004"),
+        "{:#?}",
+        check.diagnostics
+    );
+}
+
+#[test]
+#[ignore = "requires packaged Windows Hue or a Unix host C compiler"]
+fn arena_growth_reset_and_pool_reuse_execute_on_both_backends() {
+    let cli = match env::var_os("HUE_TEST_PORTABLE_CLI") {
+        Some(path) => fs::canonicalize(path).unwrap(),
+        None if !cfg!(windows) => PathBuf::from(env!("CARGO_BIN_EXE_hue")),
+        None => panic!("set HUE_TEST_PORTABLE_CLI"),
+    };
+    let fixture = Fixture::new();
+    let artifact = fixture.0.join("allocator.exe");
+    for backend in ["c", "cranelift"] {
+        for release in [false, true] {
+            let mut build = Command::new(&cli);
+            build.arg("build").arg(example());
+            build.args(["--backend", backend, "--out"]).arg(&artifact);
+            if release {
+                build.arg("--release");
+            }
+            let output = build.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{backend}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                Command::new(&artifact).status().unwrap().code(),
+                Some(0),
+                "{backend} release={release}"
+            );
+        }
+    }
+}

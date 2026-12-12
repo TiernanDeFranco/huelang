@@ -1,0 +1,8 @@
+fn get(items: &[i32], index: usize) -> i32 {
+    items[index]
+}
+
+fn definite_failure() -> i32 {
+    let items = [10, 20, 30];
+    get(&items, 5)
+}

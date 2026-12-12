@@ -1,0 +1,114 @@
+//! Inline task results and timers for a scheduler driven by application ticks.
+//! Constructing a sleep request does no work and stores no host resources.
+
+/// A task's progress after a poll. An earlier poll has already delivered the
+/// value of a finished task.
+export enum Poll<T> {
+    Pending,
+    Ready(T),
+    Cancelled,
+    Finished,
+}
+
+/// The winning child in a two-task race.
+export enum Winner<A, B> {
+    First(A),
+    Second(B),
+}
+
+/// The checked interface of a scheduled task. Concrete handles use their
+/// own layout and can expose a narrower allocation effect.
+export trait Task<T> {
+    contract CanPoll(&self) {}
+    export @fn poll(&mut self, now: u64) -> Poll<T>
+        req: [CanPoll(&*self)];
+    export fn cancel(&mut self) -> bool;
+}
+
+/// A manually driven clock. The application chooses the units.
+export struct Clock {
+    tick: u64,
+}
+
+/// Start a clock at the supplied tick.
+export fn clock(initial: u64) -> Clock
+    ens: [result.tick == initial]
+{
+    Clock { tick: initial }
+}
+
+impl Clock {
+    /// Read the current tick.
+    export fn now(self) -> u64
+        ens: [result == self.tick]
+    {
+        self.tick
+    }
+
+    /// Advance to the supplied tick, or leave the clock unchanged and return
+    /// false when the application supplies an earlier tick.
+    export fn advance(&mut self, tick: u64) -> bool
+        ens: [self.tick >= old(self.tick),
+              result implies self.tick == tick,
+              !result implies self.tick == old(self.tick)]
+    {
+        if tick < self.tick { return false; }
+        self.tick = tick;
+        true
+    }
+}
+
+/// An inert request to wait for a number of ticks after execution starts.
+export struct Sleep {
+    ticks: u64,
+}
+
+/// Construct a relative timer request.
+export fn sleep(ticks: u64) -> Sleep
+    ens: [result.ticks == ticks]
+{
+    Sleep { ticks: ticks }
+}
+
+/// Wait until both relative timers finish, using one common start tick.
+export fn join(first: Sleep, second: Sleep) -> Sleep
+    ens: [result.ticks >= first.ticks,
+          result.ticks >= second.ticks,
+          result.ticks == first.ticks || result.ticks == second.ticks]
+{
+    if first.ticks >= second.ticks { first } else { second }
+}
+
+/// Wait until the first of two relative timers finishes, using one common
+/// start tick. Ties complete together.
+export fn race(first: Sleep, second: Sleep) -> Sleep
+    ens: [result.ticks <= first.ticks,
+          result.ticks <= second.ticks,
+          result.ticks == first.ticks || result.ticks == second.ticks]
+{
+    if first.ticks <= second.ticks { first } else { second }
+}
+
+/// Check a timer without forming a deadline that could overflow.
+/// The driver supplies timestamps in the same monotonic clock domain.
+export fn timer_ready(started: u64, now: u64, ticks: u64) -> bool
+    ens: [result implies now >= started]
+{
+    if now < started { return false; }
+    now - started >= ticks
+}
+
+impl Sleep {
+    /// Read the requested delay.
+    export fn duration(self) -> u64
+        ens: [result == self.ticks]
+    {
+        self.ticks
+    }
+
+    /// Check this request relative to the tick at which it began executing.
+    export fn ready(self, started: u64, now: u64) -> bool
+    {
+        timer_ready(started, now, self.ticks)
+    }
+}

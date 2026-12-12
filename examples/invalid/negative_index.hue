@@ -1,0 +1,5 @@
+fn known_negative() -> i32 {
+    let items = [10, 20, 30];
+    let i = -1;
+    items[i]
+}

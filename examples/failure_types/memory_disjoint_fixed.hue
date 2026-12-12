@@ -1,0 +1,31 @@
+// The same modular writer; the caller fixes the partition, not the contract.
+fn write_regions(left: &mut [i32], right: &mut [i32])
+    req: [left.len() == 3, right.len() == 3]
+    req: [Disjoint(left, left.len(), right, right.len())]
+{
+    left[0] = 11;
+    left[2] = 13;
+    right[0] = 21;
+    right[2] = 23;
+}
+
+fn main() -> i32 {
+    let mut frame: [i32; 8] = [99, 0, 0, 0, 0, 0, 0, 77];
+    let packet = frame[1..7];
+    let header = packet[0..3];
+    let payload = packet[3..6];
+
+    // Why this works: the backing ranges are frame[1..4] and frame[4..7].
+    // Half-open ranges can touch at 4 without sharing an element.
+    #assert[Disjoint(header, header.len(), payload, payload.len())];
+    write_regions(header, payload);
+
+    // Runtime oracle: both region edges land in the right places, and the
+    // guard words and untouched interior elements are unchanged.
+    if frame[0] == 99 && frame[1] == 11 && frame[2] == 0 && frame[3] == 13 &&
+       frame[4] == 21 && frame[5] == 0 && frame[6] == 23 && frame[7] == 77 {
+        0
+    } else {
+        1
+    }
+}

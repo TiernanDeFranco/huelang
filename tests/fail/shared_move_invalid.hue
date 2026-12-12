@@ -1,0 +1,7 @@
+use std::memory::Shared;
+
+@fn bad() {
+    let owner = Shared::local@(42);
+    let moved = owner;
+    owner.share();
+}

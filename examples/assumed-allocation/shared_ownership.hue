@@ -1,0 +1,52 @@
+use std::memory::Shared;
+use std::memory::Watch;
+use std::memory::Local;
+use std::memory::Atomic;
+
+@fn local_lifetime(keep_owner: bool) -> i32 {
+    let original = Shared::local@(42);
+    let observer: Watch<i32, Local> = original.watch();
+    let alias = original.borrow();
+    let moved: Shared<i32, Local> = original;
+
+    if keep_owner {
+        let additional = moved.share();
+        ~moved;
+        return *alias;
+    }
+
+    let recovered = observer.upgrade().inner();
+    ~moved;
+    let answer = *alias;
+    ~recovered;
+    let expired = observer.upgrade();
+    #assert[expired == None];
+    answer
+}
+
+@fn atomic_lifetime() {
+    let owner = Shared::atomic@(true);
+    let observer: Watch<bool, Atomic> = owner.watch();
+    let acquired = observer.upgrade();
+    match acquired {
+        Some(recovered) => {
+            let view = recovered.borrow();
+            #assert[*view];
+        },
+        None => {},
+    }
+    ~owner;
+    let expired = observer.upgrade();
+    #assert[expired == None];
+}
+
+@fn payload_cleanup() {
+    let payload = @42;
+    let owner = Shared::local@(payload);
+    let observer = owner.watch();
+    ~owner;
+    // The nested unique allocation was destroyed, but the observer is live.
+    let expired = observer.upgrade();
+    #assert[expired == None];
+    ~observer;
+}

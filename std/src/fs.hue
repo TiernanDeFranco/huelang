@@ -1,0 +1,132 @@
+//! Hosted file I/O over scoped C handles and caller-owned byte buffers.
+//! Paths are NUL-terminated C strings. Windows expects UTF-8 and converts
+//! to UTF-16. Linux passes the original bytes to its file APIs.
+
+use C "fs/native.c";
+use std::ffi::CStr;
+
+/// The number of bytes moved and the portable completion status.
+export struct Transfer {
+    export bytes: usize,
+    export status: i32,
+}
+
+/// The portable error category for a failed operation.
+export struct IoError {
+    export kind: i32,
+}
+
+/// Length in bytes, modification time in seconds since the Unix epoch,
+/// and the open file's portable kind. Kind values are 1 for regular
+/// files, 2 for directories, and 0 for other objects.
+#abi[C]
+export struct FileMetadata {
+    export bytes: i64,
+    export modified_seconds: i64,
+    export kind: i32,
+}
+
+export fn error(outcome: Transfer) -> Option<IoError> {
+    if outcome.status == 0 || outcome.status == 7 {
+        return None;
+    }
+    IoError { kind: outcome.status }
+}
+
+export fn ok() -> i32 { 0 }
+export fn not_found() -> i32 { 1 }
+export fn permission_denied() -> i32 { 2 }
+export fn invalid_input() -> i32 { 3 }
+export fn out_of_memory() -> i32 { 4 }
+export fn io_failure() -> i32 { 5 }
+export fn capacity_exceeded() -> i32 { 6 }
+export fn end_of_file() -> i32 { 7 }
+
+/// Opening mode for direct transfers through the host C library.
+export fn unbuffered() -> i32 { 0 }
+
+/// Opening mode for the host C library's buffered transfers.
+export fn buffered() -> i32 { 1 }
+
+export fn from_start() -> i32 { 0 }
+export fn from_position() -> i32 { 1 }
+export fn from_end() -> i32 { 2 }
+
+export trusted ffi @fn hue_fs_open(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
+    effects: [Alloc, Read(path), Write(status), Acquire(hue_fs_close)];
+export trusted ffi @fn hue_fs_create(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
+    effects: [Alloc, Read(path), Write(status), Acquire(hue_fs_close)];
+export trusted ffi fn hue_fs_close(file: ^mut ())
+    effects: [Release(file)];
+export trusted ffi @fn hue_fs_read(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+    ens: [result <= out.len()]
+    effects: [Alloc, BorrowHandle(file, hue_fs_close), Write(out), Write(status)];
+export trusted ffi @fn hue_fs_write(file: ^mut (), data: &[u8], status: &mut i32) -> usize
+    ens: [result <= data.len()]
+    effects: [Alloc, BorrowHandle(file, hue_fs_close), Read(data), Write(status)];
+export trusted ffi @fn hue_fs_seek(file: ^mut (), offset: i64, origin: i32) -> i32
+    effects: [Alloc, BorrowHandle(file, hue_fs_close)];
+export trusted ffi fn hue_fs_tell(file: ^mut (), status: &mut i32) -> i64
+    ens: [result >= 0]
+    effects: [BorrowHandle(file, hue_fs_close), Write(status)];
+export trusted ffi @fn hue_fs_flush(file: ^mut ()) -> i32
+    effects: [Alloc, BorrowHandle(file, hue_fs_close)];
+export trusted ffi fn hue_fs_size(file: ^mut (), status: &mut i32) -> i64
+    ens: [result >= 0]
+    effects: [BorrowHandle(file, hue_fs_close), Write(status)];
+export trusted ffi fn hue_fs_metadata(file: ^mut (), out: &mut FileMetadata) -> i32
+    effects: [BorrowHandle(file, hue_fs_close), Write(out)];
+
+trusted ffi @fn hue_fs_read_all_into(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+    ens: [result <= out.len()]
+    effects: [Alloc, BorrowHandle(file, hue_fs_close), Write(out), Write(status)];
+trusted ffi @fn hue_fs_write_all_bytes(file: ^mut (), data: &[u8], status: &mut i32) -> usize
+    ens: [result <= data.len()]
+    effects: [Alloc, BorrowHandle(file, hue_fs_close), Read(data), Write(status)];
+trusted ffi @fn hue_fs_finish(file: ^mut ()) -> i32
+    effects: [Alloc, BorrowHandle(file, hue_fs_close)];
+
+export trusted ffi @fn hue_fs_open_directory(path: &CStr, status: &mut i32) -> ^mut ()
+    effects: [Alloc, Read(path), Write(status), Acquire(hue_fs_close_directory)];
+export trusted ffi fn hue_fs_close_directory(directory: ^mut ())
+    effects: [Release(directory)];
+export trusted ffi @fn hue_fs_next_entry(directory: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+    ens: [result <= out.len()]
+    effects: [Alloc, BorrowHandle(directory, hue_fs_close_directory), Write(out), Write(status)];
+
+/// Read a complete file into an initialized buffer. On a short buffer,
+/// report capacity_exceeded and the bytes transferred. This form owns and
+/// closes the file on every return path. It never grows the caller's buffer.
+export @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer
+    ens: [result.bytes <= out.len()]
+{
+    let mut status: i32 = 0;
+    let file = hue_fs_open@(path, buffered(), &mut status);
+    if file.is_null() {
+        return Transfer { bytes: 0, status: status };
+    }
+    let count = hue_fs_read_all_into@(file, out, &mut status);
+    hue_fs_close(file);
+    Transfer { bytes: count, status: status }
+}
+
+/// Create or truncate a file, write every byte or report the partial
+/// transfer. Check the buffered close for delayed writes and release the
+/// handle. The OS can still buffer data after a successful return.
+export @fn write_all(path: &CStr, data: &[u8]) -> Transfer
+    ens: [result.bytes <= data.len()]
+{
+    let mut status: i32 = 0;
+    let file = hue_fs_create@(path, buffered(), &mut status);
+    if file.is_null() {
+        return Transfer { bytes: 0, status: status };
+    }
+    let count = hue_fs_write_all_bytes@(file, data, &mut status);
+    let finished = hue_fs_finish@(file);
+    if status == 0 {
+        status = finished;
+    }
+    hue_fs_close(file);
+    Transfer { bytes: count, status: status }
+}
+

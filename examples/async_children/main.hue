@@ -1,0 +1,64 @@
+use std::task::{join, race, sleep, Poll, Winner};
+
+static mut writes: u64 = 0;
+
+async fn timer(value: u64, delay: u64) -> u64
+    req: [value < 100]
+    ens: [result == value + 1]
+    inv: [value < 100]
+{
+    await sleep(delay);
+    value + 1
+}
+
+async fn child(value: u64) -> u64 {
+    await timer(value, 2)
+}
+
+async fn both(value: u64) -> u64 {
+    let values = await join(child(value), timer(7, 5));
+    let (left, right) = values;
+    left % 1000 + right % 1000
+}
+
+async fn record(value: u64) -> u64 {
+    await sleep(8);
+    writes = value;
+    value
+}
+
+async fn first() -> u64 {
+    let winner = await race(timer(4, 2), record(20));
+    match winner {
+        Winner::First(value) => value,
+        Winner::Second(value) => value,
+    }
+}
+
+fn main() -> i32 {
+    let mut joined = both(10).schedule();
+    if !(joined.poll(0) is Poll::Pending) { return 1; }
+    if !(joined.poll(2) is Poll::Pending) { return 2; }
+    let total = match joined.poll(5) {
+        Poll::Ready(value) => value,
+        _ => 0,
+    };
+    if total != 19 { return 3; }
+    if !(joined.poll(6) is Poll::Finished) { return 4; }
+
+    let mut raced = first().schedule();
+    if !(raced.poll(10) is Poll::Pending) { return 5; }
+    let winner = match raced.poll(12) {
+        Poll::Ready(value) => value,
+        _ => 0,
+    };
+    if winner != 5 || writes != 0 { return 6; }
+    if !(raced.poll(20) is Poll::Finished) || writes != 0 { return 7; }
+
+    let mut cancelled = first().schedule();
+    if !(cancelled.poll(30) is Poll::Pending) { return 8; }
+    if !cancelled.cancel() { return 9; }
+    if !(cancelled.poll(50) is Poll::Cancelled) { return 9; }
+    if writes != 0 { return 10; }
+    0
+}

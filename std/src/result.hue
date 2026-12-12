@@ -1,0 +1,87 @@
+//! Explicit success and failure values.
+
+/// A successful value or an error.
+///
+/// ```hue,check
+/// use std::result::Result;
+///
+/// fn take(value: Result<i32, bool>) -> Option<i32> {
+///     if value is Result::Ok {
+///         let ok: Result<i32, bool>::Ok = value;
+///         return ok.inner();
+///     }
+///     None
+/// }
+/// ```
+export enum Result<T, E> {
+    Ok(T),
+    Err(E),
+}
+
+impl<T, E> Result<T, E>::Ok {
+    export fn inner(self) -> T { self.0 }
+}
+
+impl<T, E> Result<T, E>::Err {
+    export fn into_error(self) -> E { self.0 }
+}
+
+/// The output buffer was too small for the complete write.
+export struct BufferTooSmall {
+    export needed: usize,
+    export actual: usize,
+}
+
+/// A completed write or a buffer-capacity error. The result is inline and
+/// carries no allocation.
+///
+/// ```hue,check
+/// use std::result::buffer_too_small;
+/// use std::result::buffer_error;
+/// use std::result::written;
+/// use std::result::written_count;
+///
+/// fn handle(capacity: usize) -> usize {
+///     if capacity < 4 {
+///         let failure = buffer_error(buffer_too_small(4, capacity));
+///         if failure != None {
+///             let details = failure.inner();
+///             return details.needed;
+///         }
+///         return 0;
+///     }
+///     written_count(written(4)) ?? 0
+/// }
+/// ```
+export enum WriteResult {
+    pkg Written(usize),
+    pkg TooSmall(BufferTooSmall),
+}
+
+/// Report a successful write of the given number of elements.
+export fn written(count: usize) -> WriteResult {
+    WriteResult::Written(count)
+}
+
+/// Report that the required element count exceeds the available capacity.
+export fn buffer_too_small(needed: usize, actual: usize) -> WriteResult
+    req: [actual < needed]
+{
+    WriteResult::TooSmall(BufferTooSmall { needed: needed, actual: actual })
+}
+
+/// Read the successful element count, or return None after a failed write.
+export fn written_count(outcome: WriteResult) -> Option<usize> {
+    match outcome {
+        WriteResult::Written(count) => count,
+        WriteResult::TooSmall(_) => None,
+    }
+}
+
+/// Read the capacity error, or return None after a successful write.
+export fn buffer_error(outcome: WriteResult) -> Option<BufferTooSmall> {
+    match outcome {
+        WriteResult::Written(_) => None,
+        WriteResult::TooSmall(error) => error,
+    }
+}

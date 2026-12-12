@@ -1,0 +1,3 @@
+export impl protocol::lib::Bar for model::lib::Foo {
+    fn bar(&self) -> i32 ens: [result >= 0, result == 0] { 0 }
+}

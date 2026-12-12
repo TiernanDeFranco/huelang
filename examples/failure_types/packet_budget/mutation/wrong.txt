@@ -1,0 +1,4 @@
+// assert-exit: 1
+export fn frame_checksum(sequence: u8, payload: u8) -> u16 {
+    u16(sequence) + u16(payload) + 2
+}

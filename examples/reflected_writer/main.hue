@@ -1,0 +1,41 @@
+use std::syntax::*;
+use std::result::buffer_error;
+use std::result::written_count;
+
+macro fn SchemaSize(item: StructSyntax, name: IdentSyntax) -> DeclSyntax {
+    let fields = item.field_count();
+    quote { fn $(name)() -> usize { $(fields) } }
+}
+
+#SchemaSize[command_words]
+#Serialize[encode_command]
+struct Command {
+    hp: i32,
+    gold: i32,
+}
+
+fn heal_to_full(command: &mut Command)
+    req: [(*command).hp < 100]
+    ens: [{ let previous = old((*command).hp); (*command).hp > previous }]
+{
+    (*command).hp = 100;
+}
+
+fn main() -> i32 {
+    let mut command = Command { hp: 19, gold: 7 };
+    let known = #std::syntax::field_count[Command];
+    #assert[known == 2 && command_words() == 2];
+    heal_to_full(&mut command);
+    #assert[: { let gold = command.gold; gold == 7 }];
+
+    let mut small = [0];
+    let error = buffer_error(encode_command(command, &mut small));
+    if error == None { return 1; }
+    let capacity = error.inner();
+    if capacity.needed != 2 || capacity.actual != 1 || small[0] != 0 { return 2; }
+
+    let mut words = [0, 0];
+    let count = written_count(encode_command(command, &mut words)) ?? 0;
+    if count != 2 || words[0] != 100 || words[1] != 7 { return 3; }
+    0
+}

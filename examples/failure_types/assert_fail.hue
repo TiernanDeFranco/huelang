@@ -1,0 +1,22 @@
+#assert_fail["HUE-M001": {
+    fn probe(values: &[i32], index: usize) -> i32 {
+        // Nothing proves index < values.len(); the caller could pass the length itself.
+        return values[index];
+    }
+}]
+
+// The same function name is fine: this block is a separate Hue program.
+#assert_fail["HUE-M009": {
+    fn probe() {
+        // The operands are known and unequal, so equality cannot be proved.
+        #assert_eq[41, 42];
+    }
+}]
+
+// Omit the code to discover it. Pin the code once this is a regression test.
+#assert_fail[: {
+    fn find_diagnostic() {
+        // Both operands are 7, so inequality is false.
+        #assert_ne[7, 7];
+    }
+}]

@@ -1,0 +1,761 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    diag::{Diagnostic, Related, Span},
+    syntax::{Token, TokenKind, Visibility},
+};
+
+use super::{Binding, Dependency, DependencyKind, Loader, Project, Symbol, Target};
+
+pub const PACKAGE_MANIFEST: &str = "hue.toml";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageKind {
+    Exe,
+    Lib,
+}
+
+/// Inputs to the source package provider. Package names are the dependency
+/// namespaces declared by the manifests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcePackage {
+    pub entry: PathBuf,
+    pub source_root: PathBuf,
+    pub kind: PackageKind,
+    pub dependencies: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageGraph {
+    pub name: String,
+    pub root: SourcePackage,
+    pub dependencies: BTreeMap<String, SourcePackage>,
+    /// Virtual lib.hue source for audited native dependencies, keyed by package.
+    /// Generated from the same immutable archive snapshot supplied to the linker.
+    pub native_interfaces: BTreeMap<String, String>,
+    /// Explicit environment selected by the executable or library manifest.
+    pub target: Option<super::TargetKind>,
+    /// The firmware recipe whose ABI applies to this entire source graph.
+    pub firmware: Option<crate::target::FirmwareTarget>,
+    /// Hosted x86-64 Cosmopolitan target, independent of the compiler host.
+    pub ape: bool,
+    /// Whether this target rejects reachable allocator-backed operations.
+    pub forbid_heap: bool,
+    /// Canonical package boundaries, including ones outside this target's dependency closure.
+    pub package_dirs: BTreeSet<PathBuf>,
+}
+
+/// A package's exported name table. Paths are relative to the package source
+/// root. IDs are local to the checked project, where typed IR and verification
+/// reports are available through `Check`.
+#[derive(Debug)]
+pub struct PackageExport<'a> {
+    pub path: Vec<String>,
+    pub defining_package: &'a str,
+    pub defining_module: Vec<String>,
+    pub item: ExportedItem<'a>,
+}
+
+#[derive(Debug)]
+pub enum ExportedItem<'a> {
+    Function {
+        id: usize,
+        declaration: &'a crate::syntax::Function,
+    },
+    GenericFunction(&'a crate::syntax::Function),
+    Contract(&'a crate::syntax::Function),
+    Struct(&'a crate::syntax::StructDecl),
+    Enum {
+        name: &'a str,
+        variants: &'a [crate::syntax::EnumVariant],
+    },
+    Variant {
+        enum_name: &'a str,
+        variant: &'a crate::syntax::EnumVariant,
+    },
+    Trait(&'a crate::syntax::TraitDecl),
+    TypeAlias {
+        name: &'a str,
+        ty: &'a crate::syntax::Type,
+    },
+    Static(&'a crate::syntax::StaticDecl),
+    Module,
+    Macro(&'a str),
+    Standard(super::StandardItem),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PathRequest {
+    pub path: Vec<String>,
+    pub span: Span,
+}
+
+// Qualified syntax also occurs inside expressions, contracts, attributes and
+// macro templates. Cache the candidate paths alongside the parsed file.
+pub(super) fn qualified_paths(tokens: &[Token], text: &str) -> Vec<PathRequest> {
+    let mut paths = BTreeMap::new();
+    let mut at = 0;
+    while at + 1 < tokens.len() {
+        if tokens[at].kind != TokenKind::Ident || tokens[at + 1].kind != TokenKind::PathSep {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        let mut path = Vec::new();
+        loop {
+            let span = tokens[at].span;
+            path.push(text[span.start..span.end].to_owned());
+            if tokens
+                .get(at + 2)
+                .is_none_or(|token| token.kind != TokenKind::Ident)
+                || tokens[at + 1].kind != TokenKind::PathSep
+            {
+                break;
+            }
+            at += 2;
+        }
+        // A group or explicit trait application can start after the separator.
+        paths
+            .entry(path)
+            .or_insert(tokens[start].span.join(tokens[at].span));
+        at += 1;
+    }
+    paths
+        .into_iter()
+        .map(|(path, span)| PathRequest { path, span })
+        .collect()
+}
+
+#[derive(Default)]
+pub(super) struct Directory {
+    children: BTreeMap<String, DiskChild>,
+}
+
+#[derive(Clone, Default)]
+struct DiskChild {
+    source: Option<PathBuf>,
+    source_link: bool,
+    directory: Option<PathBuf>,
+}
+
+impl Directory {
+    fn read(path: &Path, package_dirs: Option<&BTreeSet<PathBuf>>) -> std::io::Result<Self> {
+        let mut directory = Self::default();
+        for file in fs::read_dir(if path.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            path
+        })? {
+            let file = file?;
+            let ty = file.file_type()?;
+            let path = file.path();
+            let name = if ty.is_dir() {
+                path.file_name()
+            } else if path.extension().is_some_and(|ext| ext == "hue") {
+                path.file_stem()
+            } else {
+                None
+            };
+            let Some(name) = name.and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if ty.is_dir()
+                && (package_dirs.is_some_and(|packages| packages.contains(&path))
+                    || path.join(PACKAGE_MANIFEST).is_file())
+            {
+                continue;
+            }
+            let entry = directory.children.entry(name.to_owned()).or_default();
+            if ty.is_dir() {
+                entry.directory = Some(path);
+            } else {
+                entry.source = Some(path);
+                entry.source_link = ty.is_symlink();
+            }
+        }
+        Ok(directory)
+    }
+}
+
+macro_rules! path_roots {
+    ($($variant:ident => $spelling:literal),+ $(,)?) => {
+        pub const PATH_ROOTS: &[&str] = &[$($spelling),+];
+
+        enum ModuleRoot { $($variant),+ }
+
+        impl ModuleRoot {
+            fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($spelling => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+path_roots! {
+    PkgRoot => "pkg",
+    SelfRoot => "self",
+    SuperRoot => "super",
+    StdRoot => "std",
+    DepRoot => "dep",
+}
+
+impl Project {
+    pub(super) fn is_std_top_module(&self, module: usize) -> bool {
+        self.std_root
+            .is_some_and(|root| self.modules[module].parent == Some(self.namespaces[&root]))
+    }
+
+    fn root_namespace(&self, module: usize) -> usize {
+        self.namespaces[&self.modules[module].root]
+    }
+
+    pub(super) fn path_start(
+        &self,
+        from: usize,
+        path: &[String],
+    ) -> Result<(usize, usize), String> {
+        let head = path.first().ok_or_else(|| "empty module path".to_owned())?;
+        match ModuleRoot::from_name(head) {
+            Some(ModuleRoot::PkgRoot) => Ok((self.root_namespace(from), 1)),
+            Some(ModuleRoot::SelfRoot) => Ok((from, 1)),
+            Some(ModuleRoot::SuperRoot) => {
+                let mut parent = from;
+                let count = path
+                    .iter()
+                    .take_while(|part| part.as_str() == "super")
+                    .count();
+                for _ in 0..count {
+                    parent = self.modules[parent].parent.ok_or_else(|| {
+                        format!("'{}' goes above the package source root", path.join("::"))
+                    })?;
+                }
+                Ok((parent, count))
+            }
+            Some(ModuleRoot::DepRoot) => {
+                let name = path
+                    .get(1)
+                    .ok_or_else(|| "dep:: must name a direct dependency".to_owned())?;
+                self.dependency(from, name)
+                    .map(|root| (root, 2))
+                    .ok_or_else(|| format!("package '{name}' is not a direct dependency"))
+            }
+            Some(ModuleRoot::StdRoot) => self
+                .std_root
+                .map(|root| (self.namespaces[&root], 1))
+                .ok_or_else(|| "standard-library source was not loaded".to_owned()),
+            None => Ok((from, 0)),
+        }
+    }
+
+    fn dependency(&self, from: usize, name: &str) -> Option<usize> {
+        if self.is_std_module(from) {
+            return None;
+        }
+        let entry = *self.extern_packages.get(name)?;
+        let owner = self.modules[from].root;
+        if self
+            .direct_dependencies
+            .get(&owner)
+            .is_some_and(|names| !names.contains(name))
+        {
+            return None;
+        }
+        Some(self.namespaces[&entry])
+    }
+
+    pub(super) fn ambiguous_module_start(
+        &self,
+        from: usize,
+        name: &str,
+        skip: Option<usize>,
+    ) -> bool {
+        let local = self.modules[from].names.get(name);
+        if local.is_some_and(
+            |binding| !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip),
+        ) {
+            return false;
+        }
+        self.dependency(from, name).is_some()
+            && self.modules[self.root_namespace(from)]
+                .children
+                .contains_key(name)
+    }
+
+    pub(super) fn path_binding(
+        &self,
+        current: usize,
+        name: &str,
+        first: bool,
+        skip: Option<usize>,
+    ) -> Option<(usize, Binding)> {
+        let scope = &self.modules[current];
+        let local = scope
+            .names
+            .get(name)
+            .filter(|binding| !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip));
+        if let Some(binding) = local.or_else(|| scope.children.get(name)) {
+            return Some((current, *binding));
+        }
+        let namespace = self.root_namespace(current);
+        if first {
+            if let Some(binding) = self.modules[namespace].children.get(name) {
+                return Some((namespace, *binding));
+            }
+            if let Some(dependency) = self.dependency(current, name) {
+                return Some((current, Self::namespace_binding(scope.file, dependency)));
+            }
+        }
+        None
+    }
+
+    fn namespace_binding(file: usize, module: usize) -> Binding {
+        Binding {
+            symbol: Symbol::Definition(Target::Module(module)),
+            visibility: Visibility::Export,
+            span: Span::new(file, 0, 0),
+        }
+    }
+
+    /// Collect source interfaces and resolved re-exports in path order.
+    pub fn package_exports(&self, from: usize) -> Vec<PackageExport<'_>> {
+        let root = self.modules[from].root;
+        let mut exports = Vec::new();
+        for (id, module) in self.modules.iter().enumerate() {
+            if module.root != root {
+                continue;
+            }
+            for (name, binding) in &module.names {
+                if !binding.visibility.is_exported() {
+                    continue;
+                }
+                let target = match binding.symbol {
+                    Symbol::Definition(target) => target,
+                    Symbol::Import(index) => {
+                        let Some(Ok((target, _))) = self.imported.get(index) else {
+                            continue;
+                        };
+                        *target
+                    }
+                };
+                let Some(owner) = self.target_module(target) else {
+                    continue;
+                };
+                let item = match target {
+                    Target::Function(id) => ExportedItem::Function {
+                        id,
+                        declaration: &self.functions[id].function,
+                    },
+                    Target::BoundFunction(id) => {
+                        ExportedItem::GenericFunction(&self.bound_functions[id].function)
+                    }
+                    Target::Proof(id) => ExportedItem::Contract(&self.proofs[id].function),
+                    Target::Record(id) => {
+                        let record = &self.records[id].declaration;
+                        match self.enums.get(&id) {
+                            Some(variants) => ExportedItem::Enum {
+                                name: &record.name,
+                                variants,
+                            },
+                            None => ExportedItem::Struct(record),
+                        }
+                    }
+                    Target::Variant(id, index) => ExportedItem::Variant {
+                        enum_name: &self.records[id].declaration.name,
+                        variant: &self.enums[&id][index],
+                    },
+                    Target::Trait(id) => ExportedItem::Trait(&self.traits[id].declaration),
+                    Target::TypeAlias(id) => {
+                        let (_, name, ty) = &self.type_aliases[id];
+                        ExportedItem::TypeAlias { name, ty }
+                    }
+                    Target::Static(id) => ExportedItem::Static(&self.statics[id].declaration),
+                    Target::Module(_) => ExportedItem::Module,
+                    Target::Macro(id) => ExportedItem::Macro(match &self.macros[id].kind {
+                        super::MacroKind::Pattern(declaration) => &declaration.name,
+                        super::MacroKind::Procedural(declaration) => &declaration.name,
+                    }),
+                    Target::Standard(item, _) => ExportedItem::Standard(item),
+                    Target::CAlias(_) | Target::CConstant(_) => continue,
+                };
+                let mut path = self.module_path(id);
+                path.push(name.clone());
+                let defining_root = self.modules[owner].root;
+                exports.push(PackageExport {
+                    path,
+                    defining_package: self
+                        .package_names
+                        .get(&defining_root)
+                        .map_or(self.modules[defining_root].name.as_str(), String::as_str),
+                    defining_module: self.module_path(owner),
+                    item,
+                });
+            }
+        }
+        exports.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        exports
+    }
+
+    /// Components of a module or directory path within its package.
+    pub fn module_path(&self, mut module: usize) -> Vec<String> {
+        let mut path = Vec::new();
+        while let Some(parent) = self.modules[module].parent {
+            let scope = &self.modules[module];
+            let name = if module == scope.root {
+                scope
+                    .path
+                    .file_stem()
+                    .and_then(|part| part.to_str())
+                    .unwrap_or(&scope.name)
+            } else {
+                &scope.name
+            };
+            path.push(name.to_owned());
+            module = parent;
+        }
+        path.reverse();
+        path
+    }
+
+    /// The filesystem path of a module relative to its package source root.
+    /// Directory namespaces have no source file.
+    pub fn module_source(&self, module: usize) -> Option<&Path> {
+        let scope = &self.modules[module];
+        let root = &self.modules[self.namespaces[&scope.root]];
+        if scope.namespace {
+            return None;
+        }
+        scope.path.strip_prefix(&root.path).ok()
+    }
+}
+
+impl Loader<'_> {
+    pub(super) fn load_package_graph(&mut self, root: usize, graph: &PackageGraph) {
+        self.project.package_names.insert(root, graph.name.clone());
+        self.project
+            .direct_dependencies
+            .insert(root, graph.root.dependencies.clone());
+        for (name, package) in &graph.dependencies {
+            let root =
+                self.mount_package(name.clone(), package.entry.clone(), &package.source_root);
+            self.project.extern_packages.insert(name.clone(), root);
+            self.project
+                .direct_dependencies
+                .insert(root, package.dependencies.clone());
+            if let Some(source) = graph.native_interfaces.get(name) {
+                // No discovery below a binary package or on the adjacent filesystem.
+                let namespace = self.project.namespaces[&root];
+                self.project.modules[namespace].directory = None;
+                self.project.modules[root].directory = None;
+                let path = package.entry.clone();
+                let identity = super::FileIdentity::Path(path.clone());
+                self.load_text(root, path, identity, source.clone());
+            } else {
+                self.read_module(root, None);
+            }
+        }
+    }
+
+    pub(super) fn mount_package(&mut self, name: String, path: PathBuf, directory: &Path) -> usize {
+        let entry = self.add_module(name.clone(), path.clone(), None);
+        let namespace = self.add_module(name, directory.to_owned(), None);
+        self.project.namespaces.insert(entry, namespace);
+        let root = &mut self.project.modules[namespace];
+        root.root = entry;
+        root.namespace = true;
+        root.directory = Some(directory.to_owned());
+
+        let relative = path
+            .strip_prefix(directory)
+            .expect("entry within source root");
+        let mut parent = namespace;
+        if let Some(dirs) = relative.parent() {
+            for name in dirs.iter() {
+                let name = name.to_string_lossy().into_owned();
+                let dir = self.project.modules[parent]
+                    .directory
+                    .as_ref()
+                    .unwrap()
+                    .join(&name);
+                let file = dir.with_extension("hue");
+                let has_source = file.is_file();
+                let source_link =
+                    has_source && file.symlink_metadata().is_ok_and(|info| info.is_symlink());
+                let child = self.add_module(
+                    name.clone(),
+                    if has_source { file } else { dir.clone() },
+                    Some(parent),
+                );
+                let scope = &mut self.project.modules[child];
+                scope.namespace = !has_source;
+                scope.directory = Some(dir.clone());
+                self.mount_child(parent, name, child, Span::new(0, 0, 0));
+                if has_source {
+                    self.read_child_module(child, None, source_link);
+                }
+                parent = child;
+            }
+        }
+        let stem = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let scope = &mut self.project.modules[entry];
+        scope.parent = Some(parent);
+        scope.directory = Some(path.with_extension(""));
+        self.mount_child(parent, stem, entry, Span::new(0, 0, 0));
+        entry
+    }
+
+    pub(super) fn relabel_direct_std(&mut self, entry: usize) {
+        if self.project.std_root == Some(entry) {
+            self.project.modules[self.project.namespaces[&entry]].name = "std".into();
+        }
+    }
+
+    pub(super) fn discover_standard_modules(&mut self, entry: usize) {
+        let namespace = self.project.namespaces[&entry];
+        let span = Span::new(self.project.modules[entry].file, 0, 0);
+        let mut pending = vec![namespace];
+        while let Some(parent) = pending.pop() {
+            let Some(directory) = self.project.modules[parent].directory.clone() else {
+                continue;
+            };
+            self.index_directory(parent, &directory);
+            let names: Vec<_> = self.directories[&directory]
+                .children
+                .iter()
+                .filter(|(_, child)| child.source.is_some())
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in names {
+                self.ensure_child(parent, &name, span);
+                if let Some(Binding {
+                    symbol: Symbol::Definition(Target::Module(child)),
+                    ..
+                }) = self.project.modules[parent].children.get(&name)
+                {
+                    pending.push(*child);
+                }
+            }
+        }
+    }
+
+    fn index_directory(&mut self, parent: usize, directory: &Path) {
+        if !self.directories.contains_key(directory) {
+            let start = std::time::Instant::now();
+            let listing = Directory::read(directory, self.package_dirs).unwrap_or_default();
+            self.directories.insert(directory.to_owned(), listing);
+            self.record_load(parent, start.elapsed());
+        }
+    }
+
+    fn mount_child(&mut self, parent: usize, name: String, child: usize, span: Span) {
+        self.project.modules[parent].children.insert(
+            name,
+            Binding {
+                symbol: Symbol::Definition(Target::Module(child)),
+                visibility: Visibility::Export,
+                span,
+            },
+        );
+    }
+
+    fn ensure_child(&mut self, parent: usize, name: &str, span: Span) {
+        if matches!(name, "pkg" | "self" | "super" | "std" | "dep")
+            || self.project.modules[parent].children.contains_key(name)
+            || name == "*"
+        {
+            return;
+        }
+        let Some(directory) = self.project.modules[parent].directory.clone() else {
+            return;
+        };
+        self.index_directory(parent, &directory);
+        let child = self.directories[&directory].children.get(name).cloned();
+        let Some(child) = child else { return };
+        if let Some(binding) = self.project.modules[parent].names.get(name) {
+            // An import of the child under its own name introduces the same
+            // binding in file scope. Other file-local bindings take precedence.
+            if !matches!(binding.symbol, Symbol::Import(_)) {
+                if !self.disk_collisions.insert((parent, name.to_owned())) {
+                    return;
+                }
+                let mut diagnostic = Diagnostic::error(
+                    "HUE-R003",
+                    format!("'{name}' conflicts with a filesystem module"),
+                    span,
+                );
+                diagnostic.related.push(Related {
+                    span: binding.span,
+                    message: "declaration with the same name".into(),
+                });
+                self.diagnostics.push(diagnostic);
+                return;
+            }
+        }
+        let path = child.source.as_ref().or(child.directory.as_ref()).unwrap();
+        let id = self.add_module(name.to_owned(), path.clone(), Some(parent));
+        let scope = &mut self.project.modules[id];
+        scope.namespace = child.source.is_none();
+        scope.directory = child.directory;
+        scope.file = span.file;
+        self.mount_child(parent, name.to_owned(), id, span);
+        self.project.dependencies.push(Dependency {
+            from: parent,
+            to: id,
+            kind: DependencyKind::Containment,
+            span,
+        });
+        if child.source.is_some() {
+            self.read_child_module(id, Some(span), child.source_link);
+        }
+    }
+
+    fn read_child_module(&mut self, module: usize, declaration: Option<Span>, source_link: bool) {
+        if !source_link {
+            self.read_module(module, declaration);
+            return;
+        }
+        let path = self.project.modules[module].path.clone();
+        let root = self.project.namespaces[&self.project.modules[module].root];
+        let base = &self.project.modules[root].path;
+        let base = if base.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            base
+        };
+        if let Ok(base) = base.canonicalize()
+            && let Ok(target) = path.canonicalize()
+            && target.starts_with(&base)
+            && !target
+                .ancestors()
+                .skip(1)
+                .take_while(|ancestor| *ancestor != base)
+                .any(|ancestor| {
+                    self.package_dirs
+                        .is_some_and(|dirs| dirs.contains(ancestor))
+                        || ancestor.join(PACKAGE_MANIFEST).is_file()
+                })
+        {
+            self.read_module_at(module, declaration, Some(&target));
+            return;
+        }
+        let span = declaration.unwrap_or_else(|| self.empty_file_span(&path));
+        self.diagnostics.push(Diagnostic::error(
+            "HUE-R001",
+            format!(
+                "module source '{}' must stay inside its package source root and outside nested packages",
+                path.display()
+            ),
+            span,
+        ));
+    }
+
+    pub(super) fn discover_paths(&mut self) {
+        let mut index = self.discovered_paths;
+        while index < self.path_requests.len() {
+            let (from, request) = self.path_requests[index].clone();
+            if self.project.std_root.is_none()
+                && let Some(span) = self.std_use
+            {
+                let previous = self.project.modules.len();
+                self.load_standard_library(span);
+                if self.project.modules.len() == previous {
+                    return;
+                }
+            }
+            self.discover_path(from, &request.path, request.span, &mut Vec::new());
+            index += 1;
+        }
+        self.discovered_paths = index;
+    }
+
+    pub(super) fn record_qualified_dependencies(&mut self) {
+        let mut edges = BTreeSet::new();
+        for (from, request) in &self.path_requests {
+            if let Ok((target, _)) = self.project.lookup(*from, &request.path)
+                && let Some(to) = self.project.target_module(target)
+                && *from != to
+                && edges.insert((*from, to))
+            {
+                self.project.dependencies.push(Dependency {
+                    from: *from,
+                    to,
+                    kind: DependencyKind::Reference,
+                    span: request.span,
+                });
+            }
+        }
+    }
+
+    fn discover_path(
+        &mut self,
+        from: usize,
+        path: &[String],
+        span: Span,
+        imports: &mut Vec<usize>,
+    ) -> Option<Target> {
+        // A path can enter this routine recursively through module aliases.
+        if imports.len() >= 128 {
+            return None;
+        }
+        let (mut current, offset) = self.project.path_start(from, path).ok()?;
+        let mut target = Target::Module(current);
+        for (step, name) in path[offset..].iter().enumerate() {
+            let first = step == 0 && offset == 0;
+            let skip = imports.last().copied();
+            let binding = self.project.path_binding(current, name, first, skip);
+            if !first
+                || binding.is_none()
+                || matches!(
+                    binding,
+                    Some((
+                        _,
+                        Binding {
+                            symbol: Symbol::Import(_),
+                            ..
+                        }
+                    ))
+                )
+                || self.project.dependency(current, name).is_some()
+            {
+                self.ensure_child(current, name, span);
+                if first {
+                    self.ensure_child(self.project.root_namespace(current), name, span);
+                }
+            }
+            let (owner, binding) = self.project.path_binding(current, name, first, skip)?;
+            if !self.project.visible(from, owner, binding.visibility) {
+                return None;
+            }
+            target = match binding.symbol {
+                Symbol::Definition(target) => target,
+                Symbol::Import(id) => {
+                    if imports.contains(&id) {
+                        return None;
+                    }
+                    let alias = &self.project.imports[id];
+                    let (from, path, span) = (alias.module, alias.path.clone(), alias.span);
+                    imports.push(id);
+                    let target = self.discover_path(from, &path, span, imports);
+                    imports.pop();
+                    target?
+                }
+            };
+            if let Target::Module(module) = target {
+                current = module;
+            } else if step + offset + 1 != path.len() {
+                return None;
+            }
+        }
+        Some(target)
+    }
+}

@@ -1,0 +1,45 @@
+#assert_fail["HUE-M004": {
+    fn escaped() -> &i32 {
+        let local = 17;
+        // Scope escape: the caller would receive a reference to a dead local.
+        // Return the scalar instead, as in cleanup.hue.
+        return &local;
+    }
+}]
+
+#assert_fail["HUE-M003": {
+    @fn early() -> i32 {
+        let pending = try_alloc@(42);
+        if pending == None { return -1; }
+        let owner = pending.inner();
+        let view = &*owner;
+        let moved = owner;
+        ~moved;
+        // Early drop: moving did not expire the view, releasing did.
+        *view
+    }
+}]
+
+#assert_fail["HUE-M003": {
+    fn finish(owner: @i32) {}
+    @fn transfer() -> i32 {
+        let pending = try_alloc@(42);
+        if pending == None { return -1; }
+        let owner = pending.inner();
+        let view = &*owner;
+        finish(owner);
+        // Callee cleanup: the owner was consumed. Return the value from finish.
+        *view
+    }
+}]
+
+#assert_fail["HUE-M003": {
+    @fn moved_twice() -> i32 {
+        let pending = try_alloc@(42);
+        if pending == None { return -1; }
+        let owner = pending.inner();
+        let next = owner;
+        // Moved binding: only next can act as owner now.
+        *owner
+    }
+}]

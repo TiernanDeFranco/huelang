@@ -1,0 +1,23 @@
+use std::ffi::CStr;
+use std::fs::File;
+use std::fs::ok;
+
+@fn main() -> i32 {
+    let path = CStr::literal("asset.bin");
+    let payload: [u8; 4] = [72, 117, 101, 10];
+    let saved = File::write_all@(path, &payload);
+    if saved.status != ok() || saved.bytes != 4 {
+        return 1;
+    }
+
+    let mut data: [u8; 4] = [0, 0, 0, 0];
+    let loaded = File::read_all@(path, &mut data);
+    if loaded.status != ok() || loaded.bytes != 4 {
+        return 2;
+    }
+    if data[0] == 72 && data[1] == 117 && data[2] == 101 && data[3] == 10 {
+        0
+    } else {
+        3
+    }
+}

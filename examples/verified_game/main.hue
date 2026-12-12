@@ -1,0 +1,71 @@
+#asset[level = "level.txt"]
+
+use std::array::sort_pair_i32;
+
+struct Player { hp: i32, gold: i32, }
+
+contract Positive(n: i32) {
+    n > 0
+}
+
+contract ValidCount(n: i32) {
+    Positive(n) && n <= 100
+}
+
+contract ValidHealth(player: &mut Player) {
+    (*player).hp <= 100
+}
+
+fn heal(player: &mut Player)
+    req: [ValidHealth(player)]
+    ens: [ValidHealth(player), (*player).hp >= old((*player).hp)]
+{
+    (*player).hp = 100;
+}
+
+fn select(scores: &[i32], i: usize) -> i32
+    req: [i < scores.len()]
+{
+    if i < scores.len() { return scores[i]; }
+    0
+}
+
+fn lookup(scores: &[i32], i: usize) -> i32
+{
+    if i < scores.len() { return select(scores, i); }
+    0
+}
+
+fn score_total(n: i32) -> i32
+    req: [ValidCount(n), Positive(n)]
+{
+    n
+}
+
+fn any_score(scores: &[i32; 3]) -> bool
+    cost: [Iterations <= scores.len()]
+{
+    for score in scores {
+        if score != 0 { return true; }
+    }
+    false
+}
+
+fn main() -> i32 {
+    #assert[: {
+        let spawns = #std::syntax::asset_byte[level, 0];
+        let exits = #std::syntax::asset_byte[level, 1];
+        spawns >= 49 && spawns <= 57 && exits == 49
+    }];
+
+    let mut player = Player { hp: 70, gold: 42 };
+    heal(&mut player);
+    #assert[player.gold == 42];
+
+    let scores = [7, 3, 9];
+    let ordered = sort_pair_i32(9, 3);
+    if any_score(&scores) && lookup(&scores, 2) == 9 && score_total(1) == 1 && ordered[0] == 3 {
+        return 0;
+    }
+    1
+}

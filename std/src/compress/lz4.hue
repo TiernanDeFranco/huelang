@@ -1,0 +1,65 @@
+//! Checked LZ4 block primitives for a single literal-only sequence.
+//! The short-block subset handles zero to fourteen literal bytes.
+
+use super::CodecResult;
+
+/// Encode an LZ4-compatible block with a single final literal sequence.
+/// A larger block needs the extended-length format and returns status 5.
+export fn encode_literals(input: &[u8], output: &mut [u8]) -> CodecResult
+    req: [Disjoint(input, input.len(), output, output.len())]
+    ens: [result.written <= output.len()]
+{
+    if input.len() > 14 {
+        return CodecResult { written: 0, status: 5 };
+    }
+    let written = input.len() + 1;
+    if written > output.len() {
+        return CodecResult { written: 0, status: 1 };
+    }
+    output[0] = u8(input.len()).shl(4);
+    for index in 0..input.len() {
+        let destination = index + 1;
+        if destination >= output.len() {
+            return CodecResult { written: 0, status: 1 };
+        }
+        output[destination] = input[index];
+    }
+    CodecResult { written: written, status: 0 }
+}
+
+/// Decode a short literal-only LZ4 block. Match sequences and length extensions
+/// return status 5. Incomplete literals return status 3.
+export fn decode_literals(input: &[u8], output: &mut [u8], max_output: usize) -> CodecResult
+    req: [Disjoint(input, input.len(), output, output.len())]
+    ens: [result.written <= output.len(), result.written <= max_output]
+{
+    if input.len() == 0 {
+        return CodecResult { written: 0, status: 3 };
+    }
+    let token = input[0];
+    let count = usize(token.shr(4));
+    if count == 15 || token.bit_and(15) != 0 {
+        return CodecResult { written: 0, status: 5 };
+    }
+    let required = count + 1;
+    if input.len() < required {
+        return CodecResult { written: 0, status: 3 };
+    }
+    if input.len() > required {
+        return CodecResult { written: 0, status: 5 };
+    }
+    if count > output.len() || count > max_output {
+        return CodecResult { written: 0, status: 1 };
+    }
+    for index in 0..count {
+        let source = index + 1;
+        if source >= input.len() {
+            return CodecResult { written: 0, status: 3 };
+        }
+        if index >= output.len() {
+            return CodecResult { written: 0, status: 1 };
+        }
+        output[index] = input[source];
+    }
+    CodecResult { written: count, status: 0 }
+}

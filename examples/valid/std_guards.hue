@@ -1,0 +1,26 @@
+use std::array::get_i32;
+use std::array::try_get_i32;
+use std::option::or_i32;
+
+fn caller_guard(items: &[i32], i: usize) -> Option<i32> {
+    if i < items.len() {
+        return get_i32(items, i);
+    }
+    None
+}
+
+fn library_guard(items: &[i32], i: usize) -> Option<i32> {
+    try_get_i32(items, i)
+}
+
+fn private_get(items: &[i32], i: usize) -> i32 {
+    // Hue infers the caller's bounds obligation for this private getter.
+    items[i]
+}
+
+fn demonstrate() -> i32 {
+    let items = [10, 20, 30];
+    caller_guard(&items, 1);
+    let fallback = private_get(&items, 0);
+    or_i32(library_guard(&items, 3), fallback)
+}

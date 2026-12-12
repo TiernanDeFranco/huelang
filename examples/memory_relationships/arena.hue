@@ -1,0 +1,29 @@
+struct Arena { words: [i32; 4], used: usize }
+
+contract Occupied(arena: &Arena, key: usize) {
+    key < (*arena).used && (*arena).used <= (*arena).words.len()
+}
+
+fn word(arena: &Arena, key: usize) -> i32
+    req: [Occupied(arena, key)]
+{
+    (*arena).words[key]
+}
+
+fn lookup(arena: &Arena, key: usize) -> Option<i32> {
+    // External counts are not facts. These two tests establish a chain:
+    // key < used <= capacity. A sentinel in the unused tail is not a record.
+    if key < (*arena).used && (*arena).used <= (*arena).words.len() {
+        return word(arena, key);
+    }
+    None
+}
+
+fn main() -> i32 {
+    let arena = Arena { words: [13, 21, -1, -1], used: 2 };
+    if (lookup(&arena, 1) ?? -1) != 21 { return 1; }
+    if lookup(&arena, 2) != None { return 2; }
+    let malformed = Arena { words: [1, 2, 3, 4], used: 5 };
+    if lookup(&malformed, 0) != None { return 3; }
+    0
+}

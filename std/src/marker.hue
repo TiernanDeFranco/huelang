@@ -1,2 +1,2 @@
 // Reserved compiler trait identity. The frontend models copying directly.
-pub trait Copy {}
+export trait Copy {}

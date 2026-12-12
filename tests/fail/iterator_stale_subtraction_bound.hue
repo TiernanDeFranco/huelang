@@ -1,0 +1,6 @@
+fn distance(front: usize, back: usize, replacement: usize) -> usize {
+    let mut edge = back;
+    if front > edge { return 0; }
+    edge = replacement;
+    edge - front
+}

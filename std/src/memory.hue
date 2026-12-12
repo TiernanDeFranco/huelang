@@ -1,12 +1,96 @@
-// A read-only argument is verified as live and initialized at each call.
+//! Memory helpers for tracked pointers and unique or shared ownership.
 
-pub fn read_i32(pointer: &i32) -> i32 {
+/// Reads a live, initialized integer through a read-only reference.
+///
+/// ```hue,check
+/// use std::memory::CanInitialize;
+/// use std::memory::read_i32;
+///
+/// fn example() -> i32 {
+///     let mut value: i32;
+///     let address = ^mut value;
+///     #assert[CanInitialize(address)];
+///     init(address, 20);
+///     #assert[value == 20];
+///     read_i32(address.as_ref())
+/// }
+/// ```
+///
+/// A read still needs initialized storage.
+///
+/// ```hue,fail,HUE-M002,VIOLATION,3
+/// fn uninitialized_read() -> i32 {
+///     let mut value: i32;
+///     value
+/// }
+/// ```
+export fn read_i32(pointer: &i32) -> i32 {
     *pointer
 }
 
-// Reserved for the future verified provider ABI.
-pub trait Allocator {}
+/// Proves that a raw address names writable, uninitialized storage for one value.
+export contract CanInitialize<T>(address: ^mut T) {
+    Writable(address, 1) && Uninitialized(address, 1)
+}
 
-pub fn equal_i32(left: &i32, right: &i32) -> bool {
+// Reserved for the future verified provider ABI. Allocation and growth
+// operations will use @fn. Releasing an issued block may be allocation-free.
+export trait Allocator {}
+
+export fn equal_i32(left: &i32, right: &i32) -> bool {
     *left == *right
 }
+
+/// Consumes the owner and releases its backing storage without allocating.
+/// Existing aliases to the allocation become invalid.
+export fn release_i32(owner: @i32) {
+    ~owner;
+}
+
+/// Single-threaded ownership mode. Its counts need no atomic operations.
+export struct Local {}
+
+/// Atomic ownership mode. Atomic counts do not synchronize access to T.
+/// Cross-thread use remains outside the verified frontend subset.
+export struct Atomic {}
+
+/// Move-only shared owner. `Shared::local@(value)` and
+/// `Shared::atomic@(value)` allocate storage under the usual heap policy.
+/// `Shared::try_local@(value)` and `Shared::try_atomic@(value)` return
+/// `Option<Shared<T, Mode>>` for supported self-contained native payloads.
+/// `share()` acquires an owner of the same payload without allocating.
+/// `borrow()` returns a read-only pointer valid while a strong owner lives.
+/// `watch()` acquires an observer without extending the payload lifetime.
+///
+/// ```hue,check,assume-allocation-success
+/// use std::memory::Shared;
+///
+/// @fn example() {
+///     let original = Shared::local@(42);
+///     let owner = original.share();
+///     let pointer = original.borrow();
+///     ~original;
+///     #assert[*pointer == 42];
+///     ~owner;
+/// }
+/// ```
+export struct Shared<T, Mode> {}
+
+/// Move-only observer. `upgrade()` acquires another strong owner when the
+/// payload is live. It returns `None` after the final strong owner is released.
+/// The observer keeps the counts available until it is itself released.
+///
+/// ```hue,check,assume-allocation-success
+/// use std::memory::Shared;
+///
+/// @fn example() {
+///     let owner = Shared::atomic@(42);
+///     let observer = owner.watch();
+///     let recovered = observer.upgrade().inner();
+///     ~owner;
+///     ~recovered;
+///     let expired = observer.upgrade();
+///     #assert[expired == None];
+/// }
+/// ```
+export struct Watch<T, Mode> {}

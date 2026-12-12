@@ -1,0 +1,12 @@
+use std::proof::ReadablePrefix;
+
+
+fn main() -> i32 {
+    let scores = [7, 3, 9];
+    let index: usize = 2;
+    #assert[ReadablePrefix(&scores, 3)];
+    if index < scores.len() {
+        return score::pick(&scores, index);
+    }
+    0
+}

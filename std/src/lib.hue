@@ -1,15 +1,2 @@
-// Platform-independent library modules. Importing std does not allocate.
-pub mod primitive;
-pub mod option;
-pub mod array;
-pub mod memory;
-pub mod string;
-
-// Interfaces reserved for future allocator, layout, and runtime work.
-pub mod collections;
-pub mod path;
-pub mod clone;
-pub mod marker;
-pub mod ops;
-pub mod syntax;
-pub mod os;
+//! Hue standard library. Platform-independent helpers share one namespace.
+//! Importing a module does not allocate.

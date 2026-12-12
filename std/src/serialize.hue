@@ -1,0 +1,30 @@
+//! Allocation-free encoding into caller-owned i32 words.
+
+/// Encode a value into the supplied slice and return a successful word count
+/// or a recoverable capacity error. Each implementation defines its word order.
+export trait Serialize {
+    /// Encode using this type's format.
+    /// The derived implementation writes retained i32 fields in declaration order.
+    /// The field directive `#serialize[skip]` omits a field.
+    ///
+    /// ```hue,check
+    /// use std::serialize::Serialize;
+    /// use std::result::written_count;
+    ///
+    /// #derive[Serialize]
+    /// struct Player {
+    ///     #serialize[rename("health")]
+    ///     hp: i32,
+    ///     #serialize[skip]
+    ///     menu_open: bool,
+    ///     gold: i32,
+    /// }
+    ///
+    /// fn example() -> usize {
+    ///     let player = Player { hp: 80, menu_open: false, gold: 7 };
+    ///     let mut words = [0, 0];
+    ///     written_count(player.serialize(&mut words)) ?? 0
+    /// }
+    /// ```
+    export fn serialize(self, out: &mut [i32]) -> std::result::WriteResult;
+}

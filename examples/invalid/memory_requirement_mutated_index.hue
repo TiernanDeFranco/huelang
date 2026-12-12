@@ -1,0 +1,9 @@
+fn get_after_assignment(items: &[i32], mut index: usize) -> i32 {
+    index = 5;
+    items[index]
+}
+
+fn guard_checks_old_index() -> i32 {
+    let items = [10, 20, 30];
+    get_after_assignment(&items, 0)
+}

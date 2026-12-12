@@ -1,0 +1,69 @@
+#assert_fail["HUE-M006": {
+    use std::collections::buffer;
+    fn stale() -> i32 {
+        let mut slots: [Option<i32>; 1] = [7];
+        #assert[slots[0] != None];
+        buffer::take(&mut slots, 0);
+        // Empty slot: the old proof of Some predates the take.
+        // Inspect the returned option instead, as in take_restore.hue.
+        slots[0].inner()
+    }
+}]
+
+#assert_fail["HUE-M006": {
+    use std::collections::SlotMap;
+    fn recycled() -> i32 {
+        let mut slots: SlotMap<i32; 1> = SlotMap::new();
+        let old = slots.try_insert(7).inner();
+        let saved = slots.take(old).inner();
+        let fresh = slots.try_insert(saved).inner();
+        // Stale key: same index and value, different generation.
+        // Test for None or retain fresh, as in recycle.hue.
+        slots.get(old).inner()
+    }
+}]
+
+#assert_fail["HUE-M009": {
+    struct Slot { generation: usize, value: i32 }
+    fn recycle(slot: &mut Slot) { (*slot).generation = 9; }
+    fn read(slot: &Slot, token: usize) -> i32
+        req: [(*slot).generation == token]
+    {
+        (*slot).value
+    }
+
+    fn lookup(slot: &mut Slot, token: usize) -> i32 {
+        if (*slot).generation == token {
+            recycle(slot);
+            // Stale guard: unlike exported/logic's update, recycle can change
+            // the checked field. Revalidate the token after this call.
+            return read(&*slot, token);
+        };
+        -1
+    }
+}]
+
+#assert_fail["HUE-M009": {
+    fn pick(table: &[i32], index: usize) -> i32
+        req: [index < table.len()]
+    {
+        table[index]
+    }
+    fn stamp(pair: &mut [usize])
+        req: [pair.len() == 2]
+    {
+        pair[0] = 99;
+    }
+    fn route(input: usize) -> i32 {
+        let table = [10, 20, 30];
+        let mut packet: [usize; 4] = [9, input, 7, 8];
+        let view: &[usize] = packet[0..4];
+        if view[1] < table.len() {
+            stamp(packet[1..3]);
+            // Nested window: pair[0] aliases packet[1]. Use the original
+            // copied input or check the new value; exported/ stamps pair[1].
+            return pick(&table, view[1]);
+        };
+        -1
+    }
+}]

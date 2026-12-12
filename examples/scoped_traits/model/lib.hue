@@ -1,0 +1,1 @@
+export struct Foo { export value: i32 }

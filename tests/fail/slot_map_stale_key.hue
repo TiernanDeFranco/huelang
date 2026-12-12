@@ -1,0 +1,9 @@
+use std::collections::SlotMap;
+
+fn stale() {
+    let mut items: SlotMap<i32; 1> = SlotMap::new();
+    let key = items.try_insert(1).inner();
+    items.take(key);
+    items.try_insert(2);
+    items.get(key).inner();
+}

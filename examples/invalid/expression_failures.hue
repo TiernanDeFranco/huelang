@@ -1,0 +1,23 @@
+fn computed_zero_divisor() -> i32 {
+    let base = 2;
+    let divisor = base - 2;
+    8 / divisor
+}
+
+fn computed_overflow() -> i8 {
+    let total: i8 = 127;
+    total + 1
+}
+
+fn absent() -> Option<i32> {
+    None
+}
+
+fn known_absent_payload() -> i32 {
+    let result = absent();
+    result.inner()
+}
+
+fn unknown_payload(result: Option<i32>) -> i32 {
+    result.inner()
+}

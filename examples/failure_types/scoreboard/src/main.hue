@@ -1,0 +1,19 @@
+use scoreboard::{Scoreboard, new, record, at};
+
+// Independent oracle: only scoreboard.hue is replaced during a repair exercise.
+fn main() -> i32 {
+    let mut scores: Scoreboard = new();
+    if at(&scores, 0) != None { return 1; }
+    if !record(&mut scores, 12) { return 2; }
+    if (at(&scores, 0) ?? 9999) != 12 { return 3; }
+    if !record(&mut scores, -5) { return 4; };
+    if !record(&mut scores, 0) { return 4; };
+    if !record(&mut scores, 41) { return 4; };
+    if record(&mut scores, 99) { return 5; }
+    if (at(&scores, 0) ?? 9999) != 12 ||
+       (at(&scores, 1) ?? 9999) != -5 ||
+       (at(&scores, 2) ?? 9999) != 0 ||
+       (at(&scores, 3) ?? 9999) != 41 { return 6; }
+    if at(&scores, 4) != None || at(&scores, 100) != None { return 7; }
+    0
+}

@@ -1,0 +1,12 @@
+export fn lookup(items: &[i32], i: usize) -> i32
+    req: [i < items.len()]
+{
+    items[checked_index(items, i)]
+}
+
+fn checked_index(items: &[i32], i: usize) -> usize
+    req: [i < items.len()]
+    ens: [result < items.len()]
+{
+    i
+}

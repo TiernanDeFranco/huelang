@@ -1,0 +1,78 @@
+use std::alloc::Refuse;
+
+#allocator[primary]
+
+fn primary(bytes: u64, alignment: u64, occupied: u64) -> u64 {
+    if bytes > 64 || alignment > 8 { return 64; }
+    if occupied.bit_and(1) == 0 { return 0; }
+    if occupied.bit_and(2) == 0 { return 1; }
+    64
+}
+
+fn secondary(bytes: u64, alignment: u64, occupied: u64) -> u64 {
+    if bytes == 8 && alignment == 8 && occupied == 0 { return 0; }
+    64
+}
+
+fn release_from_refuse(owner: @u64) {
+    #allocator[Refuse]
+    ~owner;
+}
+
+@fn main() -> i32 {
+    let mut values: @[u64] = @[];
+    if !values.try_push@(10) { return 1; }
+    if !values.try_push@(20) { return 2; }
+    if !values.try_push@(30) { return 3; }
+    if !values.try_push@(40) { return 4; }
+    let available_before = values[0..4];
+
+    let otherwise = {
+        #allocator[secondary]
+        try_alloc@(u64(99))
+    };
+    if otherwise == None { return 5; }
+    let other = otherwise.inner();
+
+    // Primary is now completely full, although the two pools do not share
+    // occupancy. A request which failed cannot invalidate an old view.
+    let blocking = try_alloc@(u64(123));
+    if blocking == None { return 6; }
+    let blocker = blocking.inner();
+    if values.try_push@(50) { return 7; }
+    #assert[values.len() == 4];
+    #assert[available_before[3] == 40];
+    if available_before[0] != 10 || available_before[3] != 40 { return 8; }
+    release_from_refuse(blocker);
+
+    // Select secondary lexically, but grow the backing in its primary issuer.
+    // Secondary cannot fulfill this request even if it had spare capacity.
+    {
+        #allocator[secondary]
+        if !values.try_push@(values[0]) { return 9; }
+    }
+    if values.len() != 5 || values[0] != 10 || values[4] != 10 || *other != 99 { return 10; }
+    if !values.try_push@(60) { return 13; }
+    if !values.try_push@(70) { return 13; }
+    if !values.try_push@(80) { return 13; }
+    let final_view = values[0..8];
+    if values.try_push@(90) { return 14; }
+    #assert[values.len() == 8];
+    #assert[final_view[7] == 80];
+    if final_view[0] != 10 || final_view[7] != 80 { return 15; }
+    {
+        #allocator[secondary]
+        ~values;
+    }
+
+    // Both primary slots must be reusable while secondary's sole slot is live.
+    let first = try_alloc@(u64(1));
+    let second = try_alloc@(u64(2));
+    if first == None || second == None { return 11; }
+    let unavailable = {
+        #allocator[secondary]
+        try_alloc@(u64(2))
+    };
+    if unavailable != None || *other != 99 { return 12; }
+    0
+}

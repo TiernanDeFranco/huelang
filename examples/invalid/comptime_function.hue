@@ -1,0 +1,7 @@
+fn double(n: i32) -> i32 req: [n >= -1073741824 && n <= 1073741823] {
+    n * 2
+}
+
+fn invalid(input: i32) -> i32 {
+    #double[input]
+}

@@ -1,0 +1,4 @@
+name = "client"
+
+[dependencies]
+score = { path = "score.huelib", trusted = true }

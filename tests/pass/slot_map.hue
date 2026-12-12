@@ -1,0 +1,23 @@
+[#target: { freestanding }]
+use std::collections::SlotMap as Pool;
+
+fn check_slots() {
+    let mut zero: Pool<bool; 0> = Pool::new();
+    let no_room = zero.try_insert(true);
+    [#assert: { no_room == None }]
+
+    let mut slots: Pool<[bool; 2]; 1> = Pool::new();
+    let a = &mut slots;
+    let b = &mut slots;
+    let first = (*a).try_insert([true, false]).inner();
+    let full = (*b).try_insert([false, true]);
+    [#assert: { full == None }]
+    let taken = (*b).take(first).inner();
+    [#assert: { taken[0] }]
+    let second = (*a).try_insert([false, true]).inner();
+    [#assert: { (*b).get(first) == None }]
+    let latest = (*b).get(second).inner();
+    [#assert: { latest[1] }]
+    let moved = slots;
+    [#assert: { moved.get(second) != None }]
+}

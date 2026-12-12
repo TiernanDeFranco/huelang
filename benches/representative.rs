@@ -64,9 +64,9 @@ impl Fixture {
     }
 
     fn add_module(&self) {
-        let entry = format!("mod project_notes;\n{}", FILES[0].1);
+        let entry = format!("use project_notes;\n{}", FILES[0].1);
         self.write("main.hue", &entry);
-        self.write("project_notes.hue", "pub fn revision() -> usize { 1 }\n");
+        self.write("project_notes.hue", "pkg fn revision() -> usize { 1 }\n");
     }
 
     fn reload_app(&self) {
@@ -232,7 +232,6 @@ fn assert_clean(expected: &Check, path: &Path) {
     assert_eq!(expected.reports.len(), clean.reports.len());
     for (incremental, fresh) in expected.reports.iter().zip(clean.reports.iter()) {
         assert_eq!(incremental.diagnostics, fresh.diagnostics);
-        assert_eq!(incremental.waived, fresh.waived);
         assert_eq!(incremental.proven_sites, fresh.proven_sites);
         assert_eq!(incremental.reached_calls, fresh.reached_calls);
     }
@@ -345,6 +344,34 @@ fn main() {
         );
         assert_clean(&inferred, &entry);
         push("session-edit-inferred-contract", changed);
+        rehearse(&mut session, &fixture, &entry);
+
+        fixture.rewrite("main.hue", "[$first, $second]", "[$second, $first]");
+        let (expanded, macro_edit) = check(&mut session, &entry);
+        assert!(
+            expanded.diagnostics.is_empty(),
+            "{:#?}",
+            expanded.diagnostics
+        );
+        assert_eq!(expanded.project.expansion_cache_misses, 1);
+        assert_eq!(expanded.cache.misses, 1);
+        assert_clean(&expanded, &entry);
+        let site = &expanded.project.expansions[0];
+        let before = &baseline.project.expansions[0];
+        assert_ne!(
+            expanded.sources.files[site.generated_file].text,
+            baseline.sources.files[before.generated_file].text
+        );
+        push("session-edit-macro", macro_edit);
+        rehearse(&mut session, &fixture, &entry);
+
+        fixture.rewrite("readings.hue", "export fn ready()", "export@fn ready()");
+        let (effect, effect_edit) = check(&mut session, &entry);
+        assert_eq!(effect.diagnostics.len(), 1, "{:#?}", effect.diagnostics);
+        assert_eq!(effect.diagnostics[0].code, "HUE-T018");
+        assert_eq!(effect.type_cache.misses, 2);
+        assert_clean(&effect, &entry);
+        push("session-edit-allocation-effect", effect_edit);
         rehearse(&mut session, &fixture, &entry);
 
         fixture.rewrite("main.hue", "get_i32(&values, 1)", "get_i32(&values, 9)");

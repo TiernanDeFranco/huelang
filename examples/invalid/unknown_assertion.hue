@@ -1,0 +1,3 @@
+fn unknown_assertion(i: i32) {
+    #assert[i >= 0];
+}

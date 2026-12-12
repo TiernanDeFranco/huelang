@@ -1,0 +1,466 @@
+use hue::{Session, Settings, VerificationStatus, native};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "hue-proof-contract-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, name: &str, source: &str) {
+        fs::write(self.0.join(name), source).unwrap();
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        for name in ["main.hue", "facts.hue"] {
+            let _ = fs::remove_file(self.0.join(name));
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+#[test]
+fn composed_contracts_check_generic_views_and_resolve_in_the_defining_module() {
+    let project = Project::new();
+    project.write(
+        "facts.hue",
+        r"
+fn below(a: usize, b: usize) -> bool { a < b }
+spec fn Length<T>(a: &[T]) -> usize = a.len();
+export contract InBounds<T>(a: &[T], i: usize) { below(i, Length(a)) }
+export contract Good<T>(a: &[T], i: usize) { InBounds(a, i) && Readable(a, i) }
+",
+    );
+    project.write(
+        "main.hue",
+        r"
+use facts::Good;
+fn below(a: usize, b: usize) -> bool { false }
+fn checked<T: Copy>(a: &[T], i: usize) -> T
+    req: [Good(a, i), Initialized(a, i)]
+{
+    a[i]
+}
+fn run() -> i32 {
+    let a = [12, 23];
+    inspect(true, &a);
+    checked(&a, 1)
+}
+fn inspect<T: Copy>(value: T, a: &[i32; 2])
+    req: [Good(&*a, 1)]
+{}
+",
+    );
+    let check = Session::default().check(&project.0.join("main.hue"), Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    assert!(
+        check
+            .summaries
+            .iter()
+            .all(|summary| summary.status == VerificationStatus::Verified)
+    );
+}
+
+#[test]
+fn block_predicates_compose_over_an_inventory() {
+    let project = Project::new();
+    let source = include_str!("../examples/valid/inventory_contracts.hue");
+    let entry = project.0.join("main.hue");
+    let settings = Settings::default();
+    let mut session = Session::default();
+    project.write("main.hue", source);
+    let checked = session.check(&entry, settings);
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+
+    for invalid in [
+        source.replace("count: 99", "count: 100"),
+        source.replace("limit: 2", "limit: 1"),
+    ] {
+        project.write("main.hue", &invalid);
+        let checked = session.check(&entry, settings);
+        assert_eq!(checked.diagnostics.len(), 1, "{:#?}", checked.diagnostics);
+        assert_eq!(checked.diagnostics[0].code, "HUE-M009");
+        assert_eq!(checked.diagnostics[0].status.as_deref(), Some("VIOLATION"));
+    }
+}
+
+#[test]
+fn old_checks_pre_state_and_range_invariants_are_rechecked() {
+    let project = Project::new();
+    let source = r"
+contract IsSix(x: i32) { x == 6 }
+fn bump(x: &mut i32)
+    req: [*x == 5]
+    ens: [*x == old(*x) + 1, IsSix(*x)]
+{
+    *x = 6;
+}
+fn copy_entry(mut x: i32) -> i32
+    ens: [result == old(x)]
+{
+    let entry = x;
+    x = 15;
+    entry
+}
+fn count() -> usize
+    ens: [result == 3]
+{
+    let mut sum: usize = 0;
+    for i in 0..3 inv: [sum == i, i <= 3] {
+        sum += 1;
+    }
+    sum
+}
+";
+    let entry = project.0.join("main.hue");
+    let settings = Settings::default();
+    let mut session = Session::default();
+    project.write("main.hue", source);
+    let result = session.check(&entry, settings);
+    assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
+    for (changed, failed) in [
+        (source.replace("old(*x) + 1", "old(*x)"), "*x == old(*x)"),
+        (source.replace("sum == i", "sum == 0"), "sum == 0"),
+    ] {
+        project.write("main.hue", &changed);
+        let result = session.check(&entry, settings);
+        assert_eq!(result.diagnostics.len(), 1, "{:#?}", result.diagnostics);
+        let error = &result.diagnostics[0];
+        assert_eq!(error.code, "HUE-M009");
+        assert_eq!(&changed[error.span.start..error.span.end], failed);
+    }
+}
+
+#[test]
+fn named_contracts_never_create_memory_permissions_or_hide_bad_definitions() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let mut session = Session::default();
+    for (source, code) in [
+        (
+            "contract Pretend(p: ^i32) { true } fn bad(p: ^i32) -> i32 req: [Pretend(p)] { *p }",
+            "HUE-M021",
+        ),
+        (
+            "fn bad(p: ^mut i32) req: [Writable(p, 1)] { *p = 2; }",
+            "HUE-M021",
+        ),
+        ("contract Hidden() { missing }", "HUE-T002"),
+        ("contract Loop() { Loop() }", "HUE-T020"),
+        ("contract Bad(p: &mut i32) { *p = 1; true }", "HUE-T012"),
+        ("fn bad(p: i32) req: [p == old(p)] {}", "HUE-T012"),
+        (
+            "contract OnlyProof() { true } fn runtime() -> bool { OnlyProof() }",
+            "HUE-T002",
+        ),
+    ] {
+        project.write("main.hue", source);
+        let result = session.check(&entry, Settings::default());
+        assert!(
+            result.diagnostics.iter().any(|error| error.code == code),
+            "{source}: {:#?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn changing_an_imported_predicate_rechecks_only_affected_proofs() {
+    let project = Project::new();
+    project.write(
+        "main.hue",
+        r"
+use facts::Positive;
+fn user() { [#assert: { Positive(1) }] }
+fn unchanged() -> i32 { 7 }
+",
+    );
+    let entry = project.0.join("main.hue");
+    let settings = Settings::default();
+    let mut session = Session::default();
+    project.write("facts.hue", "export contract Positive(n: i32) { n > 0 }\n");
+    assert!(session.check(&entry, settings).diagnostics.is_empty());
+    assert_eq!(session.check(&entry, settings).cache.misses, 0);
+    project.write("facts.hue", "export contract Positive(n: i32) { n > 2 }\n");
+    let edited = session.check(&entry, settings);
+    let clean = Session::default().check(&entry, settings);
+    assert_eq!(edited.diagnostics, clean.diagnostics);
+    assert_eq!(edited.summaries, clean.summaries);
+    assert_eq!((edited.cache.hits, edited.cache.misses), (1, 1));
+    let error = &edited.diagnostics[0];
+    assert_eq!(error.code, "HUE-M009");
+    assert_eq!(
+        edited.sources.location(error.span)["source_line"],
+        "fn user() { [#assert: { Positive(1) }] }"
+    );
+}
+
+#[test]
+fn verified_contracts_compose_symbolic_order_and_erase_from_native_code() {
+    let project = Project::new();
+    project.write(
+        "main.hue",
+        r#"
+spec fn Observe(n: i32) -> i32 = n;
+contract Ordered(a: i32, b: i32) { Observe(a) <= Observe(b) }
+contract Bridge(a: i32, b: i32, c: i32)
+    req: [Ordered(a, b), Ordered(b, c)]
+    ens: [Ordered(a, c)]
+{
+    #assert a <= c;
+}
+contract Forward(a: i32, b: i32, c: i32)
+    req: [Ordered(a, b), Ordered(b, c)]
+    ens: [Ordered(a, c)]
+{
+    Bridge(a, b, c);
+}
+fn ordered(a: i32, b: i32, c: i32, d: i32) -> bool
+    req: [Ordered(a, b), Ordered(b, c), Ordered(c, d)]
+{
+    #assert Forward(a, b, c);
+    #assert a <= d;
+    if a <= d { true } else { false }
+}
+fn main() -> i32 {
+    let scale = #{ 1 + 2 };
+    if ordered(1, 2, 3, 4) && scale == 3 { 0 } else { 1 }
+}
+"#,
+    );
+    let entry = project.0.join("main.hue");
+    let checked = Session::one_shot().check(&entry, Settings::default());
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let report = &checked.reports[2];
+    assert!(
+        report
+            .proven_sites
+            .iter()
+            .any(|proof| proof.code == "HUE-M098")
+    );
+    assert!(checked.proven_branches(2).iter().any(|branch| branch.taken));
+    let emitted = native::emit(&checked).unwrap();
+    assert_eq!(emitted.functions, 2);
+    assert!(!emitted.header.contains("hue_f0("));
+    assert!(!emitted.header.contains("hue_f1("));
+    let source = fs::read_to_string(&entry).unwrap();
+    project.write("main.hue", &source.replace("#assert Forward(a, b, c);", ""));
+    let unproven = Session::one_shot().check(&entry, Settings::default());
+    assert!(
+        unproven
+            .diagnostics
+            .iter()
+            .any(|error| error.code == "HUE-M009")
+    );
+}
+
+#[test]
+fn proofs_require_verified_guarantees_and_live_caller_facts() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    for (source, code) in [
+        (
+            "contract Incorrect(n: i32) req: [n == 1] ens: [n == 2] {}",
+            "HUE-M009",
+        ),
+        (
+            "contract Cyclic(n: i32) ens: [n == 0] { Cyclic(n); }",
+            "HUE-M098",
+        ),
+        (
+            "contract A(n: i32) ens: [n > 0] { B(n); } contract B(n: i32) ens: [n > 0] { A(n); }",
+            "HUE-M098",
+        ),
+        (
+            "contract No(n: i32) req: [n > 0] ens: [n > 0] {} fn f() { #assert No(0); }",
+            "HUE-M009",
+        ),
+        (
+            "contract Impure(p: &i32) ens: [*p == 0] { let n = @1; }",
+            "HUE-T012",
+        ),
+        (
+            "spec fn SideEffect(p: &mut i32) -> i32 = { *p = 1; *p };",
+            "HUE-T012",
+        ),
+        (
+            "spec fn Model(n: i32) -> i32 = n; fn bad() -> i32 { #Model(1) }",
+            "HUE-T002",
+        ),
+        (
+            "spec fn Divide(n: i32) -> i32 = 8 / n; fn bad() { #assert Divide(0) == 0; }",
+            "HUE-M007",
+        ),
+        (
+            "contract Positive(n: i32) req: [n > 0] ens: [n > 0] {} fn runtime(n: i32) -> i32 req: [n > 0] { #assert Positive(n); n } fn staged() -> i32 { #runtime(1) }",
+            "HUE-C002",
+        ),
+        (
+            r#"trait RuntimeMeasure { fn len(&mut self) -> i32; }
+            struct Counter { value: i32 }
+            impl RuntimeMeasure for Counter {
+                fn len(&mut self) -> i32 { (*self).value = 1; 1 }
+            }
+            contract Keep(n: i32) ens: [n == n] {}
+            fn bad() -> i32 {
+                let mut count = Counter { value: 0 };
+                #assert Keep((&mut count).len());
+                count.value
+            }"#,
+            "HUE-T012",
+        ),
+        (
+            r#"contract Small(x: &i32) req: [*x <= 9] ens: [*x <= 9] { #assert *x <= 9; }
+           fn f() { let mut a = 1; let out = &mut a; let input = &a;
+                    #assert Small(input); *out = 10; #assert *input <= 9; }"#,
+            "HUE-M009",
+        ),
+    ] {
+        project.write("main.hue", source);
+        let check = Session::one_shot().check(&entry, Settings::default());
+        assert!(
+            check.diagnostics.iter().any(|error| error.code == code),
+            "{source}\n{:#?}",
+            check.diagnostics
+        );
+    }
+}
+
+#[test]
+fn repeated_arithmetic_uses_value_identity_and_never_the_storage_address() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let check_source = |source: &str| {
+        project.write("main.hue", source);
+        Session::one_shot().check(&entry, Settings::default())
+    };
+    let exact = check_source(include_str!("../examples/valid/trait_models.hue"));
+    assert!(exact.diagnostics.is_empty(), "{:#?}", exact.diagnostics);
+    let changed = check_source(
+        r#"
+struct Counter { value: u32 }
+fn old_remaining(count: &mut Counter, new: u32) -> u32
+    req: [(*count).value <= 99, new <= 99]
+    ens: [result == 99 - (*count).value]
+{
+    let remaining = 99 - (*count).value;
+    let alias = &mut (*count).value;
+    *alias = new;
+    remaining
+}
+"#,
+    );
+    assert_eq!(changed.diagnostics.len(), 1, "{:#?}", changed.diagnostics);
+    assert_eq!(changed.diagnostics[0].code, "HUE-M009");
+    assert!(changed.diagnostics[0].message.contains("Postcondition"));
+}
+
+#[test]
+fn changed_named_guarantee_invalidates_a_cross_module_application() {
+    let project = Project::new();
+    project.write(
+        "main.hue",
+        r#"
+use facts::Bridge;
+fn f(a: i32, b: i32, c: i32, d: i32) req: [a <= b, b <= c, c <= d] {
+    #assert Bridge(a, b, c);
+    #assert a <= d;
+}
+fn unrelated() -> i32 { 7 }
+"#,
+    );
+    let source =
+        "export contract Bridge(a: i32, b: i32, c: i32) req: [a <= b, b <= c] ens: [a <= c] {}";
+    project.write("facts.hue", source);
+    let entry = project.0.join("main.hue");
+    let settings = Settings::default();
+    let mut session = Session::default();
+    let initial = session.check(&entry, settings);
+    assert!(initial.diagnostics.is_empty(), "{:#?}", initial.diagnostics);
+    assert_eq!(session.check(&entry, settings).cache.misses, 0);
+    project.write(
+        "facts.hue",
+        &source.replace("ens: [a <= c]", "ens: [b <= c]"),
+    );
+    let edited = session.check(&entry, settings);
+    let clean = Session::one_shot().check(&entry, settings);
+    assert_eq!(edited.diagnostics, clean.diagnostics);
+    assert_eq!((edited.cache.hits, edited.cache.misses), (1, 2));
+    assert_eq!(edited.diagnostics[0].code, "HUE-M009");
+}
+
+#[test]
+fn contract_obligations_on_calls_returns_and_continue_edges() {
+    let source = r#"
+        fn pick(items: &[i32], i: usize) -> i32
+            req: [i < items.len()]
+            ens: [result == items[i]]
+        { items[i] }
+
+        fn use_pick(items: &[i32], i: usize) -> i32 {
+            if i < items.len() { return pick(items, i); }
+            0
+        }
+
+        fn count() {
+            let mut i: usize = 0;
+            while i < 2 inv: [i <= 2] {
+                i += 1;
+                continue;
+            }
+            #assert i == 2;
+        }
+    "#;
+    let project = Project::new();
+    for (input, expected) in [
+        (source.to_owned(), None),
+        (
+            source.replace(
+                "if i < items.len() { return pick(items, i); }",
+                "return pick(items, i);",
+            ),
+            Some("precondition"),
+        ),
+        (
+            source.replace("ens: [result == items[i]]", "ens: [result != items[i]]"),
+            Some("postcondition"),
+        ),
+        (
+            source.replace("inv: [i <= 2]", "inv: [i > 0]"),
+            Some("invariant"),
+        ),
+        (
+            source.replace("inv: [i <= 2]", "inv: [i < 2]"),
+            Some("invariant"),
+        ),
+    ] {
+        project.write("main.hue", &input);
+        let check = Session::one_shot().check(&project.0.join("main.hue"), Settings::default());
+        if let Some(expected) = expected {
+            assert!(
+                check
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.message.to_lowercase().contains(expected)),
+                "{input}: {:#?}",
+                check.diagnostics
+            );
+        } else {
+            assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+        }
+    }
+}

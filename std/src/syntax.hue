@@ -1,11 +1,32 @@
 // Syntax names for procedural macro signatures. Their evaluator is planned.
-pub struct ExprSyntax {}
-pub struct StmtSyntax {}
-pub struct DeclSyntax {}
-pub struct DeclListSyntax {}
-pub struct IdentSyntax {}
-pub struct TypeSyntax {}
-pub struct AttributeSyntax {}
-pub struct FunctionSyntax {}
-pub struct StructSyntax {}
-pub struct ImplSyntax {}
+export struct ExprSyntax {}
+export struct StmtSyntax {}
+export struct DeclSyntax {}
+export struct DeclListSyntax {}
+export struct IdentSyntax {}
+export struct TypeSyntax {}
+export struct AttributeSyntax {}
+export struct FunctionSyntax {}
+export struct ImplSyntax {}
+
+/// Input record to a procedural attribute. The source `Serialize` attribute
+/// uses it to generate an allocation-free i32 writer in declaration order.
+///
+/// ```hue,check
+/// use std::syntax::Serialize;
+/// use std::result::written_count;
+///
+/// #Serialize[encode]
+/// struct Position { x: i32, y: i32, }
+///
+/// fn example() -> usize {
+///     let mut words = [0, 0];
+///     written_count(encode(Position { x: 1, y: 2 }, &mut words)) ?? 0
+/// }
+/// ```
+export struct StructSyntax {}
+
+/// Generate an allocation-free i32 writer named by the attribute argument.
+export macro fn Serialize(item: StructSyntax, name: IdentSyntax) -> DeclSyntax {
+    std::syntax::i32_writer(item, name)
+}

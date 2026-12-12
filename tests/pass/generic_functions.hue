@@ -1,0 +1,21 @@
+[#target: { freestanding }]
+
+[#requires: { value != None }]
+fn extract<T: Copy>(value: Option<T>) -> T {
+    let result: T = value.inner();
+    result
+}
+
+fn forward<T: Copy>(item: T) -> T {
+    let wrapped: Option<T> = item;
+    extract(wrapped)
+}
+
+fn callers(present: Option<bool>) -> bool {
+    let letter = forward('a');
+    let number: i32 = forward(1);
+    if present != None {
+        return extract(present);
+    }
+    letter == 'a' && number > 0
+}

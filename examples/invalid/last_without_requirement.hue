@@ -1,0 +1,3 @@
+fn last_index(items: &[i32]) -> usize {
+    items.len() - 1
+}

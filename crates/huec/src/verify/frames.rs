@@ -1,0 +1,142 @@
+use super::{Checked, Checker, Number, Place, Selector, State, add_offsets};
+use crate::{
+    diag::Span,
+    ir::{Local, Type, WriteFootprint, WritePath},
+};
+
+impl Checker<'_> {
+    pub(super) fn record_write(
+        &mut self,
+        state: &State,
+        place: &Place,
+        span: Span,
+        callee: Option<Span>,
+    ) -> Checked<()> {
+        if let Some(definition) = state.statics.definition(place.root) {
+            return self.record_static(state, definition, true, span, callee);
+        }
+        let storage = &state.roots[place.root];
+        let Some(written) = access_path(state, place, self.locals) else {
+            if storage.may_alias_external {
+                return self.opaque_write(
+                    state,
+                    span,
+                    "This write targets storage without a parameter-relative place.",
+                    callee,
+                );
+            }
+            return Ok(());
+        };
+        self.check_place_permission(state, &written, true, span, callee)?;
+        let footprint = &mut self.report.write_footprint;
+        if !footprint.unknown && !footprint.writes.iter().any(|prior| prior.covers(&written)) {
+            footprint.writes.retain(|prior| !written.covers(prior));
+            if footprint.writes.len() == WriteFootprint::MAX_WRITES {
+                footprint.unknown = true;
+                footprint.writes.clear();
+            } else if let Err(index) = footprint.writes.binary_search(&written) {
+                footprint.writes.insert(index, written);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn opaque_write(
+        &mut self,
+        state: &State,
+        span: Span,
+        reason: &str,
+        callee: Option<Span>,
+    ) -> Checked<()> {
+        self.report.write_footprint.unknown = true;
+        self.report.write_footprint.writes.clear();
+        self.opaque_permission(state, span, reason, callee)
+    }
+}
+
+pub(super) fn access_path(state: &State, place: &Place, locals: &[Local]) -> Option<WritePath> {
+    let parameter = state.roots[place.root].entry_parameter?.get() - 1;
+    if matches!(locals[parameter].ty, Type::TraitRef(_)) {
+        return Some(WritePath {
+            parameter,
+            projections: Vec::new(),
+        });
+    }
+    let (Type::Ptr { inner, .. } | Type::RawPtr { inner, .. }) = &locals[parameter].ty else {
+        unreachable!("entry pointees belong to typed reference parameters");
+    };
+    let mut parent = inner.as_ref();
+    let mut projections = Vec::new();
+    for selector in &place.selectors {
+        let Some(index) = selector.exact() else {
+            break;
+        };
+        parent = match parent {
+            Type::Record(record) => &record.fields[index].ty,
+            Type::Inline(item, _) | Type::Slice(item) => item,
+            _ => break,
+        };
+        projections.push(index);
+    }
+    Some(WritePath {
+        parameter,
+        projections,
+    })
+}
+
+pub(super) fn project(state: &State, place: &Place, suffix: &[usize]) -> Option<Place> {
+    let mut selected = place.clone();
+    let Some((&first, rest)) = suffix.split_first() else {
+        return Some(selected);
+    };
+    // A modular footprint includes every reached call shape. A guarded access
+    // to a slot outside this actual argument's extent cannot occur here.
+    if place
+        .array_len(state)
+        .is_some_and(|length| first as i128 >= length.max)
+    {
+        return None;
+    }
+    let first = match selected.window.take() {
+        Some(window) => Selector::from_number(&add_offsets(
+            state.narrowed(&window.start),
+            &Number::exact(first as i128),
+        )),
+        None => Selector::at(first),
+    };
+    selected.selectors.push(first);
+    selected
+        .selectors
+        .extend(rest.iter().copied().map(Selector::at));
+    Some(selected)
+}
+
+pub(super) fn describe(place: &WritePath, params: &[Local]) -> String {
+    let param = &params[place.parameter];
+    let mut name = if place.projections.is_empty() {
+        format!("*{}", param.name)
+    } else {
+        format!("(*{})", param.name)
+    };
+    let (Type::Ptr { inner, .. } | Type::RawPtr { inner, .. }) = &param.ty else {
+        return name;
+    };
+    let mut ty = inner.as_ref();
+    for &index in &place.projections {
+        ty = match ty {
+            Type::Record(record) => {
+                let field = &record.fields[index];
+                name.push('.');
+                name.push_str(&field.name);
+                &field.ty
+            }
+            Type::Inline(item, _) | Type::Slice(item) => {
+                use std::fmt::Write;
+                write!(name, "[{index}]").expect("writing to a string cannot fail");
+                item
+            }
+            _ => break,
+        };
+    }
+    name
+}

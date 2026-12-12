@@ -1,0 +1,34 @@
+// Contract clauses belong below the function header, one per line.
+fn next_slot(index: usize) -> usize
+    req: [index < 3]
+    ens: [result < 4]
+{
+    index + 1
+}
+
+fn slot_from_input(index: usize) -> usize
+    ens: [result < 4]
+{
+    if index < 3 { // This runtime branch proves the callee's req.
+        return next_slot(index);
+    }
+    0 // The fallback also satisfies our ens.
+}
+
+fn pick(user_index: usize) -> i32 {
+    let slots = [10, 20, 30, 40];
+    let known = next_slot(2); // Pass: 2 < 3.
+    #assert[known < 4];      // From next_slot's ens.
+    // next_slot(3);        // Fail: the req is false.
+    // next_slot(user_index); // Fail: the caller hasn't proved the req.
+    let checked = slot_from_input(user_index);
+    #assert[: {
+        let count: usize = 4;
+        checked < count
+    }];
+    slots[checked]
+}
+
+fn main() -> i32 {
+    if pick(2) == 40 && pick(3) == 10 { 0 } else { 1 }
+}

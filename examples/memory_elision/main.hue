@@ -1,0 +1,25 @@
+fn calculate() -> i32 {
+    let mut x = 10;
+    let p = &mut x;
+    *p += 5;
+    return x;
+}
+
+fn mix(value: u8, take_first: bool) -> u8 {
+    let mut bits = value;
+    let first = &mut bits;
+    let second = first;
+    if take_first {
+        *first = (*first).bit_xor(90);
+    } else {
+        *second = (*second).bit_xor(17);
+    }
+    return bits;
+}
+
+fn main() -> i32 {
+    if calculate() != 15 { return 1; }
+    if mix(3, true) != 89 { return 2; }
+    if mix(3, false) != 18 { return 3; }
+    0
+}

@@ -1,0 +1,25 @@
+// Why this fails: the modular write requires proof that both complete views
+// are disjoint. This is a requirement of the call, not a ban on creating
+// overlapping views for safe sequential use.
+#assert_fail["HUE-M009": {
+    fn write_regions(left: &mut [i32], right: &mut [i32])
+        req: [left.len() == 3, right.len() == 3]
+        req: [Disjoint(left, left.len(), right, right.len())]
+    {
+        left[0] = 11;
+        left[2] = 13;
+        right[0] = 21;
+        right[2] = 23;
+    }
+
+    fn main() {
+        let mut frame: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+        let packet = frame[1..7];
+        let header = packet[0..3];
+        let payload = packet[2..5];
+
+        // Why: frame[3] is both header[2] and payload[0]. Each view is in
+        // bounds, but this call's Disjoint requirement is false.
+        write_regions(header, payload);
+    }
+}]

@@ -1,0 +1,13 @@
+trusted ffi from "user32.dll" {
+    abi: System;
+
+    @fn double_click_ms() -> u32
+        symbol: "GetDoubleClickTime"
+        ens: [result <= 5000]
+        effects: [Alloc, Dealloc];
+}
+
+@fn main() -> i32 {
+    let interval = double_click_ms@();
+    if interval > 0 { 0 } else { 1 }
+}

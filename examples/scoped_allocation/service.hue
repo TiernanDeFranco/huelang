@@ -1,0 +1,5 @@
+#allocator[std::alloc::Heap]
+
+export @fn allocate() -> Option<@i32> {
+    pkg::main::allocate@(9)
+}

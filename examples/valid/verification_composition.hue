@@ -1,0 +1,51 @@
+fn get(items: &[i32], i: usize) -> i32
+    req: [i < items.len()]
+{
+    items[i]
+}
+
+fn first_index(items: &[i32]) -> Option<usize>
+    ens: [result != None implies result.inner() < items.len()]
+{
+    if items.len() > 0 {
+        return 0;
+    }
+    None
+}
+
+fn read_first(items: &[i32]) -> Option<i32> {
+    let i = first_index(items);
+    if i != None {
+        return items[i.inner()];
+    }
+    None
+}
+
+fn last_index(items: &[i32]) -> usize
+    req: [items.len() > 0]
+    ens: [result < items.len()]
+{
+    items.len() - 1
+}
+
+fn last(items: &[i32]) -> Option<i32> {
+    if items.len() > 0 {
+        return get(items, last_index(items));
+    }
+    None
+}
+
+fn try_get(items: &[i32], i: usize) -> Option<i32> {
+    if i >= items.len() {
+        return None;
+    }
+    get(items, i)
+}
+
+fn known() -> i32 {
+    let items = [10, 20, 30];
+    let i = 2;
+    let value = items[i];
+    get(&items, 1);
+    value
+}

@@ -1,0 +1,182 @@
+use std::compress::deflate;
+use std::compress::lz4;
+use std::compress::rle;
+use std::compress::zstd;
+
+// Zstandard produced by the upstream codec. RFC 1951 produced by Python zlib.
+fn zstd_fixture() -> [u8; 26] {
+    [40, 181, 47, 253, 32, 24, 141, 0, 0, 88, 115, 119, 111, 114, 100,
+     45, 104, 105, 101, 108, 100, 1, 0, 57, 74, 17]
+}
+
+fn deflate_fixture() -> [u8; 15] {
+    [43, 46, 207, 47, 74, 209, 45, 70, 38, 51, 50, 83, 115, 82, 0]
+}
+
+fn expected() -> [u8; 24] {
+    [115, 119, 111, 114, 100, 45, 115, 119, 111, 114, 100, 45,
+     115, 119, 111, 114, 100, 45, 115, 104, 105, 101, 108, 100]
+}
+
+fn matches_sample(bytes: &[u8; 24]) -> bool {
+    let wanted = expected();
+    for index in 0..24 {
+        if bytes[index] != wanted[index] {
+            return false;
+        }
+    }
+    true
+}
+
+@fn test_buffered() -> bool {
+    let zstd_wire = zstd_fixture();
+    let deflate_wire = deflate_fixture();
+    let mut output: [u8; 24] =
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let zstd_result = zstd::decode_into@(&zstd_wire, &mut output, 24);
+    if zstd_result.status != 0 || zstd_result.written != 24 || !matches_sample(&output) {
+        return false;
+    }
+    let deflate_result = deflate::decode_into@(&deflate_wire, &mut output, 24);
+    if deflate_result.status != 0 || deflate_result.written != 24 || !matches_sample(&output) {
+        return false;
+    }
+
+    let small = zstd::decode_into@(&zstd_wire, &mut output, 23);
+    let short = deflate::decode_into@(deflate_wire[0..14], &mut output, 24);
+    let wrong_codec = deflate::decode_into@(&zstd_wire, &mut output, 24);
+    if small.status != 1 || short.status != 3 || wrong_codec.status != 2 {
+        return false;
+    }
+
+    let input = expected();
+    let mut wire: [u8; 64] =
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let compressed = zstd::encode_into@(&input, &mut wire);
+    if compressed.status != 0 || compressed.written > wire.len() {
+        return false;
+    }
+    let round_trip = zstd::decode_into@(wire[0..compressed.written], &mut output, 24);
+    round_trip.status == 0 && round_trip.written == 24 && matches_sample(&output)
+}
+
+@fn test_streaming() -> bool {
+    let wire = deflate_fixture();
+    let mut output: [u8; 24] =
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let stream = deflate::open_decoder@(24);
+    if stream.is_null() {
+        return false;
+    }
+    let more = deflate::decode_step@(stream, wire[0..6], &mut output, 0);
+    let consumed = deflate::consumed(stream);
+    let written = deflate::written(stream);
+    if more != 0 || consumed != 6 || written > output.len() {
+        deflate::close_decoder(stream);
+        return false;
+    }
+    let done = deflate::decode_step@(stream, wire[6..15], output[written..24], 1);
+    let tail = deflate::written(stream);
+    deflate::close_decoder(stream);
+    done == 7 && written + tail == 24 && matches_sample(&output)
+}
+
+@fn test_streaming_encode() -> bool {
+    let input = expected();
+    let mut compressed: [u8; 64] =
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let encoder = zstd::open_encoder@(64);
+    if encoder.is_null() {
+        return false;
+    }
+    let first = zstd::encode_step@(encoder, input[0..6], &mut compressed, 0);
+    let consumed = zstd::encode_consumed(encoder);
+    let written = zstd::encode_written(encoder);
+    if first != 0 || consumed != 6 || written > 64 {
+        zstd::close_encoder(encoder);
+        return false;
+    }
+    let final = zstd::encode_step@(encoder, input[6..24], compressed[written..64], 1);
+    let tail = zstd::encode_written(encoder);
+    zstd::close_encoder(encoder);
+    let total = written + tail;
+    if final != 7 || total > 64 {
+        return false;
+    }
+
+    let mut output: [u8; 24] =
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let decoded = zstd::decode_into@(compressed[0..total], &mut output, 24);
+    if decoded.status != 0 || decoded.written != 24 || !matches_sample(&output) {
+        return false;
+    }
+
+    let raw_encoder = deflate::open_encoder@(64);
+    if raw_encoder.is_null() {
+        return false;
+    }
+    let raw_first = deflate::encode_step(raw_encoder, input[0..6], &mut compressed, 0);
+    let raw_consumed = deflate::encode_consumed(raw_encoder);
+    let raw_written = deflate::encode_written(raw_encoder);
+    if raw_first != 0 || raw_consumed != 6 || raw_written > 64 {
+        deflate::close_encoder(raw_encoder);
+        return false;
+    }
+    let raw_final = deflate::encode_step(raw_encoder, input[6..24], compressed[raw_written..64], 1);
+    let raw_tail = deflate::encode_written(raw_encoder);
+    deflate::close_encoder(raw_encoder);
+    let raw_total = raw_written + raw_tail;
+    if raw_final != 7 || raw_total > 64 {
+        return false;
+    }
+    let decoded = deflate::decode_into@(compressed[0..raw_total], &mut output, 24);
+    decoded.status == 0 && decoded.written == 24 && matches_sample(&output)
+}
+
+fn test_rle() -> bool {
+    let input: [u8; 6] = [41, 41, 41, 41, 2, 3];
+    let run = rle::next(&input);
+    let mut wire: [u8; 2] = [0, 0];
+    let written = rle::emit(run, &mut wire);
+    if written.status != 0 || wired_bad(&wire) { return false; }
+    let mut output: [u8; 4] = [0, 0, 0, 0];
+    let result = rle::expand(rle::parse(&wire), &mut output, 4);
+    result.status == 0 && result.written == 4 && output[3] == 41
+}
+
+fn wired_bad(wire: &[u8; 2]) -> bool {
+    wire[0] != 4 || wire[1] != 41
+}
+
+fn test_lz4() -> bool {
+    let input: [u8; 4] = [11, 22, 33, 44];
+    let established_block: [u8; 5] = [64, 11, 22, 33, 44];
+    let mut wire: [u8; 5] = [0, 0, 0, 0, 0];
+    let encoded = lz4::encode_literals(&input, &mut wire);
+    if encoded.status != 0 || encoded.written != 5 || wire[0] != 64 || wire[4] != 44 {
+        return false;
+    }
+    let mut output: [u8; 4] = [0, 0, 0, 0];
+    let decoded = lz4::decode_literals(&established_block, &mut output, 4);
+    if decoded.status != 0 || decoded.written != 4 || output[0] != 11 || output[3] != 44 {
+        return false;
+    }
+    let truncated = lz4::decode_literals(established_block[0..4], &mut output, 4);
+    let limited = lz4::decode_literals(&established_block, &mut output, 3);
+    truncated.status == 3 && limited.status == 1
+}
+
+@fn main() -> i32 {
+    if !test_buffered@() { return 1; }
+    if !test_streaming@() { return 2; }
+    if !test_rle() { return 3; }
+    if !test_streaming_encode@() { return 4; }
+    if !test_lz4() { return 5; }
+    0
+}

@@ -1,0 +1,14 @@
+use std::collections::SlotMap;
+
+fn main() -> i32 {
+    let mut slots: SlotMap<i32; 1> = SlotMap::new();
+    let old = slots.try_insert(7).inner();
+    let saved = slots.take(old).inner();
+    // Capacity one forces reuse. A key identifies the generation as well
+    // as the index: restoring identical data does not restore the old key.
+    let fresh = slots.try_insert(saved).inner();
+    #assert[slots.get(old) == None];
+    if slots.get(old) != None { return 1; }
+    if (slots.get(fresh) ?? -1) != 7 { return 2; }
+    0
+}

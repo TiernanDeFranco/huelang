@@ -1,0 +1,31 @@
+{
+  "format": 2,
+  "root": "asset_demo",
+  "version": "0.1.0",
+  "default": "asset_demo",
+  "members": [
+    "asset_demo"
+  ],
+  "packages": {
+    "asset_demo": {
+      "manifest": "hue.toml",
+      "path": ".",
+      "entry": "src/run.hue",
+      "kind": "exe",
+      "version": "0.1.0",
+      "source_root": "src",
+      "dependencies": [
+        "checksum"
+      ]
+    },
+    "checksum": {
+      "manifest": "deps/checksum/hue.toml",
+      "path": "deps/checksum",
+      "entry": "deps/checksum/lib.hue",
+      "kind": "lib",
+      "version": "0.1.0",
+      "source_root": "deps/checksum",
+      "dependencies": []
+    }
+  }
+}

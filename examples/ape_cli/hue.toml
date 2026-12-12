@@ -1,0 +1,4 @@
+name = "ape_cli"
+
+[build]
+target = "ape"

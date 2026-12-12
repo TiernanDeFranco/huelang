@@ -1,0 +1,44 @@
+use std::parallel::{filter_u64, map_indices_u64, map_u64, pool_close, pool_open,
+                   reduce_f64, reduce_u64, zip_u64};
+
+fn square(index: u64) -> u64 {
+    let value = index % 10000;
+    value * value
+}
+
+fn add_mod(left: u64, right: u64) -> u64 {
+    (left % 10000 + right % 10000) % 10000
+}
+
+fn add_float(left: f64, right: f64) -> f64 {
+    left + right
+}
+
+fn odd(value: u64) -> u8 {
+    if value % 2 == 0 { 0 } else { 1 }
+}
+
+@fn main() -> i32 {
+    let pool = pool_open@(4, 1);
+    if pool.is_null() { return 1; }
+    let mut indices: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let mut mapped: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let mut zipped: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let mut partials: [u64; 3] = [0, 0, 0];
+    map_indices_u64@(pool, square, &mut indices);
+    map_u64@(pool, square, &indices, &mut mapped);
+    zip_u64@(pool, add_mod, &indices, &mapped, &mut zipped);
+    let total = reduce_u64@(pool, add_mod, 0, &zipped, &mut partials);
+    let last_square = mapped[7];
+    let passing = filter_u64@(pool, odd, &indices, &mut partials, &mut mapped);
+
+    let positions: [f64; 4] = [10000000000000000.0, 1.0, -10000000000000000.0, 1.0];
+    let mut float_partials: [f64; 2] = [0.0, 0.0];
+    let grouped = reduce_f64@(pool, add_float, 0.0, &positions, &mut float_partials);
+    pool_close(pool);
+    if passing != 4 || mapped[0] != 1 || mapped[3] != 49 ||
+       last_square != 2401 || zipped[7] != 2450 || total != 4816 || grouped != 0.0 {
+        return 2;
+    }
+    0
+}

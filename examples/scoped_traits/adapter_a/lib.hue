@@ -1,0 +1,9 @@
+export impl protocol::lib::Bar for model::lib::Foo {
+    fn bar(&self) -> i32 {
+        let value = (*self).value;
+        if value >= 0 { return value; }
+        0
+    }
+}
+
+export fn read(foo: &model::lib::Foo) -> i32 { foo.bar() }

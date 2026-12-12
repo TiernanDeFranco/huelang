@@ -1,0 +1,17 @@
+// Inline integer coordinates available on hosted and freestanding targets.
+export struct Vec2i {
+    export x: i32,
+    export y: i32,
+}
+
+export fn x(value: &Vec2i) -> i32
+    ens: [result == (*value).x]
+{
+    (*value).x
+}
+
+export fn y(value: &Vec2i) -> i32
+    ens: [result == (*value).y]
+{
+    (*value).y
+}

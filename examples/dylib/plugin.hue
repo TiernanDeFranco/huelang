@@ -1,0 +1,4 @@
+// A known, reviewed C ABI. The host does not link this symbol at build time.
+ffi export fn transform(value: i32) -> i32 {
+    if value == 17 { 42 } else { 0 }
+}

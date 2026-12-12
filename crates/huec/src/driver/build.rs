@@ -1,0 +1,2022 @@
+#[cfg(any(not(windows), test))]
+use std::env;
+use std::{
+    borrow::Cow,
+    collections::BTreeSet,
+    ffi::{OsStr, OsString},
+    fs::{self, File, OpenOptions},
+    io::{self, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use super::package::huelib_consumer;
+use hue::{
+    Check,
+    diag::{Diagnostic, Sources, Span},
+    ffi::{ForeignTrust, LinkKind},
+    native,
+    target::FirmwareTarget,
+};
+use serde_json::{Value, json};
+
+#[path = "ape.rs"]
+mod ape;
+
+#[path = "default_backend.rs"]
+mod default_backend;
+
+#[path = "c_cache.rs"]
+mod c_cache;
+
+#[path = "firmware.rs"]
+mod firmware;
+
+#[cfg(windows)]
+#[path = "windows_link.rs"]
+mod windows_link;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Backend {
+    #[default]
+    C,
+    Cranelift,
+}
+
+impl Backend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::C => "c",
+            Self::Cranelift => "cranelift",
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Options {
+    pub huelibs: huelib_consumer::Dependencies,
+    pub backend: Backend,
+    pub firmware: Option<FirmwareTarget>,
+    pub ape: bool,
+    pub install_ape: bool,
+    ape_sdk: ape::Sdk,
+    pub library: bool,
+    pub package_workspace: bool,
+    pub output: Option<PathBuf>,
+    pub debug_artifact: Option<PathBuf>,
+    pub link_map: Option<PathBuf>,
+    pub cc: Option<OsString>,
+    pub linker: Option<OsString>,
+    pub release: bool,
+    pub jobs: Option<usize>,
+    pub c_includes: Vec<PathBuf>,
+    pub c_library_paths: Vec<PathBuf>,
+    pub c_defines: Vec<OsString>,
+    pub c_cache: bool,
+    pub deny_trusted_c: bool,
+    pub allow_trusted_c: Vec<String>,
+    pub allow_c_interfaces: Vec<String>,
+    pub optimizations: native::Optimizations,
+}
+
+enum Generated {
+    C(native::NativeSource),
+    Cranelift(native::NativeObject),
+}
+
+impl Options {
+    pub(super) fn select_default_backend(&mut self) {
+        self.backend = default_backend::select(self.firmware.is_some(), self.ape);
+    }
+
+    pub(super) fn find_ape_sdk(&mut self, allow_prompt: bool) -> bool {
+        self.ape_sdk = ape::Sdk::probe(allow_prompt);
+        self.ape_sdk.ready()
+    }
+
+    pub(super) fn validate_ape(&self) -> Result<(), String> {
+        ape::validate(self)
+    }
+
+    pub(super) fn check_cache_path(&self, cache: &Path) -> Result<(), String> {
+        if [&self.output, &self.debug_artifact, &self.link_map]
+            .into_iter()
+            .flatten()
+            .any(|output| {
+                same_path(output, cache)
+                    || std::path::absolute(output)
+                        .ok()
+                        .zip(std::path::absolute(cache).ok())
+                        .is_some_and(|(out, proof)| same_path(&out, &proof))
+                    || absolute_file(output)
+                        .ok()
+                        .zip(absolute_file(cache).ok())
+                        .is_some_and(|(out, proof)| same_path(&out, &proof))
+            })
+            || in_workspace(cache)
+            || absolute_file(cache).is_ok_and(|path| in_workspace(&path))
+        {
+            return Err(
+                "choose distinct build output and proof cache paths outside the build workspace"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Projection {
+    source: native::NativeSource,
+    sites: Vec<(String, Span)>,
+    interfaces: Vec<Value>,
+}
+
+fn audit_trust(check: &mut Check, options: &Options) -> (Vec<(String, Span)>, Vec<Value>) {
+    let mut interfaces = Vec::new();
+    let active = active_foreign_functions(check);
+    for (id, function) in check.project.functions.iter().enumerate() {
+        if !active[id] {
+            continue;
+        }
+        if !function
+            .function
+            .foreign
+            .as_ref()
+            .is_some_and(|foreign| foreign.contract)
+        {
+            continue;
+        }
+        let name = format!(
+            "{}::{}",
+            check.project.qualified_module(function.module),
+            function.function.name
+        );
+        if !options.allow_c_interfaces.is_empty() && !options.allow_c_interfaces.contains(&name) {
+            check.diagnostics.push(Diagnostic::error(
+                "HUE-B007",
+                format!("Trusted C interface '{name}' is denied by build policy"),
+                function.span,
+            ));
+        }
+        interfaces.push(json!({"name": name, "location": check.sources.location(function.span)}));
+    }
+    let trusted_sites = trusted_sites(check, &active, options.deny_trusted_c);
+    if options.deny_trusted_c {
+        for (module, span) in &trusted_sites {
+            if !options.allow_trusted_c.contains(module) {
+                check.diagnostics.push(Diagnostic::error(
+                    "HUE-B007",
+                    format!("Trusted C in module '{module}' is denied by build policy"),
+                    *span,
+                ));
+            }
+        }
+    }
+    (trusted_sites, interfaces)
+}
+
+pub(super) fn lower_alternate(
+    check: &mut Check,
+    options: &Options,
+    offset: usize,
+) -> Option<Projection> {
+    let (mut sites, interfaces) = audit_trust(check, options);
+    if !check.diagnostics.is_empty() {
+        return None;
+    }
+    for (_, span) in &mut sites {
+        span.file += offset;
+    }
+    match native::emit_c(check, 1, options.optimizations) {
+        Ok(source) => Some(Projection {
+            source,
+            sites,
+            interfaces,
+        }),
+        Err(error) => {
+            check.diagnostics.push(error);
+            None
+        }
+    }
+}
+
+fn emit_ape(check: &Check, options: &Options) -> Result<native::NativeSource, Diagnostic> {
+    native::emit_c(check, 1, options.optimizations).map_err(|mut error| {
+        error.message = format!("{}: {}", check.project.source_os.name(), error.message);
+        error
+    })
+}
+
+pub(super) fn run(
+    check: Check,
+    alternate: Option<Projection>,
+    mut options: Options,
+    structured: bool,
+    timings: Option<Vec<Value>>,
+    cache: Value,
+    package: Option<&str>,
+    report: Option<&mut Value>,
+) -> bool {
+    if let Some(target) = options.firmware {
+        return firmware::run(
+            target, &check, &options, structured, timings, package, report,
+        );
+    }
+    let (
+        entry,
+        mut sources,
+        mut diagnostics,
+        generated,
+        emitted,
+        trusted_sites,
+        headers,
+        bindings,
+        header_warnings,
+        warning_text,
+        interfaces,
+    ) = {
+        let mut check = check;
+        let c_config = &check.project.c_build;
+        options
+            .c_includes
+            .splice(..0, c_config.includes.iter().cloned());
+        options
+            .c_library_paths
+            .splice(..0, c_config.library_paths.iter().cloned());
+        options
+            .c_defines
+            .splice(..0, c_config.defines.iter().map(Into::into));
+        let bindings = super::c_bindings(&check);
+        let header_warnings = super::c_header_diagnostics(&check);
+        let warning_text = (!structured).then(|| {
+            check
+                .project
+                .c_header_diagnostics
+                .iter()
+                .map(|diagnostic| {
+                    diagnostic
+                        .render(&check.sources)
+                        .replacen("error[", "warning[", 1)
+                })
+                .collect::<Vec<_>>()
+        });
+        let (mut trusted_sites, mut interfaces) = audit_trust(&mut check, &options);
+        let alternate = alternate.map(|other| {
+            for (module, span) in other.sites {
+                if !trusted_sites.iter().any(|(existing, location)| {
+                    existing == &module
+                        && location.start == span.start
+                        && location.end == span.end
+                        && check.sources.files[location.file].path
+                            == check.sources.files[span.file].path
+                }) {
+                    trusted_sites.push((module, span));
+                }
+            }
+            for interface in other.interfaces {
+                if !interfaces.contains(&interface) {
+                    interfaces.push(interface);
+                }
+            }
+            other.source
+        });
+        let entry = check
+            .functions
+            .iter()
+            .find(|f| f.signature.name == "main" && check.project.functions[f.id].module == 0)
+            .map_or(Span::default(), |f| f.signature.declaration);
+        let headers: Vec<_> = check
+            .project
+            .c_modules
+            .values()
+            .flat_map(|module| module.headers.iter().cloned())
+            .collect();
+        let start = Instant::now();
+        let generated =
+            check
+                .diagnostics
+                .is_empty()
+                .then(|| match (options.backend, options.library) {
+                    (Backend::C, false) if options.ape => emit_ape(&check, &options)
+                        .and_then(|source| {
+                            ape::combine(source, alternate, check.project.source_os, entry)
+                        })
+                        .map(Generated::C),
+                    (Backend::C, false) => native::emit_c(
+                        &check,
+                        options.jobs.unwrap_or_else(|| {
+                            thread::available_parallelism().map_or(1, usize::from)
+                        }),
+                        options.optimizations,
+                    )
+                    .map(Generated::C),
+                    (Backend::Cranelift, false) => native::emit_cranelift_with_options(
+                        &check,
+                        options.release,
+                        false,
+                        options.optimizations,
+                    )
+                    .map(Generated::Cranelift),
+                    (Backend::C, true) => {
+                        native::emit_c_archive(&check, options.optimizations).map(Generated::C)
+                    }
+                    (Backend::Cranelift, true) => native::emit_cranelift_archive(
+                        &check,
+                        options.release,
+                        options.optimizations,
+                    )
+                    .map(Generated::Cranelift),
+                });
+        (
+            entry,
+            check.sources,
+            check.diagnostics,
+            generated,
+            start.elapsed(),
+            trusted_sites,
+            headers,
+            bindings,
+            header_warnings,
+            warning_text,
+            interfaces,
+        )
+    };
+    let output = options.output.as_deref().expect("validated output path");
+    let mut phases = Value::Null;
+    if let Some(generated) = generated {
+        let result = generated.and_then(|generated| {
+            let (generated, object, optimize_ms, lower_ms, machine_codegen_ms, object_ms) = match &generated {
+                Generated::C(source) => (source, None, source.optimization_ms, 0.0, 0.0, 0.0),
+                Generated::Cranelift(plan) => (&plan.foreign, Some(plan.code.bytes.as_slice()), plan.optimization_ms, plan.code.lower_ms, plan.code.codegen_ms, plan.code.object_ms),
+            };
+            let emit_ms = (super::ms(emitted) - optimize_ms - lower_ms - machine_codegen_ms - object_ms).max(0.0);
+            let built = compile(&sources, &options, output, generated, object, &headers).map_err(|failure| {
+                let message = failure.message;
+                let tool_failure = message.starts_with("host ") && message.contains("could not start");
+                let bundle_failure = message.starts_with("bundled native tool");
+                let linker_failure = message.starts_with("linker override ");
+                let span = failure.origin.map_or(entry, |origin| {
+                    compiler_span(&mut sources, generated, &headers, &message).unwrap_or(origin)
+                });
+                let mut diagnostic = Diagnostic::error("HUE-B006", message, span);
+                if bundle_failure {
+                    diagnostic.help.push("Extract the complete Hue package and keep libexec beside hue.exe.".into());
+                } else if linker_failure {
+                    let help = if cfg!(windows) {
+                        "Use a Windows x64 LLD build, or omit --linker to use bundled LLD."
+                    } else {
+                        "Use --linker with a linker name supported by the host compiler driver, or select Clang with --cc clang to use a linker path."
+                    };
+                    diagnostic.help.push(help.into());
+                } else if tool_failure {
+                    diagnostic.help.push("Use an installed host C11 compiler with --cc.".into());
+                }
+                diagnostic
+            })?;
+            phases = json!({
+                "backend": options.backend.name(),
+                "emit_ms": emit_ms,
+                "optimize_ms": optimize_ms,
+                "storage_elision": options.optimizations.storage_elision,
+                "promoted_storage": generated.promoted_storage,
+                "shared_count_pairs_elided": generated.shared_count_pairs_elided,
+                "lower_ms": lower_ms,
+                "machine_codegen_ms": machine_codegen_ms,
+                "object_ms": object_ms + built.object_write_ms,
+                "object_write_ms": built.object_write_ms,
+                "c_compile_ms": built.c_compile_ms,
+                "c_compile_invocations": built.c_compile_invocations,
+                "codegen_ms": machine_codegen_ms + built.c_compile_ms,
+                "link_ms": built.link_ms,
+                "publish_ms": built.publish_ms,
+                "output_bytes": built.output_bytes,
+                "debug_artifact_bytes": built.debug_artifact_bytes,
+                "link_map_bytes": built.link_map_bytes,
+                "source_bytes": built.source_bytes,
+                "object_bytes": built.object_bytes,
+                "scratch_payload_bytes_upper_bound": built.source_bytes + built.object_bytes
+                    + built.output_bytes + built.debug_artifact_bytes + built.link_map_bytes,
+                "toolchain": built.toolchain,
+                "linker": built.linker,
+                "link_driver": if options.library { "archiver" } else if cfg!(windows) && object.is_some() { "direct" } else { "c-driver" },
+                "functions": generated.functions,
+                "exports": generated.exports,
+                "units": generated.units.len() + usize::from(object.is_some()),
+                "c_units": generated.foreign_units.len() + generated.c_sources.len(),
+                "c_cache_hits": built.c_cache_hits,
+                "profile": if options.release { "release" } else { "development" },
+            });
+            if options.ape {
+                phases["target"] = json!("ape");
+                phases["hosts"] = json!(["windows", "linux"]);
+                phases["c_abi"] = json!("sysv64");
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            diagnostics.push(error);
+        }
+    }
+    let ok = diagnostics.is_empty();
+    if structured {
+        let mut response = json!({
+            "ok": ok,
+            "status": if ok { "BUILT" } else { "REJECTED" },
+            "diagnostics": diagnostics.iter().map(|d| d.json(&sources)).collect::<Vec<_>>(),
+            "verification_cache": cache,
+            "native": phases,
+            "c_bindings": bindings,
+            "c_header_diagnostics": header_warnings,
+            "trusted_c_interfaces": interfaces,
+            "trusted_c": trusted_sites.iter().map(|(module, span)| json!({
+                "module": module, "location": sources.location(*span),
+            })).collect::<Vec<_>>(),
+        });
+        if ok {
+            response["output"] = json!(output);
+        }
+        if let Some(timings) = timings {
+            response["timings"] = json!(timings);
+        }
+        if let Some(name) = package {
+            response["package"] = json!(name);
+            response["kind"] = json!(if options.library { "lib" } else { "exe" });
+        }
+        if let Some(report) = report {
+            *report = response;
+        } else {
+            println!("{response}");
+        }
+    } else {
+        for warning in warning_text.into_iter().flatten() {
+            eprint!("{warning}");
+        }
+        for diagnostic in &diagnostics {
+            eprint!("{}", diagnostic.render(&sources));
+        }
+        if ok {
+            println!("Built {}", output.display());
+            if !trusted_sites.is_empty() {
+                eprintln!(
+                    "Build includes {} trusted foreign site(s).",
+                    trusted_sites.len()
+                );
+            }
+            if timings.is_some() {
+                eprintln!(
+                    "native emit {:.3} ms  codegen {:.3} ms  link {:.3} ms  publish {:.3} ms",
+                    phases["emit_ms"].as_f64().unwrap(),
+                    phases["codegen_ms"].as_f64().unwrap(),
+                    phases["link_ms"].as_f64().unwrap(),
+                    phases["publish_ms"].as_f64().unwrap(),
+                );
+                if options.backend == Backend::Cranelift {
+                    eprintln!(
+                        "native optimize {:.3} ms  lower {:.3} ms  machine codegen {:.3} ms  object {:.3} ms  C compile {:.3} ms",
+                        phases["optimize_ms"].as_f64().unwrap(),
+                        phases["lower_ms"].as_f64().unwrap(),
+                        phases["machine_codegen_ms"].as_f64().unwrap(),
+                        phases["object_ms"].as_f64().unwrap(),
+                        phases["c_compile_ms"].as_f64().unwrap(),
+                    );
+                }
+            }
+        }
+    }
+    ok
+}
+
+fn active_foreign_functions(check: &Check) -> Vec<bool> {
+    let project = &check.project;
+    let mut active = vec![false; project.functions.len()];
+    let mut pending: Vec<_> = project
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(id, function)| check.is_trust_audit_root(function.module).then_some(id))
+        .collect();
+    while let Some(id) = pending.pop() {
+        if std::mem::replace(&mut active[id], true) {
+            continue;
+        }
+        if let Some(function) = check.functions.get(id) {
+            pending.extend(function.callees.iter().copied());
+        }
+    }
+    active
+}
+
+fn trusted_sites(check: &Check, active: &[bool], deny_by_default: bool) -> Vec<(String, Span)> {
+    let project = &check.project;
+    let mut sites = BTreeSet::new();
+    let mut add = |module, span: Span| {
+        sites.insert((
+            project.qualified_module(module),
+            span.file,
+            span.start,
+            span.end,
+        ));
+    };
+    let active_std_modules: BTreeSet<_> = project
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(id, function)| active[*id] && project.is_std_module(function.module))
+        .map(|(_, function)| function.module)
+        .collect();
+    for (&id, module) in &project.c_modules {
+        if project.is_std_module(id) && !active_std_modules.contains(&id) {
+            continue;
+        }
+        for (_, span) in module.sources.iter().chain(&module.headers) {
+            add(id, *span);
+        }
+        for block in &module.blocks {
+            add(id, block.span);
+        }
+    }
+    for (_, span) in project.links.values() {
+        add(0, *span);
+    }
+    for (id, function) in check.functions.iter().enumerate() {
+        if !active[id] {
+            continue;
+        }
+        let module = project.functions[id].module;
+        if deny_by_default {
+            super::lint::visit_inline_c(function, &mut add);
+        }
+        if function
+            .signature
+            .foreign
+            .is_some_and(|foreign| matches!(foreign.trust, Some(ForeignTrust::Declared { .. })))
+            || function
+                .signature
+                .ffi
+                .as_ref()
+                .is_some_and(|ffi| ffi.trusted_caller)
+        {
+            add(module, function.signature.declaration);
+        }
+        let Some(report) = check.reports.get(id) else {
+            continue;
+        };
+        for span in &report.trusted_c {
+            let owner = report
+                .reached_calls
+                .iter()
+                .find(|call| call.span == *span)
+                .and_then(|call| {
+                    check
+                        .functions
+                        .get(call.callee)
+                        .filter(|function| function.signature.foreign.is_some())
+                        .map(|_| project.functions[call.callee].module)
+                })
+                .unwrap_or(module);
+            add(owner, *span);
+        }
+    }
+    sites
+        .into_iter()
+        .map(|(module, file, start, end)| (module, Span::new(file, start, end)))
+        .collect()
+}
+
+const WORK_DIR: &str = ".hue-native";
+const OWNER: &[u8] = b"Hue native build workspace v1\n";
+const BINARY: &str = "program.exe";
+const ARCHIVE: &str = "program.a";
+const DEBUG_TWIN: &str = "program.debug";
+const LINK_MAP: &str = "program.map";
+const HEADER: &str = "program.h";
+const EXPORTS: &str = "exports.def";
+const RUN_OWNER: &str = "target";
+const RUN_OWNER_TEMP: &str = "target.tmp";
+const INCLUDE: &[u8] = b"#include \"program.h\"\n";
+
+struct Toolchain {
+    driver: OsString,
+    linker: Option<Linker>,
+}
+
+enum Linker {
+    #[cfg(windows)]
+    Bundled(PathBuf),
+    Override(PathBuf),
+    #[cfg(not(windows))]
+    DriverName(OsString),
+}
+
+impl Toolchain {
+    #[cfg(windows)]
+    fn select(options: &Options, needs_c_driver: bool) -> Result<Self, String> {
+        if options.cc.is_some() {
+            return Err("Windows builds use the native tools installed with Hue".into());
+        }
+        let bin = hue::installation::bundled_native_tools()
+            .map_err(|error| format!("bundled native toolchain unavailable: {error}"))?;
+        Self::select_bundled(
+            &bin,
+            options.linker.as_deref(),
+            needs_c_driver,
+            !options.library,
+        )
+    }
+
+    #[cfg(all(windows, test))]
+    fn from_bundled_bin(bin: &Path, override_linker: Option<&OsStr>) -> Result<Self, String> {
+        Self::select_bundled(bin, override_linker, true, true)
+    }
+
+    #[cfg(windows)]
+    fn select_bundled(
+        bin: &Path,
+        override_linker: Option<&OsStr>,
+        needs_c_driver: bool,
+        needs_linker: bool,
+    ) -> Result<Self, String> {
+        let driver = bin.join("clang.exe");
+        if needs_c_driver && !driver.is_file() {
+            return Err(format!(
+                "bundled native tool missing at {}",
+                driver.display()
+            ));
+        }
+        let linker = if !needs_linker {
+            None
+        } else if let Some(linker) = override_linker {
+            Some(Linker::Override(resolve_linker_path(linker)?))
+        } else {
+            let path = bin.join("ld.lld.exe");
+            if !path.is_file() {
+                return Err(format!("bundled native tool missing at {}", path.display()));
+            }
+            Some(Linker::Bundled(path))
+        };
+        Ok(Self {
+            driver: driver.into_os_string(),
+            linker,
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn select(options: &Options, _needs_c_driver: bool) -> Result<Self, String> {
+        let driver = options
+            .cc
+            .clone()
+            .or_else(|| env::var_os("HUE_CC"))
+            .unwrap_or_else(|| "cc".into());
+        let driver = if Path::new(&driver).components().count() > 1 {
+            fs::canonicalize(&driver)
+                .map_err(|error| format!("{}: {error}", Path::new(&driver).display()))?
+                .into_os_string()
+        } else {
+            driver
+        };
+        let linker = match options.linker.as_deref().filter(|_| !options.library) {
+            Some(value) if value.is_empty() => return Err("linker override is empty".into()),
+            Some(value) if value.as_encoded_bytes().contains(&b'/') => {
+                Some(Linker::Override(resolve_linker_path(value)?))
+            }
+            Some(name) => Some(Linker::DriverName(name.to_owned())),
+            None => None,
+        };
+        Ok(Self { driver, linker })
+    }
+
+    fn name(&self) -> &'static str {
+        if cfg!(windows) { "bundled" } else { "host" }
+    }
+
+    fn command(&self, dir: &Path) -> Command {
+        let mut command = Command::new(&self.driver);
+        command.current_dir(dir);
+        #[cfg(windows)]
+        {
+            let bin = Path::new(&self.driver).parent().expect("bundled bin path");
+            let sysroot = bin.parent().expect("bundled sysroot");
+            hue::installation::configure_native_tool(&mut command, bin);
+            command
+                .arg(format!("--target={}", hue::installation::WINDOWS_C_TARGET))
+                .arg(option_argument("--sysroot=", sysroot))
+                .arg(option_argument("--config-user-dir=", bin))
+                .arg(option_argument("--config-system-dir=", bin));
+        }
+        command
+    }
+
+    fn linker_name(&self) -> &OsStr {
+        match &self.linker {
+            #[cfg(windows)]
+            Some(Linker::Bundled(path)) => path.as_os_str(),
+            Some(Linker::Override(path)) => path.as_os_str(),
+            #[cfg(not(windows))]
+            Some(Linker::DriverName(name)) => name,
+            None => OsStr::new("default"),
+        }
+    }
+
+    fn configure_link(&self, command: &mut Command) {
+        #[cfg(windows)]
+        command.arg("-static");
+        match &self.linker {
+            #[cfg(windows)]
+            Some(Linker::Bundled(path)) => {
+                command
+                    .arg("-fuse-ld=lld")
+                    .arg(option_argument("--ld-path=", path));
+            }
+            Some(Linker::Override(path)) => {
+                // The shipped Clang configuration marks the default linker as LLD.
+                #[cfg(windows)]
+                command.arg("-fuse-ld=ld");
+                command.arg(option_argument("--ld-path=", path));
+            }
+            #[cfg(not(windows))]
+            Some(Linker::DriverName(name)) => {
+                command.arg(option_argument("-fuse-ld=", name));
+            }
+            None => {}
+        }
+    }
+
+    fn archive_command(&self, dir: &Path, objects: &[String]) -> Result<Command, String> {
+        #[cfg(windows)]
+        let mut command = {
+            let bin = Path::new(&self.driver).parent().expect("bundled bin path");
+            let tool = bin.join("llvm-ar.exe");
+            if !tool.is_file() {
+                return Err(format!("bundled native tool missing at {}", tool.display()));
+            }
+            let mut command = Command::new(tool);
+            hue::installation::configure_native_tool(&mut command, bin);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = Command::new("ar");
+        command
+            .current_dir(dir)
+            .args(["rcs", ARCHIVE])
+            .args(objects);
+        Ok(command)
+    }
+}
+
+fn resolve_linker_path(linker: &OsStr) -> Result<PathBuf, String> {
+    let path = std::path::absolute(linker)
+        .map_err(|error| format!("linker override '{}': {error}", Path::new(linker).display()))?;
+    match fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => Ok(path),
+        Ok(_) => Err(format!(
+            "linker override '{}' is not a file",
+            path.display()
+        )),
+        Err(error) => Err(format!("linker override '{}': {error}", path.display())),
+    }
+}
+
+fn option_argument(prefix: &str, value: impl AsRef<OsStr>) -> OsString {
+    let mut argument = OsString::from(prefix);
+    argument.push(value);
+    argument
+}
+
+struct Workspace {
+    dir: PathBuf,
+    root: PathBuf,
+    _output_lock: Option<File>,
+    _root_lock: File,
+}
+
+fn workspace_slot(output: &Path, shared_root: bool) -> Option<String> {
+    shared_root.then(|| {
+        let name = output
+            .file_name()
+            .expect("validated output basename")
+            .to_string_lossy();
+        let name = if cfg!(windows) {
+            Cow::Owned(name.to_ascii_lowercase())
+        } else {
+            name
+        };
+        if name.len() <= 24 {
+            return format!("o-{name}");
+        }
+        // Keep lock path components bounded even for long package names.
+        let key = blake3::hash(name.as_bytes()).to_hex();
+        format!("h-{}", &key.as_str()[..24])
+    })
+}
+
+impl Workspace {
+    fn open(parent: &Path, slot: Option<&str>) -> io::Result<Self> {
+        let root = parent.join(WORK_DIR);
+        let root_lock = workspace_lock(&root, slot.is_some())?;
+        let output_lock = slot
+            .map(|slot| workspace_lock(&root.join(slot), false))
+            .transpose()?;
+        for entry in fs::read_dir(&root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_name().to_str().is_some_and(is_run_name)
+                && slot.is_none_or(|slot| run_belongs_to(&path, slot))
+            {
+                clear_run(&path)?;
+            }
+        }
+        let mut epoch = SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = loop {
+            let candidate = root.join(format!("run-{}-{epoch}", std::process::id()));
+            match fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => epoch += 1,
+                Err(error) => return Err(error),
+            }
+        };
+        let workspace = Self {
+            dir,
+            root,
+            _output_lock: output_lock,
+            _root_lock: root_lock,
+        };
+        if let Some(slot) = slot {
+            let temporary = workspace.dir.join(RUN_OWNER_TEMP);
+            fs::write(&temporary, slot)?;
+            fs::rename(temporary, workspace.dir.join(RUN_OWNER))?;
+        }
+        Ok(workspace)
+    }
+}
+
+fn run_belongs_to(dir: &Path, slot: &str) -> bool {
+    let owner = dir.join(RUN_OWNER);
+    if !plain_metadata(dir).is_ok_and(|meta| meta.is_dir())
+        || !plain_metadata(&owner).is_ok_and(|meta| meta.is_file())
+    {
+        return false;
+    }
+    let mut marker = Vec::new();
+    File::open(owner)
+        .and_then(|file| file.take(slot.len() as u64 + 1).read_to_end(&mut marker))
+        .is_ok()
+        && marker == slot.as_bytes()
+}
+
+fn workspace_lock(dir: &Path, shared: bool) -> io::Result<File> {
+    // Serialize marker initialization within this process. Per-output locks
+    // remain independent after their markers are ready.
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _opening = OPENING.lock().expect("workspace initialization lock");
+    let created = match fs::create_dir(dir) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+        Err(error) => return Err(error),
+    };
+    if !plain_metadata(dir)?.is_dir() {
+        return Err(io::Error::other("build workspace is not a real directory"));
+    }
+    let owner = dir.join("owner");
+    if created {
+        let temporary = dir.join("owner.tmp");
+        let mut marker = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        marker.write_all(OWNER)?;
+        drop(marker);
+        fs::rename(temporary, &owner)?;
+    }
+    // A different process can observe the directory before its creator
+    // publishes the marker.
+    let mut attempts = 0;
+    loop {
+        match plain_metadata(&owner) {
+            Ok(meta) if meta.is_file() => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && attempts < 5 => {}
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {
+                return Err(io::Error::other(
+                    "build workspace has no regular ownership marker",
+                ));
+            }
+        }
+        attempts += 1;
+        thread::sleep(Duration::from_millis(5));
+    }
+    let mut lock = OpenOptions::new().read(true).write(true).open(owner)?;
+    let locked = if shared {
+        lock.try_lock_shared()
+    } else {
+        lock.try_lock()
+    };
+    locked.map_err(|error| io::Error::other(format!("cannot lock build workspace: {error}")))?;
+    let mut marker = Vec::new();
+    (&mut lock)
+        .take(OWNER.len() as u64 + 1)
+        .read_to_end(&mut marker)?;
+    if marker != OWNER {
+        return Err(io::Error::other(
+            "build workspace ownership marker is unrecognized",
+        ));
+    }
+    Ok(lock)
+}
+
+fn is_run_name(name: &str) -> bool {
+    name.strip_prefix("run-")
+        .and_then(|suffix| suffix.split_once('-'))
+        .is_some_and(|(pid, epoch)| pid.parse::<u32>().is_ok() && epoch.parse::<u128>().is_ok())
+}
+
+fn clear_run(dir: &Path) -> io::Result<()> {
+    if !plain_metadata(dir)?.is_dir() {
+        return Err(io::Error::other(
+            "build staging path is not a real directory",
+        ));
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let unit = name
+            .strip_prefix("unit")
+            .and_then(|name| name.split_once('.'));
+        let is_unit = unit.is_some_and(|(number, extension)| {
+            number.parse::<usize>().is_ok()
+                && matches!(extension, "c" | "o" | "i" | "a" | "lib" | "dll")
+        });
+        let is_blob = name
+            .strip_prefix("hue_blob_")
+            .and_then(|key| key.strip_suffix(".bin"))
+            .is_some_and(|index| !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()));
+        if ![
+            HEADER,
+            BINARY,
+            ARCHIVE,
+            DEBUG_TWIN,
+            LINK_MAP,
+            EXPORTS,
+            RUN_OWNER,
+            RUN_OWNER_TEMP,
+            "start.S",
+            "link.ld",
+            "memory.c",
+            "stdlib.h",
+            "string.h",
+            "firmware.bin",
+            "program.com",
+            "program.com.dbg",
+            "opaque.h",
+            "hue_libraries.c",
+            "hue_libraries.h",
+        ]
+        .contains(&name)
+            && !is_blob
+            && !is_unit
+            && !huelib_consumer::is_staged_library(name)
+        {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    fs::remove_dir(dir)
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = clear_run(&self.dir);
+    }
+}
+
+struct Built {
+    c_compile_ms: f64,
+    c_compile_invocations: usize,
+    object_write_ms: f64,
+    link_ms: f64,
+    publish_ms: f64,
+    output_bytes: u64,
+    debug_artifact_bytes: u64,
+    link_map_bytes: u64,
+    object_bytes: u64,
+    source_bytes: u64,
+    toolchain: &'static str,
+    linker: String,
+    c_cache_hits: usize,
+}
+
+struct BuildFailure {
+    message: String,
+    origin: Option<Span>,
+}
+
+impl From<String> for BuildFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            origin: None,
+        }
+    }
+}
+
+impl From<&str> for BuildFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl BuildFailure {
+    fn for_c(message: String, origin: Span) -> Self {
+        Self {
+            message,
+            origin: Some(origin),
+        }
+    }
+}
+
+struct Unit {
+    path: PathBuf,
+    foreign: Option<Span>,
+}
+
+struct ForeignFlags {
+    binaries: huelib_consumer::LinkInputs,
+    include_dirs: Vec<PathBuf>,
+    library_dirs: Vec<PathBuf>,
+}
+
+impl ForeignFlags {
+    fn resolve(options: &Options) -> Result<Self, String> {
+        fn directories(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+            paths
+                .iter()
+                .map(|path| {
+                    let resolved = fs::canonicalize(path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    if !resolved.is_dir() {
+                        return Err(format!("{} is not a directory", path.display()));
+                    }
+                    Ok(resolved)
+                })
+                .collect()
+        }
+        Ok(Self {
+            binaries: huelib_consumer::LinkInputs::default(),
+            include_dirs: directories(&options.c_includes)?,
+            library_dirs: directories(&options.c_library_paths)?,
+        })
+    }
+}
+
+fn compile(
+    sources: &Sources,
+    options: &Options,
+    output: &Path,
+    source: &native::NativeSource,
+    object: Option<&[u8]>,
+    headers: &[(PathBuf, Span)],
+) -> Result<Built, BuildFailure> {
+    if options.library && (options.debug_artifact.is_some() || options.link_map.is_some()) {
+        return Err("debug artifacts and link maps require an executable target".into());
+    }
+    if options.debug_artifact.is_some() && !options.release {
+        return Err("--debug-artifact requires --release".into());
+    }
+    if (options.debug_artifact.is_some() || options.link_map.is_some())
+        && !cfg!(any(windows, target_os = "linux"))
+    {
+        return Err(
+            "native debug artifacts and link maps are supported on Windows and Linux".into(),
+        );
+    }
+    let mut resolved_options;
+    let options = if options.ape && !options.ape_sdk.ready() {
+        // This path runs after verification, trust policy and lowering succeed.
+        resolved_options = options.clone();
+        resolved_options.ape_sdk = options.ape_sdk.ensure(options.install_ape)?;
+        if options.package_workspace {
+            super::create_parent(output)?;
+        }
+        &resolved_options
+    } else {
+        options
+    };
+    let output = build_file(output)?;
+    let debug_artifact = options
+        .debug_artifact
+        .as_deref()
+        .map(build_file)
+        .transpose()?;
+    let link_map = options.link_map.as_deref().map(build_file).transpose()?;
+    let outputs = [
+        &output,
+        debug_artifact.as_ref().unwrap_or(&output),
+        link_map.as_ref().unwrap_or(&output),
+    ];
+    if debug_artifact
+        .as_ref()
+        .is_some_and(|path| same_path(path, &output))
+        || link_map.as_ref().is_some_and(|path| {
+            same_path(path, &output)
+                || debug_artifact
+                    .as_ref()
+                    .is_some_and(|other| same_path(path, other))
+        })
+    {
+        return Err("choose distinct output, debug artifact and link map paths".into());
+    }
+    let parent = output.parent().expect("absolute output path");
+    let scratch = parent.join(WORK_DIR);
+    if sources
+        .files
+        .iter()
+        .map(|file| &file.path)
+        .chain(source.c_sources.iter().map(|(path, _)| path))
+        .chain(headers.iter().map(|(path, _)| path))
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .any(|file| {
+            outputs.iter().any(|path| same_path(&file, path))
+                || file
+                    .ancestors()
+                    .any(|ancestor| same_path(ancestor, &scratch))
+        })
+    {
+        return Err("keep all source files and build outputs separate from the build workspace and from each other".into());
+    }
+    if options.ape {
+        return ape::compile(options, &output, source, sources);
+    }
+    let c_count = source.units.len() + source.foreign_units.len() + source.c_sources.len();
+    let object = object.filter(|_| !options.library || source.functions != 0);
+    let empty_archive = options.library && c_count == 0 && object.is_none();
+    let toolchain = (!empty_archive)
+        .then(|| Toolchain::select(options, c_count != 0 || object.is_none()))
+        .transpose()?;
+    if let Some(Linker::Override(path)) = toolchain.as_ref().and_then(|tools| tools.linker.as_ref())
+    {
+        let path = fs::canonicalize(path)
+            .map_err(|error| format!("linker override '{}': {error}", path.display()))?;
+        if outputs.iter().any(|output| same_path(output, &path)) {
+            return Err("linker override and build outputs must be separate files".into());
+        }
+        if path
+            .ancestors()
+            .any(|ancestor| same_path(ancestor, &scratch))
+        {
+            return Err("keep the linker outside the build workspace".into());
+        }
+    }
+    let slot = workspace_slot(
+        &output,
+        options.package_workspace && debug_artifact.is_none() && link_map.is_none(),
+    );
+    let workspace = Workspace::open(parent, slot.as_deref())
+        .map_err(|error| format!("cannot open build workspace: {error}"))?;
+    let object_start = Instant::now();
+    let direct = object
+        .map(|bytes| {
+            let name = object_name(c_count);
+            fs::write(workspace.dir.join(&name), bytes).map_err(|error| error.to_string())?;
+            Ok::<_, String>(name)
+        })
+        .transpose()?;
+    let object_write_ms = direct
+        .as_ref()
+        .map_or(0.0, |_| super::ms(object_start.elapsed()));
+    let write = Instant::now();
+    let mut source_bytes = 0;
+    if !source.units.is_empty() || !source.foreign_units.is_empty() {
+        fs::write(workspace.dir.join(HEADER), &source.header).map_err(|error| error.to_string())?;
+        source_bytes = source.header.len() as u64;
+    }
+    let mut units = Vec::with_capacity(c_count);
+    for (index, unit) in source.units.iter().enumerate() {
+        let path = PathBuf::from(c_name(index));
+        let file = File::create(workspace.dir.join(&path)).map_err(|error| error.to_string())?;
+        let mut writer = BufWriter::new(file);
+        writer
+            .write_all(INCLUDE)
+            .and_then(|()| writer.write_all(unit.as_bytes()))
+            .and_then(|()| writer.flush())
+            .map_err(|error| error.to_string())?;
+        source_bytes += (unit.len() + INCLUDE.len()) as u64;
+        units.push(Unit {
+            path,
+            foreign: None,
+        });
+    }
+    for unit in &source.foreign_units {
+        let path = PathBuf::from(c_name(units.len()));
+        fs::write(workspace.dir.join(&path), &unit.text)
+            .map_err(|error| BuildFailure::for_c(error.to_string(), unit.origin))?;
+        source_bytes += unit.text.len() as u64;
+        units.push(Unit {
+            path,
+            foreign: Some(unit.origin),
+        });
+    }
+    for (path, origin) in &source.c_sources {
+        source_bytes += fs::metadata(path)
+            .map_err(|error| BuildFailure::for_c(format!("{}: {error}", path.display()), *origin))?
+            .len();
+        units.push(Unit {
+            path: tool_path(path).into_owned(),
+            foreign: Some(*origin),
+        });
+    }
+    let mut flags = ForeignFlags::resolve(options)?;
+    if !options.library {
+        flags.binaries = huelib_consumer::LinkInputs::prepare(
+            &options.huelibs,
+            &workspace.dir,
+            &output,
+            &outputs,
+        )?;
+    }
+    let object_cache = (options.c_cache && units.iter().any(|unit| unit.foreign.is_some()))
+        .then(|| {
+            c_cache::ObjectCache::open(
+                &workspace.root,
+                Path::new(&toolchain.as_ref().expect("tools for C units").driver),
+            )
+        })
+        .transpose()
+        .map_err(|error| format!("cannot open the C object cache: {error}"))?;
+    let compile_unit = |(index, unit): (usize, &Unit)| {
+        codegen(
+            toolchain.as_ref().expect("tools for C units"),
+            &workspace.dir,
+            sources,
+            index,
+            unit,
+            options,
+            &flags,
+            object_cache.as_ref(),
+        )
+        .map_err(|message| BuildFailure {
+            message,
+            origin: unit.foreign,
+        })
+    };
+    let jobs = options
+        .jobs
+        .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
+    let mut c_cache_hits = 0;
+    for (batch, group) in units.chunks(jobs).enumerate() {
+        if let [unit] = group {
+            c_cache_hits += usize::from(compile_unit((batch * jobs, unit))?);
+            continue;
+        }
+        thread::scope(|scope| {
+            let commands: Vec<_> = group
+                .iter()
+                .enumerate()
+                .map(|(offset, unit)| {
+                    scope.spawn(move || compile_unit((batch * jobs + offset, unit)))
+                })
+                .collect();
+            for child in commands {
+                c_cache_hits += usize::from(child.join().expect("C compiler driver completed")?);
+            }
+            Ok::<_, BuildFailure>(())
+        })?;
+    }
+    let c_compile_ms = if units.is_empty() {
+        0.0
+    } else {
+        super::ms(write.elapsed())
+    };
+    let c_compile_invocations = units.len() - c_cache_hits
+        + if object_cache.is_some() {
+            units.iter().filter(|unit| unit.foreign.is_some()).count()
+        } else {
+            0
+        };
+    let start = Instant::now();
+    let objects: Vec<_> = direct
+        .into_iter()
+        .chain((0..units.len()).map(object_name))
+        .collect();
+    #[cfg(windows)]
+    if !options.library && !source.exports.is_empty() {
+        let contents = format!("EXPORTS\n{}\n", source.exports.join("\n"));
+        fs::write(workspace.dir.join(EXPORTS), &contents).map_err(|error| error.to_string())?;
+        source_bytes += contents.len() as u64;
+    }
+    let binary = workspace
+        .dir
+        .join(if options.library { ARCHIVE } else { BINARY });
+    let debug_binary = workspace.dir.join(DEBUG_TWIN);
+    let linker = if empty_archive {
+        fs::write(&binary, b"!<arch>\n").map_err(|error| error.to_string())?;
+        "none".into()
+    } else if options.library {
+        let tools = toolchain.as_ref().expect("tools for archive members");
+        let command = tools.archive_command(&workspace.dir, &objects)?;
+        let archiver = command.get_program().to_string_lossy().into_owned();
+        invoke(command, tools.name(), "archiving")?;
+        archiver
+    } else {
+        let tools = toolchain.as_ref().expect("tools for linking");
+        let linker = tools.linker_name().to_string_lossy().into_owned();
+        let command_name = options
+            .linker
+            .is_some()
+            .then(|| format!("linker override '{linker}'"));
+        let command_name = command_name.as_deref().unwrap_or(tools.name());
+        let link = |strip, map, phase| {
+            let command = link_command(
+                tools,
+                &workspace.dir,
+                &objects,
+                &source.links,
+                &source.exports,
+                &flags,
+                LinkOptions {
+                    direct: object.is_some(),
+                    strip,
+                    map,
+                    debug_twin: debug_artifact.is_some(),
+                },
+            )?;
+            invoke(command, command_name, phase).map_err(BuildFailure::from)
+        };
+        if debug_artifact.is_some() {
+            // Keep the linker's output basename the same for both passes: PE/COFF
+            // uses it in the export table (including its size and addresses).
+            link(false, false, "linking the debug artifact")?;
+            fs::rename(&binary, &debug_binary)
+                .map_err(|error| format!("cannot stage debug artifact: {error}"))?;
+        }
+        link(options.release, link_map.is_some(), "linking")?;
+        linker
+    };
+    let link_ms = super::ms(start.elapsed());
+    let publish = Instant::now();
+    let object_bytes = objects
+        .iter()
+        .try_fold(0, |bytes, name| {
+            fs::metadata(workspace.dir.join(name)).map(|meta| bytes + meta.len())
+        })
+        .map_err(|error| error.to_string())?;
+    let output_bytes = fs::metadata(&binary)
+        .map_err(|error| error.to_string())?
+        .len();
+    let artifact_size = |file: &Path, requested: bool| {
+        if requested {
+            fs::metadata(file)
+                .map(|metadata| metadata.len())
+                .map_err(|error| format!("cannot read native build artifact: {error}"))
+        } else {
+            Ok(0)
+        }
+    };
+    let debug_artifact_bytes = artifact_size(&debug_binary, debug_artifact.is_some())?;
+    let staging_map = workspace.dir.join(LINK_MAP);
+    let link_map_bytes = artifact_size(&staging_map, link_map.is_some())?;
+    if let Some(path) = debug_artifact {
+        match_debug_artifact(&binary, &debug_binary)?;
+        publish_file(&debug_binary, &path)?;
+    }
+    if let Some(path) = link_map {
+        publish_file(&staging_map, &path)?;
+    }
+    flags.binaries.publish()?;
+    publish_file(&binary, &output)?;
+    Ok(Built {
+        c_compile_ms,
+        c_compile_invocations,
+        object_write_ms,
+        link_ms,
+        publish_ms: super::ms(publish.elapsed()),
+        output_bytes,
+        debug_artifact_bytes,
+        link_map_bytes,
+        object_bytes,
+        source_bytes,
+        toolchain: toolchain.as_ref().map_or("none", Toolchain::name),
+        linker,
+        c_cache_hits,
+    })
+}
+
+fn build_file(path: &Path) -> Result<PathBuf, String> {
+    let resolved = absolute_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if in_workspace(path) || in_workspace(&resolved) {
+        return Err("choose build output paths outside the build workspace".into());
+    }
+    match plain_metadata(&resolved) {
+        Ok(meta) if !meta.is_file() => Err(format!("{} must be a regular file", path.display())),
+        Ok(_) => Ok(resolved),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(resolved),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn publish_file(staged: &Path, path: &Path) -> Result<(), String> {
+    fs::rename(staged, path).map_err(|error| format!("cannot publish {}: {error}", path.display()))
+}
+
+fn match_debug_artifact(binary: &Path, debug_binary: &Path) -> Result<(), String> {
+    use object::{Object, ObjectSection, SectionFlags};
+    use std::io::{Seek, SeekFrom};
+
+    let executable = fs::read(binary).map_err(|error| error.to_string())?;
+    let symbols = fs::read(debug_binary).map_err(|error| error.to_string())?;
+    let parse_error = |error: object::Error| format!("cannot match debug artifact: {error}");
+    let native = object::File::parse(&*executable).map_err(parse_error)?;
+    let debug = object::File::parse(&*symbols).map_err(parse_error)?;
+    let mismatch = "debug artifact link changed loaded image layout or contents";
+    if native.entry() != debug.entry()
+        || native.relative_address_base() != debug.relative_address_base()
+    {
+        return Err(mismatch.into());
+    }
+    for section in native.sections() {
+        match section.flags() {
+            SectionFlags::Elf { sh_flags, .. } if sh_flags.0 & object::elf::SHF_ALLOC.0 != 0 => {}
+            SectionFlags::Coff { .. } => {}
+            _ => continue,
+        }
+        let name = section.name().map_err(parse_error)?;
+        let other = debug.section_by_name(name).ok_or(mismatch)?;
+        if section.address() != other.address()
+            || section.size() != other.size()
+            || (!matches!(name, ".buildid" | ".note.gnu.build-id")
+                && section.data().map_err(parse_error)? != other.data().map_err(parse_error)?)
+        {
+            return Err(format!("{mismatch}: {name}"));
+        }
+    }
+    #[cfg(windows)]
+    let (source_id, target_id) = (
+        windows_link::image_identity(&executable),
+        windows_link::image_identity(&symbols),
+    );
+    #[cfg(not(windows))]
+    let (source_id, target_id) = (
+        native.build_id().map_err(parse_error)?,
+        debug.build_id().map_err(parse_error)?,
+    );
+    let (source_id, target_id) = source_id
+        .zip(target_id)
+        .filter(|(source_id, target_id)| source_id.len() == target_id.len())
+        .ok_or("linker did not emit compatible image IDs for the debug artifact")?;
+    if source_id != target_id {
+        // Linker IDs hash the entire image, including the sections removed by
+        // stripping. Give the verified debug twin the published image's ID.
+        let offset = target_id.as_ptr() as usize - symbols.as_ptr() as usize;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(debug_binary)
+            .map_err(|error| error.to_string())?;
+        file.seek(SeekFrom::Start(offset as u64))
+            .and_then(|_| file.write_all(source_id))
+            .map_err(|error| format!("cannot pin debug artifact identity: {error}"))?;
+    }
+    Ok(())
+}
+
+struct LinkOptions {
+    direct: bool,
+    strip: bool,
+    map: bool,
+    debug_twin: bool,
+}
+
+impl LinkOptions {
+    fn add_flags(&self, link: &mut Command) {
+        let mut flag = |name: &str| {
+            if cfg!(windows) && self.direct {
+                link.arg(name);
+            } else {
+                link.arg(option_argument("-Wl,", name));
+            }
+        };
+        if cfg!(any(windows, target_os = "linux")) {
+            flag("--gc-sections");
+        }
+        if self.debug_twin {
+            // MinGW LLD drops .buildid under --strip-all unless requested.
+            // Retain it for both passes to keep matching loaded-section RVAs.
+            // On ELF, request a build ID even if the host driver doesn't.
+            flag("--build-id");
+        }
+        if self.strip && cfg!(any(windows, target_os = "linux")) {
+            flag("--strip-all");
+        }
+        if self.map {
+            flag(&format!("--Map={LINK_MAP}"));
+        }
+    }
+}
+
+fn link_command(
+    toolchain: &Toolchain,
+    dir: &Path,
+    objects: &[String],
+    libraries: &[native::NativeLibrary],
+    exports: &[String],
+    flags: &ForeignFlags,
+    options: LinkOptions,
+) -> Result<Command, BuildFailure> {
+    #[cfg(windows)]
+    if options.direct {
+        let bin = Path::new(&toolchain.driver)
+            .parent()
+            .expect("bundled bin path");
+        let (mut link, runtime) =
+            windows_link::start(bin, Path::new(toolchain.linker_name()), dir)?;
+        options.add_flags(&mut link);
+        link.args(objects);
+        if !exports.is_empty() {
+            link.arg(EXPORTS);
+        }
+        flags.binaries.add_to(&mut link);
+        configure_libraries(&mut link, libraries, flags, true)?;
+        runtime.finish(&mut link);
+        return Ok(link);
+    }
+    let mut link = toolchain.command(dir);
+    toolchain.configure_link(&mut link);
+    options.add_flags(&mut link);
+    link.args(objects);
+    #[cfg(windows)]
+    if !exports.is_empty() {
+        link.arg(EXPORTS);
+    }
+    #[cfg(not(windows))]
+    link.args(
+        exports
+            .iter()
+            .map(|symbol| format!("-Wl,--export-dynamic-symbol={symbol}")),
+    );
+    flags.binaries.add_to(&mut link);
+    configure_libraries(&mut link, libraries, flags, false)?;
+    link.args(["-o", BINARY]);
+    Ok(link)
+}
+
+fn c_name(unit: usize) -> String {
+    format!("unit{unit}.c")
+}
+
+fn object_name(unit: usize) -> String {
+    format!("unit{unit}.o")
+}
+
+fn codegen(
+    toolchain: &Toolchain,
+    dir: &Path,
+    sources: &Sources,
+    index: usize,
+    unit: &Unit,
+    options: &Options,
+    flags: &ForeignFlags,
+    cache: Option<&c_cache::ObjectCache>,
+) -> Result<bool, String> {
+    let input = if let (Some(cache), Some(origin)) = (cache, unit.foreign) {
+        let path = PathBuf::from(format!("unit{index}.i"));
+        let absolute = dir.join(&path);
+        let mut preprocess = toolchain.command(dir);
+        preprocess
+            .args(["-std=c11", "-E"])
+            .arg(&unit.path)
+            .arg("-o")
+            .arg(&path);
+        configure_profile(&mut preprocess, options.release);
+        configure_c_flags(&mut preprocess, dir, sources, origin, options, flags);
+        invoke(preprocess, toolchain.name(), "C preprocessing")?;
+        let key = cache
+            .key(&absolute, options.release)
+            .map_err(|error| error.to_string())?;
+        let output = dir.join(object_name(index));
+        if cache
+            .restore(&key, &output)
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(true);
+        }
+        Some((key, path))
+    } else {
+        None
+    };
+    let mut codegen = toolchain.command(dir);
+    codegen
+        .args(["-std=c11", "-c"])
+        .arg(input.as_ref().map_or(&unit.path, |(_, path)| path))
+        .arg("-o")
+        .arg(object_name(index));
+    if input.is_none()
+        && let Some(origin) = unit.foreign
+    {
+        configure_c_flags(&mut codegen, dir, sources, origin, options, flags);
+    }
+    configure_profile(&mut codegen, options.release);
+    // Hue's generated units are already pruned. Splitting them triples
+    // intermediate object bytes on the modular workload without a size win.
+    if unit.foreign.is_some() && cfg!(any(windows, target_os = "linux")) {
+        codegen.args(["-ffunction-sections", "-fdata-sections"]);
+    }
+    invoke(codegen, toolchain.name(), "code generation")?;
+    if let (Some(cache), Some((key, preprocessed))) = (cache, input) {
+        cache
+            .store(&key, &dir.join(object_name(index)), &dir.join(preprocessed))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(false)
+}
+
+fn configure_profile(command: &mut Command, release: bool) {
+    if release {
+        command.args(["-O2", "-fno-inline"]);
+    } else {
+        command.arg("-O0");
+    }
+}
+
+fn configure_c_flags(
+    command: &mut Command,
+    scratch: &Path,
+    sources: &Sources,
+    origin: Span,
+    options: &Options,
+    flags: &ForeignFlags,
+) {
+    command.arg("-iquote").arg(tool_path(scratch).as_ref());
+    if let Some(path) = sources
+        .files
+        .get(origin.file)
+        .and_then(|source| fs::canonicalize(&source.path).ok())
+        && let Some(parent) = path.parent()
+    {
+        command.arg("-iquote").arg(tool_path(parent).as_ref());
+    }
+    for path in &flags.include_dirs {
+        command.arg("-I").arg(tool_path(path).as_ref());
+    }
+    for definition in &options.c_defines {
+        command.arg(option_argument("-D", definition));
+    }
+}
+
+fn configure_libraries(
+    link: &mut Command,
+    libraries: &[native::NativeLibrary],
+    flags: &ForeignFlags,
+    direct: bool,
+) -> Result<(), BuildFailure> {
+    if libraries.is_empty() {
+        return Ok(());
+    }
+    for path in &flags.library_dirs {
+        link.arg("-L").arg(tool_path(path).as_ref());
+    }
+    for library in libraries {
+        let name = &library.name;
+        if name.starts_with('-')
+            || !name.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'.')
+            })
+        {
+            return Err(BuildFailure::for_c(
+                format!("Invalid FFI library name '{name}'"),
+                library.span,
+            ));
+        }
+        #[cfg(windows)]
+        if let Some(dll) = &library.dll_name
+            && let Some(path) = windows_link::find_dll(dll, &flags.library_dirs)
+        {
+            link.arg(tool_path(&path).as_ref());
+            continue;
+        }
+        let selection = match (direct, library.kind) {
+            (true, LinkKind::Static) => "-Bstatic",
+            (true, LinkKind::Dynamic) => "-Bdynamic",
+            (false, LinkKind::Static) => "-Wl,-Bstatic",
+            (false, LinkKind::Dynamic) => "-Wl,-Bdynamic",
+        };
+        link.arg(selection).arg(format!("-l{name}"));
+    }
+    link.arg(match (direct, cfg!(windows)) {
+        (true, true) => "-Bstatic",
+        (true, false) => "-Bdynamic",
+        (false, true) => "-Wl,-Bstatic",
+        (false, false) => "-Wl,-Bdynamic",
+    });
+    Ok(())
+}
+
+fn tool_path(path: &Path) -> Cow<'_, Path> {
+    #[cfg(windows)]
+    {
+        use std::{
+            os::windows::ffi::{OsStrExt, OsStringExt},
+            path::{Component, Prefix},
+        };
+        if let Some(Component::Prefix(prefix)) = path.components().next() {
+            // Clang opens verbatim paths but does not search their parent for
+            // quoted includes. Pass the ordinary drive/UNC spelling instead.
+            let prefix_length = match prefix.kind() {
+                Prefix::VerbatimDisk(_) => 4,
+                Prefix::VerbatimUNC(..) => 8,
+                _ => return Cow::Borrowed(path),
+            };
+            let mut name = Vec::new();
+            if prefix_length == 8 {
+                name.extend([b'\\' as u16; 2]);
+            }
+            name.extend(path.as_os_str().encode_wide().skip(prefix_length));
+            return Cow::Owned(PathBuf::from(OsString::from_wide(&name)));
+        }
+    }
+    Cow::Borrowed(path)
+}
+
+fn compiler_span(
+    sources: &mut Sources,
+    native: &native::NativeSource,
+    headers: &[(PathBuf, Span)],
+    message: &str,
+) -> Option<Span> {
+    for line in message.lines() {
+        let Some((location, _)) = line
+            .split_once(": error:")
+            .or_else(|| line.split_once(": fatal error:"))
+        else {
+            continue;
+        };
+        let mut pieces = location.rsplitn(3, ':');
+        let (Some(column), Some(line), Some(path)) = (pieces.next(), pieces.next(), pieces.next())
+        else {
+            continue;
+        };
+        let (Ok(column), Ok(line)) = (column.parse::<usize>(), line.parse::<usize>()) else {
+            continue;
+        };
+        let path = Path::new(path);
+        let full = fs::canonicalize(path).ok();
+        let matches = |other: &Path| {
+            same_path(path, other)
+                || full.as_ref().is_some_and(|path| {
+                    fs::canonicalize(other).is_ok_and(|other| same_path(path, &other))
+                })
+        };
+        let file = if let Some(file) = sources
+            .files
+            .iter()
+            .position(|source| matches(&source.path))
+        {
+            file
+        } else if let Some((declared, _)) = native
+            .c_sources
+            .iter()
+            .chain(headers)
+            .find(|(source, _)| matches(source))
+        {
+            // Only read files explicitly included by the project. C `#line` can
+            // report arbitrary names, including paths that are not build inputs.
+            sources.add(declared.clone(), fs::read_to_string(declared).ok()?)
+        } else {
+            continue;
+        };
+        let text = &sources.files[file].text;
+        let offset = match line {
+            0 => continue,
+            1 => 0,
+            _ => text.match_indices('\n').nth(line - 2)?.0 + 1,
+        };
+        let width = text[offset..].find('\n').unwrap_or(text.len() - offset);
+        let mut start = offset + column.saturating_sub(1).min(width);
+        while !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        let end = start
+            + text[start..]
+                .chars()
+                .next()
+                .filter(|chr| *chr != '\n')
+                .map_or(0, char::len_utf8);
+        return Some(Span::new(file, start, end));
+    }
+    None
+}
+
+fn plain_metadata(path: &Path) -> io::Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    let redirected = {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let redirected = metadata.is_symlink();
+    if redirected {
+        return Err(io::Error::other(
+            "build paths must not be symbolic links or reparse points",
+        ));
+    }
+    Ok(metadata)
+}
+
+fn absolute_file(path: &Path) -> io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("expected a filename"))?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(fs::canonicalize(parent)?.join(name))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    left == right
+        || cfg!(windows)
+            && left
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&right.to_string_lossy())
+}
+
+fn in_workspace(path: &Path) -> bool {
+    path.components()
+        .any(|part| same_path(Path::new(part.as_os_str()), Path::new(WORK_DIR)))
+}
+
+fn invoke(mut command: Command, toolchain: &str, phase: &str) -> Result<(), String> {
+    let result = command
+        .output()
+        .map_err(|error| format!("{toolchain} {phase} could not start: {error}"))?;
+    if result.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let detail = stdout
+        .lines()
+        .chain(stderr.lines())
+        .take(12)
+        .collect::<Vec<_>>()
+        .join("\n");
+    Err(format!(
+        "{toolchain} {phase} failed ({})\n{detail}",
+        result.status
+    ))
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn project_outputs_have_independent_workspaces_and_guard_the_shared_root() {
+        let nonce = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("hue-build-slots-{}-{nonce}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+
+        let first = Workspace::open(&dir, Some("target-first")).unwrap();
+        let second = Workspace::open(&dir, Some("target-second")).unwrap();
+        assert_ne!(first.dir, second.dir);
+        assert!(first.dir.is_dir() && second.dir.is_dir());
+        assert!(Workspace::open(&dir, Some("target-first")).is_err());
+        assert!(Workspace::open(&dir, None).is_err());
+
+        let interrupted = first.dir.parent().unwrap().join("run-1-1");
+        let untagged = first.dir.parent().unwrap().join("run-1-2");
+        drop(first);
+        fs::create_dir(&interrupted).unwrap();
+        fs::write(interrupted.join(RUN_OWNER), "target-first").unwrap();
+        fs::write(interrupted.join(ARCHIVE), []).unwrap();
+        fs::create_dir(&untagged).unwrap();
+        fs::write(untagged.join(RUN_OWNER_TEMP), "target-first").unwrap();
+        let first = Workspace::open(&dir, Some("target-first")).unwrap();
+        assert!(!interrupted.exists());
+        assert!(second.dir.is_dir() && untagged.is_dir());
+        drop((first, second));
+        let exclusive = Workspace::open(&dir, None).unwrap();
+        assert!(Workspace::open(&dir, Some("target-first")).is_err());
+        assert!(!untagged.exists());
+        drop(exclusive);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_build_uses_only_the_bundled_driver_and_linker() {
+        let nonce = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let sysroot = env::temp_dir().join(format!("Hue tools {} {nonce}", std::process::id()));
+        let bin = sysroot.join("bin");
+        let driver = bin.join("clang.exe");
+        let linker = bin.join("ld.lld.exe");
+        fs::create_dir(&sysroot).unwrap();
+        fs::create_dir(&bin).unwrap();
+        assert!(
+            matches!(Toolchain::from_bundled_bin(&bin, None), Err(e) if e.contains("clang.exe"))
+        );
+        fs::write(&linker, []).unwrap();
+        let direct = Toolchain::select_bundled(&bin, None, false, true).unwrap();
+        assert_eq!(direct.linker_name(), linker.as_os_str());
+        assert!(!driver.exists());
+        fs::remove_file(&linker).unwrap();
+        fs::write(&driver, []).unwrap();
+        assert!(
+            matches!(Toolchain::from_bundled_bin(&bin, None), Err(e) if e.contains("ld.lld.exe"))
+        );
+        fs::write(&linker, []).unwrap();
+
+        let toolchain = Toolchain::from_bundled_bin(&bin, None).unwrap();
+        let mut command = toolchain.command(&sysroot);
+        assert_eq!(toolchain.name(), "bundled");
+        assert_eq!(command.get_program(), driver.as_os_str());
+        assert_eq!(command.get_current_dir(), Some(sysroot.as_path()));
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == "PATH" && value == Some(bin.as_os_str()))
+        );
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg == "--target=x86_64-w64-windows-gnu")
+        );
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg == option_argument("--sysroot=", &sysroot))
+        );
+        toolchain.configure_link(&mut command);
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg == option_argument("--ld-path=", &linker))
+        );
+        assert!(command.get_args().any(|arg| arg == "-static"));
+        assert!(command.get_args().any(|arg| arg == "-fuse-ld=lld"));
+        assert_eq!(toolchain.linker_name(), linker.as_os_str());
+
+        fs::remove_file(linker).unwrap();
+        fs::remove_file(driver).unwrap();
+        fs::remove_dir(bin).unwrap();
+        fs::remove_dir(sysroot).unwrap();
+    }
+
+    #[test]
+    fn linker_override_changes_only_the_link_command() {
+        let nonce = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let sysroot = env::temp_dir().join(format!("Hue override {} {nonce}", std::process::id()));
+        let bin = sysroot.join("bin");
+        let driver = bin.join("clang.exe");
+        let linker = sysroot.join("custom linker.exe");
+        fs::create_dir(&sysroot).unwrap();
+        fs::create_dir(&bin).unwrap();
+        fs::write(&driver, []).unwrap();
+        let select = || Toolchain::from_bundled_bin(&bin, Some(linker.as_os_str()));
+        assert!(matches!(select(), Err(e) if e.starts_with("linker override ")));
+        fs::write(&linker, []).unwrap();
+
+        let toolchain = select().unwrap();
+        assert_eq!(toolchain.linker_name(), linker.as_os_str());
+        let mut command = toolchain.command(&sysroot);
+        assert_eq!(command.get_program(), driver.as_os_str());
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg == option_argument("--sysroot=", &sysroot))
+        );
+        assert!(
+            !command
+                .get_args()
+                .any(|arg| arg.to_string_lossy().starts_with("--ld-path="))
+        );
+        toolchain.configure_link(&mut command);
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg == option_argument("--ld-path=", &linker))
+        );
+        assert!(command.get_args().any(|arg| arg == "-static"));
+        assert!(command.get_args().any(|arg| arg == "-fuse-ld=ld"));
+        assert!(!command.get_args().any(|arg| arg == "-fuse-ld=lld"));
+
+        fs::remove_file(linker).unwrap();
+        fs::remove_file(driver).unwrap();
+        fs::remove_dir(bin).unwrap();
+        fs::remove_dir(sysroot).unwrap();
+    }
+}

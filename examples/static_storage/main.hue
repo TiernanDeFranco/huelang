@@ -1,0 +1,13 @@
+use telemetry::counter as observed;
+
+static bias: i32 = -7;
+
+fn main() -> i32 {
+    let prior_and_step = observed + telemetry::increment();
+    telemetry::increment();
+    retries::increment();
+    #assert[observed == 2];
+    #assert[retries::counter == 4];
+    if prior_and_step != 1 { return 101; }
+    i32(prior_and_step + observed + retries::counter) + bias
+}

@@ -1,0 +1,43 @@
+use std::alloc::Refuse;
+
+fn finish(owner: @i32) -> i32 {
+    // Return a scalar, then the callee releases its incoming owner.
+    *owner
+}
+
+@fn process(early: bool) -> i32 {
+    let pending = try_alloc@(42);
+    if pending == None { return -1; } // No live allocation on refusal.
+    let owner = pending.inner();
+    let view = &*owner;
+    let moved = owner;
+    // Moving the owner changes who must clean up, not the pointee's address.
+    #assert[*view == 42];
+    if early {
+        let saved = *view;
+        ~moved;
+        return saved; // Scalar survives; view cannot be used here.
+    }
+    finish(moved)
+}
+
+fn snapshot() -> i32 {
+    let copy = {
+        let local = 17;
+        let view = &local;
+        *view
+    };
+    copy // Only a value crosses the end of local's scope.
+}
+
+@fn main() -> i32 {
+    let refused = {
+        #allocator[Refuse]
+        process@(false)
+    };
+    if refused != -1 { return 1; }
+    if process@(true) != 42 { return 2; }
+    if process@(false) != 42 { return 2; }
+    if snapshot() != 17 { return 3; }
+    0
+}

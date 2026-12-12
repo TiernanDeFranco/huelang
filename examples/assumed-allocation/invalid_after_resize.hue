@@ -1,0 +1,6 @@
+@fn stale() -> i32 {
+    let mut numbers = @[1, 2, 3];
+    let pointer = &mut numbers[0];
+    numbers.push@(4);
+    return *pointer;
+}

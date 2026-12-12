@@ -1,0 +1,22 @@
+use std::array::get_i32;
+use std::memory::read_i32;
+
+fn main() -> i32 {
+    let mut readings = [10, 20, 30];
+    let first = &mut readings[0];
+    let second = ^mut readings[0];
+    *first = 12;
+    *second += 3;
+    #assert[*first == 15];
+
+    let offset = #offset[];
+    let reading = get_i32(&readings, offset);
+    if reading == read_i32(&*first) {
+        return 0;
+    }
+    1
+}
+
+fn offset() -> usize {
+    0
+}

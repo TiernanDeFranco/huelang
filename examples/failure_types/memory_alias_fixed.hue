@@ -1,0 +1,28 @@
+struct Cursor { index: usize }
+
+fn advance(cursor: &mut Cursor, end: usize) {
+    (*cursor).index = end;
+}
+
+fn peek_and_finish(values: [i32; 2], cursor: &mut Cursor) -> Option<i32> {
+    // Snapshot a scalar before the call. The helper can change cursor.index
+    // through its reference, but it cannot change this already-copied index.
+    let current = (*cursor).index;
+    if current >= values.len() { return None; };
+    advance(cursor, values.len());
+    values[current]
+}
+
+fn main() -> i32 {
+    let values = [12, 42];
+    let mut cursor = Cursor { index: 1 };
+    let reader = &mut cursor;
+    let observer = &mut cursor;
+
+    // The references overlap. This is safe because the two uses are ordered
+    // and the second sees the first call's write.
+    if (peek_and_finish(values, reader) ?? -1) != 42 { return 1; };
+    if (*observer).index != values.len() { return 2; };
+    if peek_and_finish(values, observer) != None { return 3; };
+    0
+}

@@ -1,0 +1,12 @@
+use std::syntax::*;
+
+macro fn query(types: ...TypeSyntax) -> ExprSyntax {
+    let tuple = TypeSyntax::tuple(types);
+    return quote {
+        Query::<$(tuple)>::new()
+    };
+}
+
+fn demo() {
+    let entities = #query[Player, Health, Position];
+}

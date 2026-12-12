@@ -1,0 +1,38 @@
+use std::task::{clock, join, race, sleep, Poll};
+
+async fn load(asset: u64) -> u64
+    req: [asset < 100]
+    ens: [result == asset + 1]
+    inv: [asset < 100]
+{
+    await join(sleep(3), sleep(5));
+    asset + 1
+}
+
+async fn timeout() -> u64 {
+    await race(sleep(4), sleep(9));
+    await sleep(2);
+    20
+}
+
+fn main() -> i32 {
+    let mut ticks = clock(10);
+    let request = load(42);
+    let mut asset = request.schedule();
+    let mut timer = timeout().schedule();
+    if !(asset.poll(ticks.now()) is Poll::Pending) { return 1; }
+    if !(timer.poll(ticks.now()) is Poll::Pending) { return 2; }
+    if !ticks.advance(14) { return 3; }
+    if !(timer.poll(ticks.now()) is Poll::Pending) { return 4; }
+    if !ticks.advance(15) { return 5; }
+    let value = match asset.poll(ticks.now()) {
+        Poll::Ready(value) => value,
+        _ => 0,
+    };
+    if value != 43 { return 6; }
+    if !(asset.poll(ticks.now()) is Poll::Finished) { return 7; }
+    if !timer.cancel() { return 8; }
+    if !(timer.poll(ticks.now()) is Poll::Cancelled) { return 9; }
+    if timer.cancel() { return 10; }
+    0
+}

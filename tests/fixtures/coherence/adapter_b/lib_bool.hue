@@ -1,0 +1,9 @@
+export use protocol::lib::ReadAs as PublicRead;
+export use model::lib::Record as PublicRecord;
+export use adapter_a::lib::read_record as shared_read;
+
+impl self::PublicRead<bool> for self::PublicRecord {
+    fn read(&self, channel: usize) -> bool {
+        (*self).values[channel] > 0
+    }
+}

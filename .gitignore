@@ -1,1 +1,10 @@
-/target/
+target/
+/editors/hue/bin/
+
+# Local compiler and editor artifacts
+.hue-native/
+.hue-proof-*.lock
+__pycache__/
+*.pyc
+node_modules/
+*.vsix

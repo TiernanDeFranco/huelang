@@ -1,0 +1,16 @@
+// This owner stands in for uploaded resource data until native targets exist.
+struct Mesh {
+    coordinates: @[i32],
+    resource_id: usize,
+}
+
+export @fn check_mesh() {
+    let mesh = Mesh { resource_id: 3, coordinates: @[12, 24, 36] };
+    let view: &[i32] = &mesh.coordinates;
+    #assert[view.len() == 3];
+
+    let prepared = mesh;
+    let sample = view[1];
+    #assert[sample == 24];
+    ~prepared;
+}

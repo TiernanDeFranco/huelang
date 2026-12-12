@@ -1,0 +1,10 @@
+use std::memory::Shared;
+
+@fn bad() {
+    let owner = Shared::local@(42);
+    let observer = owner.watch();
+    let pointer = owner.borrow();
+    let copy = pointer;
+    ~owner;
+    *copy;
+}

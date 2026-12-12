@@ -1,0 +1,27 @@
+fn last(items: &[i32]) -> Option<usize>
+    ens: [result != None implies result.inner() < items.len()]
+{
+    if items.len() > 0 { return items.len() - 1; }
+    None
+}
+
+fn snapshot(items: &[i32]) -> i32 {
+    let mut selected = last(items);
+    if selected != None {
+        // Presence proves the payload exists. The postcondition also
+        // relates that payload to this specific input's extent.
+        let index = selected.inner();
+        let alias = &mut selected;
+        *alias = None;
+        // Clearing the tag cannot revoke an already copied scalar.
+        return items[index];
+    };
+    -1
+}
+
+fn main() -> i32 {
+    let items = [3, 8, 13, 21];
+    if snapshot(items[1..3]) != 13 { return 1; }
+    if snapshot(items[2..2]) != -1 { return 2; }
+    0
+}

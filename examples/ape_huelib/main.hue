@@ -1,0 +1,12 @@
+use C "bridge.c";
+
+trusted ffi @fn call_score(n: i32, out: &mut i32) -> i32
+    effects: [Alloc, Write(out)];
+
+@fn main() -> i32 {
+    let mut value: i32 = 0;
+    let status = call_score@(42, &mut value);
+    if status != 0 { return status; }
+    if value != 42 { return 8; }
+    0
+}

@@ -1,0 +1,4 @@
+{
+  "source": "src/calibration.hue",
+  "behavior": "Map valid 12-bit encoder readings to the shortest signed offset around the center, zero offsets through ±16, and clamp to ±512. Return None for an out-of-range sample index or encoder count. The unchanged test main defines concrete wrap, boundary, and invalid-input tests."
+}

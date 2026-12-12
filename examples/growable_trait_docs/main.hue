@@ -1,0 +1,44 @@
+/// A read-only interface for values stored in a growable collection.
+///
+/// A refused append preserves views into the current backing. Successful
+/// insertion publishes the candidate and allows a fresh borrow of it.
+///
+/// ```hue,check
+/// trait Shape { fn score(&self) -> i32 ens: [result >= 0]; }
+/// struct Tile { score: i32 }
+/// impl Shape for Tile { fn score(&self) -> i32 { 7 } }
+///
+/// @fn main() -> i32 {
+///     let mut shapes: @[Shape] = @[];
+///     if !shapes.try_push@(Tile { score: 7 }) { return 0; }
+///     if !shapes.try_push@(Tile { score: 4 }) { return 0; }
+///     if !shapes.try_push@(Tile { score: 5 }) { return 0; }
+///     if !shapes.try_push@(Tile { score: 6 }) { return 0; }
+///     let first = &shapes[0];
+///     if !shapes.try_push@(Tile { score: 8 }) {
+///         #assert[shapes.len() == 4];
+///         return first.score();
+///     }
+///     #assert[shapes.len() == 5];
+///     shapes[4].score()
+/// }
+/// ```
+///
+/// A borrow of an inline element cannot be used after a successful append.
+///
+/// ```hue,fail,HUE-M003,UNPROVEN,10
+/// trait Shape { fn score(&self) -> i32; }
+/// struct Tile { score: i32 }
+/// impl Shape for Tile { fn score(&self) -> i32 { 7 } }
+///
+/// @fn main() -> i32 {
+///     let mut shapes: @[Shape] = @[];
+///     if !shapes.try_push@(Tile { score: 7 }) { return 0; }
+///     let first = &shapes[0];
+///     if !shapes.try_push@(Tile { score: 8 }) { return 1; }
+///     first.score()
+/// }
+/// ```
+export trait Shape {
+    export fn score(&self) -> i32 ens: [result >= 0];
+}

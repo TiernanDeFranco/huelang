@@ -1,0 +1,19 @@
+macro query_arity {
+    ($a: type) => { 1 }
+    ($a: type, $b: type) => { 2 }
+}
+
+macro packed {
+    ($($items: expr),+) => { [$($items),*] }
+}
+
+macro twice {
+    (($value: expr)) => { $value * 2 }
+}
+
+fn expressions() -> i32 ens: [result == 12] {
+    let one = #query_arity[Player];
+    let two = #query_arity[Player, Health];
+    let list = #packed[one, two, #twice[(1 + 2)]];
+    list[0] + list[1] + list[2] + 3
+}

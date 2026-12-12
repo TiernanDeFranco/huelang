@@ -1,0 +1,27 @@
+use C "api.h";
+use C "api.c";
+
+// ChooseValue is read from api.h. C calls choose before apply_choice returns.
+trusted ffi fn apply_choice(choose: ChooseValue, input: i32) -> i32
+    effects: [Call(choose)];
+
+// The factory returns null on failure or a fresh handle. C owns its storage.
+trusted ffi @fn sample_create(value: i32) -> ^mut ()
+    effects: [Alloc, Acquire(sample_close)];
+trusted ffi fn sample_read(sample: ^mut ()) -> i32
+    effects: [BorrowHandle(sample, sample_close)];
+trusted ffi fn sample_close(sample: ^mut ())
+    effects: [Release(sample)];
+
+fn choose(value: i32) -> i32 {
+    if value >= 0 { value } else { 0 }
+}
+
+@fn main() -> i32 {
+    let sample = sample_create@(42);
+    if sample.is_null() { return 2; }
+    let alias = sample;
+    let value = sample_read(alias);
+    sample_close(sample);
+    if apply_choice(choose, value) == 42 { 0 } else { 1 }
+}

@@ -1,0 +1,30 @@
+fn computed_outside() -> i32 {
+    let a = 1;
+    let b = a + 2;
+    let items = [10, 20, 30];
+    items[b]
+}
+
+fn out_of_bounds_after_alias_write() -> i32 {
+    let mut i = 1;
+    let alias = &mut i;
+    *alias = 3;
+    let items = [10, 20, 30];
+    items[i]
+}
+
+fn missing_index_bound(i: usize) -> i32 {
+    let items = [10, 20, 30];
+    items[i]
+}
+
+fn prove_a_bound_then_write(index: usize) -> i32 {
+    let mut current = index;
+    let alias = &mut current;
+    let items = [10, 20, 30];
+    if *alias < items.len() {
+        *alias = items.len();
+        return items[*alias + 0];
+    }
+    0
+}

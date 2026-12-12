@@ -1,0 +1,46 @@
+/// Read-only scoring for values with different storage types.
+///
+/// A local erased owner retains the original allocation and its selected
+/// implementation. A borrow remains valid while the moved owner is live.
+///
+/// ```hue,check
+/// trait Shape { fn score(&self) -> i32 ens: [result >= 0]; }
+/// struct Tile { score: i32 }
+/// impl Shape for Tile { fn score(&self) -> i32 { 7 } }
+///
+/// fn read(shape: &Shape) -> i32 {
+///     shape.score()
+/// }
+///
+/// @fn main() -> i32 {
+///     let pending = try_alloc@(Tile { score: 7 });
+///     if pending == None { return 0; }
+///     let owner: @Shape = pending.inner();
+///     let view = &*owner;
+///     let moved = owner;
+///     let value = read(view);
+///     #assert[value >= 0];
+///     ~moved;
+///     value
+/// }
+/// ```
+///
+/// Destroying the owner invalidates all views of that allocation.
+///
+/// ```hue,fail,HUE-M003,UNPROVEN,11
+/// trait Shape { fn score(&self) -> i32; }
+/// struct Tile { score: i32 }
+/// impl Shape for Tile { fn score(&self) -> i32 { 7 } }
+///
+/// @fn main() -> i32 {
+///     let pending = try_alloc@(Tile { score: 7 });
+///     if pending == None { return 0; }
+///     let owner: @Shape = pending.inner();
+///     let view = &*owner;
+///     ~owner;
+///     view.score()
+/// }
+/// ```
+export trait Shape {
+    export fn score(&self) -> i32 ens: [result >= 0];
+}

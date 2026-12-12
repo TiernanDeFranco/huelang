@@ -1,0 +1,77 @@
+use std::alloc::FixedBuffer;
+use std::alloc::arena;
+use std::alloc::length;
+use std::alloc::pool;
+use std::alloc::read;
+use std::alloc::reserve;
+use std::alloc::reserve_bytes;
+use std::alloc::reset;
+use std::alloc::start;
+use std::alloc::write;
+
+
+fn arena_demo() -> i32 {
+    let mut storage = arena();
+    let reserved = reserve(&mut storage, 1);
+    if reserved == None { return 1; }
+    let old = reserved.inner();
+    if start(old) != 0 || length(old) != 1 { return 2; }
+    if !write(&mut storage, old, 0, 40) { return 3; }
+    if assets::encode(&mut storage, 56) != 0 { return 4; }
+    if reserve(&mut storage, 1) != None { return 5; }
+    if (read(&storage, old, 0) ?? 0) != 40 { return 6; }
+    if !reset(&mut storage) { return 7; }
+    let recycled = reserve(&mut storage, 1);
+    if recycled == None { return 8; }
+    let current = recycled.inner();
+    if start(current) != 0 { return 9; }
+    if !write(&mut storage, current, 0, 7) { return 9; }
+    if read(&storage, old, 0) != None { return 10; }
+    if write(&mut storage, old, 0, 9) { return 10; }
+    if (read(&storage, current, 0) ?? 0) != 7 { return 11; }
+    0
+}
+
+fn pool_demo() -> i32 {
+    let mut storage = pool::new();
+    let first = pool::allocate(&mut storage, 12);
+    if first == None { return 12; }
+    let old = first.inner();
+    if pool::allocate(&mut storage, 2) == None { return 13; }
+    if pool::allocate(&mut storage, 3) == None { return 13; }
+    if pool::allocate(&mut storage, 4) == None { return 13; }
+    if pool::allocate(&mut storage, 5) != None { return 13; }
+    if !pool::release(&mut storage, old) { return 14; }
+    let reused = pool::allocate(&mut storage, 22);
+    if reused == None { return 15; }
+    if pool::read(&storage, old) != None { return 16; }
+    if pool::release(&mut storage, old) { return 16; }
+    if (pool::read(&storage, reused.inner()) ?? 0) != 22 { return 17; }
+    0
+}
+
+fn fixed_buffer_demo() -> i32 {
+    let mut backing: [u8; 4] = [0, 0, 0, 0];
+    let mut cursor = FixedBuffer { used: 1 };
+    let end = reserve_bytes(&backing, cursor, 3);
+    if end == None { return 18; }
+    let value = end.inner();
+    let start = usize(cursor.used);
+    if start > value { return 19; }
+    let part = backing[start..value];
+    if part.len() == 0 { return 20; }
+    part[0] = 89;
+    cursor.used = u32(value);
+    if reserve_bytes(&backing, cursor, 1) != None { return 21; }
+    if backing[1] != 89 { return 22; }
+    0
+}
+
+fn main() -> i32 {
+    let bump = arena_demo();
+    if bump != 0 { return bump; }
+    let pool = pool_demo();
+    if pool != 0 { return pool; }
+    if !assets::custom_allocator() { return 23; }
+    fixed_buffer_demo()
+}

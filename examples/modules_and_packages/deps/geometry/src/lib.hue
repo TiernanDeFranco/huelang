@@ -1,0 +1,6 @@
+use vector::Vec2;
+reexport Vec2;
+
+export fn unit_vector() -> Vec2 ens: [result.x == 1] {
+    vector::unit()
+}

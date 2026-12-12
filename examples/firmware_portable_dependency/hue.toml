@@ -1,0 +1,8 @@
+name = "decode_firmware"
+
+[build]
+preset = "embedded"
+target = "x86_64-qemu"
+
+[dependencies]
+packet = "deps/packet"

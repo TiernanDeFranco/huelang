@@ -1,0 +1,29 @@
+// Placeholder declaration. Map layout and allocation are not lowered.
+export struct Map<K, V> {}
+
+
+
+/// Inline, allocation-free storage for N optional values.
+/// Keys track slot generations and are scoped to the issuing map.
+///
+/// Initialization requires an expected type. A full map returns None from
+/// try_insert. Use get to copy a value or take to remove it.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::collections::SlotMap;
+///
+/// fn example() {
+///     let mut objects: SlotMap<i32; 256> = SlotMap::new();
+///     #assert[objects.capacity() == 256];
+///     let key = objects.try_insert(42).inner();
+///     #assert[objects.get(key).inner() == 42];
+///     objects.take(key);
+///     objects.try_insert(17);
+///     #assert[objects.get(key) == None];
+/// }
+/// ```
+export struct SlotMap<T; N> {}
+
+/// Copyable key issued by SlotMap. A key never grants pointer access.
+export struct SlotKey {}

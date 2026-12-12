@@ -1,0 +1,46 @@
+use std::parallel::{for_each_pair_u64_mut, pool_close, pool_open};
+
+fn left(item: &mut u64, n: u64) { *item = (*item % 100) + (n % 10); }
+fn right(item: &mut u64, n: u64) { *item = (*item % 100) * 2 + (n % 10); }
+
+@fn batch(items: &mut [u64], mid: usize, workers: u32, expected: u64) -> i32 {
+    if mid == 0 || mid >= items.len() { return 1; }
+    let pool = pool_open@(workers, 1);
+    if pool.is_null() { return 2; }
+
+    // Both windows are live at once. The guard establishes the bounds;
+    // half-open ranges with a common midpoint establish disjointness.
+    for_each_pair_u64_mut@(pool, items[0..mid], left, items[mid..items.len()], right, 3);
+
+    // The call is synchronous: the batch has joined even though the pool
+    // is still open. Read both results, then reuse one slot before closing.
+    let first = items[0];
+    let boundary = items[mid];
+    items[mid] = 90;
+    pool_close(pool);
+    if first != 4 || boundary != expected { return 3; }
+    0
+}
+
+@fn main() -> i32 {
+    let mut data: [u64; 6] = [42, 1, 2, 3, 4, 77];
+    if batch@(data[1..5], 0, 2, 0) != 1 { return 4; }
+    if batch@(data[1..5], 4, 2, 0) != 1 { return 5; }
+    if batch@(data[1..5], 2, 2, 9) != 0 { return 6; }
+    if data[0] != 42 || data[1] != 4 || data[2] != 5 { return 7; }
+    if data[3] != 90 || data[4] != 11 || data[5] != 77 { return 8; }
+
+    let original: [u64; 4] = [1, 2, 3, 4];
+    let pending = try_alloc@(original);
+    if pending == None { return 9; }
+    let mut owner = pending.inner();
+    if batch@((*owner)[0..4], 1, 4, 7) != 0 { return 10; }
+    let tail = (*owner)[3];
+    ~owner;
+    if tail != 11 { return 11; }
+
+    let mut serial: [u64; 4] = [1, 2, 3, 4];
+    if batch@(&mut serial, 3, 1, 11) != 0 { return 12; }
+    if serial[2] != 6 || serial[3] != 90 { return 13; }
+    0
+}

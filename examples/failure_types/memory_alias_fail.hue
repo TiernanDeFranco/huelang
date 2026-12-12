@@ -1,0 +1,17 @@
+#assert_fail["HUE-M001": {
+    struct Cursor { index: usize }
+
+    fn advance(cursor: &mut Cursor, end: usize) {
+        (*cursor).index = end;
+    }
+
+    fn peek_and_finish(values: [i32; 2], cursor: &mut Cursor) -> Option<i32> {
+        let current = (*cursor).index;
+        if current >= values.len() { return None; };
+        advance(cursor, values.len());
+
+        // The guard proved the old index was in range. advance writes the
+        // cursor field through its reference, so the guard no longer protects it.
+        values[(*cursor).index]
+    }
+}]

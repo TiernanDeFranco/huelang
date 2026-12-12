@@ -1,0 +1,12 @@
+use std::alloc::scratch;
+
+fn main() -> i32 {
+    let mut backing: [u8; 4] = [0, 0, 0, 0];
+    let mut arena = scratch::new();
+    let region = scratch::reserve(&mut arena, backing.len(), 4);
+    if region == None { return 1; };
+    let region = region.inner();
+    if !scratch::write(arena, &mut backing, region, 2, 42) { return 2; };
+    if (scratch::read(arena, &backing, region, 2) ?? 0) != 42 { return 3; };
+    0
+}

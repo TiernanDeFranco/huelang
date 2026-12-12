@@ -1,0 +1,28 @@
+use std::ffi::CStr;
+use std::dylib::{open, has, close, ok};
+use C "adapter.c";
+
+// This program knows the exact signature and effects of its own plugin.
+// The handle must remain alive through the call. No function pointer escapes.
+trusted ffi @fn plugin_transform(handle: ^mut (), value: i32, out: &mut i32) -> i32
+    effects: [Alloc, BorrowHandle(handle, close), Write(out)];
+
+@fn run_plugin(path: &CStr) -> i32 {
+    let mut status: i32 = 0;
+    let library = open@(path, &mut status);
+    if library.is_null() { return 10; }
+    let present = has@(library, CStr::literal("transform"));
+    let missing = has@(library, CStr::literal("no_such_symbol"));
+    let mut answer: i32 = 0;
+    let called = plugin_transform@(library, 17, &mut answer);
+    close(library);
+    if status != ok() || present != 1 || missing != 0 { return 11; }
+    if called != 0 || answer != 42 { return 12; }
+    0
+}
+
+#target[Windows]
+@fn main() -> i32 { run_plugin@(CStr::literal("./plugin.dll")) }
+
+#target[Linux]
+@fn main() -> i32 { run_plugin@(CStr::literal("./plugin.so")) }

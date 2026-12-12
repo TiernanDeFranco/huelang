@@ -1,0 +1,5 @@
+fn write_readonly() {
+    let mut value = 4;
+    let pointer = &value;
+    *pointer = 8;
+}

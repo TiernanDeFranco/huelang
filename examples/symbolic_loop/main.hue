@@ -1,0 +1,19 @@
+// The guard proves the indexed write at an arbitrary iteration. The checked
+// increment preserves the invariant even at the largest representable length.
+fn fill(values: &mut [i32], value: i32) -> usize
+    ens: [result == values.len()]
+{
+    let mut count: usize = 0;
+    while count < values.len() inv: [count <= values.len()] {
+        values[count] = value;
+        count += 1;
+    }
+    count
+}
+
+fn main() -> i32 {
+    let mut values = [1, 2, 3, 4, 5];
+    let written = fill(&mut values, 27);
+    #assert[written == values.len()];
+    if written == 5 && values[0] == 27 && values[4] == 27 { 0 } else { 1 }
+}

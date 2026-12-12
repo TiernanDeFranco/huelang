@@ -1,0 +1,251 @@
+//! Names for types in the project's selected C ABI profile.
+
+/// C `int`, a signed 32-bit value in the supported profiles.
+export struct CInt {}
+/// C `unsigned int`, an unsigned 32-bit value.
+export struct CUInt {}
+/// C `long`. Signed 64-bit on sysv64 and signed 32-bit on win64.
+export struct CLong {}
+/// Signed 8-bit C `char` in the supported default-char profiles.
+export struct CChar {}
+/// C `float` representation. Hue arithmetic on this type remains future work.
+export struct CFloat {}
+/// C `double` representation. Hue arithmetic on this type remains future work.
+export struct CDouble {}
+/// C `size_t`, an unsigned 64-bit value in the supported profiles.
+export struct CSize {}
+
+/// C NUL-terminated byte storage. A raw `^CStr` carries neither a
+/// validity proof nor ownership. `CStr::literal("text")` produces a checked
+/// immutable view. Prefix `@` copies its bytes into Hue-owned `@CStr` storage.
+///
+/// ```hue,check
+/// use std::ffi::CInt;
+/// use std::ffi::CSize;
+///
+/// #trust[read_noalloc(data, count)]
+/// ffi fn sum(data: ^CInt, count: CSize) -> CInt;
+///
+/// fn try_sum(data: &[CInt], count: CSize) -> Option<CInt> {
+///     if count <= data.len() {
+///         return sum(data, count);
+///     }
+///     None
+/// }
+/// ```
+///
+/// ```hue,check
+/// use std::ffi::CStr;
+///
+/// fn name_len() -> usize {
+///     let name = CStr::literal("Hue");
+///     #assert[name.len() == 3];
+///     name.len()
+/// }
+/// ```
+export struct CStr {}
+
+/// Total encoding and checked decoding of a value at a C boundary.
+/// The outer Option returned by from_c signals validity, not presence.
+/// inactive_c initializes dormant fields without inventing a value of Self.
+/// Never decode an inactive payload.
+export trait CRepr {
+    type Repr;
+    export fn to_c(self) -> Repr;
+    export fn from_c(raw: Repr) -> Option<Self>;
+    export fn inactive_c() -> Repr;
+}
+
+impl CRepr for i8 {
+    type Repr = i8;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl CRepr for i16 {
+    type Repr = i16;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl CRepr for i32 {
+    type Repr = i32;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl CRepr for i64 {
+    type Repr = i64;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl CRepr for u8 {
+    type Repr = u8;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl CRepr for u16 {
+    type Repr = u16;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl CRepr for u32 {
+    type Repr = u32;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl CRepr for u64 {
+    type Repr = u64;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl CRepr for f32 {
+    type Repr = f32;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0.0 }
+}
+
+impl CRepr for f64 {
+    type Repr = f64;
+    fn to_c(self) -> Repr { self }
+    fn from_c(raw: Repr) -> Option<Self> { Option::Some(raw) }
+    fn inactive_c() -> Repr { 0.0 }
+}
+
+impl CRepr for bool {
+    type Repr = u8;
+    fn to_c(self) -> Repr { if self { 1 } else { 0 } }
+    fn from_c(raw: Repr) -> Option<Self> {
+        if raw > 1 { return None; }
+        Option::Some(raw == 1)
+    }
+    fn inactive_c() -> Repr { 0 }
+}
+
+impl<T> CRepr for Option<T> {
+    type Repr = CLayout { tag: u8, item: T::Repr };
+
+    fn to_c(self) -> Repr {
+        match self {
+            Some(value) => Repr { tag: 1, item: CRepr::<T>::to_c(value) },
+            None => Repr { tag: 0, item: CRepr::<T>::inactive_c() },
+        }
+    }
+
+    fn from_c(raw: Repr) -> Option<Self> {
+        if raw.tag == 0 { return Option::Some(None); }
+        if raw.tag != 1 { return None; }
+        match CRepr::<T>::from_c(raw.item) {
+            Some(value) => Option::Some(Option::Some(value)),
+            None => None,
+        }
+    }
+
+    fn inactive_c() -> Repr {
+        Repr { tag: 0, item: CRepr::<T>::inactive_c() }
+    }
+}
+
+use std::result::Result;
+
+impl<T, E> CRepr for Result<T, E> {
+    type Repr = CLayout { tag: u8, value: T::Repr, error: E::Repr };
+
+    fn to_c(self) -> Repr {
+        match self {
+            Result::Ok(x) => Repr {
+                tag: 0, value: CRepr::<T>::to_c(x), error: CRepr::<E>::inactive_c(),
+            },
+            Result::Err(e) => Repr {
+                tag: 1, value: CRepr::<T>::inactive_c(), error: CRepr::<E>::to_c(e),
+            },
+        }
+    }
+
+    fn from_c(raw: Repr) -> Option<Self> {
+        if raw.tag == 0 {
+            return match CRepr::<T>::from_c(raw.value) {
+                Some(x) => Option::Some(Result::Ok(x)),
+                None => None,
+            };
+        }
+        if raw.tag == 1 {
+            return match CRepr::<E>::from_c(raw.error) {
+                Some(e) => Option::Some(Result::Err(e)),
+                None => None,
+            };
+        }
+        None
+    }
+
+    fn inactive_c() -> Repr {
+        Repr { tag: 0, value: CRepr::<T>::inactive_c(), error: CRepr::<E>::inactive_c() }
+    }
+}
+
+impl<A, B> CRepr for (A, B) {
+    type Repr = CLayout { first: A::Repr, second: B::Repr };
+
+    fn to_c(self) -> Repr {
+        Repr { first: CRepr::<A>::to_c(self.0), second: CRepr::<B>::to_c(self.1) }
+    }
+
+    fn from_c(raw: Repr) -> Option<Self> {
+        let a = CRepr::<A>::from_c(raw.first);
+        let b = CRepr::<B>::from_c(raw.second);
+        if a == None { return None; }
+        if b == None { return None; }
+        Option::Some((a.inner(), b.inner()))
+    }
+
+    fn inactive_c() -> Repr {
+        Repr { first: CRepr::<A>::inactive_c(), second: CRepr::<B>::inactive_c() }
+    }
+}
+
+
+impl<T; N> CRepr for [T; N] {
+    type Repr = CLayout { items: [T::Repr; N] };
+
+    fn to_c(self) -> Repr {
+        let first = CRepr::<T>::to_c(self[0]);
+        let mut items = [first; N];
+        for i in 1..items.len() inv: [i <= items.len()] {
+            items[i] = CRepr::<T>::to_c(self[i]);
+        }
+        Repr { items: items }
+    }
+
+    fn from_c(raw: Repr) -> Option<Self> {
+        let first_value = CRepr::<T>::from_c(raw.items[0]);
+        if first_value == None { return None; }
+        let first = first_value.inner();
+        let mut items = [first; N];
+        for i in 1..items.len() inv: [i <= items.len()] {
+            let value = CRepr::<T>::from_c(raw.items[i]);
+            if value == None { return None; }
+            items[i] = value.inner();
+        }
+        Option::Some(items)
+    }
+
+    fn inactive_c() -> Repr {
+        let first = CRepr::<T>::inactive_c();
+        Repr { items: [first; N] }
+    }
+}
+

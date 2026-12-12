@@ -1,0 +1,4 @@
+fn read_unset() -> i32 {
+    let mut value: i32;
+    return value;
+}

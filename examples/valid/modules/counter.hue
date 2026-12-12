@@ -1,0 +1,3 @@
+pkg fn initial() -> i32 {
+    return 0;
+}

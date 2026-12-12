@@ -1,0 +1,36 @@
+struct Node { key: i32, value: i32, }
+struct Arena { nodes: [Node; 3], used: usize, }
+
+contract HasNode(arena: &Arena, index: usize) {
+    index < (*arena).used && (*arena).used <= (*arena).nodes.len()
+}
+
+fn node_key(node: &Node) -> i32 {
+    (*node).key
+}
+
+fn lookup(arena: &Arena, index: usize) -> Option<i32> {
+    if index < (*arena).used && (*arena).used <= (*arena).nodes.len() {
+        #assert[HasNode(arena, index)];
+        let raw = ^(*arena).nodes[index];
+        return node_key(raw.as_ref());
+    }
+    None
+}
+
+fn change_local() {
+    let mut arena = Arena {
+        nodes: [Node { key: 1, value: 0 }, Node { key: 2, value: 0 }, Node { key: 0, value: 0 }],
+        used: 2,
+    };
+    #assert[HasNode(&arena, 1)];
+    let raw = ^mut arena.nodes[1];
+    let alias = raw;
+    let first = raw.as_mut();
+    let second = alias.as_mut();
+    (*first).value = 2;
+    #assert[(*second).value == 2];
+    (*second).value = 3;
+    #assert[(*first).value == 3];
+    #assert[arena.nodes[1].value == 3];
+}

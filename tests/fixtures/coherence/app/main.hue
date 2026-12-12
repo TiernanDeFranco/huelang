@@ -1,0 +1,17 @@
+use adapter_a::lib::ReadAs as NumberRead;
+use adapter_b::lib::PublicRead as FlagRead;
+use adapter_a::lib::Record as Data;
+use adapter_b::lib::PublicRecord as SameData;
+use adapter_a::lib::read_record;
+use adapter_b::lib::shared_read;
+
+fn unrelated() -> i32 { 9 }
+
+fn main() {
+    let record: SameData = Data { values: [7, 11] };
+    NumberRead::<i32>::Data::read(&record, 0);
+    FlagRead::<bool>::SameData::read(&record, 1);
+    read_record(&record, 0);
+    shared_read(&record, 1);
+    protocol::lib::read_integer(&record, 0);
+}

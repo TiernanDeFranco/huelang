@@ -1,0 +1,6 @@
+use std::array::get_i32;
+
+fn invalid() -> i32 {
+    let items = [10, 20, 30];
+    get_i32(&items, 3)
+}

@@ -1,0 +1,66 @@
+use mesh::Vertex;
+
+fn rasterize_example(include_second_triangle: bool) -> i32 {
+    let mut vertices: [Vertex] = data_stack(4);
+    let mut indices: [usize] = data_stack(6);
+
+    vertices.push(Vertex { x: 4, y: 8 });
+    indices.push(0);
+    let first_vertex = vertices[0..1];
+
+    vertices.push(Vertex { x: 32, y: 8 });
+    vertices.push(Vertex { x: 32, y: 24 });
+    indices.push(1);
+    indices.push(2);
+
+    if include_second_triangle {
+        if vertices.try_push(Vertex { x: 4, y: 24 }) {
+            indices.push(0);
+            indices.push(2);
+            indices.push(3);
+        }
+    }
+
+    // Appending keeps existing ranges at the same address and extent.
+    first_vertex[0].x = 6;
+    let positions = vertices[0..vertices.len()];
+    let corners = indices[0..indices.len()];
+
+    let origin = mesh::corner(positions, corners, 0);
+    if origin == None { return 1; }
+    let first = origin.inner();
+    if first.x != 6 { return 2; }
+
+    let last = mesh::corner(positions, corners, 5);
+    if include_second_triangle {
+        if last == None { return 3; }
+        let final_vertex = last.inner();
+        if final_vertex.y != 24 { return 4; }
+    } else {
+        if last != None { return 5; }
+    }
+    0
+}
+
+fn check_exhaustion_and_pop() -> i32 {
+    let mut slot: [i32] = data_stack(1);
+    if slot.capacity() != 1 { return 6; }
+    if slot.pop() != None { return 7; }
+
+    slot.push(4);
+    // Evaluate the argument before checking whether the slot is full.
+    if !slot.try_push(slot.pop().inner() + 1) { return 8; }
+    if slot.try_push(9) { return 9; }
+    let value = slot.pop();
+    if value == None { return 10; }
+    if value.inner() != 5 { return 11; }
+    0
+}
+
+fn main() -> i32 {
+    let edges = check_exhaustion_and_pop();
+    if edges != 0 { return edges; }
+    let single = rasterize_example(false);
+    if single != 0 { return single; }
+    rasterize_example(true)
+}

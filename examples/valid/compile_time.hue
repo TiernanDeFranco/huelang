@@ -1,0 +1,13 @@
+#target[freestanding]
+
+fn constants_and_text() -> i32 {
+    let letter: char = 'λ';
+    let text: &str = "Hé";
+    let sum = #(1 + 2);
+    let next = #{ 4 + 5 };
+    let absent: Option<i32> = #None;
+    #assert[letter == 'λ'];
+    #assert[text.len() == 3];
+    #assert[absent == None];
+    sum + next
+}

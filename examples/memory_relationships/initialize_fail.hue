@@ -1,0 +1,54 @@
+#assert_fail["HUE-M002": {
+    fn indices(dst: &mut [usize]) -> usize
+        req: [Writable(dst, dst.len()), Uninitialized(dst, dst.len())]
+        ens: [result == dst.len(), Initialized(dst, result)]
+    {
+        let mut i: usize = 0;
+        while i < dst.len() inv: [i <= dst.len()] {
+            dst[i] = i;
+            i += 1;
+        }
+        i
+    }
+
+    fn read_tail() -> usize {
+        let mut data: [usize; 4];
+        let n = indices(data[0..2]);
+        // Partial initialization: n fits the capacity but is the first
+        // unwritten slot. Consume data[0..n], not data[n].
+        data[n]
+    }
+}]
+
+#assert_fail["HUE-M090": {
+    fn skip_first(dst: &mut [usize])
+        req: [Uninitialized(dst, dst.len())]
+        ens: [Initialized(dst, dst.len())]
+    {
+        // Unsupported coverage: starting at one leaves a hole for nonempty
+        // outputs. This check requires the zero-based induction pattern.
+        let mut i: usize = 1;
+        while i < dst.len() {
+            dst[i] = i;
+            i += 1;
+        }
+    }
+}]
+
+#assert_fail["HUE-M009": {
+    fn initialize(p: ^mut i32)
+        req: [Writable(p, 1), Uninitialized(p, 1)]
+        ens: [Initialized(p, 1)]
+    {
+        init(p, 7);
+    }
+
+    fn twice() {
+        let mut cell: i32;
+        let p = ^mut cell;
+        initialize(p);
+        // Wrong state: a second initialization requires a *fresh* cell.
+        // Use an ordinary write through p.as_mut() instead.
+        initialize(p);
+    }
+}]

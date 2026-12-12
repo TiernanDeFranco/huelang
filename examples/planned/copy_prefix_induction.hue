@@ -1,0 +1,13 @@
+fn copy_prefix(source: &[i32], destination: &mut [i32], n: usize)
+    req: [n <= source.len() && n <= destination.len(), disjoint(source, 0, n, destination, 0, n)]
+    ens: [for j in 0..n { destination[j] == source[j] }]
+{
+    let mut i: usize = 0;
+    while i < n inv: [
+        i <= n &&
+        for j in 0..i { destination[j] == source[j] }
+    ] {
+        destination[i] = source[i];
+        i += 1;
+    }
+}

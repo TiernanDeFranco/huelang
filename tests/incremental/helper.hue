@@ -1,0 +1,1 @@
+export fn index() -> usize { 1 }

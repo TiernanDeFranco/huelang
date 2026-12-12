@@ -1,0 +1,11 @@
+fn calculate() -> i32 {
+    let mut numbers = [1, 2, 3];
+    let a = &mut numbers[0];
+    let b = a;
+    let c = &mut numbers[0];
+
+    *a = 10;
+    *c += 5;
+
+    return *b;
+}

@@ -1,0 +1,33 @@
+use std::alloc::Refuse;
+
+@fn main() -> i32 {
+    let mut readings: @[i32] = @[];
+    if !readings.try_push@(10) { return 1; };
+    if !readings.try_push@(20) { return 1; };
+    if !readings.try_push@(30) { return 1; };
+    if !readings.try_push@(40) { return 1; };
+    let first_four = readings[0..4];
+    let cached_view = first_four;
+
+    {
+        #allocator[Refuse]
+        if readings.try_push@(50) { return 2; };
+        // why: refusal leaves the original backing alive and the prefix intact.
+        // The saved reference is still valid on this path.
+        #assert[cached_view[0] == 10];
+        #assert[cached_view[3] == 40];
+        if cached_view[0] != 10 || cached_view[3] != 40 { return 3; };
+    }
+
+    // why: a real growth can replace the backing. Keep only a copied value
+    // across it, then reconstruct the slice from the current owner.
+    let previous_head = cached_view[0];
+    if !readings.try_push@(50) { return 4; };
+    let current = readings[0..5];
+    #assert[current[0] == 10];
+    #assert[current[4] == 50];
+    if previous_head != 10 || current[0] != 10 || current[3] != 40 || current[4] != 50 {
+        return 5;
+    };
+    0
+}

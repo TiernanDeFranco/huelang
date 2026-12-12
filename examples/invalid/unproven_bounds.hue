@@ -1,0 +1,3 @@
+fn read_without_bound(items: &[i32], i: usize) -> i32 {
+    items[i]
+}

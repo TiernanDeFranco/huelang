@@ -1,0 +1,12 @@
+use C "rgb.h";
+use C "rgb.c";
+
+trusted ffi fn hue_demo_sum_rgb(r: u8, g: u8, b: u8) -> u16
+    ens: [result <= 765]
+    effects: [];
+
+export fn sum_rgb(r: u8, g: u8, b: u8) -> u16
+    ens: [result <= 765]
+{
+    hue_demo_sum_rgb(r, g, b)
+}

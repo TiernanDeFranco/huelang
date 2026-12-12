@@ -1,0 +1,7 @@
+name = "agent_packet_budget"
+
+[build]
+heap = "forbid"
+
+[dependencies]
+codec = "codec"

@@ -1,0 +1,85 @@
+//! Fixed-capacity buffers backed by caller-owned inline storage.
+
+/// Writes into the next empty slot and returns the new length.
+/// Returns None without changing storage when the index is outside the
+/// backing slice or its slot is already occupied. This function never allocates.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::collections::buffer::get;
+/// use std::collections::buffer::try_push;
+///
+/// fn example() {
+///     let mut storage: [Option<i32>; 2] = [None, None];
+///     let mut used: usize = 0;
+///     used = try_push(&mut storage, used, 10) ?? used;
+///     used = try_push(&mut storage, used, 20) ?? used;
+///     let outside = get(&storage, 2);
+///     #assert[outside == None];
+/// }
+/// ```
+export fn try_push<T: Copy>(storage: &mut [Option<T>], used: usize, value: T) -> Option<usize>
+    ens: [used < storage.len() || result == None]
+{
+    if used >= storage.len() {
+        return None;
+    }
+    if storage[used] != None {
+        return None;
+    }
+    storage[used] = value;
+    used + 1
+}
+
+/// Reads a slot if its index is within the backing slice and it holds a value.
+/// An empty slot or an out-of-range index returns None.
+export fn get<T: Copy>(storage: &[Option<T>], index: usize) -> Option<T>
+    ens: [index < storage.len() || result == None]
+{
+    if index < storage.len() {
+        return storage[index];
+    }
+    None
+}
+
+/// Removes and returns the value at `index`. An empty or out-of-range
+/// slot returns None. The backing slice keeps its original length.
+///
+/// ```hue,check
+/// use std::collections::buffer::take;
+/// use std::collections::buffer::try_push;
+///
+/// fn reuse() -> Option<u32> {
+///     let mut slots: [Option<u32>; 2] = [None, None];
+///     if try_push(&mut slots, 1, 7) == None {
+///         return None;
+///     }
+///     take(&mut slots, 1)
+/// }
+/// ```
+export fn take<T: Copy>(storage: &mut [Option<T>], index: usize) -> Option<T>
+    ens: [index < storage.len() || result == None]
+{
+    if index < storage.len() {
+        let previous = storage[index];
+        storage[index] = None;
+        return previous;
+    }
+    None
+}
+
+/// Replaces an occupied slot and returns the previous value.
+/// Returns None for an empty or out-of-range slot without writing.
+export fn replace<T: Copy>(storage: &mut [Option<T>], index: usize, value: T) -> Option<T>
+    ens: [index < storage.len() || result == None]
+{
+    if index < storage.len() {
+        let previous = storage[index];
+        if previous != None {
+            storage[index] = value;
+            return previous;
+        }
+    }
+    None
+}
+

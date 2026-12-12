@@ -1,0 +1,21 @@
+fn set_at(items: &mut [i32], index: usize, value: i32) {
+    items[index] = value;
+}
+
+fn forward(items: &mut [i32], index: usize, value: i32) {
+    set_at(items, index, value);
+}
+
+fn use_old_value() {
+    let mut items = [0, 1, 2];
+    let alias = &items[0];
+    let before = *alias;
+    #assert[before == 0];
+
+    forward(&mut items, 0, 42);
+
+    // The alias still points into live storage, but the old value has gone.
+    #assert[items.len() == 3];
+    let after = *alias;
+    #assert[after == 0];
+}

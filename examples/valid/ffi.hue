@@ -1,0 +1,29 @@
+#c_abi[sysv64]
+#link[static("signal_helpers")]
+#link[dynamic("sensor_backend")]
+use std::ffi::CInt;
+use std::ffi::CLong;
+use std::ffi::CSize;
+
+#abi[C]
+export struct Sample {
+    channel: CInt,
+    timestamp: CLong,
+}
+
+ffi {
+    #trust[read(data, count)]
+    @fn summarize(data: ^CInt, count: CSize) -> CInt;
+}
+
+@fn try_summarize(data: &[CInt], count: CSize) -> Option<CInt> {
+    if count <= data.len() {
+        return summarize@(data, count);
+    }
+    None
+}
+
+@fn demo() -> Option<CInt> {
+    let data = [8, 13, 21];
+    try_summarize@(&data, 3)
+}

@@ -1,0 +1,57 @@
+trait Shape {
+    fn digit(&self) -> u32
+        ens: [result <= 9];
+}
+
+struct Circle { number: u32 }
+
+#align[16]
+struct Rectangle { number: u32 }
+
+struct SceneBatch {
+    circles: [Circle; 2],
+    rectangles: [Rectangle; 1],
+}
+
+impl Shape for Circle {
+    fn digit(&self) -> u32 { (*self).number % 10 }
+}
+
+impl Shape for Rectangle {
+    fn digit(&self) -> u32 { (*self).number % 10 }
+}
+
+fn checksum_ordered(items: &[&Shape; 3]) -> u32 {
+    items[0].digit() * 100 + items[1].digit() * 10 + items[2].digit()
+}
+
+fn digit_at<T: Shape>(items: &[T], index: usize) -> u32
+    req: [index < items.len()]
+    ens: [result <= 9]
+{
+    (&items[index]).digit()
+}
+
+fn checksum_grouped(batch: &SceneBatch) -> u32 {
+    // Explicitly visit Circle, Circle, Rectangle. Each call keeps its concrete type.
+    digit_at(&(*batch).circles, 0) * 100 + digit_at(&(*batch).circles, 1) * 10
+        + digit_at(&(*batch).rectangles, 0)
+}
+
+@fn main() -> i32 {
+    let pending = try_alloc@(SceneBatch {
+        circles: [Circle { number: 3 }, Circle { number: 7 }],
+        rectangles: [Rectangle { number: 9 }],
+    });
+    if pending == None { return 10; }
+
+    let storage = pending.inner();
+    let batch = &*storage;
+    // Use the application order Circle, Rectangle, Circle.
+    let order: [&Shape; 3] = [
+        &(*batch).circles[0], &(*batch).rectangles[0], &(*batch).circles[1],
+    ];
+    if checksum_ordered(&order) != 397 { return 1; }
+    if checksum_grouped(batch) != 379 { return 2; }
+    0
+}

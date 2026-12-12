@@ -1,0 +1,12 @@
+fn get(items: &[i32], index: usize) -> i32 {
+    items[index]
+}
+
+fn forward(items: &[i32], index: usize) -> i32 {
+    get(items, index)
+}
+
+fn unknown_index(index: usize) -> i32 {
+    let items = [10, 20, 30];
+    forward(&items, index)
+}

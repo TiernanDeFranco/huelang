@@ -1,0 +1,58 @@
+//! A bounded pool of four reusable, initialized `u64` slots.
+
+struct Slot {
+    value: u64,
+    generation: u64,
+    occupied: bool,
+}
+
+/// Inline, aligned storage for four reusable slots.
+export struct Pool {
+    slots: [Slot; 4],
+}
+
+/// A coordinate and generation relative to the pool that issued it.
+export struct Lease {
+    slot: usize,
+    generation: u64,
+}
+
+export fn new() -> Pool {
+    let empty = Slot { value: 0, generation: 0, occupied: false };
+    Pool { slots: [empty, empty, empty, empty] }
+}
+
+/// Uses the first vacant, reusable slot. Refusal leaves the pool unchanged.
+export fn allocate(pool: &mut Pool, value: u64) -> Option<Lease>
+{
+    for index in 0..(*pool).slots.len() {
+        let previous = (*pool).slots[index];
+        if !previous.occupied && previous.generation != 18446744073709551615 {
+            #assert[Aligned(^(*pool).slots[index].value)];
+            (*pool).slots[index] = Slot { value: value, generation: previous.generation, occupied: true };
+            return Lease { slot: index, generation: previous.generation };
+        }
+    }
+    None
+}
+
+export fn read(pool: &Pool, lease: Lease) -> Option<u64>
+{
+    if lease.slot >= (*pool).slots.len() { return None; }
+    let slot = (*pool).slots[lease.slot];
+    if !slot.occupied || slot.generation != lease.generation { return None; }
+    slot.value
+}
+
+/// Releases the matching lease from this pool. Prior leases for the same slot
+/// are rejected after reuse. Slots retire before a generation can wrap.
+export fn release(pool: &mut Pool, lease: Lease) -> bool
+{
+    if lease.slot >= (*pool).slots.len() { return false; }
+    let slot = (*pool).slots[lease.slot];
+    if !slot.occupied || slot.generation != lease.generation || slot.generation == 18446744073709551615 {
+        return false;
+    };
+    (*pool).slots[lease.slot] = Slot { value: 0, generation: slot.generation + 1, occupied: false };
+    true
+}

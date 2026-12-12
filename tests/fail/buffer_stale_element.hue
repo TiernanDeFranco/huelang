@@ -1,0 +1,8 @@
+use std::collections::buffer;
+
+fn stale() -> i32 {
+    let mut slots: [Option<i32>; 1] = [7];
+    #assert slots[0] != None;
+    buffer::take(&mut slots, 0);
+    slots[0].inner()
+}

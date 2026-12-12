@@ -1,2 +1,75 @@
-// Reserved compiler trait identity. Explicit cloning support is planned.
-pub trait Clone {}
+//! Cloning interfaces and allocation-free copying into existing storage.
+
+/// Creates an independent value of the same type. A call through the trait
+/// uses postfix allocation acknowledgement.
+export trait Clone {
+    /// Returns an independent value. Implementations may allocate.
+    ///
+    /// ```hue,check
+    /// use std::clone::Clone;
+    ///
+    /// @fn example() {
+    ///     let original = 17;
+    ///     let cloned = Clone::clone@(&original);
+    ///     #assert[cloned == 17];
+    /// }
+    /// ```
+    export @fn clone(&self) -> Self;
+}
+
+impl Clone for i32 {
+    fn clone(&self) -> i32
+        ens: [result == *self]
+    { *self }
+}
+
+/// Copies three inline integers into existing destination storage.
+/// Returns false and leaves the destination unchanged when it has fewer
+/// than three elements. Extra destination elements are left unchanged.
+/// This function never allocates.
+///
+/// ```hue,check
+/// use std::clone::clone_into_i32x3;
+///
+/// fn example() {
+///     let mut scratch = [0, 0, 0];
+///     if clone_into_i32x3([10, 20, 30], &mut scratch) {
+///         #assert[scratch.len() == 3];
+///     }
+/// }
+/// ```
+export fn clone_into_i32x3(source: [i32; 3], destination: &mut [i32]) -> bool
+    ens: [result == (destination.len() >= 3)]
+{
+    if destination.len() < 3 {
+        return false;
+    }
+
+    destination[0] = source[0];
+    destination[1] = source[1];
+    destination[2] = source[2];
+    true
+}
+
+/// Copies one element to another position of the same slice without allocating.
+/// Both positions must be in bounds. They may be identical: the source
+/// value is copied before the destination is written. No Clone impl is used.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::clone::copy_at;
+///
+/// struct Reading { level: i32, valid: bool }
+///
+/// fn example() {
+///     let mut values = [Reading { level: 3, valid: true }, Reading { level: 0, valid: false }];
+///     copy_at(&mut values, 0, 1);
+///     copy_at(&mut values, 1, 1);
+/// }
+/// ```
+export fn copy_at<T: Copy>(items: &mut [T], from: usize, to: usize)
+    req: [from < items.len(), to < items.len()]
+{
+    let value = items[from];
+    items[to] = value;
+}

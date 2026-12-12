@@ -1,0 +1,73 @@
+//! Allocation-free bit fields over bounded byte slices.
+//!
+//! Bit zero is the least significant bit of byte zero. Fields are stored
+//! least significant bit first, including fields that cross byte boundaries.
+//! The supported field widths are 0 through 24.
+
+/// Byte capacity needed to store this number of bits. The rounded count fits
+/// even when the bit count is the largest representable usize.
+export fn bytes_for_bits(bits: usize) -> usize {
+    let complete = bits.shr(3);
+    if bits.bit_and(7) == 0 { return complete; }
+    complete + 1
+}
+
+/// Read a bit field at a random-access offset. Returns None for an invalid
+/// width or a field outside the buffer. A zero-width field may start at the end.
+export fn read_bits(bytes: &[u8], bit_offset: usize, width: usize) -> Option<u32>
+    ens: [result == None || result.inner() <= 16777215]
+{
+    let byte = bit_offset.shr(3);
+    let shift = bit_offset.bit_and(7);
+    if width == 0 {
+        if byte < bytes.len() || (byte == bytes.len() && shift == 0) { return 0; }
+        return None;
+    }
+    if width > 24 { return None; }
+    let count = (shift + width + 7).shr(3);
+    let mut index: usize = 0;
+    let mut packed: u32 = 0;
+    while index < count && index < 4 {
+        let position = byte + index;
+        if position >= bytes.len() { return None; }
+        packed = packed.bit_or(u32(bytes[position]).shl(index * 8));
+        index += 1;
+    }
+    packed.shr(shift).bit_and(u32(1).shl(width) - 1)
+}
+
+/// Write a bit field and preserve all neighboring bits. The preflight rejects
+/// out-of-range values, unsupported widths and insufficient output capacity.
+/// For width zero, the value must be zero and the offset must be in range.
+export fn write_bits(bytes: &mut [u8], bit_offset: usize, width: usize, value: u32) -> bool
+{
+    let byte = bit_offset.shr(3);
+    let shift = bit_offset.bit_and(7);
+    if width == 0 {
+        return value == 0 && (byte < bytes.len() || (byte == bytes.len() && shift == 0));
+    }
+    if width > 24 { return false; }
+    let radix = u32(1).shl(width);
+    if value >= radix { return false; }
+    let extent = shift + width;
+    let count = (extent + 7).shr(3);
+    if byte + count > bytes.len() { return false; }
+
+    let mut index: usize = 0;
+    let mut packed = value.shl(shift);
+    while index < count && index < 4 {
+        let position = byte + index;
+        if position >= bytes.len() { return false; }
+        let start = if index == 0 { shift } else { 0 };
+        let end = if index == extent.shr(3) { extent.bit_and(7) } else { 8 };
+        let low = u32(1).shl(start) - 1;
+        let high = u32(255) - (u32(1).shl(end) - 1);
+        let preserve = low.bit_or(high);
+        let prior = u32(bytes[position]);
+        let payload = packed.bit_and(255 - preserve);
+        bytes[position] = u8(prior.bit_and(preserve).bit_or(payload));
+        packed = packed.shr(8);
+        index += 1;
+    }
+    true
+}

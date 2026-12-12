@@ -1,0 +1,51 @@
+use std::result::buffer_error;
+use std::result::buffer_too_small;
+use std::result::written;
+use std::result::written_count;
+use std::result::WriteResult;
+use std::serialize::Serialize;
+
+#derive[Serialize]
+struct Player {
+    #serialize[rename("health")]
+    hp: i32,
+    #serialize[skip]
+    menu_open: bool,
+    gold: i32,
+}
+
+struct LegacyPlayer {
+    hp: i32,
+    gold: i32,
+}
+
+// Existing saves store gold first.
+impl Serialize for LegacyPlayer {
+    fn serialize(self, out: &mut [i32]) -> WriteResult {
+        if out.len() < 2 {
+            return buffer_too_small(2, out.len());
+        }
+        out[0] = self.gold;
+        out[1] = self.hp;
+        written(2)
+    }
+}
+
+fn main() -> i32 {
+    let player = Player { hp: 80, menu_open: true, gold: 7 };
+    let legacy = LegacyPlayer { hp: 80, gold: 7 };
+    let mut words = [0, 0];
+
+    let count = written_count(player.serialize(&mut words)) ?? 0;
+    if count != 2 || words[0] != 80 || words[1] != 7 { return 1; }
+
+    let count = written_count(legacy.serialize(&mut words)) ?? 0;
+    if count != 2 || words[0] != 7 || words[1] != 80 { return 2; }
+
+    let mut short = [55];
+    let failure = buffer_error(player.serialize(&mut short));
+    if failure == None { return 3; }
+    let capacity = failure.inner();
+    if capacity.needed != 2 || capacity.actual != 1 || short[0] != 55 { return 4; }
+    0
+}

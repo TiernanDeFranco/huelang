@@ -1,0 +1,24 @@
+struct WordArena {
+    words: [i32; 8],
+}
+
+fn set_first(view: &mut [i32], value: i32)
+    req: [view.len() > 0]
+{
+    view[0] = value;
+}
+
+fn arena_update() -> i32 {
+    let mut arena = WordArena { words: [0, 0, 0, 0, 0, 0, 0, 0] };
+    let header = arena.words[0..3];
+    let payload = arena.words[2..8];
+    let marker = header[2..3];
+
+    set_first(marker, 24);
+    #assert[marker.len() == 1];
+    payload[0] = 31;
+
+    #assert[header[2] == 31];
+    #assert[arena.words[2] == 31];
+    marker[0]
+}

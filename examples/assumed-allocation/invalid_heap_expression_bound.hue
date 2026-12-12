@@ -1,0 +1,7 @@
+@fn outside_after_growth() -> i32 {
+    let mut items = @[10, 20];
+    items.push@(30);
+    let a = 2;
+    let b = a + 1;
+    items[b]
+}

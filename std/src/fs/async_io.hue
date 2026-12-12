@@ -1,0 +1,43 @@
+//! Bounded file reads on a hosted worker. Start opens the path on the
+//! calling thread. The worker reads into owned scratch storage.
+
+use C "native.c";
+use C "async_read.c";
+use std::ffi::CStr;
+
+/// The worker still owns the pending operation.
+export fn pending() -> i32 { 8 }
+
+/// The worker confirmed cancellation and has closed the file.
+export fn cancelled() -> i32 { 9 }
+
+/// Poll again with a larger destination. The completed bytes stay available.
+export fn destination_too_small() -> i32 { 10 }
+
+/// Open a file and start reading up to capacity bytes. Returns null and a
+/// std::fs status on failure. The path and status are borrowed only for start.
+export use hue_fs_async_start_read as start_read;
+export trusted ffi @fn hue_fs_async_start_read(path: &CStr, capacity: usize, status: &mut i32) -> ^mut ()
+    effects: [Read(path), Write(status), Alloc, Dealloc, Acquire(hue_fs_async_close_read)];
+
+/// Poll without waiting. Copies the published bytes when they fit in out.
+/// Pending, cancelled and short destinations return zero and leave out
+/// unchanged. Completed file reads otherwise report the ordinary std::fs
+/// status, including partial transfers. A completed result can be polled again.
+export use hue_fs_async_poll_read as poll_read;
+export trusted ffi fn hue_fs_async_poll_read(handle: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+    ens: [result <= out.len()]
+    effects: [BorrowHandle(handle, hue_fs_async_close_read), Write(out), Write(status)];
+
+/// Request cancellation. Returns one if the request won the publication
+/// race. A pending platform operation can continue until it returns.
+export use hue_fs_async_request_cancel as request_cancel;
+export trusted ffi fn hue_fs_async_request_cancel(handle: ^mut ()) -> u8
+    ens: [result <= 1]
+    effects: [BorrowHandle(handle, hue_fs_async_close_read)];
+
+/// Request cancellation, join the worker and release the handle and buffer.
+/// This may wait for the host file operation to return.
+export use hue_fs_async_close_read as close_read;
+export trusted ffi fn hue_fs_async_close_read(handle: ^mut ())
+    effects: [Release(handle)];

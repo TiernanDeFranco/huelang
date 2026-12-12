@@ -1,0 +1,36 @@
+# Hue for Windows x64
+
+## Portable ZIP
+
+Download `hue-windows-x64.zip`, extract it, and open PowerShell in the extracted directory. This is the complete Hue toolchain. It works offline after extraction. Keep the included folders beside `hue.exe`.
+
+```powershell
+.\hue.exe build examples/hello --out hello.exe
+.\hello.exe
+```
+
+Use the executable's full path from other projects. The package includes the Hue standard library in `std` and the C compiler, linker, archiver, and Windows target files in `libexec`. The Windows build and header-generation commands select their bundled tools automatically. The only runtime platform requirement is a compatible x64 Windows installation. The supported native Hue subset is described in [Host builds](NATIVE_BUILD.md).
+
+Pass `--linker PATH` to `hue build` to choose another compatible LLD build for that invocation. [Linker selection](NATIVE_BUILD.md#linker-selection)
+
+## Optional PATH setup
+
+Run `hue-windows-x64-setup.exe` if you want Windows to install Hue for your account and register the `hue` command on your user `PATH`. Setup uses `%LOCALAPPDATA%\Programs\Hue`. Open a new PowerShell window from Start to use the command. Setup works offline and does not require admin rights.
+
+Uninstall Hue from Windows Settings. Uninstall removes the PATH entry added by Setup and preserves existing entries. Running Setup again in the same location does not duplicate its entry.
+
+## Produce a release
+
+From the repository on a Windows x64 release build machine, run the packaging script with Python and a Rust toolchain installed. Those are maintainer tools. Using the extracted ZIP requires only Windows.
+
+```powershell
+python scripts/package_windows.py
+python scripts/test_portable_windows.py target/dist/hue-windows-x64.zip
+python scripts/package_windows_installer.py --iscc C:\tools\InnoSetup\ISCC.exe
+```
+
+The packaging script builds `hue.exe` with a static CRT and verifies the pinned upstream native tool archive before copying the x64 C toolchain and its notices. The final ZIP contains the CLI, the matching Hue `std`, native build dependencies, and a small example. `--offline` uses a local vendor archive and cached Cargo inputs. `--archive` specifies the local archive path. The output is published only after the ZIP is complete. [Upstream tool archive](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202)
+
+The smoke test extracts the ZIP to a directory with spaces and checks a project outside the source tree with a Windows-only `PATH`. It builds and runs both profiles, parses a C header against the bundled includes, and checks the missing-std error. The executable import audit and smoke test were performed on Windows 10 x64. A separate clean Windows VM remains a release validation step.
+
+The installer script packages that same ZIP into `target/dist/hue-windows-x64-setup.exe`. Inno Setup is a release build tool. The installed Hue toolchain is self-contained. To test PATH changes without touching the real user environment, build a test installer using `--test-key 'Software\HueInstallerTest\<unique-id>'` and pass the resulting test EXE and that key to `scripts/test_windows_installer.py`. The test covers reinstall, uninstall, an existing PATH entry, and a missing PATH value. It also builds and runs the shipped sample using `hue` from a process test PATH. [Inno Setup environment notifications](https://jrsoftware.org/inno-setup/documentation/topic_setup_changesenvironment.htm)

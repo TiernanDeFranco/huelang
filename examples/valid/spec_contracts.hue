@@ -1,0 +1,41 @@
+use std::proof::InBounds;
+
+spec fn MaxCount() -> i32 = 99;
+
+contract Positive(n: i32) {
+    n > 0
+}
+
+contract ValidCount(n: i32) {
+    Positive(n) && n <= MaxCount()
+}
+
+contract CountCap(n: i32)
+    req: [ValidCount(n)]
+    ens: [n <= MaxCount()]
+{
+    #assert[n <= MaxCount()];
+}
+
+fn accept(n: i32) -> i32
+    req: [ValidCount(n), Positive(n)]
+    ens: [result <= MaxCount()]
+{
+    #assert[CountCap(n)];
+    n
+}
+
+fn pick(items: &[i32], i: usize) -> i32
+    req: [InBounds(items, i)]
+    ens: [result == items[i]]
+{
+    items[i]
+}
+
+fn main() -> i32 {
+    let staged_count = #{ 9 };
+    let items = [3, 7, staged_count];
+    let n = pick(&items, 2);
+    #assert[Positive(n) implies n <= MaxCount()];
+    if accept(n) == 9 { 0 } else { 1 }
+}

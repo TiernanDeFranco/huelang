@@ -1,0 +1,46 @@
+//! Reusable proof-time predicates for typed views.
+
+/// The index lies in the verified view's bounds.
+///
+/// ```hue,check
+/// use std::proof::InBounds;
+///
+/// fn get(a: &[i32], i: usize) -> i32
+///     req: [InBounds(a, i)]
+/// {
+///     a[i]
+/// }
+///
+/// fn example() -> i32 {
+///     let sample = [7, 11];
+///     #assert[InBounds(&sample, 1)];
+///     get(&sample, 1)
+/// }
+/// ```
+///
+/// Comparison assertions use the same checker as #assert.
+///
+/// ```hue,check
+/// fn check_score() {
+///     let score = 12 + 30;
+///     #assert_eq[score, 42];
+///     #assert_ne[score, 0];
+/// }
+/// ```
+///
+/// An intentionally failing documentation example specifies the exact
+/// diagnostic, status, and line relative to the code fence:
+///
+/// ```hue,fail,HUE-M009,VIOLATION,2
+/// fn wrong_score() {
+///     #assert_eq[42, 41];
+/// }
+/// ```
+export contract InBounds<T>(items: &[T], index: usize) {
+    index < items.len()
+}
+
+/// The first `count` elements are readable initialized storage.
+export contract ReadablePrefix<T>(items: &[T], count: usize) {
+    Readable(items, count) && Initialized(items, count)
+}

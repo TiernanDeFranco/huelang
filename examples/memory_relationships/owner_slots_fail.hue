@@ -1,0 +1,71 @@
+#assert_fail["HUE-M003": {
+    fn moved(slot: @i32) -> i32 {
+        let active = slot;
+        // Move: only active is initialized. Return *active or refill slot.
+        return *slot;
+    }
+}]
+
+#assert_fail["HUE-M006": {
+    fn missing(mut slot: Option<@i32>) -> i32 {
+        if slot == None { return -1; }
+        let active = slot.inner();
+        slot = None;
+        // Empty: occupancy is observable, but there is no owner to extract.
+        let twice = slot.inner();
+        *twice
+    }
+}]
+
+#assert_fail["HUE-M008": {
+    fn overwrite(mut slot: Option<@i32>, next: @i32) {
+        // Maybe occupied: guard with if slot == None or take the owner out.
+        slot = next;
+    }
+}]
+
+#assert_fail["HUE-M008": {
+    fn occupied(mut slot: @i32, next: @i32) {
+        // Occupied: a write would discard the existing release obligation.
+        slot = next;
+    }
+}]
+
+#assert_fail["HUE-M003": {
+    fn returned(mut slot: @i32) -> i32 {
+        let active = slot;
+        slot = active;
+        // Ownership moved back. Access through slot, not the old binding.
+        *active
+    }
+}]
+
+#assert_fail["HUE-M003": {
+    fn stale(mut slot: Option<@i32>) -> i32 {
+        if slot == None { return -1; }
+        let observer = &slot;
+        let active = slot.inner();
+        slot = None;
+        slot = active;
+        // The previous slot binding ended on the move. Form a new view.
+        if *observer != None { return 1; }
+        0
+    }
+}]
+
+#assert_fail["HUE-M003": {
+    fn not_every_path(mut slot: @i32, done: bool) -> i32 {
+        let active = slot;
+        if done { slot = active; }
+        // The false path still has a hole. Restore there too or return early.
+        return *slot;
+    }
+}]
+
+#assert_fail["HUE-M008": {
+    fn clear(mut slot: Option<@i32>) {
+        if slot == None { return; }
+        // None is not a drop. Take the payload or explicitly destroy it.
+        slot = None;
+    }
+}]

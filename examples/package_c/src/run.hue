@@ -1,0 +1,6 @@
+use checksum::lib::sum_rgb;
+
+fn main() -> i32 {
+    let sum = sum_rgb(18, 24, 31);
+    if sum == 73 { 0 } else { 1 }
+}

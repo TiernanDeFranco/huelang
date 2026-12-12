@@ -1,0 +1,4 @@
+enum Expr {
+    Number(i32),
+    Next(Expr),
+}

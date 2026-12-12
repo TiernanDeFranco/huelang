@@ -1,0 +1,21 @@
+use std::task::{sleep, Poll};
+
+async fn later(sample: u64) -> u64 {
+    await sleep(2);
+    sample
+}
+
+fn main() -> i32 {
+    let mut samples: [u64; 2] = [8, 13];
+    let snapshot = samples[1];
+    let mut task = later(snapshot).schedule();
+    if !(task.poll(0) is Poll::Pending) { return 1; }
+    // No pointer to samples was captured. Reusing the caller's slot
+    // cannot change the task's answer, even while it is suspended.
+    samples[1] = 21;
+    let observed = match task.poll(2) {
+        Poll::Ready(value) => value,
+        _ => 0,
+    };
+    if observed == 13 && samples[1] == 21 { 0 } else { 2 }
+}

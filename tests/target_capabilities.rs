@@ -1,0 +1,252 @@
+use hue::{
+    Session, Settings, native,
+    resolve::{PackageGraph, PackageKind, SourcePackage, TargetKind},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::SystemTime,
+};
+
+const EXAMPLE: &str = "examples/firmware_portable_dependency";
+const PKG: &str = "deps/packet/src/lib.hue";
+const APP: &str = "src/main.hue";
+const CALL: &str = r#"
+use std::ffi::CStr;
+use packet::lib::load_file;
+
+@fn forward() -> i32 { load_file@(CStr::literal("packet.bin")) }
+@fn main() -> i32 { forward@() }
+"#;
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let time = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let fixture = Self(
+            std::env::temp_dir().join(format!("hue-capability-{}-{time}", std::process::id())),
+        );
+        let original = Path::new(env!("CARGO_MANIFEST_DIR")).join(EXAMPLE);
+        for path in ["hue.toml", APP, "deps/packet/hue.toml", PKG] {
+            fixture.write(path, &fs::read_to_string(original.join(path)).unwrap());
+        }
+        fixture
+    }
+
+    fn write(&self, relative: &str, content: &str) {
+        let path = self.0.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn graph(&self, target: TargetKind, kind: PackageKind) -> PackageGraph {
+        let packet = SourcePackage {
+            entry: self.0.join(PKG),
+            source_root: self.0.join("deps/packet/src"),
+            kind: PackageKind::Lib,
+            dependencies: Default::default(),
+        };
+        PackageGraph {
+            name: "decode_firmware".into(),
+            root: SourcePackage {
+                entry: self.0.join(APP),
+                source_root: self.0.join("src"),
+                kind,
+                dependencies: ["packet".into()].into(),
+            },
+            dependencies: [("packet".into(), packet)].into(),
+            target: Some(target),
+            firmware: (target == TargetKind::Freestanding && kind == PackageKind::Exe)
+                .then_some(hue::target::FirmwareTarget::X86_64Qemu),
+            ape: false,
+            forbid_heap: false,
+            native_interfaces: Default::default(),
+            package_dirs: [self.0.join("deps/packet"), self.0.clone()].into(),
+        }
+    }
+
+    fn check(&self, target: TargetKind, kind: PackageKind) -> hue::Check {
+        Session::one_shot().check_package(&self.graph(target, kind), Settings::default())
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn freestanding_checks_real_package_and_omits_hosted_code_and_c_sources() {
+    let fixture = Fixture::new();
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    assert!(
+        checked
+            .project
+            .functions
+            .iter()
+            .any(|f| f.function.name == "load_file")
+    );
+    let src = native::emit_firmware_c(&checked, native::Optimizations::default()).unwrap();
+    assert!(src.links.is_empty() && src.c_sources.is_empty() && src.foreign_units.is_empty());
+    let emitted = src.units.join("\n");
+    assert!(!emitted.contains("hue_fs_"));
+    let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+        .current_dir(&fixture.0)
+        .args(["check", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn reached_hosted_call_reports_the_trace_and_still_works_on_hosted_targets() {
+    let fixture = Fixture::new();
+    fixture.write(APP, CALL);
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
+    let diagnostic = checked
+        .diagnostics
+        .iter()
+        .find(|error| error.code == "HUE-PKG004")
+        .unwrap_or_else(|| panic!("{:?}", checked.diagnostics));
+    assert!(
+        diagnostic.message.contains("requires a hosted target"),
+        "{diagnostic:?}"
+    );
+    let trace = diagnostic
+        .related
+        .iter()
+        .map(|item| item.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(trace.len(), 3, "{trace:?}");
+    assert!(
+        trace[0].contains("main") && trace[0].contains("forward"),
+        "{trace:?}"
+    );
+    assert!(
+        trace[1].contains("forward") && trace[1].contains("load_file"),
+        "{trace:?}"
+    );
+    assert!(
+        trace[2].contains("load_file") && trace[2].contains("std::fs"),
+        "{trace:?}"
+    );
+    assert!(native::emit_firmware_c(&checked, native::Optimizations::default()).is_err());
+    let hosted = fixture.check(TargetKind::Hosted, PackageKind::Exe);
+    assert!(hosted.diagnostics.is_empty(), "{:?}", hosted.diagnostics);
+}
+
+#[test]
+fn unknown_branch_is_conservative_but_literal_dead_branch_is_not_reached() {
+    let fixture = Fixture::new();
+    fixture.write(
+        APP,
+        &CALL.replace("forward@() }", "if false { forward@(); } 0 }"),
+    );
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    assert!(native::emit_firmware_c(&checked, native::Optimizations::default()).is_ok());
+
+    fixture.write(
+        APP,
+        &CALL.replace(
+            "@fn main() -> i32 { forward@() }",
+            "@fn choose(enable: bool) -> i32 { if enable { forward@() } else { 0 } }
+         @fn main() -> i32 { choose@(false) }",
+        ),
+    );
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|error| error.code == "HUE-PKG004")
+    );
+}
+
+#[test]
+fn native_exports_and_source_library_apis_are_not_discarded() {
+    let fixture = Fixture::new();
+    fixture.write(
+        APP,
+        "use std::fs::ok; fn main() -> i32 { 0 } ffi export fn status() -> i32 { ok() }",
+    );
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
+    let diagnostic = checked
+        .diagnostics
+        .iter()
+        .find(|error| error.code == "HUE-PKG004")
+        .unwrap_or_else(|| panic!("{:?}", checked.diagnostics));
+    assert!(
+        diagnostic
+            .related
+            .iter()
+            .any(|item| item.message.contains("status"))
+    );
+
+    fixture.write(APP, "use std::fs::ok; export fn status() -> i32 { ok() }");
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Lib);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|error| error.code == "HUE-PKG004")
+    );
+}
+
+#[test]
+fn rejects_indirect_edges_without_a_capability_proof() {
+    let fixture = Fixture::new();
+    fixture.write(
+        APP,
+        "use std::fs::ok; fn value() -> i32 { 0 } fn main() -> i32 { let callback = value; callback() }",
+    );
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|error| error.code == "HUE-PKG004" && error.message.contains("indirect dispatch")),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn a_reachable_foreign_call_cannot_certify_the_filesystem_absent() {
+    let fixture = Fixture::new();
+    fixture.write(
+        APP,
+        "trusted ffi fn host_implementation() -> i32 effects: [];
+         fn main() -> i32 { host_implementation() }",
+    );
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|error| error.code == "HUE-PKG004"
+                && error.message.contains("outside Hue's call graph")),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn portable_only_std_usage_does_not_reject_indirect_calls() {
+    let fixture = Fixture::new();
+    fixture.write(PKG, "export fn value() -> i32 { 0 }");
+    fixture.write(
+        APP,
+        "use std::ffi::CStr; use packet::lib::value;
+         fn main() -> i32 { let callback = value; callback() }",
+    );
+    let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+}

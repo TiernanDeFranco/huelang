@@ -1,0 +1,74 @@
+//! Byte scratch storage over caller-supplied, initialized memory.
+
+/// Cursor and generation for a caller-owned byte buffer. Keep it with its backing.
+export struct Scratch {
+    used: u32,
+    generation: u64,
+}
+
+/// A copyable coordinate within a Scratch generation, not a reference.
+export struct Region {
+    offset: u32,
+    size: u32,
+    generation: u64,
+}
+
+export fn new() -> Scratch {
+    Scratch { used: 0, generation: 0 }
+}
+
+export fn used(scratch: &Scratch) -> u32 {
+    (*scratch).used
+}
+
+export fn len(region: Region) -> u32 {
+    region.size
+}
+
+/// Reserve bytes at the current cursor. A failed request leaves it unchanged.
+export fn reserve(scratch: &mut Scratch, capacity: usize, size: u32) -> Option<Region>
+    ens: [result != None || (*scratch).used == old((*scratch).used)]
+{
+    let start = (*scratch).used;
+    if size == 0 { return None; };
+    let end = u64(start) + u64(size);
+    if end > u64(capacity) || end > 4294967295 { return None; };
+    (*scratch).used = u32(end);
+    Region { offset: start, size: size, generation: (*scratch).generation }
+}
+
+/// Invalidate old regions and rewind. Does not clear the backing memory.
+export fn reset(scratch: &mut Scratch) -> bool {
+    let generation = (*scratch).generation;
+    if generation == 18446744073709551615 { return false; };
+    (*scratch).generation = generation + 1;
+    (*scratch).used = 0;
+    true
+}
+
+fn position(scratch: Scratch, capacity: usize, region: Region, index: u32) -> Option<usize>
+    ens: [result == None || result.inner() < capacity]
+{
+    if region.generation != scratch.generation || index >= region.size { return None; };
+    let end = scratch.used;
+    let region_end = u64(region.offset) + u64(region.size);
+    if region_end > u64(end) || region_end > u64(capacity) {
+        return None;
+    }
+    let at = u64(region.offset) + u64(index);
+    if at >= u64(capacity) || at > 4294967295 { return None; };
+    usize(at)
+}
+
+export fn read(scratch: Scratch, backing: &[u8], region: Region, index: u32) -> Option<u8> {
+    let at = position(scratch, backing.len(), region, index);
+    if at == None { return None; };
+    backing[at.inner()]
+}
+
+export fn write(scratch: Scratch, backing: &mut [u8], region: Region, index: u32, byte: u8) -> bool {
+    let at = position(scratch, backing.len(), region, index);
+    if at == None { return false; };
+    backing[at.inner()] = byte;
+    true
+}

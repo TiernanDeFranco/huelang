@@ -1,0 +1,26 @@
+{
+  "kind": "TranslationUnitDecl",
+  "inner": [
+    {
+      "kind": "RecordDecl", "loc": {"offset": 7, "col": 8},
+      "name": "Sample", "tagUsed": "struct", "completeDefinition": true,
+      "inner": [
+        {"kind":"FieldDecl", "name":"kind", "type":{"qualType":"char"}},
+        {"kind":"FieldDecl", "name":"ticks", "type":{"qualType":"long"}},
+        {"kind":"FieldDecl", "name":"score", "type":{"qualType":"double"}}
+      ]
+    },
+    {
+      "kind": "FunctionDecl", "loc": {"offset": 60, "col": 5},
+      "name": "score", "type": {"qualType":"int (const int *, unsigned long long)"},
+      "inner": [
+        {"kind":"ParmVarDecl", "name":"items", "type":{"qualType":"const int *"}},
+        {"kind":"ParmVarDecl", "name":"count", "type":{"qualType":"unsigned long long"}}
+      ]
+    },
+    {
+      "kind": "TypedefDecl", "loc": {"offset": 125, "col": 15},
+      "name": "Callback", "type": {"qualType":"int (*)(int)"}
+    }
+  ]
+}

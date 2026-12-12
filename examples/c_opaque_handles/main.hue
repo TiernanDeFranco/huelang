@@ -1,0 +1,47 @@
+use C "widget.h";
+use C "widget.c";
+
+trusted ffi @fn widget_create(value: i32) -> ^mut Widget
+    effects: [Alloc, Acquire(widget_close)];
+trusted ffi @fn widget_clone(widget: ^Widget) -> ^mut Widget
+    effects: [Alloc, Acquire(widget_close), BorrowHandle(widget, widget_close)];
+trusted ffi fn widget_read(widget: ^Widget) -> i32
+    effects: [BorrowHandle(widget, widget_close)];
+trusted ffi fn widget_equal(left: ^Widget, right: ^Widget) -> i32
+    effects: [BorrowHandle(left, widget_close), BorrowHandle(right, widget_close)];
+trusted ffi fn widget_close(widget: ^mut Widget)
+    effects: [Release(widget)];
+
+@fn read_widget(input: i32) -> i32 {
+    let widget = widget_create@(input);
+    let alias = widget;
+    if alias.is_null() { return -1; }
+    let clone = widget_clone@(alias);
+    widget_close(widget);
+    if clone.is_null() { return -1; }
+    let value = widget_read(clone);
+    widget_close(clone);
+    value
+}
+
+@fn compare_widgets() -> bool {
+    let first = widget_create@(42);
+    if first.is_null() { return false; }
+    let second = widget_create@(7);
+    if second.is_null() {
+        widget_close(first);
+        return false;
+    }
+    let different = widget_equal(first, second);
+    let same = widget_equal(first, first);
+    widget_close(first);
+    widget_close(second);
+    different == 0 && same == 1
+}
+
+@fn main() -> i32 {
+    let value = read_widget@(42);
+    let missing = read_widget@(-1);
+    let compared = compare_widgets@();
+    if value == 42 && missing == -1 && compared { 0 } else { 1 }
+}

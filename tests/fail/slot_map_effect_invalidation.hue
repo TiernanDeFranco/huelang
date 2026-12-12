@@ -1,0 +1,13 @@
+use std::collections::SlotMap;
+use std::collections::SlotKey;
+
+fn remove(items: &mut SlotMap<i32; 1>, key: SlotKey) {
+    (*items).take(key);
+}
+
+fn caller() {
+    let mut items: SlotMap<i32; 1> = SlotMap::new();
+    let key = items.try_insert(1).inner();
+    remove(&mut items, key);
+    items.get(key).inner();
+}

@@ -1,0 +1,27 @@
+# Inferred memory effects
+
+```hue
+struct Hud { score: u32, shots_left: u32 }
+
+fn set_score(hud: &mut Hud, score: u32) {
+    hud.score = score;
+}
+
+fn update_hud(hud: &mut Hud, score: u32) {
+    set_score(hud, score);
+}
+
+fn example() {
+    let mut hud = Hud { score: 0, shots_left: 3 };
+    update_hud(&mut hud, 10);
+    #assert[hud.shots_left == 3];
+}
+```
+
+The verifier records the store to `hud.score` and maps it through `update_hud`. If `set_score` writes `shots_left` too, the changed footprint invalidates the dependent call proof. Even a write followed by restoring the entry value appears in the footprint. Use `ens` for an observable guarantee on return.
+
+The checker preserves exact record-field and element effects when it can prove the projection. Through a slice argument it maps exact indices and bounded offsets back to the backing allocation. At a modular call boundary an unresolved index can widen to the containing slice or array. Callers reuse completed summaries across modules and packages. An unknown effect widens the affected storage. A missing summary cannot justify retaining facts about storage that an opaque call may change.
+
+`hue verify --json` reports `read_footprint`, `write_footprint`, `static_effects` and resource effects. Footprint paths identify a zero-based parameter slot and field or element projections. An empty projection denotes the whole pointee. `unknown: true` denotes effects the checker could not bound. Trusted foreign declarations report their audited metadata as `foreign_effects`.
+
+See the [authority and migration audit](PERMISSIONS.md).

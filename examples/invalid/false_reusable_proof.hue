@@ -1,0 +1,6 @@
+contract CountCap(n: i32)
+    req: [n >= 100]
+    ens: [n <= 99]
+{
+    #assert[n <= 99];
+}

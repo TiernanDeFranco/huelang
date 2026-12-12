@@ -1,0 +1,62 @@
+trait Shape {
+    fn score(self: &Self) -> u8;
+}
+
+struct Circle { radius: u8 }
+
+#align[16]
+struct Rectangle { width: u8 }
+
+impl Shape for Circle {
+    fn score(self: &Circle) -> u8 { (*self).radius }
+}
+
+impl Shape for Rectangle {
+    fn score(self: &Rectangle) -> u8 { (*self).width }
+}
+
+fn known_shape() -> u8 {
+    let circle: Shape = Circle { radius: 9 };
+    let moved = circle;
+    moved.score()
+}
+
+fn ordered(shapes: &[&Shape]) -> i32
+    req: [shapes.len() == 5]
+{
+    i32(shapes[0].score()) * 10000 +
+    i32(shapes[1].score()) * 1000 +
+    i32(shapes[2].score()) * 100 +
+    i32(shapes[3].score()) * 10 +
+    i32(shapes[4].score())
+}
+
+@fn main() -> i32 {
+    let mut shapes: @[Shape] = @[];
+    let first: Shape = Circle { radius: 1 };
+    if !shapes.try_push@(first) { return 10; }
+    let inserted = shapes.try_push@(Rectangle { width: 2 });
+    if !inserted { return 11; }
+    if !shapes.try_push@(Circle { radius: 3 }) { return 12; }
+    if !shapes.try_push@(Rectangle { width: 4 }) { return 13; }
+
+    let before = &shapes[0];
+    if !shapes.try_push@(Circle { radius: 5 }) {
+        if before.score() == 1 { return 14; }
+        return 3;
+    }
+    let mut views: @[&Shape] = @[];
+    if !views.try_push@(&shapes[0]) { return 15; }
+    if !views.try_push@(&shapes[1]) { return 16; }
+    if !views.try_push@(&shapes[2]) { return 17; }
+    if !views.try_push@(&shapes[3]) { return 18; }
+    if !views.try_push@(&shapes[4]) { return 19; }
+    if ordered(&views) != 12345 { return 1; }
+    let mut checksum: i32 = 0;
+    for shape in shapes {
+        checksum = checksum * 10 + i32(shape.score());
+    }
+    if checksum != 12345 { return 2; }
+    if known_shape() != 9 { return 4; }
+    0
+}

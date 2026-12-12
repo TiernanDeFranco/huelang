@@ -1,0 +1,22 @@
+use sequence::lib::indices;
+
+fn last(input: &[usize]) -> usize {
+    if input.len() > 0 { return input[input.len() - 1]; }
+    0
+}
+
+fn sample(n: usize) -> usize
+    req: [n <= 512]
+{
+    // Only the first n slots will be written. No full-buffer initializer.
+    let mut buffer: [usize; 512];
+    let written = indices(buffer[0..n]);
+    let ready: &[usize] = buffer[0..written];
+    #assert[written == n];
+    #assert[Initialized(ready, written)];
+    last(ready)
+}
+
+fn main() -> i32 {
+    if sample(0) == 0 && sample(3) == 2 && sample(512) == 511 { 0 } else { 1 }
+}

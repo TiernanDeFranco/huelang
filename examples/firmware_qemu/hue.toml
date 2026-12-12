@@ -1,0 +1,5 @@
+name = "firmware_qemu"
+
+[build]
+preset = "embedded"
+target = "x86_64-qemu"

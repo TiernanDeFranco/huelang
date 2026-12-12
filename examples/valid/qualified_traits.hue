@@ -1,0 +1,20 @@
+struct Sensor {
+    reading: i32,
+}
+
+impl pkg::sensors::ReadAs<i32> for Sensor {
+    fn read(&self) -> i32 { (*self).reading }
+}
+
+impl pkg::sensors::ReadAs<bool> for Sensor {
+    fn read(&self) -> bool { (*self).reading > 0 }
+}
+
+use pkg::sensors::ReadAs;
+
+fn example() -> bool {
+    let sensor = Sensor { reading: 12 };
+    let reading = ReadAs::<i32>::Sensor::read(&sensor);
+    let online = ReadAs::<bool>::read(&sensor);
+    reading > 0 && online
+}

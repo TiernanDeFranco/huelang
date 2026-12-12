@@ -1,0 +1,13 @@
+macro query {
+    ($a: type) => {
+        Query::<$a>::new()
+    }
+    ($a: type, $b: type) => {
+        Query::<($a, $b)>::new()
+    }
+}
+
+fn demo() {
+    let players = #query[Player];
+    let health = #query[Player, Health];
+}

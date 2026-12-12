@@ -1,0 +1,7 @@
+@fn calculate() -> i32 {
+    let mut owner: @i32 = @5;
+    let pointer = &mut *owner;
+    let moved = owner;
+    *pointer += 2;
+    return *moved;
+}

@@ -1,0 +1,53 @@
+// Both setters perform the same indexed store on their in-bounds paths.
+fn set_with_guard(items: &mut [i32], i: usize, value: i32) {
+    if i < items.len() {
+        items[i] = value;
+    }
+}
+
+fn set_at(items: &mut [i32], i: usize, value: i32) {
+    items[i] = value;
+}
+
+fn forward_set(items: &mut [i32], i: usize, value: i32) {
+    set_at(items, i, value);
+}
+
+fn guard_the_call(items: &mut [i32], i: usize) {
+    if i < items.len() {
+        forward_set(items, i, 42);
+    }
+}
+
+fn get(items: &[i32], i: usize) -> i32 {
+    items[i]
+}
+
+fn extract(value: Option<i32>) -> i32 {
+    value.inner()
+}
+
+fn forward_extract(value: Option<i32>) -> i32 {
+    extract(value)
+}
+
+fn read_if_present(value: Option<i32>) -> i32 {
+    if value != None {
+        return forward_extract(value);
+    }
+    0
+}
+
+fn compare_paths(index: usize) -> i32 {
+    let mut left = [10, 20, 30];
+    let mut right = [10, 20, 30];
+
+    let alias = &mut left[0];
+    set_with_guard(&mut left, index, 42);
+    guard_the_call(&mut right, index);
+    *alias = 10;
+
+    // A write through a slice preserves the backing array's length.
+    let selected = get(&right, 1);
+    read_if_present(selected)
+}

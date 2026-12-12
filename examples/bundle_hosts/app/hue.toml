@@ -1,0 +1,5 @@
+name = "host_marker"
+
+[dependencies]
+windows_marker = { path = "../windows_marker", target = ["windows"] }
+linux_marker = { path = "../linux_marker", target = ["linux"] }

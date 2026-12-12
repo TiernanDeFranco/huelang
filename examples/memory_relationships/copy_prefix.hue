@@ -1,0 +1,34 @@
+// The input and output are both runtime-sized. Copy all of dst;
+// a longer input is fine. The operation does not initialize the tail.
+fn copy_prefix(src: &[i32], dst: &mut [i32]) -> usize
+    req: [dst.len() <= src.len()]
+    req: [Disjoint(src, src.len(), dst, dst.len())]
+    req: [Writable(dst, dst.len()), Uninitialized(dst, dst.len())]
+    ens: [result == dst.len(), Initialized(dst, result)]
+{
+    let mut i: usize = 0;
+    while i < dst.len() inv: [i <= dst.len()] {
+        dst[i] = src[i];
+        i += 1;
+    }
+    i
+}
+
+fn sample(src: &[i32], n: usize) -> i32
+    req: [n <= src.len(), n <= 4]
+{
+    let mut dst: [i32; 4];
+    let used = copy_prefix(src, dst[0..n]);
+    let ready: &[i32] = dst[0..used];
+    #assert[used == n];
+    if ready.len() > 0 { return ready[ready.len() - 1]; }
+    0
+}
+
+fn main() -> i32 {
+    let data = [11, 22, 33, 44];
+    if sample(&data, 0) != 0 { return 1; }
+    if sample(&data, 2) != 22 { return 2; }
+    if sample(&data, 4) != 44 { return 3; }
+    0
+}

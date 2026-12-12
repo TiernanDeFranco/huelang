@@ -1,0 +1,61 @@
+use std::iter::range;
+
+fn reset(values: &mut [i32]) {
+    for value in values {
+        *value = 0;
+    }
+}
+
+fn main() -> i32 {
+    let mut steps = range(2, 10).skip(2).take(4);
+    if steps.len() != 4 { return 1; }
+    if (steps.next() ?? 0) != 4 { return 2; }
+    if (steps.next_back() ?? 0) != 7 { return 3; }
+    if (steps.next_back() ?? 0) != 6 { return 4; }
+    if (steps.next() ?? 0) != 5 { return 4; }
+    if steps.next() != None { return 5; }
+    if steps.next_back() != None { return 5; }
+
+    let mut paired = range(10, 13).zip(range(80, 81));
+    if paired.len() != 1 { return 6; }
+    let pair = paired.next();
+    if pair == None { return 7; }
+    let values = pair.inner();
+    if values.0 != 10 || values.1 != 80 { return 8; }
+    if paired.next() != None { return 8; }
+
+    let mut numbered = range(12, 16).skip(2).enumerate();
+    let second = numbered.next();
+    if second == None { return 9; }
+    let values = second.inner();
+    if values.0 != 0 || values.1 != 14 { return 10; }
+    let final_item = numbered.next();
+    if final_item == None { return 11; }
+    let values = final_item.inner();
+    if values.0 != 1 || values.1 != 15 { return 12; }
+    if numbered.next() != None { return 12; }
+
+    let max: usize = 18446744073709551615;
+    let mut tail = range(0, max).skip(max - 1).take(max);
+    if tail.len() != 1 { return 13; }
+    if (tail.next() ?? 0) != max - 1 { return 13; }
+    let mut empty = range(max, 0).take(1).skip(1);
+    if empty.len() != 0 { return 14; }
+    if empty.next() != None { return 14; }
+    if empty.next_back() != None { return 14; }
+
+    let mut velocity = [8, 16, 24];
+    for value in &mut velocity {
+        *value = 12;
+    }
+    #assert[velocity[0] == 12 && velocity[1] == 12 && velocity[2] == 12];
+    reset(&mut velocity);
+    if velocity[0] != 0 || velocity[1] != 0 || velocity[2] != 0 { return 15; }
+
+    let mut saw_numbered_item = false;
+    for (index, value) in range(18, 21).enumerate() {
+        if index == 1 && value == 19 { saw_numbered_item = true; }
+    }
+    if !saw_numbered_item { return 16; }
+    0
+}

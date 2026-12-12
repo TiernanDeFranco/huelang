@@ -1,0 +1,36 @@
+use std::ffi::CStr;
+use std::fs::File;
+use std::fs::ok;
+
+#target[Windows: {
+    use windows_marker::lib::marker as windows_byte;
+    fn expected() -> u8 { 87 }
+}]
+
+#target[Linux: {
+    use linux_marker::lib::marker as linux_byte;
+    fn expected() -> u8 { 76 }
+}]
+
+struct Host { expected: u8 }
+
+impl Host {
+    #target[Windows]
+    fn open(&self) -> u8 { windows_byte() }
+
+    #target[Linux]
+    fn open(&self) -> u8 { linux_byte() }
+
+    fn matches(&self, byte: u8) -> bool { self.expected == byte }
+}
+
+@fn main() -> i32 {
+    // Both paths exit successfully. The file records which package ran.
+    let host = Host { expected: expected() };
+    let byte = host.open();
+    if !host.matches(byte) { return 2; }
+    let data: [u8; 1] = [byte];
+    let written = File::write_all@(CStr::literal("hue-host.txt"), &data);
+    if written.status != ok() || written.bytes != 1 { return 1; }
+    0
+}

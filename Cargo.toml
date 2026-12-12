@@ -2,11 +2,34 @@
 name = "hue"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 description = "Hue language frontend and static memory verifier"
 
+[lib]
+path = "crates/huec/src/lib.rs"
+
+[[bin]]
+name = "hue"
+path = "crates/huec/src/main.rs"
+
 [dependencies]
+blake3 = { version = "1.8", features = ["pure"] }
+cranelift-codegen = { version = "0.138", default-features = false, features = ["std", "x86"] }
+cranelift-frontend = "0.138"
+cranelift-module = "0.138"
+cranelift-object = { version = "0.138", default-features = false }
+object = { version = "0.40", default-features = false, features = ["read_core", "archive", "pe", "elf", "macho", "std", "unaligned"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+target-lexicon = "0.13"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+object = { version = "0.40", default-features = false, features = ["write"] }
+
+[build-dependencies]
+sha2 = "0.10"
 
 [[bench]]
 name = "frontend"
@@ -14,4 +37,8 @@ harness = false
 
 [[bench]]
 name = "representative"
+harness = false
+
+[[bench]]
+name = "obligations"
 harness = false

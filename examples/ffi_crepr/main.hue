@@ -1,0 +1,116 @@
+use std::ffi::{CRepr, CStr};
+use std::result::Result;
+
+// These C functions call the pure exports or read only the supplied views.
+use C "caller.c";
+trusted ffi fn run_checks() -> i32 effects: [];
+
+fn maybe<T: Copy>(present: u8, value: T) -> Option<T> {
+    if present == 0 { None } else { Option::Some(value) }
+}
+
+// No ABI helper types in the return signatures. The native callers get
+// the associated representation, while Hue calls still produce Option.
+ffi export fn encode_number(present: u8, n: i32) -> Option<i32> {
+    maybe(present, n)
+}
+
+ffi export fn encode_unsigned(present: u8, n: u32) -> Option<u32> {
+    maybe(present, n)
+}
+
+// A valid None maps to 42 here. Invalid C input maps to -1.
+// Those choices are application policy, not automatic decoder behavior.
+ffi export fn decode_number(raw: CRepr<Option<i32>>::Repr) -> i32 {
+    match CRepr::<Option<i32>>::from_c(raw) {
+        Some(x) => x ?? 42,
+        None => -1,
+    }
+}
+
+ffi export fn decode_nested(raw: CRepr<Option<Result<(i32, i32), u32>>>::Repr) -> i32 {
+    match CRepr::<Option<Result<(i32, i32), u32>>>::from_c(raw) {
+        Some(maybe) => match maybe {
+            Some(value) => match value {
+                Result::Ok(pair) => pair.0,
+                Result::Err(_) => -2,
+            },
+            None => -3,
+        },
+        None => -1,
+    }
+}
+
+// A zero identifier is invalid, but zero is fine in an inactive slot.
+struct PlayerId { id: u32 }
+
+impl CRepr for PlayerId {
+    type Repr = u32;
+
+    fn to_c(self) -> Repr { self.id }
+
+    fn from_c(raw: Repr) -> Option<Self> {
+        if raw == 0 { return None; }
+        Option::Some(PlayerId { id: raw })
+    }
+
+    fn inactive_c() -> Repr { 0 }
+}
+
+ffi export fn player_number(id: u32) -> PlayerId symbol: "encode_player_id" {
+    if id == 0 { PlayerId { id: 1 } } else { PlayerId { id: id } }
+}
+
+ffi export fn encode_player(id: u32) -> Option<PlayerId> {
+    if id == 0 { return None; }
+    Option::Some(player_number(id))
+}
+
+ffi export fn decode_player(raw: CRepr<Option<PlayerId>>::Repr) -> u32 {
+    match CRepr::<Option<PlayerId>>::from_c(raw) {
+        Some(maybe) => match maybe {
+            Some(p) => p.id,
+            None => 42,
+        },
+        None => 0,
+    }
+}
+
+ffi export fn encode_nested(choice: u8, x: i32, y: i32)
+    -> Option<Result<(i32, i32), u32>>
+{
+    let value: Option<Result<(i32, i32), u32>> = if choice == 0 { None }
+        else if choice == 1 { Option::Some(Result::Ok((x, y))) }
+        else { Option::Some(Result::Err(23)) };
+    value
+}
+
+ffi export fn read_pair(raw: CRepr<[Option<i32>; 2]>::Repr) -> i32 {
+    match CRepr::<[Option<i32>; 2]>::from_c(raw) {
+        Some(pair) => pair[1] ?? 10,
+        None => -1,
+    }
+}
+
+ffi export fn make_pair(x: i32, y: i32) -> CRepr<[Option<i32>; 2]>::Repr {
+    let entries = [Option::Some(x), Option::Some(y)];
+    CRepr::<[Option<i32>; 2]>::to_c(entries)
+}
+
+ffi export fn seven(x: i32, y: i32) -> [i32; 7] {
+    [x, x, x, x, x, x, y]
+}
+
+// Views already have a scoped ABI. No CRepr converts an owner to a pointer.
+trusted ffi fn check_views(label: &CStr, values: &[i32]) -> i32
+    effects: [Read(label), Read(values)];
+
+fn main() -> i32 {
+    let a: Option<i32> = encode_number(1, -123);
+    let b: Option<u32> = encode_unsigned(0, 42);
+    if (a ?? 0) != -123 || b != None { return 1; }
+    let values = [3, 7, 11];
+    let status = check_views(CStr::literal("Hue"), &values);
+    if status != 0 { return status; }
+    run_checks()
+}

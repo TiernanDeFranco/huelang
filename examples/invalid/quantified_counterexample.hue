@@ -1,0 +1,4 @@
+fn all_positive() {
+    let items = [3, 0, 4];
+    #assert[for i in 0..items.len() { items[i] > 0 }];
+}

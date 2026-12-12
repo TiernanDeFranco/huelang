@@ -1,0 +1,23 @@
+use std::thread::channel::{open_u64, try_send_u64, receive_u64, try_receive_u64, close};
+
+fn calculate(input: u64) -> u64 {
+    let value = input % 1000000;
+    value * value
+}
+
+@fn main() -> i32 {
+    let queue = open_u64@(calculate, 2);
+    if queue.is_null() { return 1; }
+    let mut status = 0;
+    let mut output: u64 = 0;
+    if try_receive_u64(queue, &mut output) != 0 { status = 2; }
+    if try_send_u64(queue, 3) != 1 || try_send_u64(queue, 4) != 1 { status = 3; }
+    if try_send_u64(queue, 5) != 0 { status = 4; }
+    if receive_u64(queue, &mut output) != 1 || output != 9 { status = 5; }
+    if try_send_u64(queue, 5) != 1 { status = 6; }
+    if receive_u64(queue, &mut output) != 1 || output != 16 { status = 7; }
+    if receive_u64(queue, &mut output) != 1 || output != 25 { status = 8; }
+    if receive_u64(queue, &mut output) != 0 { status = 9; }
+    close(queue);
+    status
+}

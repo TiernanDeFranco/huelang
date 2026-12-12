@@ -1,0 +1,10 @@
+name = "scoped_traits"
+version = "0.1.0"
+default = "app"
+
+[packages]
+model = "model"
+protocol = "protocol"
+adapter_a = { path = "adapter_a", deps = ["model", "protocol"] }
+adapter_b = { path = "adapter_b", deps = ["model", "protocol"] }
+app = { path = "app", deps = ["model", "protocol", "adapter_a", "adapter_b"] }

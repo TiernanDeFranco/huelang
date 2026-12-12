@@ -1,0 +1,4 @@
+name = "agent_scoreboard"
+
+[build]
+heap = "forbid"

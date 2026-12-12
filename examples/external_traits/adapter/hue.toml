@@ -1,0 +1,6 @@
+name = "adapter"
+version = "0.1.0"
+
+[dependencies]
+model = "../model"
+rules = "../rules"

@@ -1,0 +1,34 @@
+//! Scalar transforms for small, caller-defined binary formats.
+
+/// Produce an exact signed difference between two unsigned samples.
+export fn delta_u16(value: u16, previous: u16) -> i32 {
+    i32(value) - i32(previous)
+}
+
+/// Restore a sample from a signed difference. Malformed differences return None.
+export fn restore_delta_u16(previous: u16, delta: i32) -> Option<u16> {
+    if delta < -65535 || delta > 65535 { return None; }
+    let value = i32(previous) + delta;
+    if value < 0 || value > 65535 { return None; }
+    u16(value)
+}
+
+/// Quantize the normalized range 0..65535 to 0..4095, rounding down.
+export fn quantize_u12(value: u16) -> u16
+    ens: [result <= 4095]
+{
+    u16(u32(value) * 4095 / 65535)
+}
+
+/// Give the smallest width that can represent an unsigned 12-bit block peak.
+/// A zero peak takes zero bits. A value outside 0..4095 returns None.
+export fn width_for_u12_peak(peak: u16) -> Option<usize> {
+    if peak > 4095 { return None; }
+    let mut remaining = peak;
+    let mut width: usize = 0;
+    while remaining != 0 && width < 12 {
+        remaining = remaining.shr(1);
+        width += 1;
+    }
+    width
+}

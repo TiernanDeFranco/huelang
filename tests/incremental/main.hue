@@ -1,0 +1,8 @@
+use std::array::get_i32;
+
+fn output() -> i32 {
+    let values = [10, 20, 30];
+    get_i32(&values, helper::index())
+}
+
+fn standalone() -> bool { true }

@@ -1,0 +1,8 @@
+export static mut counter: u32 = 3;
+
+export fn increment()
+    req: [counter < 255]
+    ens: [counter == old(counter) + 1]
+{
+    counter += 1;
+}

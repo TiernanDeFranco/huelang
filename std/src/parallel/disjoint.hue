@@ -1,0 +1,49 @@
+//! Scoped work over caller-owned buffers. The pool joins every worker before
+//! returning the slices to the caller.
+
+use C "pool.c";
+use C "disjoint.c";
+use super::handle::hue_std_parallel_pool_close;
+
+/// Visit each initialized element once, passing context by value.
+export use hue_std_parallel_for_each_u64_mut as for_each_u64_mut;
+
+export trusted ffi @fn hue_std_parallel_for_each_u64_mut(
+    pool: ^mut (), items: &mut [u64], visit: fn(&mut u64, u64), context: u64
+)
+    effects: [BorrowHandle(pool, hue_std_parallel_pool_close), Read(items), Write(items),
+           Spawn(visit, items), Alloc, Dealloc];
+
+/// Visit each initialized element once, passing context by value.
+export use hue_std_parallel_for_each_i32_mut as for_each_i32_mut;
+
+export trusted ffi @fn hue_std_parallel_for_each_i32_mut(
+    pool: ^mut (), items: &mut [i32], visit: fn(&mut i32, i32), context: i32
+)
+    effects: [BorrowHandle(pool, hue_std_parallel_pool_close), Read(items), Write(items),
+           Spawn(visit, items), Alloc, Dealloc];
+
+/// Visit consecutive chunks of at most chunk_len elements. The final chunk
+/// can be shorter. Chunks are grouped identically at every worker count.
+export use hue_std_parallel_for_each_chunk_u64_mut as for_each_chunk_u64_mut;
+
+export trusted ffi @fn hue_std_parallel_for_each_chunk_u64_mut(
+    pool: ^mut (), items: &mut [u64], chunk_len: usize, visit: fn(&mut [u64], u64), context: u64
+)
+    req: [chunk_len > 0]
+    effects: [BorrowHandle(pool, hue_std_parallel_pool_close), Read(items), Write(items),
+           Spawn(visit, items), Alloc, Dealloc];
+
+/// Visit two writable slices in the same scope. The checker proves the full
+/// extents disjoint, including when both slices come from one allocation.
+export use hue_std_parallel_for_each_pair_u64_mut as for_each_pair_u64_mut;
+
+export trusted ffi @fn hue_std_parallel_for_each_pair_u64_mut(
+    pool: ^mut (),
+    first: &mut [u64], visit_first: fn(&mut u64, u64),
+    second: &mut [u64], visit_second: fn(&mut u64, u64),
+    context: u64
+)
+    effects: [BorrowHandle(pool, hue_std_parallel_pool_close),
+           Read(first), Write(first), Spawn(visit_first, first),
+           Read(second), Write(second), Spawn(visit_second, second), Alloc, Dealloc];

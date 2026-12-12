@@ -1,0 +1,47 @@
+fn write_then(target: &mut i32) -> i32 ens: [result == 3] {
+    *target = 32;
+    3
+}
+
+fn ready(target: &mut i32) -> bool {
+    *target = 7;
+    false
+}
+
+fn choose(target: &mut i32) -> i32 {
+    if ready(target) && false { return 1; }
+    0
+}
+
+fn take(first: i32, second: i32) -> i32 { first }
+
+fn quotient(value: i32, divisor: i32) -> i32
+    req: [value >= 0, divisor > 0]
+{
+    value / divisor
+}
+
+fn main() -> i32 {
+    let mut value: i32;
+    init(^mut value, 0);
+    let first = ^mut value;
+    let second = &mut value;
+    *first += write_then(second);
+    if *second != 3 { return 1; }
+    let saved = take(*first, write_then(second));
+    if saved != 3 || *first != 32 { return 2; }
+    if false && ready(second) { return 3; }
+    if *second != 32 { return 4; }
+
+    let mut tick: usize = 0;
+    while tick < 3 { tick += 1; }
+    if tick != 3 { return 5; }
+
+    let min: i64 = -9223372036854775808;
+    if min >= 0 { return 6; }
+    let chosen = choose(second);
+    if chosen != 0 || *first != 7 { return 7; }
+    if saved < 0 { return 8; }
+    if quotient(saved, 2) != 1 { return 9; }
+    0
+}

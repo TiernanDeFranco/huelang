@@ -1,0 +1,21 @@
+fn first_index(items: &[i32]) -> Option<usize> {
+    if items.len() > 0 {
+        return 0;
+    }
+    None
+}
+
+fn read_first(items: &[i32]) -> Option<i32> {
+    let index = first_index(items);
+    if index != None {
+        return items[index.inner()];
+    }
+    None
+}
+
+fn two() -> usize { 2 }
+
+fn known() -> i32 {
+    let items = [10, 20, 30];
+    items[two()]
+}

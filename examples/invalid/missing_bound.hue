@@ -1,0 +1,3 @@
+fn unchecked(items: &[i32], i: usize) -> i32 {
+    return items[i];
+}

@@ -1,0 +1,211 @@
+use super::{Checked, Checker, Place, State, Value, frames};
+use crate::{
+    diag::{Related, Span},
+    ir::{Signature, WriteFootprint, WritePath},
+};
+
+pub(super) enum ResourcePermission {
+    Allocate,
+    Deallocate,
+}
+
+impl Checker<'_> {
+    pub(super) fn record_read(
+        &mut self,
+        state: &State,
+        place: &Place,
+        span: Span,
+        callee: Option<Span>,
+    ) -> Checked<()> {
+        if let Some(definition) = state.statics.definition(place.root) {
+            return self.record_static(state, definition, false, span, callee);
+        }
+        if !state.roots[place.root].may_alias_external
+            || self.proving_assertion
+            || self.stage.is_some()
+        {
+            return Ok(());
+        }
+        let Some(read) = frames::access_path(state, place, self.locals) else {
+            return self.opaque_read(
+                state,
+                span,
+                "The target does not have a parameter-relative place.",
+                callee,
+            );
+        };
+        self.check_place_permission(state, &read, false, span, callee)?;
+        let footprint = &mut self.report.read_footprint;
+        if !footprint.unknown && !footprint.reads.iter().any(|prior| prior.covers(&read)) {
+            footprint.reads.retain(|prior| !read.covers(prior));
+            if footprint.reads.len() == WriteFootprint::MAX_WRITES {
+                footprint.unknown = true;
+                footprint.reads.clear();
+            } else if let Err(index) = footprint.reads.binary_search(&read) {
+                footprint.reads.insert(index, read);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn opaque_read(
+        &mut self,
+        state: &State,
+        span: Span,
+        reason: &str,
+        callee: Option<Span>,
+    ) -> Checked<()> {
+        self.report.read_footprint.unknown = true;
+        self.report.read_footprint.reads.clear();
+        self.opaque_permission(state, span, reason, callee)
+    }
+
+    pub(super) fn record_call_reads(
+        &mut self,
+        state: &State,
+        signature: &Signature,
+        arguments: &[Value],
+        declared_interface: bool,
+        span: Span,
+    ) -> Checked<()> {
+        let callee = Some(signature.declaration);
+        let Some(summary) = signature
+            .call_permissions
+            .as_deref()
+            .filter(|summary| !declared_interface && !summary.reads.unknown)
+        else {
+            return self.opaque_read(state, span,
+                "The call has no completed read-effect summary for the resolved target and interface.", callee);
+        };
+        if summary.deallocates {
+            self.resource_permission(state, span, ResourcePermission::Deallocate, callee)?;
+        }
+        for read in &summary.reads.reads {
+            // A descriptor argument's complete receiver read was already
+            // translated to the caller at the existential call boundary.
+            if matches!(arguments.get(read.parameter), Some(Value::TraitRef(_))) {
+                continue;
+            }
+            let Some(Value::Pointer(pointer) | Value::RawPointer(Some(pointer))) =
+                arguments.get(read.parameter)
+            else {
+                return self.opaque_read(
+                    state,
+                    span,
+                    "The call's read footprint cannot be mapped to this argument.",
+                    callee,
+                );
+            };
+            if !state.roots[pointer.place.root].may_alias_external {
+                continue;
+            }
+            if let Some(place) = frames::project(state, &pointer.place, &read.projections) {
+                self.record_read(state, &place, span, callee)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn resource_permission(
+        &mut self,
+        state: &State,
+        span: Span,
+        effect: ResourcePermission,
+        callee: Option<Span>,
+    ) -> Checked<()> {
+        let Some(frame) = self.permission_frame.filter(|_| self.stage.is_none()) else {
+            return Ok(());
+        };
+        let (allowed, effect) = match effect {
+            ResourcePermission::Allocate => (frame.allocates, "Alloc"),
+            ResourcePermission::Deallocate => (frame.deallocates, "Dealloc"),
+        };
+        if allowed {
+            return Ok(());
+        }
+        self.fail(
+            state,
+            "HUE-M097",
+            span,
+            "Timer expression has heap effects",
+            callee.is_none(),
+            format!("this operation requires `{effect}`"),
+            "a timer expression without heap allocation or release",
+            "Evaluating the timer delay must not change heap state.",
+            "Compute the delay before constructing the task and pass it as a scalar argument.",
+            related(frame.span, callee),
+        );
+        Err(())
+    }
+
+    pub(super) fn check_place_permission(
+        &mut self,
+        state: &State,
+        path: &WritePath,
+        write: bool,
+        span: Span,
+        callee: Option<Span>,
+    ) -> Checked<()> {
+        let Some(frame) = self.permission_frame else {
+            return Ok(());
+        };
+        let allowed = if write { &frame.writes } else { &frame.reads };
+        if allowed.iter().any(|place| place.covers(path)) {
+            return Ok(());
+        }
+        let effect = if write { "Write" } else { "Read" };
+        let place = frames::describe(path, self.locals);
+        self.fail(
+            state,
+            "HUE-M097",
+            span,
+            "Timer expression has external memory effects",
+            callee.is_none(),
+            format!("the access uses `{effect}({place})`"),
+            "a timer expression that uses only captured scalars and local storage",
+            "The timer expression accesses storage outside its local values.",
+            "Compute the delay from copied scalar arguments.",
+            related(frame.span, callee),
+        );
+        Err(())
+    }
+
+    pub(super) fn opaque_permission(
+        &mut self,
+        state: &State,
+        span: Span,
+        reason: &str,
+        callee: Option<Span>,
+    ) -> Checked<()> {
+        let Some(frame) = self.permission_frame else {
+            return Ok(());
+        };
+        self.fail(
+            state,
+            "HUE-M097",
+            span,
+            "Timer expression has unknown effects",
+            false,
+            String::new(),
+            "a verified effect summary that excludes external memory and heap effects",
+            reason,
+            "Use an operation with compiler-verified memory and resource effects.",
+            related(frame.span, callee),
+        );
+        Err(())
+    }
+}
+
+fn related(frame: Span, callee: Option<Span>) -> Vec<Related> {
+    let mut related = vec![Related {
+        span: frame,
+        message: "Timer effect limit established here".into(),
+    }];
+    if let Some(span) = callee {
+        related.push(Related {
+            span,
+            message: "Called function declared here".into(),
+        });
+    }
+    related
+}

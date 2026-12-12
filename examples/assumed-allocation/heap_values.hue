@@ -1,0 +1,15 @@
+@fn create_value() -> @i32 {
+    @42
+}
+
+@fn example() {
+    let owned = create_value@();
+    let reference = &*owned;
+    let value = *reference;
+    #assert[value == 42];
+
+    let moved = owned;
+    #assert[*reference == 42];
+    ~moved;
+    #assert[value == 42];
+}

@@ -1,0 +1,99 @@
+{
+  "name": "hue-language",
+  "displayName": "Hue Language",
+  "description": "Compiler-backed highlighting for the Hue systems language",
+  "version": "0.5.0",
+  "publisher": "hue-language",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.cjs",
+  "activationEvents": ["onLanguage:hue"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Compiler-backed highlighting runs in trusted workspaces."
+    }
+  },
+  "scripts": {
+    "sync": "node tools/sync-grammar.mjs",
+    "test": "node tools/sync-grammar.mjs --check && node tools/test.mjs",
+    "highlight": "node tools/highlight.mjs"
+  },
+  "devDependencies": {
+    "shiki": "4.6.1"
+  },
+  "contributes": {
+    "configuration": {
+      "title": "Hue",
+      "properties": {
+        "hue.compilerPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Path to the Hue compiler used to parse editor text. Defaults to the bundled compiler, then hue on PATH."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[hue]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    },
+    "semanticTokenTypes": [
+      {
+        "id": "hueResult",
+        "superType": "variable",
+        "description": "The returned value referenced inside a Hue postcondition."
+      },
+      {
+        "id": "hueDirective",
+        "description": "A hash-prefixed compile-time directive in Hue."
+      },
+      {
+        "id": "hueMacro",
+        "description": "A Hue macro name or hash-prefixed staged invocation."
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "hue",
+        "scopes": {
+          "hueResult": ["variable.language.result.hue", "variable.language"],
+          "hueDirective": ["entity.name.type.directive.hue", "entity.name.type"],
+          "hueMacro": ["support.constant.macro.hue", "support.constant"],
+          "variable.readonly": ["variable.other.constant.hue", "variable.other.constant"]
+        }
+      }
+    ],
+    "languages": [
+      {
+        "id": "hue",
+        "aliases": [
+          "Hue",
+          "hue"
+        ],
+        "extensions": [
+          ".hue"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "hue",
+        "scopeName": "source.hue",
+        "path": "./syntaxes/hue.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.c": "c"
+        },
+        "unbalancedBracketScopes": [
+          "keyword.operator.hue"
+        ]
+      }
+    ]
+  }
+}

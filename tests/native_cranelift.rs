@@ -1,0 +1,457 @@
+use hue::{
+    Session, Settings,
+    ir::{Function, InstrKind, Terminator},
+    native,
+};
+use serde_json::Value;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::SystemTime,
+};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new(source: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let nonce = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = env::temp_dir().join(format!(
+            "hue-native-cranelift-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let fixture = Self(root);
+        fixture.write("main.hue", source);
+        fixture
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let file = self.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    fn cli(&self, executable: &Path, args: &[&str]) -> (Output, Value) {
+        let output = Command::new(executable)
+            .current_dir(&self.0)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let payload = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "invalid JSON {error}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        (output, payload)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn variant_specializations_share_only_layout_independent_bodies() {
+    let fixture = Fixture::new(
+        "
+        enum Event<T> { Quit, Data(T), Point { x: i32 } }
+        impl<T> Event<T>::Quit { fn done(&self) -> bool { true } }
+        impl<T> Event<T>::Data { fn payload(self) -> T { self.0 } }
+        impl<T> Event<T>::Point { fn coordinate(&self) -> i32 { self.x } }
+        fn main() -> i32 {
+            let quit32: Event<u32>::Quit = Event::Quit;
+            let quit64: Event<u64>::Quit = Event::Quit;
+            let data32: Event<u32>::Data = Event::Data(3);
+            let data64: Event<u64>::Data = Event::Data(4294967296);
+            let point32: Event<u32>::Point = Event::Point { x: 4 };
+            let point64: Event<u64>::Point = Event::Point { x: 5 };
+            if quit32.done() && quit64.done() && data32.payload() == 3 &&
+               data64.payload() == 4294967296 && point32.coordinate() == 4 &&
+               point64.coordinate() == 5 { 0 } else { 1 }
+        }",
+    );
+    let check = Session::default().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let direct = native::emit_cranelift(&check, true, false).unwrap();
+    assert_eq!(direct.foreign.functions, 5);
+    let c = native::emit_with_limit(&check, 1).unwrap();
+    assert_eq!(c.functions, 5);
+}
+
+#[test]
+fn backend_selection_cannot_skip_memory_verification() {
+    let fixture = Fixture::new("fn main() -> i32 { let values = [1, 2, 3]; values[3] }");
+    fixture.write("result.exe", "previous output");
+    for backend in ["c", "cranelift"] {
+        let (status, payload) = fixture.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &[
+                "build",
+                "main.hue",
+                "--out",
+                "result.exe",
+                "--backend",
+                backend,
+                "--timings",
+                "--clean",
+            ],
+        );
+        assert!(!status.status.success(), "{payload}");
+        assert_eq!(payload["diagnostics"][0]["code"], "HUE-M001");
+        assert!(payload["native"].is_null());
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("result.exe")).unwrap(),
+            "previous output"
+        );
+        assert!(!fixture.0.join(".hue-native").exists());
+    }
+}
+
+#[test]
+fn native_backends_reject_assumed_heap_allocation_and_cleanup() {
+    let fixture =
+        Fixture::new("@fn main() -> i32 { let owner = @7; let value = *owner; ~owner; value }");
+    for backend in ["c", "cranelift"] {
+        let (status, payload) = fixture.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &[
+                "build",
+                "main.hue",
+                "--out",
+                "result.exe",
+                "--backend",
+                backend,
+                "--assume-allocation-success",
+            ],
+        );
+        assert!(!status.status.success(), "{payload:#}");
+        assert_eq!(payload["diagnostics"][0]["code"], "HUE-N002");
+        assert!(payload["native"].is_null());
+        assert!(!fixture.0.join("result.exe").exists());
+    }
+}
+
+const ARRAY_GUARD: &str = r#"
+    fn get(values: &[u32], index: usize) -> u32
+        req: [index < values.len()]
+    {
+        #assert index < values.len();
+        if index < values.len() { return values[index]; }
+        0
+    }
+    fn lookup(values: &[u32], index: usize) -> u32 {
+        if index < values.len() { return get(values, index); }
+        0
+    }
+    fn main() -> i32 {
+        let values: [u32; 2] = [7, 9];
+        if lookup(&values, 1) == 9 && lookup(&values, 2) == 0 { 0 } else { 1 }
+    }
+"#;
+
+#[test]
+fn shared_optimizer_erases_proofs_and_only_removes_established_guards() {
+    let fixture = Fixture::new(ARRAY_GUARD);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let branches = |function: &Function| {
+        function
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.end, Terminator::Branch { .. }))
+            .count()
+    };
+    let source_get = check
+        .functions
+        .iter()
+        .find(|f| f.signature.name == "get")
+        .unwrap();
+    assert_eq!(branches(source_get), 1);
+    assert_eq!(source_get.signature.requires.len(), 1);
+    let optimized = native::optimized_ir(&check).unwrap();
+    let get = optimized
+        .iter()
+        .find(|f| f.signature.name == "get")
+        .unwrap();
+    let lookup = optimized
+        .iter()
+        .find(|f| f.signature.name == "lookup")
+        .unwrap();
+    assert_eq!(branches(get), 0);
+    assert_eq!(branches(lookup), 1);
+    assert!(get.signature.requires.is_empty());
+    assert!(
+        get.blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .all(|instruction| {
+                !matches!(
+                    instruction.kind,
+                    InstrKind::Assert(_)
+                        | InstrKind::AssertProof(_)
+                        | InstrKind::ApplyContract { .. }
+                )
+            })
+    );
+    // Native preparation must leave the checked frontend and its evidence intact.
+    assert_eq!(branches(source_get), 1);
+    assert_eq!(source_get.signature.requires.len(), 1);
+}
+
+#[test]
+fn trusted_c_guarantees_are_not_used_as_unconditional_optimization_evidence() {
+    let fixture = Fixture::new(
+        r#"
+        fn read_byte(x: u8) -> u32 ens: [result <= 255] {
+            trusted C(x) -> u32 ens: [result <= 255] effects: [] { return (uint32_t)x; }
+        }
+
+        fn guard(x: u8) -> i32 {
+            if read_byte(x) <= 255 { return 0; }
+            1
+        }
+
+        fn main() -> i32 { guard(42) }
+    "#,
+    );
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let original = check
+        .functions
+        .iter()
+        .find(|f| f.signature.name == "guard")
+        .unwrap();
+    assert!(check.summaries[original.id].assumes_foreign_contracts);
+    let optimized = native::optimized_ir(&check).unwrap();
+    let guard = optimized.iter().find(|f| f.id == original.id).unwrap();
+    assert!(
+        guard
+            .blocks
+            .iter()
+            .any(|block| matches!(&block.end, Terminator::Branch { .. }))
+    );
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn cranelift_ir_keeps_the_runtime_guard_and_removes_the_proven_one() {
+    let fixture = Fixture::new(ARRAY_GUARD);
+    let (status, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["ir", "main.hue", "--cranelift"],
+    );
+    assert!(status.status.success(), "{payload:#}");
+    let dump = payload["ir"].as_str().unwrap();
+    let body = |name: &str| {
+        let start = dump.split_once(&format!("; {name} (hue_f")).unwrap().1;
+        start.split("\n; ").next().unwrap()
+    };
+    assert!(body("get").contains("load.i32"), "{dump}");
+    assert!(!body("get").contains("brif"), "{dump}");
+    assert!(!body("get").contains("explicit_slot"), "{dump}");
+    assert!(body("lookup").contains("brif"), "{dump}");
+}
+
+fn packaged_hue() -> PathBuf {
+    env::var_os("HUE_TEST_PORTABLE_CLI")
+        .map(PathBuf::from)
+        .expect("set HUE_TEST_PORTABLE_CLI to an installed Hue CLI with its native tools")
+}
+
+fn compare_native(fixture: &Fixture, expected_exit: i32) {
+    let hue = packaged_hue();
+    for profile in ["dev", "release"] {
+        for backend in ["c", "cranelift"] {
+            let output = format!("{backend}-{profile}.exe");
+            let mut args = vec![
+                "build",
+                "main.hue",
+                "--out",
+                &output,
+                "--backend",
+                backend,
+                "--clean",
+            ];
+            if profile == "release" {
+                args.push("--release");
+            }
+            let (status, payload) = fixture.cli(&hue, &args);
+            assert!(status.status.success(), "{backend} {profile}: {payload:#}");
+            assert_eq!(payload["native"]["backend"], backend);
+            if backend == "cranelift" && payload["native"]["c_units"] == 0 {
+                assert_eq!(payload["native"]["c_compile_invocations"], 0);
+                assert_eq!(payload["native"]["source_bytes"], 0);
+                if cfg!(windows) {
+                    assert_eq!(payload["native"]["link_driver"], "direct");
+                }
+            }
+            let status = Command::new(fixture.0.join(&output)).status().unwrap();
+            assert_eq!(status.code(), Some(expected_exit), "{backend} {profile}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn scalar_ssa_and_nonexclusive_raw_access_match_the_c_backend() {
+    let fixture = Fixture::new(include_str!("pass/native_cranelift_scalar.hue"));
+    compare_native(&fixture, 0);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn narrow_signed_scalars_stack_arguments_and_division_match() {
+    let fixture = Fixture::new(
+        r#"
+        fn inspect(a: i8, b: u16, c: i32, d: bool, e: i64, f: char) -> bool {
+            a < 0 && b == 65535 && c == 0 && !d && e == -9223372036854775808 && f == 'A'
+        }
+
+        fn quotient(n: i32, d: i32) -> i32 req: [n >= -100, d > 0] { n / d }
+        fn remainder(n: i32, d: i32) -> i32 req: [n >= -100, d > 0] { n % d }
+
+        fn main() -> i32 {
+            if !inspect(-32, 65535, 0, false, -9223372036854775808, 'A') { return 1; }
+            if inspect(32, 65535, 0, false, -9223372036854775808, 'A') { return 2; }
+            if quotient(-7, 3) != -2 { return 3; }
+            if remainder(-7, 3) != -1 { return 4; }
+            0
+        }
+    "#,
+    );
+    compare_native(&fixture, 0);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn proven_slice_access_and_dynamic_guard_match_the_c_backend() {
+    let fixture = Fixture::new(ARRAY_GUARD);
+    compare_native(&fixture, 0);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn standard_library_views_and_effectful_operand_order_match_the_c_backend() {
+    let fixture = Fixture::new(include_str!("pass/native_ordering.hue"));
+    compare_native(&fixture, 2);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn overlapping_and_nested_views_preserve_observable_storage() {
+    let fixture = Fixture::new(include_str!("../examples/valid/slice_aliases.hue"));
+    compare_native(&fixture, 0);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn concrete_generic_instances_aggregate_arguments_and_option_payloads_match() {
+    let fixture = Fixture::new(
+        r#"
+        struct Pair { first: i32, second: i32 }
+
+        fn identity<T: Copy>(value: T) -> T { value }
+        fn forward<T: Copy>(value: T) -> T { identity(value) }
+
+        fn make_values(pair: Pair) -> [i32; 2] { [pair.first, pair.second] }
+        fn pick(values: [i32; 2], present: bool) -> Option<i32> {
+            if present { return values[0]; }
+            None
+        }
+
+        fn main() -> i32 {
+            let pair = Pair { first: forward(17), second: 3 };
+            let values = make_values(pair);
+            let present = pick(values, forward(true));
+            let absent = pick(values, false);
+            if (present ?? 0) == 17 && (absent ?? 11) == 11 && values[1] == 3 { 0 } else { 1 }
+        }
+    "#,
+    );
+    compare_native(&fixture, 0);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn small_c_aggregate_uses_the_same_abi_from_both_native_backends() {
+    let fixture = Fixture::new(
+        r#"
+        use C "vendor/pair.h";
+        use C "vendor/pair.c";
+
+        trusted ffi fn exchange(value: Pair) -> Pair effects: [];
+
+        fn main() -> i32 {
+            let pair = Pair { first: 4, second: 7 };
+            let swapped = exchange(pair);
+            if swapped.first == 7 && swapped.second == 4 { 0 } else { 1 }
+        }
+    "#,
+    );
+    fixture.write("vendor/pair.h", "#include <stdint.h>\nstruct Pair { int32_t first; int32_t second; };\nstruct Pair exchange(struct Pair value);\n");
+    fixture.write("vendor/pair.c", "#include \"pair.h\"\nstruct Pair exchange(struct Pair value) { struct Pair result = {value.second, value.first}; return result; }\n");
+    compare_native(&fixture, 0);
+}
+
+#[test]
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn win64_large_c_aggregate_argument_and_hidden_return_match() {
+    let fixture = Fixture::new(
+        r#"
+        use C "vendor/group.h";
+        use C "vendor/group.c";
+
+        trusted ffi fn shift(value: Group) -> Group effects: [];
+
+        fn main() -> i32 {
+            let group = Group { first: 4, second: 7, third: 11 };
+            let rotated = shift(group);
+            if rotated.first == 7 && rotated.second == 11 && rotated.third == 4 { 0 } else { 1 }
+        }
+    "#,
+    );
+    fixture.write("vendor/group.h", "#include <stdint.h>\nstruct Group { int32_t first; int32_t second; int32_t third; };\nstruct Group shift(struct Group value);\n");
+    fixture.write("vendor/group.c", "#include \"group.h\"\nstruct Group shift(struct Group value) { struct Group result = {value.second, value.third, value.first}; return result; }\n");
+    compare_native(&fixture, 0);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn mixed_hue_c_clamp_links_and_has_matching_native_results() {
+    let fixture = Fixture::new(include_str!("../examples/c_imports/main.hue"));
+    fixture.write(
+        "vendor/math_utils.h",
+        include_str!("../examples/c_imports/vendor/math_utils.h"),
+    );
+    fixture.write(
+        "vendor/math_utils.c",
+        include_str!("../examples/c_imports/vendor/math_utils.c"),
+    );
+    compare_native(&fixture, 0);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn mixed_c_pointer_mutation_and_f64_round_trip_match() {
+    let fixture = Fixture::new(include_str!("../examples/inline_c/main.hue"));
+    fixture.write(
+        "vendor/image.h",
+        include_str!("../examples/inline_c/vendor/image.h"),
+    );
+    fixture.write(
+        "vendor/image.c",
+        include_str!("../examples/inline_c/vendor/image.c"),
+    );
+    compare_native(&fixture, 0);
+}

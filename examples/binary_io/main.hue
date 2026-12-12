@@ -1,0 +1,119 @@
+use std::bits::read_bits;
+use std::bits::write_bits;
+use std::io::align_up;
+use std::io::read_u16_be;
+use std::io::read_u16_le;
+use std::io::read_u32_be;
+use std::io::read_u32_le;
+use std::io::read_u64_be;
+use std::io::read_u64_le;
+use std::io::read_var_u32;
+use std::io::read_var_u64;
+use std::io::unzigzag_i32;
+use std::io::unzigzag_i64;
+use std::io::write_u16_be;
+use std::io::write_u16_le;
+use std::io::write_u32_be;
+use std::io::write_u32_le;
+use std::io::write_u64_be;
+use std::io::write_u64_le;
+use std::io::write_var_u32;
+use std::io::write_var_u64;
+use std::io::zigzag_i32;
+use std::io::zigzag_i64;
+
+fn endian() -> bool {
+    let mut bytes: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let big: u64 = 18364758544493064720;
+    if !write_u64_be(&mut bytes, 0, big) { return false; }
+    if (read_u64_be(&bytes, 0) ?? 0) != big { return false; }
+    if (read_u32_be(&bytes, 0) ?? 0) != 4275878552 { return false; }
+    if (read_u16_be(&bytes, 0) ?? 0) != 65244 { return false; }
+    if !write_u64_le(&mut bytes, 0, big) { return false; }
+    if (read_u64_le(&bytes, 0) ?? 0) != big { return false; }
+    if (read_u32_le(&bytes, 0) ?? 0) != 1985229328 { return false; }
+    if (read_u16_le(&bytes, 0) ?? 0) != 12816 { return false; }
+    if !write_u32_le(&mut bytes, 4, 4294967295) { return false; }
+    if (read_u32_le(&bytes, 4) ?? 0) != 4294967295 { return false; }
+    if !write_u32_be(&mut bytes, 4, 305419896) { return false; }
+    if (read_u32_be(&bytes, 4) ?? 0) != 305419896 { return false; }
+    if !write_u16_le(&mut bytes, 6, 60928) { return false; }
+    if (read_u16_le(&bytes, 6) ?? 0) != 60928 { return false; }
+    if write_u32_be(&mut bytes, 6, 123) { return false; }
+    if (read_u16_le(&bytes, 6) ?? 0) != 60928 { return false; }
+    if !write_u16_be(&mut bytes, 6, 255) { return false; }
+    if (read_u16_be(&bytes, 6) ?? 0) != 255 { return false; }
+    if read_u64_le(&bytes, 1) != None { return false; }
+    true
+}
+
+fn varint() -> bool {
+    let mut bytes: [u8; 6] = [0, 0, 0, 0, 0, 0];
+    let end = write_var_u32(&mut bytes, 1, 4294967295);
+    if (end ?? 0) != 6 { return false; }
+    if bytes[1] != 255 || bytes[5] != 15 { return false; }
+    let result = read_var_u32(&bytes, 1);
+    if result.error != 0 || result.value != 4294967295 || result.next != 6 { return false; }
+    if write_var_u32(&mut bytes, 5, 128) != None { return false; }
+    if bytes[5] != 15 { return false; }
+    if (write_var_u32(&mut bytes, 0, 300) ?? 0) != 2 { return false; }
+    if bytes[0] != 172 || bytes[1] != 2 { return false; }
+    let second = read_var_u32(&bytes, 0);
+    if second.error != 0 || second.value != 300 || second.next != 2 { return false; }
+    let short: [u8; 2] = [128, 128];
+    let truncated = read_var_u32(&short, 0);
+    if truncated.error != 1 || truncated.next != 0 { return false; }
+    let overlong: [u8; 2] = [129, 0];
+    let noncanonical = read_var_u32(&overlong, 0);
+    if noncanonical.error != 3 { return false; }
+    let large: [u8; 5] = [128, 128, 128, 128, 16];
+    let overflow = read_var_u32(&large, 0);
+    overflow.error == 2
+}
+
+fn bit_fields() -> bool {
+    let mut bytes: [u8; 5] = [255, 255, 255, 255, 255];
+    if !write_bits(&mut bytes, 5, 19, 403129) { return false; }
+    if (read_bits(&bytes, 5, 19) ?? 0) != 403129 { return false; }
+    if (read_bits(&bytes, 0, 5) ?? 0) != 31 { return false; }
+    if (read_bits(&bytes, 24, 16) ?? 0) != 65535 { return false; }
+    if write_bits(&mut bytes, 39, 2, 0) { return false; }
+    if write_bits(&mut bytes, 2, 5, 32) { return false; }
+    if (read_bits(&bytes, 24, 16) ?? 0) != 65535 { return false; }
+    if (read_bits(&bytes, 5, 19) ?? 0) != 403129 { return false; }
+    if (read_bits(&bytes, 40, 0) ?? 1) != 0 { return false; }
+    if read_bits(&bytes, 41, 0) != None { return false; }
+    if read_bits(&bytes, 25, 24) != None { return false; }
+    if !write_bits(&mut bytes, 7, 24, 16777215) { return false; }
+    if (read_bits(&bytes, 7, 24) ?? 0) != 16777215 { return false; }
+    if (read_bits(&bytes, 31, 9) ?? 0) != 511 { return false; }
+    if !write_bits(&mut bytes, 40, 0, 0) { return false; }
+    if write_bits(&mut bytes, 40, 0, 1) { return false; }
+    true
+}
+
+fn wide_varint() -> bool {
+    let mut bytes: [u8; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let minimum: i64 = -9223372036854775808;
+    let folded = zigzag_i64(minimum);
+    if folded != 18446744073709551615 { return false; }
+    if (write_var_u64(&mut bytes, 0, folded) ?? 0) != 10 { return false; }
+    if bytes[0] != 255 || bytes[9] != 1 { return false; }
+    let value = read_var_u64(&bytes, 0);
+    if value.error != 0 || value.next != 10 { return false; }
+    if unzigzag_i64(value.value) != minimum { return false; }
+    if unzigzag_i32(zigzag_i32(-2147483648)) != -2147483648 { return false; }
+    bytes[9] = 2;
+    let overflow = read_var_u64(&bytes, 0);
+    overflow.error == 2
+}
+
+fn main() -> i32 {
+    if !endian() { return 1; }
+    if !varint() { return 2; }
+    if !bit_fields() { return 3; }
+    if (align_up(17, 8) ?? 0) != 24 { return 4; }
+    if align_up(18446744073709551615, 8) != None { return 5; }
+    if !wide_varint() { return 6; }
+    0
+}

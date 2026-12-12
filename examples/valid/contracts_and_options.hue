@@ -1,0 +1,44 @@
+fn find(items: &[i32], i: usize) -> Option<i32> {
+    if i < items.len() {
+        return items[i];
+    }
+    return None;
+}
+
+fn get(items: &[i32], i: usize) -> i32
+    req: [i < items.len()]
+{
+    return items[i];
+}
+
+fn bound_then_call(items: &[i32], i: usize) -> i32 {
+    if i < items.len() {
+        return get(items, i);
+    }
+    return 0;
+}
+
+fn extract(result: Option<i32>) -> i32 {
+    if result != None {
+        return result.inner();
+    }
+    return 0;
+}
+
+fn fallback(items: &[i32], i: usize) -> i32 {
+    return find(items, i) ?? 0;
+}
+
+fn from_inline_array() -> i32 {
+    let items = [2, 4, 8];
+    return get(&items, 2);
+}
+
+fn clamp_nonnegative(value: i32) -> i32
+    ens: [result >= 0]
+{
+    if value >= 0 {
+        return value;
+    }
+    return 0;
+}

@@ -1,0 +1,72 @@
+#assert_fail["HUE-M003": {
+    fn removed() -> i32 {
+        let mut stack: [i32] = [3, 7];
+        let view = stack[1..2];
+        stack.pop();
+        stack.push(8);
+        // Reusing a popped position does not renew the old view. Make a new
+        // slice after pop. Appending alone is different; see data_stacks.
+        view[0]
+    }
+}]
+
+#assert_fail["HUE-M003": {
+    fn scope() -> i32 {
+        let view = {
+            let stack: [i32] = [7];
+            stack[0..1]
+        };
+        // The descriptor was copied, not its backing. Move stack outside the
+        // block or copy out the scalar, as in cleanup.hue.
+        view[0]
+    }
+}]
+
+#assert_fail["HUE-M006": {
+    @fn request() -> i32 {
+        let pending = try_alloc@(42);
+        // Refusal is possible. Check for None before taking the owner.
+        let owner = pending.inner();
+        *owner
+    }
+}]
+
+#assert_fail["HUE-T005": {
+    fn readonly() {
+        let mut value = 4;
+        let reader = &value;
+        // Storage is mutable, but this specific access path grants no write.
+        // Ask for &mut value where the reference is created.
+        *reader = 8;
+    }
+}]
+
+#assert_fail["HUE-M099": {
+    enum Event { Quit, Data(i32) }
+    fn payload(event: Event::Data) -> i32 { event.0 }
+    fn replaced(mut event: Event) -> i32 {
+        if event is Event::Data {
+            let alias = &mut event;
+            *alias = Event::Quit;
+            // The old variant guard cannot authorize this call. Read the
+            // payload before replacing the enum or narrow it again.
+            return payload(event);
+        }
+        0
+    }
+}]
+
+#assert_fail["HUE-F021": {
+    use std::parallel::{for_each_pair_u64_mut, pool_close, pool_open};
+    fn replace(item: &mut u64, value: u64) { *item = value; }
+
+    @fn main() {
+        let pool = pool_open@(2, 1);
+        if pool.is_null() { return; }
+        let mut a: [u64; 4] = [1, 2, 3, 4];
+        // Each worker writes through its own view, but the views share a[1].
+        // Use adjacent partitions as in parallel_particles.
+        for_each_pair_u64_mut@(pool, a[0..2], replace, a[1..3], replace, 4);
+        pool_close(pool);
+    }
+}]

@@ -1,0 +1,16 @@
+use std::array::try_get;
+
+export struct Vertex {
+    export x: i32,
+    export y: i32,
+}
+
+/// Resolves a triangle corner from ordinary borrowed slices.
+export fn corner(vertices: &[Vertex], indices: &[usize], corner_index: usize) -> Option<Vertex>
+{
+    let selected = try_get(indices, corner_index);
+    if selected != None {
+        return try_get(vertices, selected.inner());
+    }
+    None
+}

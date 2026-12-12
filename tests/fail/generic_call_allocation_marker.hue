@@ -1,0 +1,7 @@
+@fn maybe_allocates<T: Copy>(value: T) -> T {
+    value
+}
+
+@fn invalid() {
+    maybe_allocates(true);
+}

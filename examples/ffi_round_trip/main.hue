@@ -1,0 +1,23 @@
+use C "bridge.c";
+use C "bridge.h";
+
+trusted ffi fn run_callback(callback: ReadyCallback, value: i32) -> i32
+    symbol: "ffi_run_callback"
+    req: [value >= 0]
+    effects: [Call(callback)];
+
+trusted ffi fn check_hue_export() -> i32 effects: [];
+
+ffi fn choose(value: i32) -> i32 abi: C {
+    if value < 0 { 0 } else { value }
+}
+
+ffi export fn ready(value: i32) -> i32 symbol: "hue_on_ready" {
+    if value < 0 { 0 } else { value }
+}
+
+fn main() -> i32 {
+    let from_callback = run_callback(choose, 41);
+    let from_export = check_hue_export();
+    if from_callback == 41 && from_export == 17 { 0 } else { 1 }
+}

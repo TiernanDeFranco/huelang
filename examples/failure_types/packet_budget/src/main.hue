@@ -1,0 +1,8 @@
+use codec::lib::frame_checksum;
+
+fn main() -> i32 {
+    if frame_checksum(0, 0) != 1 { return 1; }
+    if frame_checksum(7, 42) != 50 { return 2; }
+    if frame_checksum(255, 255) != 511 { return 3; }
+    0
+}

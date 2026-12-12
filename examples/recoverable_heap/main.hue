@@ -1,0 +1,29 @@
+@fn create(value: i32) -> Option<@i32> {
+    try_alloc@(value)
+}
+
+fn consume(owner: @i32) -> i32 {
+    // Evaluate the return value before releasing the incoming owner.
+    *owner
+}
+
+@fn main() -> i32 {
+    let pending = create@(39);
+    if pending == None {
+        return 0;
+    }
+
+    let mut owner = pending.inner();
+    let view = &mut *owner;
+    *view = 42;
+    let next = owner;
+    #assert[*view == 42];
+    let result = consume(next);
+
+    let second = try_alloc@(result);
+    if second != None {
+        let temporary = second.inner();
+        ~temporary;
+    }
+    if result == 42 { 0 } else { 1 }
+}

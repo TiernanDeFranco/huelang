@@ -1,0 +1,56 @@
+trait Shape {
+    fn score(&self) -> u32
+        ens: [result <= 100];
+}
+
+struct Circle { radius: u32 }
+struct Rectangle { width: u32, height: u32 }
+
+impl Shape for Circle {
+    fn score(&self) -> u32 { (*self).radius % 50 }
+}
+
+impl Shape for Rectangle {
+    fn score(&self) -> u32 { (*self).width % 50 + (*self).height % 50 }
+}
+
+fn score_concrete<T: Shape>(items: &[T], index: usize) -> u32
+    req: [index < items.len()]
+    ens: [result <= 100]
+{
+    (&items[index]).score()
+}
+
+fn score_erased(items: &[&Shape], index: usize) -> u32
+    req: [index < items.len()]
+    ens: [result <= 100]
+{
+    items[index].score()
+}
+
+fn visit(items: &[&Shape]) {
+    for item in items {
+        item.score();
+    }
+}
+
+fn main() -> i32 {
+    let circles = [Circle { radius: 4 }, Circle { radius: 7 }];
+    let mut rectangle = Rectangle { width: 3, height: 6 };
+    let mixed: [&Shape; 3] = [&circles[0], &rectangle, &circles[1]];
+    visit(&mixed);
+
+    let concrete = score_concrete(&circles, 1);
+    if concrete != 7 { return 1; }
+
+    // The borrowed descriptors preserve insertion order.
+    if score_erased(&mixed, 0) != 4 { return 2; }
+    if score_erased(&mixed, 1) != 9 { return 3; }
+    if score_erased(&mixed, 2) != 7 { return 4; }
+
+    rectangle.width = 8;
+    if score_erased(&mixed, 1) != 14 { return 6; }
+
+    let single: &Shape = &rectangle;
+    if single.score() == 14 { 0 } else { 5 }
+}

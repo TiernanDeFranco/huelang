@@ -1,0 +1,49 @@
+use std::alloc::Heap;
+use std::alloc::Refuse;
+
+#allocator[Refuse]
+
+pkg @fn allocate(value: i32) -> Option<@i32> {
+    try_alloc@(value)
+}
+
+@fn explicit_refusal() -> Option<@i32>
+    ens: [result == None]
+{
+    #allocator[Refuse]
+    let result = try_alloc@(7);
+    #assert[result == None];
+    result
+}
+
+fn initialize(observed: &mut i32) -> i32
+    req: [*observed == 0]
+{
+    *observed += 1;
+    44
+}
+
+@fn main() -> i32 {
+    if allocate@(1) != None { return 1; }
+    if explicit_refusal@() != None { return 5; }
+
+    let mut observed = 0;
+    if try_alloc@(initialize(&mut observed)) != None || observed != 1 { return 6; }
+
+    let saved = {
+        #allocator[Heap]
+        allocate@(42)
+    };
+    if saved != None {
+        let owner = saved.inner();
+        if *owner != 42 { return 2; }
+        // The owner still uses the provider that issued it.
+        ~owner;
+    }
+    let from_module = service::allocate@();
+    if from_module != None {
+        let owner = from_module.inner();
+        if *owner != 9 { return 3; }
+    }
+    if allocate@(5) == None { 0 } else { 4 }
+}

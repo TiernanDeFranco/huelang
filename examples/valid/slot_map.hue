@@ -1,0 +1,28 @@
+#target[freestanding]
+use std::collections::SlotMap;
+use std::collections::SlotKey;
+
+struct Entity {
+    health: i32,
+    active: bool,
+}
+
+fn remove(entities: &mut SlotMap<Entity; 256>, key: SlotKey) -> Option<Entity> {
+    (*entities).take(key)
+}
+
+fn example() {
+    let mut entities: SlotMap<Entity; 256> = SlotMap::new();
+    #assert[entities.capacity() == 256];
+    let old = entities.try_insert(Entity { health: 90, active: true }).inner();
+    let first_value = entities.get(old).inner();
+    #assert[first_value.health == 90];
+
+    let removed = entities.take(old).inner();
+    #assert[removed.active];
+    let fresh = entities.try_insert(Entity { health: 40, active: false }).inner();
+    #assert[entities.get(old) == None];
+    let current = entities.get(fresh).inner();
+    #assert[current.health == 40];
+    remove(&mut entities, fresh);
+}

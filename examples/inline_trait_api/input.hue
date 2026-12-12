@@ -1,0 +1,12 @@
+use pkg::api::Shape;
+
+export struct Dot { export score: u8 }
+export struct Line { export length: u8 }
+
+impl Shape for Dot {
+    fn score(self: &Dot) -> u8 { (*self).score }
+}
+
+impl Shape for Line {
+    fn score(self: &Line) -> u8 { (*self).length }
+}

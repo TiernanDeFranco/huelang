@@ -1,0 +1,50 @@
+use std::collections::buffer;
+
+struct Sample {
+    frame: u32,
+    temperature: i32,
+}
+
+fn main() -> i32 {
+    let mut samples: [Option<Sample>; 3] = [None, None, None];
+    let first = Sample { frame: 7, temperature: -4 };
+    let second = Sample { frame: 8, temperature: -8 };
+    if buffer::try_push(&mut samples, 0, first) == None {
+        return 1;
+    }
+    let replaced = buffer::replace(&mut samples, 0, second);
+    if replaced == None {
+        return 2;
+    }
+    let previous = replaced.inner();
+    if previous.temperature != -4 {
+        return 3;
+    }
+    if buffer::replace(&mut samples, 1, second) != None {
+        return 4;
+    }
+    let removed = buffer::take(&mut samples, 0);
+    if removed == None {
+        return 5;
+    }
+    let recovered = removed.inner();
+    if recovered.temperature != -8 || buffer::get(&samples, 0) != None {
+        return 6;
+    }
+    if buffer::take(&mut samples, 3) != None {
+        return 7;
+    }
+    if buffer::try_push(&mut samples, 0, first) == None {
+        return 8;
+    }
+
+    // The same source bodies specialize for another payload and capacity.
+    let mut flags: [Option<bool>; 1] = [None];
+    if buffer::try_push(&mut flags, 0, true) == None {
+        return 9;
+    }
+    if (buffer::take(&mut flags, 0) ?? false) == false {
+        return 10;
+    }
+    0
+}

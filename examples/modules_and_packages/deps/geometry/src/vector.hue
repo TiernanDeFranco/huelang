@@ -1,0 +1,10 @@
+export struct Vec2 {
+    export x: i32,
+    export y: i32,
+}
+
+pkg fn unit() -> Vec2 ens: [result.x == 1] {
+    Vec2 { x: 1, y: zero() }
+}
+
+fn zero() -> i32 { 0 }

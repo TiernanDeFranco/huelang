@@ -1,0 +1,11 @@
+@fn sum(early: bool) -> i32 {
+    let items = @[2, 4, 8];
+    if early {
+        return items[0];
+    }
+    let mut total = 0;
+    for item in items {
+        total += item;
+    }
+    return total;
+}

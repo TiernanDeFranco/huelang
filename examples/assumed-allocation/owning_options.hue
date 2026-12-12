@@ -1,0 +1,22 @@
+@fn choose(present: bool) -> i32 {
+    let maybe: Option<@i32> = if present { @7 } else { None };
+
+    // Checking the tag leaves the allocation owned by maybe.
+    if maybe != None {
+        #assert[maybe != None];
+        let selected = maybe.inner();
+        return *selected;
+    }
+
+    // On this path maybe is absent, so only the fallback allocates.
+    let selected = maybe ?? @9;
+    *selected
+}
+
+@fn test_temporary() -> bool {
+    let inner: Option<@i32> = @1;
+    let outer: Option<Option<@i32>> = inner;
+
+    // Extraction moves the inner option. Its payload is destroyed after the tag test.
+    outer.inner() != None
+}

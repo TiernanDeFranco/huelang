@@ -1,0 +1,28 @@
+//! Hosted native libraries. Opening a library may run its code.
+//! Use only trusted files. Symbol presence is not a signature check.
+//! See docs/DYLIB.md for the scoped handle protocol and typed adapter.
+
+use C "dylib/native.c";
+use std::ffi::CStr;
+
+export fn ok() -> i32 { 0 }
+export fn invalid_path() -> i32 { 1 }
+export fn open_failed() -> i32 { 2 }
+export fn out_of_memory() -> i32 { 3 }
+
+/// An explicit path (absolute or starting with ./), never a bare search name.
+/// Check the result for null before use. A successful open needs one close.
+export trusted ffi @fn open(path: &CStr, status: &mut i32) -> ^mut ()
+    symbol: "hue_dylib_open"
+    effects: [Alloc, Read(path), Write(status), Acquire(close)];
+
+/// Test whether a non-null address resolves, not whether it is callable.
+/// Never returns a pointer into the module.
+export trusted ffi @fn has(handle: ^mut (), name: &CStr) -> i32
+    symbol: "hue_dylib_has"
+    effects: [Alloc, BorrowHandle(handle, close), Read(name)];
+
+/// Drop this load reference. No copy of the handle remains usable.
+export trusted ffi fn close(handle: ^mut ())
+    symbol: "hue_dylib_close"
+    effects: [Release(handle)];

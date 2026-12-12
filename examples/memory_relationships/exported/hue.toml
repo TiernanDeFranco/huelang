@@ -1,0 +1,4 @@
+name = "relationships"
+
+[dependencies]
+logic = { path = "logic" }

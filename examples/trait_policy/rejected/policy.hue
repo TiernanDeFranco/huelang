@@ -1,0 +1,63 @@
+#assert_fail["HUE-M009": {
+    use std::clone::copy_at;
+    fn outside() {
+        let mut values = [3, 7];
+        // Copy permits duplication; it does not prove an index is valid.
+        copy_at(&mut values, 0, 2);
+    }
+}]
+
+#assert_fail["HUE-T015": {
+    use std::marker::Copy;
+    struct Owner { value: @i32 }
+    impl Copy for Owner {}
+    fn copy_one<T: Copy>(value: T) -> T { value }
+    fn duplicate(value: Owner) -> Owner {
+        // A marker impl cannot make a release obligation duplicable.
+        copy_one(value)
+    }
+}]
+
+#assert_fail["HUE-T002": {
+    use std::clone::Clone;
+    struct Sample { value: i32 }
+    @fn duplicate(item: &Sample) -> Sample {
+        // Structural Copy is not an implicit Clone implementation.
+        Clone::Sample::clone@(item)
+    }
+}]
+
+#assert_fail["HUE-X011": {
+    use std::clone::Clone;
+    // A trait declaration alone does not register a derive generator.
+    #derive[Clone]
+    struct Sample { value: i32 }
+}]
+
+#assert_fail["HUE-R009": {
+    use std::ffi::CRepr;
+    struct Sample { value: i32 }
+    fn encode(item: Sample) {
+        // The generic Option implementation needs a CRepr for its payload.
+        let raw = CRepr::<Option<Sample>>::to_c(Option::Some(item));
+    }
+}]
+
+#assert_fail["HUE-R009": {
+    use std::serialize::Serialize;
+    #derive[Serialize]
+    struct Sample { value: i32 }
+    // Choose the generator OR this format, not two impls for one receiver.
+    impl Serialize for Sample {
+        fn serialize(self, out: &mut [i32]) -> std::result::WriteResult {
+            std::result::written(0)
+        }
+    }
+}]
+
+#assert_fail["HUE-R013": {
+    use std::ops::Drop;
+    struct Sample { value: i32 }
+    // Arbitrary user cleanup needs compiler support at implicit drop sites.
+    impl Drop for Sample {}
+}]

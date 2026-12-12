@@ -1,0 +1,6 @@
+name = "asset_demo"
+version = "0.1.0"
+entry = "src/run.hue"
+
+[dependencies]
+checksum = "deps/checksum"

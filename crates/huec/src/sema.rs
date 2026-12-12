@@ -1,0 +1,6095 @@
+use crate::{
+    diag::{Diagnostic, Related, Span},
+    ffi::{self, CAbi, CScalar, ForeignSignature, ForeignTrust},
+    generics,
+    ir::{
+        self, Expr, ExprKind as K, Function, Instr, InstrKind as I, Int, Local, SharedOp,
+        SharingMode, Signature, SlotOp, Terminator as T, Type,
+    },
+    resolve::{BoundFunction, Project, StandardItem, TraitLookupError},
+    syntax::{self as ast, AllocationEffect, AssignOp, BinOp, ExprKind as E, StmtKind as S, UnOp},
+};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
+
+mod adts;
+mod contracts;
+mod existential;
+mod frames;
+mod iteration;
+mod option_variants;
+mod range;
+mod resources;
+mod statics;
+mod variant_dispatch;
+mod variant_methods;
+
+#[derive(Default)]
+pub(crate) struct TypeCache {
+    c_abi: CAbi,
+    bodies: HashMap<usize, CachedBody>,
+    staged: crate::verify::StageCache,
+}
+
+impl TypeCache {
+    pub(crate) fn inventory(&self) -> (usize, usize) {
+        (self.bodies.len(), self.staged.len())
+    }
+}
+
+struct CachedBody {
+    ast: ast::Function,
+    ir: Arc<Function>,
+    module_allocator: ir::AllocatorMode,
+    allocator_refs: Vec<(Vec<String>, ir::AllocatorMode)>,
+    witness: Option<Box<crate::resolve::BoundInstance>>,
+    callees: Vec<CachedCall>,
+    types: BTreeMap<Vec<String>, TypeDependency>,
+    c_constants: BTreeMap<(usize, Vec<String>), (Int, i128)>,
+    static_refs: BTreeMap<(usize, Vec<String>), Arc<ir::Static>>,
+    variants: BTreeMap<(usize, Vec<String>), (usize, usize, Type)>,
+    restricted_fields: BTreeSet<(usize, usize, ast::Visibility)>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum TypeDependency {
+    Record(Type),
+    CAlias(Type),
+    Trait(existential::Interface),
+    Standard(StandardItem),
+    Parameter(usize),
+    Denied(String),
+}
+
+enum CallPath {
+    Named(Vec<String>),
+    Trait(Box<ast::TraitMethodPath>),
+    Bound {
+        path: Vec<String>,
+        receiver: Box<Type>,
+    },
+    Witness(String),
+    Dot {
+        method: String,
+        receiver: Box<Type>,
+    },
+    Iteration {
+        step: iteration::Step,
+        receiver: Box<Type>,
+    },
+    Inherent {
+        method: String,
+        receiver: Box<Type>,
+    },
+    Existential {
+        trait_id: usize,
+        receiver: String,
+        method: String,
+    },
+}
+
+impl CallPath {
+    fn lookup(&self, project: &Project, signatures: &[Signature], caller: usize) -> Option<usize> {
+        let entry = &project.functions[caller];
+        let module = entry.module;
+        match self {
+            Self::Named(path) => project.lookup_function(module, path).ok(),
+            Self::Trait(path) => project.lookup_explicit_trait_method(module, path).ok(),
+            Self::Bound { path, receiver } => {
+                let template = project.lookup_bound_function(module, path)?;
+                bound_call_target(project, signatures, caller, template, receiver).ok()?
+            }
+            Self::Witness(method) => entry
+                .bound_instance
+                .as_ref()?
+                .methods
+                .get(method)
+                .copied()
+                .filter(|&id| project.method_denial(module, id).is_none()),
+            Self::Dot { method, receiver } => {
+                if !matches!(
+                    variant_methods::inherent_target(project, signatures, module, receiver, method),
+                    Ok(None)
+                ) {
+                    return None;
+                }
+                dot_call_target(project, signatures, caller, receiver, method).ok()?
+            }
+            Self::Iteration { step, receiver } => {
+                iteration::call_target(project, signatures, caller, receiver, *step).ok()?
+            }
+            Self::Inherent { method, receiver } => {
+                variant_methods::inherent_target(project, signatures, module, receiver, method)
+                    .ok()??
+                    .id
+                    .into()
+            }
+            Self::Existential {
+                trait_id,
+                receiver,
+                method,
+            } => project
+                .lookup_existential_method(module, *trait_id, receiver, method)
+                .ok(),
+        }
+    }
+}
+
+struct CachedCall {
+    path: CallPath,
+    id: usize,
+    params: Vec<Type>,
+    type_params: usize,
+    foreign: Option<ForeignSignature>,
+    result: Type,
+    allocation: AllocationEffect,
+}
+
+pub fn lower(project: &Project) -> (Vec<Signature>, Vec<Function>, Vec<Diagnostic>) {
+    let (signatures, functions, diagnostics, _) =
+        lower_cached(project, &mut TypeCache::default(), false);
+    (
+        signatures,
+        functions.into_iter().map(Arc::unwrap_or_clone).collect(),
+        diagnostics,
+    )
+}
+
+/// Layouts for source records whose C representation passed semantic checks.
+pub fn c_layouts(project: &Project) -> BTreeMap<(usize, String), ffi::CLayout> {
+    record_types(project, &mut Vec::new())
+        .into_iter()
+        .zip(&project.records)
+        .filter_map(|(ty, entry)| {
+            let Type::Record(record) = ty else {
+                return None;
+            };
+            Some((
+                (entry.module, entry.declaration.name.clone()),
+                record.c_layout.clone()?,
+            ))
+        })
+        .collect()
+}
+
+pub(crate) fn lower_cached(
+    project: &Project,
+    cache: &mut TypeCache,
+    retain: bool,
+) -> (Vec<Signature>, Vec<Arc<Function>>, Vec<Diagnostic>, usize) {
+    if cache.c_abi != project.c_abi {
+        *cache = TypeCache {
+            c_abi: project.c_abi,
+            ..TypeCache::default()
+        };
+    }
+    let mut errors = Vec::new();
+    let records = record_types(project, &mut errors);
+    for (module, _, ty) in &project.type_aliases {
+        resolved_type(
+            ty,
+            &mut errors,
+            project,
+            *module,
+            &records,
+            &[],
+            &mut BTreeMap::new(),
+        );
+    }
+    if !project.statics.is_empty() {
+        let definitions = statics::definitions(project, &records, &mut errors);
+        let _ = project.typed_statics.set(definitions);
+    }
+    let has_mutable_statics = project.statics.iter().any(|item| item.declaration.mutable);
+    for template in project
+        .bound_functions
+        .iter()
+        .filter(|template| template.instances.is_empty())
+    {
+        let f = &template.function;
+        let mut dependencies = BTreeMap::new();
+        for ty in f.params.iter().map(|param| &param.ty).chain(f.ret.as_ref()) {
+            resolved_type(
+                ty,
+                &mut errors,
+                project,
+                template.module,
+                &records,
+                &f.generics,
+                &mut dependencies,
+            );
+        }
+    }
+    let mut foreign_symbols = BTreeMap::new();
+    let mut signatures: Vec<_> = project
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, entry)| {
+            let f = &entry.function;
+            if f.async_contract.is_some() {
+                errors.push(Diagnostic::error(
+                    "HUE-A001",
+                    "This async declaration could not be lowered",
+                    f.header,
+                ));
+            }
+            let bound_receiver = entry.bound_instance.as_ref().map(|instance| {
+                resolved_type(
+                    &instance.receiver,
+                    &mut errors,
+                    project,
+                    instance.receiver_module,
+                    &records,
+                    &[],
+                    &mut BTreeMap::new(),
+                )
+            });
+            let function_type = |ty: &ast::Type, errors: &mut Vec<Diagnostic>| {
+                let resolved = resolved_type(
+                    ty,
+                    errors,
+                    project,
+                    entry.module,
+                    &records,
+                    &f.generics,
+                    &mut BTreeMap::new(),
+                );
+                substitute_bound_receiver(resolved, bound_receiver.as_ref())
+            };
+            if !f.ensures.is_empty()
+                && let Some(parameter) = f.params.iter().find(|p| p.name == "result")
+            {
+                errors.push(Diagnostic::error(
+                    "HUE-T012",
+                    "postconditions reserve result for the returned value; rename this parameter",
+                    parameter.span,
+                ));
+            }
+            let mut names = BTreeSet::new();
+            for name in &f.generics {
+                if bound_receiver.is_none() && !f.copy_generics.contains(name) {
+                    errors.push(Diagnostic::error(
+                        "HUE-T015",
+                        format!("type parameter '{name}' needs a Copy bound in this frontend"),
+                        f.header,
+                    ));
+                }
+                if !names.insert(name)
+                    || crate::traits::is_named_concrete(name)
+                    || matches!(name.as_str(), "Option" | "Self")
+                {
+                    errors.push(Diagnostic::error(
+                        "HUE-T015",
+                        format!("duplicate or reserved type parameter '{name}'"),
+                        f.header,
+                    ));
+                }
+            }
+            let mut signature = Signature {
+                name: f.name.clone(),
+                foreign: None,
+                ffi: None,
+                type_params: if bound_receiver.is_some() {
+                    0
+                } else {
+                    f.generics.len()
+                },
+                allocation: entry.trait_allocation.unwrap_or(f.allocation),
+                body_allocation: f.allocation,
+                declaration: f.header,
+                params: f
+                    .params
+                    .iter()
+                    .map(|p| Local {
+                        name: p.name.clone(),
+                        ty: function_type(&p.ty, &mut errors),
+                        mutable: p.mutable,
+                        span: p.span,
+                    })
+                    .collect(),
+                ret: f
+                    .ret
+                    .as_ref()
+                    .map_or(Type::Unit, |ty| function_type(ty, &mut errors)),
+                span: f.body.span,
+                requires: Vec::new(),
+                inferred_requirement: false,
+                inferred_origins: Vec::new(),
+                call_write_footprint: None,
+                permission_frame: None,
+                call_permissions: None,
+                call_memory: None,
+                dispatch_ready: false,
+                static_effects: None,
+                starts_program: has_mutable_statics && project.is_runtime_entry(entry),
+                mutable_statics: has_mutable_statics,
+                ensures: Vec::new(),
+                declared_ensures: entry
+                    .trait_ensures
+                    .or_else(|| entry.bound_instance.as_ref().map(|_| f.ensures.len())),
+            };
+            if signature.ret.contains_data_array() {
+                errors.push(data_stack_position(signature.declaration));
+            }
+            for parameter in &signature.params {
+                if parameter.ty.contains_data_array() {
+                    errors.push(data_stack_position(parameter.span));
+                }
+            }
+            if let Some(interface) = &f.ffi {
+                let symbol = interface.symbol.as_deref().unwrap_or(&f.name);
+                if !valid_ffi_symbol(symbol) {
+                    errors.push(Diagnostic::error(
+                        "HUE-F019",
+                        "FFI symbols must be ASCII C identifiers",
+                        f.header,
+                    ));
+                }
+                let library = interface.library.as_ref().and_then(|source| {
+                    let library = ffi::FfiLibrary::parse(source, project.c_abi);
+                    if library.is_none() {
+                        let mut error = Diagnostic::error(
+                            "HUE-F019",
+                            format!("Unsupported FFI library name '{source}' for this target"),
+                            f.header,
+                        );
+                        error.help.push("Use a linker library name or a supported target library basename. Configure search paths in the package or at build time.".into());
+                        errors.push(error);
+                    }
+                    library
+                });
+                if (f.foreign.is_some() || interface.export)
+                    && !project.is_generated_c_function(id)
+                    && let Some(previous) = foreign_symbols.insert(symbol, f.header)
+                {
+                    let mut diagnostic = Diagnostic::error(
+                        "HUE-F001",
+                        format!("FFI symbol '{symbol}' has more than one declaration"),
+                        f.header,
+                    );
+                    diagnostic.related.push(Related {
+                        span: previous,
+                        message: "Other declaration here".into(),
+                    });
+                    diagnostic.help.push("Declare the native symbol in one module and import it where needed.".into());
+                    errors.push(diagnostic);
+                }
+                signature.ffi = Some(Box::new(ffi::FfiInterface {
+                    symbol: symbol.into(),
+                    library,
+                    abi: interface.abi,
+                    export: interface.export,
+                    trusted_caller: interface.trusted_caller,
+                }));
+                if f.foreign.is_none() {
+                    check_ffi_definition(f, &signature, &mut errors);
+                }
+            }
+            if let Some(external) = &f.foreign {
+                signature.foreign = Some(check_foreign_declaration(
+                    f,
+                    external,
+                    &signature,
+                    project.c_abi,
+                    &mut errors,
+                ));
+            }
+            if !matches!(&signature.ret, Type::TraitInline(_) if f.foreign.is_none() && f.generics.is_empty()) {
+                existential::unsupported_position(
+                    &signature.ret,
+                    "as a function result",
+                    signature.declaration,
+                    &mut errors,
+                );
+            }
+            for parameter in &signature.params {
+                if matches!(&parameter.ty, Type::HeapArray(item) if item.contains_trait_handle()) {
+                    existential::unsupported_position(
+                        &parameter.ty,
+                        "as a growable array parameter; pass a read-only slice of trait references",
+                        parameter.span,
+                        &mut errors,
+                    );
+                } else if matches!(parameter.ty, Type::TraitOwner(_)) {
+                    existential::unsupported_position(
+                        &parameter.ty,
+                        "as an owning function parameter; pass a read-only trait reference",
+                        parameter.span,
+                        &mut errors,
+                    );
+                } else if f.foreign.is_some() || !f.generics.is_empty() {
+                    existential::unsupported_position(
+                        &parameter.ty,
+                        "in a foreign or generic signature",
+                        parameter.span,
+                        &mut errors,
+                    );
+                } else if matches!(&parameter.ty, Type::Inline(..)) {
+                    existential::unsupported_position(
+                        &parameter.ty,
+                        "as a by-value array parameter; borrow the array as a slice",
+                        parameter.span,
+                        &mut errors,
+                    );
+                }
+            }
+            signature
+        })
+        .collect();
+    validate_c_headers(project, &signatures, &records, &mut errors);
+    contracts::validate(project, &signatures, &records, &mut errors);
+    let contracts: Vec<_> = project
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, entry)| {
+            let mut cx = Lower::new(project, &signatures, &records, id, &mut errors);
+            let requires = entry
+                .function
+                .requires
+                .iter()
+                .map(|e| cx.predicate(e))
+                .collect();
+            cx.result_visible = entry.function.kind != ast::FunctionKind::Lemma;
+            let ensures = entry
+                .function
+                .ensures
+                .iter()
+                .map(|e| cx.predicate(e))
+                .collect();
+            let trusted_c = signatures[id].foreign.is_some_and(|foreign| {
+                matches!(foreign.trust, Some(ForeignTrust::Declared { .. }))
+            });
+            let permission_frame = entry.function.permissions.as_deref().map(|clause| {
+                Box::new(frames::lower_permissions(
+                    project,
+                    entry.module,
+                    &signatures[id].params,
+                    clause,
+                    trusted_c,
+                    &mut errors,
+                ))
+            });
+            if trusted_c {
+                if let Some(frame) = &permission_frame {
+                    check_c_frame(&signatures[id].params, frame, &mut errors);
+                    if frame.allocates
+                        != (signatures[id].allocation == AllocationEffect::MayAllocate)
+                    {
+                        errors.push(Diagnostic::error(
+                            "HUE-F008",
+                            "An allocating C declaration needs @fn and the Alloc effect",
+                            entry.span,
+                        ));
+                    }
+                } else {
+                    errors.push(missing_foreign_effects(entry.span));
+                }
+            }
+            (requires, ensures, permission_frame)
+        })
+        .collect();
+    for (signature, (requires, ensures, permission_frame)) in signatures.iter_mut().zip(contracts) {
+        signature.requires = requires;
+        signature.ensures = ensures;
+        signature.permission_frame = permission_frame;
+    }
+    validate_c_handles(&signatures, &mut errors);
+    let mut hits = 0;
+    cache.bodies.retain(|id, _| *id < project.functions.len());
+    let signatures_valid = errors.is_empty();
+    let functions: Vec<_> = project
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(id, entry)| {
+            if signatures_valid
+                && let Some(body) = cache.bodies.get(&id)
+                && body.ast == entry.function
+                && body.module_allocator == project.module_allocator_mode(entry.module)
+                && body.allocator_refs.iter().all(|(path, mode)| {
+                    project.allocator_mode(entry.module, path) == Some(*mode)
+                        && (*mode != ir::AllocatorMode::Heap
+                            || project.target == crate::resolve::TargetKind::Hosted)
+                })
+                && body.ir.signature == signatures[id]
+                && body.ir.trait_contract == entry.trait_contract
+                && body.witness == entry.bound_instance
+                && body
+                    .restricted_fields
+                    .iter()
+                    .all(|&(from, owner, visibility)| project.visible(from, owner, visibility))
+                && body.types.iter().all(|(path, previous)| {
+                    lookup_type(
+                        project,
+                        entry.module,
+                        path,
+                        0,
+                        &mut |id, _| records[id].clone(),
+                        &mut Vec::new(),
+                    )
+                    .as_ref()
+                        == Some(previous)
+                })
+                && body.c_constants.iter().all(|((module, path), previous)| {
+                    project.lookup_c_constant(*module, path) == Some(*previous)
+                })
+                && body.static_refs.iter().all(|((module, path), previous)| {
+                    project
+                        .lookup_static(*module, path)
+                        .and_then(|id| project.typed_statics.get()?[id].as_ref())
+                        == Some(previous)
+                })
+                && body
+                    .variants
+                    .iter()
+                    .all(|((module, path), (record, tag, ty))| {
+                        project.lookup_variant(*module, path) == Some((*record, *tag))
+                            && records.get(*record) == Some(ty)
+                    })
+                && body.callees.iter().all(|call| {
+                    call.path.lookup(project, &signatures, id) == Some(call.id)
+                        && signatures[call.id].type_params == call.type_params
+                        && signatures[call.id].foreign == call.foreign
+                        && signatures[call.id].ret == call.result
+                        && signatures[call.id].allocation == call.allocation
+                        && signatures[call.id]
+                            .params
+                            .iter()
+                            .map(|p| &p.ty)
+                            .eq(&call.params)
+                })
+            {
+                hits += 1;
+                return Arc::clone(&body.ir);
+            }
+            let errors_before = errors.len();
+            let mut cx = Lower::new(project, &signatures, &records, id, &mut errors);
+            if let Some(cost) = entry.function.cost.as_deref() {
+                cx.iteration_cost =
+                    resources::IterationCost::start(cost, &signatures[id].params, cx.errors);
+            }
+            let ret = signatures[id].ret.clone();
+            cx.enter();
+            if entry.function.foreign.is_some() {
+                cx.end(T::Unreachable);
+            } else {
+                cx.statements(&entry.function.body);
+            }
+            if cx.current.is_some() {
+                let span = entry.function.body.span;
+                let value = if let Some(tail) = &entry.function.body.tail {
+                    cx.value(tail, Some(&ret))
+                } else {
+                    if ret != Type::Unit && ret != Type::Error {
+                        cx.error(
+                            "HUE-T009",
+                            "function can finish without returning a value",
+                            span,
+                        );
+                    }
+                    ex(K::Unit, Type::Unit, span)
+                };
+                cx.return_value(value, span);
+            } else if let Some(tail) = &entry.function.body.tail {
+                cx.in_unreachable(|cx| {
+                    let value = cx.value(tail, Some(&ret));
+                    cx.emit(I::Eval(value), tail.span);
+                });
+            }
+            let callees = || {
+                cx.callees
+                    .into_iter()
+                    .map(|(path, callee)| (CallPath::Named(path), callee))
+                    .chain(
+                        cx.explicit_trait_callees
+                            .into_iter()
+                            .map(|(path, callee)| (CallPath::Trait(Box::new(path)), callee)),
+                    )
+                    .chain(cx.scoped_callees)
+                    .map(|(path, callee)| {
+                        let signature = &signatures[callee];
+                        CachedCall {
+                            path,
+                            id: callee,
+                            params: signature.params.iter().map(|p| p.ty.clone()).collect(),
+                            result: signature.ret.clone(),
+                            type_params: signature.type_params,
+                            foreign: signature.foreign,
+                            allocation: signature.allocation,
+                        }
+                    })
+                    .collect()
+            };
+            let type_refs = cx.type_refs;
+            let c_constants = cx.c_constants;
+            let static_refs = cx.static_refs;
+            let variants = cx.variants;
+            let restricted_fields = cx.restricted_fields;
+            let used_proof_call = cx.used_proof_call;
+            let iteration_bound = cx
+                .iteration_cost
+                .and_then(|cost| cost.verify(cx.errors))
+                .map(Box::new);
+            let mut function = Function {
+                id,
+                signature: signatures[id].clone(),
+                locals: cx.locals,
+                blocks: cx.blocks,
+                trait_contract: entry.trait_contract,
+                effects: ir::Effects::default(),
+                callees: Vec::new(),
+                address_taken: Vec::new(),
+                has_staging: false,
+                iteration_bound,
+            };
+            function.summarize();
+            let function = Arc::new(function);
+            if retain
+                && signatures_valid
+                && cx.errors.len() == errors_before
+                && !used_proof_call
+                && !cx.used_variant_dispatch
+            {
+                cache.bodies.insert(
+                    id,
+                    CachedBody {
+                        ast: entry.function.clone(),
+                        ir: Arc::clone(&function),
+                        module_allocator: project.module_allocator_mode(entry.module),
+                        allocator_refs: cx.allocator_refs,
+                        witness: entry.bound_instance.clone(),
+                        callees: callees(),
+                        types: type_refs,
+                        c_constants,
+                        static_refs,
+                        variants,
+                        restricted_fields,
+                    },
+                );
+            } else {
+                cache.bodies.remove(&id);
+            }
+            function
+        })
+        .collect();
+    if has_mutable_statics
+        && let Some(entry) = signatures
+            .iter()
+            .position(|signature| signature.starts_program)
+    {
+        for function in &functions {
+            if function.callees.contains(&entry) {
+                errors.push(Diagnostic::error("HUE-T045", "A program entry with mutable statics cannot be called or used as a function value", function.signature.span));
+            }
+        }
+    }
+    let functions = if errors.is_empty() {
+        let mut transient;
+        let staged = if retain {
+            &mut cache.staged
+        } else {
+            transient = Default::default();
+            &mut transient
+        };
+        crate::verify::fold_staged(functions, &signatures, staged, &mut errors)
+    } else {
+        functions
+    };
+    (signatures, functions, errors, hits)
+}
+
+pub(crate) fn record_types(project: &Project, errors: &mut Vec<Diagnostic>) -> Vec<Type> {
+    let mut layouts = vec![None; project.records.len()];
+    for id in 0..layouts.len() {
+        record_type(project, &mut layouts, id, 0, errors);
+    }
+    layouts.into_iter().map(Option::unwrap).collect()
+}
+
+fn record_type(
+    project: &Project,
+    layouts: &mut [Option<Type>],
+    id: usize,
+    depth: usize,
+    errors: &mut Vec<Diagnostic>,
+) -> Type {
+    let entry = &project.records[id];
+    if depth == 32 {
+        errors.push(Diagnostic::error(
+            "HUE-T016",
+            "record layout exceeds the dependency depth limit",
+            entry.span,
+        ));
+        return Type::Error;
+    }
+    if let Some(ty) = &layouts[id] {
+        if *ty == Type::Error {
+            errors.push(Diagnostic::error(
+                "HUE-T016",
+                "type layout contains a recursive or invalid dependency; break an inline cycle with an arena index",
+                entry.span,
+            ));
+        }
+        return ty.clone();
+    }
+    // An in-progress slot rejects every recursive layout, including pointer cycles.
+    layouts[id] = Some(Type::Error);
+    let declaration = &entry.declaration;
+    let enum_payloads = project.enums.get(&id).map(|variants| {
+        let mut payload = 1;
+        variants
+            .iter()
+            .map(|variant| {
+                (!variant.fields.is_empty()).then(|| {
+                    let field = payload;
+                    payload += 1;
+                    field
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    let enum_variant = project.variant_records.get(&id).map(|&(parent, tag)| {
+        (
+            format!(
+                "{}::{}",
+                project.qualified_module(entry.module),
+                project.records[parent].declaration.name
+            ),
+            tag,
+        )
+    });
+    if crate::traits::is_named_concrete(&declaration.name)
+        || matches!(declaration.name.as_str(), "Option" | "Self")
+    {
+        errors.push(Diagnostic::error(
+            "HUE-T016",
+            "record name is reserved by a built-in type",
+            entry.span,
+        ));
+        return Type::Error;
+    }
+    if !declaration.generics.is_empty() && enum_payloads.is_none() && enum_variant.is_none()
+        || declaration.capacity_param.is_some()
+        || declaration.fields.is_empty()
+    {
+        errors.push(Diagnostic::error(
+            "HUE-T016",
+            "records currently require named fields and no generic parameters",
+            entry.span,
+        ));
+        return Type::Error;
+    }
+    let mut names = BTreeSet::new();
+    if !crate::reflection::validate_serialization(declaration, errors) {
+        return Type::Error;
+    }
+    let mut fields = Vec::with_capacity(declaration.fields.len());
+    let mut cost = 0usize;
+    for field in &declaration.fields {
+        if !names.insert(&field.name) {
+            errors.push(Diagnostic::error(
+                "HUE-T016",
+                format!("duplicate record field '{}'", field.name),
+                field.span,
+            ));
+            return Type::Error;
+        }
+        let ty = type_of(
+            &field.ty,
+            errors,
+            false,
+            project.c_abi,
+            &mut |path, errors| {
+                if let [name] = path
+                    && let Some(index) = declaration.generics.iter().position(|param| param == name)
+                {
+                    return Some(TypeDependency::Parameter(index));
+                }
+                lookup_type(
+                    project,
+                    entry.module,
+                    path,
+                    0,
+                    &mut |dependency, errors| {
+                        record_type(project, layouts, dependency, depth + 1, errors)
+                    },
+                    errors,
+                )
+            },
+        );
+        if ty == Type::Error {
+            return Type::Error;
+        }
+        if enum_variant.is_some() && adts::uninhabited_product(&ty) {
+            errors.push(Diagnostic::error(
+                "HUE-T016",
+                "this variant has an uninhabited payload; omit the variant or use an inhabitable payload type",
+                field.span,
+            ));
+            return Type::Error;
+        }
+        if enum_variant.is_some() && !enum_copy_payload(&ty) {
+            errors.push(Diagnostic::error(
+                "HUE-T016",
+                "enum payloads currently require self-contained Copy data; use an index into owned storage for this payload",
+                field.span,
+            ));
+            return Type::Error;
+        }
+        if ty.contains_data_array() {
+            errors.push(data_stack_position(field.span));
+            return Type::Error;
+        }
+        if existential::unsupported_position(&ty, "inside a record", field.span, errors) {
+            return Type::Error;
+        }
+        cost = cost.saturating_add(record_cost(&ty));
+        if cost > 256 {
+            errors.push(Diagnostic::error(
+                "HUE-T016",
+                "record layout exceeds the projected field budget",
+                field.span,
+            ));
+            return Type::Error;
+        }
+        fields.push(ir::RecordField {
+            name: field.name.clone(),
+            ty,
+            visibility: field.visibility,
+        });
+    }
+    let c_layout = if declaration.c_layout {
+        match ffi::record_layout(&fields) {
+            Some(layout) => Some(layout),
+            None => {
+                let mut error = Diagnostic::error(
+                    "HUE-F002",
+                    "struct has a field without C layout or exceeds the target layout limit",
+                    entry.span,
+                );
+                // If only total layout arithmetic overflowed, no individual
+                // field is known to be responsible.
+                if let Some((index, field)) = fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| ffi::type_layout(&f.ty).is_none())
+                {
+                    let name = if declaration.name.starts_with("HueLayout_") {
+                        "CLayout"
+                    } else {
+                        &declaration.name
+                    };
+                    explain_ffi_value(
+                        &mut error,
+                        format!("{name}.{}", field.name),
+                        &field.ty,
+                        FfiUse::Field,
+                    );
+                    error.related.push(Related {
+                        span: declaration.fields[index].span,
+                        message: "field without a supported C layout".into(),
+                    });
+                }
+                errors.push(error);
+                return Type::Error;
+            }
+        }
+    } else {
+        None
+    };
+    let scheduled_task = declaration
+        .name
+        .starts_with(crate::resolve::SCHEDULED_TASK_PREFIX);
+    let private_layout = if declaration.c_layout {
+        None
+    } else if enum_payloads.is_some() {
+        crate::layout::sum(&fields)
+    } else if fields.iter().all(|field| {
+        field.ty.is_copy()
+            || scheduled_task && matches!(&field.ty, Type::Record(child) if child.scheduled_task)
+    }) {
+        crate::layout::record(&fields, u64::from(declaration.minimum_align.unwrap_or(1)))
+    } else {
+        None
+    };
+    if declaration.minimum_align.is_some() && private_layout.is_none() {
+        errors.push(Diagnostic::error(
+            "HUE-T044",
+            "Explicit alignment needs a concrete Copy record with native layout",
+            entry.span,
+        ));
+        return Type::Error;
+    }
+    let ty = Type::Record(Arc::new(ir::Record::new(ir::RecordDefinition {
+        c_layout,
+        private_layout,
+        minimum_align: declaration.minimum_align,
+        module: entry.module,
+        name: format!(
+            "{}::{}",
+            project.qualified_module(entry.module),
+            declaration.name
+        ),
+        fields,
+        unit_enum: enum_payloads
+            .as_ref()
+            .is_some_and(|payloads| payloads.iter().all(Option::is_none)),
+        enum_payloads,
+        enum_variant,
+        enum_args: (0..declaration.generics.len())
+            .map(Type::TypeParam)
+            .collect(),
+        tuple: false,
+        scheduled_task,
+        cost,
+    })));
+    layouts[id] = Some(ty.clone());
+    ty
+}
+
+fn enum_copy_payload(ty: &Type) -> bool {
+    match ty {
+        Type::CFloat(_) | Type::TypeParam(_) => true,
+        Type::Record(record) => record
+            .fields
+            .iter()
+            .all(|field| enum_copy_payload(&field.ty)),
+        Type::Inline(inner, _) | Type::Option(inner) => enum_copy_payload(inner),
+        ty => slot_payload(ty),
+    }
+}
+
+fn record_cost(ty: &Type) -> usize {
+    match ty {
+        Type::Record(record) => record.cost + 1,
+        Type::Inline(inner, _)
+        | Type::SlotMap(inner, _)
+        | Type::Shared(inner, _)
+        | Type::Watch(inner, _)
+        | Type::HeapArray(inner)
+        | Type::Slice(inner)
+        | Type::Owner(inner)
+        | Type::Option(inner)
+        | Type::Ptr { inner, .. } => record_cost(inner),
+        _ => 1,
+    }
+}
+
+fn resolved_type(
+    ty: &ast::Type,
+    errors: &mut Vec<Diagnostic>,
+    project: &Project,
+    module: usize,
+    layouts: &[Type],
+    params: &[String],
+    dependencies: &mut BTreeMap<Vec<String>, TypeDependency>,
+) -> Type {
+    type_of(ty, errors, false, project.c_abi, &mut |path, errors| {
+        if let [name] = path
+            && let Some(index) = params.iter().position(|param| param == name)
+        {
+            return Some(TypeDependency::Parameter(index));
+        }
+        let resolved = lookup_type(
+            project,
+            module,
+            path,
+            0,
+            &mut |id, _| layouts[id].clone(),
+            errors,
+        )?;
+        dependencies.insert(path.to_vec(), resolved.clone());
+        Some(resolved)
+    })
+}
+
+fn lookup_type(
+    project: &Project,
+    module: usize,
+    path: &[String],
+    depth: usize,
+    record: &mut impl FnMut(usize, &mut Vec<Diagnostic>) -> Type,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<TypeDependency> {
+    if let Ok(id) = project.lookup_record(module, path) {
+        return Some(TypeDependency::Record(record(id, errors)));
+    }
+    if let Some((owner, target)) = project.lookup_alias(module, path) {
+        if depth >= 128 {
+            errors.push(Diagnostic::error(
+                "HUE-T016",
+                "type alias cycle or dependency chain exceeds the checker limit",
+                target.span,
+            ));
+            return Some(TypeDependency::CAlias(Type::Error));
+        }
+        let ty = if let ast::TypeKind::COpaque { tag, header } = &target.kind {
+            Type::COpaque {
+                tag: tag.clone(),
+                header: header.clone(),
+                file: target.span.file,
+            }
+        } else {
+            type_of(target, errors, false, project.c_abi, &mut |path, errors| {
+                lookup_type(project, owner, path, depth + 1, record, errors)
+            })
+        };
+        return Some(TypeDependency::CAlias(ty));
+    }
+    project
+        .lookup_standard(module, path)
+        .map(TypeDependency::Standard)
+        .or_else(|| {
+            let id = project.lookup_existential_trait(module, path)?;
+            Some(TypeDependency::Trait(existential::Interface::new(
+                project, id,
+            )))
+        })
+        .or_else(|| {
+            project
+                .path_denial(module, path)
+                .map(TypeDependency::Denied)
+        })
+}
+
+fn validate_c_headers(
+    project: &Project,
+    signatures: &[Signature],
+    records: &[Type],
+    errors: &mut Vec<Diagnostic>,
+) {
+    let resolve = |module, ty: &ast::Type, errors: &mut Vec<Diagnostic>| {
+        resolved_type(
+            ty,
+            errors,
+            project,
+            module,
+            records,
+            &[],
+            &mut BTreeMap::new(),
+        )
+    };
+    for (&id, headers) in &project.c_header_functions {
+        let signature = &signatures[id];
+        let module = project.functions[id].module;
+        for header in headers {
+            let result = header
+                .declaration
+                .ret
+                .as_ref()
+                .map_or(Type::Unit, |ty| resolve(module, ty, errors));
+            let params = header
+                .declaration
+                .params
+                .iter()
+                .map(|p| resolve(module, &p.ty, errors))
+                .collect::<Vec<_>>();
+            let compatible = |hue: &Type, c: &Type| match (hue, c) {
+                (
+                    Type::Ptr {
+                        inner: a,
+                        mutable: x,
+                    },
+                    Type::RawPtr {
+                        inner: b,
+                        mutable: y,
+                    },
+                ) => a == b && x == y,
+                (a, b) => a == b,
+            };
+            if !compatible(&signature.ret, &result)
+                || signature.params.len() != params.len()
+                || !signature
+                    .params
+                    .iter()
+                    .zip(&params)
+                    .all(|(hue, c)| compatible(&hue.ty, c))
+            {
+                let mut diagnostic = Diagnostic::error(
+                    "HUE-F010",
+                    format!(
+                        "Hue declaration of '{}' does not match its C header signature",
+                        signature.name
+                    ),
+                    signature.declaration,
+                );
+                diagnostic.known.push(format!(
+                    "C header ({}) -> {result}",
+                    params
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                diagnostic.related.push(Related {
+                    span: header.origin,
+                    message: "C declaration here".into(),
+                });
+                diagnostic.help.push("Match the C argument count, widths, signedness, return type and pointer permissions.".into());
+                errors.push(diagnostic);
+            }
+        }
+    }
+    for (&id, headers) in &project.c_header_records {
+        let Type::Record(record) = &records[id] else {
+            continue;
+        };
+        for header in headers {
+            let fields = &header.declaration.fields;
+            let mismatch = record.fields.iter().zip(fields).find(|(hue, c)| {
+                hue.name != c.name || hue.ty != resolve(record.module, &c.ty, errors)
+            });
+            if record.c_layout.is_none()
+                || fields.len() != record.fields.len()
+                || mismatch.is_some()
+            {
+                let field =
+                    mismatch.map_or(String::new(), |(_, c)| format!(" at field '{}'", c.name));
+                let mut diagnostic = Diagnostic::error(
+                    "HUE-F010",
+                    format!(
+                        "Hue record '{}' does not match its C header layout{field}",
+                        header.declaration.name
+                    ),
+                    project.records[id].span,
+                );
+                diagnostic.related.push(Related {
+                    span: header.origin,
+                    message: "C record defined here".into(),
+                });
+                diagnostic.help.push("Use the imported record or match its field order and exact types with #abi[C].".into());
+                errors.push(diagnostic);
+            }
+        }
+    }
+}
+
+fn substitute_bound_receiver(ty: Type, receiver: Option<&Type>) -> Type {
+    match receiver {
+        Some(receiver) => {
+            generics::substitute(&ty, &|index| (index == 0).then(|| receiver.clone()))
+                .expect("trait-bound functions have one type parameter")
+        }
+        None => ty,
+    }
+}
+
+fn named_receiver_key(receiver: &Type) -> Option<Cow<'_, str>> {
+    let receiver = match receiver {
+        Type::Ptr { inner, .. } => inner.as_ref(),
+        other => other,
+    };
+    match receiver {
+        Type::Record(record) if !record.enum_args.is_empty() => {
+            crate::traits::typed_type_key(receiver).map(Cow::Owned)
+        }
+        Type::Record(record) => Some(Cow::Borrowed(record.name.as_str())),
+        Type::Int(_) => Some(Cow::Owned(receiver.to_string())),
+        Type::Bool => Some(Cow::Borrowed("bool")),
+        Type::Char => Some(Cow::Borrowed("char")),
+        Type::Str => Some(Cow::Borrowed("str")),
+        _ => None,
+    }
+}
+
+fn dot_call_target(
+    project: &Project,
+    signatures: &[Signature],
+    caller: usize,
+    receiver: &Type,
+    method: &str,
+) -> Result<Option<usize>, TraitLookupError> {
+    if method == "len" && text_view(receiver) {
+        return Ok(None);
+    }
+    let Some(key) = named_receiver_key(receiver) else {
+        return Ok(None);
+    };
+    let module = project.functions[caller].module;
+    project.lookup_dot_method(module, &key, None, method, |id| {
+        signatures[id]
+            .params
+            .first()
+            .is_some_and(|param| &param.ty == receiver)
+    })
+}
+
+fn bound_call_target(
+    project: &Project,
+    signatures: &[Signature],
+    caller: usize,
+    template: &BoundFunction,
+    receiver: &Type,
+) -> Result<Option<usize>, TraitLookupError> {
+    let element = bound_view_element(receiver);
+    let Some(instances) = named_receiver_key(element.unwrap_or(receiver))
+        .and_then(|key| template.instances.get(key.as_ref()))
+    else {
+        return Ok(None);
+    };
+    let caller = &project.functions[caller];
+    project.choose_bound_instance(
+        caller.module,
+        instances
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let parameter = &signatures[id].params[0].ty;
+                parameter == receiver || matches!(parameter,
+                    Type::Ptr { mutable: false, inner }
+                    if matches!(inner.as_ref(), Type::Slice(item) if element == Some(item.as_ref())))
+            }),
+        caller
+            .bound_instance
+            .as_ref()
+            .map(|instance| instance.implementation),
+    )
+}
+
+fn bound_view_element(ty: &Type) -> Option<&Type> {
+    let Type::Ptr { inner, .. } = ty else {
+        return None;
+    };
+    match inner.as_ref() {
+        Type::Slice(element) | Type::Inline(element, _) => Some(element),
+        _ => None,
+    }
+}
+
+fn slot_payload(ty: &Type) -> bool {
+    match ty {
+        Type::Int(_) | Type::Bool | Type::Char | Type::Unit | Type::SlotKey => true,
+        Type::Inline(inner, _) | Type::Option(inner) => slot_payload(inner),
+        Type::Record(record) => record.fields.iter().all(|field| slot_payload(&field.ty)),
+        _ => false,
+    }
+}
+
+// No shared handles or user pointers may be stored in this subset. This
+// keeps payload cleanup deterministic and rules out count-retaining cycles.
+fn shared_payload(ty: &Type) -> bool {
+    match ty {
+        Type::Int(_) | Type::Bool | Type::Char | Type::Unit | Type::Str | Type::TypeParam(_) => {
+            true
+        }
+        Type::Inline(inner, _)
+        | Type::HeapArray(inner)
+        | Type::Owner(inner)
+        | Type::Option(inner) => shared_payload(inner),
+        Type::Record(record) => record.fields.iter().all(|field| shared_payload(&field.ty)),
+        _ => false,
+    }
+}
+
+fn valid_ffi_symbol(symbol: &str) -> bool {
+    let mut bytes = symbol.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+#[derive(Clone, Copy)]
+enum FfiUse {
+    Field,
+    Incoming,
+    Outgoing,
+}
+
+/// Follow only proven layout failures. In particular, the fields of an
+/// ordinary Hue record do not tell us what its C representation would be.
+fn explain_ffi_value(error: &mut Diagnostic, mut path: String, mut ty: &Type, site: FfiUse) {
+    let incompatible = |t: &Type| match site {
+        FfiUse::Field => ffi::type_layout(t).is_none(),
+        FfiUse::Incoming | FfiUse::Outgoing => !ffi::c_copy_value(t),
+    };
+    loop {
+        match ty {
+            Type::Inline(inner, n) if *n > 0 && incompatible(inner) => {
+                path.push_str("[]");
+                ty = inner;
+            }
+            Type::Record(record) if record.c_layout.is_some() => {
+                let Some(field) = record.fields.iter().find(|f| incompatible(&f.ty)) else {
+                    break;
+                };
+                path.push('.');
+                path.push_str(&field.name);
+                ty = &field.ty;
+            }
+            _ => break,
+        }
+    }
+    if matches!(ty, Type::Error) {
+        return;
+    }
+    error
+        .reason
+        .push(format!("incompatible FFI value: {path} ({ty})"));
+    let help = match ty {
+        Type::Owner(_)
+        | Type::HeapArray(_)
+        | Type::Shared(..)
+        | Type::Watch(..)
+        | Type::TraitOwner(_) => {
+            "Keep ownership in Hue. Expose a handle with an explicit lifetime, or use a call-scoped view for a supported import."
+        }
+        Type::Ptr { .. } | Type::Slice(_) | Type::Str | Type::CStr => {
+            "Use a call-scoped view for a supported import, or pass a by-value copy or an explicit handle."
+        }
+        Type::RawPtr { .. } => {
+            "A raw address is not a by-value Copy field. Use an explicit handle, or pass a supported raw address as a separate parameter."
+        }
+        Type::Inline(_, 0) => "Use a positive fixed array length.",
+        _ => match site {
+            FfiUse::Field => {
+                "Use a C-layout field type or project a supported CRepr<T>::Repr and convert the value explicitly."
+            }
+            FfiUse::Incoming => {
+                error.help.push(format!(
+                    "If {ty} implements CRepr, use CRepr<{ty}>::Repr and call CRepr::<{ty}>::from_c(raw). Handle invalid input explicitly."
+                ));
+                return;
+            }
+            FfiUse::Outgoing => {
+                "Use a supported by-value type. For an explicit CRepr<T>::Repr boundary, call CRepr::<T>::to_c(value) before crossing it."
+            }
+        },
+    };
+    error.help.push(help.into());
+}
+
+fn check_ffi_definition(
+    function: &ast::Function,
+    signature: &Signature,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let interface = function.ffi.as_ref().expect("typed FFI definition");
+    if !function.generics.is_empty() || function.trait_bound.is_some() {
+        errors.push(Diagnostic::error(
+            "HUE-F019",
+            "Hue FFI definitions must be monomorphic and verified",
+            function.header,
+        ));
+    }
+    if interface.symbol.is_some() && !interface.export {
+        errors.push(Diagnostic::error(
+            "HUE-F019",
+            "A custom native symbol on a Hue definition requires export",
+            function.header,
+        ));
+    }
+    let by_value = |ty: &Type| {
+        ffi::c_scalar(ty)
+            || matches!(ty, Type::Error)
+            || matches!(ty, Type::Record(_)) && ffi::c_copy_value(ty)
+    };
+    for param in &signature.params {
+        if !by_value(&param.ty) && !ffi::c_raw_address(&param.ty) {
+            let mut error = Diagnostic::error(
+                "HUE-F002",
+                "Hue FFI parameters need a scalar, raw address, or C-layout Copy record",
+                param.span,
+            );
+            explain_ffi_value(
+                &mut error,
+                format!("parameter {}", param.name),
+                &param.ty,
+                FfiUse::Incoming,
+            );
+            errors.push(error);
+        }
+    }
+    if signature.ret != Type::Unit && !by_value(&signature.ret) {
+        let mut error = Diagnostic::error(
+            "HUE-F002",
+            "Hue FFI results need a scalar, C-layout Copy record, or void",
+            function.header,
+        );
+        explain_ffi_value(
+            &mut error,
+            "return".into(),
+            &signature.ret,
+            FfiUse::Outgoing,
+        );
+        errors.push(error);
+    }
+}
+
+fn check_foreign_declaration(
+    function: &ast::Function,
+    declaration: &ast::ForeignDeclaration,
+    signature: &Signature,
+    abi: CAbi,
+    errors: &mut Vec<Diagnostic>,
+) -> ForeignSignature {
+    if declaration.contract {
+        if !function.generics.is_empty() || declaration.trust.is_some() {
+            errors.push(Diagnostic::error(
+                "HUE-F001",
+                "Trusted FFI requires a monomorphic declaration with ordinary contracts",
+                function.header,
+            ));
+        }
+        for param in &signature.params {
+            if param.mutable || !ffi::c_argument(&param.ty) || matches!(param.ty, Type::Inline(..))
+            {
+                errors.push(Diagnostic::error(
+                    "HUE-F002",
+                    "Trusted FFI parameter has no supported ABI representation",
+                    param.span,
+                ));
+            }
+        }
+        if signature.ret != Type::Unit
+            && !ffi::c_handle_type(&signature.ret)
+            && (!ffi::c_copy_value(&signature.ret) || matches!(signature.ret, Type::Inline(..)))
+        {
+            errors.push(Diagnostic::error(
+                "HUE-F002",
+                "Trusted FFI returns a scalar or a C-layout record by value",
+                function.header,
+            ));
+        }
+        return ForeignSignature {
+            abi,
+            trust: Some(ForeignTrust::Declared {
+                noalloc: signature.allocation == AllocationEffect::Free,
+            }),
+            trust_span: Some(function.header),
+        };
+    }
+    if !function.generics.is_empty()
+        || !(function.requires.is_empty() && function.ensures.is_empty())
+    {
+        errors.push(Diagnostic::error(
+            "HUE-F001",
+            "FFI declarations use monomorphic signatures and foreign trust directives for callable contracts",
+            function.header,
+        ));
+    }
+    let abi_value = |ty: &Type| {
+        *ty == Type::Error || !matches!(ty, Type::Inline(..)) && ffi::type_layout(ty).is_some()
+    };
+    for parameter in &signature.params {
+        if parameter.mutable || !(abi_value(&parameter.ty) || ffi::c_scalar_callback(&parameter.ty))
+        {
+            let mut error = Diagnostic::error(
+                "HUE-F002",
+                "parameter requires a by-value C ABI type",
+                parameter.span,
+            );
+            if !parameter.mutable {
+                explain_ffi_value(
+                    &mut error,
+                    format!("parameter {}", parameter.name),
+                    &parameter.ty,
+                    FfiUse::Outgoing,
+                );
+            }
+            errors.push(error);
+        }
+    }
+    if signature.ret != Type::Unit && !abi_value(&signature.ret) {
+        let mut error = Diagnostic::error(
+            "HUE-F002",
+            "return type has no supported C ABI",
+            function.header,
+        );
+        explain_ffi_value(
+            &mut error,
+            "return".into(),
+            &signature.ret,
+            FfiUse::Incoming,
+        );
+        errors.push(error);
+    }
+    let trust = declaration.trust.as_ref().and_then(|directive| {
+        let parameters = &signature.params;
+        let scalar = |ty: &Type| matches!(ty, Type::Int(_) | Type::CFloat(_));
+        let index = |expression: &ast::Expr| {
+                let E::Path(path) = &expression.kind else { return None };
+                let [name] = path.as_slice() else { return None };
+                parameters.iter().position(|parameter| parameter.name == *name)
+        };
+        let read = |pointer: &ast::Expr, count: &ast::Expr| {
+            let pointer = index(pointer)?;
+            let count = index(count)?;
+            let Type::RawPtr { mutable: false, inner } = &parameters[pointer].ty else { return None };
+            if parameters[count].ty != Type::USIZE
+                || !scalar(inner)
+                || !(signature.ret == Type::Unit || scalar(&signature.ret))
+                || !parameters.iter().enumerate().all(|(i, parameter)| i == pointer || scalar(&parameter.ty))
+            {
+                return None;
+            }
+            Some((pointer, count))
+        };
+        let trust = match &directive.argument.kind {
+            E::Path(path) if path.as_slice() == ["scalar"] || path.as_slice() == ["scalar_noalloc"] => {
+                parameters.iter().all(|parameter| scalar(&parameter.ty)).then_some(
+                    ForeignTrust::Scalar { noalloc: path[0] == "scalar_noalloc" })
+            }
+            E::Call(target, args, AllocationEffect::Free) => {
+                match (&target.kind, args.as_slice()) {
+                    (E::Path(path), [pointer, count]) if path.as_slice() == ["read"] || path.as_slice() == ["read_noalloc"] => {
+                        read(pointer, count).map(|(pointer, count)| ForeignTrust::Read {
+                            pointer, count, noalloc: path[0] == "read_noalloc",
+                        })
+                    }
+                    (E::Path(path), [pointer]) if path.as_slice() == ["cstr"] || path.as_slice() == ["cstr_noalloc"] => {
+                        index(pointer).filter(|&i| {
+                            matches!(&parameters[i].ty, Type::RawPtr { mutable: false, inner } if **inner == Type::CStr)
+                                && (signature.ret == Type::Unit || scalar(&signature.ret))
+                                && parameters.iter().enumerate().all(|(j, p)| i == j || scalar(&p.ty))
+                        }).map(|pointer| ForeignTrust::CStr { pointer, noalloc: path[0] == "cstr_noalloc" })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if trust.is_none() {
+            errors.push(Diagnostic::error("HUE-F003", "foreign trust contract does not match the C signature", directive.span));
+        }
+        trust
+    });
+    if signature.allocation == AllocationEffect::Free && trust.is_some_and(|trust| !trust.noalloc())
+    {
+        errors.push(Diagnostic::error(
+            "HUE-F004",
+            "foreign code requires @fn unless its trust contract explicitly promises no allocation",
+            function.header,
+        ));
+    }
+    ForeignSignature {
+        abi,
+        trust,
+        trust_span: declaration.trust.as_ref().map(|directive| directive.span),
+    }
+}
+
+fn missing_foreign_effects(span: Span) -> Diagnostic {
+    let mut diagnostic = Diagnostic::error(
+        "HUE-F008",
+        "Trusted foreign code needs explicit `effects` metadata",
+        span,
+    );
+    diagnostic.help.push(
+        "List the reviewed memory, resource and callback effects. Use `effects: []` when none apply."
+            .into(),
+    );
+    diagnostic
+}
+
+fn check_c_frame(params: &[Local], frame: &ir::PermissionFrame, errors: &mut Vec<Diagnostic>) {
+    if !(frame.spawned_callbacks.is_empty() && frame.spawned_partitions.is_empty())
+        && (!frame.allocates || !frame.deallocates)
+    {
+        let mut diagnostic = Diagnostic::error(
+            "HUE-F017",
+            "Scoped worker interfaces must declare Alloc and Dealloc effects",
+            frame.span,
+        );
+        diagnostic.help.push(
+            "Use an allocating interface and declare Alloc and Dealloc for OS thread resources."
+                .into(),
+        );
+        errors.push(diagnostic);
+    }
+    if !frame.started_callbacks.is_empty()
+        && (frame.started_callbacks.len() != 1
+            || !matches!(frame.handle, Some(ir::HandleEffect::Acquire { .. }))
+            || !frame.allocates
+            || !frame.reads.is_empty()
+            || !frame.writes.is_empty()
+            || !frame.handle_borrows.is_empty()
+            || !frame.callbacks.is_empty()
+            || !frame.spawned_callbacks.is_empty()
+            || !frame.spawned_partitions.is_empty())
+    {
+        errors.push(Diagnostic::error(
+            "HUE-F022",
+            "A thread starter needs one Start callback, Alloc and Acquire, and cannot borrow caller resources",
+            frame.span,
+        ));
+    }
+    if !frame.spawned_partitions.is_empty() {
+        let covered = |path: &ir::WritePath| {
+            frame
+                .spawned_partitions
+                .iter()
+                .any(|effect| effect.slice == path.parameter)
+        };
+        let covers_slice = |paths: &[ir::WritePath], slice| {
+            paths
+                .iter()
+                .any(|path| path.parameter == slice && path.projections.is_empty())
+        };
+        if !frame.reads.iter().chain(&frame.writes).all(covered)
+            || frame.spawned_partitions.iter().any(|effect| {
+                !covers_slice(&frame.reads, effect.slice)
+                    || !covers_slice(&frame.writes, effect.slice)
+            })
+        {
+            errors.push(Diagnostic::error(
+                "HUE-F021",
+                "A partitioned worker interface needs Read and Write for each partitioned slice and cannot access other borrowed memory",
+                frame.span,
+            ));
+        }
+    }
+    for (index, param) in params.iter().enumerate() {
+        if ffi::c_callback_type(&param.ty)
+            && !frame.callbacks.contains(&index)
+            && !frame.spawned_callbacks.contains(&index)
+            && !frame
+                .spawned_partitions
+                .iter()
+                .any(|effect| effect.callback == index)
+            && !frame.started_callbacks.contains(&index)
+        {
+            let mut diagnostic = Diagnostic::error(
+                "HUE-F011",
+                format!(
+                    "C callback '{}' needs a Call, Spawn, or Start effect",
+                    param.name
+                ),
+                param.span,
+            );
+            diagnostic.help.push(format!(
+                "Use `Call({0})` for a synchronous same-thread callback. Use `Spawn({0})` when all calls on other threads finish and join before the interface returns.",
+                param.name,
+            ));
+            errors.push(diagnostic);
+        }
+        if ffi::c_handle_type(&param.ty) {
+            if !matches!(frame.handle, Some(ir::HandleEffect::Release { parameter }) if index == parameter)
+                && !frame
+                    .handle_borrows
+                    .iter()
+                    .any(|borrow| borrow.parameter == index)
+            {
+                errors.push(Diagnostic::error(
+                    "HUE-F013",
+                    "Opaque C parameter needs a BorrowHandle or Release effect",
+                    param.span,
+                ));
+            }
+            continue;
+        }
+        if !matches!(param.ty, Type::Ptr { .. } | Type::RawPtr { .. }) {
+            continue;
+        }
+        if !frame
+            .reads
+            .iter()
+            .chain(&frame.writes)
+            .any(|path| path.parameter == index)
+        {
+            errors.push(Diagnostic::error(
+                "HUE-F008",
+                format!(
+                    "C pointer '{}' requires an explicit Read or Write effect",
+                    param.name
+                ),
+                param.span,
+            ));
+        }
+    }
+}
+
+fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
+    use ir::HandleEffect::*;
+    let closing_interface = |id: usize| {
+        let signature = &signatures[id];
+        matches!(
+            signature.foreign,
+            Some(ForeignSignature {
+                trust: Some(ForeignTrust::Declared { .. }),
+                ..
+            })
+        ) && signature.allocation == AllocationEffect::Free
+            && matches!(signature.params.as_slice(), [parameter] if ffi::c_owned_handle(&parameter.ty))
+            && signature.ret == Type::Unit
+            && signature.requires.is_empty()
+            && signature.ensures.is_empty()
+            && signature.permission_frame.as_ref().is_some_and(|frame| {
+                frame.handle == Some(Release { parameter: 0 }) && frame.handle_borrows.is_empty()
+            })
+    };
+    let closes = |closer: usize, handle: &Type| {
+        closing_interface(closer)
+            && ffi::c_handle_pointee(handle)
+                == ffi::c_handle_pointee(&signatures[closer].params[0].ty)
+    };
+    for (id, signature) in signatures.iter().enumerate() {
+        let Some(ForeignSignature {
+            trust: Some(ForeignTrust::Declared { .. }),
+            ..
+        }) = signature.foreign
+        else {
+            continue;
+        };
+        let Some(frame) = &signature.permission_frame else {
+            continue;
+        };
+        let opaque_result = ffi::c_handle_type(&signature.ret);
+        let bad_borrow = frame.handle_borrows.iter().find(|borrow| {
+            borrow.closer == id || !closes(borrow.closer, &signature.params[borrow.parameter].ty)
+        });
+        let result = match frame.handle {
+            Some(Acquire { closer })
+                if !ffi::c_owned_handle(&signature.ret)
+                    || !frame.allocates
+                    || !signature.ensures.is_empty()
+                    || closer == id
+                    || !closes(closer, &signature.ret) =>
+            {
+                Err(
+                    "Acquire needs @fn, Alloc, a writable opaque result, no ensures, and a Release function for the same C type.",
+                )
+            }
+            Some(Release { .. }) if !closing_interface(id) => Err(
+                "Release needs an allocation-free declaration with one writable opaque pointer parameter, unit result, and no req or ens.",
+            ),
+            None if opaque_result => Err("A trusted opaque pointer return needs Acquire(close)."),
+            _ if bad_borrow.is_some() => {
+                Err("BorrowHandle needs a Release function for the same C type.")
+            }
+            _ => Ok(()),
+        };
+        if let Err(reason) = result {
+            let mut diagnostic =
+                Diagnostic::error("HUE-F013", "Invalid opaque C handle protocol", frame.span);
+            diagnostic.reason.push(reason.into());
+            diagnostic.help.push("Declare the closing function with `effects: [Release(handle)]` and name it in Acquire and BorrowHandle.".into());
+            if let Some(closer) =
+                bad_borrow
+                    .map(|borrow| borrow.closer)
+                    .or_else(|| match frame.handle {
+                        Some(Acquire { closer }) => Some(closer),
+                        _ => None,
+                    })
+            {
+                diagnostic.related.push(Related {
+                    span: signatures[closer].declaration,
+                    message: "Named closing function declared here".into(),
+                });
+            }
+            errors.push(diagnostic);
+        }
+    }
+}
+
+fn type_of(
+    ty: &ast::Type,
+    errors: &mut Vec<Diagnostic>,
+    behind_pointer: bool,
+    abi: CAbi,
+    lookup: &mut impl FnMut(&[String], &mut Vec<Diagnostic>) -> Option<TypeDependency>,
+) -> Type {
+    type_in_context(ty, errors, behind_pointer, false, abi, lookup)
+}
+
+fn type_in_context(
+    ty: &ast::Type,
+    errors: &mut Vec<Diagnostic>,
+    behind_pointer: bool,
+    read_only_trait_reference: bool,
+    abi: CAbi,
+    lookup: &mut impl FnMut(&[String], &mut Vec<Diagnostic>) -> Option<TypeDependency>,
+) -> Type {
+    use ast::TypeKind as A;
+    match &ty.kind {
+        A::Unit => Type::Unit,
+        A::Tuple(elements) => {
+            let fields = elements
+                .iter()
+                .map(|element| type_of(element, errors, false, abi, lookup))
+                .collect();
+            adts::tuple_type(fields, ty.span, errors)
+        }
+        A::Error => Type::Error,
+        A::COpaque { tag, header } => {
+            opaque_c_type(tag, header, ty.span.file, behind_pointer, ty.span, errors)
+        }
+        A::Named(path) => {
+            if let [name] = path.as_slice() {
+                let builtin = crate::traits::canonical_name(name);
+                match builtin {
+                    "bool" => return Type::Bool,
+                    "f32" => return Type::CFloat(32),
+                    "f64" => return Type::CFloat(64),
+                    "char" => return Type::Char,
+                    "str" if behind_pointer => return Type::Str,
+                    "str" => {
+                        errors.push(Diagnostic::error(
+                            "HUE-T001",
+                            "str is unsized; use &str or @str",
+                            ty.span,
+                        ));
+                        return Type::Error;
+                    }
+                    _ => {}
+                }
+                if let Some(int) = integer_type(name) {
+                    return Type::Int(int);
+                }
+            }
+            match lookup(path, errors) {
+                Some(TypeDependency::CAlias(Type::COpaque { tag, header, file })) => {
+                    opaque_c_type(&tag, &header, file, behind_pointer, ty.span, errors)
+                }
+                Some(TypeDependency::Record(Type::Record(record)))
+                    if !record.enum_args.is_empty() =>
+                {
+                    errors.push(Diagnostic::error(
+                        "HUE-T015",
+                        format!(
+                            "enum type '{}' needs {} type argument(s)",
+                            path.join("::"),
+                            record.enum_args.len()
+                        ),
+                        ty.span,
+                    ));
+                    Type::Error
+                }
+                Some(TypeDependency::Record(resolved) | TypeDependency::CAlias(resolved)) => {
+                    resolved
+                }
+                Some(TypeDependency::Trait(interface)) => {
+                    interface.resolve(read_only_trait_reference, ty.span, errors)
+                }
+                Some(TypeDependency::Parameter(index)) => Type::TypeParam(index),
+                Some(TypeDependency::Denied(message)) => {
+                    errors.push(Diagnostic::error("HUE-T016", message, ty.span));
+                    Type::Error
+                }
+                Some(TypeDependency::Standard(StandardItem::SlotKey)) => Type::SlotKey,
+                Some(TypeDependency::Standard(StandardItem::CScalar(kind))) => match kind {
+                    CScalar::Int => Type::I32,
+                    CScalar::UInt => Type::Int(Int {
+                        signed: false,
+                        bits: 32,
+                    }),
+                    CScalar::Long if abi.long_bytes() == 4 => Type::I32,
+                    CScalar::Long => Type::Int(Int {
+                        signed: true,
+                        bits: 64,
+                    }),
+                    CScalar::Char => Type::Int(Int {
+                        signed: true,
+                        bits: 8,
+                    }),
+                    CScalar::Size => Type::USIZE,
+                    CScalar::Float => Type::CFloat(32),
+                    CScalar::Double => Type::CFloat(64),
+                    CScalar::Str if behind_pointer => Type::CStr,
+                    CScalar::Str => {
+                        errors.push(Diagnostic::error(
+                            "HUE-F002",
+                            "CStr needs a raw pointer or an owner",
+                            ty.span,
+                        ));
+                        Type::Error
+                    }
+                },
+                other => {
+                    let (code, message) = match other {
+                        Some(TypeDependency::Standard(StandardItem::Shared | StandardItem::Watch)) => (
+                        "HUE-T015",
+                        "shared storage requires a payload and a mode, such as Shared<i32, Local>".into(),
+                    ),
+                    Some(TypeDependency::Standard(StandardItem::Local | StandardItem::Atomic)) => (
+                        "HUE-T015", "Local and Atomic are compile-time mode arguments".into(),
+                    ),
+                    Some(TypeDependency::Standard(StandardItem::SlotMap)) => (
+                            "HUE-T015",
+                            "SlotMap requires a payload type and a capacity, such as SlotMap<i32; 256>".into(),
+                        ),
+                        Some(_) => ("HUE-T015", format!("std type '{}' has no implementation in this frontend", path.join("::"))),
+                        None => ("HUE-T001", format!("unknown type '{}'", path.join("::"))),
+                    };
+                    errors.push(Diagnostic::error(code, message, ty.span));
+                    Type::Error
+                }
+            }
+        }
+        A::CapacityGeneric(path, payload, capacity) => {
+            if lookup(path, errors) != Some(TypeDependency::Standard(StandardItem::SlotMap)) {
+                errors.push(Diagnostic::error(
+                    "HUE-T015",
+                    "capacity arguments are currently supported on std::collections::SlotMap",
+                    ty.span,
+                ));
+                return Type::Error;
+            }
+            let payload = type_of(payload, errors, false, abi, lookup);
+            if !slot_payload(&payload) {
+                if payload != Type::Error {
+                    errors.push(Diagnostic::error(
+                        "HUE-T015", "SlotMap currently requires a Copy payload with no embedded pointers or ownership", ty.span,
+                    ));
+                }
+                return Type::Error;
+            }
+            Type::SlotMap(Box::new(payload), *capacity)
+        }
+        A::Generic(path, args) => {
+            if matches!(path.as_slice(), [family, case] if family == "Option" && matches!(case.as_str(), "Some" | "None"))
+                && let [payload] = args.as_slice()
+            {
+                let payload = type_of(payload, errors, false, abi, lookup);
+                return option_variants::option_variant_type(path, payload, ty.span, errors)
+                    .expect("qualified Option variant");
+            }
+            let dependency = lookup(path, errors);
+            if let Some(TypeDependency::Record(Type::Record(record))) = &dependency
+                && !record.enum_args.is_empty()
+            {
+                if args.len() != record.enum_args.len() {
+                    errors.push(Diagnostic::error(
+                        "HUE-T015",
+                        format!(
+                            "enum type '{}' needs {} type argument(s)",
+                            path.join("::"),
+                            record.enum_args.len()
+                        ),
+                        ty.span,
+                    ));
+                    return Type::Error;
+                }
+                let types = args
+                    .iter()
+                    .map(|arg| type_of(arg, errors, false, abi, lookup))
+                    .collect::<Vec<_>>();
+                if types.contains(&Type::Error) {
+                    return Type::Error;
+                }
+                if !types.iter().all(enum_copy_payload) {
+                    errors.push(Diagnostic::error(
+                        "HUE-T016",
+                        "enum type arguments currently require self-contained Copy data",
+                        ty.span,
+                    ));
+                    return Type::Error;
+                }
+                if types.iter().any(adts::uninhabited_product) {
+                    errors.push(Diagnostic::error(
+                        "HUE-T016",
+                        "enum type arguments currently need an inhabitable payload type",
+                        ty.span,
+                    ));
+                    return Type::Error;
+                }
+                let template = Type::Record(record.clone());
+                return generics::substitute(&template, &|index| types.get(index).cloned())
+                    .expect("checked enum arity");
+            }
+            if let Some(TypeDependency::Standard(
+                item @ (StandardItem::Shared | StandardItem::Watch),
+            )) = dependency
+            {
+                let [payload, mode] = args.as_slice() else {
+                    errors.push(Diagnostic::error(
+                        "HUE-T015",
+                        "expected a payload type and a shared mode",
+                        ty.span,
+                    ));
+                    return Type::Error;
+                };
+                let mode_name = if let A::Named(path) = &mode.kind {
+                    lookup(path, errors)
+                } else {
+                    None
+                };
+                let mode = match mode_name {
+                    Some(TypeDependency::Standard(StandardItem::Local)) => SharingMode::Local,
+                    Some(TypeDependency::Standard(StandardItem::Atomic)) => SharingMode::Atomic,
+                    _ => {
+                        errors.push(Diagnostic::error(
+                            "HUE-T015",
+                            "shared mode must be std::memory::Local or std::memory::Atomic",
+                            mode.span,
+                        ));
+                        return Type::Error;
+                    }
+                };
+                let payload = type_of(payload, errors, false, abi, lookup);
+                if !shared_payload(&payload) {
+                    if payload != Type::Error {
+                        errors.push(Diagnostic::error(
+                            "HUE-T015", "shared payloads currently exclude pointers, Shared, Watch, and custom destruction", ty.span,
+                        ));
+                    }
+                    return Type::Error;
+                }
+                return if item == StandardItem::Shared {
+                    Type::Shared(Box::new(payload), mode)
+                } else {
+                    Type::Watch(Box::new(payload), mode)
+                };
+            }
+            errors.push(Diagnostic::error(
+                "HUE-T015",
+                format!(
+                    "generic type '{}' requires library or generic lowering support",
+                    path.join("::")
+                ),
+                ty.span,
+            ));
+            Type::Error
+        }
+        A::Function {
+            params,
+            ret,
+            allocation,
+        } => {
+            let function = Type::Function {
+                params: params
+                    .iter()
+                    .map(|ty| type_of(ty, errors, false, abi, lookup))
+                    .collect(),
+                ret: Box::new(type_of(ret, errors, false, abi, lookup)),
+                allocation: *allocation,
+            };
+            if existential::unsupported_position(
+                &function,
+                "in a function value type",
+                ty.span,
+                errors,
+            ) {
+                return Type::Error;
+            }
+            function
+        }
+        A::ArrayParam(_, name) => {
+            errors.push(Diagnostic::error("HUE-T015",format!("unresolved array extent '{name}'; bind it on an associated array implementation"),ty.span));
+            Type::Error
+        }
+        A::InlineArray(inner, n) => {
+            let item = type_of(inner, errors, false, abi, lookup);
+            if !matches!(item, Type::TraitRef(_) | Type::TraitInline(_))
+                && existential::unsupported_position(
+                    &item,
+                    "inside a nested array element",
+                    inner.span,
+                    errors,
+                )
+            {
+                return Type::Error;
+            }
+            Type::Inline(Box::new(item), *n)
+        }
+        A::Owner(inner) if matches!(&inner.kind, A::Named(path) if path == &["str"]) => {
+            Type::Owner(Box::new(Type::Str))
+        }
+        A::Owner(inner) => {
+            let named = match &inner.kind {
+                A::Named(path) => lookup(path, errors),
+                _ => None,
+            };
+            if let Some(TypeDependency::Trait(interface)) = named {
+                return interface.resolve_owner(inner.span, errors);
+            }
+            let allow_unsized = named
+                == Some(TypeDependency::Standard(StandardItem::CScalar(
+                    CScalar::Str,
+                )));
+            let owner = type_of(inner, errors, allow_unsized, abi, lookup);
+            if existential::unsupported_position(
+                &owner,
+                "inside a heap allocation",
+                inner.span,
+                errors,
+            ) {
+                return Type::Error;
+            }
+            Type::Owner(Box::new(owner))
+        }
+        A::HeapArray(inner) => {
+            let item = type_of(inner, errors, false, abi, lookup);
+            if !matches!(
+                item,
+                Type::TraitRef(_) | Type::TraitOwner(_) | Type::TraitInline(_)
+            ) && existential::unsupported_position(
+                &item,
+                "inside a growable heap array",
+                inner.span,
+                errors,
+            ) {
+                return Type::Error;
+            }
+            Type::HeapArray(Box::new(item))
+        }
+        A::Slice(inner) if behind_pointer => {
+            let item = type_of(inner, errors, false, abi, lookup);
+            if !matches!(item, Type::TraitRef(_))
+                && existential::unsupported_position(
+                    &item,
+                    "inside a nested slice element",
+                    inner.span,
+                    errors,
+                )
+            {
+                return Type::Error;
+            }
+            Type::Slice(Box::new(item))
+        }
+        A::Slice(inner) => {
+            let item = type_of(inner, errors, false, abi, lookup);
+            if !item.is_copy() || !item.heap_payload() {
+                errors.push(Diagnostic::error(
+                    "HUE-T048",
+                    "data-stack elements must have a fixed, pointer-free Copy layout",
+                    inner.span,
+                ));
+                return Type::Error;
+            }
+            Type::DataArray(Box::new(item), DEFAULT_DATA_STACK_CAPACITY)
+        }
+        A::RawPointer { mutable, inner } => {
+            let pointee = type_of(inner, errors, true, abi, lookup);
+            if existential::unsupported_position(
+                &pointee,
+                "through a raw pointer",
+                inner.span,
+                errors,
+            ) {
+                return Type::Error;
+            }
+            Type::RawPtr {
+                mutable: *mutable,
+                inner: Box::new(pointee),
+            }
+        }
+        A::Pointer {
+            mutable: true,
+            inner,
+        } if matches!(&inner.kind, A::Named(path) if path == &["str"]) => {
+            errors.push(Diagnostic::error(
+                "HUE-T015",
+                "writable str views require checked UTF-8 mutation",
+                ty.span,
+            ));
+            Type::Error
+        }
+        A::Pointer { mutable, inner } => {
+            let direct_reference = !mutable && matches!(&inner.kind, A::Named(_));
+            let inner = type_in_context(inner, errors, true, direct_reference, abi, lookup);
+            if direct_reference && matches!(inner, Type::TraitRef(_)) {
+                return inner;
+            }
+            if (*mutable || !existential::descriptor_collection(&inner))
+                && existential::unsupported_position(&inner, "behind this pointer", ty.span, errors)
+            {
+                return Type::Error;
+            }
+            if let Type::COpaque { tag, .. } = &inner {
+                errors.push(Diagnostic::error(
+                    "HUE-F016",
+                    format!("incomplete C type '{tag}' needs a raw pointer, not a Hue reference"),
+                    ty.span,
+                ));
+                return Type::Error;
+            }
+            if *mutable && inner == Type::CStr {
+                errors.push(Diagnostic::error(
+                    "HUE-F002",
+                    "writable CStr views could invalidate termination",
+                    ty.span,
+                ));
+                Type::Error
+            } else {
+                Type::Ptr {
+                    mutable: *mutable,
+                    inner: Box::new(inner),
+                }
+            }
+        }
+        A::Option(inner) => {
+            let item = type_of(inner, errors, false, abi, lookup);
+            if existential::unsupported_position(&item, "inside Option", inner.span, errors) {
+                return Type::Error;
+            }
+            Type::Option(Box::new(item))
+        }
+    }
+}
+
+fn opaque_c_type(
+    tag: &str,
+    header: &std::sync::Arc<std::path::PathBuf>,
+    file: usize,
+    behind_pointer: bool,
+    span: Span,
+    errors: &mut Vec<Diagnostic>,
+) -> Type {
+    if behind_pointer {
+        Type::COpaque {
+            tag: tag.into(),
+            header: header.clone(),
+            file,
+        }
+    } else {
+        let mut error = Diagnostic::error(
+            "HUE-F016",
+            format!("incomplete C type '{tag}' has no Hue value layout"),
+            span,
+        );
+        error.help.push(format!(
+            "Use `^{tag}` or `^mut {tag}` and access it through the C interface."
+        ));
+        errors.push(error);
+        Type::Error
+    }
+}
+
+fn ex(kind: K, ty: Type, span: Span) -> Expr {
+    Expr { kind, ty, span }
+}
+fn error_expr(span: Span) -> Expr {
+    ex(K::Error, Type::Error, span)
+}
+
+fn integer_type(name: &str) -> Option<Int> {
+    let (&prefix, width) = crate::traits::canonical_name(name)
+        .as_bytes()
+        .split_first()?;
+    if !matches!(prefix, b'i' | b'u') {
+        return None;
+    }
+    let bits = std::str::from_utf8(width).ok()?.parse().ok()?;
+    matches!(bits, 8 | 16 | 32 | 64).then_some(Int {
+        signed: prefix == b'i',
+        bits,
+    })
+}
+
+fn integer_bits_op(name: &str) -> Option<ir::IntBitsOp> {
+    Some(match name {
+        "shl" => ir::IntBitsOp::Shl,
+        "shr" => ir::IntBitsOp::Shr,
+        "bit_and" => ir::IntBitsOp::And,
+        "bit_or" => ir::IntBitsOp::Or,
+        "bit_xor" => ir::IntBitsOp::Xor,
+        _ => return None,
+    })
+}
+const DEFAULT_DATA_STACK_CAPACITY: usize = 64;
+const MAX_DATA_STACK_ELEMENTS: u128 = 4096;
+const MAX_DATA_STACK_BYTES: u64 = 1024 * 1024;
+
+fn data_stack_position(span: Span) -> Diagnostic {
+    let mut error = Diagnostic::error(
+        "HUE-T048",
+        "a data-stack array requires its own local binding",
+        span,
+    );
+    error.help.push("Pass an initialized slice of the array, or use an inline fixed array or heap owner for transferable storage.".into());
+    error
+}
+
+fn element(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Inline(inner, _)
+        | Type::HeapArray(inner)
+        | Type::DataArray(inner, _)
+        | Type::Slice(inner) => Some(inner),
+        Type::Ptr { inner, .. } => match inner.as_ref() {
+            Type::Inline(item, _) | Type::HeapArray(item) | Type::Slice(item) => Some(item),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Scope {
+    names: HashMap<String, usize>,
+    locals: Vec<usize>,
+    restore_allocator: ir::AllocatorMode,
+}
+struct LoopScope {
+    next: usize,
+    exit: usize,
+    depth: usize,
+    has_break: bool,
+}
+
+struct Lower<'a> {
+    project: &'a Project,
+    signatures: &'a [Signature],
+    record_types: &'a [Type],
+    errors: &'a mut Vec<Diagnostic>,
+    id: usize,
+    locals: Vec<Local>,
+    blocks: Vec<ir::Block>,
+    scopes: Vec<Scope>,
+    allocator: ir::AllocatorMode,
+    allocator_refs: Vec<(Vec<String>, ir::AllocatorMode)>,
+    loops: Vec<LoopScope>,
+    current: Option<usize>,
+    result_visible: bool,
+    result_override: Option<Type>,
+    proof_depth: usize,
+    proof_fuel: usize,
+    proof_frames: Vec<contracts::Frame>,
+    proof_stack: Vec<contracts::Definition>,
+    proof_module: Option<usize>,
+    used_proof_call: bool,
+    used_variant_dispatch: bool,
+    scoped_callees: Vec<(CallPath, usize)>,
+    proof_binders: Vec<(String, usize, Type)>,
+    staged_block: bool,
+    callees: BTreeMap<Vec<String>, usize>,
+    explicit_trait_callees: Vec<(ast::TraitMethodPath, usize)>,
+    type_refs: BTreeMap<Vec<String>, TypeDependency>,
+    c_constants: BTreeMap<(usize, Vec<String>), (Int, i128)>,
+    static_refs: BTreeMap<(usize, Vec<String>), Arc<ir::Static>>,
+    variants: BTreeMap<(usize, Vec<String>), (usize, usize, Type)>,
+    restricted_fields: BTreeSet<(usize, usize, ast::Visibility)>,
+    iteration_cost: Option<resources::IterationCost>,
+}
+
+impl<'a> Lower<'a> {
+    fn bound_receiver(&self) -> Option<&Type> {
+        self.project
+            .functions
+            .get(self.id)?
+            .bound_instance
+            .as_ref()?;
+        let ty = &self.signatures[self.id].params.first()?.ty;
+        Some(match ty {
+            Type::Ptr { inner, .. } if matches!(inner.as_ref(), Type::Slice(_)) => {
+                bound_view_element(ty)?
+            }
+            Type::Ptr { inner, .. } => inner.as_ref(),
+            _ => ty,
+        })
+    }
+
+    fn bound_method_target(&self, receiver: &Type, name: &str) -> Option<usize> {
+        let bound = self.bound_receiver()?;
+        if receiver != bound
+            && !matches!(receiver, Type::Ptr { inner, .. } if inner.as_ref() == bound)
+        {
+            return None;
+        }
+        self.project.functions[self.id]
+            .bound_instance
+            .as_ref()?
+            .methods
+            .get(name)
+            .copied()
+    }
+
+    fn new(
+        project: &'a Project,
+        signatures: &'a [Signature],
+        record_types: &'a [Type],
+        id: usize,
+        errors: &'a mut Vec<Diagnostic>,
+    ) -> Self {
+        Self::with_frame(
+            project,
+            signatures,
+            record_types,
+            id,
+            errors,
+            signatures[id].params.clone(),
+        )
+    }
+
+    fn with_frame(
+        project: &'a Project,
+        signatures: &'a [Signature],
+        record_types: &'a [Type],
+        id: usize,
+        errors: &'a mut Vec<Diagnostic>,
+        locals: Vec<Local>,
+    ) -> Self {
+        let mut cx = Self {
+            project,
+            signatures,
+            record_types,
+            errors,
+            id,
+            locals,
+            blocks: Vec::new(),
+            scopes: vec![Scope::default()],
+            allocator: project
+                .functions
+                .get(id)
+                .map_or(ir::AllocatorMode::Inherit, |entry| {
+                    project.module_allocator_mode(entry.module)
+                }),
+            allocator_refs: Vec::new(),
+            loops: Vec::new(),
+            current: None,
+            result_visible: false,
+            result_override: None,
+            proof_depth: 0,
+            proof_fuel: 0,
+            proof_frames: Vec::new(),
+            proof_stack: Vec::new(),
+            proof_module: None,
+            used_proof_call: false,
+            used_variant_dispatch: false,
+            scoped_callees: Vec::new(),
+            proof_binders: Vec::new(),
+            staged_block: false,
+            callees: BTreeMap::new(),
+            explicit_trait_callees: Vec::new(),
+            type_refs: BTreeMap::new(),
+            c_constants: BTreeMap::new(),
+            static_refs: BTreeMap::new(),
+            variants: BTreeMap::new(),
+            restricted_fields: BTreeSet::new(),
+            iteration_cost: None,
+        };
+        cx.current = Some(cx.block());
+        for param in 0..cx.locals.len() {
+            let name = cx.locals[param].name.clone();
+            if cx.scopes[0].names.insert(name.clone(), param).is_some() {
+                cx.error(
+                    "HUE-T002",
+                    format!("duplicate parameter '{name}'"),
+                    cx.locals[param].span,
+                );
+            }
+            cx.scopes[0].locals.push(param);
+        }
+        cx
+    }
+
+    fn error(&mut self, code: &str, message: impl Into<String>, span: Span) {
+        self.errors.push(Diagnostic::error(code, message, span));
+    }
+
+    fn block(&mut self) -> usize {
+        let id = self.blocks.len();
+        self.blocks.push(ir::Block {
+            instructions: Vec::new(),
+            end: T::Unreachable,
+            allocator: self.allocator,
+        });
+        id
+    }
+
+    fn emit(&mut self, kind: I, span: Span) {
+        if let Some(block) = self.current {
+            self.blocks[block].instructions.push(Instr { kind, span });
+        }
+    }
+
+    fn end(&mut self, term: T) {
+        if let Some(block) = self.current.take() {
+            self.blocks[block].end = term;
+        }
+    }
+
+    fn enter(&mut self) {
+        self.scopes.push(Scope {
+            restore_allocator: self.allocator,
+            ..Scope::default()
+        });
+    }
+
+    fn cleanup(&mut self, depth: usize, span: Span) {
+        let ids: Vec<_> = self.scopes[depth..]
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.locals.iter().rev().copied())
+            .collect();
+        for id in ids {
+            self.emit(I::End(id), span);
+        }
+    }
+
+    fn leave(&mut self, span: Span) {
+        self.cleanup(self.scopes.len() - 1, span);
+        let scope = self.scopes.pop().unwrap();
+        self.switch_allocator(scope.restore_allocator);
+    }
+
+    fn reserve(&mut self, name: &str, ty: Type, mutable: bool, span: Span, scoped: bool) -> usize {
+        let id = self.locals.len();
+        self.locals.push(Local {
+            name: name.into(),
+            ty,
+            mutable,
+            span,
+        });
+        if scoped {
+            self.scopes.last_mut().unwrap().locals.push(id);
+        }
+        id
+    }
+
+    fn bind(&mut self, name: &str, ty: Type, mutable: bool, init: Option<Expr>, span: Span) {
+        let id = self.reserve(name, ty, mutable, span, true);
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .names
+            .insert(name.into(), id);
+        self.emit(I::Live(id, init), span);
+    }
+
+    fn local(&self, id: usize, span: Span) -> Expr {
+        ex(K::Local(id), self.locals[id].ty.clone(), span)
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.names.get(name).copied())
+    }
+
+    fn return_value(&mut self, value: Expr, span: Span) {
+        if self.current.is_none() {
+            return;
+        }
+        let slot = self.reserve("<return>", value.ty.clone(), false, span, false);
+        self.emit(I::Live(slot, Some(value)), span);
+        self.cleanup(0, span);
+        self.end(T::Return(self.local(slot, span)));
+    }
+
+    fn statements(&mut self, block: &ast::Block) {
+        for (index, stmt) in block.stmts.iter().enumerate() {
+            if let S::Allocator(directive) = &stmt.kind {
+                if index == 0 {
+                    self.select_allocator(directive);
+                } else {
+                    self.error(
+                        "HUE-T046",
+                        "The allocator directive must be the first statement in a block",
+                        directive.span,
+                    );
+                }
+                continue;
+            }
+            if self.current.is_some() {
+                self.statement(stmt);
+            } else {
+                self.in_unreachable(|cx| cx.statement(stmt));
+            }
+        }
+    }
+
+    fn select_allocator(&mut self, directive: &ast::Directive) {
+        let module = self
+            .project
+            .functions
+            .get(self.id)
+            .filter(|entry| entry.function.kind == ast::FunctionKind::Runtime)
+            .map(|entry| entry.module);
+        let Some(module) = module
+            .filter(|_| !self.staged_block && self.proof_depth == 0 && self.proof_module.is_none())
+        else {
+            self.error(
+                "HUE-T046",
+                "Scoped allocation applies only to executable blocks",
+                directive.span,
+            );
+            return;
+        };
+        let E::Path(path) = &directive.argument.kind else {
+            self.error(
+                "HUE-T046",
+                "Expected an allocator provider path",
+                directive.argument.span,
+            );
+            return;
+        };
+        let Some(mode) = self.project.allocator_mode(module, path) else {
+            self.error(
+                "HUE-M014",
+                "Selected allocator has no verified adapter",
+                directive.argument.span,
+            );
+            return;
+        };
+        if mode == ir::AllocatorMode::Heap
+            && (self.project.target == crate::resolve::TargetKind::Freestanding
+                || self.project.slot_provider().is_some())
+        {
+            self.error(
+                "HUE-M013",
+                "The hosted Heap provider requires a hosted target without a custom slot provider",
+                directive.span,
+            );
+            return;
+        }
+        if matches!(mode, ir::AllocatorMode::SlotProvider(_))
+            && self.project.slot_provider().is_none()
+        {
+            self.error(
+                "HUE-M014",
+                "Select a custom slot provider at the executable root before adding another pool",
+                directive.span,
+            );
+            return;
+        }
+        self.allocator_refs.push((path.clone(), mode));
+        self.switch_allocator(mode);
+    }
+
+    fn switch_allocator(&mut self, mode: ir::AllocatorMode) {
+        if self.allocator == mode {
+            return;
+        }
+        self.allocator = mode;
+        if let Some(current) = self.current {
+            if self.blocks[current].instructions.is_empty() {
+                self.blocks[current].allocator = mode;
+            } else {
+                let next = self.block();
+                self.end(T::Goto(next));
+                self.current = Some(next);
+            }
+        }
+    }
+
+    fn in_unreachable(&mut self, check: impl FnOnce(&mut Self)) {
+        let breaks: Vec<_> = self.loops.iter().map(|scope| scope.has_break).collect();
+        self.current = Some(self.block());
+        check(self);
+        self.current = None;
+        for (scope, has_break) in self.loops.iter_mut().zip(breaks) {
+            scope.has_break = has_break;
+        }
+    }
+
+    fn statement(&mut self, stmt: &ast::Stmt) {
+        if self.project.functions[self.id].function.kind == ast::FunctionKind::Lemma
+            && !matches!(stmt.kind, S::Assert(_) | S::Expr(_))
+        {
+            self.error("HUE-T012", "verified contract bodies contain only assertions and verified contract applications", stmt.span);
+            return;
+        }
+        match &stmt.kind {
+            S::Allocator(_) => {
+                unreachable!("block allocator is handled before lowering statements")
+            }
+            S::LetDestructure { pattern, ty, init } => {
+                let declared = ty.as_ref().map(|ty| {
+                    resolved_type(
+                        ty,
+                        self.errors,
+                        self.project,
+                        self.proof_scope_module(),
+                        self.record_types,
+                        &self.project.functions[self.id].function.generics,
+                        &mut self.type_refs,
+                    )
+                });
+                let value = self.value(init, declared.as_ref());
+                self.let_product(pattern, value, stmt.span);
+            }
+            S::Let {
+                name,
+                mutable,
+                ty,
+                init,
+            } => {
+                let declared = ty.as_ref().map(|ty| {
+                    let resolved = resolved_type(
+                        ty,
+                        self.errors,
+                        self.project,
+                        self.project.functions[self.id].module,
+                        self.record_types,
+                        &self.project.functions[self.id].function.generics,
+                        &mut self.type_refs,
+                    );
+                    substitute_bound_receiver(resolved, self.bound_receiver())
+                });
+                if let Some(Type::DataArray(item, capacity)) = declared.as_ref() {
+                    if self.staged_block
+                        || self.project.functions[self.id].function.kind
+                            != ast::FunctionKind::Runtime
+                    {
+                        self.errors.push(data_stack_position(stmt.span));
+                        return;
+                    }
+                    let Some(init) = init.as_ref() else {
+                        self.error(
+                            "HUE-T048",
+                            "initialize a data-stack array with [] or data_stack(capacity)",
+                            stmt.span,
+                        );
+                        return;
+                    };
+                    let value = self.data_stack_initializer(init, item, *capacity);
+                    self.bind(name, value.ty.clone(), *mutable, Some(value), stmt.span);
+                    return;
+                }
+                if declared.as_ref().is_some_and(Type::contains_data_array) {
+                    self.errors.push(data_stack_position(stmt.span));
+                    return;
+                }
+                let init = init.as_ref().map(|e| self.value(e, declared.as_ref()));
+                if init
+                    .as_ref()
+                    .is_some_and(|expr| expr.ty.contains_data_array())
+                {
+                    self.errors.push(data_stack_position(stmt.span));
+                    return;
+                }
+                let ty = declared
+                    .or_else(|| init.as_ref().map(|e| e.ty.clone()))
+                    .unwrap_or_else(|| {
+                        self.error(
+                            "HUE-T003",
+                            "an uninitialized binding needs a type",
+                            stmt.span,
+                        );
+                        Type::Error
+                    });
+                if init.is_none() && !*mutable {
+                    self.error(
+                        "HUE-T003",
+                        "an uninitialized binding must be declared with let mut",
+                        stmt.span,
+                    );
+                }
+                self.bind(name, ty, *mutable, init, stmt.span);
+            }
+            S::Expr(e)
+                if self.project.functions[self.id].function.kind == ast::FunctionKind::Lemma =>
+            {
+                if !self.apply_contract(e) {
+                    self.error(
+                        "HUE-T012",
+                        "use `#assert` or apply a named verified contract in this proof body",
+                        e.span,
+                    );
+                }
+            }
+            S::Expr(e) => self.effect(e),
+            S::Assert(predicate) => {
+                if !self.apply_contract(predicate) {
+                    let proof = self.predicate(predicate);
+                    self.emit(I::AssertProof(proof), stmt.span);
+                }
+            }
+            S::Return(_) if self.staged_block => {
+                self.error(
+                    "HUE-C002",
+                    "a compile-time block yields a tail expression; return exits only functions",
+                    stmt.span,
+                );
+            }
+            S::Return(value) => {
+                let ret = self.signatures[self.id].ret.clone();
+                let value = if let Some(value) = value {
+                    self.value(value, Some(&ret))
+                } else {
+                    self.coerce(ex(K::Unit, Type::Unit, stmt.span), &ret)
+                };
+                self.return_value(value, stmt.span);
+            }
+            S::While {
+                condition,
+                invariants,
+                body,
+            } => self.loop_body(Some(condition), invariants, body),
+            S::Loop { invariants, body } => self.loop_body(None, invariants, body),
+            S::For {
+                binding,
+                iterable,
+                invariants,
+                body,
+            } => self.for_loop(binding, iterable, invariants, body),
+            S::ForRange {
+                name,
+                start,
+                end,
+                invariants,
+                body,
+            } => self.for_range(name, start, end, invariants, body),
+            S::Break | S::Continue => {
+                if let Some(target) = self.loops.last_mut() {
+                    let depth = target.depth;
+                    let dest = if matches!(stmt.kind, S::Break) {
+                        target.has_break = true;
+                        target.exit
+                    } else {
+                        target.next
+                    };
+                    self.cleanup(depth, stmt.span);
+                    self.end(T::Goto(dest));
+                } else {
+                    self.error("HUE-T010", "loop control used outside a loop", stmt.span);
+                }
+            }
+        }
+    }
+
+    fn body(&mut self, block: &ast::Block) {
+        self.enter();
+        self.statements(block);
+        if let Some(tail) = &block.tail {
+            if self.current.is_some() {
+                self.effect(tail);
+            } else {
+                self.in_unreachable(|cx| cx.effect(tail));
+            }
+        }
+        self.leave(block.span);
+    }
+
+    fn loop_body(
+        &mut self,
+        condition: Option<&ast::Expr>,
+        invariants: &[ast::Expr],
+        body: &ast::Block,
+    ) {
+        self.record_iterations(condition.map_or(body.span, |expr| expr.span), || None);
+        let head = self.block();
+        let entry = self.block();
+        let exit = self.block();
+        self.end(T::Goto(head));
+        self.current = Some(head);
+        for invariant in invariants {
+            let value = self.predicate(invariant);
+            self.emit(I::Assert(value), invariant.span);
+        }
+        if let Some(condition) = condition {
+            let condition = self.control_condition(condition);
+            self.end(T::Branch {
+                condition,
+                yes: entry,
+                no: exit,
+            });
+        } else {
+            self.end(T::Goto(entry));
+        }
+        self.loops.push(LoopScope {
+            next: head,
+            exit,
+            depth: self.scopes.len(),
+            has_break: false,
+        });
+        self.current = Some(entry);
+        self.body(body);
+        self.end(T::Goto(head));
+        let control = self.loops.pop().unwrap();
+        self.current = (condition.is_some() || control.has_break).then_some(exit);
+    }
+
+    fn for_indexed(
+        &mut self,
+        binding: &ast::ForBinding,
+        array: Expr,
+        item: Type,
+        invariants: &[ast::Expr],
+        body: &ast::Block,
+    ) {
+        let borrow_element = matches!(item, Type::TraitInline(_) | Type::TraitOwner(_));
+        let mutable_elements =
+            matches!(array.ty, Type::Ptr { mutable: true, .. }) && item.is_copy();
+        let span = array.span;
+        if !(item.is_copy() || borrow_element) {
+            self.error(
+                "HUE-T010",
+                "for requires an array of copyable elements or an owning trait array",
+                span,
+            );
+            return;
+        }
+        self.record_iterations(span, || resources::fixed_length(&array.ty));
+        let array = if matches!(array.kind, K::Local(_)) {
+            array
+        } else {
+            let temporary = self.reserve("<for array>", array.ty.clone(), false, span, true);
+            self.emit(I::Live(temporary, Some(array)), span);
+            self.local(temporary, span)
+        };
+        let counter = self.reserve("<index>", Type::USIZE, true, span, true);
+        self.emit(
+            I::Live(counter, Some(ex(K::Int(0), Type::USIZE, span))),
+            span,
+        );
+        let head = self.block();
+        let entry = self.block();
+        let step = self.block();
+        let exit = self.block();
+        self.end(T::Goto(head));
+        self.current = Some(head);
+        for invariant in invariants {
+            let proof = self.predicate(invariant);
+            self.emit(I::Assert(proof), invariant.span);
+        }
+        let len = ex(K::Len(Box::new(array.clone())), Type::USIZE, span);
+        let condition = ex(
+            K::Binary(
+                BinOp::Lt,
+                Box::new(self.local(counter, span)),
+                Box::new(len),
+            ),
+            Type::Bool,
+            span,
+        );
+        self.end(T::Branch {
+            condition,
+            yes: entry,
+            no: exit,
+        });
+        self.loops.push(LoopScope {
+            next: step,
+            exit,
+            depth: self.scopes.len(),
+            has_break: false,
+        });
+        self.current = Some(entry);
+        self.enter();
+        let index = ex(
+            K::Index(Box::new(array), Box::new(self.local(counter, span))),
+            item.clone(),
+            span,
+        );
+        let element = if mutable_elements {
+            self.adapt_inherent_receiver(
+                index,
+                variant_methods::ReceiverAdaptation::Borrow(true),
+                false,
+            )
+        } else {
+            match &item {
+                Type::TraitInline(_) => self.borrow_trait_inline(index, span),
+                Type::TraitOwner(object) => ex(
+                    K::BorrowTraitOwner(Box::new(index)),
+                    Type::TraitRef(Arc::clone(object)),
+                    span,
+                ),
+                _ => index,
+            }
+        };
+        self.bind_for_item(binding, element);
+        self.body(body);
+        self.leave(body.span);
+        self.end(T::Goto(step));
+        self.loops.pop();
+        self.current = Some(step);
+        self.emit(
+            I::Store {
+                place: self.local(counter, span),
+                value: ex(K::Int(1), Type::USIZE, span),
+                op: AssignOp::Add,
+            },
+            span,
+        );
+        self.end(T::Goto(head));
+        self.current = Some(exit);
+    }
+
+    fn effect(&mut self, e: &ast::Expr) {
+        match &e.kind {
+            E::Assign(op, place, value) => {
+                let place = self.place(place, true);
+                let value = self.expression(value, Some(&place.ty));
+                if *op != AssignOp::Set && !matches!(place.ty, Type::Int(_) | Type::Error) {
+                    self.error(
+                        "HUE-T006",
+                        "compound assignment requires an integer place",
+                        place.span,
+                    );
+                }
+                if !place.ty.is_copy() && !place.owner_refill(*op, &value) {
+                    self.error(
+                        "HUE-T013",
+                        "move a named owner into a vacant local slot, or use a new binding",
+                        place.span,
+                    );
+                }
+                self.emit(
+                    I::Store {
+                        place,
+                        value,
+                        op: *op,
+                    },
+                    e.span,
+                );
+            }
+            E::Unary(UnOp::Destroy, value) => {
+                let value = self.place(value, false);
+                if !matches!(value.kind, K::Local(_)) || !value.ty.needs_drop() {
+                    self.error(
+                        "HUE-T013",
+                        "early destruction requires a named owned value",
+                        value.span,
+                    );
+                }
+                self.emit(I::Destroy(value), e.span);
+            }
+            E::Block(block) => self.body(block),
+            E::Method(..) if self.proof_depth == 0 => {
+                let value = self.value(e, None);
+                self.emit(I::Eval(value), e.span);
+            }
+            E::Match(subject, arms) => {
+                self.match_value(subject, arms, None, e.span, true);
+            }
+            E::If {
+                condition,
+                then_block,
+                else_expr,
+            } => {
+                let (yes, no, join) = self.split(condition);
+                self.current = Some(yes);
+                self.body(then_block);
+                let yes_reaches = self.current.is_some();
+                self.end(T::Goto(join));
+                self.current = Some(no);
+                if let Some(other) = else_expr {
+                    self.effect(other);
+                }
+                let reaches = yes_reaches || self.current.is_some();
+                self.end(T::Goto(join));
+                self.current = reaches.then_some(join);
+            }
+            _ => {
+                let value = self.expression(e, None);
+                self.emit(I::Eval(value), e.span);
+            }
+        }
+    }
+
+    fn split(&mut self, condition: &ast::Expr) -> (usize, usize, usize) {
+        let condition = self.control_condition(condition);
+        let yes = self.block();
+        let no = self.block();
+        let join = self.block();
+        self.end(T::Branch { condition, yes, no });
+        (yes, no, join)
+    }
+
+    fn data_stack_initializer(
+        &mut self,
+        init: &ast::Expr,
+        item: &Type,
+        default_capacity: usize,
+    ) -> Expr {
+        let (values, capacity) = match &init.kind {
+            E::Array(values) => (values.as_slice(), default_capacity),
+            E::Call(target, args, AllocationEffect::Free) if matches!(&target.kind, E::Path(path) if path.as_slice() == ["data_stack"]) =>
+            {
+                let [capacity] = args.as_slice() else {
+                    self.error(
+                        "HUE-T048",
+                        "data_stack takes one integer capacity",
+                        init.span,
+                    );
+                    return error_expr(init.span);
+                };
+                let E::Int(capacity) = capacity.kind else {
+                    self.error(
+                        "HUE-T048",
+                        "data_stack capacity must be an integer literal",
+                        capacity.span,
+                    );
+                    return error_expr(init.span);
+                };
+                if !(1..=MAX_DATA_STACK_ELEMENTS).contains(&capacity) {
+                    self.error(
+                        "HUE-T048",
+                        format!(
+                            "data_stack capacity must be between 1 and {MAX_DATA_STACK_ELEMENTS}"
+                        ),
+                        init.span,
+                    );
+                    return error_expr(init.span);
+                }
+                (&[][..], capacity as usize)
+            }
+            _ => {
+                self.error(
+                    "HUE-T048",
+                    "initialize a data-stack array with an array literal or data_stack(capacity)",
+                    init.span,
+                );
+                return error_expr(init.span);
+            }
+        };
+        if values.len() > capacity {
+            self.error(
+                "HUE-T048",
+                "array literal exceeds the data-stack capacity",
+                init.span,
+            );
+            return error_expr(init.span);
+        }
+        if crate::layout::value(item)
+            .filter(|layout| layout.size != 0)
+            .and_then(|layout| layout.size.checked_mul(capacity as u64))
+            .is_none_or(|bytes| bytes > MAX_DATA_STACK_BYTES)
+        {
+            self.error(
+                "HUE-T048",
+                "a data-stack region may reserve at most 1 MiB",
+                init.span,
+            );
+            return error_expr(init.span);
+        }
+        let items = values
+            .iter()
+            .map(|value| self.value(value, Some(item)))
+            .collect();
+        ex(
+            K::DataArray(items),
+            Type::DataArray(Box::new(item.clone()), capacity),
+            init.span,
+        )
+    }
+
+    fn value(&mut self, e: &ast::Expr, expected: Option<&Type>) -> Expr {
+        if let Some(condition) = self.growable_condition(e) {
+            let dest = self.reserve("<try_push>", Type::Bool, false, e.span, true);
+            let yes = self.block();
+            let no = self.block();
+            let join = self.block();
+            self.end(T::Branch { condition, yes, no });
+            for (branch, value) in [(yes, true), (no, false)] {
+                self.current = Some(branch);
+                self.emit(
+                    I::Live(dest, Some(ex(K::Bool(value), Type::Bool, e.span))),
+                    e.span,
+                );
+                self.end(T::Goto(join));
+            }
+            self.current = Some(join);
+            let result = self.local(dest, e.span);
+            return match expected {
+                Some(ty) => self.coerce(result, ty),
+                None => result,
+            };
+        }
+        match &e.kind {
+            E::Block(block) => self.block_value(block, expected),
+            E::Match(subject, arms) => self.match_value(subject, arms, expected, e.span, false),
+            E::Method(receiver, name, args, marker) if self.proof_depth == 0 => {
+                let method = self.method(receiver, name, args, *marker, e.span, true);
+                match expected {
+                    Some(ty) => self.coerce(method, ty),
+                    None => method,
+                }
+            }
+            E::If {
+                condition,
+                then_block,
+                else_expr: Some(other),
+            } => {
+                let (yes, no, join) = self.split(condition);
+                let dest = self.reserve("<if>", Type::Error, false, e.span, true);
+                self.current = Some(yes);
+                let first = self.block_value(then_block, expected);
+                let yes_reaches = self.current.is_some();
+                let first_type = first.ty.clone();
+                self.emit(I::Live(dest, Some(first)), e.span);
+                self.end(T::Goto(join));
+                self.current = Some(no);
+                let ty = expected.or_else(|| yes_reaches.then_some(&first_type));
+                let second = self.value(other, ty);
+                let reaches = yes_reaches || self.current.is_some();
+                self.locals[dest].ty = if yes_reaches {
+                    first_type
+                } else {
+                    second.ty.clone()
+                };
+                self.emit(I::Live(dest, Some(second)), e.span);
+                self.end(T::Goto(join));
+                self.current = reaches.then_some(join);
+                self.local(dest, e.span)
+            }
+            E::If {
+                else_expr: None, ..
+            } if expected == Some(&Type::Unit) => {
+                self.effect(e);
+                ex(K::Unit, Type::Unit, e.span)
+            }
+            E::If { .. } => {
+                self.error(
+                    "HUE-T004",
+                    "if expressions used as values need an else branch",
+                    e.span,
+                );
+                error_expr(e.span)
+            }
+            _ => self.expression(e, expected),
+        }
+    }
+
+    fn control_condition(&mut self, condition: &ast::Expr) -> Expr {
+        self.growable_condition(condition)
+            .unwrap_or_else(|| self.expression(condition, Some(&Type::Bool)))
+    }
+
+    fn growable_condition(&mut self, condition: &ast::Expr) -> Option<Expr> {
+        let (call, negated) = match &condition.kind {
+            E::Unary(UnOp::Not, call) => (call.as_ref(), true),
+            _ => (condition, false),
+        };
+        let E::Method(receiver, name, args, marker) = &call.kind else {
+            return None;
+        };
+        if name != "try_push" || !matches!(self.hint(receiver), Some(Type::HeapArray(_))) {
+            return None;
+        }
+        let value = self.expression(receiver, None);
+        let Type::HeapArray(item) = &value.ty else {
+            return Some(error_expr(call.span));
+        };
+        self.check_call_marker(*marker, AllocationEffect::MayAllocate, call.span, None);
+        if self.staged_block || self.proof_depth != 0 {
+            self.error("HUE-T012", "try_push@ is a runtime operation", call.span);
+            return Some(error_expr(call.span));
+        }
+        if !matches!(value.kind, K::Local(_)) || !self.writable(&value) {
+            self.error(
+                "HUE-T005",
+                "try_push requires a named mutable growable array",
+                receiver.span,
+            );
+            return Some(error_expr(call.span));
+        }
+        if !item.growable_element() {
+            self.error(
+                "HUE-T015",
+                "try_push requires a supported native element layout",
+                call.span,
+            );
+            return Some(error_expr(call.span));
+        }
+        let [candidate] = args.as_slice() else {
+            self.error("HUE-T008", "try_push takes one element", call.span);
+            return Some(error_expr(call.span));
+        };
+        let candidate = self.expression(candidate, Some(item));
+        let operation = ex(
+            K::TryPush(Box::new(value), Box::new(candidate)),
+            Type::Bool,
+            call.span,
+        );
+        Some(if negated {
+            ex(K::Not(Box::new(operation)), Type::Bool, condition.span)
+        } else {
+            operation
+        })
+    }
+
+    fn match_value(
+        &mut self,
+        subject: &ast::Expr,
+        arms: &[ast::MatchArm],
+        expected: Option<&Type>,
+        span: Span,
+        discard: bool,
+    ) -> Expr {
+        use ast::MatchPattern as P;
+        let mut value = self.value(subject, None);
+        let exact_option = option_variants::exact_option_tag(&value.ty);
+        if let Some(parent) = option_variants::option_option_type(&value.ty) {
+            value = self.coerce(value, &parent);
+        }
+        let normalized;
+        let arms = if matches!(value.ty, Type::Option(_)) {
+            normalized = option_variants::normalize_option_patterns(arms);
+            normalized.as_deref().unwrap_or(arms)
+        } else {
+            arms
+        };
+        if matches!(&value.ty, Type::Record(record) if record.enum_payloads.is_some() || record.enum_variant.is_some())
+        {
+            return self.enum_match(subject, value, arms, expected, span, discard);
+        }
+        let subject_reaches = self.current.is_some();
+        let option = matches!(value.ty, Type::Option(_));
+        if !option && value.ty != Type::Bool {
+            if value.ty != Type::Error {
+                self.error(
+                    "HUE-T017",
+                    "match currently accepts bool or Option values",
+                    subject.span,
+                );
+            }
+            return error_expr(span);
+        }
+
+        let mut slots = [None; 2];
+        for (index, arm) in arms.iter().enumerate() {
+            let patterns: &[usize] = match &arm.pattern {
+                P::Bool(truth) if !option => {
+                    if *truth {
+                        &[1]
+                    } else {
+                        &[0]
+                    }
+                }
+                P::None if option => &[0],
+                P::Some(_) if option => &[1],
+                P::Wildcard => &[0, 1],
+                _ => {
+                    self.error(
+                        "HUE-T017",
+                        "pattern does not match the subject type",
+                        arm.span,
+                    );
+                    return error_expr(span);
+                }
+            };
+            if let Some(tag) = exact_option
+                && !patterns.contains(&tag)
+            {
+                self.error(
+                    "HUE-T017",
+                    "pattern does not match this exact Option variant",
+                    arm.span,
+                );
+                return error_expr(span);
+            }
+            let mut covers = false;
+            for &tag in patterns {
+                if exact_option.is_some_and(|known| tag != known) {
+                    continue;
+                }
+                if slots[tag].is_none() {
+                    slots[tag] = Some(index);
+                    covers = true;
+                }
+            }
+            if !covers {
+                self.error(
+                    "HUE-T017",
+                    "pattern is already covered by a preceding arm",
+                    arm.span,
+                );
+                return error_expr(span);
+            }
+        }
+        if let Some(tag) = exact_option {
+            slots[1 - tag] = slots[tag];
+        }
+        let [Some(no), Some(yes)] = slots else {
+            let missing = match (option, slots) {
+                (true, [None, Some(_)]) => "None",
+                (true, [Some(_), None]) => "Some(_)",
+                (false, [None, Some(_)]) => "false",
+                (false, [Some(_), None]) => "true",
+                _ => "_",
+            };
+            self.error(
+                "HUE-T017",
+                format!("match is not exhaustive; add an arm for {missing}"),
+                span,
+            );
+            return error_expr(span);
+        };
+
+        let output =
+            (!discard).then(|| self.reserve("<match result>", Type::Error, false, span, true));
+        self.enter();
+        let input = self.reserve(
+            "<match subject>",
+            value.ty.clone(),
+            false,
+            subject.span,
+            true,
+        );
+        let payload_ty = match &value.ty {
+            Type::Option(ty) => Some(ty.as_ref().clone()),
+            _ => None,
+        };
+        self.emit(I::Live(input, Some(value)), subject.span);
+        let join = self.block();
+        let arm_blocks: Vec<_> = arms.iter().map(|_| self.block()).collect();
+        let subject_local = self.local(input, subject.span);
+        if yes == no {
+            self.end(T::Goto(arm_blocks[yes]));
+        } else {
+            let condition = if option {
+                let none = Box::new(ex(K::None, subject_local.ty.clone(), subject.span));
+                ex(
+                    K::Binary(BinOp::Ne, Box::new(subject_local), none),
+                    Type::Bool,
+                    subject.span,
+                )
+            } else {
+                subject_local
+            };
+            self.end(T::Branch {
+                condition,
+                yes: arm_blocks[yes],
+                no: arm_blocks[no],
+            });
+        }
+
+        let mut result_type = expected.cloned();
+        let mut reaches = false;
+        for (arm, block) in arms.iter().zip(arm_blocks) {
+            self.current = Some(block);
+            self.enter();
+            if let P::Some(name) = &arm.pattern
+                && name != "_"
+            {
+                let ty = payload_ty.clone().expect("checked option pattern");
+                let value = ex(
+                    K::Inner(Box::new(self.local(input, arm.span))),
+                    ty.clone(),
+                    arm.span,
+                );
+                self.bind(name, ty, false, Some(value), arm.span);
+            }
+            if let Some(output) = output {
+                let value = self.value(&arm.value, result_type.as_ref());
+                if self.current.is_some() {
+                    result_type.get_or_insert_with(|| value.ty.clone());
+                    self.emit(I::Live(output, Some(value)), arm.value.span);
+                }
+            } else {
+                self.effect(&arm.value);
+            }
+            self.leave(arm.value.span);
+            reaches |= self.current.is_some();
+            self.end(T::Goto(join));
+        }
+        self.current = (subject_reaches && reaches).then_some(join);
+        self.leave(span);
+        if let Some(output) = output {
+            self.locals[output].ty = result_type.unwrap_or(Type::Error);
+            self.local(output, span)
+        } else {
+            ex(K::Unit, Type::Unit, span)
+        }
+    }
+
+    fn block_value(&mut self, block: &ast::Block, expected: Option<&Type>) -> Expr {
+        let id = self.reserve("<block>", Type::Error, false, block.span, true);
+        self.enter();
+        self.statements(block);
+        let value = if self.current.is_none() {
+            if let Some(tail) = &block.tail {
+                self.in_unreachable(|cx| {
+                    let value = cx.value(tail, expected);
+                    cx.emit(I::Eval(value), tail.span);
+                });
+            }
+            error_expr(block.span)
+        } else if let Some(tail) = &block.tail {
+            self.value(tail, expected)
+        } else {
+            let unit = ex(K::Unit, Type::Unit, block.span);
+            if let Some(ty) = expected {
+                self.coerce(unit, ty)
+            } else {
+                unit
+            }
+        };
+        self.locals[id].ty = value.ty.clone();
+        self.emit(I::Live(id, Some(value)), block.span);
+        self.leave(block.span);
+        self.local(id, block.span)
+    }
+
+    fn predicate(&mut self, e: &ast::Expr) -> Expr {
+        self.proof_fuel = contracts::MAX_PROOF_NODES;
+        self.proof_expression(e, &Type::Bool)
+    }
+
+    fn proof_expression(&mut self, e: &ast::Expr, expected: &Type) -> Expr {
+        self.lower_pure(e, Some(expected))
+    }
+
+    fn lower_pure(&mut self, e: &ast::Expr, expected: Option<&Type>) -> Expr {
+        fn unsupported(e: &ast::Expr) -> Option<&ast::Expr> {
+            let first = |a, b| unsupported(a).or_else(|| unsupported(b));
+            match &e.kind {
+                E::Int(_)
+                | E::Float { .. }
+                | E::Bool(_)
+                | E::Char(_)
+                | E::Unit
+                | E::None
+                | E::Path(_)
+                | E::Layout(..) => None,
+                E::Block(_) => None,
+                E::Index(base, index) => first(base, index),
+                E::Unary(
+                    UnOp::Not
+                    | UnOp::Neg
+                    | UnOp::Deref
+                    | UnOp::Addr
+                    | UnOp::AddrMut
+                    | UnOp::RawAddr
+                    | UnOp::RawAddrMut,
+                    value,
+                ) => unsupported(value),
+                E::Quantified {
+                    start,
+                    end,
+                    predicate,
+                    ..
+                } => first(start, end).or_else(|| unsupported(predicate)),
+                E::Binary(
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Coalesce
+                    | BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem,
+                    left,
+                    right,
+                ) => first(left, right),
+                E::Field(base, ..) | E::IsVariant(base, _) => unsupported(base),
+                E::Tuple(items) => items.iter().find_map(unsupported),
+                E::Call(target, args, AllocationEffect::Free)
+                    if matches!(target.kind, E::Path(_)) =>
+                {
+                    args.iter().find_map(unsupported)
+                }
+                E::Method(receiver, name, args, AllocationEffect::Free)
+                    if matches!(name.as_str(), "len" | "inner" | "capacity") && args.is_empty() =>
+                {
+                    unsupported(receiver)
+                }
+                E::Method(receiver, name, args, AllocationEffect::Free)
+                    if (name == "get" || integer_bits_op(name).is_some()) && args.len() == 1 =>
+                {
+                    first(receiver, &args[0])
+                }
+                _ => Some(e),
+            }
+        }
+        if let Some(unsupported) = unsupported(e) {
+            let target = match &unsupported.kind {
+                E::Call(target, _, _) => target,
+                _ => unsupported,
+            };
+            if matches!(target.kind, E::TraitMethodPath(_)) {
+                self.error(
+                    "HUE-T012",
+                    "proof expressions cannot call or reference a trait implementation method",
+                    unsupported.span,
+                );
+            } else if matches!(&target.kind, E::Path(path) if path.as_slice() == ["disjoint"]) {
+                self.error(
+                    "HUE-T012",
+                    "disjoint storage proofs need tracked pointer provenance and verified storage ranges",
+                    unsupported.span,
+                );
+            } else {
+                self.error(
+                    "HUE-T012",
+                    "proof expressions must be pure and use supported comparisons, reads, spec calls or bounded quantifiers",
+                    unsupported.span,
+                );
+            }
+            return error_expr(e.span);
+        }
+        self.proof_depth += 1;
+        let result = self.expression(e, expected);
+        self.proof_depth -= 1;
+        result
+    }
+
+    fn quantified(
+        &mut self,
+        binder: &str,
+        start: &ast::Expr,
+        end: &ast::Expr,
+        predicate: &ast::Expr,
+        span: Span,
+    ) -> Expr {
+        if self.proof_depth == 0 {
+            self.error(
+                "HUE-T012",
+                "range quantifiers belong inside proof directives",
+                span,
+            );
+            return error_expr(span);
+        }
+        let start = Box::new(self.expression(start, Some(&Type::USIZE)));
+        let end = Box::new(self.expression(end, Some(&Type::USIZE)));
+        // Keep proof IDs distinct from runtime slots and the result sentinel.
+        let id = usize::MAX - 1 - self.proof_binders.len();
+        self.proof_binders.push((binder.into(), id, Type::USIZE));
+        let predicate = Box::new(self.expression(predicate, Some(&Type::Bool)));
+        self.proof_binders.pop();
+        ex(
+            K::Quantified {
+                binder: id,
+                start,
+                end,
+                predicate,
+            },
+            Type::Bool,
+            span,
+        )
+    }
+
+    fn place(&mut self, e: &ast::Expr, write: bool) -> Expr {
+        let typed = self.expression(e, None);
+        if typed.ty == Type::Error {
+            return typed;
+        }
+        if !addressable(&typed) {
+            self.error("HUE-T005", "expected an addressable place", e.span);
+        } else if write && !self.writable(&typed) {
+            self.error(
+                "HUE-T005",
+                "place is read-only; make the binding mutable or use a writable pointer",
+                e.span,
+            );
+        }
+        typed
+    }
+
+    fn writable(&self, e: &Expr) -> bool {
+        match &e.kind {
+            K::Local(id) => self.locals.get(*id).is_some_and(|local| local.mutable),
+            K::Static(storage) => storage.mutable,
+            K::Field(base, _) => self.writable(base),
+            K::Deref(base) | K::Index(base, _) => match &base.ty {
+                Type::Ptr { mutable, .. } | Type::RawPtr { mutable, .. } => *mutable,
+                _ => self.writable(base),
+            },
+            _ => false,
+        }
+    }
+
+    fn coerce(&mut self, mut value: Expr, expected: &Type) -> Expr {
+        if &value.ty == expected || value.ty == Type::Error || *expected == Type::Error {
+            return value;
+        }
+        if let Type::TraitRef(object) = expected {
+            return self.pack_trait_reference(value, object);
+        }
+        if let Type::TraitOwner(object) = expected {
+            return self.pack_trait_owner(value, object);
+        }
+        if let Type::TraitInline(object) = expected {
+            return self.pack_trait_inline(value, object);
+        }
+        let span = value.span;
+        if let Some(value) = option_variants::coerce_option_variant(&value, expected) {
+            return value;
+        }
+        if let Some(value) = self.coerce_enum(&value, expected) {
+            return value;
+        }
+        if let (
+            Type::RawPtr {
+                mutable: true,
+                inner: a,
+            },
+            Type::RawPtr {
+                mutable: false,
+                inner: b,
+            },
+        ) = (&value.ty, expected)
+            && a == b
+            && matches!(a.as_ref(), Type::COpaque { .. })
+        {
+            value.ty = expected.clone();
+            return value;
+        }
+        if let (Type::RawPtr { inner: a, .. }, Type::RawPtr { inner: b, .. }) =
+            (&value.ty, expected)
+            && let (
+                Type::COpaque { tag, header, file },
+                Type::COpaque {
+                    tag: other,
+                    header: expected_header,
+                    file: expected_file,
+                },
+            ) = (a.as_ref(), b.as_ref())
+            && tag == other
+            && header != expected_header
+        {
+            let mut diagnostic = Diagnostic::error(
+                "HUE-F016",
+                format!("C type '{tag}' comes from different headers"),
+                span,
+            );
+            diagnostic.related.extend([
+                Related {
+                    span: Span::new(*file, 0, 0),
+                    message: "Argument's C type comes from this header".into(),
+                },
+                Related {
+                    span: Span::new(*expected_file, 0, 0),
+                    message: "Expected C type comes from this header".into(),
+                },
+            ]);
+            diagnostic.help.push("Import the same canonical C header for the type throughout the interface, or use handles from the matching factory.".into());
+            self.errors.push(diagnostic);
+            return error_expr(span);
+        }
+        if let (
+            Type::Function {
+                params,
+                ret,
+                allocation: AllocationEffect::Free,
+            },
+            Type::Function {
+                params: target_params,
+                ret: target_ret,
+                allocation: AllocationEffect::MayAllocate,
+            },
+        ) = (&value.ty, expected)
+            && params == target_params
+            && ret == target_ret
+        {
+            value.ty = expected.clone();
+            return value;
+        }
+        if let Type::Option(inner) = expected
+            && **inner == value.ty
+        {
+            return ex(K::Some(Box::new(value)), expected.clone(), span);
+        }
+        if let (
+            Type::Ptr { mutable, inner },
+            Type::Ptr {
+                mutable: target_mut,
+                inner: target,
+            },
+        ) = (&value.ty, expected)
+            && (!target_mut || *mutable)
+            && let Type::Slice(item) = target.as_ref()
+            && matches!(inner.as_ref(), Type::Inline(source, _) | Type::HeapArray(source) | Type::Slice(source) if source == item)
+        {
+            return ex(K::Slice(Box::new(value)), expected.clone(), span);
+        }
+        self.error(
+            "HUE-T004",
+            format!("expected {expected}, found {}", value.ty),
+            span,
+        );
+        error_expr(span)
+    }
+
+    fn expression(&mut self, e: &ast::Expr, expected: Option<&Type>) -> Expr {
+        if self.proof_depth != 0 && !self.spend_proof_node(1, e.span) {
+            return error_expr(e.span);
+        }
+        let hint = match expected {
+            Some(Type::Option(inner)) => Some(inner.as_ref()),
+            other => other,
+        };
+        let value = match &e.kind {
+            E::Layout(query, ty) => self.layout_query(query, ty, e.span),
+            E::IsVariant(value, path) => match self.option_variant_test(value, path, e.span) {
+                Some(value) => value,
+                None => self.is_variant(value, path, e.span),
+            },
+            E::Tuple(items) => self.tuple_value(items, hint, e.span),
+            E::Float { single, double } => {
+                let ty = hint
+                    .filter(|ty| matches!(ty, Type::CFloat(_)))
+                    .cloned()
+                    .unwrap_or(Type::CFloat(64));
+                let bits = if ty == Type::CFloat(32) {
+                    if !f32::from_bits(*single).is_finite() {
+                        self.error("HUE-T006", "floating literal does not fit f32", e.span);
+                        return error_expr(e.span);
+                    }
+                    u128::from(*single)
+                } else {
+                    u128::from(*double)
+                };
+                ex(K::Int(bits), ty, e.span)
+            }
+            E::Int(n) => {
+                let ty = hint
+                    .filter(|ty| matches!(ty, Type::Int(_)))
+                    .cloned()
+                    .unwrap_or(Type::I32);
+                if let Type::Int(int) = ty
+                    && *n >= (1u128 << (int.bits - u8::from(int.signed)))
+                {
+                    self.error(
+                        "HUE-T006",
+                        format!("integer literal does not fit {ty}"),
+                        e.span,
+                    );
+                }
+                ex(K::Int(*n), ty, e.span)
+            }
+            E::Bool(b) => ex(K::Bool(*b), Type::Bool, e.span),
+            E::Char(c) => ex(K::Char(*c), Type::Char, e.span),
+            E::Text(text) => ex(
+                K::Text(text.clone()),
+                Type::Ptr {
+                    mutable: false,
+                    inner: Box::new(Type::Str),
+                },
+                e.span,
+            ),
+            E::Comptime(inner) => self.comptime(inner, expected, e.span),
+            E::ComptimeBlock(block) => self.comptime_block(block, expected, e.span),
+            E::Quote(_) => {
+                self.error(
+                    "HUE-C002",
+                    "quote produces syntax and requires the procedural macro evaluator",
+                    e.span,
+                );
+                error_expr(e.span)
+            }
+            E::StageInvoke { .. } => {
+                self.error(
+                    "HUE-C002",
+                    "staged invocation was not resolved before type checking",
+                    e.span,
+                );
+                error_expr(e.span)
+            }
+            E::Unit => ex(K::Unit, Type::Unit, e.span),
+            E::None => self.option_none(expected, e.span),
+            E::Path(path) if path == &["Option", "None"] => self.option_none(expected, e.span),
+            E::Path(path) => {
+                if let Some(id) = self.path_local(path) {
+                    if id == usize::MAX {
+                        ex(
+                            K::Local(id),
+                            self.result_override
+                                .as_ref()
+                                .unwrap_or(&self.signatures[self.id].ret)
+                                .clone(),
+                            e.span,
+                        )
+                    } else if id >= self.locals.len() {
+                        ex(K::Local(id), self.proof_binder_type(id).clone(), e.span)
+                    } else {
+                        self.local(id, e.span)
+                    }
+                } else if self.proof_argument(path).is_some() {
+                    self.expand_proof_argument(path, e.span)
+                } else if let Some(id) = self.static_id(path) {
+                    if !self.project.statics[id].declaration.constant
+                        && self.proof_depth != 0
+                        && (self.result_override.is_some()
+                            || self.signatures[self.id].foreign.is_some())
+                    {
+                        self.error(
+                            "HUE-T045",
+                            "A foreign contract cannot name Hue static storage",
+                            e.span,
+                        );
+                        error_expr(e.span)
+                    } else {
+                        let value = self.static_value(id, e.span, false);
+                        if let Some(definition) = self
+                            .project
+                            .typed_statics
+                            .get()
+                            .and_then(|definitions| definitions[id].as_ref())
+                        {
+                            self.static_refs.insert(
+                                (self.proof_scope_module(), path.clone()),
+                                Arc::clone(definition),
+                            );
+                        }
+                        value
+                    }
+                } else if let Some((id, index)) =
+                    self.project.lookup_variant(self.proof_scope_module(), path)
+                {
+                    self.enum_unit(path, id, index, hint, e.span)
+                } else if let Some(message) =
+                    self.project.path_denial(self.proof_scope_module(), path)
+                {
+                    self.error("HUE-T002", message, e.span);
+                    error_expr(e.span)
+                } else if let Some((ty, value)) = self.c_constant(path) {
+                    let ty = Type::Int(ty);
+                    let literal = ex(K::Int(value.unsigned_abs()), ty.clone(), e.span);
+                    if value < 0 {
+                        ex(K::Neg(Box::new(literal)), ty, e.span)
+                    } else {
+                        literal
+                    }
+                } else if self.proof_depth != 0 {
+                    self.error(
+                        "HUE-T002",
+                        format!("unknown proof value '{}'", path.join("::")),
+                        e.span,
+                    );
+                    error_expr(e.span)
+                } else if let Ok(id) = self
+                    .project
+                    .lookup_function(self.project.functions[self.id].module, path)
+                {
+                    self.callees.insert(path.clone(), id);
+                    self.function_ref(id, e.span)
+                } else {
+                    self.error(
+                        "HUE-T002",
+                        format!("unknown value '{}'", path.join("::")),
+                        e.span,
+                    );
+                    error_expr(e.span)
+                }
+            }
+            E::TraitMethodPath(path) => {
+                if let Some((path, parent, tag, ty)) = self.explicit_variant(path, e.span) {
+                    if ty == Type::Error {
+                        return error_expr(e.span);
+                    }
+                    let value = self.enum_unit(&path, parent, tag, Some(&ty), e.span);
+                    return if let Some(expected) = expected {
+                        self.coerce(value, expected)
+                    } else {
+                        value
+                    };
+                }
+                let Some(id) = self.explicit_trait_method(path, e.span) else {
+                    return error_expr(e.span);
+                };
+                self.function_ref(id, e.span)
+            }
+            E::RepeatLocal(_, name) => {
+                self.error("HUE-T015",format!("unresolved array extent '{name}'; bind it on an associated array implementation"),e.span);
+                error_expr(e.span)
+            }
+            E::Array(values) | E::HeapArray(values) => {
+                let inferred = hint
+                    .and_then(element)
+                    .cloned()
+                    .or_else(|| values.iter().find_map(|e| self.hint(e)));
+                let elements: Vec<_> = values
+                    .iter()
+                    .map(|e| self.expression(e, inferred.as_ref()))
+                    .collect();
+                let item = inferred
+                    .or_else(|| elements.first().map(|el| el.ty.clone()))
+                    .unwrap_or_else(|| {
+                        self.error("HUE-T003", "an empty array needs an element type", e.span);
+                        Type::Error
+                    });
+                let trait_element = match e.kind {
+                    E::HeapArray(_) => matches!(
+                        item,
+                        Type::TraitRef(_) | Type::TraitOwner(_) | Type::TraitInline(_)
+                    ),
+                    _ => matches!(item, Type::TraitRef(_) | Type::TraitInline(_)),
+                };
+                if !trait_element
+                    && existential::unsupported_position(
+                        &item,
+                        "inside this array",
+                        e.span,
+                        self.errors,
+                    )
+                {
+                    return error_expr(e.span);
+                }
+                let elements = elements
+                    .into_iter()
+                    .map(|el| self.coerce(el, &item))
+                    .collect();
+                if matches!(e.kind, E::HeapArray(_)) {
+                    ex(
+                        K::HeapArray(elements),
+                        Type::HeapArray(Box::new(item)),
+                        e.span,
+                    )
+                } else {
+                    ex(
+                        K::Array(elements),
+                        Type::Inline(Box::new(item), values.len()),
+                        e.span,
+                    )
+                }
+            }
+            E::Await(_) => {
+                self.error(
+                    "HUE-A001",
+                    "Await requires a supported async context",
+                    e.span,
+                );
+                error_expr(e.span)
+            }
+            E::Unary(op, value) => self.unary(*op, value, hint, e.span),
+            E::Binary(op, left, right) => self.binary(*op, left, right, hint, e.span),
+            E::Index(base, index) => {
+                let base = self.expression(base, None);
+                let contextual = matches!(index.kind, E::Int(_)).then_some(&Type::USIZE);
+                let index = self.expression(index, contextual);
+                if !matches!(index.ty, Type::Int(_) | Type::Error) {
+                    self.error("HUE-T007", "array indices must be integers", index.span);
+                    return error_expr(e.span);
+                }
+                let ty = element(&base.ty).cloned().unwrap_or_else(|| {
+                    if base.ty != Type::Error {
+                        self.error(
+                            "HUE-T007",
+                            "indexing requires an array or an array pointer",
+                            base.span,
+                        );
+                    }
+                    Type::Error
+                });
+                ex(K::Index(Box::new(base), Box::new(index)), ty, e.span)
+            }
+            E::Subslice { base, start, end } => self.subslice(base, start, end, e.span),
+            E::InlineC(block) => self.inline_c(block, e.span),
+            E::Quantified {
+                binder,
+                start,
+                end,
+                predicate,
+            } => self.quantified(binder, start, end, predicate, e.span),
+            E::Block(block) if self.proof_depth > 0 => self.proof_block(block),
+            E::Call(target, args, allocation) if matches!(&target.kind, E::Path(path) if path == &["Option", "Some"]) => {
+                self.option_some(args, *allocation, expected, e.span)
+            }
+            E::Call(target, args, allocation) => self.call(target, args, *allocation, hint, e.span),
+            E::Method(receiver, name, args, allocation) => {
+                self.method(receiver, name, args, *allocation, e.span, false)
+            }
+            E::Record(path, fields) => self.record(path, fields, hint, e.span),
+            E::Field(base, name, at) => self.field(base, name, *at, e.span),
+            E::Error => error_expr(e.span),
+            _ => {
+                self.error("HUE-T013", "use control-flow values as a binding initializer or return value, and writes or destruction as statements", e.span);
+                error_expr(e.span)
+            }
+        };
+        if let Some(ty) = expected {
+            self.coerce(value, ty)
+        } else {
+            value
+        }
+    }
+
+    fn layout_query(&mut self, query: &ast::LayoutQuery, ty: &ast::Type, span: Span) -> Expr {
+        let module = self.proof_scope_module();
+        let ty = resolved_type(
+            ty,
+            self.errors,
+            self.project,
+            module,
+            self.record_types,
+            &self.project.functions[self.id].function.generics,
+            &mut self.type_refs,
+        );
+        if ty == Type::Error {
+            return error_expr(span);
+        }
+        let Some(layout) = crate::layout::value(&ty) else {
+            let mut diagnostic = Diagnostic::error(
+                "HUE-T044",
+                format!("'{ty}' has no concrete native data layout"),
+                span,
+            );
+            diagnostic.help.push("Use a concrete supported value type, or query the layout of a pointer instead of an unsized pointee.".into());
+            self.errors.push(diagnostic);
+            return error_expr(span);
+        };
+        let value = match query {
+            ast::LayoutQuery::Size => layout.size,
+            ast::LayoutQuery::Align => layout.align,
+            ast::LayoutQuery::Offset(name, field_span) => {
+                let Type::Record(record) = &ty else {
+                    self.error("HUE-T044", "offset_of requires a record type", span);
+                    return error_expr(span);
+                };
+                let Some((index, field)) = record
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, field)| field.name == *name)
+                else {
+                    self.error(
+                        "HUE-T044",
+                        format!("{ty} has no field '{name}'"),
+                        *field_span,
+                    );
+                    return error_expr(span);
+                };
+                if !field.visibility.is_exported() {
+                    self.restricted_fields
+                        .insert((module, record.module, field.visibility));
+                    if !self
+                        .project
+                        .visible(module, record.module, field.visibility)
+                    {
+                        self.error(
+                            "HUE-T044",
+                            format!("field '{name}' {}", field.visibility.denial()),
+                            *field_span,
+                        );
+                        return error_expr(span);
+                    }
+                }
+                record
+                    .native_layout()
+                    .expect("layout-checked record")
+                    .offsets[index]
+            }
+        };
+        ex(K::Int(value.into()), Type::USIZE, span)
+    }
+
+    fn inline_c(&mut self, block: &ast::InlineC, span: Span) -> Expr {
+        let module = self.project.functions[self.id].module;
+        let mut arguments = Vec::with_capacity(block.captures.len());
+        let mut params = Vec::with_capacity(block.captures.len());
+        let mut names = BTreeSet::new();
+        for name in &block.captures {
+            if name == "result" || !names.insert(name) {
+                self.error(
+                    "HUE-F008",
+                    format!("invalid or duplicate C capture '{name}'"),
+                    span,
+                );
+                return error_expr(span);
+            }
+            let Some(id) = self.find(name) else {
+                self.error("HUE-F008", format!("unknown C capture '{name}'"), span);
+                return error_expr(span);
+            };
+            let local = &self.locals[id];
+            if !ffi::c_argument(&local.ty) {
+                self.error(
+                    "HUE-F002",
+                    format!("C capture '{name}' needs a C-compatible Copy value or typed pointer"),
+                    span,
+                );
+                return error_expr(span);
+            }
+            params.push(Local {
+                name: name.clone(),
+                ty: local.ty.clone(),
+                mutable: false,
+                span: local.span,
+            });
+            arguments.push(self.local(id, span));
+        }
+        let ret = block.ret.as_ref().map_or(Type::Unit, |ty| {
+            resolved_type(
+                ty,
+                self.errors,
+                self.project,
+                module,
+                self.record_types,
+                &[],
+                &mut self.type_refs,
+            )
+        });
+        if ret != Type::Unit && (!ffi::c_copy_value(&ret) || matches!(ret, Type::Inline(..))) {
+            self.error(
+                "HUE-F002",
+                "Trusted FFI returns a scalar or C-layout record by value",
+                span,
+            );
+            return error_expr(span);
+        }
+        let Some(effects) = &block.permissions else {
+            self.errors.push(missing_foreign_effects(span));
+            return error_expr(span);
+        };
+        let frame =
+            frames::lower_permissions(self.project, module, &params, effects, true, self.errors);
+        if frame.handle.is_some() || !frame.handle_borrows.is_empty() {
+            self.error(
+                "HUE-F013",
+                "Declare opaque handle operations on a trusted FFI function",
+                span,
+            );
+        }
+        check_c_frame(&params, &frame, self.errors);
+        let mut proof = Lower::with_frame(
+            self.project,
+            self.signatures,
+            self.record_types,
+            self.id,
+            self.errors,
+            params.clone(),
+        );
+        let requires = block.requires.iter().map(|e| proof.predicate(e)).collect();
+        proof.result_visible = ret != Type::Unit;
+        proof.result_override = Some(ret.clone());
+        let ensures = block.ensures.iter().map(|e| proof.predicate(e)).collect();
+        self.used_proof_call |= proof.used_proof_call;
+        self.type_refs.extend(proof.type_refs);
+        self.c_constants.extend(proof.c_constants);
+        self.static_refs.extend(proof.static_refs);
+        self.variants.extend(proof.variants);
+        self.restricted_fields.extend(proof.restricted_fields);
+        let allocation = AllocationEffect::from_marker(frame.allocates);
+        let contract = Signature {
+            name: "trusted C".into(),
+            type_params: 0,
+            foreign: None,
+            ffi: None,
+            allocation,
+            body_allocation: allocation,
+            declaration: span,
+            params,
+            ret: ret.clone(),
+            span,
+            requires,
+            inferred_requirement: false,
+            inferred_origins: Vec::new(),
+            call_write_footprint: None,
+            permission_frame: Some(Box::new(frame)),
+            call_permissions: None,
+            call_memory: None,
+            dispatch_ready: false,
+            static_effects: None,
+            starts_program: false,
+            mutable_statics: false,
+            ensures,
+            declared_ensures: None,
+        };
+        ex(
+            K::InlineC(Box::new(ir::InlineC {
+                arguments,
+                contract,
+                source: block.source.clone(),
+                module,
+            })),
+            ret,
+            span,
+        )
+    }
+
+    fn subslice(
+        &mut self,
+        base: &ast::Expr,
+        start: &ast::Expr,
+        end: &ast::Expr,
+        span: Span,
+    ) -> Expr {
+        let base = self.expression(base, None);
+        let (item, mutable) = match &base.ty {
+            Type::Inline(item, _) if addressable(&base) => {
+                // Range projection grants element access to a directly owned local array.
+                let mutable = matches!(base.kind, K::Local(_)) || self.writable(&base);
+                (item, mutable)
+            }
+            Type::HeapArray(item) | Type::DataArray(item, _) if addressable(&base) => {
+                (item, self.writable(&base))
+            }
+            Type::Ptr { mutable, inner } => match inner.as_ref() {
+                Type::Inline(item, _) | Type::HeapArray(item) | Type::Slice(item) => {
+                    (item, *mutable)
+                }
+                _ => {
+                    self.error(
+                        "HUE-T007",
+                        "slice ranges require an array or a slice view",
+                        base.span,
+                    );
+                    return error_expr(span);
+                }
+            },
+            Type::Error => return error_expr(span),
+            _ => {
+                self.error(
+                    "HUE-T007",
+                    "slice ranges require a stored array or a verified array reference or view",
+                    base.span,
+                );
+                return error_expr(span);
+            }
+        };
+        if !item.is_copy() {
+            self.error(
+                "HUE-T007",
+                "slice ranges currently require Copy elements",
+                base.span,
+            );
+            return error_expr(span);
+        }
+        let ty = Type::Ptr {
+            mutable: mutable && !item.contains_trait_handle(),
+            inner: Box::new(Type::Slice(item.clone())),
+        };
+        let start = Box::new(self.expression(start, Some(&Type::USIZE)));
+        let end = Box::new(self.expression(end, Some(&Type::USIZE)));
+        ex(
+            K::Subslice {
+                base: Box::new(base),
+                start,
+                end,
+            },
+            ty,
+            span,
+        )
+    }
+
+    fn path_local(&self, path: &[String]) -> Option<usize> {
+        let [name] = path else { return None };
+        let base = self
+            .proof_frames
+            .last()
+            .map_or(0, |frame| frame.binder_base);
+        if let Some((_, id, _)) = self.proof_binders[base..]
+            .iter()
+            .rev()
+            .find(|(binder, _, _)| binder == name)
+        {
+            return Some(*id);
+        }
+        if !self.proof_frames.is_empty() {
+            return None;
+        }
+        if self.result_visible && name == "result" {
+            return Some(usize::MAX);
+        }
+        self.find(name)
+    }
+
+    fn c_constant(&mut self, path: &[String]) -> Option<(Int, i128)> {
+        let module = self.proof_module.or_else(|| {
+            self.project
+                .functions
+                .get(self.id)
+                .map(|entry| entry.module)
+        })?;
+        let value = self.project.lookup_c_constant(module, path)?;
+        self.c_constants.insert((module, path.to_vec()), value);
+        Some(value)
+    }
+
+    fn explicit_trait_method(&mut self, path: &ast::TraitMethodPath, span: Span) -> Option<usize> {
+        let module = self.project.functions[self.id].module;
+        match self
+            .project
+            .lookup_explicit_trait_method_detailed(module, path)
+        {
+            Ok(id) => {
+                self.explicit_trait_callees.push((path.clone(), id));
+                Some(id)
+            }
+            Err(error) => {
+                self.errors.push(self.project.trait_error(error, span));
+                None
+            }
+        }
+    }
+
+    fn function_ref(&mut self, id: usize, span: Span) -> Expr {
+        let signature = &self.signatures[id];
+        if signature
+            .params
+            .iter()
+            .any(|param| param.ty.contains_trait_handle())
+        {
+            self.error(
+                "HUE-T047",
+                "Functions taking trait references need a direct call",
+                span,
+            );
+            return error_expr(span);
+        }
+        if signature.foreign.is_some() {
+            self.error(
+                "HUE-F001",
+                "foreign functions must be called by their declared name",
+                span,
+            );
+            return error_expr(span);
+        }
+        if signature.type_params != 0 {
+            self.error(
+                "HUE-T015",
+                "generic functions must be called directly",
+                span,
+            );
+            return error_expr(span);
+        }
+        ex(
+            K::FunctionRef(id),
+            Type::Function {
+                params: signature
+                    .params
+                    .iter()
+                    .map(|param| param.ty.clone())
+                    .collect(),
+                ret: Box::new(signature.ret.clone()),
+                allocation: signature.allocation,
+            },
+            span,
+        )
+    }
+
+    fn record(
+        &mut self,
+        path: &[String],
+        fields: &[ast::FieldInit],
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Expr {
+        let variant = self.project.lookup_variant(self.proof_scope_module(), path);
+        if let Some((parent, tag)) = variant {
+            let declaration = &self.project.enums[&parent][tag];
+            if declaration.form != ast::VariantForm::Named || declaration.fields.is_empty() {
+                self.error(
+                    "HUE-T016",
+                    "this variant doesn't use a named-field constructor",
+                    span,
+                );
+                return error_expr(span);
+            }
+            self.remember_variant(path, parent, tag);
+        }
+        let module = self.project.functions[self.id].module;
+        let id = match self.project.lookup_record(module, path) {
+            Ok(id) => id,
+            Err(message) => {
+                self.error("HUE-T016", message, span);
+                return error_expr(span);
+            }
+        };
+        let types = match variant {
+            Some((parent, tag)) => {
+                let declaration = &self.project.enums[&parent][tag];
+                let hints = fields
+                    .iter()
+                    .filter_map(|input| {
+                        let index = declaration
+                            .fields
+                            .iter()
+                            .position(|field| field.name == input.name)?;
+                        Some((index, &input.value))
+                    })
+                    .collect::<Vec<_>>();
+                let Some(types) = self.enum_arguments(parent, tag, expected, &hints, span) else {
+                    return error_expr(span);
+                };
+                types
+            }
+            None => Vec::new(),
+        };
+        let ty = self.enum_type(id, &types);
+        let Type::Record(layout) = &ty else {
+            return error_expr(span);
+        };
+        self.type_refs.insert(
+            path.to_vec(),
+            TypeDependency::Record(self.record_types[id].clone()),
+        );
+        let mut initialized = vec![false; layout.fields.len()];
+        let mut values = Vec::with_capacity(fields.len());
+        for input in fields {
+            let Some((index, field)) = layout
+                .fields
+                .iter()
+                .enumerate()
+                .find(|(_, field)| field.name == input.name)
+            else {
+                self.error(
+                    "HUE-T016",
+                    format!("{} has no field '{}'", layout.name, input.name),
+                    input.span,
+                );
+                continue;
+            };
+            if !field.visibility.is_exported() {
+                self.restricted_fields
+                    .insert((module, layout.module, field.visibility));
+                if !self
+                    .project
+                    .visible(module, layout.module, field.visibility)
+                {
+                    self.error(
+                        "HUE-T016",
+                        format!("field '{}' {}", field.name, field.visibility.denial()),
+                        input.span,
+                    );
+                }
+            }
+            if std::mem::replace(&mut initialized[index], true) {
+                self.error(
+                    "HUE-T016",
+                    format!("field '{}' is initialized more than once", field.name),
+                    input.span,
+                );
+            }
+            values.push((index, self.expression(&input.value, Some(&field.ty))));
+        }
+        for (field, initialized) in layout.fields.iter().zip(initialized) {
+            if !initialized {
+                self.error(
+                    "HUE-T016",
+                    format!("missing initializer for field '{}'", field.name),
+                    span,
+                );
+            }
+        }
+        let value = ex(K::Record(values), ty, span);
+        if let Some((parent, tag)) = variant {
+            self.enum_pack(parent, tag, &types, Some(value), span)
+        } else {
+            value
+        }
+    }
+
+    fn field(&mut self, base: &ast::Expr, name: &str, at: Span, span: Span) -> Expr {
+        let base = self.expression(base, None);
+        let base = match &base.ty {
+            Type::Ptr { inner, .. } if matches!(inner.as_ref(), Type::Record(_)) => {
+                let ty = inner.as_ref().clone();
+                ex(K::Deref(Box::new(base)), ty, at)
+            }
+            _ => base,
+        };
+        let Type::Record(layout) = &base.ty else {
+            if base.ty != Type::Error {
+                self.error(
+                    "HUE-T016",
+                    "field access requires a record value or checked reference to a record",
+                    at,
+                );
+            }
+            return error_expr(span);
+        };
+        let Some((index, field)) = layout
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, field)| field.name == name)
+        else {
+            self.error(
+                "HUE-T016",
+                format!("{} has no field '{name}'", layout.name),
+                at,
+            );
+            return error_expr(span);
+        };
+        if !field.visibility.is_exported() {
+            let scope = self.proof_scope_module();
+            self.restricted_fields
+                .insert((scope, layout.module, field.visibility));
+            if !self.project.visible(scope, layout.module, field.visibility) {
+                self.error(
+                    "HUE-T016",
+                    format!("field '{name}' {}", field.visibility.denial()),
+                    at,
+                );
+            }
+        }
+        let mut root = &base;
+        while let K::Field(parent, _) = &root.kind {
+            root = parent;
+        }
+        let proof_result = self.proof_depth != 0 && matches!(root.kind, K::Local(usize::MAX));
+        if !addressable(&base) && !proof_result {
+            self.error("HUE-T016", "bind the record before accessing its field", at);
+        }
+        let ty = field.ty.clone();
+        ex(K::Field(Box::new(base), index), ty, span)
+    }
+
+    fn hint(&self, e: &ast::Expr) -> Option<Type> {
+        match &e.kind {
+            E::Layout(..) => Some(Type::USIZE),
+            E::Path(path) => self
+                .path_local(path)
+                .map(|id| {
+                    if id == usize::MAX {
+                        self.result_override
+                            .as_ref()
+                            .unwrap_or(&self.signatures[self.id].ret)
+                            .clone()
+                    } else if id >= self.locals.len() {
+                        self.proof_binder_type(id).clone()
+                    } else {
+                        self.locals[id].ty.clone()
+                    }
+                })
+                .or_else(|| {
+                    self.proof_argument(path)
+                        .map(|argument| argument.value.ty.clone())
+                })
+                .or_else(|| {
+                    self.static_id(path)
+                        .map(|id| self.static_value(id, e.span, false).ty)
+                })
+                .or_else(|| {
+                    self.project
+                        .lookup_variant(self.proof_scope_module(), path)
+                        .map(|(id, _)| self.record_types[id].clone())
+                }),
+            E::Field(base, name, _) => {
+                let layout = match self.hint(base)? {
+                    Type::Record(record) => record,
+                    Type::Ptr { inner, .. } => match *inner {
+                        Type::Record(record) => record,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                layout
+                    .fields
+                    .iter()
+                    .find(|field| field.name == *name)
+                    .map(|field| field.ty.clone())
+            }
+            E::Method(receiver, name, _, _) => {
+                if self
+                    .project
+                    .functions
+                    .get(self.id)
+                    .is_some_and(|entry| entry.bound_instance.is_some())
+                    && let Some(ty) = self.hint(receiver)
+                    && let Some(id) = self.bound_method_target(&ty, name)
+                {
+                    return Some(self.signatures[id].ret.clone());
+                }
+                if self.project.has_scoped_impls()
+                    && let Some(ty) = self.hint(receiver)
+                    && let Ok(Some(id)) =
+                        dot_call_target(self.project, self.signatures, self.id, &ty, name)
+                {
+                    return Some(self.signatures[id].ret.clone());
+                }
+                match name.as_str() {
+                    "len" => Some(Type::USIZE),
+                    "inner" => match self.hint(receiver) {
+                        Some(Type::Option(inner)) => Some(*inner),
+                        _ => None,
+                    },
+                    "as_ref" | "as_mut" => {
+                        let pointer = self.hint(receiver)?;
+                        let (inner, _) = raw_target(&pointer)?;
+                        Some(Type::Ptr {
+                            mutable: name == "as_mut",
+                            inner: Box::new(inner.clone()),
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            E::Index(base, _) => {
+                let mut base = base.as_ref();
+                while let E::Subslice { base: parent, .. } = &base.kind {
+                    base = parent;
+                }
+                self.hint(base).and_then(|ty| element(&ty).cloned())
+            }
+            E::Call(target, args, _) => {
+                if self.proof_depth != 0
+                    && let (E::Path(path), [argument]) = (&target.kind, args.as_slice())
+                    && path.as_slice() == ["old"]
+                {
+                    return self.hint(argument);
+                }
+                if let Some(Type::Function { ret, .. }) = self.hint(target) {
+                    return Some(*ret);
+                }
+                if let E::TraitMethodPath(path) = &target.kind {
+                    let module = self.project.functions[self.id].module;
+                    let id = self
+                        .project
+                        .lookup_explicit_trait_method(module, path)
+                        .ok()?;
+                    return Some(self.signatures[id].ret.clone());
+                }
+                let E::Path(path) = &target.kind else {
+                    return None;
+                };
+                if let Some(template) = self
+                    .project
+                    .lookup_bound_function(self.proof_scope_module(), path)
+                {
+                    let receiver = self.hint(args.first()?)?;
+                    let id = bound_call_target(
+                        self.project,
+                        self.signatures,
+                        self.id,
+                        template,
+                        &receiver,
+                    )
+                    .ok()??;
+                    return Some(self.signatures[id].ret.clone());
+                }
+                self.project
+                    .lookup_function(self.proof_scope_module(), path)
+                    .ok()
+                    .filter(|&id| self.signatures[id].type_params == 0)
+                    .map(|id| self.signatures[id].ret.clone())
+            }
+            E::Bool(_) => Some(Type::Bool),
+            E::Char(_) => Some(Type::Char),
+            E::Unary(UnOp::Neg, value) => self.hint(value),
+            E::Unary(UnOp::Deref, value) => match self.hint(value)? {
+                Type::Ptr { inner, .. } | Type::RawPtr { inner, .. } | Type::Owner(inner) => {
+                    Some(*inner)
+                }
+                _ => None,
+            },
+            E::Binary(
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                left,
+                right,
+            ) => self.hint(left).or_else(|| self.hint(right)),
+            _ => None,
+        }
+    }
+
+    fn unary(&mut self, op: UnOp, value: &ast::Expr, hint: Option<&Type>, span: Span) -> Expr {
+        match op {
+            UnOp::Addr | UnOp::AddrMut | UnOp::RawAddr | UnOp::RawAddrMut => {
+                if self.proof_depth != 0 && !self.proof_stack.is_empty() {
+                    self.error(
+                        "HUE-T012",
+                        "pass an existing view to a reusable specification",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                if op == UnOp::Addr
+                    && let ast::ExprKind::Unary(UnOp::Deref, operand) = &value.kind
+                    && matches!(self.hint(operand), Some(Type::TraitOwner(_)))
+                {
+                    let owner = self.place(operand, false);
+                    if let Type::TraitOwner(object) = &owner.ty {
+                        let ty = Type::TraitRef(object.clone());
+                        return ex(K::BorrowTraitOwner(Box::new(owner)), ty, span);
+                    }
+                }
+                let raw = matches!(op, UnOp::RawAddr | UnOp::RawAddrMut);
+                let mutable = matches!(op, UnOp::AddrMut | UnOp::RawAddrMut);
+                let place = self.place(value, mutable);
+                if matches!(place.ty, Type::DataArray(..)) {
+                    self.error(
+                        "HUE-T048",
+                        "borrow initialized elements or a slice such as items[0..items.len()]",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                if !raw && !mutable && matches!(place.ty, Type::TraitInline(_)) {
+                    return self.borrow_trait_inline(place, span);
+                }
+                let descriptor_array = existential::descriptor_collection(&place.ty)
+                    || matches!(&place.ty, Type::HeapArray(item) if matches!(**item, Type::TraitRef(_)));
+                if (raw || mutable || !descriptor_array)
+                    && existential::unsupported_position(
+                        &place.ty,
+                        "behind this pointer",
+                        span,
+                        self.errors,
+                    )
+                {
+                    return error_expr(span);
+                }
+                if matches!(place.kind, K::Static(_)) {
+                    self.error("HUE-T045", "Static storage currently supports only direct reads and writes; its address cannot be taken", span);
+                    return error_expr(span);
+                }
+                if matches!(place.kind, K::Local(id) if id != usize::MAX && id >= self.locals.len())
+                {
+                    self.error(
+                        "HUE-T012",
+                        "a proof binding has no addressable program storage",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let pointee = match &place.ty {
+                    Type::Owner(inner)
+                        if !raw && !mutable && matches!(inner.as_ref(), Type::Str | Type::CStr) =>
+                    {
+                        inner.as_ref().clone()
+                    }
+                    ty => ty.clone(),
+                };
+                let inner = Box::new(pointee);
+                let ty = if raw {
+                    Type::RawPtr { mutable, inner }
+                } else {
+                    Type::Ptr { mutable, inner }
+                };
+                ex(
+                    K::Borrow {
+                        mutable,
+                        raw,
+                        place: Box::new(place),
+                    },
+                    ty,
+                    span,
+                )
+            }
+            UnOp::Deref => {
+                let value = self.expression(value, None);
+                let ty = match &value.ty {
+                    Type::RawPtr { inner, .. }
+                        if matches!(inner.as_ref(), Type::COpaque { .. }) =>
+                    {
+                        self.error("HUE-F016", "cannot dereference an incomplete C type", span);
+                        Type::Error
+                    }
+                    Type::Ptr { inner, .. } | Type::RawPtr { inner, .. } | Type::Owner(inner)
+                        if !matches!(inner.as_ref(), Type::Slice(_) | Type::Str | Type::CStr) =>
+                    {
+                        inner.as_ref().clone()
+                    }
+                    Type::Error => Type::Error,
+                    _ => {
+                        self.error(
+                            "HUE-T007",
+                            "dereference requires a pointer to a sized value",
+                            span,
+                        );
+                        Type::Error
+                    }
+                };
+                ex(K::Deref(Box::new(value)), ty, span)
+            }
+            UnOp::Alloc => {
+                let value = self.expression(
+                    value,
+                    match hint {
+                        Some(Type::Owner(inner))
+                            if !matches!(inner.as_ref(), Type::Str | Type::CStr) =>
+                        {
+                            Some(inner)
+                        }
+                        _ => None,
+                    },
+                );
+                if existential::unsupported_position(
+                    &value.ty,
+                    "inside a heap allocation",
+                    span,
+                    self.errors,
+                ) {
+                    return error_expr(span);
+                }
+                let owned = match &value.ty {
+                    Type::Ptr { inner, .. } if matches!(inner.as_ref(), Type::Str | Type::CStr) => {
+                        inner.as_ref().clone()
+                    }
+                    ty => ty.clone(),
+                };
+                let ty = Type::Owner(Box::new(owned));
+                ex(K::Alloc(Box::new(value)), ty, span)
+            }
+            UnOp::Not => {
+                let value = self.expression(value, Some(&Type::Bool));
+                ex(K::Not(Box::new(value)), Type::Bool, span)
+            }
+            UnOp::Neg => {
+                let ty = hint
+                    .filter(|ty| matches!(ty, Type::Int(_) | Type::CFloat(_)))
+                    .cloned()
+                    .or_else(|| self.hint(value));
+                let value = if let E::Int(n) = value.kind {
+                    let ty = ty
+                        .filter(|ty| matches!(ty, Type::Int(_)))
+                        .unwrap_or(Type::I32);
+                    if let Type::Int(int) = ty
+                        && (!int.signed || n > (1u128 << (int.bits - 1)))
+                    {
+                        self.error(
+                            "HUE-T006",
+                            format!("negative literal does not fit {ty}"),
+                            span,
+                        );
+                    }
+                    ex(K::Int(n), ty, value.span)
+                } else {
+                    self.expression(value, ty.as_ref())
+                };
+                if !matches!(
+                    value.ty,
+                    Type::Int(Int { signed: true, .. }) | Type::CFloat(_) | Type::Error
+                ) {
+                    self.error(
+                        "HUE-T006",
+                        "negation requires a signed integer or float",
+                        span,
+                    );
+                }
+                let ty = value.ty.clone();
+                ex(K::Neg(Box::new(value)), ty, span)
+            }
+            UnOp::Destroy => {
+                self.error("HUE-T013", "use early destruction as a statement", span);
+                error_expr(span)
+            }
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: BinOp,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        hint: Option<&Type>,
+        span: Span,
+    ) -> Expr {
+        let (left, right, ty) = if op == BinOp::Coalesce {
+            let first = self.expression(lhs, None);
+            let ty = if let Type::Option(inner) = &first.ty {
+                inner.as_ref().clone()
+            } else {
+                self.error("HUE-T007", "left operand of ?? must be an Option", lhs.span);
+                Type::Error
+            };
+            let fallback = self.expression(rhs, Some(&ty));
+            (first, fallback, ty)
+        } else if matches!(op, BinOp::And | BinOp::Or) {
+            (
+                self.expression(lhs, Some(&Type::Bool)),
+                self.expression(rhs, Some(&Type::Bool)),
+                Type::Bool,
+            )
+        } else {
+            let compare = matches!(
+                op,
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+            );
+            let discovered = self.hint(lhs).or_else(|| self.hint(rhs)).map(|ty| {
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    option_variants::option_option_type(&ty)
+                        .or_else(|| self.variant_parent(&ty))
+                        .unwrap_or(ty)
+                } else {
+                    ty
+                }
+            });
+            let expected = if compare {
+                discovered.as_ref()
+            } else {
+                hint.or(discovered.as_ref())
+            };
+            let (left, right) = if option_variants::is_option_none_syntax(lhs) {
+                let right = self.expression(rhs, expected);
+                (self.expression(lhs, Some(&right.ty)), right)
+            } else {
+                let left = self.expression(lhs, expected);
+                let right = self.expression(rhs, Some(&left.ty));
+                (left, right)
+            };
+            if matches!(op, BinOp::Eq | BinOp::Ne)
+                && left.ty == right.ty
+                && matches!(&left.ty, Type::Record(record) if record.unit_enum)
+            {
+                let tag = |mut value: Expr| {
+                    if let K::Record(fields) = &mut value.kind
+                        && let Some((0, tag)) = fields.pop()
+                    {
+                        return tag;
+                    }
+                    ex(
+                        K::Field(Box::new(value), 0),
+                        Type::Int(Int {
+                            signed: false,
+                            bits: 32,
+                        }),
+                        span,
+                    )
+                };
+                return ex(
+                    K::Binary(op, Box::new(tag(left)), Box::new(tag(right))),
+                    Type::Bool,
+                    span,
+                );
+            }
+            let supported = matches!(left.ty, Type::Int(_) | Type::Error)
+                || matches!(left.ty, Type::CFloat(_))
+                    && (compare || matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div))
+                || matches!(op, BinOp::Eq | BinOp::Ne)
+                    && (matches!(left.ty, Type::Bool | Type::Char)
+                        || matches!(left.ty, Type::Record(_))
+                            && adts::structural_equality(&left.ty)
+                        || matches!(left.ty, Type::Option(_))
+                            && (option_variants::is_option_none_syntax(lhs)
+                                || option_variants::is_option_none_syntax(rhs)));
+            if !supported {
+                self.error(
+                    "HUE-T006",
+                    format!("operator {op:?} is unsupported on {}", left.ty),
+                    span,
+                );
+            }
+            let ty = if compare { Type::Bool } else { left.ty.clone() };
+            (left, right, ty)
+        };
+        ex(K::Binary(op, Box::new(left), Box::new(right)), ty, span)
+    }
+
+    fn call(
+        &mut self,
+        target: &ast::Expr,
+        args: &[ast::Expr],
+        marker: AllocationEffect,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Expr {
+        if let E::TraitMethodPath(path) = &target.kind
+            && let Some((path, parent, tag, ty)) = self.explicit_variant(path, span)
+        {
+            if ty == Type::Error {
+                return error_expr(span);
+            }
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            return self.enum_tuple(&path, parent, tag, args, Some(&ty), span);
+        }
+        if let E::Path(path) = &target.kind
+            && self.path_local(path).is_none()
+            && let Some((parent, tag)) =
+                self.project.lookup_variant(self.proof_scope_module(), path)
+        {
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            return self.enum_tuple(path, parent, tag, args, expected, span);
+        }
+        if let E::Path(path) = &target.kind
+            && let [name] = path.as_slice()
+            && let Some(int) = integer_type(name)
+            && self.path_local(path).is_none()
+        {
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            let [argument] = args else {
+                self.error(
+                    "HUE-T008",
+                    "integer conversion takes exactly one argument",
+                    span,
+                );
+                return error_expr(span);
+            };
+            let ty = Type::Int(int);
+            let literal = matches!(argument.kind, E::Int(_))
+                || matches!(&argument.kind, E::Unary(UnOp::Neg, inner) if matches!(inner.kind, E::Int(_)));
+            let value = self.expression(argument, literal.then_some(&ty));
+            if !matches!(value.ty, Type::Int(_)) {
+                if value.ty != Type::Error {
+                    self.error(
+                        "HUE-T004",
+                        "integer conversion requires an integer argument",
+                        argument.span,
+                    );
+                }
+                return error_expr(span);
+            }
+            return ex(K::IntCast(Box::new(value)), ty, span);
+        }
+        if self.proof_depth != 0 {
+            return self.proof_call(target, args, marker, span);
+        }
+        if let E::TraitMethodPath(path) = &target.kind {
+            let Some(id) = self.explicit_trait_method(path, target.span) else {
+                return error_expr(span);
+            };
+            return self.direct_call(id, args, marker, span);
+        }
+        let E::Path(path) = &target.kind else {
+            return self.indirect_call(target, args, marker, span);
+        };
+        if self.path_local(path).is_some() {
+            return self.indirect_call(target, args, marker, span);
+        }
+        if path.as_slice() == ["init"] {
+            return self.raw_init(args, marker, span);
+        }
+        if path.as_slice() == ["try_alloc"] {
+            self.check_call_marker(marker, AllocationEffect::MayAllocate, span, None);
+            let [initializer] = args else {
+                self.error("HUE-T008", "try_alloc takes exactly one initializer", span);
+                return error_expr(span);
+            };
+            let value =
+                self.expression(initializer, expected.and_then(Type::optional_boxed_payload));
+            if !value.ty.heap_payload() {
+                if value.ty != Type::Error {
+                    self.error(
+                        "HUE-T015",
+                        "try_alloc requires a self-contained scalar, fixed array, or record with native alignment of at most 16 bytes",
+                        value.span,
+                    );
+                }
+                return error_expr(span);
+            }
+            let owner = Type::Owner(Box::new(value.ty.clone()));
+            return ex(
+                K::Alloc(Box::new(value)),
+                Type::Option(Box::new(owner)),
+                span,
+            );
+        }
+        let module = self.project.functions[self.id].module;
+        let project = self.project;
+        if let Some(template) = project.lookup_bound_function(module, path) {
+            let Some((first, rest)) = args.split_first() else {
+                self.error(
+                    "HUE-T008",
+                    "a trait-bound call needs a first argument to select the implementation",
+                    span,
+                );
+                return error_expr(span);
+            };
+            let value = self.expression(first, None);
+            if value.ty == Type::Error {
+                return error_expr(span);
+            }
+            let selection =
+                bound_call_target(project, self.signatures, self.id, template, &value.ty);
+            let selected = match selection {
+                Ok(selected) => selected,
+                Err(error) => {
+                    self.errors.push(project.trait_error(error, first.span));
+                    return error_expr(span);
+                }
+            };
+            let Some(id) = selected else {
+                let mut diagnostic = Diagnostic::error(
+                    "HUE-T015",
+                    format!(
+                        "no matching trait implementation for argument type {} in call to '{}'",
+                        value.ty,
+                        path.join("::")
+                    ),
+                    first.span,
+                );
+                diagnostic.related.push(Related {
+                    span: template
+                        .function
+                        .trait_bound
+                        .as_ref()
+                        .expect("trait-bound declaration")
+                        .span,
+                    message: "Generic trait bound declared here".into(),
+                });
+                diagnostic.help.push("Pass a value or reference that matches the first parameter and implements the required trait.".into());
+                self.errors.push(diagnostic);
+                return error_expr(span);
+            };
+            self.scoped_callees.push((
+                CallPath::Bound {
+                    path: path.clone(),
+                    receiver: Box::new(value.ty.clone()),
+                },
+                id,
+            ));
+            return self.direct_call_with_first(id, Some(value), rest, marker, span);
+        }
+        if let Some((name, family)) = path.split_last()
+            && name == "literal"
+            && self.project.lookup_standard(module, family)
+                == Some(StandardItem::CScalar(CScalar::Str))
+        {
+            self.type_refs.insert(
+                family.to_vec(),
+                TypeDependency::Standard(StandardItem::CScalar(CScalar::Str)),
+            );
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            let [
+                ast::Expr {
+                    kind: E::Text(text),
+                    ..
+                },
+            ] = args
+            else {
+                self.error(
+                    "HUE-F007",
+                    "CStr::literal requires one string literal",
+                    span,
+                );
+                return error_expr(span);
+            };
+            if text.contains('\0') {
+                self.error(
+                    "HUE-F007",
+                    "a C string literal cannot contain an interior NUL",
+                    args[0].span,
+                );
+                return error_expr(span);
+            }
+            let mut terminated = text.clone();
+            terminated.push('\0');
+            return ex(
+                K::Text(terminated),
+                Type::Ptr {
+                    mutable: false,
+                    inner: Box::new(Type::CStr),
+                },
+                span,
+            );
+        }
+        if let Some((name, family)) = path.split_last()
+            && matches!(
+                name.as_str(),
+                "local" | "atomic" | "try_local" | "try_atomic"
+            )
+            && self.project.lookup_standard(module, family) == Some(StandardItem::Shared)
+        {
+            self.type_refs.insert(
+                family.to_vec(),
+                TypeDependency::Standard(StandardItem::Shared),
+            );
+            self.check_call_marker(marker, AllocationEffect::MayAllocate, span, None);
+            let [arg] = args else {
+                self.error("HUE-T008", "shared construction takes one payload", span);
+                return error_expr(span);
+            };
+            let recoverable = matches!(name.as_str(), "try_local" | "try_atomic");
+            let mode = if matches!(name.as_str(), "local" | "try_local") {
+                SharingMode::Local
+            } else {
+                SharingMode::Atomic
+            };
+            let expected_owner = if recoverable {
+                match expected {
+                    Some(Type::Option(owner)) => Some(owner.as_ref()),
+                    _ => None,
+                }
+            } else {
+                expected
+            };
+            let hint = match expected_owner {
+                Some(Type::Shared(payload, expected_mode)) if *expected_mode == mode => {
+                    Some(payload.as_ref())
+                }
+                _ => None,
+            };
+            let value = self.expression(arg, hint);
+            if recoverable && !value.ty.heap_payload() {
+                if value.ty != Type::Error {
+                    self.error(
+                        "HUE-T015",
+                        "recoverable shared construction needs a self-contained scalar, fixed array, or record with native alignment of at most 16 bytes",
+                        arg.span,
+                    );
+                }
+                return error_expr(span);
+            }
+            if !shared_payload(&value.ty) {
+                if value.ty != Type::Error {
+                    self.error("HUE-T015", "shared payloads currently exclude pointers, Shared, Watch, and custom destruction", arg.span);
+                }
+                return error_expr(span);
+            }
+            let ty = Type::Shared(Box::new(value.ty.clone()), mode);
+            if recoverable {
+                return ex(
+                    K::Shared(SharedOp::TryNew, Box::new(value)),
+                    Type::Option(Box::new(ty)),
+                    span,
+                );
+            }
+            return ex(K::Shared(SharedOp::New, Box::new(value)), ty, span);
+        }
+        if let Some((last, family)) = path.split_last()
+            && last == "new"
+            && self.project.lookup_standard(module, family) == Some(StandardItem::SlotMap)
+        {
+            self.type_refs.insert(
+                family.to_vec(),
+                TypeDependency::Standard(StandardItem::SlotMap),
+            );
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            if !args.is_empty() {
+                self.error("HUE-T008", "SlotMap::new takes no arguments", span);
+                return error_expr(span);
+            }
+            if let Some(ty @ Type::SlotMap(..)) = expected {
+                return ex(K::Slots(SlotOp::New, Vec::new()), ty.clone(), span);
+            }
+            if expected == Some(&Type::Error) {
+                return error_expr(span);
+            }
+            self.error(
+                "HUE-T015",
+                "give SlotMap::new a type such as SlotMap<i32; 256>",
+                span,
+            );
+            return error_expr(span);
+        }
+        let id = match self
+            .project
+            .lookup_function(self.project.functions[self.id].module, path)
+        {
+            Ok(id) => id,
+            Err(message) => {
+                if let Some(Err(error)) = self.project.lookup_trait_method(module, path) {
+                    self.errors
+                        .push(self.project.trait_error(error, target.span));
+                } else {
+                    self.error("HUE-T002", message, target.span);
+                }
+                return error_expr(span);
+            }
+        };
+        self.callees.insert(path.clone(), id);
+        self.direct_call(id, args, marker, span)
+    }
+
+    fn raw_init(&mut self, args: &[ast::Expr], marker: AllocationEffect, span: Span) -> Expr {
+        self.check_call_marker(marker, AllocationEffect::Free, span, None);
+        let [pointer, value] = args else {
+            self.error("HUE-T008", "init takes a raw pointer and a value", span);
+            return error_expr(span);
+        };
+        let pointer = self.expression(pointer, None);
+        let Some((inner, true)) = raw_target(&pointer.ty) else {
+            if pointer.ty != Type::Error {
+                self.error(
+                    "HUE-T005",
+                    "init requires a writable raw pointer to a sized object",
+                    pointer.span,
+                );
+            }
+            return error_expr(span);
+        };
+        if !inner.is_copy() {
+            self.error(
+                "HUE-T015",
+                "init currently requires a Copy target",
+                pointer.span,
+            );
+            return error_expr(span);
+        }
+        let value = self.expression(value, Some(inner));
+        ex(
+            K::RawInit {
+                pointer: Box::new(pointer),
+                value: Box::new(value),
+            },
+            Type::Unit,
+            span,
+        )
+    }
+
+    fn direct_call(
+        &mut self,
+        id: usize,
+        args: &[ast::Expr],
+        marker: AllocationEffect,
+        span: Span,
+    ) -> Expr {
+        self.direct_call_with_first(id, None, args, marker, span)
+    }
+
+    fn direct_call_with_first(
+        &mut self,
+        id: usize,
+        first: Option<Expr>,
+        args: &[ast::Expr],
+        marker: AllocationEffect,
+        span: Span,
+    ) -> Expr {
+        if self.proof_depth != 0 {
+            self.error(
+                "HUE-T012",
+                "a proof expression cannot execute a runtime method; use a pure specification",
+                span,
+            );
+            return error_expr(span);
+        }
+        let signature = &self.signatures[id];
+        let offset = usize::from(first.is_some());
+        let arg_count = offset + args.len();
+        self.check_call_marker(
+            marker,
+            signature.allocation,
+            span,
+            Some(
+                self.project.functions[id]
+                    .trait_contract
+                    .unwrap_or(signature.declaration),
+            ),
+        );
+        if signature.params.len() != arg_count {
+            self.error(
+                "HUE-T008",
+                format!(
+                    "expected {} argument(s), found {}",
+                    signature.params.len(),
+                    arg_count
+                ),
+                span,
+            );
+        }
+        if signature.type_params != 0 {
+            if signature.params.len() != arg_count {
+                return error_expr(span);
+            }
+            return self.generic_call(id, first, args, span);
+        }
+        let mut lowered = Vec::with_capacity(arg_count);
+        if let Some(first) = first {
+            lowered.push(match signature.params.first() {
+                Some(param) => self.coerce(first, &param.ty),
+                None => first,
+            });
+        }
+        lowered.extend(args.iter().enumerate().map(|(i, arg)| {
+            let i = i + offset;
+            let expected = signature.params.get(i).map(|p| &p.ty);
+            if let Some(ForeignSignature {
+                trust: Some(ForeignTrust::Read { pointer, .. }),
+                ..
+            }) = signature.foreign
+                && pointer == i
+                && let Some(Type::RawPtr { inner, .. }) = expected
+            {
+                let view = Type::Ptr {
+                    mutable: false,
+                    inner: Box::new(Type::Slice(inner.clone())),
+                };
+                self.expression(arg, Some(&view))
+            } else if let Some(ForeignSignature {
+                trust: Some(ForeignTrust::CStr { pointer, .. }),
+                ..
+            }) = signature.foreign
+                && pointer == i
+            {
+                self.expression(
+                    arg,
+                    Some(&Type::Ptr {
+                        mutable: false,
+                        inner: Box::new(Type::CStr),
+                    }),
+                )
+            } else {
+                self.expression(arg, expected)
+            }
+        }));
+        ex(
+            K::Call(id, lowered, signature.allocation, Vec::new()),
+            signature.ret.clone(),
+            span,
+        )
+    }
+
+    fn generic_call(
+        &mut self,
+        id: usize,
+        first: Option<Expr>,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> Expr {
+        let signature = &self.signatures[id];
+        let mut types = vec![None; signature.type_params];
+        let arguments = first.into_iter().map(Ok).chain(args.iter().map(Err));
+        let mut lowered = Vec::with_capacity(signature.params.len());
+        for (argument, param) in arguments.zip(&signature.params) {
+            let value = match argument {
+                Ok(value) => value,
+                Err(argument) => {
+                    let hint = generics::substitute(&param.ty, &|index| types[index].clone());
+                    self.expression(argument, hint.as_ref())
+                }
+            };
+            if value.ty == Type::Error {
+                return error_expr(span);
+            }
+            if !generics::infer_parameter(&param.ty, &value.ty, &mut types) {
+                self.error(
+                    "HUE-T015",
+                    format!("cannot infer a matching Copy type from {} for parameter '{}'; type arguments must contain no pointers or ownership", value.ty, param.name),
+                    value.span,
+                );
+                return error_expr(span);
+            }
+            let Some(ty) = generics::substitute(&param.ty, &|index| types[index].clone()) else {
+                self.error(
+                    "HUE-T015",
+                    "cannot infer type parameters from this argument",
+                    value.span,
+                );
+                return error_expr(span);
+            };
+            lowered.push(self.coerce(value, &ty));
+        }
+        let Some(types) = types.into_iter().collect::<Option<Vec<_>>>() else {
+            self.error(
+                "HUE-T015",
+                "cannot infer all type arguments from the call",
+                span,
+            );
+            return error_expr(span);
+        };
+        let result = generics::substitute(&signature.ret, &|index| types.get(index).cloned())
+            .expect("checked type arguments");
+        ex(
+            K::Call(id, lowered, signature.allocation, types),
+            result,
+            span,
+        )
+    }
+
+    fn indirect_call(
+        &mut self,
+        target: &ast::Expr,
+        args: &[ast::Expr],
+        marker: AllocationEffect,
+        span: Span,
+    ) -> Expr {
+        let target = self.expression(target, None);
+        let Type::Function {
+            params,
+            ret,
+            allocation,
+        } = &target.ty
+        else {
+            if target.ty != Type::Error {
+                self.error(
+                    "HUE-T002",
+                    "indirect calls need a function value",
+                    target.span,
+                );
+            }
+            return error_expr(span);
+        };
+        let allocation = *allocation;
+        self.check_call_marker(marker, allocation, span, None);
+        if params.len() != args.len() {
+            self.error(
+                "HUE-T008",
+                format!(
+                    "expected {} argument(s), found {}",
+                    params.len(),
+                    args.len()
+                ),
+                span,
+            );
+        }
+        let args = args
+            .iter()
+            .enumerate()
+            .map(|(index, arg)| self.expression(arg, params.get(index)))
+            .collect();
+        let result = ret.as_ref().clone();
+        ex(
+            K::CallIndirect(Box::new(target), args, allocation),
+            result,
+            span,
+        )
+    }
+
+    fn check_call_marker(
+        &mut self,
+        marker: AllocationEffect,
+        expected: AllocationEffect,
+        span: Span,
+        declaration: Option<Span>,
+    ) {
+        if marker == expected {
+            return;
+        }
+        let (code, message, help) = match expected {
+            AllocationEffect::Free => (
+                "HUE-T019",
+                "allocation marker on an allocation-free call",
+                "Remove the postfix @. Use prefix @ before the call if you intend to allocate its result.",
+            ),
+            AllocationEffect::MayAllocate => (
+                "HUE-T018",
+                "potentially allocating call requires postfix @",
+                "Write name@(...) or receiver.method@(...). Call it from an @fn or move the work to an allocating caller.",
+            ),
+        };
+        let mut error = Diagnostic::error(code, message, span);
+        if let Some(declaration) = declaration {
+            error.related.push(Related {
+                span: declaration,
+                message: "Callee interface declared here".into(),
+            });
+        }
+        error.help.push(help.into());
+        self.errors.push(error);
+    }
+
+    fn method(
+        &mut self,
+        receiver: &ast::Expr,
+        name: &str,
+        args: &[ast::Expr],
+        marker: AllocationEffect,
+        span: Span,
+        allow_temporary: bool,
+    ) -> Expr {
+        let value = self.expression(receiver, None);
+        if let Some(inner) = self.exact_option_inner(&value, name, args, marker, span) {
+            return inner;
+        }
+        if let Type::DataArray(item, _) = &value.ty {
+            return match (name, args) {
+                ("len", []) | ("capacity", []) => {
+                    self.check_call_marker(marker, AllocationEffect::Free, span, None);
+                    let kind = if name == "len" {
+                        K::Len(Box::new(value))
+                    } else {
+                        K::DataCapacity(Box::new(value))
+                    };
+                    ex(kind, Type::USIZE, span)
+                }
+                ("push" | "try_push", [..]) | ("pop", []) => {
+                    self.check_call_marker(marker, AllocationEffect::Free, span, None);
+                    if self.proof_depth != 0
+                        || !matches!(value.kind, K::Local(_))
+                        || !self.writable(&value)
+                    {
+                        self.error(
+                            "HUE-T005",
+                            "data-stack mutation requires a named mutable local in executable code",
+                            span,
+                        );
+                        return error_expr(span);
+                    }
+                    if name == "pop" {
+                        let result = Type::Option(item.clone());
+                        return ex(K::DataPop(Box::new(value)), result, span);
+                    }
+                    let [argument] = args else {
+                        self.error("HUE-T008", format!("{name} takes one element"), span);
+                        return error_expr(span);
+                    };
+                    let argument = self.expression(argument, Some(item));
+                    let fallible = name == "try_push";
+                    let result = if fallible { Type::Bool } else { Type::Unit };
+                    ex(
+                        K::DataPush {
+                            array: Box::new(value),
+                            item: Box::new(argument),
+                            fallible,
+                        },
+                        result,
+                        span,
+                    )
+                }
+                _ => {
+                    self.error(
+                        "HUE-T007",
+                        format!(
+                            "no supported method '{name}' with {} argument(s) on {}",
+                            args.len(),
+                            value.ty
+                        ),
+                        span,
+                    );
+                    error_expr(span)
+                }
+            };
+        }
+        if matches!(value.ty, Type::TraitInline(_)) {
+            let borrowed = self.borrow_trait_inline(value, receiver.span);
+            if borrowed.ty == Type::Error {
+                return borrowed;
+            }
+            return self.call_trait_reference(borrowed, name, args, marker, span);
+        }
+        if matches!(&value.ty, Type::TraitRef(_)) {
+            return self.call_trait_reference(value, name, args, marker, span);
+        }
+        if let Some(op) = integer_bits_op(name)
+            && (matches!(&value.ty, Type::Int(Int { signed: false, .. })) || self.proof_depth != 0)
+        {
+            if !matches!(&value.ty, Type::Int(Int { signed: false, .. })) {
+                self.error(
+                    "HUE-T012",
+                    "proof bit operations require an unsigned integer receiver",
+                    receiver.span,
+                );
+                return error_expr(span);
+            }
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            let [argument] = args else {
+                self.error(
+                    "HUE-T008",
+                    format!("{name} takes one integer argument"),
+                    span,
+                );
+                return error_expr(span);
+            };
+            let ty = value.ty.clone();
+            let expected = if matches!(op, ir::IntBitsOp::Shl | ir::IntBitsOp::Shr) {
+                &Type::USIZE
+            } else {
+                &ty
+            };
+            let argument = self.expression(argument, Some(expected));
+            return ex(
+                K::IntBits(op, Box::new(value), Box::new(argument)),
+                ty,
+                span,
+            );
+        }
+        if let Some(id) = self.bound_method_target(&value.ty, name) {
+            if let Some(reason) = self.project.method_denial(self.proof_scope_module(), id) {
+                self.error("HUE-T002", format!("method '{name}' {reason}"), span);
+                return error_expr(span);
+            }
+            self.scoped_callees
+                .push((CallPath::Witness(name.into()), id));
+            return self.direct_call_with_first(id, Some(value), args, marker, span);
+        }
+        match variant_methods::inherent_target(
+            self.project,
+            self.signatures,
+            self.proof_scope_module(),
+            &value.ty,
+            name,
+        ) {
+            Ok(Some(candidate)) => {
+                self.scoped_callees.push((
+                    CallPath::Inherent {
+                        method: name.into(),
+                        receiver: Box::new(value.ty.clone()),
+                    },
+                    candidate.id,
+                ));
+                let receiver =
+                    self.adapt_inherent_receiver(value, candidate.adaptation, allow_temporary);
+                return self.direct_call_with_first(
+                    candidate.id,
+                    Some(receiver),
+                    args,
+                    marker,
+                    span,
+                );
+            }
+            Err(reason) => {
+                self.error("HUE-T002", reason, span);
+                return error_expr(span);
+            }
+            Ok(None) => {}
+        }
+        match dot_call_target(self.project, self.signatures, self.id, &value.ty, name) {
+            Ok(Some(id)) => {
+                self.scoped_callees.push((
+                    CallPath::Dot {
+                        method: name.into(),
+                        receiver: Box::new(value.ty.clone()),
+                    },
+                    id,
+                ));
+                return self.direct_call_with_first(id, Some(value), args, marker, span);
+            }
+            Err(error) => {
+                self.errors.push(self.project.trait_error(error, span));
+                return error_expr(span);
+            }
+            Ok(None) => {}
+        }
+        if self.proof_depth == 0
+            && let Some(inherited) =
+                self.try_parent_method(&value, name, args, marker, span, allow_temporary)
+        {
+            return inherited;
+        }
+        if self.proof_depth == 0
+            && let Some(dispatched) =
+                self.try_variant_dispatch(&value, name, args, marker, span, allow_temporary)
+        {
+            return dispatched;
+        }
+        if let Type::RawPtr { .. } = &value.ty
+            && name == "is_null"
+            && args.is_empty()
+        {
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            return ex(K::RawIsNull(Box::new(value)), Type::Bool, span);
+        }
+        if matches!(value.ty, Type::RawPtr { .. }) && matches!(name, "as_ref" | "as_mut") {
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            if !args.is_empty() {
+                self.error("HUE-T008", format!("{name} takes no arguments"), span);
+                return error_expr(span);
+            }
+            if matches!(&value.ty, Type::RawPtr { inner, .. } if matches!(inner.as_ref(), Type::COpaque { .. }))
+            {
+                self.error(
+                    "HUE-F016",
+                    "cannot convert an incomplete C type to a Hue reference",
+                    receiver.span,
+                );
+                return error_expr(span);
+            }
+            let Some((inner, writable)) = raw_target(&value.ty) else {
+                self.error(
+                    "HUE-T007",
+                    "reference conversion needs a raw pointer to a sized object",
+                    receiver.span,
+                );
+                return error_expr(span);
+            };
+            let mutable = name == "as_mut";
+            if mutable && !writable {
+                self.error(
+                    "HUE-T005",
+                    "as_mut requires a writable raw pointer",
+                    receiver.span,
+                );
+                return error_expr(span);
+            }
+            let ty = Type::Ptr {
+                mutable,
+                inner: Box::new(inner.clone()),
+            };
+            return ex(
+                K::RawToRef {
+                    pointer: Box::new(value),
+                    mutable,
+                },
+                ty,
+                span,
+            );
+        }
+        let shared = match (&value.ty, name, args) {
+            (Type::Shared(..), "share", []) => Some((SharedOp::Share, value.ty.clone())),
+            (Type::Shared(payload, mode), "watch", []) => {
+                Some((SharedOp::Watch, Type::Watch(payload.clone(), *mode)))
+            }
+            (Type::Shared(payload, _), "borrow", []) => Some((
+                SharedOp::Borrow,
+                Type::Ptr {
+                    mutable: false,
+                    inner: payload.clone(),
+                },
+            )),
+            (Type::Watch(payload, mode), "upgrade", []) => Some((
+                SharedOp::Upgrade,
+                Type::Option(Box::new(Type::Shared(payload.clone(), *mode))),
+            )),
+            _ => None,
+        };
+        if let Some((op, result)) = shared {
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            if !addressable(&value) {
+                self.error(
+                    "HUE-T005",
+                    "store the shared handle in a binding before calling this method",
+                    receiver.span,
+                );
+                return error_expr(span);
+            }
+            return ex(K::Shared(op, Box::new(value)), result, span);
+        }
+        if let Type::SlotMap(payload, _) = &value.ty {
+            let op = match (name, args) {
+                ("capacity", []) => Some((SlotOp::Capacity, Type::USIZE)),
+                ("try_insert", [_]) => {
+                    Some((SlotOp::Insert, Type::Option(Box::new(Type::SlotKey))))
+                }
+                ("get", [_]) => Some((SlotOp::Get, Type::Option(payload.clone()))),
+                ("take", [_]) => Some((SlotOp::Take, Type::Option(payload.clone()))),
+                _ => None,
+            };
+            if let Some((op, result)) = op {
+                self.check_call_marker(marker, AllocationEffect::Free, span, None);
+                if !addressable(&value)
+                    || matches!(op, SlotOp::Insert | SlotOp::Take) && !self.writable(&value)
+                {
+                    self.error(
+                        "HUE-T005",
+                        if matches!(op, SlotOp::Insert | SlotOp::Take) {
+                            "this SlotMap method requires a writable place"
+                        } else {
+                            "this SlotMap method requires a stored map"
+                        },
+                        receiver.span,
+                    );
+                    return error_expr(span);
+                }
+                let mut values = Vec::with_capacity(1 + args.len());
+                if let [arg] = args {
+                    values.push(self.expression(
+                        arg,
+                        Some(if op == SlotOp::Insert {
+                            payload
+                        } else {
+                            &Type::SlotKey
+                        }),
+                    ));
+                }
+                values.insert(0, value);
+                return ex(K::Slots(op, values), result, span);
+            }
+        }
+        match (name, args) {
+            ("len", []) if element(&value.ty).is_some() || text_view(&value.ty) => {
+                self.check_call_marker(marker, AllocationEffect::Free, span, None);
+                ex(K::Len(Box::new(value)), Type::USIZE, span)
+            }
+            ("inner", []) if matches!(value.ty, Type::Option(_)) => {
+                self.check_call_marker(marker, AllocationEffect::Free, span, None);
+                let Type::Option(inner) = &value.ty else {
+                    unreachable!()
+                };
+                let ty = inner.as_ref().clone();
+                ex(K::Inner(Box::new(value)), ty, span)
+            }
+            ("push", [arg]) if matches!(value.ty, Type::HeapArray(_)) => {
+                self.check_call_marker(marker, AllocationEffect::MayAllocate, span, None);
+                let Type::HeapArray(inner) = &value.ty else {
+                    unreachable!()
+                };
+                if !matches!(value.kind, K::Local(_)) || !self.writable(&value) {
+                    self.error(
+                        "HUE-T005",
+                        "push requires a named mutable heap array",
+                        receiver.span,
+                    );
+                }
+                let arg = self.expression(arg, Some(inner));
+                ex(K::Push(Box::new(value), Box::new(arg)), Type::Unit, span)
+            }
+            ("try_push", _) if matches!(value.ty, Type::HeapArray(_)) => {
+                self.error(
+                    "HUE-T007",
+                    "Use try_push@ as an if or while condition, or bind its success result directly",
+                    span,
+                );
+                error_expr(span)
+            }
+            _ => {
+                self.error(
+                    "HUE-T007",
+                    format!(
+                        "no supported method '{name}' with {} argument(s) on {}",
+                        args.len(),
+                        value.ty
+                    ),
+                    span,
+                );
+                error_expr(span)
+            }
+        }
+    }
+}
+
+fn raw_target(ty: &Type) -> Option<(&Type, bool)> {
+    let Type::RawPtr { mutable, inner } = ty else {
+        return None;
+    };
+    let inner = inner.as_ref();
+    (!matches!(
+        inner,
+        Type::Unit | Type::Slice(_) | Type::Str | Type::CStr | Type::COpaque { .. } | Type::Error
+    ))
+    .then_some((inner, *mutable))
+}
+
+fn addressable(e: &Expr) -> bool {
+    match &e.kind {
+        K::Local(id) => *id != usize::MAX,
+        K::Static(_) => true,
+        K::Field(base, _) => addressable(base),
+        K::Deref(base) | K::Index(base, _) => {
+            matches!(base.ty, Type::Ptr { .. } | Type::RawPtr { .. }) || addressable(base)
+        }
+        _ => false,
+    }
+}
+
+fn text_view(ty: &Type) -> bool {
+    matches!(ty, Type::Ptr { inner, .. } | Type::Owner(inner) if matches!(inner.as_ref(), Type::Str | Type::CStr))
+}
+
+impl Lower<'_> {
+    fn comptime(&mut self, e: &ast::Expr, expected: Option<&Type>, span: Span) -> Expr {
+        if self.project.functions[self.id].bound_instance.is_some() {
+            self.error("HUE-T015", "staged expressions inside trait-bound functions require abstract interface evaluation", span);
+            return error_expr(span);
+        }
+        if matches!(e.kind, E::If { .. } | E::Match(..) | E::Block(_)) {
+            let block = ast::Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(e.clone())),
+                span,
+            };
+            return self.comptime_block(&block, expected, span);
+        }
+        let value = self.expression(e, expected);
+        let ty = value.ty.clone();
+        ex(K::Comptime(Box::new(value)), ty, span)
+    }
+
+    fn comptime_block(&mut self, block: &ast::Block, expected: Option<&Type>, span: Span) -> Expr {
+        if self.project.functions[self.id].bound_instance.is_some() {
+            self.error("HUE-T015", "staged expressions inside trait-bound functions require abstract interface evaluation", span);
+            return error_expr(span);
+        }
+        let mut context = Lower::with_frame(
+            self.project,
+            self.signatures,
+            self.record_types,
+            self.id,
+            self.errors,
+            Vec::new(),
+        );
+        context.staged_block = true;
+        context.statements(block);
+        let result = if let Some(tail) = &block.tail {
+            context.value(tail, expected)
+        } else {
+            ex(K::Unit, Type::Unit, block.span)
+        };
+        let ty = result.ty.clone();
+        context.return_value(result, span);
+        self.callees.extend(context.callees);
+        self.explicit_trait_callees
+            .extend(context.explicit_trait_callees);
+        self.scoped_callees.extend(context.scoped_callees);
+        self.type_refs.extend(context.type_refs);
+        self.c_constants.extend(context.c_constants);
+        self.static_refs.extend(context.static_refs);
+        self.variants.extend(context.variants);
+        self.restricted_fields.extend(context.restricted_fields);
+        let mut function = Function {
+            id: self.id,
+            signature: Signature {
+                name: "<compile-time block>".into(),
+                type_params: 0,
+                foreign: None,
+                ffi: None,
+                allocation: AllocationEffect::Free,
+                body_allocation: AllocationEffect::Free,
+                declaration: span,
+                params: Vec::new(),
+                ret: ty.clone(),
+                span,
+                requires: Vec::new(),
+                inferred_requirement: false,
+                inferred_origins: Vec::new(),
+                call_write_footprint: None,
+                permission_frame: None,
+                call_permissions: None,
+                call_memory: None,
+                dispatch_ready: false,
+                static_effects: None,
+                starts_program: false,
+                mutable_statics: false,
+                ensures: Vec::new(),
+                declared_ensures: None,
+            },
+            locals: context.locals,
+            blocks: context.blocks,
+            trait_contract: None,
+            effects: ir::Effects::default(),
+            callees: Vec::new(),
+            address_taken: Vec::new(),
+            has_staging: false,
+            iteration_bound: None,
+        };
+        function.summarize();
+        ex(K::ComptimeBlock(Box::new(function)), ty, span)
+    }
+}

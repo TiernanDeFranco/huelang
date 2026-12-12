@@ -1,0 +1,2 @@
+macro broken { () => { 1 + true } }
+fn invalid() -> i32 { #broken[] }

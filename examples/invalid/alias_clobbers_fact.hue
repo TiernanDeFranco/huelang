@@ -1,0 +1,9 @@
+fn alias_clobbers_presence() -> i32 {
+    let mut item: Option<i32> = 8;
+    let p = &mut item;
+    if item != None {
+        *p = None;
+        return item.inner();
+    }
+    0
+}

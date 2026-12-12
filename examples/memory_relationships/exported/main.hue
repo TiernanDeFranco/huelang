@@ -1,0 +1,48 @@
+use logic::lib::{pick, tail, stamp, Slot, update, refresh, read};
+
+fn route(input: usize) -> i32 {
+    let table = [10, 20, 30];
+    let mut packet: [usize; 4] = [9, input, 7, 8];
+    let view: &[usize] = packet[0..4];
+    if view[1] < table.len() {
+        // stamp takes a window containing the guarded slot but its nested
+        // write lands on packet[2]. The proof about packet[1] survives.
+        stamp(packet[1..3]);
+        let selected = pick(&table, view[1]);
+        if view[2] != 99 { return -1; }
+        return selected;
+    }
+    // No fallback index constant: the export proves its own result bound.
+    pick(&table, tail(&table))
+}
+
+fn lookup(generation: usize, token: usize) -> i32 {
+    let mut slot = Slot { generation: generation, value: 10 };
+    let observer = &slot;
+    if (*observer).generation == token {
+        // The writable call reaches the same storage via another reference.
+        // Its private helper changes only value, so the guard still holds.
+        update(&mut slot);
+        return read(observer, token);
+    };
+    -1
+}
+
+fn lookup_after_refresh(generation: usize, token: usize, incoming: usize) -> i32 {
+    let mut slot = Slot { generation: generation, value: 10 };
+    let observer = &slot;
+    if (*observer).generation != token { return -1; }
+    refresh(&mut slot, incoming);
+    // The old guard is stale. Check the live field, not its saved value.
+    if (*observer).generation != token { return -2; }
+    read(observer, token)
+}
+
+fn main() -> i32 {
+    if route(1) != 20 || route(3) != 30 { return 1; }
+    if lookup(5, 5) != 42 || lookup(5, 4) != -1 { return 2; }
+    if lookup_after_refresh(5, 5, 5) != 55 { return 3; }
+    if lookup_after_refresh(5, 5, 6) != -2 { return 4; }
+    if lookup_after_refresh(5, 4, 4) != -1 { return 5; }
+    0
+}

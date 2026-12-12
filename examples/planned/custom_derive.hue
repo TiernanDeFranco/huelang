@@ -1,0 +1,18 @@
+use std::syntax::*;
+
+trait Identifiable {
+    fn kind() -> &str;
+}
+
+macro fn derive_identifiable(item: StructSyntax) -> ImplSyntax {
+    return quote {
+        impl Identifiable for $(item.name()) {
+            fn kind() -> &str { "player" }
+        }
+    };
+}
+
+#derive[Identifiable]
+struct Player {
+    health: i32,
+}

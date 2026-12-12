@@ -1,0 +1,12 @@
+enum Event { Quit, Damage(u32) }
+
+fn damage(event: Event::Damage) -> u32 { event.0 }
+
+fn after_replacement(mut event: Event) -> u32 {
+    if event is Event::Damage {
+        let alias = &mut event;
+        *alias = Event::Quit;
+        return damage(event);
+    }
+    0
+}

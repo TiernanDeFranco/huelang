@@ -1,0 +1,8 @@
+fn overwrite(pointer: &mut i32, value: i32) {
+    *pointer = value;
+}
+
+fn uninitialized_pointee() {
+    let mut value: i32;
+    overwrite(&mut value, 42);
+}

@@ -1,0 +1,59 @@
+use std::clone::{Clone, copy_at};
+use std::ffi::CRepr;
+use std::result::written_count;
+use std::serialize::Serialize;
+
+// The cache belongs to this copy, not the logical value. Keep it in an
+// exact copy, discard it for a new independent sample, and never persist it.
+#derive[Serialize]
+struct Sample {
+    value: i32,
+    #serialize[skip]
+    cached: bool,
+}
+
+impl Clone for Sample {
+    fn clone(&self) -> Sample {
+        Sample { value: self.value, cached: false }
+    }
+}
+
+// Describe one leaf. std::ffi's existing Option<T> impl handles the tag.
+impl CRepr for Sample {
+    type Repr = i32;
+    fn to_c(self) -> Repr { self.value }
+    fn from_c(raw: Repr) -> Option<Self> {
+        Option::Some(Sample { value: raw, cached: false })
+    }
+    fn inactive_c() -> Repr { 0 }
+}
+
+@fn main() -> i32 {
+    let original = Sample { value: 37, cached: true };
+    let mut history = [original, Sample { value: 0, cached: false }];
+
+    // Copy follows the fields, without a derive or a call to clone.
+    copy_at(&mut history, 0, 1);
+    copy_at(&mut history, 1, 1);
+    if !history[0].cached || !history[1].cached || history[1].value != 37 { return 1; }
+
+    // Select the Sample impl explicitly. The trait permits allocation;
+    // this implementation does not allocate.
+    let cloned = Clone::Sample::clone@(&original);
+    if cloned.cached || cloned.value != 37 || !original.cached { return 2; }
+
+    let mut out = [0, 91];
+    let used = written_count(original.serialize(&mut out)) ?? 0;
+    if used != 1 || out[0] != 37 || out[1] != 91 { return 3; }
+
+    let sample: Option<Sample> = Option::Some(original);
+    let raw = CRepr::<Option<Sample>>::to_c(sample);
+    if raw.tag != 1 || raw.item != 37 { return 4; }
+    let decoded = CRepr::<Option<Sample>>::from_c(raw);
+    if decoded == None { return 5; }
+    let inner = decoded.inner();
+    if inner == None { return 6; }
+    let restored = inner.inner();
+    if restored.value != 37 || restored.cached { return 7; }
+    0
+}

@@ -1,0 +1,20 @@
+use std::bits::write_bits;
+use std::compress::predict::quantize_u12;
+use std::compress::predict::width_for_u12_peak;
+
+fn main() -> i32 {
+    // Two blocks. The first uses three bits per sample, the second uses eight.
+    let first_sample = quantize_u12(81);
+    let second_sample = quantize_u12(3217);
+    let first_width = width_for_u12_peak(first_sample) ?? 0;
+    let second_width = width_for_u12_peak(second_sample) ?? 0;
+    if first_width != 3 || second_width != 8 { return 1; }
+    let mut packed: [u8; 18] = [2, 7, 0, 3, 10, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let first_written = write_bits(&mut packed, 7 * 8 + 2 * first_width, first_width, u32(first_sample));
+    let second_written = write_bits(&mut packed, 10 * 8 + 6 * second_width, second_width, u32(second_sample));
+    if !first_written || !second_written { return 1; }
+    let first = track::sample(&packed, 2) ?? 0;
+    let second = track::sample(&packed, 14) ?? 0;
+    let missing = track::sample(&packed, 16);
+    if first == 5 && second == 201 && missing == None { 0 } else { 1 }
+}

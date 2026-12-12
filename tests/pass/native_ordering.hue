@@ -1,0 +1,39 @@
+use std::array::get_i32;
+
+struct Sample { data: [i32; 3], }
+
+fn alter(target: &mut i32) -> i32 {
+    *target = 32;
+    3
+}
+
+fn set_index(index: &mut usize) -> i32 {
+    *index = 1;
+    5
+}
+
+fn take(first: i32, second: i32) -> i32 { first }
+
+fn main() -> i32 {
+    let mut position = 0;
+    let first = ^mut position;
+    let second = &mut position;
+    *first += alter(second);
+    if false && (alter(second) == 3) { return 99; }
+    if *second != 3 { return 98; }
+    let saved = take(*second, alter(second));
+    if saved != 3 { return 97; }
+
+    let mut numbers = [0, 0];
+    let mut index: usize = 0;
+    numbers[index] += set_index(&mut index);
+    if numbers[0] != 5 || numbers[1] != 0 { return 96; }
+
+    let input = Sample { data: [2, 5, 7] };
+    let choice = get_i32(&input.data, 0);
+    let planned: Option<i32> = None;
+    let amount = planned ?? choice;
+    let limit: i64 = -9223372036854775808;
+    if limit < 0 { return amount; }
+    95
+}

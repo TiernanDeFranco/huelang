@@ -1,0 +1,32 @@
+[#target: { freestanding }]
+use std::alloc::scratch;
+
+fn main() -> i32 {
+    let mut backing: [u8; 4] = [0, 0, 0, 0];
+    let mut storage = scratch::new();
+
+    if scratch::reserve(&mut storage, backing.len(), 0) != None { return 1; };
+    let first = scratch::reserve(&mut storage, backing.len(), 2);
+    let second = scratch::reserve(&mut storage, backing.len(), 2);
+    if first == None || second == None { return 2; };
+    let first = first.inner();
+    let second = second.inner();
+
+    if scratch::reserve(&mut storage, backing.len(), 1) != None { return 3; };
+    if scratch::used(&storage) != 4 { return 4; };
+    if !scratch::write(storage, &mut backing, first, 1, 42) { return 5; };
+    if !scratch::write(storage, &mut backing, second, 0, 19) { return 6; };
+    if scratch::write(storage, &mut backing, first, 2, 0) { return 7; };
+    if (scratch::read(storage, &backing, first, 1) ?? 0) != 42 { return 8; };
+    if (scratch::read(storage, &backing, second, 0) ?? 0) != 19 { return 9; };
+
+    let shorter: [u8; 3] = [0, 0, 0];
+    if scratch::read(storage, &shorter, second, 0) != None { return 10; };
+    if !scratch::reset(&mut storage) { return 11; };
+    let fresh = scratch::reserve(&mut storage, backing.len(), 4);
+    if fresh == None { return 12; };
+    if scratch::read(storage, &backing, first, 1) != None { return 13; };
+    if scratch::write(storage, &mut backing, second, 0, 0) { return 14; };
+    if (scratch::read(storage, &backing, fresh.inner(), 1) ?? 0) != 42 { return 15; };
+    0
+}

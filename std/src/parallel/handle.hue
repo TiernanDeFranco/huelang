@@ -1,0 +1,15 @@
+//! Own hosted pool resources independently of batch kernels.
+
+use C "pool.c";
+
+/// Open a reusable pool. Workers includes the calling thread. Zero selects
+/// the host CPU count available to the process. A minimum of zero selects
+/// the standard threshold. Returns null on allocation or thread creation failure.
+export use hue_std_parallel_pool_open as pool_open;
+export trusted ffi @fn hue_std_parallel_pool_open(workers: u32, min_items: usize) -> ^mut ()
+    effects: [Alloc, Dealloc, Acquire(hue_std_parallel_pool_close)];
+
+/// Join the idle workers and release the pool. This consumes the handle.
+export use hue_std_parallel_pool_close as pool_close;
+export trusted ffi fn hue_std_parallel_pool_close(pool: ^mut ())
+    effects: [Release(pool)];

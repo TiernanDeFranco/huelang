@@ -1,0 +1,13 @@
+fn main() -> i32 {
+    let dot = api::keep(input::Dot { score: 7 });
+    let line = api::keep(input::Line { length: 13 });
+    if api::read(dot) != 7 { return 1; }
+    if api::read(line) != 13 { return 2; }
+    let items: [api::Shape; 2] = [input::Line { length: 2 }, input::Dot { score: 5 }];
+    let mut reading: i32 = 0;
+    for item in items {
+        reading = reading * 10 + i32(item.score());
+    }
+    if reading != 25 { return 3; }
+    0
+}

@@ -1,0 +1,1229 @@
+use crate::{
+    diag::Span,
+    syntax::{AllocationEffect, AssignOp, BinOp},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    fmt,
+    hash::{Hash, Hasher},
+    ops::Deref,
+};
+
+pub(crate) const CUSTOM_SLOT_BYTES: u64 = 64;
+pub(crate) const INITIAL_GROWABLE_CAPACITY: usize = 4;
+pub(crate) const INLINE_TRAIT_PAYLOAD_BYTES: u64 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Int {
+    pub signed: bool,
+    pub bits: u8,
+}
+
+impl Int {
+    pub(crate) fn limits(&self) -> (i128, i128) {
+        let width = 1_i128 << (self.bits - u8::from(self.signed));
+        (if self.signed { -width } else { 0 }, width - 1)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Type {
+    Unit,
+    Bool,
+    Char,
+    Str,
+    CStr,
+    /// An incomplete C struct tag, with no known value layout.
+    COpaque {
+        tag: String,
+        header: std::sync::Arc<std::path::PathBuf>,
+        file: usize,
+    },
+    CFloat(u8),
+    RawPtr {
+        mutable: bool,
+        inner: Box<Type>,
+    },
+    Int(Int),
+    TypeParam(usize),
+    Record(std::sync::Arc<Record>),
+    /// A read-only borrow plus the implementation chosen at its construction.
+    TraitRef(std::sync::Arc<TraitObject>),
+    /// The original hosted allocation and the implementation chosen at erasure.
+    TraitOwner(std::sync::Arc<TraitObject>),
+    /// A move-only inline value with the chosen trait implementation.
+    TraitInline(std::sync::Arc<TraitObject>),
+    Function {
+        params: Vec<Type>,
+        ret: Box<Type>,
+        allocation: AllocationEffect,
+    },
+    Inline(Box<Type>, usize),
+    SlotMap(Box<Type>, usize),
+    SlotKey,
+    Shared(Box<Type>, SharingMode),
+    Watch(Box<Type>, SharingMode),
+    HeapArray(Box<Type>),
+    DataArray(Box<Type>, usize),
+    Slice(Box<Type>),
+    Owner(Box<Type>),
+    Ptr {
+        mutable: bool,
+        inner: Box<Type>,
+    },
+    Option(Box<Type>),
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TraitObject {
+    pub id: usize,
+    pub name: String,
+    pub methods: Vec<TraitObjectMethod>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TraitObjectMethod {
+    pub visibility: crate::syntax::Visibility,
+    pub name: String,
+    /// Explicit arguments, excluding the erased receiver.
+    pub params: Vec<Type>,
+    pub ret: Type,
+    pub(crate) argument_names: Vec<String>,
+    /// Scalar clauses use the ordinary method local numbering, reserving zero for self.
+    pub(crate) requires: Vec<Expr>,
+    pub(crate) ensures: Vec<Expr>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    definition: RecordDefinition,
+    fingerprint: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RecordDefinition {
+    pub module: usize,
+    pub name: String,
+    pub fields: Vec<RecordField>,
+    pub(crate) unit_enum: bool,
+    /// A parent enum, indexed by discriminant. Unit variants have no payload slot.
+    pub(crate) enum_payloads: Option<Vec<Option<usize>>>,
+    /// Nominal parent and discriminant of a first-class variant.
+    pub(crate) enum_variant: Option<(String, usize)>,
+    pub(crate) enum_args: Vec<Type>,
+    pub(crate) tuple: bool,
+    /// A concrete async handle has one execution state even without a destructor.
+    pub(crate) scheduled_task: bool,
+    pub c_layout: Option<crate::ffi::CLayout>,
+    pub(crate) private_layout: Option<crate::ffi::CLayout>,
+    pub(crate) minimum_align: Option<u8>,
+    pub(crate) cost: usize,
+}
+
+impl Record {
+    pub(crate) fn new(definition: RecordDefinition) -> Self {
+        let mut hash = RecordHasher(Sha256::new());
+        definition.hash(&mut hash);
+        Self {
+            definition,
+            fingerprint: hash.0.finalize().into(),
+        }
+    }
+
+    pub(crate) fn native_layout(&self) -> Option<&crate::ffi::CLayout> {
+        self.c_layout.as_ref().or(self.private_layout.as_ref())
+    }
+
+    pub(crate) fn instantiate_enum(&self, args: Vec<Type>, fields: Vec<RecordField>) -> Self {
+        let mut definition = self.definition.clone();
+        definition.enum_args = args;
+        definition.fields = fields;
+        definition.private_layout = if definition.enum_payloads.is_some() {
+            crate::layout::sum(&definition.fields)
+        } else {
+            crate::layout::record(&definition.fields, 1)
+        };
+        Self::new(definition)
+    }
+}
+
+impl Deref for Record {
+    type Target = RecordDefinition;
+
+    fn deref(&self) -> &Self::Target {
+        &self.definition
+    }
+}
+
+impl Hash for Record {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Typed IR can mention the same wide record at every field access.
+        state.write(&self.fingerprint);
+    }
+}
+
+struct RecordHasher(Sha256);
+
+impl Hasher for RecordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        u64::from_le_bytes(self.0.clone().finalize()[..8].try_into().unwrap())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RecordField {
+    pub name: String,
+    pub ty: Type,
+    pub visibility: crate::syntax::Visibility,
+}
+
+impl Type {
+    pub const I32: Self = Self::Int(Int {
+        signed: true,
+        bits: 32,
+    });
+    pub const USIZE: Self = Self::Int(Int {
+        signed: false,
+        bits: 64,
+    });
+
+    pub(crate) fn contains_trait_handle(&self) -> bool {
+        match self {
+            Self::TraitRef(_) | Self::TraitOwner(_) | Self::TraitInline(_) => true,
+            Self::Record(record) => record
+                .fields
+                .iter()
+                .any(|field| field.ty.contains_trait_handle()),
+            Self::Function { params, ret, .. } => {
+                params.iter().any(Self::contains_trait_handle) || ret.contains_trait_handle()
+            }
+            Self::Owner(inner)
+            | Self::Option(inner)
+            | Self::HeapArray(inner)
+            | Self::DataArray(inner, _)
+            | Self::Slice(inner)
+            | Self::Inline(inner, _)
+            | Self::SlotMap(inner, _)
+            | Self::Shared(inner, _)
+            | Self::Watch(inner, _)
+            | Self::Ptr { inner, .. }
+            | Self::RawPtr { inner, .. } => inner.contains_trait_handle(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn contains_data_array(&self) -> bool {
+        match self {
+            Self::DataArray(..) => true,
+            Self::Record(record) => record
+                .fields
+                .iter()
+                .any(|field| field.ty.contains_data_array()),
+            Self::Function { params, ret, .. } => {
+                params.iter().any(Self::contains_data_array) || ret.contains_data_array()
+            }
+            Self::Inline(inner, _)
+            | Self::HeapArray(inner)
+            | Self::SlotMap(inner, _)
+            | Self::Shared(inner, _)
+            | Self::Watch(inner, _)
+            | Self::Slice(inner)
+            | Self::Owner(inner)
+            | Self::Option(inner)
+            | Self::Ptr { inner, .. }
+            | Self::RawPtr { inner, .. } => inner.contains_data_array(),
+            _ => false,
+        }
+    }
+
+    /// Self-contained payloads with a supported hosted allocation layout.
+    pub(crate) fn heap_payload(&self) -> bool {
+        // The hosted allocator guarantees fundamental alignment on our x64 targets.
+        const MAX_HOSTED_ALIGNMENT: u64 = 16;
+        match self {
+            Self::Int(_) | Self::Bool | Self::Char | Self::CFloat(_) => true,
+            Self::Inline(element, _) => {
+                element.heap_payload() && crate::layout::value(self).is_some()
+            }
+            Self::Record(record) => {
+                record
+                    .native_layout()
+                    .is_some_and(|layout| layout.align <= MAX_HOSTED_ALIGNMENT)
+                    && record.fields.iter().all(|field| field.ty.heap_payload())
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn boxed_payload(&self) -> Option<&Type> {
+        match self {
+            Self::Owner(payload) if payload.heap_payload() => Some(payload),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn growable_element(&self) -> bool {
+        matches!(
+            self,
+            Self::TraitRef(_) | Self::TraitOwner(_) | Self::TraitInline(_)
+        ) || self.heap_payload()
+    }
+
+    pub(crate) fn inline_trait_payload(&self) -> bool {
+        matches!(
+            self,
+            Self::Record(_) | Self::Int(_) | Self::Bool | Self::Char
+        ) && self.heap_payload()
+            && crate::layout::value(self).is_some_and(|layout| {
+                layout.size <= INLINE_TRAIT_PAYLOAD_BYTES
+                    && layout.align <= INLINE_TRAIT_PAYLOAD_BYTES
+            })
+    }
+
+    pub(crate) fn optional_boxed_payload(&self) -> Option<&Type> {
+        match self {
+            Self::Option(owner) => owner.boxed_payload(),
+            _ => None,
+        }
+    }
+
+    pub fn is_copy(&self) -> bool {
+        match self {
+            Self::Record(record) => {
+                !record.scheduled_task && record.fields.iter().all(|field| field.ty.is_copy())
+            }
+            Self::Inline(inner, _) | Self::Option(inner) => inner.is_copy(),
+            Self::Owner(_)
+            | Self::TraitOwner(_)
+            | Self::TraitInline(_)
+            | Self::HeapArray(_)
+            | Self::DataArray(..)
+            | Self::Slice(_)
+            | Self::Str
+            | Self::CStr
+            | Self::COpaque { .. }
+            | Self::SlotMap(..)
+            | Self::Shared(..)
+            | Self::Watch(..) => false,
+            _ => true,
+        }
+    }
+
+    pub fn needs_drop(&self) -> bool {
+        match self {
+            Self::Owner(_)
+            | Self::TraitOwner(_)
+            | Self::HeapArray(_)
+            | Self::Shared(..)
+            | Self::Watch(..) => true,
+            Self::Record(record) => record.fields.iter().any(|field| field.ty.needs_drop()),
+            Self::Inline(inner, _) | Self::Option(inner) => inner.needs_drop(),
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unit => f.write_str("()"),
+            Self::Bool => f.write_str("bool"),
+            Self::Char => f.write_str("char"),
+            Self::Str => f.write_str("str"),
+            Self::CStr => f.write_str("CStr"),
+            Self::COpaque { tag, .. } => f.write_str(tag),
+            Self::CFloat(32) => f.write_str("CFloat"),
+            Self::CFloat(_) => f.write_str("CDouble"),
+            Self::RawPtr { mutable, inner } => {
+                write!(f, "^{}{inner}", if *mutable { "mut " } else { "" })
+            }
+            Self::Record(record) => {
+                if record.tuple {
+                    f.write_str("(")?;
+                    for (index, field) in record.fields.iter().enumerate() {
+                        if index != 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{}", field.ty)?;
+                    }
+                    if record.fields.len() == 1 {
+                        f.write_str(",")?;
+                    }
+                    return f.write_str(")");
+                }
+                f.write_str(&record.name)?;
+                if !record.enum_args.is_empty() {
+                    f.write_str("<")?;
+                    for (index, ty) in record.enum_args.iter().enumerate() {
+                        if index != 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{ty}")?;
+                    }
+                    f.write_str(">")?;
+                }
+                Ok(())
+            }
+            Self::TraitRef(trait_object) => write!(f, "&{}", trait_object.name),
+            Self::TraitOwner(trait_object) => write!(f, "@{}", trait_object.name),
+            Self::TraitInline(trait_object) => f.write_str(&trait_object.name),
+            Self::Function {
+                params,
+                ret,
+                allocation,
+            } => {
+                if *allocation == AllocationEffect::MayAllocate {
+                    f.write_str("@")?;
+                }
+                f.write_str("fn(")?;
+                for (index, param) in params.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{param}")?;
+                }
+                f.write_str(")")?;
+                if **ret != Self::Unit {
+                    write!(f, " -> {ret}")?;
+                }
+                Ok(())
+            }
+            Self::TypeParam(index) => write!(f, "type parameter {}", index + 1),
+            Self::Int(Int { signed, bits }) => {
+                write!(f, "{}{bits}", if *signed { 'i' } else { 'u' })
+            }
+            Self::Inline(inner, n) => write!(f, "[{inner}; {n}]"),
+            Self::SlotMap(inner, n) => write!(f, "SlotMap<{inner}; {n}>"),
+            Self::SlotKey => f.write_str("SlotKey"),
+            Self::Shared(inner, mode) => write!(f, "Shared<{inner}, {mode:?}>"),
+            Self::Watch(inner, mode) => write!(f, "Watch<{inner}, {mode:?}>"),
+            Self::HeapArray(inner) => write!(f, "@[{inner}]"),
+            Self::DataArray(inner, _) => write!(f, "[{inner}]"),
+            Self::Slice(inner) => write!(f, "[{inner}]"),
+            Self::Owner(inner) => write!(f, "@{inner}"),
+            Self::Ptr { mutable, inner } => {
+                write!(f, "&{}{inner}", if *mutable { "mut " } else { "" })
+            }
+            Self::Option(inner) => write!(f, "Option<{inner}>"),
+            Self::Error => f.write_str("<error>"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Type,
+    pub span: Span,
+}
+
+impl Expr {
+    /// Shape only. The verifier must also establish vacancy on every path
+    /// before moving the RHS. Restrict this to whole, pointer-sized slots;
+    /// no projected moves, allocation, calls or conditional RHS effects.
+    pub(crate) fn owner_refill(&self, op: AssignOp, value: &Self) -> bool {
+        if op != AssignOp::Set || !matches!(self.kind, ExprKind::Local(_)) || self.ty != value.ty {
+            return false;
+        }
+        if self.ty.boxed_payload().is_some() {
+            return matches!(value.kind, ExprKind::Local(_));
+        }
+        self.ty.optional_boxed_payload().is_some()
+            && match &value.kind {
+                ExprKind::Local(_) | ExprKind::None => true,
+                ExprKind::Some(inner) => matches!(inner.kind, ExprKind::Local(_)),
+                _ => false,
+            }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SharingMode {
+    Local,
+    Atomic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SharedOp {
+    New,
+    TryNew,
+    Share,
+    Watch,
+    Upgrade,
+    Borrow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SlotOp {
+    New,
+    Capacity,
+    Insert,
+    Get,
+    Take,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemoryPredicate {
+    Allocated,
+    Aligned,
+    Readable,
+    Writable,
+    Initialized,
+    Uninitialized,
+    Disjoint,
+}
+
+impl MemoryPredicate {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Allocated => "Allocated",
+            Self::Aligned => "Aligned",
+            Self::Readable => "Readable",
+            Self::Writable => "Writable",
+            Self::Initialized => "Initialized",
+            Self::Uninitialized => "Uninitialized",
+            Self::Disjoint => "Disjoint",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IntBitsOp {
+    Shl,
+    Shr,
+    And,
+    Or,
+    Xor,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ExprKind {
+    Int(u128),
+    Bool(bool),
+    Char(char),
+    Text(String),
+    Comptime(Box<Expr>),
+    ComptimeBlock(Box<Function>),
+    None,
+    Some(Box<Expr>),
+    Unit,
+    Local(usize),
+    Static(std::sync::Arc<Static>),
+    OldStatic(std::sync::Arc<Static>),
+    Old {
+        parameter: usize,
+        deref: bool,
+        fields: Vec<usize>,
+    },
+    Array(Vec<Expr>),
+    Record(Vec<(usize, Expr)>),
+    Field(Box<Expr>, usize),
+    HeapArray(Vec<Expr>),
+    DataArray(Vec<Expr>),
+    Alloc(Box<Expr>),
+    Borrow {
+        mutable: bool,
+        raw: bool,
+        place: Box<Expr>,
+    },
+    Deref(Box<Expr>),
+    Neg(Box<Expr>),
+    /// An explicit integer conversion. Verification proves representability.
+    IntCast(Box<Expr>),
+    IntBits(IntBitsOp, Box<Expr>, Box<Expr>),
+    Not(Box<Expr>),
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    ArithmeticFits(BinOp, Box<Expr>, Box<Expr>),
+    MemoryPredicate(MemoryPredicate, Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Subslice {
+        base: Box<Expr>,
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    Quantified {
+        binder: usize,
+        start: Box<Expr>,
+        end: Box<Expr>,
+        predicate: Box<Expr>,
+    },
+    Ghost {
+        bindings: Vec<(usize, Expr)>,
+        condition: Box<Expr>,
+    },
+    Len(Box<Expr>),
+    DataCapacity(Box<Expr>),
+    DataPush {
+        array: Box<Expr>,
+        item: Box<Expr>,
+        fallible: bool,
+    },
+    DataPop(Box<Expr>),
+    Push(Box<Expr>, Box<Expr>),
+    /// Failure leaves the array intact. The candidate is consumed on either edge.
+    TryPush(Box<Expr>, Box<Expr>),
+    /// Native-only append with a verified spare slot. The source operation's
+    /// logical view invalidation still applies.
+    PushWithinCapacity(Box<Expr>, Box<Expr>),
+    Slots(SlotOp, Vec<Expr>),
+    Shared(SharedOp, Box<Expr>),
+    RawIsNull(Box<Expr>),
+    RawToRef {
+        pointer: Box<Expr>,
+        mutable: bool,
+    },
+    RawInit {
+        pointer: Box<Expr>,
+        value: Box<Expr>,
+    },
+    InlineC(Box<InlineC>),
+    Inner(Box<Expr>),
+    Call(usize, Vec<Expr>, AllocationEffect, Vec<Type>),
+    FunctionRef(usize),
+    CallIndirect(Box<Expr>, Vec<Expr>, AllocationEffect),
+    PackTraitRef {
+        reference: Box<Expr>,
+        methods: Vec<usize>,
+    },
+    PackTraitOwner {
+        owner: Box<Expr>,
+        methods: Vec<usize>,
+    },
+    BorrowTraitOwner(Box<Expr>),
+    PackTraitInline {
+        value: Box<Expr>,
+        methods: Vec<usize>,
+    },
+    BorrowTraitInline(Box<Expr>),
+    /// Native-only projection carrying the concrete receiver of a proven witness.
+    TraitOwnerData(Box<Expr>),
+    CallTrait {
+        receiver: Box<Expr>,
+        slot: usize,
+        args: Vec<Expr>,
+    },
+    Slice(Box<Expr>),
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Static {
+    pub constant: bool,
+    pub id: usize,
+    pub name: String,
+    pub ty: Type,
+    pub mutable: bool,
+    pub initial: ScalarStatic,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScalarStatic {
+    Int(i128),
+    Bool(bool),
+    Char(char),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Instr {
+    pub kind: InstrKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum InstrKind {
+    Live(usize, Option<Expr>),
+    Eval(Expr),
+    Assert(Expr),
+    AssertProof(Expr),
+    AssertMethodCoverage(String),
+    ApplyContract {
+        callee: usize,
+        arguments: Vec<Expr>,
+        guarantees: Vec<Expr>,
+    },
+    Store {
+        place: Expr,
+        value: Expr,
+        op: AssignOp,
+    },
+    Destroy(Expr),
+    End(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Terminator {
+    Goto(usize),
+    Branch {
+        condition: Expr,
+        yes: usize,
+        no: usize,
+    },
+    Return(Expr),
+    Unreachable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Block {
+    pub instructions: Vec<Instr>,
+    pub end: Terminator,
+    pub(crate) allocator: AllocatorMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllocatorMode {
+    #[default]
+    Inherit,
+    Heap,
+    Refuse,
+    SlotProvider(usize),
+}
+
+impl AllocatorMode {
+    pub(crate) fn resolve(self, inherited: Self) -> Self {
+        if self == Self::Inherit {
+            inherited
+        } else {
+            self
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Local {
+    pub name: String,
+    pub ty: Type,
+    pub mutable: bool,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InlineC {
+    pub arguments: Vec<Expr>,
+    pub source: crate::syntax::CSource,
+    pub contract: Signature,
+    pub module: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Signature {
+    pub name: String,
+    pub type_params: usize,
+    pub foreign: Option<crate::ffi::ForeignSignature>,
+    pub ffi: Option<Box<crate::ffi::FfiInterface>>,
+    pub allocation: AllocationEffect,
+    pub body_allocation: AllocationEffect,
+    pub declaration: Span,
+    pub params: Vec<Local>,
+    pub ret: Type,
+    pub span: Span,
+    pub requires: Vec<Expr>,
+    pub inferred_requirement: bool,
+    pub inferred_origins: Vec<Vec<Span>>,
+    pub(crate) call_write_footprint: Option<std::sync::Arc<WriteFootprint>>,
+    pub permission_frame: Option<Box<PermissionFrame>>,
+    pub(crate) call_permissions: Option<std::sync::Arc<CallPermissions>>,
+    pub(crate) call_memory: Option<std::sync::Arc<CallMemory>>,
+    pub(crate) dispatch_ready: bool,
+    pub(crate) static_effects: Option<std::sync::Arc<StaticEffects>>,
+    pub(crate) starts_program: bool,
+    pub(crate) mutable_statics: bool,
+    pub ensures: Vec<Expr>,
+    pub(crate) declared_ensures: Option<usize>,
+}
+
+/// Field or element indices relative to the entry pointee of one parameter.
+/// The parent's type determines the kind of each index. An empty path denotes
+/// the whole pointee. An unresolved index widens to the containing array.
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize, serde::Serialize,
+)]
+pub struct WritePath {
+    pub parameter: usize,
+    pub projections: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub struct WriteFootprint {
+    pub unknown: bool,
+    pub writes: Vec<WritePath>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct PermissionFrame {
+    pub span: Span,
+    pub reads: Vec<WritePath>,
+    pub writes: Vec<WritePath>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub static_reads: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub static_writes: Vec<usize>,
+    pub allocates: bool,
+    pub deallocates: bool,
+    pub callbacks: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spawned_callbacks: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spawned_partitions: Vec<SpawnedPartition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub started_callbacks: Vec<usize>,
+    pub(crate) handle: Option<HandleEffect>,
+    pub(crate) handle_borrows: Vec<HandleBorrow>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub struct SpawnedPartition {
+    pub callback: usize,
+    pub slice: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct StaticEffects {
+    pub reads: Vec<std::sync::Arc<Static>>,
+    pub writes: Vec<std::sync::Arc<Static>>,
+    pub unknown: bool,
+}
+
+impl StaticEffects {
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.unknown && self.reads.is_empty() && self.writes.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub(crate) enum HandleEffect {
+    Acquire { closer: usize },
+    Release { parameter: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub(crate) struct HandleBorrow {
+    pub parameter: usize,
+    pub closer: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub struct ReadFootprint {
+    pub unknown: bool,
+    pub reads: Vec<WritePath>,
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CallPermissions {
+    pub reads: ReadFootprint,
+    pub deallocates: bool,
+}
+
+impl WritePath {
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.parameter == other.parameter && other.projections.starts_with(&self.projections)
+    }
+
+    pub(crate) fn type_in<'a>(&self, params: &'a [Local]) -> Option<&'a Type> {
+        if !matches!(
+            params.get(self.parameter)?.ty,
+            Type::Ptr { mutable: true, .. } | Type::RawPtr { mutable: true, .. }
+        ) {
+            return None;
+        }
+        self.read_type_in(params)
+    }
+
+    pub(crate) fn read_type_in<'a>(&self, params: &'a [Local]) -> Option<&'a Type> {
+        let (Type::Ptr { inner, .. } | Type::RawPtr { inner, .. }) =
+            &params.get(self.parameter)?.ty
+        else {
+            return None;
+        };
+        let mut ty = inner.as_ref();
+        for &id in &self.projections {
+            ty = match ty {
+                Type::Record(record) => &record.fields.get(id)?.ty,
+                Type::Inline(item, length) if id < *length => item,
+                Type::Slice(item) => item,
+                _ => return None,
+            };
+        }
+        Some(ty)
+    }
+}
+
+impl ReadFootprint {
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.unknown && self.reads.is_empty()
+    }
+
+    pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        if self.unknown {
+            return self.reads.is_empty() && signature.permission_frame.is_none();
+        }
+        self.reads.len() <= WriteFootprint::MAX_WRITES
+            && self.reads.iter().all(|read| {
+                (read.read_type_in(&signature.params).is_some()
+                    || read.projections.is_empty()
+                        && matches!(
+                            signature
+                                .params
+                                .get(read.parameter)
+                                .map(|parameter| &parameter.ty),
+                            Some(Type::TraitRef(_))
+                        ))
+                    && signature
+                        .permission_frame
+                        .as_ref()
+                        .is_none_or(|frame| frame.reads.iter().any(|place| place.covers(read)))
+            })
+    }
+}
+
+impl WriteFootprint {
+    pub(crate) const MAX_WRITES: usize = 64;
+
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.unknown && self.writes.is_empty()
+    }
+
+    pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        if self.unknown {
+            return self.writes.is_empty();
+        }
+        self.writes.len() <= Self::MAX_WRITES
+            && self
+                .writes
+                .iter()
+                .all(|write| write.type_in(&signature.params).is_some())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CallMemory {
+    pub scalar_update: Option<ScalarUpdate>,
+    pub owner_result: Option<crate::inference::ScalarFacts>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ScalarUpdate {
+    pub pointer: usize,
+    pub operand: usize,
+    pub op: BinOp,
+    pub origin: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Function {
+    pub id: usize,
+    pub signature: Signature,
+    pub locals: Vec<Local>,
+    pub blocks: Vec<Block>,
+    pub trait_contract: Option<Span>,
+    pub effects: Effects,
+    pub callees: Vec<usize>,
+    pub(crate) address_taken: Vec<usize>,
+    pub has_staging: bool,
+    /// Proved limit for direct runtime loop-body entries in one invocation.
+    pub iteration_bound: Option<Box<IterationBound>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct IterationBound {
+    pub span: Span,
+    pub limit: u64,
+    pub upper_bound: u64,
+}
+
+/// Direct, conservative candidates from typed IR. Calls are listed separately.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct Effects {
+    pub may_read_pointee: bool,
+    pub may_write_pointee: bool,
+    pub may_allocate: bool,
+    pub may_resize: bool,
+    pub may_deallocate: bool,
+    pub may_invalidate_heap: bool,
+    pub may_return_pointer: bool,
+}
+
+impl Function {
+    pub(crate) fn summarize(&mut self) {
+        let mut effects = Effects {
+            may_read_pointee: self.signature.foreign.is_some_and(|foreign| {
+                matches!(
+                    foreign.trust,
+                    Some(
+                        crate::ffi::ForeignTrust::Read { .. }
+                            | crate::ffi::ForeignTrust::CStr { .. }
+                    )
+                )
+            }),
+            may_return_pointer: contains_pointer(&self.signature.ret),
+            may_invalidate_heap: self.locals.iter().any(|local| local.ty.needs_drop()),
+            may_deallocate: self.locals.iter().any(|local| local.ty.needs_drop()),
+            ..Effects::default()
+        };
+        let mut calls = CalleeUses::default();
+        let mut staging = false;
+        for block in &self.blocks {
+            for instruction in &block.instructions {
+                match &instruction.kind {
+                    InstrKind::Live(_, Some(expr))
+                    | InstrKind::Assert(expr)
+                    | InstrKind::AssertProof(expr)
+                    | InstrKind::Destroy(expr) => {
+                        summarize_expr(expr, &mut effects, &mut calls, &mut staging);
+                    }
+                    InstrKind::Eval(expr) => {
+                        effects.may_invalidate_heap |= expr.ty.needs_drop();
+                        effects.may_deallocate |= expr.ty.needs_drop();
+                        summarize_expr(expr, &mut effects, &mut calls, &mut staging);
+                    }
+                    InstrKind::ApplyContract { callee, .. } => {
+                        calls.all.insert(*callee);
+                    }
+                    InstrKind::Store { place, value, .. } => {
+                        effects.may_write_pointee |= indirect(place);
+                        summarize_expr(place, &mut effects, &mut calls, &mut staging);
+                        summarize_expr(value, &mut effects, &mut calls, &mut staging);
+                    }
+                    InstrKind::Live(_, None)
+                    | InstrKind::End(_)
+                    | InstrKind::AssertMethodCoverage(_) => {}
+                }
+            }
+            match &block.end {
+                Terminator::Branch { condition, .. } | Terminator::Return(condition) => {
+                    summarize_expr(condition, &mut effects, &mut calls, &mut staging);
+                }
+                Terminator::Goto(_) | Terminator::Unreachable => {}
+            }
+        }
+        self.effects = effects;
+        self.callees = calls.all.into_iter().collect();
+        self.address_taken = calls.address_taken.into_iter().collect();
+        self.has_staging = staging;
+    }
+}
+
+fn contains_pointer(ty: &Type) -> bool {
+    match ty {
+        Type::Ptr { .. } | Type::RawPtr { .. } | Type::TraitRef(_) => true,
+        Type::Record(record) => record
+            .fields
+            .iter()
+            .any(|field| contains_pointer(&field.ty)),
+        Type::Option(inner)
+        | Type::Inline(inner, _)
+        | Type::Owner(inner)
+        | Type::HeapArray(inner)
+        | Type::Slice(inner) => contains_pointer(inner),
+        _ => false,
+    }
+}
+
+fn indirect(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Deref(_) => true,
+        ExprKind::Field(base, _) => indirect(base),
+        ExprKind::Index(base, _) => {
+            matches!(base.ty, Type::Ptr { .. } | Type::HeapArray(_)) || indirect(base)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct CalleeUses {
+    all: std::collections::BTreeSet<usize>,
+    address_taken: std::collections::BTreeSet<usize>,
+}
+
+fn summarize_expr(expr: &Expr, effects: &mut Effects, calls: &mut CalleeUses, staging: &mut bool) {
+    use ExprKind as E;
+    effects.may_read_pointee |= indirect(expr);
+    match &expr.kind {
+        E::FunctionRef(id) => {
+            // References give the scheduler a conservative dependency set.
+            // Verification records which targets actually receive a call.
+            calls.address_taken.insert(*id);
+            calls.all.insert(*id);
+        }
+        E::CallIndirect(target, args, _) => {
+            summarize_expr(target, effects, calls, staging);
+            for arg in args {
+                summarize_expr(arg, effects, calls, staging);
+            }
+        }
+        E::PackTraitRef { reference, methods } => {
+            calls.all.extend(methods.iter().copied());
+            calls.address_taken.extend(methods.iter().copied());
+            summarize_expr(reference, effects, calls, staging);
+        }
+        E::PackTraitOwner { owner, methods } => {
+            calls.all.extend(methods.iter().copied());
+            calls.address_taken.extend(methods.iter().copied());
+            summarize_expr(owner, effects, calls, staging);
+        }
+        E::PackTraitInline { value, methods } => {
+            calls.all.extend(methods.iter().copied());
+            calls.address_taken.extend(methods.iter().copied());
+            summarize_expr(value, effects, calls, staging);
+        }
+        E::BorrowTraitInline(value) => summarize_expr(value, effects, calls, staging),
+        E::BorrowTraitOwner(owner) | E::TraitOwnerData(owner) => {
+            summarize_expr(owner, effects, calls, staging)
+        }
+        E::CallTrait { receiver, args, .. } => {
+            effects.may_read_pointee = true;
+            summarize_expr(receiver, effects, calls, staging);
+            for arg in args {
+                summarize_expr(arg, effects, calls, staging);
+            }
+        }
+        E::Call(id, args, _, _) => {
+            calls.all.insert(*id);
+            for arg in args {
+                summarize_expr(arg, effects, calls, staging);
+            }
+        }
+        E::Shared(op, operand) => {
+            let constructor = matches!(op, SharedOp::New | SharedOp::TryNew);
+            effects.may_allocate |= constructor;
+            effects.may_read_pointee |= !constructor;
+            summarize_expr(operand, effects, calls, staging);
+        }
+        E::Slots(op, args) => {
+            if let Some(receiver) = args.first() {
+                effects.may_write_pointee |=
+                    matches!(op, SlotOp::Insert | SlotOp::Take) && indirect(receiver);
+            }
+            for arg in args {
+                summarize_expr(arg, effects, calls, staging);
+            }
+        }
+        E::Record(fields) => {
+            for (_, field) in fields {
+                summarize_expr(field, effects, calls, staging);
+            }
+        }
+        E::Array(values)
+        | E::HeapArray(values)
+        | E::DataArray(values)
+        | E::MemoryPredicate(_, values) => {
+            effects.may_allocate |= !values.is_empty() && matches!(expr.kind, E::HeapArray(_));
+            for value in values {
+                summarize_expr(value, effects, calls, staging);
+            }
+        }
+        E::Comptime(_) | E::ComptimeBlock(_) => *staging = true,
+        E::Field(value, _)
+        | E::RawIsNull(value)
+        | E::RawToRef { pointer: value, .. }
+        | E::Some(value)
+        | E::Alloc(value)
+        | E::Deref(value)
+        | E::Neg(value)
+        | E::IntCast(value)
+        | E::Not(value)
+        | E::Len(value)
+        | E::DataCapacity(value)
+        | E::DataPop(value)
+        | E::Inner(value)
+        | E::Slice(value)
+        | E::Borrow { place: value, .. } => {
+            effects.may_allocate |= matches!(expr.kind, E::Alloc(_));
+            effects.may_read_pointee |= matches!(expr.kind, E::Len(_) | E::Slice(_))
+                && matches!(value.ty, Type::Ptr { .. } | Type::HeapArray(_));
+            summarize_expr(value, effects, calls, staging);
+        }
+        E::RawInit { pointer, value } => {
+            effects.may_write_pointee = true;
+            summarize_expr(pointer, effects, calls, staging);
+            summarize_expr(value, effects, calls, staging);
+        }
+        E::InlineC(block) => {
+            if let Some(frame) = &block.contract.permission_frame {
+                effects.may_read_pointee |= !frame.reads.is_empty();
+                effects.may_write_pointee |= !frame.writes.is_empty();
+                effects.may_allocate |= frame.allocates;
+                effects.may_deallocate |= frame.deallocates;
+            }
+            for argument in &block.arguments {
+                summarize_expr(argument, effects, calls, staging);
+            }
+        }
+        E::Binary(_, left, right)
+        | E::ArithmeticFits(_, left, right)
+        | E::IntBits(_, left, right)
+        | E::Index(left, right)
+        | E::Push(left, right)
+        | E::TryPush(left, right)
+        | E::PushWithinCapacity(left, right) => {
+            effects.may_invalidate_heap |= matches!(expr.kind, E::PushWithinCapacity(..));
+            if matches!(expr.kind, E::Push(..) | E::TryPush(..)) {
+                effects.may_allocate = true;
+                effects.may_resize = true;
+                effects.may_deallocate = true;
+                effects.may_invalidate_heap = true;
+            }
+            summarize_expr(left, effects, calls, staging);
+            summarize_expr(right, effects, calls, staging);
+        }
+        E::DataPush { array, item, .. } => {
+            summarize_expr(array, effects, calls, staging);
+            summarize_expr(item, effects, calls, staging);
+        }
+        E::Subslice { base, start, end } => {
+            effects.may_read_pointee |= matches!(base.ty, Type::Ptr { .. } | Type::HeapArray(_));
+            summarize_expr(base, effects, calls, staging);
+            summarize_expr(start, effects, calls, staging);
+            summarize_expr(end, effects, calls, staging);
+        }
+        E::Quantified {
+            start,
+            end,
+            predicate,
+            ..
+        } => {
+            summarize_expr(start, effects, calls, staging);
+            summarize_expr(end, effects, calls, staging);
+            summarize_expr(predicate, effects, calls, staging);
+        }
+        E::Ghost {
+            bindings,
+            condition,
+        } => {
+            for (_, value) in bindings {
+                summarize_expr(value, effects, calls, staging);
+            }
+            summarize_expr(condition, effects, calls, staging);
+        }
+        E::Int(_)
+        | E::Bool(_)
+        | E::Char(_)
+        | E::Text(_)
+        | E::None
+        | E::Unit
+        | E::Local(_)
+        | E::Static(_)
+        | E::OldStatic(_)
+        | E::Old { .. }
+        | E::Error => {}
+    }
+}
+
+impl Effects {
+    pub(crate) fn include(&mut self, callee: Self) {
+        self.may_read_pointee |= callee.may_read_pointee;
+        self.may_write_pointee |= callee.may_write_pointee;
+        self.may_allocate |= callee.may_allocate;
+        self.may_resize |= callee.may_resize;
+        self.may_deallocate |= callee.may_deallocate;
+        self.may_invalidate_heap |= callee.may_invalidate_heap;
+        self.may_return_pointer |= callee.may_return_pointer;
+    }
+}

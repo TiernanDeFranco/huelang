@@ -1,0 +1,8 @@
+use std::memory::Shared;
+
+@fn bad() {
+    let owner = Shared::atomic@(42);
+    let observer = owner.watch();
+    ~owner;
+    observer.upgrade().inner();
+}

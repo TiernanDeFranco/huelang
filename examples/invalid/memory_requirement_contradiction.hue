@@ -1,0 +1,15 @@
+fn get(items: &[i32], index: usize) -> i32 {
+    items[index]
+}
+
+fn contradict_the_bound(items: &[i32], index: usize) -> i32 {
+    if index >= items.len() {
+        return get(items, index);
+    }
+    0
+}
+
+fn invoke() -> i32 {
+    let items = [10, 20, 30];
+    contradict_the_bound(&items, 0)
+}

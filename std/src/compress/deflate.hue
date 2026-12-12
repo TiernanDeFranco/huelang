@@ -1,0 +1,99 @@
+//! A raw RFC 1951 DEFLATE stream over initialized byte slices.
+//! These operations use the trusted bundled zlib core.
+
+use C "deflate_bridge.c";
+use super::CodecResult;
+use super::native_failure;
+
+/// Encode a complete raw DEFLATE stream at level 1.
+/// Apply `std::compress::from_native(raw, output.len())` for a structured result.
+export use hue_std_deflate_encode as encode_raw;
+export trusted ffi @fn hue_std_deflate_encode(input: &[u8], output: &mut [u8]) -> usize
+    req: [Disjoint(input, input.len(), output, output.len())]
+    ens: [result > 2147483647 || result <= output.len()]
+    effects: [Read(input), Write(output), Alloc, Dealloc];
+
+/// Decode a complete raw DEFLATE stream. Bytes after the stream are rejected.
+export use hue_std_deflate_decode as decode_raw;
+export trusted ffi @fn hue_std_deflate_decode(input: &[u8], output: &mut [u8], max_output: usize) -> usize
+    req: [Disjoint(input, input.len(), output, output.len())]
+    ens: [result > 2147483647 || (result <= output.len() && result <= max_output)]
+    effects: [Read(input), Write(output), Alloc, Dealloc];
+
+/// Compress one complete raw DEFLATE stream into initialized storage.
+export @fn encode_into(input: &[u8], output: &mut [u8]) -> CodecResult
+    req: [Disjoint(input, input.len(), output, output.len())]
+    ens: [result.written <= output.len()]
+{
+    let raw = hue_std_deflate_encode@(input, output);
+    if raw <= output.len() && raw <= 2147483647 {
+        return CodecResult { written: raw, status: 0 };
+    }
+    CodecResult { written: 0, status: native_failure(raw) }
+}
+
+/// Decode one complete raw DEFLATE stream into an initialized destination.
+export @fn decode_into(input: &[u8], output: &mut [u8], max_output: usize) -> CodecResult
+    req: [Disjoint(input, input.len(), output, output.len())]
+    ens: [result.written <= output.len(), result.written <= max_output]
+{
+    let raw = hue_std_deflate_decode@(input, output, max_output);
+    if raw <= output.len() && raw <= max_output && raw <= 2147483647 {
+        return CodecResult { written: raw, status: 0 };
+    }
+    CodecResult { written: 0, status: native_failure(raw) }
+}
+
+/// Open a scoped decoder with a total output budget. Returns null on
+/// allocation failure or if max_output exceeds `std::compress::max_region()`.
+export use hue_std_deflate_open_decoder as open_decoder;
+export trusted ffi @fn hue_std_deflate_open_decoder(max_output: usize) -> ^mut ()
+    effects: [Alloc, Dealloc, Acquire(hue_std_deflate_close_decoder)];
+
+/// Release the decoder. Every copy of this handle becomes invalid.
+export use hue_std_deflate_close_decoder as close_decoder;
+export trusted ffi fn hue_std_deflate_close_decoder(decoder: ^mut ())
+    effects: [Release(decoder)];
+
+/// Advance the decoder and release the input/output borrows before returning.
+/// Set final_chunk to 1 once no additional input bytes are available.
+export use hue_std_deflate_step as decode_step;
+export trusted ffi @fn hue_std_deflate_step(decoder: ^mut (), input: &[u8], output: &mut [u8], final_chunk: u8) -> u8
+    req: [Disjoint(input, input.len(), output, output.len()), final_chunk <= 1]
+    effects: [BorrowHandle(decoder, hue_std_deflate_close_decoder), Read(input), Write(output), Alloc];
+
+export use hue_std_deflate_consumed as consumed;
+export trusted ffi fn hue_std_deflate_consumed(decoder: ^mut ()) -> usize
+    ens: [result <= 2147483647]
+    effects: [BorrowHandle(decoder, hue_std_deflate_close_decoder)];
+
+export use hue_std_deflate_written as written;
+export trusted ffi fn hue_std_deflate_written(decoder: ^mut ()) -> usize
+    ens: [result <= 2147483647]
+    effects: [BorrowHandle(decoder, hue_std_deflate_close_decoder)];
+
+/// Open a level 1 streaming encoder. The total output is bounded across steps.
+export use hue_std_deflate_open_encoder as open_encoder;
+export trusted ffi @fn hue_std_deflate_open_encoder(max_output: usize) -> ^mut ()
+    effects: [Alloc, Dealloc, Acquire(hue_std_deflate_close_encoder)];
+
+export use hue_std_deflate_close_encoder as close_encoder;
+export trusted ffi fn hue_std_deflate_close_encoder(encoder: ^mut ())
+    effects: [Release(encoder)];
+
+/// Start with final_chunk 0. Use 1 for the last input and all subsequent
+/// drain steps. Keep the unconsumed input suffix for the next step.
+export use hue_std_deflate_encode_step as encode_step;
+export trusted ffi fn hue_std_deflate_encode_step(encoder: ^mut (), input: &[u8], output: &mut [u8], final_chunk: u8) -> u8
+    req: [Disjoint(input, input.len(), output, output.len()), final_chunk <= 1]
+    effects: [BorrowHandle(encoder, hue_std_deflate_close_encoder), Read(input), Write(output)];
+
+export use hue_std_deflate_encode_consumed as encode_consumed;
+export trusted ffi fn hue_std_deflate_encode_consumed(encoder: ^mut ()) -> usize
+    ens: [result <= 2147483647]
+    effects: [BorrowHandle(encoder, hue_std_deflate_close_encoder)];
+
+export use hue_std_deflate_encode_written as encode_written;
+export trusted ffi fn hue_std_deflate_encode_written(encoder: ^mut ()) -> usize
+    ens: [result <= 2147483647]
+    effects: [BorrowHandle(encoder, hue_std_deflate_close_encoder)];

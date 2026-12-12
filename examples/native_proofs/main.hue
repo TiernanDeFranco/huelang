@@ -1,0 +1,20 @@
+fn get(a: &[u32], i: usize) -> u32
+    req: [i < a.len()]
+{
+    if i < a.len() {
+        return a[i];
+    }
+    0
+}
+
+fn lookup(a: &[u32], i: usize) -> u32 {
+    if i < a.len() {
+        return get(a, i);
+    }
+    0
+}
+
+fn main() -> i32 {
+    let values: [u32; 3] = [10, 20, 30];
+    if lookup(&values, 1) == 20 && lookup(&values, 3) == 0 { 0 } else { 1 }
+}

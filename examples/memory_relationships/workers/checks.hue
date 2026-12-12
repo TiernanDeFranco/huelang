@@ -1,0 +1,57 @@
+#assert_fail["HUE-F021": {
+    use std::parallel::{for_each_pair_u64_mut, pool_close, pool_open};
+    fn write(item: &mut u64, n: u64) { *item = n; }
+
+    @fn main() {
+        let pool = pool_open@(2, 1);
+        if pool.is_null() { return; }
+        let mut data: [u64; 6] = [42, 1, 2, 3, 4, 77];
+        let section = data[1..5];
+        // section[0..2] and data[2..5] both include data[2].
+        // Begin the right window at 3, or use section[2..4].
+        for_each_pair_u64_mut@(pool, section[0..2], write, data[2..5], write, 9);
+        pool_close(pool);
+    }
+}]
+
+#assert_fail["HUE-F018": {
+    use std::parallel::{for_each_u64_mut, pool_close, pool_open};
+    static mut total: u64 = 0;
+    fn record(item: &mut u64, n: u64) { total = n; *item = n; }
+    @fn main() {
+        let pool = pool_open@(2, 1);
+        if pool.is_null() { return; }
+        let mut data: [u64; 2] = [1, 2];
+        // Distinct element addresses do not isolate a shared static.
+        // Accumulate in the caller once the batch has returned.
+        for_each_u64_mut@(pool, &mut data, record, 9);
+        pool_close(pool);
+    }
+}]
+
+#assert_fail["HUE-F022": {
+    // Not a scoped submission. A returning Start would let the worker keep
+    // using caller storage. Pass copied scalar data, or use a joined batch.
+    trusted ffi @fn launch(job: fn(u64) -> u64, input: &u64) -> ^mut ()
+        effects: [Start(job), Read(input), Alloc, Acquire(close)];
+    trusted ffi fn close(handle: ^mut ()) effects: [Release(handle)];
+}]
+
+#assert_fail["HUE-M003": {
+    use std::parallel::{for_each_u64_mut, pool_close, pool_open};
+    fn write(item: &mut u64, n: u64) { *item = n; }
+    @fn main() {
+        let original: [u64; 2] = [1, 2];
+        let pending = try_alloc@(original);
+        if pending == None { return; }
+        let mut owner = pending.inner();
+        let pool = pool_open@(2, 1);
+        if pool.is_null() { return; }
+        let view = (*owner)[0..2];
+        ~owner;
+        // The view lost its backing before dispatch. Move release below
+        // the synchronous submission; a joined batch cannot revive storage.
+        for_each_u64_mut@(pool, view, write, 9);
+        pool_close(pool);
+    }
+}]

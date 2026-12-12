@@ -1,0 +1,23 @@
+use calibration::axis;
+
+fn main() -> i32 {
+    let readings = [4090, 10, 22, 3072, 520, -1, 4096, 18, 19];
+
+    // Both directions across encoder wrap, outside the dead zone.
+    if (axis(&readings, 0, 30) ?? 9999) != -36 { return 1; };
+    if (axis(&readings, 1, 4080) ?? 9999) != 26 { return 2; };
+
+    // Dead-zone edge, then one count over the edge.
+    if (axis(&readings, 0, 2) ?? 9999) != 0 { return 3; };
+    if (axis(&readings, 7, 2) ?? 9999) != 0 { return 4; };
+    if (axis(&readings, 8, 2) ?? 9999) != 17 { return 5; };
+    if (axis(&readings, 2, 2) ?? 9999) != 20 { return 6; };
+
+    // Axis endpoints and rejected inputs.
+    if (axis(&readings, 3, 2) ?? 9999) != -512 { return 7; };
+    if (axis(&readings, 4, 2) ?? 9999) != 512 { return 8; };
+    if axis(&readings, 5, 2) != None || axis(&readings, 6, 2) != None { return 9; };
+    if axis(&readings, readings.len(), 2) != None { return 10; };
+    if axis(&readings, 0, 4096) != None { return 11; };
+    0
+}

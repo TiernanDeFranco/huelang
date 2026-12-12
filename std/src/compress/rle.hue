@@ -1,0 +1,95 @@
+//! A verified two-byte run format. Each run stores a length in 1..=8 followed
+//! by one repeated byte. Concatenate runs to represent a longer stream.
+//! The individual operations take no heap storage or foreign assumptions.
+
+use super::CodecResult;
+
+/// One decoded run or the next run to encode.
+/// `consumed` refers to the bytes read in the operation that produced it.
+/// Status is 0 for a run, 7 at end, 2 for an invalid run, and 3 for truncation.
+export struct Run {
+    export length: u8,
+    export value: u8,
+    export consumed: usize,
+    export status: u8,
+}
+
+/// Choose a leading run of up to eight equal bytes from uncompressed input.
+export fn next(input: &[u8]) -> Run
+    ens: [result.consumed <= input.len()]
+{
+    if input.len() == 0 {
+        return Run { length: 0, value: 0, consumed: 0, status: 7 };
+    }
+    let value = input[0];
+    let mut length: u8 = 1;
+    let mut consumed: usize = 1;
+    for i in 1..8 {
+        if i >= input.len() {
+            break;
+        }
+        if input[i] != value {
+            break;
+        }
+        length += 1;
+        consumed += 1;
+    }
+    Run { length: length, value: value, consumed: consumed, status: 0 }
+}
+
+/// Parse the next two-byte run from compressed input.
+export fn parse(input: &[u8]) -> Run
+    ens: [result.consumed <= input.len()]
+{
+    if input.len() == 0 {
+        return Run { length: 0, value: 0, consumed: 0, status: 7 };
+    }
+    if input.len() < 2 {
+        return Run { length: 0, value: 0, consumed: 0, status: 3 };
+    }
+    let length = input[0];
+    if length == 0 || length > 8 {
+        return Run { length: 0, value: 0, consumed: 0, status: 2 };
+    }
+    Run { length: length, value: input[1], consumed: 2, status: 0 }
+}
+
+/// Write a complete two-byte run. Failures leave the destination unchanged.
+export fn emit(run: Run, output: &mut [u8]) -> CodecResult
+    ens: [result.written <= output.len()]
+{
+    if run.status != 0 || run.length == 0 || run.length > 8 {
+        return CodecResult { written: 0, status: 2 };
+    }
+    if output.len() < 2 {
+        return CodecResult { written: 0, status: 1 };
+    }
+    output[0] = run.length;
+    output[1] = run.value;
+    CodecResult { written: 2, status: 0 }
+}
+
+/// Expand one run into caller-provided output. Failures leave it unchanged.
+export fn expand(run: Run, output: &mut [u8], limit: usize) -> CodecResult
+    ens: [result.written <= output.len(), result.written <= limit]
+{
+    if run.status != 0 || run.length == 0 || run.length > 8 {
+        return CodecResult { written: 0, status: 2 };
+    }
+    let mut remaining = run.length;
+    let mut needed: usize = 0;
+    for i in 0..8 {
+        if remaining == 0 {
+            break;
+        }
+        remaining -= 1;
+        needed += 1;
+    }
+    if needed > output.len() || needed > limit {
+        return CodecResult { written: 0, status: 1 };
+    }
+    for i in 0..needed {
+        output[i] = run.value;
+    }
+    CodecResult { written: needed, status: 0 }
+}

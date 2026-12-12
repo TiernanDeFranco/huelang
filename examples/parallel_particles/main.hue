@@ -1,0 +1,42 @@
+use std::parallel::{pool_open, pool_close, for_each_i32_mut, for_each_pair_u64_mut,
+                    for_each_chunk_u64_mut};
+
+// Fixed-point game state. Constrain every input before computing the update,
+// so the kernel has no caller preconditions.
+fn advance(position: &mut i32, delta: i32) {
+    *position = *position % 1000000 + delta % 1000;
+}
+
+fn update_left(value: &mut u64, delta: u64) {
+    *value = (*value % 1000) + delta % 100;
+}
+
+fn update_right(value: &mut u64, delta: u64) {
+    *value = (*value % 1000) * 2 + delta % 100;
+}
+
+fn advance_chunk(items: &mut [u64], delta: u64) {
+    let mut i: usize = 0;
+    while i < items.len() {
+        items[i] = (items[i] % 1000) + delta % 100;
+        i += 1;
+    }
+}
+
+@fn main() -> i32 {
+    let pool = pool_open@(4, 1);
+    if pool.is_null() { return 1; }
+    let mut positions = [100, -200, 300, -400];
+    let mut counters: [u64; 4] = [10, 20, 30, 40];
+    for_each_i32_mut@(pool, &mut positions, advance, 8);
+    for_each_pair_u64_mut@(pool, counters[0..2], update_left, counters[2..4], update_right, 3);
+    for_each_chunk_u64_mut@(pool, &mut counters, 3, advance_chunk, 5);
+    pool_close(pool);
+    if positions[0] != 108 || positions[1] != -192 || positions[2] != 308 || positions[3] != -392 {
+        return 2;
+    }
+    if counters[0] != 18 || counters[1] != 28 || counters[2] != 68 || counters[3] != 88 {
+        return 3;
+    }
+    0
+}

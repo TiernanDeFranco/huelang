@@ -1,0 +1,7 @@
+fn extract(value: Option<i32>) -> i32 {
+    value.inner()
+}
+
+fn absent_at_final_boundary() -> i32 {
+    extract(None)
+}

@@ -1,0 +1,25 @@
+use C "vendor/math_utils.c";
+use C "vendor/math_utils.h";
+
+trusted ffi fn clamp_u32(value: Channel, lo: Channel, hi: Channel) -> Channel
+    req: [lo <= hi]
+    ens: [result >= lo, result <= hi]
+    effects: [];
+
+fn opacity(value: Channel) -> Channel
+    ens: [result <= 255]
+{
+    clamp_u32(value, 0, 255)
+}
+
+fn calculate(x: Channel) -> Channel {
+    trusted C(x) -> u32 effects: [] {
+        return clamp_u32(x, 0, opacity_max());
+    }
+}
+
+fn main() -> i32 {
+    #assert[OPACITY_MAX == 255];
+    let input: Channel = 400;
+    if opacity(input) == 255 && calculate(input) == 255 { 0 } else { 1 }
+}

@@ -1,0 +1,43 @@
+struct Job { code: i32 }
+
+fn run(job: &mut Job) {
+    job.code = 42;
+}
+
+// Move a real, non-Copy owner, not a duplicate of the job.
+fn dispatch(pending: Option<@Job>, cancel: bool) -> Option<@Job> {
+    let mut slot = pending;
+    if slot == None { return None; }
+    let mut active = slot.inner();
+    slot = None; // A moved binding is inaccessible. Make the vacancy observable.
+    #assert[slot == None];
+    run(&mut *active);
+    if cancel {
+        // The still-live local active is released on this path.
+        return slot;
+    }
+    slot = active; // Moves into a proven vacant binding, never overwrites.
+    #assert[slot != None];
+    slot
+}
+
+// A local without an Option also permits refill after a move.
+fn resume(job: @Job) -> i32 {
+    let mut local = job;
+    let running = local;
+    local = running;
+    (*local).code
+}
+
+@fn main() -> i32 {
+    let first = try_alloc@(Job { code: 10 });
+    if first == None { return 1; }
+    let cancelled = dispatch(first, true);
+    if cancelled != None { return 2; }
+
+    let second = try_alloc@(Job { code: 20 });
+    let ready = dispatch(second, false);
+    if ready == None { return 3; }
+    if resume(ready.inner()) != 42 { return 4; }
+    0
+}

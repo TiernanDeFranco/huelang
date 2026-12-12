@@ -1,0 +1,3 @@
+fn false_contract() -> i32 ens: [result == 7] {
+    6
+}

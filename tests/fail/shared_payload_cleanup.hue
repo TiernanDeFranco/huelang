@@ -1,0 +1,10 @@
+use std::memory::Shared;
+
+@fn bad() {
+    let payload = @42;
+    let pointer = &*payload;
+    let owner = Shared::local@(payload);
+    let observer = owner.watch();
+    ~owner;
+    *pointer;
+}

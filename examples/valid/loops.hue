@@ -1,0 +1,16 @@
+fn count() -> i32 {
+    let mut i = 0;
+    while i < 3 inv: [i >= 0] {
+        i += 1;
+    }
+    return i;
+}
+
+fn sum() -> i32 {
+    let values = [2, 4, 8];
+    let mut total = 0;
+    for value in values {
+        total += value;
+    }
+    return total;
+}

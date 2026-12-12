@@ -1,0 +1,52 @@
+//! Eight samples per block. Each block has a 16-bit payload offset and a width
+//! chosen from the largest quantized sample in the block.
+
+use std::bits::read_bits;
+use std::io::read_u16_le;
+
+contract LaneLayout(start: usize, lane: usize, width: usize) {
+    start <= 65535 && lane < 8 && width <= 12
+}
+
+fn decode_lane(data: &[u8], start: usize, lane: usize, width: usize) -> Option<u32>
+    req: [LaneLayout(start, lane, width)]
+{
+    // Eight lanes make the payload exactly width bytes. Validate the whole
+    // payload before extracting a lane, even when the requested lane fits.
+    if start + width > data.len() {
+        return None;
+    }
+    read_bits(data, start * 8 + lane * width, width)
+}
+
+/// Return one quantized sample (0..4095) by frame number.
+/// Missing frames, a malformed table and truncated payloads return None.
+export fn sample(data: &[u8], frame: usize) -> Option<u32> {
+    if data.len() == 0 || frame >= 2040 {
+        return None;
+    }
+    let block_count = usize(data[0]);
+    let block = frame / 8;
+    if block >= block_count {
+        return None;
+    }
+    let payload_start = 1 + block_count * 3;
+    if data.len() < payload_start {
+        return None;
+    }
+    let offset = 1 + block * 3;
+    let width_offset = offset + 2;
+    if width_offset >= data.len() {
+        return None;
+    }
+    let location = read_u16_le(data, offset);
+    if location == None {
+        return None;
+    }
+    let start = usize(location.inner());
+    let width = usize(data[width_offset]);
+    if width > 12 || start < payload_start {
+        return None;
+    }
+    decode_lane(data, start, frame % 8, width)
+}
