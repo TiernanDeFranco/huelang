@@ -1,3 +1,272 @@
+//! Allocation-free scalar vectors and row-major square matrices.
+//! These are ordinary Hue records, with no SIMD or C ABI promise.
+
+/// Inline 2-component f32 vector.
+export struct Vec2 {
+    export x: f32,
+    export y: f32,
+}
+
+/// Inline 3-component f32 vector.
+export struct Vec3 {
+    export x: f32,
+    export y: f32,
+    export z: f32,
+}
+
+/// Inline 4-component f32 vector.
+export struct Vec4 {
+    export x: f32,
+    export y: f32,
+    export z: f32,
+    export w: f32,
+}
+
+/// Inline 2-component i32 vector.
+export struct IVec2 {
+    export x: i32,
+    export y: i32,
+}
+
+/// Inline 3-component i32 vector.
+export struct IVec3 {
+    export x: i32,
+    export y: i32,
+    export z: i32,
+}
+
+/// Inline 4-component i32 vector.
+export struct IVec4 {
+    export x: i32,
+    export y: i32,
+    export z: i32,
+    export w: i32,
+}
+
+/// Inline 2-component u32 vector.
+export struct UVec2 {
+    export x: u32,
+    export y: u32,
+}
+
+/// Inline 3-component u32 vector.
+export struct UVec3 {
+    export x: u32,
+    export y: u32,
+    export z: u32,
+}
+
+/// Inline 4-component u32 vector.
+export struct UVec4 {
+    export x: u32,
+    export y: u32,
+    export z: u32,
+    export w: u32,
+}
+
+/// Row-major 2 by 2 matrix of f32 values.
+export struct Mat2 {
+    export r0: Vec2,
+    export r1: Vec2,
+}
+
+/// Row-major 3 by 3 matrix of f32 values.
+export struct Mat3 {
+    export r0: Vec3,
+    export r1: Vec3,
+    export r2: Vec3,
+}
+
+/// Row-major 4 by 4 matrix of f32 values.
+export struct Mat4 {
+    export r0: Vec4,
+    export r1: Vec4,
+    export r2: Vec4,
+    export r3: Vec4,
+}
+
+/// Add corresponding components.
+export fn add2(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x + b.x, y: a.y + b.y }
+}
+
+/// Subtract corresponding components.
+export fn sub2(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x - b.x, y: a.y - b.y }
+}
+
+/// Multiply corresponding components without summing them.
+export fn hadamard2(a: Vec2, b: Vec2) -> Vec2 {
+    Vec2 { x: a.x * b.x, y: a.y * b.y }
+}
+
+/// Dot product, accumulated in x-to-y order.
+export fn dot2(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.x + a.y * b.y
+}
+
+/// Multiply a matrix by a column vector.
+export fn mul_vec2(m: Mat2, v: Vec2) -> Vec2 {
+    Vec2 {
+        x: dot2(m.r0, v),
+        y: dot2(m.r1, v),
+    }
+}
+
+/// Transpose rows into columns.
+export fn transpose2(m: Mat2) -> Mat2 {
+    Mat2 {
+        r0: Vec2 { x: m.r0.x, y: m.r1.x },
+        r1: Vec2 { x: m.r0.y, y: m.r1.y },
+    }
+}
+
+/// Multiply two matrices, applying b before a to column vectors.
+export fn mul_mat2(a: Mat2, b: Mat2) -> Mat2 {
+    let columns = transpose2(b);
+    Mat2 {
+        r0: Vec2 {
+            x: dot2(a.r0, columns.r0),
+            y: dot2(a.r0, columns.r1),
+        },
+        r1: Vec2 {
+            x: dot2(a.r1, columns.r0),
+            y: dot2(a.r1, columns.r1),
+        },
+    }
+}
+
+/// Add corresponding components.
+export fn add3(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+/// Subtract corresponding components.
+export fn sub3(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+/// Multiply corresponding components without summing them.
+export fn hadamard3(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z }
+}
+
+/// Dot product, accumulated in x-to-z order.
+export fn dot3(a: Vec3, b: Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+/// Multiply a matrix by a column vector.
+export fn mul_vec3(m: Mat3, v: Vec3) -> Vec3 {
+    Vec3 {
+        x: dot3(m.r0, v),
+        y: dot3(m.r1, v),
+        z: dot3(m.r2, v),
+    }
+}
+
+/// Transpose rows into columns.
+export fn transpose3(m: Mat3) -> Mat3 {
+    Mat3 {
+        r0: Vec3 { x: m.r0.x, y: m.r1.x, z: m.r2.x },
+        r1: Vec3 { x: m.r0.y, y: m.r1.y, z: m.r2.y },
+        r2: Vec3 { x: m.r0.z, y: m.r1.z, z: m.r2.z },
+    }
+}
+
+/// Multiply two matrices, applying b before a to column vectors.
+export fn mul_mat3(a: Mat3, b: Mat3) -> Mat3 {
+    let columns = transpose3(b);
+    Mat3 {
+        r0: Vec3 {
+            x: dot3(a.r0, columns.r0),
+            y: dot3(a.r0, columns.r1),
+            z: dot3(a.r0, columns.r2),
+        },
+        r1: Vec3 {
+            x: dot3(a.r1, columns.r0),
+            y: dot3(a.r1, columns.r1),
+            z: dot3(a.r1, columns.r2),
+        },
+        r2: Vec3 {
+            x: dot3(a.r2, columns.r0),
+            y: dot3(a.r2, columns.r1),
+            z: dot3(a.r2, columns.r2),
+        },
+    }
+}
+
+/// Add corresponding components.
+export fn add4(a: Vec4, b: Vec4) -> Vec4 {
+    Vec4 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w }
+}
+
+/// Subtract corresponding components.
+export fn sub4(a: Vec4, b: Vec4) -> Vec4 {
+    Vec4 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, w: a.w - b.w }
+}
+
+/// Multiply corresponding components without summing them.
+export fn hadamard4(a: Vec4, b: Vec4) -> Vec4 {
+    Vec4 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z, w: a.w * b.w }
+}
+
+/// Dot product, accumulated in x-to-w order.
+export fn dot4(a: Vec4, b: Vec4) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+/// Multiply a matrix by a column vector.
+export fn mul_vec4(m: Mat4, v: Vec4) -> Vec4 {
+    Vec4 {
+        x: dot4(m.r0, v),
+        y: dot4(m.r1, v),
+        z: dot4(m.r2, v),
+        w: dot4(m.r3, v),
+    }
+}
+
+/// Transpose rows into columns.
+export fn transpose4(m: Mat4) -> Mat4 {
+    Mat4 {
+        r0: Vec4 { x: m.r0.x, y: m.r1.x, z: m.r2.x, w: m.r3.x },
+        r1: Vec4 { x: m.r0.y, y: m.r1.y, z: m.r2.y, w: m.r3.y },
+        r2: Vec4 { x: m.r0.z, y: m.r1.z, z: m.r2.z, w: m.r3.z },
+        r3: Vec4 { x: m.r0.w, y: m.r1.w, z: m.r2.w, w: m.r3.w },
+    }
+}
+
+/// Multiply two matrices, applying b before a to column vectors.
+export fn mul_mat4(a: Mat4, b: Mat4) -> Mat4 {
+    let columns = transpose4(b);
+    Mat4 {
+        r0: Vec4 {
+            x: dot4(a.r0, columns.r0),
+            y: dot4(a.r0, columns.r1),
+            z: dot4(a.r0, columns.r2),
+            w: dot4(a.r0, columns.r3),
+        },
+        r1: Vec4 {
+            x: dot4(a.r1, columns.r0),
+            y: dot4(a.r1, columns.r1),
+            z: dot4(a.r1, columns.r2),
+            w: dot4(a.r1, columns.r3),
+        },
+        r2: Vec4 {
+            x: dot4(a.r2, columns.r0),
+            y: dot4(a.r2, columns.r1),
+            z: dot4(a.r2, columns.r2),
+            w: dot4(a.r2, columns.r3),
+        },
+        r3: Vec4 {
+            x: dot4(a.r3, columns.r0),
+            y: dot4(a.r3, columns.r1),
+            z: dot4(a.r3, columns.r2),
+            w: dot4(a.r3, columns.r3),
+        },
+    }
+}
+
 // Inline integer coordinates available on hosted and freestanding targets.
 export struct Vec2i {
     export x: i32,

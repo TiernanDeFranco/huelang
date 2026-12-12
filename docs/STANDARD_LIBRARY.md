@@ -36,7 +36,7 @@ An application inherits these assumptions only through the std functions it call
 | `std::string` | Count the bytes in a borrowed UTF-8 string |
 | `std::ffi` | Profile-aware C scalar names, C strings, and the source-defined `CRepr` trait for C-boundary conversions. [C interoperability](FFI.md) |
 | `std::proof` | Generic, source-defined `InBounds` and `ReadablePrefix` predicates. [Proof contracts](CONTRACTS.md) |
-| `std::math` | Nominal inline `Vec2i` with verified coordinate readers |
+| `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
 | `std::clone` | Allocation-aware `Clone` with a concrete `i32` implementation, plus allocation-free `copy_at<T: Copy>` and `clone_into_i32x3` |
 | `std::collections::buffer` | Allocation-free generic `try_push`, `get`, `take` and `replace` over caller-owned optional slots |
 | `std::serialize` | Allocation-free `Serialize` trait and an i32 record derive |
@@ -65,6 +65,14 @@ fn sample() -> i32 {
 ```
 
 The planned names `std::collections::Map` and `std::path::Path` are opaque source declarations. They have no layout or operations in this phase. `std::memory::Allocator`, `std::marker::Copy` and `std::ops::Drop` are source trait identities reserved for future compiler integration. The frontend rejects custom Allocator and Drop implementations until their compiler integration is available. Built-in cleanup and source helpers that consume an owner can release storage in ordinary `fn` bodies. The source `std::syntax` module declares procedural signature types and supports the bounded record attribute evaluator.
+
+### Fixed-size math
+
+Import float vectors `Vec2`, `Vec3` and `Vec4`, or use `IVec2/3/4` and `UVec2/3/4` for signed and unsigned 32-bit integer components. The old `Vec2i` and its coordinate helpers still work unchanged; it remains a distinct legacy record. Integer vectors are storage types in this slice and gain no implicit wrapping or saturation.
+
+`Mat2`, `Mat3` and `Mat4` store rows as `r0`, `r1`, etc. `mul_vecN(m, v)` treats `v` as a column vector. `mul_matN(a, b)` computes `a Ã— b`, so for column vectors it applies `b` first. `transposeN` and `dotN` use the same dimension suffix (`N` is 2, 3 or 4). Float vectors also have component-wise `addN`, `subN` and `hadamardN` helpers. For a runnable sample, see [std_math.hue](../examples/valid/std_math.hue).
+
+These are portable, allocation-free Hue records, not compiler primitives. Their fields don't imply special SIMD alignment, a vector register representation, or a fixed C ABI.
 
 ### Structural facts, implementations and derives
 
