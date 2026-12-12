@@ -1,0 +1,2 @@
+// Reserved compiler trait identity. Explicit cloning support is planned.
+pub trait Clone {}

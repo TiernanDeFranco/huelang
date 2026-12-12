@@ -1,0 +1,38 @@
+// Scalar helpers use the same arithmetic and proof rules as application code.
+
+[#ensures: { result <= left && result <= right }]
+[#ensures: { result == left || result == right }]
+pub fn min_i32(left: i32, right: i32) -> i32 {
+    if left <= right {
+        return left;
+    }
+    right
+}
+
+[#ensures: { result >= left && result >= right }]
+[#ensures: { result == left || result == right }]
+pub fn max_i32(left: i32, right: i32) -> i32 {
+    if left >= right {
+        return left;
+    }
+    right
+}
+
+[#ensures: { result >= 0 }]
+pub fn nonnegative_i32(value: i32) -> i32 {
+    if value >= 0 {
+        return value;
+    }
+    0
+}
+
+pub trait Zero {
+    [#ensures: { result == 0 }]
+    fn zero() -> Self;
+}
+
+impl Zero for i32 {
+    fn zero() -> i32 {
+        0
+    }
+}

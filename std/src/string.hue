@@ -1,0 +1,5 @@
+// UTF-8 byte counts. Text allocation and construction stay explicit.
+
+pub fn len_bytes(text: &str) -> usize {
+    text.len()
+}

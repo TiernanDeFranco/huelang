@@ -1,0 +1,11 @@
+// Syntax names for procedural macro signatures. Their evaluator is planned.
+pub struct ExprSyntax {}
+pub struct StmtSyntax {}
+pub struct DeclSyntax {}
+pub struct DeclListSyntax {}
+pub struct IdentSyntax {}
+pub struct TypeSyntax {}
+pub struct AttributeSyntax {}
+pub struct FunctionSyntax {}
+pub struct StructSyntax {}
+pub struct ImplSyntax {}

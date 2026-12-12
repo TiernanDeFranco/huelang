@@ -1,0 +1,2 @@
+// Placeholder declaration. Map layout and allocation are not lowered.
+pub struct Map<K, V> {}

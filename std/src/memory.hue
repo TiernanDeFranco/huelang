@@ -1,0 +1,12 @@
+// A read-only argument is verified as live and initialized at each call.
+
+pub fn read_i32(pointer: &i32) -> i32 {
+    *pointer
+}
+
+// Reserved for the future verified provider ABI.
+pub trait Allocator {}
+
+pub fn equal_i32(left: &i32, right: &i32) -> bool {
+    *left == *right
+}

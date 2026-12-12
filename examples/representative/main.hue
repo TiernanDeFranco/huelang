@@ -1,0 +1,31 @@
+mod readings;
+mod score;
+
+use std::array::get_i32;
+use std::memory::read_i32;
+use std::option::or_i32;
+use std::string::len_bytes;
+
+macro card {
+    ($first: expr, $second: expr) => { [$first, $second] }
+}
+
+fn main() -> i32 {
+    let title: &str = "SCORE";
+    len_bytes(title);
+    let tag: char = 'S';
+    let calibration = #score::step(2);
+    [#assert: { calibration == 3 }]
+
+    let values = [7, 10, 12];
+    let header = get_i32(&values, readings::header_index());
+    let highlighted = get_i32(&values, 1);
+    let pair = #card(header, highlighted);
+    let first = read_i32(&pair[0]);
+
+    readings::ready();
+    readings::guarded(&values, 1);
+    score::last_score(&values);
+    score::count_frames();
+    or_i32(readings::adjusted(), first)
+}

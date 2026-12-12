@@ -1,0 +1,33 @@
+use std::array::get_i32;
+
+pub fn header_index() -> usize {
+    1
+}
+
+[#ensures: { result > 0 }]
+pub fn ready() -> i32 {
+    6
+}
+
+[#requires: { i < items.len() }]
+pub fn trusted(items: &[i32], i: usize) -> i32 {
+    get_i32(items, i)
+}
+
+pub fn guarded(items: &[i32], i: usize) -> Option<i32> {
+    if i < items.len() {
+        return trusted(items, i);
+    }
+    None
+}
+
+pub fn adjusted() -> Option<i32> {
+    let mut values = @[5, 10, 15];
+    let left = &mut values[0];
+    let right = &mut values[0];
+    *left = 7;
+    *right += 1;
+    let reading = *left;
+    ~values;
+    reading
+}

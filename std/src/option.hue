@@ -1,0 +1,9 @@
+// Concrete helpers over built-in Option until generic bodies can be lowered.
+
+pub fn or_i32(value: Option<i32>, fallback: i32) -> i32 {
+    value ?? fallback
+}
+
+pub fn is_some_i32(value: Option<i32>) -> bool {
+    value != None
+}

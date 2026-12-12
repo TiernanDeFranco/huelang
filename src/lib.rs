@@ -1,6 +1,14 @@
+mod call_graph;
 pub mod diag;
 pub mod ir;
 pub mod resolve;
 pub mod sema;
+mod session;
+mod summaries;
 pub mod syntax;
 pub mod verify;
+pub use session::{CacheStats, Check, Session, Settings, Timings};
+pub use summaries::{FunctionSummary, VerificationStatus};
+mod inference;
+mod macros;
+mod traits;
