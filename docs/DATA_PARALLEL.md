@@ -1,6 +1,6 @@
 # Data-parallel Hue: staged implementation
 
-This work is standalone. The math records are implemented in [std::math](STANDARD_LIBRARY.md#fixed-size-math). The layout and arithmetic examples below run as ordinary Hue. Directive syntax in this document is proposed, not supported yet.
+This work is standalone. The math records are implemented in [std::math](STANDARD_LIBRARY.md#fixed-size-math). The reference layout and arithmetic examples run as ordinary Hue. The compiler now implements the narrow directive forms below.
 
 ## Separation of concerns
 
@@ -8,19 +8,33 @@ This work is standalone. The math records are implemented in [std::math](STANDAR
 - `#simd[4]` requests four-lane execution of one loop. It does not change the layout of a type or a container.
 - `#soa` changes how an array stores records. It does not vectorize any computation. Without the directive an inline array of records stays array-of-structs (AoS).
 
-## First compiler SIMD slice
+## Strict SIMD
 
-Start with a counted unit-stride loop over initialized `f32` arrays or slices. Reject the directive if bounds, lane independence, or target support cannot be established. Same-index in-place updates are eligible when no other lane observes the write. A shifted overlapping view can carry a dependency and is not eligible. Accepting a normal Hue loop as memory-safe is necessary but not sufficient to vectorize it.
+Place the directive on a function containing exactly one counted add loop, as in [the runnable example](../examples/simd/main.hue):
 
-Use native four-lane operations on supported x64 targets in both backends. Keep the scalar tail for lengths not divisible by four. A later explicit portable mode can allow scalar lowering on unsupported targets; the strict spelling must never silently ignore the request. Use unaligned-safe memory operations unless alignment is proven. Keep lane-local arithmetic in source order and do not contract a multiply and add into an FMA without explicit permission. Reductions, scatter/gather, and integer overflow policies are not part of the first slice.
+    #simd[4]
+    fn add(a: [f32; 5], b: [f32; 5], out: &mut [f32; 5]) {
+        for i in 0..5 {
+            (*out)[i] = a[i] + b[i];
+        }
+    }
+
+The first version accepts equally sized fixed arrays of 4 to 1,048,576 floats, with by-value inputs and a mutable output. By-value inputs rule out dependencies between lanes and writes to the output. The compiler verifies the original scalar Hue body before lowering. On hosted x64 Windows and Linux, C and Cranelift emit four-lane packed operations, then handle the tail one element at a time. Loads/stores require only normal f32 alignment. If the width, body, or target is unsupported, the compiler rejects the directive rather than silently running scalar.
+
+This release does not accept arbitrary slices, loop bodies, reductions, or other arithmetic. General slice loops need explicit evidence that the writes cannot interfere across iterations (same-index updates can be safe; shifted overlapping views are not). Broadening the directive also requires dedicated no-FMA and alignment regression tests.
 
 The [scalar reference](../examples/simd_reference/main.hue) puts the same rounding-sensitive values inside the first two four-lane groups and the tail. A separate multiplication and addition produces zero; an FMA produces −2⁻⁴⁶. The current scalar fixture checks lengths 0, 1, 3, 4, 5, 8 and 11, including untouched elements after the logical end. The future directive acceptance suite will compare scalar and vector results at those lengths and at 1,003, and check emitted instructions to make sure strict mode produced a vector loop. Include rejection tests for a shifted overlap, unproven bounds and an unsupported target. This isn't a benchmark yet.
 
-## First compiler SoA slice
+## Inline SoA storage
 
-Apply the directive to fixed-capacity storage of plain records with inline Copy fields. Preserve the ordinary record and AoS types. Give each field its own inline array, preserving first-field order, natural alignment and exact capacity. No hidden allocation, and no special alignment or C ABI implied.
+Declare a logical row and the name and capacity of its generated storage type:
 
-Give callers checked column views and by-value row reads and writes. Never fabricate an `&Sample` into a column store: no complete `Sample` lives at a single address there. A column write must respect Hue's ordinary lifetime, bounds and access checks. Construction, size and address queries must distinguish the physical storage from the logical row type. Growable storage and borrowed row fields are out of scope for the first implementation.
+    #soa[Columns, 7]
+    struct Sample { x: u32, y: u32, tag: u32 }
+
+[The runnable example](../examples/soa/main.hue) constructs a Columns record with fields x, y and tag, each an inline array of seven elements. The original Sample and its ordinary arrays are unchanged. Generated fields inherit visibility from the row fields; the storage type and row methods inherit visibility from the row type. Column arrays support the same checked indexing and reference operations as handwritten Hue arrays.
+
+The generated get_row and set_row methods operate by value and require an in-bounds index. There is no borrowed row and no hidden heap storage. This version accepts nonempty concrete Hue records with direct primitive scalar fields; C-layout records, owned fields, generic row types and growable storage are not supported.
 
 The [hand-written lowering](../examples/dense_storage/main.hue) checks field offsets and demonstrates identical row writes and column-wise results for AoS and SoA. After the directive works on both backends, measure column sweeps and all-field passes separately. A workload that touches all fields together need not benefit from SoA.
 
@@ -39,3 +53,7 @@ To run the automated reference checks, set HUE_TEST_PORTABLE_CLI to a Hue execut
     cargo test --test native_cranelift reference -- --include-ignored
 
 The suite covers both native backends in dev and release, as well as verifier rejection of bad bounds and layout claims. It does not exercise directive lowering.
+
+For the compiler directive tests (including native runs when the same environment variable is set):
+
+    cargo test --test native_cranelift directive -- --include-ignored

@@ -252,7 +252,13 @@ fn emit_c_target(
             allocator: crate::ir::AllocatorMode::Heap,
             slot_layout: program.slot_layout(),
         };
-        body.function(function, &mut declarations)?;
+        body.function(
+            function,
+            &mut declarations,
+            program
+                .strict_simd_extent(function)
+                .map_err(|diagnostic| *diagnostic)?,
+        )?;
     }
     // Each APE host gets a private translation unit; only its entry
     // wrapper crosses that boundary. Function IDs are local to each graph.
@@ -1770,6 +1776,7 @@ impl Body<'_> {
         &mut self,
         function: &Function,
         declarations: &mut String,
+        simd_extent: Option<u32>,
     ) -> Result<(), Diagnostic> {
         let signature = &function.signature;
         let params = signature.params.len();
@@ -1801,6 +1808,27 @@ impl Body<'_> {
             writeln!(declarations, "{head};").unwrap();
         }
         writeln!(self.out, "{head} {{").unwrap();
+        if let Some(extent) = simd_extent {
+            // Copy by bytes, not by a vector pointer cast: the Hue array
+            // guarantees only f32 alignment and no vector aliasing type.
+            writeln!(
+                self.out,
+                r#"    typedef float hue_f32x4 __attribute__((vector_size(16)));
+    uint64_t i = 0;
+    for (; i < {}; i += 4) {{
+        hue_f32x4 a, b, sum;
+        __builtin_memcpy(&a, &v0.items[i], 16);
+        __builtin_memcpy(&b, &v1.items[i], 16);
+        sum = a + b;
+        __builtin_memcpy(&v2->items[i], &sum, 16);
+    }}
+    for (; i < {extent}; ++i) v2->items[i] = v0.items[i] + v1.items[i];
+}}"#,
+                extent & !3,
+            )
+            .unwrap();
+            return Ok(());
+        }
         for (i, local) in function.locals.iter().enumerate().skip(params) {
             let ty = self.types.name(&local.ty, local.span)?;
             let initializer = if matches!(local.ty, Type::TraitOwner(_) | Type::HeapArray(_)) {

@@ -14,7 +14,7 @@ use crate::{
 use super::{ExpansionRecord, Loader, MacroEntry, MacroKind, Project, Target};
 
 mod attributes;
-pub(super) use attributes::expand_record_attributes;
+pub(super) use attributes::{expand_record_attributes, register_strict_simd};
 
 const MAX_DEPTH: usize = 32;
 const MAX_INVOCATIONS: usize = 4096;

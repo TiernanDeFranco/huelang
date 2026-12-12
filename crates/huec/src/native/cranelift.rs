@@ -201,7 +201,14 @@ pub(super) fn emit(
             allocator: crate::ir::AllocatorMode::Heap,
             slot_layout: program.slot_layout(),
         };
-        body.function(function, &declaration.abi)?;
+        if let Some(extent) = program
+            .strict_simd_extent(function)
+            .map_err(|diagnostic| *diagnostic)?
+        {
+            lower_strict_simd_add(&mut builder, extent, span).map_err(|diagnostic| *diagnostic)?;
+        } else {
+            body.function(function, &declaration.abi)?;
+        }
         builder.finalize(module.target_config());
         if let Some(dump) = &mut dump {
             writeln!(
@@ -302,6 +309,52 @@ impl NativeValue {
             )),
         }
     }
+}
+
+fn lower_strict_simd_add(
+    builder: &mut FunctionBuilder<'_>,
+    extent: u32,
+    span: Span,
+) -> Result<(), Box<Diagnostic>> {
+    let entry = builder.create_block();
+    builder.append_block_params_for_function_params(entry);
+    builder.switch_to_block(entry);
+    builder.seal_block(entry);
+    let [a, b, out] = *builder.block_params(entry) else {
+        return Err(unsupported(span, "invalid native ABI for #simd").into());
+    };
+    let mut index = builder.ins().iconst(types::I64, 0);
+    for (end, step, lane_type) in [(extent & !3, 4, types::F32X4), (extent, 1, types::F32)] {
+        let head = builder.create_block();
+        let body = builder.create_block();
+        let done = builder.create_block();
+        let i = builder.append_block_param(head, types::I64);
+        builder.ins().jump(head, &[index.into()]);
+        builder.switch_to_block(head);
+        let active = builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThan, i, i64::from(end));
+        builder.ins().brif(active, body, &[], done, &[]);
+        builder.switch_to_block(body);
+        builder.seal_block(body);
+        let byte_index = builder.ins().ishl_imm_u(i, 2);
+        let a_addr = builder.ins().iadd(a, byte_index);
+        let b_addr = builder.ins().iadd(b, byte_index);
+        let output = builder.ins().iadd(out, byte_index);
+        let flags = MemFlagsData::new();
+        let left = builder.ins().load(lane_type, flags, a_addr, 0);
+        let right = builder.ins().load(lane_type, flags, b_addr, 0);
+        let sum = builder.ins().fadd(left, right);
+        builder.ins().store(flags, sum, output, 0);
+        let next = builder.ins().iadd_imm_u(i, step);
+        builder.ins().jump(head, &[next.into()]);
+        builder.seal_block(head);
+        builder.switch_to_block(done);
+        builder.seal_block(done);
+        index = i;
+    }
+    builder.ins().return_(&[]);
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

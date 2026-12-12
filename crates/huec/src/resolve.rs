@@ -147,6 +147,7 @@ pub struct Project {
     pub source_os: SourceOs,
     pub modules: Vec<ModuleInfo>,
     pub functions: Vec<FunctionEntry>,
+    pub(crate) simd_adds: BTreeMap<usize, (u32, Span)>,
     pub(crate) bound_functions: Vec<BoundFunction>,
     pub(crate) proofs: Vec<ProofEntry>,
     pub(crate) records: Vec<RecordEntry>,
@@ -2259,15 +2260,21 @@ impl Loader<'_> {
                 }
                 ItemKind::Attributed { attributes, item } => {
                     let record = matches!(&item.kind, ItemKind::Struct(_));
+                    let function = matches!(&item.kind, ItemKind::Function(_));
                     let first = self.project.records.len();
+                    let function_id = self.project.functions.len();
                     self.discover(module, Module { items: vec![*item] });
                     let record =
                         (record && self.project.records.len() == first + 1).then_some(first);
-                    self.attributes.extend(
-                        attributes
-                            .into_iter()
-                            .map(|attribute| (module, record, attribute)),
-                    );
+                    for attribute in attributes {
+                        if attribute.path.as_slice() == ["simd"] {
+                            let id = (function && self.project.functions.len() == function_id + 1)
+                                .then_some(function_id);
+                            staging::register_strict_simd(self, id, &attribute);
+                        } else {
+                            self.attributes.push((module, record, attribute));
+                        }
+                    }
                 }
                 ItemKind::Impl(declaration) => {
                     self.project.scoped.has_exports |= !visibility.is_private();

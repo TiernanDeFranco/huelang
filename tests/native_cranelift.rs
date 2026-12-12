@@ -302,6 +302,7 @@ fn compare_native(fixture: &Fixture, expected_exit: i32) {
 }
 
 const SOA_DIRECTIVE: &str = include_str!("../examples/soa/main.hue");
+const SIMD_DIRECTIVE: &str = include_str!("../examples/simd/main.hue");
 
 #[test]
 fn soa_directive_expands_and_rejects_invalid_shape_and_access() {
@@ -368,6 +369,59 @@ fn soa_directive_capacity_edit_rechecks_dependent_layout() {
 #[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
 fn soa_directive_matches_the_reference_on_both_backends() {
     compare_native(&Fixture::new(SOA_DIRECTIVE), 0);
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn strict_simd_directive_checks_shape_then_emits_packed_ir_in_both_backends() {
+    let fixture = Fixture::new(SIMD_DIRECTIVE);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let c = native::emit(&check).unwrap().units.join("\n");
+    assert!(
+        c.contains("vector_size(16)") && c.contains("__builtin_memcpy"),
+        "{c}"
+    );
+    let (status, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["ir", "main.hue", "--cranelift", "--clean"],
+    );
+    assert!(status.status.success(), "{payload:#}");
+    let dump = payload["ir"].as_str().unwrap();
+    let (_, add) = dump.split_once("; add (hue_f").unwrap();
+    let body = add.split("\n; ").next().unwrap();
+    assert!(
+        body.contains("load.f32x4") && body.contains("fadd"),
+        "{body}"
+    );
+    assert!(
+        body.contains("load.f32 ") && !body.contains("aligned"),
+        "{body}"
+    );
+
+    for (before, after) in [
+        ("#simd[4]", "#simd[8]"),
+        ("a[i] + b[i]", "a[i] - b[i]"),
+        ("a[i] + b[i]", "a[i] + (*out)[i]"),
+        ("0..5", "0..4"),
+        ("#simd[4]", "[#target: { freestanding }]\n#simd[4]"),
+    ] {
+        let source = SIMD_DIRECTIVE.replacen(before, after, 1);
+        let bad = Fixture::new(&source);
+        let (output, payload) = bad.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &["verify", "main.hue", "--clean"],
+        );
+        assert!(!output.status.success(), "{after}: {payload:#}");
+        assert_eq!(payload["diagnostics"][0]["code"], "HUE-X014", "{payload:#}");
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn strict_simd_directive_runs_packed_body_and_scalar_tail_on_both_backends() {
+    compare_native(&Fixture::new(SIMD_DIRECTIVE), 0);
 }
 
 const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");

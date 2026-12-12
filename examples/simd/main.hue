@@ -1,0 +1,31 @@
+// A strict four-lane packed add and one scalar tail.
+#simd[4]
+fn add(a: [f32; 5], b: [f32; 5], out: &mut [f32; 5]) {
+    for i in 0..5 {
+        (*out)[i] = a[i] + b[i];
+    }
+}
+
+[#align: { 16 }]
+struct Storage {
+    sentinel: f32,
+    values: [f32; 5],
+    after: f32,
+}
+
+fn main() -> i32 {
+    #assert align_of::<Storage>() == 16;
+    #assert offset_of::<Storage>(values) == 4;
+    let a: [f32; 5] = [1.0, -2.0, 3.0, 5.0, 13.0];
+    let b: [f32; 5] = [2.0, 4.0, -8.0, 6.0, 21.0];
+    let mut data = Storage {
+        sentinel: 91.0, values: [0.0, 0.0, 0.0, 0.0, 0.0], after: 93.0,
+    };
+    add(a, b, &mut data.values);
+    if data.sentinel != 91.0 || data.after != 93.0 { return 1; }
+    let expected: [f32; 5] = [3.0, 2.0, -5.0, 11.0, 34.0];
+    for i in 0..5 {
+        if data.values[i] != expected[i] { return 2; }
+    }
+    0
+}

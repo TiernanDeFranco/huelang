@@ -16,6 +16,130 @@ use super::{
     ExpansionRecord, Loader, MAX_INVOCATIONS, MAX_PROJECT_OUTPUT, MacroKind, Project, Target,
 };
 
+// Gate the first lowering on a small, exact grammar. The ordinary Hue body
+// still runs through type checking and the verifier before either backend.
+pub(in crate::resolve) fn register_strict_simd(
+    loader: &mut Loader<'_>,
+    id: Option<usize>,
+    attr: &syntax::Attribute,
+) {
+    let extent = id.and_then(|id| simd_extent(&loader.project.functions[id].function));
+    let width_ok = matches!(attr.arguments.as_deref(),
+        Some([TokenTree::Token { kind: TokenKind::Integer, text, .. }]) if text == "4");
+    match (id, extent, width_ok) {
+        (Some(id), Some(extent), true)
+            if !loader.project.ape
+                && loader.project.firmware.is_none()
+                && cfg!(all(target_arch = "x86_64", any(windows, target_os = "linux")))
+                && matches!(loader.project.source_os, crate::target::SourceOs::Windows | crate::target::SourceOs::Linux) =>
+        {
+            if loader.project.simd_adds.insert(id, (extent, attr.span)).is_some() {
+                loader.diagnostics.push(error(attr.span, "duplicate #simd directive"));
+            }
+        }
+        (_, Some(_), true) => loader.diagnostics.push(error(
+            attr.span,
+            "#simd[4] requires a hosted x64 Windows or Linux build",
+        )),
+        _ => loader.diagnostics.push(error(
+            attr.span,
+            "#simd[4] requires a plain function (a: [f32; N], b: [f32; N], out: &mut [f32; N]) with only for i in 0..N { (*out)[i] = a[i] + b[i]; } and N >= 4",
+        )),
+    }
+}
+
+fn simd_extent(function: &syntax::Function) -> Option<u32> {
+    let f32_extent = |ty: &syntax::Type| match &ty.kind {
+        TypeKind::InlineArray(item, extent) if matches!(&item.kind, TypeKind::Named(path) if path.as_slice() == ["f32"]) => {
+            u32::try_from(*extent)
+                .ok()
+                .filter(|n| (4..=1_048_576).contains(n))
+        }
+        _ => None,
+    };
+    let [left, right, out] = function.params.as_slice() else {
+        return None;
+    };
+    let size = f32_extent(&left.ty)?;
+    let TypeKind::Pointer {
+        mutable: true,
+        inner,
+    } = &out.ty.kind
+    else {
+        return None;
+    };
+    if function.kind != syntax::FunctionKind::Runtime
+        || function.allocation != AllocationEffect::Free
+        || !function.generics.is_empty()
+        || function.ffi.is_some()
+        || function.foreign.is_some()
+        || function
+            .ret
+            .as_ref()
+            .is_some_and(|ret| ret.kind != TypeKind::Unit)
+        || f32_extent(&right.ty) != Some(size)
+        || f32_extent(inner) != Some(size)
+        || function.body.tail.is_some()
+    {
+        return None;
+    }
+
+    let [
+        syntax::Stmt {
+            kind:
+                S::ForRange {
+                    name,
+                    start,
+                    end,
+                    invariants,
+                    body,
+                },
+            ..
+        },
+    ] = function.body.stmts.as_slice()
+    else {
+        return None;
+    };
+    if !matches!(start.kind, E::Int(0))
+        || !matches!(end.kind, E::Int(n) if n == u128::from(size))
+        || !invariants.is_empty()
+        || body.tail.is_some()
+    {
+        return None;
+    }
+    let [
+        syntax::Stmt {
+            kind: S::Expr(expr),
+            ..
+        },
+    ] = body.stmts.as_slice()
+    else {
+        return None;
+    };
+    let E::Assign(syntax::AssignOp::Set, dest, operation) = &expr.kind else {
+        return None;
+    };
+    let E::Binary(BinOp::Add, lhs, rhs) = &operation.kind else {
+        return None;
+    };
+    let named = |expr: &Expr, expected: &str| matches!(&expr.kind, E::Path(path) if path.as_slice() == [expected]);
+    let indexed = |expr: &Expr, param: &str, deref| {
+        let E::Index(base, index) = &expr.kind else {
+            return false;
+        };
+        named(index, name)
+            && if deref {
+                matches!(&base.kind, E::Unary(UnOp::Deref, value) if named(value, param))
+            } else {
+                named(base, param)
+            }
+    };
+    (indexed(dest, &out.name, true)
+        && indexed(lhs, &left.name, false)
+        && indexed(rhs, &right.name, false))
+    .then_some(size)
+}
+
 pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
     let mut types = None;
     let mut bytes = 0;

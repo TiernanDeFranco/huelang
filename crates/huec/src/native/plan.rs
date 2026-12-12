@@ -39,6 +39,35 @@ pub(super) struct Program<'a> {
     origins: HashMap<usize, usize>,
 }
 
+impl Program<'_> {
+    pub(super) fn strict_simd_extent(
+        &self,
+        function: &Function,
+    ) -> Result<Option<u32>, Box<Diagnostic>> {
+        let Some(&(extent, span)) = self.check.project.simd_adds.get(&function.id) else {
+            return Ok(None);
+        };
+        let array = |ty: &Type| matches!(ty, Type::Inline(item, n) if **item == Type::CFloat(32) && u64::try_from(*n).ok() == Some(u64::from(extent)));
+        let [a, b, out] = function.signature.params.as_slice() else {
+            return Err(unsupported(span, "invalid typed #simd signature").into());
+        };
+        if self.check.project.target != crate::resolve::TargetKind::Hosted
+            || self.check.project.ape
+            || self.check.project.firmware.is_some()
+        {
+            return Err(unsupported(span, "#simd[4] requires hosted x64 Windows or Linux").into());
+        }
+        if !array(&a.ty)
+            || !array(&b.ty)
+            || !matches!(&out.ty, Type::Ptr { mutable: true, inner, .. } if array(inner))
+            || function.signature.ret != Type::Unit
+        {
+            return Err(unsupported(span, "invalid typed #simd signature").into());
+        }
+        Ok(Some(extent))
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SlotLayout<'a> {
     payloads: &'a [(Type, Span)],
