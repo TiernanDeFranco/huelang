@@ -464,3 +464,203 @@ fn contract_obligations_on_calls_returns_and_continue_edges() {
         }
     }
 }
+
+const BOUNDED_SUM: &str = r#"
+fn sum(a: i8, b: i8) -> i8
+    req: [a >= -64, a <= 63, b >= -64, b <= 64]
+    ens: [result == a + b]
+{ a + b }
+"#;
+
+#[test]
+fn integer_result_terms_cross_pure_calls_and_wrappers() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let mut session = Session::default();
+    for op in ["+", "-"] {
+        let source = format!(
+            r#"{BOUNDED_SUM}
+fn relay(x: i8, y: i8) -> i8
+    req: [x >= -64, x <= 63, y >= -64, y <= 64]
+    ens: [x + y == result]
+{{ sum(x, y) }}
+fn check(i: i8, j: i8) req: [i >= -64, i <= 63, j >= -64, j <= 64] {{
+    let direct = sum(i, j);
+    #assert[direct == i + j];
+    let via = relay(i, j);
+    #assert[via == i + j];
+    #assert[via == direct];
+    let fixed = sum(i, 1);
+    #assert[fixed == i + 1];
+}}
+"#
+        )
+        .replace(" + ", &format!(" {op} "));
+        project.write("main.hue", &source);
+        let check = session.check(&entry, Settings::default());
+        assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+        assert_eq!(session.check(&entry, Settings::default()).cache.hits, 3);
+        // Change both verified interfaces, leaving only the consumer unchanged.
+        let other = if op == "+" { "-" } else { "+" };
+        let (providers, caller) = source.split_once("fn check").unwrap();
+        let changed =
+            providers.replace(&format!(" {op} "), &format!(" {other} ")) + "fn check" + caller;
+        project.write("main.hue", &changed);
+        let fresh = Session::one_shot().check(&entry, Settings::default());
+        let cached = session.check(&entry, Settings::default());
+        assert_eq!(cached.diagnostics, fresh.diagnostics);
+        assert!(
+            fresh.diagnostics.iter().any(|d| d.code == "HUE-M009"
+                && changed[d.span.start..d.span.end].starts_with("direct =="))
+        );
+    }
+}
+
+#[test]
+fn integer_result_terms_use_evaluated_values_across_alias_writes() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let source = format!(
+        r#"{BOUNDED_SUM}
+fn reset(p: &mut i8) -> i8 ens: [*p == 2, result == 1] {{ *p = 2; 1 }}
+fn check(i: i8, j: i8) req: [i >= -64, i <= 63, j >= -64, j <= 64] {{
+    let mut left = i;
+    let mut right = j;
+    let x = sum(left, right);
+    let y = sum(left, reset(&mut left));
+    reset(&mut right);
+    #assert[x == i + j];
+    #assert[y == i + 1];
+}}
+"#
+    );
+    project.write("main.hue", &source);
+    let check = Session::one_shot().check(&entry, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    for (old, stale) in [
+        ("x == i + j", "x == i + right"),
+        ("y == i + 1", "y == left + 1"),
+    ] {
+        let edit = source.replace(old, stale);
+        project.write("main.hue", &edit);
+        let rejected = Session::one_shot().check(&entry, Settings::default());
+        assert!(
+            rejected
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "HUE-M009" && &edit[d.span.start..d.span.end] == stale),
+            "{:#?}",
+            rejected.diagnostics
+        );
+    }
+}
+
+#[test]
+fn integer_result_terms_preserve_requirements_effects_and_checked_widths() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let signed = format!(
+        r#"{BOUNDED_SUM}
+fn check(i: i8, j: i8) req: [i >= -64, i <= 63, j >= -64, j <= 64] {{
+    let x = sum(i, j);
+    #assert[x == i + j];
+}}
+"#
+    );
+    let unsigned = r#"
+fn add(a: u8, b: u8) -> u8 req: [a <= 200, b <= 55] ens: [result == a + b] { a + b }
+fn sub(a: u8, b: u8) -> u8 req: [b <= a] ens: [result == a - b] { a - b }
+fn check(i: u8, j: u8) req: [i <= 200, j <= 55, j <= i] {
+    let x = add(i, j);
+    let y = sub(i, j);
+    #assert[x == i + j];
+    #assert[y == i - j];
+}
+"#;
+    let index = r#"
+fn index(a: usize, b: usize) -> usize req: [a <= 2, b <= 1] ens: [result == a + b] { a + b }
+fn read(i: usize, j: usize) -> i32 req: [i <= 2, j <= 1] {
+    let k = index(i, j);
+    #assert[k == i + j];
+    let values = [10, 20, 30, 40];
+    values[k]
+}
+"#;
+    // Reusing an imported identity must still check the operands' current signs.
+    let positive = signed
+        .replace("j >= -64", "j >= 1")
+        .replace("x == i + j", "i + j > i");
+    for valid in [&signed[..], unsigned, index, &positive] {
+        project.write("main.hue", valid);
+        let checked = Session::one_shot().check(&entry, Settings::default());
+        assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    }
+    for (edit, code, site) in [
+        (
+            signed.replace("x == i + j", "x == i - j"),
+            "HUE-M009",
+            "x == i - j",
+        ),
+        (signed.replace("x == i + j", "x > i"), "HUE-M009", "x > i"),
+        (signed.replace(", j <= 64", ""), "HUE-M009", "sum(i, j)"),
+        (signed.replace("a <= 63", "a <= 64"), "HUE-M007", "a + b"),
+        (index.replace(", 40]", "]"), "HUE-M001", "values[k]"),
+        (unsigned.replace("b <= 55", "b <= 56"), "HUE-M007", "a + b"),
+        (
+            unsigned.replace("req: [b <= a]", "req: [a <= b]"),
+            "HUE-M007",
+            "a - b",
+        ),
+        (
+            format!(
+                "static mut flag: i8 = 0;\n{}",
+                signed.replace("{ a + b }", "{ flag = a; a + b }")
+            ),
+            "HUE-M009",
+            "x == i + j",
+        ),
+    ] {
+        project.write("main.hue", &edit);
+        let check = Session::one_shot().check(&entry, Settings::default());
+        assert!(
+            check
+                .diagnostics
+                .iter()
+                .any(|d| d.code == code && &edit[d.span.start..d.span.end] == site),
+            "{edit}\n{:#?}",
+            check.diagnostics
+        );
+    }
+}
+
+#[test]
+fn integer_result_terms_keep_foreign_dependencies_conditional() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let source = r#"
+trusted ffi fn identity(n: i32) -> i32 ens: [result == n] effects: [];
+fn add(a: i32, b: i32) -> i32 req: [a >= 0, a <= 10, b >= 0, b <= 10]
+    ens: [result == a + b] { identity(a + b) }
+fn relay(x: i32, y: i32) -> i32 req: [x >= 0, x <= 10, y >= 0, y <= 10]
+    ens: [result == x + y] { add(x, y) }
+fn check(i: i32, j: i32) req: [i >= 0, i <= 10, j >= 0, j <= 10] {
+    let x = relay(i, j);
+    #assert[x == i + j];
+}
+"#;
+    project.write("main.hue", source);
+    let mut session = Session::default();
+    for _ in 0..2 {
+        let checked = session.check(&entry, Settings::default());
+        assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+        assert!(checked.assumes_foreign_contracts());
+        for name in ["add", "relay", "check"] {
+            let f = checked
+                .functions
+                .iter()
+                .find(|f| f.signature.name == name)
+                .unwrap();
+            assert!(checked.summaries[f.id].assumes_foreign_contracts, "{name}");
+        }
+    }
+}

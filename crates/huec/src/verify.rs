@@ -419,23 +419,26 @@ impl ArithmeticOperand {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ArithmeticTerm {
+struct ArithmeticKey {
     op: BinOp,
     ty: Int,
     left: ArithmeticOperand,
     right: ArithmeticOperand,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ArithmeticTerm {
+    key: ArithmeticKey,
     result: Symbol,
 }
 
-struct ResultOffset {
-    op: BinOp,
-    ty: Int,
-    input: Symbol,
-    offset: i128,
+enum ResultOrigin {
+    PureHue,
+    DeclaredC,
 }
 
 enum CallFacts {
-    Result(Option<ResultOffset>),
+    Result(Option<ArithmeticKey>),
     AfterWrite,
 }
 
@@ -3945,23 +3948,28 @@ impl Checker<'_> {
                 result.symbol.clone_from(&operand.symbol);
                 return Ok(result);
             }
-            let term = if result.singleton().is_none() && state.arithmetic_terms.is_some() {
-                ArithmeticOperand::known(left).zip(ArithmeticOperand::known(right))
+            let mut key = if result.singleton().is_none() && state.arithmetic_terms.is_some() {
+                ArithmeticOperand::known(left)
+                    .zip(ArithmeticOperand::known(right))
+                    .map(|(left, right)| ArithmeticKey {
+                        op,
+                        ty: *int,
+                        left,
+                        right,
+                    })
             } else {
                 None
             };
-            if let Some((left, right)) = &term
-                && let Some(existing) = state.arithmetic_terms.as_ref().and_then(|terms| {
-                    terms.iter().find(|term| {
-                        term.op == op
-                            && &term.ty == int
-                            && &term.left == left
-                            && &term.right == right
-                    })
-                })
+            if let Some(lookup) = &key
+                && let Some(existing) = state
+                    .arithmetic_terms
+                    .as_ref()
+                    .and_then(|terms| terms.iter().find(|term| &term.key == lookup))
             {
                 result.symbol = Some(existing.result.clone());
-                return Ok(result);
+                // A call may have supplied the identity without ordering facts.
+                // Still apply the checked operands' current sign information.
+                key = None;
             }
             // These relationships hold after representability is proven.
             let ordered_operand = match op {
@@ -3980,21 +3988,21 @@ impl Checker<'_> {
             if let Some((operand, result_first, strict)) = ordered_operand
                 && result.singleton().is_none()
             {
-                let identity = state.allocate(span, Contents::Live(Value::Unit));
-                let symbol = Symbol::Snapshot(identity);
+                let symbol = result.symbol.get_or_insert_with(|| {
+                    Symbol::Snapshot(state.allocate(span, Contents::Live(Value::Unit)))
+                });
                 let (left, right) = if result_first {
                     (symbol.clone(), operand.clone())
                 } else {
                     (operand.clone(), symbol.clone())
                 };
-                state.upper_bounds.push(Relation {
+                state.add_bounds([Relation {
                     left,
                     right,
                     strict,
-                });
-                result.symbol = Some(symbol);
+                }]);
             }
-            if let Some((left, right)) = term
+            if let Some(key) = key
                 && state
                     .arithmetic_terms
                     .as_ref()
@@ -4009,10 +4017,7 @@ impl Checker<'_> {
                     .as_mut()
                     .unwrap()
                     .push(ArithmeticTerm {
-                        op,
-                        ty: *int,
-                        left,
-                        right,
+                        key,
                         result: result.symbol.clone().unwrap(),
                     });
             }
@@ -4881,7 +4886,7 @@ impl Checker<'_> {
             // Capture only caller value identities, before binding the proof's
             // temporary locals. A conditional native wrapper keeps its trust
             // dependency even when its verified Hue interface is effect-free.
-            let offset = if use_postconditions
+            let term = if use_postconditions
                 && allocation == AllocationEffect::Free
                 && footprint.is_some_and(WriteFootprint::is_empty)
                 && signature
@@ -4895,7 +4900,7 @@ impl Checker<'_> {
                     .as_ref()
                     .map_or(!signature.mutable_statics, |effects| effects.is_empty())
             {
-                result_offset(ensures, &arguments)
+                result_term(ensures, &arguments, ResultOrigin::PureHue)
             } else {
                 None
             };
@@ -5004,7 +5009,7 @@ impl Checker<'_> {
                             ensures,
                             value,
                             span,
-                            CallFacts::Result(offset),
+                            CallFacts::Result(term),
                         )
                     });
                 }
@@ -5557,8 +5562,8 @@ impl Checker<'_> {
             };
             let (mut value, bounds) = rehome_call_value(state, &after, value.clone(), span);
             state.add_bounds(bounds);
-            if let Some(offset) = result_offset(&signature.ensures, &values) {
-                remember_result_term(state, offset, &mut value, span);
+            if let Some(term) = result_term(&signature.ensures, &values, ResultOrigin::DeclaredC) {
+                remember_result_term(state, term, &mut value, span);
             }
             value
         };
@@ -5783,8 +5788,8 @@ impl Checker<'_> {
         };
         let (mut result, bounds) = rehome_call_value(caller, call, result, span);
         caller.add_bounds(bounds);
-        if let CallFacts::Result(Some(offset)) = facts {
-            remember_result_term(caller, offset, &mut result, span);
+        if let CallFacts::Result(Some(term)) = facts {
+            remember_result_term(caller, term, &mut result, span);
         }
         result
     }
@@ -6028,10 +6033,20 @@ fn symbol_is_visible(symbol: &Symbol, roots: usize) -> bool {
 
 /// Recognize a direct equality over argument *values*. Never reload the
 /// argument's storage or export a symbol allocated in the callee's proof.
-fn result_offset(ensures: &[Expr], arguments: &[Value]) -> Option<ResultOffset> {
+fn result_term(
+    ensures: &[Expr],
+    arguments: &[Value],
+    origin: ResultOrigin,
+) -> Option<ArithmeticKey> {
     if !arguments.iter().all(|arg| matches!(arg, Value::Int(_))) {
         return None;
     }
+    let argument = |id: usize| {
+        let Value::Int(value) = arguments.get(id)? else {
+            return None;
+        };
+        ArithmeticOperand::known(value)
+    };
     ensures.iter().find_map(|ens| {
         let ExprKind::Binary(BinOp::Eq, lhs, rhs) = &ens.kind else {
             return None;
@@ -6049,37 +6064,33 @@ fn result_offset(ensures: &[Expr], arguments: &[Value]) -> Option<ResultOffset> 
         else {
             return None;
         };
-        let (ExprKind::Local(id), ExprKind::Int(offset)) = (&left.kind, &right.kind) else {
+        let ExprKind::Local(id) = left.kind else {
             return None;
         };
-        let Value::Int(n) = arguments.get(*id)? else {
-            return None;
+        let left = argument(id)?;
+        let right = match right.kind {
+            ExprKind::Int(offset) if offset > 0 => {
+                ArithmeticOperand::Constant(i128::try_from(offset).ok()?)
+            }
+            // Only verified Hue bodies establish checked two-input arithmetic.
+            ExprKind::Local(id) if matches!(origin, ResultOrigin::PureHue) => argument(id)?,
+            _ => return None,
         };
-        let ArithmeticOperand::Value(input) = ArithmeticOperand::known(n)? else {
-            return None;
-        };
-        let offset = i128::try_from(*offset).ok()?;
-        (offset > 0).then_some(ResultOffset {
+        Some(ArithmeticKey {
             op: *op,
             ty: *ty,
-            input,
-            offset,
+            left,
+            right,
         })
     })
 }
 
 /// Publish only after checking the requirements and successfully refining
-/// the return. An interval alone cannot establish result == n + 1 at runtime.
-fn remember_result_term(state: &mut State, term: ResultOffset, value: &mut Value, span: Span) {
+/// the return. Keep the caller's evaluated values in their original order.
+fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value, span: Span) {
     if !matches!(value, Value::Int(n) if n.singleton().is_none()) {
         return;
     }
-    let ResultOffset {
-        op,
-        ty,
-        input,
-        offset,
-    } = term;
     state.track_number(span, value);
     let Value::Int(Number {
         symbol: Some(result),
@@ -6088,25 +6099,25 @@ fn remember_result_term(state: &mut State, term: ResultOffset, value: &mut Value
     else {
         return;
     };
-    // The arithmetic above is checked, so adding a positive offset increases
-    // the value and subtracting it decreases the value without wrapping.
-    let (lo, hi) = if op == BinOp::Add {
-        (&input, &*result)
-    } else {
-        (&*result, &input)
-    };
-    state.add_bounds([Relation {
-        left: lo.clone(),
-        right: hi.clone(),
-        strict: true,
-    }]);
-    let left = ArithmeticOperand::Value(input);
-    let right = ArithmeticOperand::Constant(offset);
-    let terms = state.arithmetic_terms.get_or_insert_with(Vec::new);
-    if let Some(existing) = terms
-        .iter()
-        .find(|term| term.op == op && term.ty == ty && term.left == left && term.right == right)
+    // Equality alone gives no strict ordering when the second input can
+    // be zero or negative. Preserve the checked positive-offset shortcut.
+    if let (ArithmeticOperand::Value(input), ArithmeticOperand::Constant(offset)) =
+        (&key.left, &key.right)
+        && *offset > 0
     {
+        let (lo, hi) = if key.op == BinOp::Add {
+            (input, &*result)
+        } else {
+            (&*result, input)
+        };
+        state.add_bounds([Relation {
+            left: lo.clone(),
+            right: hi.clone(),
+            strict: true,
+        }]);
+    }
+    let terms = state.arithmetic_terms.get_or_insert_with(Vec::new);
+    if let Some(existing) = terms.iter().find(|term| term.key == key) {
         let other = existing.result.clone();
         if *result != other {
             state.add_bounds([
@@ -6124,10 +6135,7 @@ fn remember_result_term(state: &mut State, term: ResultOffset, value: &mut Value
         }
     } else if terms.len() < MAX_ARITHMETIC_TERMS {
         terms.push(ArithmeticTerm {
-            op,
-            ty,
-            left,
-            right,
+            key,
             result: result.clone(),
         });
     }
