@@ -88,7 +88,7 @@ fn invalid_shared_lifetimes_report_program_origins_in_json() {
 fn changing_release_order_rechecks_the_pointer_lifetime() {
     let path = std::env::temp_dir().join(format!("hue-shared-release-{}.hue", std::process::id()));
     let mut session = Session::default();
-    let original = include_str!("fail/shared_expired_pointer.hue");
+    let original = include_str!("fail/shared_expired_pointer.hue").replace("\r\n", "\n");
     let live = original.replace("    ~owner;\n    *copy;", "    *copy;\n    ~owner;");
     fs::write(&path, live).unwrap();
     let before = session.check(&path, HOSTED);
