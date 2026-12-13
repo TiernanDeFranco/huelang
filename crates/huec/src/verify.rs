@@ -2079,7 +2079,10 @@ impl Checker<'_> {
                     {
                         state.arithmetic_terms.get_or_insert_with(Vec::new);
                     }
-                    if let Ok(Value::Bool(known)) = self.eval(&mut state, condition) {
+                    let mut comparison = None;
+                    if let Ok(Value::Bool(known)) =
+                        self.eval_branch(&mut state, condition, &mut comparison)
+                    {
                         branches[id].observe(known);
                         for (truth, next) in [(true, *yes), (false, *no)] {
                             if known.is_some_and(|value| value != truth) {
@@ -2089,7 +2092,14 @@ impl Checker<'_> {
                             if known.is_none() {
                                 next_state.feasible = false;
                             }
-                            if !can_reuse || self.assume(&mut next_state, condition, truth) {
+                            let possible = if !can_reuse {
+                                true
+                            } else if let Some((op, left, right)) = &comparison {
+                                assume_order(&mut next_state, *op, left, right, truth)
+                            } else {
+                                self.assume(&mut next_state, condition, truth)
+                            };
+                            if possible {
                                 queue.push_back((next, next_state));
                             }
                         }
@@ -3288,6 +3298,38 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
     }
 }
 impl Checker<'_> {
+    // A call has no stable place to peek at when refining the two successors.
+    // Save the actual comparison operands, never replay the call or substitute
+    // its arguments after evaluation. Lazy Boolean subexpressions keep their
+    // own conditional states and are handled by the ordinary evaluator.
+    fn eval_branch(
+        &mut self,
+        state: &mut State,
+        expr: &Expr,
+        comparison: &mut Option<(BinOp, Number, Number)>,
+    ) -> Checked<Value> {
+        if self.stage.is_none()
+            && let ExprKind::Binary(
+                op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                left,
+                right,
+            ) = &expr.kind
+            && matches!(left.ty, Type::Int(_))
+            && !expression_has_no_calls(expr)
+        {
+            let Value::Int(left) = self.eval(state, left)? else {
+                unreachable!()
+            };
+            let Value::Int(right) = self.eval(state, right)? else {
+                unreachable!()
+            };
+            let known = compare_numbers(state, *op, &left, &right).expect("integer order");
+            *comparison = Some((*op, left, right));
+            return Ok(Value::Bool(known));
+        }
+        self.eval(state, expr)
+    }
+
     fn eval(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
         let at = expr.span;
         if self.stage.is_some() {

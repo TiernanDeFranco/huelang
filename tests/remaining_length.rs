@@ -186,6 +186,12 @@ fn checked_helper_results_preserve_only_their_verified_relation() {
     let mut session = Session::default();
     verify(&mut session, EXAMPLE);
     for (from, to, code, site) in [
+        (
+            "b >= room(data, a)",
+            "b > room(data, a)",
+            "HUE-M001",
+            "data[b + a]",
+        ),
         ("b < available", "b <= available", "HUE-M001", "data[a + b]"),
         (
             "result == data.len() - start",
