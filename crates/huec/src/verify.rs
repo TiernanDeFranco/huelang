@@ -2417,7 +2417,11 @@ impl Checker<'_> {
                     help,
                 )
             } else {
-                let help = if !matches!(index.kind, ExprKind::Local(_) | ExprKind::Int(_)) {
+                let help = if index_value.min >= 0 && state.less_or_equal(&index_value, &len) {
+                    format!(
+                        "The proven bound permits equality. A slice can end at {array}.len(), but reading an element requires {lower} < {array}.len()."
+                    )
+                } else if !matches!(index.kind, ExprKind::Local(_) | ExprKind::Int(_)) {
                     "Bind the index expression to a local, prove that value is in bounds, and use the same value for the access.".into()
                 } else if let Some(predicate) =
                     index_guard(&index.ty, &lower, &array, &index_value, &len, state)
@@ -2992,6 +2996,7 @@ impl Checker<'_> {
                         result,
                         &target.ty,
                         span,
+                        Some((target, value)),
                     )?;
                 }
                 self.store(state, place, target, result, span)?;
@@ -3711,6 +3716,7 @@ impl Checker<'_> {
                     inner,
                     &expr.ty,
                     at,
+                    None,
                 )
             }
             ExprKind::IntBits(op, left, right) => {
@@ -3847,7 +3853,15 @@ impl Checker<'_> {
                             let equal = equal_product(state, &left.ty, &left_value, &right_value);
                             return Ok(Value::Bool(equal.map(|equal| equal == (*op == BinOp::Eq))));
                         }
-                        self.binary(state, *op, left_value, right_value, &expr.ty, at)
+                        self.binary(
+                            state,
+                            *op,
+                            left_value,
+                            right_value,
+                            &expr.ty,
+                            at,
+                            Some((left, right)),
+                        )
                     }
                 }
             }
@@ -4084,6 +4098,7 @@ impl Checker<'_> {
         right: Value,
         ty: &Type,
         span: Span,
+        operands: Option<(&Expr, &Expr)>,
     ) -> Checked<Value> {
         if matches!((&left, &right), (Value::ForeignFloat, Value::ForeignFloat)) {
             return Ok(
@@ -4100,7 +4115,7 @@ impl Checker<'_> {
             }
             let Type::Int(int) = ty else { unreachable!() };
             return self
-                .arithmetic(state, op, left, right, int, span)
+                .arithmetic(state, op, left, right, int, span, operands)
                 .map(Value::Int);
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -4131,6 +4146,7 @@ impl Checker<'_> {
         right: &Number,
         int: &Int,
         span: Span,
+        operands: Option<(&Expr, &Expr)>,
     ) -> Checked<Number> {
         let (minimum, maximum) = int.limits();
         if matches!(op, BinOp::Div | BinOp::Rem) && right.min <= 0 && right.max >= 0 {
@@ -4279,6 +4295,30 @@ impl Checker<'_> {
         {
             known.push_str(&format!("; mathematical result = {min}"));
         }
+        // Use source names only in the current function. During contract
+        // evaluation the local IDs may belong to a different signature.
+        let mut required = format!("{minimum} <= result <= {maximum}");
+        let mut repair =
+            "Narrow the operand ranges with guards or requires, or select a wider type.";
+        if !int.signed
+            && !definitely_overflows
+            && !self.proving_assertion
+            && let Some((lhs, rhs)) = operands
+        {
+            let a = expression_name(lhs, self.locals);
+            let b = expression_name(rhs, self.locals);
+            match op {
+                BinOp::Sub => {
+                    required = format!("{b} <= {a}");
+                    repair = "Check this order before evaluating the unsigned subtraction.";
+                }
+                BinOp::Add => {
+                    required = format!("{b} <= {maximum} - {a}");
+                    repair = "Check that the first offset fits the limit, then compare the second with the remaining space. Use a strict bound for an index.";
+                }
+                _ => {}
+            }
+        }
         self.fail(
             state,
             "HUE-M007",
@@ -4290,7 +4330,7 @@ impl Checker<'_> {
             },
             definitely_overflows,
             known,
-            &format!("{minimum} <= result <= {maximum}"),
+            &required,
             if definitely_overflows {
                 "No value in the inferred result range fits the selected integer type."
             } else {
@@ -4299,7 +4339,7 @@ impl Checker<'_> {
             if definitely_overflows {
                 "Correct the operands or choose a type that can represent the result."
             } else {
-                "Narrow the operand ranges with guards or requires, or select a wider type."
+                repair
             },
             vec![],
         );
@@ -5357,6 +5397,7 @@ impl Checker<'_> {
                         state.with_range(right.clone()),
                         ty,
                         span,
+                        None,
                     )?;
                     let target = Expr {
                         kind: ExprKind::Deref(Box::new(args[update.pointer].clone())),

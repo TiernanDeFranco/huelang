@@ -72,7 +72,17 @@ fn remaining_space_bounds_reads_and_half_open_windows() {
     ] {
         let invalid = EXAMPLE.replacen(original, edit, 1);
         assert_ne!(invalid, EXAMPLE);
-        reject(&mut session, &invalid, code, site);
+        let checked = reject(&mut session, &invalid, code, site);
+        let error = checked.diagnostics.iter().find(|d| d.code == code).unwrap();
+        match site {
+            "data.len() - a" => assert_eq!(error.required, ["a <= data.len()"]),
+            "data[a + b]" => {
+                assert!(error.required[0].contains("(a + b) < data.len()"));
+                assert!(error.help[0].contains("permits equality"));
+            }
+            "b + b" => assert_eq!(error.required, ["b <= 18446744073709551615 - b"]),
+            _ => {}
+        }
         verify(&mut session, EXAMPLE);
     }
 }

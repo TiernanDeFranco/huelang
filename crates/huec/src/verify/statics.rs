@@ -290,6 +290,7 @@ impl Checker<'_> {
                     Value::Int(operand),
                     &definition.ty,
                     span,
+                    None,
                 )
                 .ok()
             }
