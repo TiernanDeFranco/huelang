@@ -1,0 +1,56 @@
+fn add(a: usize, b: usize) -> usize
+    req: [a <= 4096, b <= 4096]
+    ens: [result == a + b]
+{ a + b }
+
+fn relay(a: usize, b: usize) -> usize
+    req: [a <= 4096, b <= 4096]
+    ens: [result == a + b]
+{ add(a, b) }
+
+fn reversed(data: &[u8], a: usize, b: usize) -> u8
+    req: [a <= 4096, b <= 4096]
+{
+    if b + a < data.len() { return data[add(a, b)]; }
+    0
+}
+
+fn bound_first(data: &[u8], a: usize, b: usize) -> u8
+    req: [a <= 4096, b <= 4096]
+{
+    if a + b < data.len() && b > 0 { return data[add(a, b)]; }
+    0
+}
+
+fn bound_last(data: &[u8], a: usize, b: usize) -> u8
+    req: [a <= 4096, b <= 4096]
+{
+    if b > 0 && a + b < data.len() { return data[add(a, b)]; }
+    0
+}
+
+fn following(data: &[u8], a: usize, b: usize) -> u8
+    req: [a <= 4096, b <= 4096]
+{
+    let checked = add(a, b);
+    if checked + 1 < data.len() {
+        let next = relay(a, b);
+        return data[next + 1];
+    }
+    0
+}
+
+fn main() -> i32 {
+    let data: [u8; 4] = [10, 20, 30, 40];
+    if reversed(&data, 1, 2) != 40 { return 1; }
+    if reversed(&data, 2, 2) != 0 { return 2; }
+    if bound_first(&data, 1, 1) != 30 { return 3; }
+    if bound_last(&data, 1, 1) != 30 { return 4; }
+    if bound_first(&data, 1, 0) != 0 { return 5; }
+    if bound_last(&data, 1, 0) != 0 { return 6; }
+    if bound_last(&data, 4096, 4096) != 0 { return 7; }
+    if following(&data, 1, 1) != 40 { return 8; }
+    if following(&data, 1, 2) != 0 { return 9; }
+    if following(data[0..0], 0, 0) != 0 { return 10; }
+    0
+}
