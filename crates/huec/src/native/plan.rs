@@ -14,6 +14,7 @@ use crate::{
         AllocatorMode, Block, Expr, ExprKind as E, Function, InlineC, InstrKind as I, Signature,
         Static, Terminator, TraitObjectMethod, Type,
     },
+    resolve::SimdAdd,
     syntax::AllocationEffect,
 };
 
@@ -40,14 +41,13 @@ pub(super) struct Program<'a> {
 }
 
 impl Program<'_> {
-    pub(super) fn strict_simd_extent(
+    pub(super) fn strict_simd_add(
         &self,
         function: &Function,
-    ) -> Result<Option<u32>, Box<Diagnostic>> {
-        let Some(&(extent, span)) = self.check.project.simd_adds.get(&function.id) else {
+    ) -> Result<Option<SimdAdd>, Box<Diagnostic>> {
+        let Some(&(plan, span)) = self.check.project.simd_adds.get(&function.id) else {
             return Ok(None);
         };
-        let array = |ty: &Type| matches!(ty, Type::Inline(item, n) if **item == Type::CFloat(32) && u64::try_from(*n).ok() == Some(u64::from(extent)));
         let [a, b, out] = function.signature.params.as_slice() else {
             return Err(unsupported(span, "invalid typed #simd signature").into());
         };
@@ -57,14 +57,28 @@ impl Program<'_> {
         {
             return Err(unsupported(span, "#simd[4] requires hosted x64 Windows or Linux").into());
         }
-        if !array(&a.ty)
-            || !array(&b.ty)
-            || !matches!(&out.ty, Type::Ptr { mutable: true, inner, .. } if array(inner))
-            || function.signature.ret != Type::Unit
-        {
+        let valid = match plan {
+            SimdAdd::Array(extent) => {
+                let array = |ty: &Type| {
+                    matches!(ty, Type::Inline(item, n)
+                    if **item == Type::CFloat(32) && u64::try_from(*n).ok() == Some(u64::from(extent)))
+                };
+                array(&a.ty)
+                    && array(&b.ty)
+                    && matches!(&out.ty, Type::Ptr { mutable: true, inner } if array(inner))
+            }
+            SimdAdd::Slices => {
+                let view = |ty: &Type, writable| {
+                    matches!(ty, Type::Ptr { mutable, inner }
+                    if *mutable == writable && matches!(inner.as_ref(), Type::Slice(item) if **item == Type::CFloat(32)))
+                };
+                view(&a.ty, false) && view(&b.ty, false) && view(&out.ty, true)
+            }
+        };
+        if !valid || function.signature.ret != Type::Unit {
             return Err(unsupported(span, "invalid typed #simd signature").into());
         }
-        Ok(Some(extent))
+        Ok(Some(plan))
     }
 }
 

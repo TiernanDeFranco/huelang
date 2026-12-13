@@ -391,7 +391,7 @@ struct State {
     old_parameters: Vec<ghost::OldSnapshot>,
     proof_locals: Vec<(usize, usize)>,
     roots: Vec<Storage>,
-    disjoint_entry_views: Option<(usize, usize)>,
+    disjoint_entry_views: [Option<(usize, usize)>; 2],
     upper_bounds: Vec<Relation>,
     ranges: Vec<(Symbol, Number)>,
     variant_facts: variant_facts::VariantFacts,
@@ -467,7 +467,7 @@ impl State {
             old_parameters: Vec::new(),
             proof_locals: Vec::new(),
             roots: Vec::new(),
-            disjoint_entry_views: None,
+            disjoint_entry_views: [None; 2],
             upper_bounds: Vec::new(),
             ranges: Vec::new(),
             variant_facts: variant_facts::VariantFacts::default(),
@@ -976,10 +976,10 @@ fn supported_pointer_parameters(signature: &Signature) -> bool {
     };
     if !first_mutable {
         return pointers.all(|(mutable, _)| !mutable)
-            || disjoint_slice_parameters(signature).is_some();
+            || disjoint_entry_pairs(signature)[0].is_some();
     }
     if pointers.next().is_some() {
-        return disjoint_slice_parameters(signature).is_some();
+        return disjoint_entry_pairs(signature)[0].is_some();
     }
     match first_inner {
         Type::Slice(element) | Type::Inline(element, _) => writable_scalar(element),
@@ -1017,6 +1017,53 @@ fn disjoint_slice_parameters(signature: &Signature) -> Option<(usize, usize)> {
         .iter()
         .any(|requirement| requires_disjoint_views(requirement, first, second))
         .then_some((first, second))
+}
+
+// One writer can use two borrowed f32 inputs provided the writer is
+// separated from each complete view. Read/read overlap is unrestricted.
+fn disjoint_entry_pairs(signature: &Signature) -> [Option<(usize, usize)>; 2] {
+    if let Some(pair) = disjoint_slice_parameters(signature) {
+        return [Some(pair), None];
+    }
+    let classify = || {
+        if signature.params.len() != 3 {
+            return None;
+        }
+        let mut writer = None;
+        let mut readers = [None; 2];
+        for (id, param) in signature.params.iter().enumerate() {
+            let Type::Ptr { mutable, inner } = &param.ty else {
+                continue;
+            };
+            if crate::ffi::c_str_view(&param.ty) {
+                continue;
+            }
+            if !matches!(inner.as_ref(), Type::Slice(element) if **element == Type::CFloat(32)) {
+                return None;
+            }
+            if *mutable {
+                if writer.replace(id).is_some() {
+                    return None;
+                }
+            } else {
+                *readers.iter_mut().find(|slot| slot.is_none())? = Some(id);
+            }
+        }
+        let [Some(a), Some(b)] = readers else {
+            return None;
+        };
+        let out = writer?;
+        [a, b]
+            .iter()
+            .all(|&input| {
+                signature
+                    .requires
+                    .iter()
+                    .any(|req| requires_disjoint_views(req, input, out))
+            })
+            .then_some([Some((a, out)), Some((b, out))])
+    };
+    classify().unwrap_or([None; 2])
 }
 
 fn requires_disjoint_views(requirement: &Expr, first: usize, second: usize) -> bool {
@@ -1621,7 +1668,7 @@ impl Checker<'_> {
         }
         if !supported_pointer_parameters(&function.signature) {
             self.unsupported(&initial, function.signature.span,
-                "A writable call supports one writable Copy view, or two Copy slices with a Disjoint precondition for their full extents.");
+                "A writable call supports one writable Copy view, two disjoint Copy slices, or two read-only f32 slices and one writable f32 slice with a full-view Disjoint precondition for each input versus the output.");
             return;
         }
         let raw = raw_entry(&function.signature);
@@ -1753,7 +1800,7 @@ impl Checker<'_> {
                 return;
             }
         }
-        initial.disjoint_entry_views = disjoint_slice_parameters(&function.signature);
+        initial.disjoint_entry_views = disjoint_entry_pairs(&function.signature);
         if !function.signature.ensures.is_empty() {
             initial.snapshot_parameters(&function.signature);
             let count = function.signature.params.len();
@@ -4669,7 +4716,7 @@ impl Checker<'_> {
                 .any(|param| is_writable_pointer(&param.ty));
         if !supported_pointer_parameters(signature) {
             self.unsupported(state, span,
-                "A writable call supports one writable Copy view, or two Copy slices with a Disjoint precondition for their full extents.");
+                "A writable call supports one writable Copy view, two disjoint Copy slices, or two read-only f32 slices and one writable f32 slice with a full-view Disjoint precondition for each input versus the output.");
             return Err(());
         }
         if raw.is_some() && self.verified_callees.get(id) != Some(&true) {

@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-use super::super::StandardItem;
+use super::super::{SimdAdd, StandardItem};
 use super::{
     ExpansionRecord, Loader, MAX_INVOCATIONS, MAX_PROJECT_OUTPUT, MacroKind, Project, Target,
 };
@@ -23,17 +23,17 @@ pub(in crate::resolve) fn register_strict_simd(
     id: Option<usize>,
     attr: &syntax::Attribute,
 ) {
-    let extent = id.and_then(|id| simd_extent(&loader.project.functions[id].function));
+    let plan = id.and_then(|id| simd_plan(&loader.project.functions[id].function));
     let width_ok = matches!(attr.arguments.as_deref(),
         Some([TokenTree::Token { kind: TokenKind::Integer, text, .. }]) if text == "4");
-    match (id, extent, width_ok) {
-        (Some(id), Some(extent), true)
+    match (id, plan, width_ok) {
+        (Some(id), Some(plan), true)
             if !loader.project.ape
                 && loader.project.firmware.is_none()
                 && cfg!(all(target_arch = "x86_64", any(windows, target_os = "linux")))
                 && matches!(loader.project.source_os, crate::target::SourceOs::Windows | crate::target::SourceOs::Linux) =>
         {
-            if loader.project.simd_adds.insert(id, (extent, attr.span)).is_some() {
+            if loader.project.simd_adds.insert(id, (plan, attr.span)).is_some() {
                 loader.diagnostics.push(error(attr.span, "duplicate #simd directive"));
             }
         }
@@ -43,9 +43,93 @@ pub(in crate::resolve) fn register_strict_simd(
         )),
         _ => loader.diagnostics.push(error(
             attr.span,
-            "#simd[4] requires a plain function (a: [f32; N], b: [f32; N], out: &mut [f32; N]) with only for i in 0..N { (*out)[i] = a[i] + b[i]; } and N >= 4",
+            "#simd[4] requires a plain f32 add kernel: the fixed-array for loop or the borrowed-slice while loop with i starting at zero, i < out.len(), out[i] = a[i] + b[i], then i += 1",
         )),
     }
+}
+
+fn simd_plan(function: &syntax::Function) -> Option<SimdAdd> {
+    if function.kind != syntax::FunctionKind::Runtime
+        || function.allocation != AllocationEffect::Free
+        || !function.generics.is_empty()
+        || function.ffi.is_some()
+        || function.foreign.is_some()
+        || function
+            .ret
+            .as_ref()
+            .is_some_and(|ret| ret.kind != TypeKind::Unit)
+        || function.body.tail.is_some()
+    {
+        return None;
+    }
+    let [left, right, out] = function.params.as_slice() else {
+        return None;
+    };
+    let view = |ty: &syntax::Type, writable| {
+        matches!(&ty.kind,
+        TypeKind::Pointer { mutable, inner } if *mutable == writable
+            && matches!(&inner.kind, TypeKind::Slice(item)
+                if matches!(&item.kind, TypeKind::Named(path) if path.as_slice() == ["f32"])))
+    };
+    if view(&left.ty, false) && view(&right.ty, false) && view(&out.ty, true) {
+        return simd_slice_loop(function, &left.name, &right.name, &out.name)
+            .then_some(SimdAdd::Slices);
+    }
+    simd_extent(function).map(SimdAdd::Array)
+}
+
+fn simd_slice_loop(function: &syntax::Function, a: &str, b: &str, out: &str) -> bool {
+    let [init, loop_stmt] = function.body.stmts.as_slice() else {
+        return false;
+    };
+    let S::Let {
+        name: i,
+        mutable: true,
+        ty: Some(ty),
+        init: Some(init),
+    } = &init.kind
+    else {
+        return false;
+    };
+    if !matches!(&ty.kind, TypeKind::Named(path) if path.as_slice() == ["usize"])
+        || !matches!(init.kind, E::Int(0))
+    {
+        return false;
+    }
+    let S::While {
+        condition,
+        invariants,
+        body,
+    } = &loop_stmt.kind
+    else {
+        return false;
+    };
+    let named = |expr: &Expr, param: &str| matches!(&expr.kind, E::Path(path) if path.as_slice() == [param]);
+    let len = |expr: &Expr| matches!(&expr.kind, E::Method(base, name, args, _) if named(base, out) && name == "len" && args.is_empty());
+    if !matches!(&condition.kind, E::Binary(BinOp::Lt, index, bound) if named(index, i) && len(bound))
+        || !invariants.is_empty()
+        || body.tail.is_some()
+    {
+        return false;
+    }
+    let [store, step] = body.stmts.as_slice() else {
+        return false;
+    };
+    let (S::Expr(store), S::Expr(step)) = (&store.kind, &step.kind) else {
+        return false;
+    };
+    let E::Assign(syntax::AssignOp::Set, dest, value) = &store.kind else {
+        return false;
+    };
+    let E::Binary(BinOp::Add, lhs, rhs) = &value.kind else {
+        return false;
+    };
+    let indexed = |expr: &Expr, param| matches!(&expr.kind, E::Index(base, index) if named(base, param) && named(index, i));
+    indexed(dest, out)
+        && indexed(lhs, a)
+        && indexed(rhs, b)
+        && matches!(&step.kind, E::Assign(syntax::AssignOp::Add, counter, one)
+            if named(counter, i) && matches!(one.kind, E::Int(1)))
 }
 
 fn simd_extent(function: &syntax::Function) -> Option<u32> {
@@ -68,19 +152,7 @@ fn simd_extent(function: &syntax::Function) -> Option<u32> {
     else {
         return None;
     };
-    if function.kind != syntax::FunctionKind::Runtime
-        || function.allocation != AllocationEffect::Free
-        || !function.generics.is_empty()
-        || function.ffi.is_some()
-        || function.foreign.is_some()
-        || function
-            .ret
-            .as_ref()
-            .is_some_and(|ret| ret.kind != TypeKind::Unit)
-        || f32_extent(&right.ty) != Some(size)
-        || f32_extent(inner) != Some(size)
-        || function.body.tail.is_some()
-    {
+    if f32_extent(&right.ty) != Some(size) || f32_extent(inner) != Some(size) {
         return None;
     }
 

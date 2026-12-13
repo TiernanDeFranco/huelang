@@ -142,12 +142,18 @@ pub enum StandardItem {
     CScalar(CScalar),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SimdAdd {
+    Array(u32),
+    Slices,
+}
+
 #[derive(Debug, Default)]
 pub struct Project {
     pub source_os: SourceOs,
     pub modules: Vec<ModuleInfo>,
     pub functions: Vec<FunctionEntry>,
-    pub(crate) simd_adds: BTreeMap<usize, (u32, Span)>,
+    pub(crate) simd_adds: BTreeMap<usize, (SimdAdd, Span)>,
     pub(crate) bound_functions: Vec<BoundFunction>,
     pub(crate) proofs: Vec<ProofEntry>,
     pub(crate) records: Vec<RecordEntry>,

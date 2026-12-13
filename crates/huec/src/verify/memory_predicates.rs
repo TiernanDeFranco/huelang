@@ -349,7 +349,7 @@ fn disjoint(state: &State, left: Option<Range<'_>>, right: Option<Range<'_>>) ->
         let left = &state.roots[left.place.root];
         let right = &state.roots[right.place.root];
         let might_alias = left.may_alias_external && right.may_alias_external;
-        let disjoint_entry = state.disjoint_entry_views.is_some_and(|(a, b)| {
+        let disjoint_entry = state.disjoint_entry_views.iter().flatten().any(|&(a, b)| {
             let left = left.entry_parameter.map(|id| id.get() - 1);
             let right = right.entry_parameter.map(|id| id.get() - 1);
             (left == Some(a) && right == Some(b)) || (left == Some(b) && right == Some(a))

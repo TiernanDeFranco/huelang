@@ -201,11 +201,11 @@ pub(super) fn emit(
             allocator: crate::ir::AllocatorMode::Heap,
             slot_layout: program.slot_layout(),
         };
-        if let Some(extent) = program
-            .strict_simd_extent(function)
+        if let Some(simd) = program
+            .strict_simd_add(function)
             .map_err(|diagnostic| *diagnostic)?
         {
-            lower_strict_simd_add(&mut builder, extent, span).map_err(|diagnostic| *diagnostic)?;
+            lower_strict_simd_add(&mut builder, simd, span).map_err(|diagnostic| *diagnostic)?;
         } else {
             body.function(function, &declaration.abi)?;
         }
@@ -313,27 +313,35 @@ impl NativeValue {
 
 fn lower_strict_simd_add(
     builder: &mut FunctionBuilder<'_>,
-    extent: u32,
+    simd: crate::resolve::SimdAdd,
     span: Span,
 ) -> Result<(), Box<Diagnostic>> {
+    use crate::resolve::SimdAdd;
     let entry = builder.create_block();
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
     builder.seal_block(entry);
-    let [a, b, out] = *builder.block_params(entry) else {
-        return Err(unsupported(span, "invalid native ABI for #simd").into());
+    let (a, b, out, len) = match (simd, builder.block_params(entry)) {
+        (SimdAdd::Array(extent), &[a, b, out]) => (
+            a,
+            b,
+            out,
+            builder.ins().iconst(types::I64, i64::from(extent)),
+        ),
+        (SimdAdd::Slices, &[a, _, b, _, out, len]) => (a, b, out, len),
+        _ => return Err(unsupported(span, "invalid native ABI for #simd").into()),
     };
+    let mask = builder.ins().iconst(types::I64, -4);
+    let packed = builder.ins().band(len, mask);
     let mut index = builder.ins().iconst(types::I64, 0);
-    for (end, step, lane_type) in [(extent & !3, 4, types::F32X4), (extent, 1, types::F32)] {
+    for (end, step, lane_type) in [(packed, 4, types::F32X4), (len, 1, types::F32)] {
         let head = builder.create_block();
         let body = builder.create_block();
         let done = builder.create_block();
         let i = builder.append_block_param(head, types::I64);
         builder.ins().jump(head, &[index.into()]);
         builder.switch_to_block(head);
-        let active = builder
-            .ins()
-            .icmp_imm_u(IntCC::UnsignedLessThan, i, i64::from(end));
+        let active = builder.ins().icmp(IntCC::UnsignedLessThan, i, end);
         builder.ins().brif(active, body, &[], done, &[]);
         builder.switch_to_block(body);
         builder.seal_block(body);

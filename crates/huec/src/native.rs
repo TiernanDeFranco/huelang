@@ -256,7 +256,7 @@ fn emit_c_target(
             function,
             &mut declarations,
             program
-                .strict_simd_extent(function)
+                .strict_simd_add(function)
                 .map_err(|diagnostic| *diagnostic)?,
         )?;
     }
@@ -1776,7 +1776,7 @@ impl Body<'_> {
         &mut self,
         function: &Function,
         declarations: &mut String,
-        simd_extent: Option<u32>,
+        simd: Option<crate::resolve::SimdAdd>,
     ) -> Result<(), Diagnostic> {
         let signature = &function.signature;
         let params = signature.params.len();
@@ -1808,23 +1808,29 @@ impl Body<'_> {
             writeln!(declarations, "{head};").unwrap();
         }
         writeln!(self.out, "{head} {{").unwrap();
-        if let Some(extent) = simd_extent {
+        if let Some(simd) = simd {
+            use crate::resolve::SimdAdd;
+            let (a, b, out, len) = match simd {
+                SimdAdd::Array(extent) => ("v0.items", "v1.items", "v2->items", extent.to_string()),
+                SimdAdd::Slices => ("v0.data", "v1.data", "v2.data", "v2.len".to_owned()),
+            };
             // Copy by bytes, not by a vector pointer cast: the Hue array
             // guarantees only f32 alignment and no vector aliasing type.
             writeln!(
                 self.out,
                 r#"    typedef float hue_f32x4 __attribute__((vector_size(16)));
+    const uint64_t len = {len};
+    const uint64_t packed = len & ~UINT64_C(3);
     uint64_t i = 0;
-    for (; i < {}; i += 4) {{
+    for (; i < packed; i += 4) {{
         hue_f32x4 a, b, sum;
-        __builtin_memcpy(&a, &v0.items[i], 16);
-        __builtin_memcpy(&b, &v1.items[i], 16);
+        __builtin_memcpy(&a, &{a}[i], 16);
+        __builtin_memcpy(&b, &{b}[i], 16);
         sum = a + b;
-        __builtin_memcpy(&v2->items[i], &sum, 16);
+        __builtin_memcpy(&{out}[i], &sum, 16);
     }}
-    for (; i < {extent}; ++i) v2->items[i] = v0.items[i] + v1.items[i];
+    for (; i < len; ++i) {out}[i] = {a}[i] + {b}[i];
 }}"#,
-                extent & !3,
             )
             .unwrap();
             return Ok(());

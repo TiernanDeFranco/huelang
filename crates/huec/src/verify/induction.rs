@@ -48,7 +48,7 @@ impl<'a> CountedLoop<'a> {
         if index.ty != Type::USIZE || !function.locals.get(counter)?.mutable {
             return None;
         }
-        let (length_of, trait_slice, mutable_int_slice) = match &bound.kind {
+        let (length_of, trait_slice, mutable_scalar_slice) = match &bound.kind {
             E::Local(id) if bound.ty == Type::USIZE && !function.locals.get(*id)?.mutable => {
                 (None, false, false)
             }
@@ -60,7 +60,9 @@ impl<'a> CountedLoop<'a> {
                     return None;
                 };
                 match inner.as_ref() {
-                    Type::Slice(element) if matches!(**element, Type::Int(_)) => {
+                    Type::Slice(element)
+                        if matches!(**element, Type::Int(_) | Type::CFloat(32)) =>
+                    {
                         (Some(local), false, *mutable)
                     }
                     Type::Slice(element) if !*mutable && matches!(**element, Type::TraitRef(_)) => {
@@ -100,7 +102,7 @@ impl<'a> CountedLoop<'a> {
             let (increment, operations) = body_block.instructions.split_last()?;
             (increment, operations, None, None)
         } else {
-            if !(trait_slice || mutable_int_slice) || next == *body || next == *exit {
+            if !(trait_slice || mutable_scalar_slice) || next == *body || next == *exit {
                 return None;
             }
             let step_block = &function.blocks[next];
@@ -157,11 +159,11 @@ impl<'a> CountedLoop<'a> {
                     op: AssignOp::Set,
                 } if !trait_slice
                     && written_array.is_none()
-                    && matches!(place.ty, Type::Int(_))
+                    && matches!(place.ty, Type::Int(_) | Type::CFloat(32))
                     && is_read_only(value)
                     && expression_has_no_calls(value) =>
                 {
-                    let through_element = mutable_int_slice
+                    let through_element = mutable_scalar_slice
                         && matches!(&place.kind, E::Deref(pointer)
                             if matches!(pointer.kind, E::Local(id) if Some(id) == element_binding));
                     if !through_element && !element_index(place, length_of, counter) {

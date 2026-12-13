@@ -424,6 +424,115 @@ fn strict_simd_directive_runs_packed_body_and_scalar_tail_on_both_backends() {
     compare_native(&Fixture::new(SIMD_DIRECTIVE), 0);
 }
 
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+const SIMD_SLICES: &str = include_str!("../examples/simd_slices/main.hue");
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn slice_simd_verifies_scalar_body_then_lowers_without_array_copies() {
+    let scalar = Fixture::new(&SIMD_SLICES.replacen("#simd[4]", "", 1));
+    let check = Session::one_shot().check(&scalar.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+
+    let fixture = Fixture::new(SIMD_SLICES);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let c = native::emit(&check).unwrap().units.join("\n");
+    assert!(c.contains("const uint64_t len = v2.len;"), "{c}");
+    assert!(c.contains("__builtin_memcpy(&a, &v0.data[i], 16)"), "{c}");
+    assert!(c.contains("__builtin_memcpy(&b, &v1.data[i], 16)"), "{c}");
+    let (status, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["ir", "main.hue", "--cranelift", "--clean"],
+    );
+    assert!(status.status.success(), "{payload:#}");
+    let body = payload["ir"]
+        .as_str()
+        .unwrap()
+        .split_once("; add (hue_f")
+        .unwrap()
+        .1
+        .split("\n; ")
+        .next()
+        .unwrap();
+    assert!(
+        body.contains("load.f32x4") && body.contains("load.f32 ") && body.contains("fadd"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("aligned")
+            && !body.contains("stack_slot")
+            && !body
+                .lines()
+                .any(|line| line.trim_start().starts_with("call ")),
+        "{body}"
+    );
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn slice_simd_rejects_unproved_lengths_permissions_and_shifted_alias() {
+    for (before, after, code) in [
+        ("b.values[2..11]", "b.values[2..3]", "HUE-M009"),
+        ("shared[4..8]", "shared[1..5]", "HUE-M009"),
+        (
+            "shared[0..4], shared[0..4], shared[4..8]",
+            "shared[4..8], shared[4..8], shared[4..8]",
+            "HUE-M009",
+        ),
+        (", Disjoint(b, b.len(), out, out.len())", "", "HUE-M090"),
+        (", out.len() <= b.len()", "", "HUE-M001"),
+        (
+            "out[i] = a[i] + b[i]",
+            "out[i] = a[i + 1] + b[i]",
+            "HUE-X014",
+        ),
+    ] {
+        assert!(SIMD_SLICES.contains(before), "{before}");
+        let fixture = Fixture::new(&SIMD_SLICES.replacen(before, after, 1));
+        let (output, payload) = fixture.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &["verify", "main.hue", "--clean"],
+        );
+        assert!(!output.status.success(), "{after}: {payload:#}");
+        assert_eq!(
+            payload["diagnostics"][0]["code"], code,
+            "{after}: {payload:#}"
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn proving_output_separation_does_not_make_readers_disjoint() {
+    let source = SIMD_SLICES.replacen("#simd[4]", "", 1).replacen(
+        "let mut i: usize = 0;",
+        "#assert[Disjoint(a, a.len(), b, b.len())]; let mut i: usize = 0;",
+        1,
+    );
+    let fixture = Fixture::new(&source);
+    let (output, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["verify", "main.hue", "--clean"],
+    );
+    assert!(!output.status.success(), "{payload:#}");
+    assert!(
+        payload["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("assert"),
+        "{payload:#}"
+    );
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn slice_simd_runs_on_both_backends() {
+    compare_native(&Fixture::new(SIMD_SLICES), 0);
+    compare_native(&Fixture::new(&SIMD_SLICES.replacen("#simd[4]", "", 1)), 0);
+}
+
 const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");
 const SIMD_REFERENCE: &str = include_str!("../examples/simd_reference/main.hue");
 

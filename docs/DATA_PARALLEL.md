@@ -21,7 +21,21 @@ Place the directive on a function containing exactly one counted add loop, as in
 
 The first version accepts equally sized fixed arrays of 4 to 1,048,576 floats, with by-value inputs and a mutable output. By-value inputs rule out dependencies between lanes and writes to the output. The compiler verifies the original scalar Hue body before lowering. On hosted x64 Windows and Linux, C and Cranelift emit four-lane packed operations, then handle the tail one element at a time. Loads/stores require only normal f32 alignment. If the width, body, or target is unsupported, the compiler rejects the directive rather than silently running scalar.
 
-This release does not accept arbitrary slices, loop bodies, reductions, or other arithmetic. General slice loops need explicit evidence that the writes cannot interfere across iterations (same-index updates can be safe; shifted overlapping views are not). Broadening the directive also requires dedicated no-FMA and alignment regression tests.
+The [borrowed slice form](../examples/simd_slices/main.hue) does not copy the input arrays. The output view determines the exact count; both inputs must be at least that long.
+
+    #simd[4]
+    fn add(a: &[f32], b: &[f32], out: &mut [f32])
+        req: [out.len() <= a.len(), out.len() <= b.len()]
+        req: [Disjoint(a, a.len(), out, out.len()), Disjoint(b, b.len(), out, out.len())]
+    {
+        let mut i: usize = 0;
+        while i < out.len() {
+            out[i] = a[i] + b[i];
+            i += 1;
+        }
+    }
+
+The two input views may overlap each other. The output must be separate from each supplied input view; pass narrower subslices to prove separation only for the elements being read. Adjacent views of one allocation work. Shifted overlap could make a scalar write feed a later lane, so Hue rejects it at the call rather than changing the result or adding a runtime fallback. Exact in-place add is not supported in this form either. Lengths below four have no packed group, and an empty output does not touch any elements. The supported body is exactly the zero-based unit-step loop above; arbitrary loops, reductions and other arithmetic remain outside this directive.
 
 The [scalar reference](../examples/simd_reference/main.hue) puts the same rounding-sensitive values inside the first two four-lane groups and the tail. A separate multiplication and addition produces zero; an FMA produces −2⁻⁴⁶. The current scalar fixture checks lengths 0, 1, 3, 4, 5, 8 and 11, including untouched elements after the logical end. The future directive acceptance suite will compare scalar and vector results at those lengths and at 1,003, and check emitted instructions to make sure strict mode produced a vector loop. Include rejection tests for a shifted overlap, unproven bounds and an unsupported target. This isn't a benchmark yet.
 
@@ -57,3 +71,4 @@ The suite covers both native backends in dev and release, as well as verifier re
 For the compiler directive tests (including native runs when the same environment variable is set):
 
     cargo test --test native_cranelift directive -- --include-ignored
+    cargo test --test native_cranelift slice_simd -- --include-ignored

@@ -1,0 +1,49 @@
+// Borrowed views pass only address and length. Trim inputs to the ranges
+// the operation needs when their full backing windows would overlap.
+#simd[4]
+fn add(a: &[f32], b: &[f32], out: &mut [f32])
+    req: [out.len() <= a.len(), out.len() <= b.len()]
+    req: [Disjoint(a, a.len(), out, out.len()), Disjoint(b, b.len(), out, out.len())]
+{
+    let mut i: usize = 0;
+    while i < out.len() {
+        out[i] = a[i] + b[i];
+        i += 1;
+    }
+}
+
+[#align: { 16 }]
+struct Storage {
+    values: [f32; 13],
+}
+
+fn exercise(n: usize) -> bool
+    req: [n <= 9]
+{
+    let a = Storage { values: [90.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 90.0, 90.0, 90.0] };
+    let b = Storage { values: [90.0, 90.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 90.0, 90.0] };
+    let mut dst = Storage { values: [91.0, 91.0, 91.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 93.0] };
+    // The three addresses are 4, 8, and 12 bytes off a 16-byte boundary.
+    add(a.values[1..10], b.values[2..11], dst.values[3..n + 3]);
+    if dst.values[2] != 91.0 || dst.values[12] != 93.0 { return false; }
+    let expected: [f32; 9] = [11.0, 22.0, 33.0, 44.0, 55.0, 66.0, 77.0, 88.0, 99.0];
+    for i in 0..9 {
+        if i < n {
+            if dst.values[i + 3] != expected[i] { return false; }
+        } else {
+            if dst.values[i + 3] != 0.0 { return false; }
+        }
+    }
+    true
+}
+
+fn main() -> i32 {
+    #assert align_of::<Storage>() == 16;
+    #assert offset_of::<Storage>(values) == 0;
+    if !exercise(0) || !exercise(3) || !exercise(4) || !exercise(5) || !exercise(9) { return 1; }
+    // Both readers are identical. The output is adjacent in the same array.
+    let mut shared: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0];
+    add(shared[0..4], shared[0..4], shared[4..8]);
+    if shared[0] != 1.0 || shared[4] != 2.0 || shared[5] != 4.0 || shared[6] != 6.0 || shared[7] != 8.0 { return 2; }
+    0
+}
