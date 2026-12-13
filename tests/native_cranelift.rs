@@ -739,6 +739,90 @@ fn static_map_hits_and_misses_run_on_both_backends() {
     compare_native(&Fixture::new(STATIC_MAP), 0);
 }
 
+const INLINE_STRING: &str = include_str!("../examples/inline_string/main.hue");
+
+#[test]
+fn inline_string_checks_capacity_and_protects_storage() {
+    let fixture = Fixture::new(INLINE_STRING);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let leaked = INLINE_STRING.replace(
+        "if text.byte_at(7) != None { return 4; }",
+        "if text.bytes[7] != 0 { return 4; }",
+    );
+    let fixture = Fixture::new(&leaked);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(
+        check
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "HUE-T016" && d.message.contains("private")),
+        "{:#?}",
+        check.diagnostics
+    );
+
+    let bytes = [255u8].into_iter().chain([0; 31]).collect::<Vec<_>>();
+    let fixture = Fixture::new(&format!(
+        "use std::string::inline::InlineString32; fn main() {{ let forged = InlineString32 {{ bytes: {bytes:?}, used: 1 }}; }}"
+    ));
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(
+        check
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "HUE-T016" && d.message.contains("private")),
+        "{:#?}",
+        check.diagnostics
+    );
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn inline_string_native_matches_utf8_reference_at_encoding_boundaries() {
+    compare_native(&Fixture::new(INLINE_STRING), 0);
+    let cases: Vec<Vec<u8>> = vec![
+        vec![0],
+        vec![0x7f],
+        vec![0x80],
+        vec![0xbf],
+        vec![0xc0, 0x80],
+        vec![0xc1, 0xbf],
+        vec![0xc2, 0x80],
+        vec![0xdf, 0xbf],
+        vec![0xdf],
+        vec![0xdf, 0xc0],
+        vec![0xe0, 0x9f, 0xbf],
+        vec![0xe0, 0xa0, 0x80],
+        vec![0xed, 0x9f, 0xbf],
+        vec![0xed, 0xa0, 0x80],
+        vec![0xef, 0xbf, 0xbf],
+        vec![0xe2, 0x82],
+        vec![0xf0, 0x8f, 0xbf, 0xbf],
+        vec![0xf0, 0x90, 0x80, 0x80],
+        vec![0xf4, 0x8f, 0xbf, 0xbf],
+        vec![0xf4, 0x90, 0x80, 0x80],
+        vec![0xf5, 0x80, 0x80, 0x80],
+        vec![0xff],
+        vec![0xf0, 0x90, 0x80],
+        vec![b'a'; 32],
+        vec![b'a'; 33],
+        [vec![b'a'; 28], vec![0xf0, 0x9f, 0x98, 0x80]].concat(),
+        [vec![b'a'; 29], vec![0xf0, 0x9f, 0x98, 0x80]].concat(),
+    ];
+    let mut source = "use std::string::inline::inline_string_32; ".to_owned();
+    source.push_str("fn main() -> i32 { ");
+    for (index, bytes) in cases.iter().enumerate() {
+        let valid = bytes.len() <= 32 && std::str::from_utf8(bytes).is_ok();
+        let compare = if valid { "==" } else { "!=" };
+        source.push_str(&format!(
+            "let b{index}: [u8; {}] = {bytes:?}; if inline_string_32(&b{index}) {compare} None {{ return {}; }} ",
+            bytes.len(), index + 1,
+        ));
+    }
+    source.push_str("0 }");
+    compare_native(&Fixture::new(&source), 0);
+}
+
 const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");
 const SIMD_REFERENCE: &str = include_str!("../examples/simd_reference/main.hue");
 

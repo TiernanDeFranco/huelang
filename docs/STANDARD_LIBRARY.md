@@ -34,6 +34,7 @@ An application inherits these assumptions only through the std functions it call
 | `std::alloc` | Selectable hosted and refusal providers, source bump reservations, fixed buffers, and a reusable scalar pool |
 | `std::memory` | Read or compare live read-only scalar pointers, release an `@i32`, and use locally verified `Shared<T, Mode>` and `Watch<T, Mode>` handles |
 | `std::string` | Count the bytes in a borrowed UTF-8 string |
+| `std::string::inline` | Validate and own up to 32 UTF-8 bytes in an inline record without allocating |
 | `std::ffi` | Profile-aware C scalar names, C strings, and the source-defined `CRepr` trait for C-boundary conversions. [C interoperability](FFI.md) |
 | `std::proof` | Generic, source-defined `InBounds` and `ReadablePrefix` predicates. [Proof contracts](CONTRACTS.md) |
 | `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
@@ -108,6 +109,12 @@ Built-in `Option<T>` supports exact `Option<T>::Some` and `Option<T>::None` type
 
 `std::result::WriteResult` is an inline Copy enum with package-visible `Written(usize)` and `TooSmall(BufferTooSmall)` variants. Its public API consists of constructors and queries. `written(count)` records a successful count. `buffer_too_small(needed, actual)` requires `actual < needed` and records both counts. Use `written_count(outcome)` or `buffer_error(outcome)` with ordinary Option handling. A capacity error exposes its `needed` and `actual` fields. The API is allocation-free and works on freestanding targets. [Enum rules](SPEC.md#enums)
 
+
+## Fixed-capacity UTF-8 text
+
+[InlineString32](../examples/inline_string/main.hue) is an ordinary standard-library type, not a new language primitive. Import `std::string::inline::inline_string_32` to validate and copy a byte slice into the private inline backing. The result is `None` for invalid UTF-8 or more than 32 bytes. The constructor never truncates input. It accepts empty strings and embedded NUL bytes; it does not add a C terminator. `byte_len()`, `is_empty()`, and `byte_at(index)` read the value without copying the buffer. Byte indices are not Unicode character indices.
+
+This version has a concrete capacity. User-defined capacity-parameterized records and returning a ref to the input storage are not yet supported, so there is no generic `InlineString<N>` or zero-copy string-view return here. The helper does not change the existing string spelling or heap ownership.
 
 ## Static string-key maps
 

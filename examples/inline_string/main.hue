@@ -1,0 +1,19 @@
+use std::string::inline::inline_string_32;
+
+fn main() -> i32 {
+    let raw: [u8; 7] = [72, 195, 169, 240, 159, 152, 128]; // Hé😀
+    let made = inline_string_32(&raw);
+    if made == None { return 1; }
+    let text = made.inner();
+    if text.byte_len() != 7 || text.is_empty() { return 2; }
+    if (text.byte_at(1) ?? 0) != 195 || (text.byte_at(6) ?? 0) != 128 { return 3; }
+    if text.byte_at(7) != None { return 4; }
+    let invalid: [u8; 3] = [237, 160, 128]; // UTF-16 surrogate.
+    if inline_string_32(&invalid) != None { return 5; }
+    if inline_string_32(raw[3..6]) != None { return 6; } // Truncated emoji.
+    let empty = inline_string_32(raw[0..0]);
+    if empty == None { return 7; }
+    let blank = empty.inner();
+    if !blank.is_empty() { return 8; }
+    0
+}
