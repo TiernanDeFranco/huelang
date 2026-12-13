@@ -34,8 +34,8 @@ An application inherits these assumptions only through the std functions it call
 | `std::alloc` | Selectable hosted and refusal providers, source bump reservations, fixed buffers, and a reusable scalar pool |
 | `std::memory` | Read or compare live read-only scalar pointers, release an `@i32`, and use locally verified `Shared<T, Mode>` and `Watch<T, Mode>` handles |
 | `std::string` | Grow and own UTF-8 bytes with `@String`. Count legacy `&str` bytes with `len_bytes` |
-| `std::string::inline` | Own up to 32 UTF-8 bytes inline and borrow the initialized prefix |
-| `std::collections::HashMap` | Own UTF-8 keys and scalar or unit-enum values in a growable table |
+| `std::string::inline` | Store UTF-8 bytes in `InlineString<N>` or the existing `InlineString32` helper |
+| `std::collections::HashMap` | Own UTF-8 keys and store scalar, unit-enum, boxed or growable text values |
 | `std::ffi` | Profile-aware C scalar names, C strings, and the source-defined `CRepr` trait for C-boundary conversions. [C interoperability](FFI.md) |
 | `std::proof` | Generic, source-defined `InBounds` and `ReadablePrefix` predicates. [Proof contracts](CONTRACTS.md) |
 | `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
@@ -134,7 +134,24 @@ Unannotated text literals infer `string`. Existing `&str` parameters and explici
 
 ## Fixed-capacity UTF-8 text
 
-Import `std::string::inline::inline_string_32` for the [32-byte helper](../examples/inline_string/main.hue). Define a [custom capacity](../examples/inline_capacity/main.hue) by specifying the private backing array on a concrete record.
+Use [`InlineString<N>`](../examples/inline_string/capacity.hue) for a buffer of 1 through 4096 UTF-8 bytes stored directly inside a local, array or record. Each numeric capacity is a separate concrete type. It needs no allocator. `InlineString<32>` owns space for one text value of up to 32 bytes. `[string; 32]` stores 32 views whose text lives elsewhere. Inline storage follows its enclosing value, which can itself live on the heap. The compiler generates the same checked Hue operations used by the [32-byte helper](../examples/inline_string/main.hue).
+
+```hue
+use std::string::inline::InlineString;
+
+fn main() -> i32 {
+    let made: Option<InlineString<7>> = InlineString::from("é\0😀");
+    if made == None { return 1; }
+    let label = made.inner();
+    let text = label.as_string();
+    if text.len() != 7 { return 2; }
+    0
+}
+```
+
+The expected type supplies the byte capacity. You can also give it explicitly with `InlineString<7>::from(text)` or `InlineString<7>::from_bytes(bytes)`. Both return `None` for overflow, and the byte constructor rejects invalid UTF-8. `as_string()` borrows the prefix in place. A copy of the inline value has its own bytes. A copy of the view still refers to the original storage.
+
+Existing `InlineString32`, `inline_string_32` and `inline_string_32_from` remain available. To give a concrete record your own type and constructor names, use [the attribute form](../examples/inline_capacity/main.hue).
 
 ```hue
 #inline_string[tiny]
@@ -154,11 +171,11 @@ Import `std::string::String`. Bind the [owner](../examples/owned_string/main.hue
 | `String::from_bytes@(bytes)` | Validate a byte slice and copy on success |
 | `owner.as_string()` | Borrow the initialized bytes without allocating |
 | `owner.len()`, `owner.capacity()` | Read byte counts |
-| `if !owner.try_append@(text) { return 1; }` | Append to a named mutable owner and branch directly on the result |
+| `if !owner.try_append@(text) { return 1; }` | Append to a mutable local or nested field and branch on the result |
 
 Append uses spare space first. Growth copies the existing bytes and suffix before releasing old storage, including when the suffix aliases the owner. Refusal or overflow preserves the old length, capacity and contents. An owner transfers its release obligation on move. Scope exit or explicit `~owner;` releases the allocation once. See the [custom slot provider](../examples/owned_string/custom_allocator.hue).
 
-A function taking ownership of a heap value cannot also take borrowed pointers or text views in the same signature. Use a borrowing call and an ownership transfer in separate steps. Nested inline text in Copy records works on both native backends. A record containing a separate heap owner, such as an `@i32` sibling field, currently supports verification only. The paired move test in `tests/string_provenance.rs` checks the lifetime of that field's neighboring inline text.
+A function taking ownership of a heap value cannot also take borrowed pointers or text views in the same signature. Use a borrowing call and an ownership transfer in separate steps. Both native backends support [nested owning records](../examples/owning_records/main.hue), including optional owners and ownership transfer through function arguments and results. Move or destroy the entire record. A method such as `catalog.label.name.try_append@("!")` updates only the selected field. Moving a record ends views into its old inline storage. [Combined example](../examples/hash_map/inline_records.hue)
 
 ## Static string-key maps
 
@@ -181,13 +198,39 @@ Run `cargo test --lib static_map_dispatch_cost -- --nocapture` to compare genera
 
 ## Growable string-key maps
 
-Import `std::collections::HashMap` and use `let mut map: HashMap<i32> = HashMap::new();` for an initially empty table. The move-only descriptor lives inline and owns buckets and key bytes. Supported values are Copy scalars and concrete unit enums up to eight bytes. Methods operate on a named local.
+Use a named local or a field of one. A map starts empty without allocating. Its inline descriptor owns its storage, including independent copies of all inserted UTF-8 keys. `len()` counts entries and `contains_key(key)` tests membership.
 
-Hosted static maps supply `to_hash_map@()` returning `Option<HashMap<V>>`. Conversion inserts each entry into an independent table. Any failed insert releases the partial table and returns `None`. Changing the result leaves static lookup unchanged.
+```hue
+use std::collections::HashMap;
+use std::string::String;
 
-`try_insert@(key, value)` accepts a `string`, copies a new key once and returns a success flag. The source may change or go out of scope afterwards. An update reuses the key. `get(key)` and `remove(key)` return copied optional values. `len()` counts live entries. The table uses FNV-1a with linear probing, exact byte comparisons and backward-shift deletion. Growth transfers key descriptors. Deletion frees the removed key. Destruction releases all remaining keys and buckets.
+@fn main() -> i32 {
+    let mut names: HashMap<@String> = HashMap::new();
+    let made = String::from@("green");
+    if made == None { return 1; }
+    if !names.try_insert@("fern", made.inner()) { return 2; }
+    let view = names.get("fern") ?? "";
+    if view.len() != 5 { return 3; }
+    let removed = names.remove("fern");
+    if removed == None { return 4; }
+    let owner = removed.inner();
+    ~names;
+    if owner.len() != 5 { return 5; }
+    0
+}
+```
 
-New storage uses the hosted heap. Refusal and custom slot scopes decline new map allocations. Updates that need no allocation still work. See the [conversion, collision, growth and refusal example](../examples/hash_map/main.hue).
+| Value type | `get(key)` | `remove(key)` |
+| --- | --- | --- |
+| Copy scalar or concrete unit enum up to 8 bytes | Optional copy of the value | Optional value |
+| `@T` with a supported self-contained Copy payload | `Option<T>` containing a copy of the pointee | `Option<@T>` transferring the box |
+| `@String` | `Option<string>` borrowing the map's text | `Option<@String>` transferring the buffer |
+
+**`try_insert@(key, value)` consumes an owned value on both outcomes.** On success an update releases the previous owner and reuses the key. A failed insert releases the incoming owner and temporary storage while preserving the entries. An old map text view is usable on a directly checked insertion failure path. Reacquire views after successful insertion, possible removal or other mutation. [Owned values example](../examples/hash_map/owners.hue)
+
+Static maps on hosted targets and [freestanding targets with a root slot provider](../examples/hash_map/slot_firmware.hue) supply `to_hash_map@()` returning `Option<HashMap<V>>`. Conversion inserts each entry into an independent table. Any failed insert releases the partial table and returns `None`. Changing the result leaves static lookup unchanged.
+
+Both storage modes use FNV-1a and exact byte comparisons. The [hosted heap table](../examples/hash_map/main.hue) grows by moving entries into a larger array. It uses linear probing and backward-shift deletion. A [custom fixed-slot provider](../examples/hash_map/custom_allocator.hue) supplies a directory of eight chains and one node per entry. The node holds up to eight key bytes inline. Longer keys use blocks of 56 bytes. Each request fits the existing 64-byte slot limit. The directory's issuing pool backs growth, even when called under another custom selector. `Refuse` prevents new storage requests. Existing keys can still be updated. Value allocations retain their own issuers.
 
 ## Array storage and shared slice APIs
 
@@ -222,7 +265,7 @@ The array type fixes capacity while each option represents occupancy. The public
 | Layer | Current source support | Future capability |
 | --- | --- | --- |
 | Platform-independent | Scalar helpers, optional helpers, slice and inline-array algorithms, read-only memory operations, UTF-8 length and static trait calls | Generic algorithms and richer proof and lifetime contracts |
-| Allocator-backed | Fallible scalar and fixed-aggregate allocation, local growable arrays, named fixed-slot pools and scoped provider selection | General owning providers, transferable collections, hash maps and text operations |
+| Allocator-backed | Fallible scalar and fixed-aggregate allocation, growable arrays, owned text, string-key maps, named fixed-slot pools and scoped provider selection | Runtime-created owning providers and arbitrary owned map values |
 | Operating system | Hosted `std::fs` with Windows and POSIX C implementations | Target-specific process and other services |
 
 Importing a library name has no allocation or OS effect. The compiler reports a hosted-capability error for freestanding imports under `std::os`, `std::parallel`, `std::thread`, `std::compress::zstd`, and `std::compress::deflate`. The pure byte, bit and RLE primitives work on freestanding targets. `std::fs` is checked separately: a dependency can include file APIs as long as the freestanding program cannot reach them. See the [portable dependency example](../examples/firmware_portable_dependency/README.md).

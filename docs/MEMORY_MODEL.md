@@ -24,7 +24,8 @@ Static scalar objects live for the process. Their initial values are checked ind
 | `^T`, `^mut T` | A typed raw address. A raw address can name uninitialized storage or have opaque provenance. Access requires proof of the target and its permissions. |
 | `&[T]`, `&mut [T]` | Non-owning views of a range of array backing with a length and the corresponding permission. |
 | `string`, `@String` | A read-only UTF-8 view and a unique growable owner. Length counts bytes. Text literals have immutable static storage. |
-| `HashMap<V>` | A move-only inline descriptor owning heap buckets and independent UTF-8 keys. |
+| `InlineString<N>` | An inline value with room for N bytes plus an initialized length. A view borrows the original backing. |
+| `HashMap<V>` | A move-only inline descriptor owning entries, independent UTF-8 keys and any stored owners. |
 
 A storage instance has an identity unique among instances, even when an implementation reuses an address. Provenance identifies an instance and the object or subobject within it. A pointer copy or permitted view conversion preserves provenance. A slice conversion from a pointer to a heap array observes its current backing. A move of the owner preserves that backing until an operation destroys or replaces it. Taking the address of an inline binding targets that binding's storage.
 
@@ -66,10 +67,16 @@ A consuming use of a non-Copy value transfers destruction responsibility once. T
 
 The built-in ownership rules drive the current compiler. The source `Copy`, `Clone` and `Drop` traits reserve names for future integration. The planned `Clone` operation creates a separately valid value under a verified effect and failure contract. A planned custom `Drop` hook runs once on an initialized receiver with its fields live. After the hook returns, remaining initialized owned fields are destroyed and any outer heap backing is released. A hook cannot consume its own release responsibility a second time, escape a short-lived receiver, or rely on unwinding for cleanup. Field ordering and interactions with partial moves require rules before custom destruction is enabled.
 
+### Ownership inside maps
+
+Insertion transfers its argument to the operation. A successful insert hands ownership to the table. On failure the operation releases the incoming value. Either outcome ends pre-insertion aliases to the incoming owner. Key comparison or copying finishes before releasing any value that might supply those bytes. Removing an entry transfers its value and releases the key. Destruction releases all remaining entries.
+
+A text view returned by `HashMap<@String>.get` depends on that map's backing. A successful insert, a potentially mutating removal, destruction or a consuming call ends the proof. Branching directly on insertion preserves prior map views on failure. A boxed Copy lookup produces an independent value. See [map operations](STANDARD_LIBRARY.md#growable-string-key-maps).
+
 ### Refilling an owner slot
 
-A named mutable local of type `@T` or `Option<@T>` with a supported boxed
-payload may receive a named owner of the corresponding type, including
+A named mutable local with a supported owner, owning record or optional owner
+may receive a named value of the corresponding type, including
 the ordinary implicit wrapping of `@T` into `Some`. A local option also
 accepts `None`. The checker proves the local is uninitialized, moved,
 explicitly destroyed or known `None` on every path reaching the assignment.

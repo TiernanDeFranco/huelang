@@ -56,6 +56,11 @@ hue run examples/inline_capacity --out inline-capacity.exe
 hue run examples/owned_string --out owned-string.exe
 hue run examples/static_hash --out static-hash.exe
 hue run examples/hash_map --out hash-map.exe
+hue run examples/inline_string/capacity.hue --out inline-text.exe
+hue run examples/hash_map/owners.hue --out map-owners.exe
+hue run examples/hash_map/custom_allocator.hue --out map-slots.exe
+hue run examples/hash_map/inline_records.hue --out catalog.exe
+hue run examples/owning_records --out owning-records.exe
 cargo run -- query examples/reflected_writer pkg::main::encode_command
 cargo run -- check std/src/lib.hue
 cargo run -- doc std/src/lib.hue --test
