@@ -2106,42 +2106,8 @@ impl Checker<'_> {
                         }
                         continue;
                     }
-                    let can_reuse = is_read_only(condition);
-                    if can_reuse
-                        && matches!(&condition.kind,
-                            ExprKind::Binary(BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, left, right)
-                            if [left, right].iter().any(|expr|
-                                matches!(expr.kind, ExprKind::Binary(BinOp::Add | BinOp::Sub, ..))))
-                    {
-                        state.arithmetic_terms.get_or_insert_with(Vec::new);
-                    }
-                    let mut comparison = None;
-                    if let Ok(Value::Bool(known)) =
-                        self.eval_branch(&mut state, condition, &mut comparison)
-                    {
-                        branches[id].observe(known);
-                        for (truth, next) in [(true, *yes), (false, *no)] {
-                            if known.is_some_and(|value| value != truth) {
-                                continue;
-                            }
-                            let mut next_state = state.clone();
-                            if known.is_none() {
-                                next_state.feasible = false;
-                            }
-                            let possible = if !can_reuse {
-                                true
-                            } else if let Some((op, left, right)) = &comparison {
-                                assume_order(&mut next_state, *op, left, right, truth)
-                            } else {
-                                self.assume(&mut next_state, condition, truth)
-                            };
-                            if possible {
-                                queue.push_back((next, next_state));
-                            }
-                        }
-                    } else {
-                        branches[id].observe(None);
-                    }
+                    let known = self.enqueue_branch(state, condition, *yes, *no, &mut queue);
+                    branches[id].observe(known);
                 }
                 Terminator::Return(result) => {
                     if let Ok(value) = self.eval(&mut state, result) {
@@ -2170,6 +2136,78 @@ impl Checker<'_> {
     }
 }
 impl Checker<'_> {
+    /// A checked call's result exists only on the edge that evaluated it.
+    /// Split read-only conjunctions containing calls in evaluation order.
+    /// Each false edge leaves immediately with its own effects and facts.
+    /// The true edge continues with the already evaluated comparison.
+    fn enqueue_branch(
+        &mut self,
+        mut state: State,
+        mut condition: &Expr,
+        yes: usize,
+        no: usize,
+        queue: &mut VecDeque<(usize, State)>,
+    ) -> Option<bool> {
+        let can_reuse = is_read_only(condition);
+        let split = can_reuse
+            && self.stage.is_none()
+            && matches!(condition.kind, ExprKind::Binary(BinOp::And, ..))
+            && !expression_has_no_calls(condition);
+        let mut pending = Vec::new();
+        let mut known = Some(true);
+        loop {
+            if split {
+                while let ExprKind::Binary(BinOp::And, left, right) = &condition.kind {
+                    pending.push(right.as_ref());
+                    condition = left;
+                }
+            }
+            if can_reuse
+                && matches!(&condition.kind,
+                    ExprKind::Binary(BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, left, right)
+                    if [left, right].iter().any(|expr|
+                        matches!(expr.kind, ExprKind::Binary(BinOp::Add | BinOp::Sub, ..))))
+            {
+                state.arithmetic_terms.get_or_insert_with(Vec::new);
+            }
+            let mut comparison = None;
+            let Ok(Value::Bool(value)) = self.eval_branch(&mut state, condition, &mut comparison)
+            else {
+                return None;
+            };
+            if value.is_none() {
+                state.feasible = false;
+                known = None;
+            }
+            let mut possible = |path: &mut State, truth| {
+                if !can_reuse {
+                    true
+                } else if let Some((op, left, right)) = &comparison {
+                    assume_order(path, *op, left, right, truth)
+                } else {
+                    self.assume(path, condition, truth)
+                }
+            };
+            if value != Some(true) {
+                let mut failed = state.clone();
+                if possible(&mut failed, false) {
+                    queue.push_back((no, failed));
+                }
+            }
+            if value == Some(false) {
+                return Some(false);
+            }
+            if !possible(&mut state, true) {
+                return None;
+            }
+            let Some(next) = pending.pop() else {
+                queue.push_back((yes, state));
+                return known;
+            };
+            condition = next;
+        }
+    }
+
     fn local_place(&mut self, state: &State, id: usize, span: Span) -> Checked<Place> {
         if let Some(root) = local_root(state, id) {
             return Ok(Place::root(root));
@@ -3341,8 +3379,8 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
 impl Checker<'_> {
     // A call has no stable place to peek at when refining the two successors.
     // Save the actual comparison operands, never replay the call or substitute
-    // its arguments after evaluation. Lazy Boolean subexpressions keep their
-    // own conditional states and are handled by the ordinary evaluator.
+    // its arguments after evaluation. The caller preserves the state on
+    // the corresponding short-circuit edge.
     fn eval_branch(
         &mut self,
         state: &mut State,
