@@ -410,10 +410,8 @@ enum ArithmeticOperand {
 impl ArithmeticOperand {
     fn known(number: &Number) -> Option<Self> {
         match &number.symbol {
-            Some(symbol @ (Symbol::Parameter(_) | Symbol::Snapshot(_))) => {
-                Some(Self::Value(symbol.clone()))
-            }
-            _ => number.singleton().map(Self::Constant),
+            Some(symbol) => Some(Self::Value(symbol.clone())),
+            None => number.singleton().map(Self::Constant),
         }
     }
 }
@@ -464,6 +462,11 @@ impl ArithmeticKey {
 struct ArithmeticTerm {
     key: ArithmeticKey,
     result: Symbol,
+}
+
+struct SumBound {
+    limit: Number,
+    strict: bool,
 }
 
 enum ResultOrigin {
@@ -691,6 +694,111 @@ impl State {
         for bound in bounds {
             if !self.upper_bounds.contains(&bound) {
                 self.upper_bounds.push(bound);
+            }
+        }
+    }
+
+    // Every retained unsigned subtraction was checked before it was recorded.
+    // If count <= limit - start, adding start is representable in that same
+    // type. Only a strict comparison excludes the one-past-the-end index.
+    fn sum_bounds(&self, sum: &ArithmeticKey) -> Vec<SumBound> {
+        let Some(terms) = &self.arithmetic_terms else {
+            return Vec::new();
+        };
+        if sum.op != BinOp::Add || sum.ty.signed {
+            return Vec::new();
+        }
+        let number = |operand: &ArithmeticOperand| match operand {
+            ArithmeticOperand::Constant(n) => Number::exact(*n),
+            ArithmeticOperand::Value(symbol) => self
+                .narrowed(&Number {
+                    symbol: Some(symbol.clone()),
+                    ..Number::full(&sum.ty)
+                })
+                .clone(),
+        };
+        terms
+            .iter()
+            .filter_map(|term| {
+                if term.key.op != BinOp::Sub || term.key.ty != sum.ty {
+                    return None;
+                }
+                let count = if term.key.right == sum.left {
+                    number(&sum.right)
+                } else if term.key.right == sum.right {
+                    number(&sum.left)
+                } else {
+                    return None;
+                };
+                let room = number(&ArithmeticOperand::Value(term.result.clone()));
+                let strict = self.strictly_less(&count, &room);
+                (strict || self.less_or_equal(&count, &room)).then(|| SumBound {
+                    limit: number(&term.key.left),
+                    strict,
+                })
+            })
+            .collect()
+    }
+
+    // Expression checking, inferred requirements and branch refinement must
+    // agree on which intermediate operations fit. Never rearrange evaluation.
+    fn bounded_arithmetic(
+        &self,
+        op: BinOp,
+        left: &Number,
+        right: &Number,
+        ty: &Int,
+    ) -> Option<(i128, i128, Vec<SumBound>)> {
+        let (mut min, mut max) = arithmetic_range(op, left, right, ty)?;
+        let mut bounds = Vec::new();
+        if !ty.signed {
+            if op == BinOp::Sub && min < 0 && self.less_or_equal(right, left) {
+                min = 0;
+            } else if op == BinOp::Add
+                && self.arithmetic_terms.is_some()
+                && let Some(key) = ArithmeticKey::from_numbers(op, *ty, left, right)
+            {
+                bounds = self.sum_bounds(&key);
+                for bound in &bounds {
+                    max = max.min(bound.limit.max - i128::from(bound.strict));
+                }
+            }
+        }
+        Some((min, max, bounds))
+    }
+
+    fn apply_sum_bounds(
+        &mut self,
+        key: &ArithmeticKey,
+        result: &mut Number,
+        bounds: &[SumBound],
+        span: Span,
+    ) {
+        if bounds.is_empty() {
+            return;
+        }
+        let sum = result.symbol.get_or_insert_with(|| {
+            Symbol::Snapshot(self.allocate(span, Contents::Live(Value::Unit)))
+        });
+        // Either operand is a valid lower endpoint, including empty windows.
+        for operand in [&key.left, &key.right] {
+            if let ArithmeticOperand::Value(left) = operand
+                && left != sum
+            {
+                self.add_bounds([Relation {
+                    left: left.clone(),
+                    right: sum.clone(),
+                    strict: false,
+                }]);
+            }
+        }
+        for bound in bounds {
+            if let Some(right) = &bound.limit.symbol {
+                self.add_bounds([Relation {
+                    left: sum.clone(),
+                    right: right.clone(),
+                    strict: bound.strict,
+                }]);
             }
         }
     }
@@ -1980,13 +2088,6 @@ impl Checker<'_> {
                             let mut next_state = state.clone();
                             if known.is_none() {
                                 next_state.feasible = false;
-                            }
-                            if truth
-                                && can_reuse
-                                && matches!(condition.kind, ExprKind::Binary(BinOp::And, ..))
-                                && expression_has_no_calls(condition)
-                            {
-                                remember_true_conjuncts(&mut next_state, condition);
                             }
                             if !can_reuse || self.assume(&mut next_state, condition, truth) {
                                 queue.push_back((next, next_state));
@@ -3721,7 +3822,8 @@ impl Checker<'_> {
                 let left = state.narrowed(&left);
                 let right = state.narrowed(&right);
                 let (min, max) = int.limits();
-                let (lo, hi) = arithmetic_range(*op, left, right, &int)
+                let (lo, hi, _) = state
+                    .bounded_arithmetic(*op, left, right, &int)
                     .expect("add and subtract use widened bounds");
                 let result = if lo >= min && hi <= max
                     || state
@@ -4041,15 +4143,8 @@ impl Checker<'_> {
             return Err(());
         }
 
-        let range = arithmetic_range(op, left, right, int).map(|(min, max)| {
-            if op == BinOp::Sub && !int.signed && min < minimum && state.less_or_equal(right, left)
-            {
-                (minimum, max)
-            } else {
-                (min, max)
-            }
-        });
-        if let Some((min, max)) = range
+        let range = state.bounded_arithmetic(op, left, right, int);
+        if let Some((min, max, _)) = &range
             && state
                 .arithmetic_guard
                 .as_ref()
@@ -4057,14 +4152,15 @@ impl Checker<'_> {
         {
             self.prove("HUE-M007", span);
             return Ok(Number {
-                min: min.max(minimum),
-                max: max.min(maximum),
+                min: (*min).max(minimum),
+                max: (*max).min(maximum),
                 symbol: None,
             });
         }
 
-        if let Some((min, max)) = range
+        if let Some((min, max, ref bounds)) = range
             && minimum <= min
+            && min <= max
             && max <= maximum
         {
             self.prove("HUE-M007", span);
@@ -4073,23 +4169,25 @@ impl Checker<'_> {
                 max,
                 symbol: None,
             };
-            // Preserve the original identity across mathematical no-ops.
-            if let Some(operand) = identity_operand(op, left, right) {
-                result.symbol.clone_from(&operand.symbol);
-                return Ok(result);
-            }
-            let mut key = if result.singleton().is_none() && state.arithmetic_terms.is_some() {
+            let key = if state.arithmetic_terms.is_some() || op == BinOp::Sub && !int.signed {
                 ArithmeticKey::from_numbers(op, *int, left, right)
             } else {
                 None
             };
-            if let Some(existing) = key.as_ref().and_then(|key| state.arithmetic_result(key)) {
-                result.symbol = Some(existing);
-                // A call may have supplied the identity without ordering facts.
-                // Still apply the checked operands' current sign information.
-                key = None;
+            // Preserve the original identity across mathematical no-ops.
+            let identity = identity_operand(op, left, right);
+            let existing = key.as_ref().and_then(|key| state.arithmetic_result(key));
+            let reused = existing.is_some();
+            result.symbol = identity
+                .and_then(|operand| operand.symbol.clone())
+                .or(existing);
+            if let Some(key) = &key {
+                state.apply_sum_bounds(key, &mut result, bounds, span);
             }
-            // These relationships hold after representability is proven.
+            if identity.is_some() || result.singleton().is_some() {
+                return Ok(result);
+            }
+            // Even a reused identity can gain order facts on this path.
             let ordered_operand = match op {
                 BinOp::Sub if right.min >= 0 => left
                     .symbol
@@ -4120,19 +4218,21 @@ impl Checker<'_> {
                     strict,
                 }]);
             }
-            if let Some(key) = key {
+            if !reused && let Some(key) = key {
                 state.record_new_term(key, &mut result, span);
             }
             return Ok(result);
         }
-        let definitely_overflows = range.is_some_and(|(min, max)| min > maximum || max < minimum)
+        let definitely_overflows = range
+            .as_ref()
+            .is_some_and(|(min, max, _)| *min > maximum || *max < minimum)
             || (range.is_none() && left.singleton().is_some() && right.singleton().is_some());
         let mut known = format!(
             "{}; {}",
             describe_number("left operand", left),
             describe_number("right operand", right)
         );
-        if let Some((min, max)) = range
+        if let Some((min, max, _)) = range
             && min == max
         {
             known.push_str(&format!("; mathematical result = {min}"));
@@ -4649,10 +4749,10 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Binary(op, left, right) => {
-                let Some(left) = peek_number(state, left) else {
+                let Some(left) = comparison_number(state, left) else {
                     return true;
                 };
-                let Some(right) = peek_number(state, right) else {
+                let Some(right) = comparison_number(state, right) else {
                     return true;
                 };
                 assume_order(state, *op, &left, &right, truth)
@@ -6637,9 +6737,9 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
         (ExprKind::Binary(op, left, right), Type::Int(int)) => {
             let left = peek_number(state, left)?;
             let right = peek_number(state, right)?;
-            let (min, max) = arithmetic_range(*op, &left, &right, int)?;
+            let (min, max, _) = state.bounded_arithmetic(*op, &left, &right, int)?;
             let (floor, ceiling) = int.limits();
-            if min < floor || max > ceiling {
+            if min < floor || min > max || max > ceiling {
                 return None;
             }
             let symbol = identity_operand(*op, &left, &right)
@@ -6682,31 +6782,22 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
     Some(number)
 }
 
-// Both sides of a true, call-free, read-only conjunction ran. The RHS may
-// have been checked in a temporary state. Rebuild identities from the live
-// operands here, never from that state's snapshots or conditional facts.
-fn remember_true_conjuncts(state: &mut State, expr: &Expr) {
-    let ExprKind::Binary(op, left, right) = &expr.kind else {
-        return;
-    };
-    if *op == BinOp::And {
-        remember_true_conjuncts(state, left);
-        remember_true_conjuncts(state, right);
-    } else if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
-        for side in [left, right] {
-            if let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b), Type::Int(ty)) =
-                (&side.kind, &side.ty)
-                && [a, b].iter().all(|e| matches!(e.kind, ExprKind::Local(_) | ExprKind::Int(_)))
-                // peek_number independently checks the range in this state.
-                && let Some(mut number) = peek_number(state, side)
-                && number.symbol.is_none() && number.singleton().is_none()
-                && let (Some(a), Some(b)) = (peek_number(state, a), peek_number(state, b))
-                && let Some(key) = ArithmeticKey::from_numbers(*op, *ty, &a, &b)
-            {
-                state.record_new_term(key, &mut number, side.span);
-            }
-        }
+// Lazy Boolean operands may have run only in a temporary state. Rebuild
+// their checked identities in evaluation order, after assuming earlier guards.
+// Never copy a root or a conditional fact out of that temporary state.
+fn comparison_number(state: &mut State, expr: &Expr) -> Option<Number> {
+    let mut number = peek_number(state, expr)?;
+    if number.symbol.is_none()
+        && number.singleton().is_none()
+        && let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b), Type::Int(ty)) =
+            (&expr.kind, &expr.ty)
+        && expression_has_no_calls(expr)
+        && let (Some(a), Some(b)) = (peek_number(state, a), peek_number(state, b))
+        && let Some(key) = ArithmeticKey::from_numbers(*op, *ty, &a, &b)
+    {
+        state.record_new_term(key, &mut number, expr.span);
     }
+    Some(number)
 }
 
 fn assume_order(state: &mut State, op: BinOp, left: &Number, right: &Number, truth: bool) -> bool {
