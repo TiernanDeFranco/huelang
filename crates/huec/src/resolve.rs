@@ -1789,6 +1789,8 @@ impl Loader<'_> {
                 | "Initialized"
                 | "Uninitialized"
                 | "Disjoint"
+                | "SamePlace"
+                | "SameInstance"
         ) {
             self.diagnostics.push(Diagnostic::error(
                 "HUE-R009",

@@ -224,6 +224,7 @@ impl Checker<'_> {
         );
         state.roots[view].initialization = Initialization::Output;
         let pointer = Pointer {
+            instance: None,
             place: Place::root(view),
             mutable: true,
             created: arg.span,

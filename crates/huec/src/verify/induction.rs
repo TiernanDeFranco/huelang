@@ -308,6 +308,7 @@ pub(super) fn summarize(
         ) {
             return None;
         }
+        header.forget_instances(&super::Place::root(array));
         header.roots[array].stable_reads = false;
         header.reads.retain(|read| read.array != array);
     }
@@ -317,6 +318,7 @@ pub(super) fn summarize(
         max: limit.max,
         symbol: None,
     });
+    header.forget_instances(&super::Place::root(root));
     header.track_number(plan.condition.span, &mut counter);
     header.roots[root].contents = Contents::Live(counter);
     header.feasible = false;

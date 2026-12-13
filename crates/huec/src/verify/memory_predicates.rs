@@ -96,6 +96,12 @@ impl Checker<'_> {
                     None
                 }
             }
+            Predicate::SamePlace => pointer(&values[0])
+                .zip(pointer(&values[1]))
+                .and_then(|(a, b)| super::identity::same_place(state, a, b)),
+            Predicate::SameInstance => pointer(&values[0])
+                .zip(pointer(&values[1]))
+                .and_then(|(a, b)| super::identity::same_instance(state, a, b)),
             Predicate::Disjoint => {
                 let (left, right) = if operands.len() == 4 {
                     (range(0, None, 1), range(2, None, 3))
@@ -129,10 +135,15 @@ pub(super) fn describe(
     condition: &Expr,
     locals: &[Local],
 ) -> Option<(String, Vec<Related>)> {
-    let ExprKind::MemoryPredicate(_, operands) = &condition.kind else {
+    let ExprKind::MemoryPredicate(predicate, operands) = &condition.kind else {
         return None;
     };
     let mut facts = Vec::new();
+    match predicate {
+        Predicate::SameInstance => facts.push("both references must name the same current object. Replacing it or an enclosing value requires a fresh reference".into()),
+        Predicate::SamePlace => facts.push("both references must name the same live storage and exact projection".into()),
+        _ => {}
+    }
     let mut related = Vec::new();
     for arg in operands {
         let name = expression_name(arg, locals);
@@ -314,7 +325,7 @@ pub(super) fn disjoint_views(
     )
 }
 
-fn nonzero_size(ty: &Type) -> bool {
+pub(super) fn nonzero_size(ty: &Type) -> bool {
     match ty {
         Type::Int(_)
         | Type::Bool

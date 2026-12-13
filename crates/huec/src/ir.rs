@@ -476,6 +476,10 @@ pub enum MemoryPredicate {
     Initialized,
     Uninitialized,
     Disjoint,
+    /// Two safe references designate the same sized storage location.
+    SamePlace,
+    /// Two safe references designate the same live instance location.
+    SameInstance,
 }
 
 impl MemoryPredicate {
@@ -488,6 +492,8 @@ impl MemoryPredicate {
             Self::Initialized => "Initialized",
             Self::Uninitialized => "Uninitialized",
             Self::Disjoint => "Disjoint",
+            Self::SamePlace => "SamePlace",
+            Self::SameInstance => "SameInstance",
         }
     }
 }

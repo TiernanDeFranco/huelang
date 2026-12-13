@@ -72,7 +72,7 @@
     struct State { ticks: i32 }
     struct Script { state: State }
     fn read(script: &Script, state: &State) -> i32
-        req: [!Disjoint(&(*script).state, 1, state, 1)]
+        req: [SameInstance(&(*script).state, state)]
     { (*state).ticks }
 
     fn crossed() -> i32 {

@@ -18,6 +18,7 @@ mod existential;
 mod frames;
 mod ghost;
 mod growth;
+mod identity;
 mod induction;
 mod memory_predicates;
 mod permissions;
@@ -190,6 +191,8 @@ struct PresentPayload {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pointer {
+    // Proof-only token of the value occupying this place at borrow time.
+    instance: Option<usize>,
     place: Place,
     mutable: bool,
     created: Span,
@@ -392,6 +395,8 @@ struct State {
     proof_locals: Vec<(usize, usize)>,
     roots: Vec<Storage>,
     disjoint_entry_views: Option<(usize, usize)>,
+    write_alias: Option<Box<identity::Pair>>,
+    instances: Vec<(usize, Place)>,
     upper_bounds: Vec<Relation>,
     ranges: Vec<(Symbol, Number)>,
     variant_facts: variant_facts::VariantFacts,
@@ -510,6 +515,8 @@ impl State {
             proof_locals: Vec::new(),
             roots: Vec::new(),
             disjoint_entry_views: None,
+            write_alias: None,
+            instances: Vec::new(),
             upper_bounds: Vec::new(),
             ranges: Vec::new(),
             variant_facts: variant_facts::VariantFacts::default(),
@@ -988,6 +995,14 @@ impl State {
         self.upper_bounds.retain_mut(|relation| {
             remap_symbol(&mut relation.left, &remap) && remap_symbol(&mut relation.right, &remap)
         });
+        self.instances.retain_mut(|(token, place)| {
+            let (Some(next), Some(root)) = (remap[*token], remap[place.root]) else {
+                return false;
+            };
+            *token = next;
+            place.root = root;
+            true
+        });
         self.roots = self
             .roots
             .drain(..)
@@ -1034,6 +1049,7 @@ fn referenced_roots(value: &Value, output: &mut Vec<usize>) {
 
 fn referenced_pointer_roots(pointer: &Pointer, output: &mut Vec<usize>) {
     output.push(pointer.place.root);
+    output.extend(pointer.instance);
     if let Some(window) = &pointer.place.window {
         for number in [&window.start, &window.len] {
             if let Some(Symbol::Length(root) | Symbol::Snapshot(root)) = number.symbol {
@@ -1088,6 +1104,7 @@ fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
 
 fn remap_pointer(pointer: &mut Pointer, remap: &[Option<usize>]) {
     pointer.place.root = remap[pointer.place.root].unwrap();
+    pointer.instance = pointer.instance.map(|id| remap[id].unwrap());
     if let Some(window) = &mut pointer.place.window {
         for number in [&mut window.start, &mut window.len] {
             if let Some(symbol) = &mut number.symbol {
@@ -1235,10 +1252,12 @@ fn supported_pointer_parameters(signature: &Signature) -> bool {
     };
     if !first_mutable {
         return pointers.all(|(mutable, _)| !mutable)
-            || disjoint_slice_parameters(signature).is_some();
+            || disjoint_slice_parameters(signature).is_some()
+            || identity::entry_pair(signature).is_some();
     }
     if pointers.next().is_some() {
-        return disjoint_slice_parameters(signature).is_some();
+        return disjoint_slice_parameters(signature).is_some()
+            || identity::entry_pair(signature).is_some();
     }
     match first_inner {
         Type::Slice(element) | Type::Inline(element, _) => writable_scalar(element),
@@ -1880,7 +1899,7 @@ impl Checker<'_> {
         }
         if !supported_pointer_parameters(&function.signature) {
             self.unsupported(&initial, function.signature.span,
-                "A writable call supports one writable Copy view, or two Copy slices with a Disjoint precondition for their full extents.");
+                "A writable call needs one writable Copy view, two Copy slices with a Disjoint precondition for their full extents, or a SamePlace or SameInstance precondition tying a writable view to one read-only view.");
             return;
         }
         let raw = raw_entry(&function.signature);
@@ -1911,6 +1930,7 @@ impl Checker<'_> {
                     initial.roots[root].may_alias_external = true;
                     initial.roots[root].entry_parameter = std::num::NonZeroUsize::new(id + 1);
                     Value::RawPointer(Some(Pointer {
+                        instance: None,
                         place: Place::root(root),
                         mutable: *mutable,
                         created: parameter.span,
@@ -1949,6 +1969,7 @@ impl Checker<'_> {
                     initial.roots[target].may_alias_external = true;
                     initial.roots[target].entry_parameter = std::num::NonZeroUsize::new(id + 1);
                     Value::Pointer(Pointer {
+                        instance: None,
                         place: Place::root(target),
                         mutable: *mutable,
                         created: parameter.span,
@@ -2013,6 +2034,9 @@ impl Checker<'_> {
             }
         }
         initial.disjoint_entry_views = disjoint_slice_parameters(&function.signature);
+        if let Some(pair) = identity::entry_pair(&function.signature) {
+            pair.install(&mut initial);
+        }
         if !function.signature.ensures.is_empty() {
             initial.snapshot_parameters(&function.signature);
             let count = function.signature.params.len();
@@ -2600,6 +2624,7 @@ impl Checker<'_> {
                 unreachable!()
             };
             Pointer {
+                instance: None,
                 place: Place::root(root),
                 mutable: true,
                 created: base.span,
@@ -2847,6 +2872,7 @@ impl Checker<'_> {
             len: length,
         }));
         Ok(Value::Pointer(Pointer {
+            instance: None,
             place,
             mutable,
             created: expr.span,
@@ -2951,6 +2977,7 @@ impl Checker<'_> {
     ) -> Checked<()> {
         self.check_handle_local(state, &value, span)?;
         self.record_write(state, &place, span, None)?;
+        state.forget_instances(&place);
         state.track_number(span, &mut value);
         let root = place.root;
         if place.selectors.is_empty() {
@@ -3329,6 +3356,15 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
                 .collect();
             format!("{}({})", op.name(), names.join(", "))
         }
+        ExprKind::Borrow {
+            place,
+            raw: false,
+            mutable,
+        } => format!(
+            "&{}{}",
+            if *mutable { "mut " } else { "" },
+            expression_name(place, locals)
+        ),
         ExprKind::Deref(inner) => format!("*{}", expression_name(inner, locals)),
         ExprKind::Neg(inner) => format!("-{}", expression_name(inner, locals)),
         ExprKind::IntCast(inner) => format!("{}({})", expr.ty, expression_name(inner, locals)),
@@ -3338,7 +3374,11 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
         ExprKind::Field(base, field) => match &base.ty {
             Type::Record(layout) => format!(
                 "{}.{}",
-                expression_name(base, locals),
+                if matches!(base.kind, ExprKind::Deref(_)) {
+                    format!("({})", expression_name(base, locals))
+                } else {
+                    expression_name(base, locals)
+                },
                 layout.fields[*field].name
             ),
             _ => "field".into(),
@@ -3449,6 +3489,7 @@ impl Checker<'_> {
                 );
                 state.roots[root].may_alias_external = true;
                 Ok(Value::Pointer(Pointer {
+                    instance: None,
                     place: Place::root(root),
                     mutable: false,
                     created: at,
@@ -3739,6 +3780,19 @@ impl Checker<'_> {
                 place,
             } => {
                 let place_ty = &place.ty;
+                // A reborrow of the same target cannot renew a stale reference.
+                let reborrow = match &place.kind {
+                    ExprKind::Deref(base)
+                        if matches!(base.ty, Type::Ptr { .. } | Type::RawPtr { .. }) =>
+                    {
+                        Some(
+                            peek_value(state, base)
+                                .and_then(c_pointer)
+                                .and_then(|p| p.instance),
+                        )
+                    }
+                    _ => None,
+                };
                 let mut place = self.place(state, place, *mutable)?;
                 if !raw
                     && !mutable
@@ -3760,6 +3814,12 @@ impl Checker<'_> {
                     self.prove("HUE-M003", at);
                 }
                 let pointer = Pointer {
+                    instance: if *raw || matches!(place_ty, Type::Slice(_) | Type::Str | Type::CStr)
+                    {
+                        None
+                    } else {
+                        reborrow.unwrap_or_else(|| state.capture_instance(&place, at))
+                    },
                     place,
                     mutable: *mutable,
                     created: at,
@@ -5027,7 +5087,7 @@ impl Checker<'_> {
                 .any(|param| is_writable_pointer(&param.ty));
         if !supported_pointer_parameters(signature) {
             self.unsupported(state, span,
-                "A writable call supports one writable Copy view, or two Copy slices with a Disjoint precondition for their full extents.");
+                "A writable call needs one writable Copy view, two Copy slices with a Disjoint precondition for their full extents, or a SamePlace or SameInstance precondition tying a writable view to one read-only view.");
             return Err(());
         }
         if raw.is_some() && self.verified_callees.get(id) != Some(&true) {
@@ -6019,6 +6079,7 @@ impl Checker<'_> {
         ty: &Type,
         span: Span,
     ) -> Checked<()> {
+        state.forget_instances(place);
         let replacement = if let Type::Slice(element) = ty {
             match peek_place(state, place) {
                 Some(Value::Array(items)) => {
@@ -7293,6 +7354,7 @@ impl Checker<'_> {
             let place = Place::root(root);
             self.live_storage(state, &place, span, None)?;
             return Ok(Value::Pointer(Pointer {
+                instance: None,
                 place,
                 mutable: false,
                 created: span,

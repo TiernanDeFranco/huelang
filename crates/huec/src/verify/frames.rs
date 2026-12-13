@@ -16,7 +16,7 @@ impl Checker<'_> {
             return self.record_static(state, definition, true, span, callee);
         }
         let storage = &state.roots[place.root];
-        let Some(written) = access_path(state, place, self.locals) else {
+        let Some(mut written) = access_path(state, place, self.locals) else {
             if storage.may_alias_external {
                 return self.opaque_write(
                     state,
@@ -27,6 +27,9 @@ impl Checker<'_> {
             }
             return Ok(());
         };
+        if let Some(alias) = &state.write_alias {
+            alias.translate_write(&mut written);
+        }
         self.check_place_permission(state, &written, true, span, callee)?;
         let footprint = &mut self.report.write_footprint;
         if !footprint.unknown && !footprint.writes.iter().any(|prior| prior.covers(&written)) {

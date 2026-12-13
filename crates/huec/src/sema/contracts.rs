@@ -435,6 +435,8 @@ impl Lower<'_> {
                 "Initialized" => Some(Predicate::Initialized),
                 "Uninitialized" => Some(Predicate::Uninitialized),
                 "Disjoint" => Some(Predicate::Disjoint),
+                "SamePlace" => Some(Predicate::SamePlace),
+                "SameInstance" => Some(Predicate::SameInstance),
                 _ => None,
             };
             if let Some(primitive) = primitive {
@@ -623,6 +625,7 @@ impl Lower<'_> {
             | (P::Readable | P::Writable | P::Initialized | P::Uninitialized, 2) => &[0],
             (P::Disjoint, 4) => &[0, 2],
             (P::Disjoint, 6) => &[0, 3],
+            (P::SamePlace | P::SameInstance, 2) => &[0, 1],
             _ => {
                 self.error(
                     "HUE-T008",
@@ -650,6 +653,28 @@ impl Lower<'_> {
                 return error_expr(span);
             }
             values.push(value);
+        }
+        if matches!(predicate, P::SamePlace | P::SameInstance)
+            && values.iter().all(|value| value.ty != Type::Error)
+        {
+            let valid = values.iter().all(|value| {
+                let Type::Ptr { inner, .. } = &value.ty else {
+                    return false;
+                };
+                crate::layout::value(inner).is_some()
+                    && !matches!(inner.as_ref(), Type::Slice(_) | Type::Str | Type::CStr)
+            });
+            let same = matches!((&values[0].ty, &values[1].ty),
+                (Type::Ptr { inner: left, .. }, Type::Ptr { inner: right, .. })
+                    if left == right);
+            if !valid || !same {
+                self.error(
+                    "HUE-T004",
+                    "same-place predicates need two safe references to the same sized type",
+                    span,
+                );
+                return error_expr(span);
+            }
         }
         ex(K::MemoryPredicate(predicate, values), Type::Bool, span)
     }

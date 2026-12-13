@@ -53,55 +53,55 @@ needed by this catalog.
 
 ## Does this state belong to this instance?
 
-[Two scripts](script_state.hue) each contain a `State` with `ticks == 7`.
-The call must supply the instance's actual field. Testing equal ticks would
-accept the crossed call, as the [regression test](../../tests/memory_relationships.rs) demonstrates.
+[Two scripts](script_state.hue) have the same type and start with equal
+ticks. Their state fields occupy distinct storage. The generated glue
+requires a reference to the selected field's current instance.
 
 ```hue
-fn read(script: &Script, state: &State) -> i32
-    req: [!Disjoint(&(*script).state, 1, state, 1)]
-{ (*state).ticks }
+fn dispatch(script: &Script, state: &mut State)
+    req: [SameInstance(&(*script).state, state)]
+{ tick(script, state); }
 ```
 
-| Call | Checker result |
+The same contract on `tick` accepts the forwarded pair. Writing
+`(*state).ticks = 8` changes the value seen through `script`. The
+checker tracks the write through the writable argument and invalidates
+stale caller facts there. Only A's ticks change in the executable.
+
+| Call or edit | Checker result |
 | --- | --- |
-| `read(&a, &a.state)` | Pass |
-| `let saved = &a.state; read(&a, saved)` | Pass through a copied reference |
+| `dispatch(&a, &mut a.state)` | Pass |
+| `let saved = &a.state;` followed by a ticks update and `read(&a, saved)` | Pass |
 | `read(&a, &b.state)` | HUE-M009, [crossed call](identities_fail.hue#L71) |
-| `let copy = a.state; read(&a, &copy)` | HUE-M009, fresh storage |
+| `let copy = a.state; read(&a, &copy)` | HUE-M009, different storage |
+| Replace `a` or `a.state` and pass `saved` | HUE-M009, missing current instance proof |
+| Borrow `&a.state` again after replacement | Pass |
 
-Both references here cover exactly one live, nonempty, whole `State`.
-In this layout their ranges overlap only when they designate the same
-field. The runnable example names that predicate `SameState`. Overlap alone
-does not establish identity for arbitrary slices. Nor does this check track
-a logical instance across replacement of a field in the same storage.
+Use `SamePlace` for a storage-only interface. A saved reference can still
+point to that place after a whole assignment. `SameInstance` also requires
+evidence that the object there has survived since the reference was taken.
+Neither predicate adds a runtime tag or changes access rights.
+The [paired tests](../../tests/memory_relationships.rs) also cover the
+older single-object `!Disjoint` idiom, reborrows and replacement in a helper.
 
-For writes, `dispatch` takes one `&mut Script`, derives the target, checks
-the relation with `#assert` and passes that same reference to `tick`.
-Redirecting the target to a local copy fails the assertion. At runtime
-only A changes to 8. A standalone `tick(&mut State)` has no instance
-parameter against which to check a pairing.
+### Open case
 
-### Current boundary
-
-Hue rejects direct reference equality with HUE-T006. A function taking
-both `&Script` and `&mut State` hits the writable-call restriction (HUE-M090).
-Even this read-only wrapper loses the relation at the inner call (HUE-M009).
+Forwarding currently requires a whole reference parameter on at least one
+side. This wrapper still reports HUE-M009 at `get`.
 
 ```hue
-fn forward(script: &Script, state: &State) -> i32
-    req: [SameState(&(*script).state, state)]
-{ read(script, state) }
+struct Item { count: i32 }
+struct Boxed { item: Item }
+fn get(a: &Item, b: &Item) -> i32 req: [SamePlace(a, b)] { (*b).count }
+fn forward(a: &Boxed, b: &Boxed) -> i32
+    req: [SamePlace(&(*a).item, &(*b).item)]
+{ get(&(*a).item, &(*b).item) }
 ```
 
-The caller knows the concrete field. The wrapper starts with two abstract
-references and cannot reuse negated disjointness as exact identity.
-A small general extension would be a proof-only `SamePlace(p, q)` for
-same-typed, sized references. Prove it from a live storage identity and
-the same field or element path, and retain that equality across verified
-calls. Preserve each reference's own permission and invalidate stale
-paths on rebinding or storage death. Supporting a mixed writable pair
-would also require applying writes through both aliases in the checker.
+Supporting two projected paths needs a relation between subobjects.
+A general solution would track equal paths and translate reads and writes
+within their matching suffixes. Equating both parent objects would give
+unjustified facts about their other fields.
 
 ## Read the examples as pairs
 
