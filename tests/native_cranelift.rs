@@ -301,6 +301,77 @@ fn compare_native(fixture: &Fixture, expected_exit: i32) {
     }
 }
 
+const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");
+const SIMD_REFERENCE: &str = include_str!("../examples/simd_reference/main.hue");
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn scalar_simd_reference_preserves_separate_operations_in_cranelift_ir() {
+    let fixture = Fixture::new(SIMD_REFERENCE);
+    let (output, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["ir", "main.hue", "--cranelift", "--clean"],
+    );
+    assert!(output.status.success(), "{payload:#}");
+    let dump = payload["ir"].as_str().unwrap();
+    let (_, evaluate) = dump.split_once("; evaluate (hue_f").unwrap();
+    let body = evaluate.split("\n; ").next().unwrap();
+    assert!(body.contains("fmul") && body.contains("fadd"), "{body}");
+    assert!(!body.contains("fma"), "{body}");
+}
+
+#[test]
+fn scalar_simd_reference_rejects_a_length_larger_than_storage() {
+    let source = SIMD_REFERENCE.replacen("if evaluate(11)", "if evaluate(12)", 1);
+    assert_ne!(source, SIMD_REFERENCE);
+    let fixture = Fixture::new(&source);
+    let (output, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["verify", "main.hue", "--clean"],
+    );
+    assert!(!output.status.success(), "{payload:#}");
+    assert_eq!(payload["diagnostics"][0]["code"], "HUE-M009", "{payload:#}");
+}
+
+#[test]
+fn soa_reference_rejects_out_of_bounds_rows_and_incorrect_layout() {
+    for (original, replacement) in [
+        (
+            "set_row(&mut columns, 6, last)",
+            "set_row(&mut columns, 7, last)",
+        ),
+        (
+            "let unchanged = get_row(&columns, 0)",
+            "let unchanged = get_row(&columns, 7)",
+        ),
+        (
+            "offset_of::<Columns>(y) == 28",
+            "offset_of::<Columns>(y) == 4",
+        ),
+    ] {
+        assert!(SOA_REFERENCE.contains(original), "{original}");
+        let fixture = Fixture::new(&SOA_REFERENCE.replacen(original, replacement, 1));
+        let (output, payload) = fixture.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &["verify", "main.hue", "--clean"],
+        );
+        assert!(!output.status.success(), "{replacement}: {payload:#}");
+        assert_eq!(payload["diagnostics"][0]["code"], "HUE-M009", "{payload:#}");
+    }
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn soa_reference_has_equal_row_values_and_isolated_columns_on_both_backends() {
+    compare_native(&Fixture::new(SOA_REFERENCE), 0);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn scalar_simd_reference_checks_length_boundaries_and_rounding_on_both_backends() {
+    compare_native(&Fixture::new(SIMD_REFERENCE), 0);
+}
+
 #[test]
 #[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
 fn scalar_ssa_and_nonexclusive_raw_access_match_the_c_backend() {

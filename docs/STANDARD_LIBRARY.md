@@ -8,11 +8,15 @@ Standard library modules use paths relative to `std/src`. For example, `std/src/
 
 A project that refers to `std` loads the source package automatically. Inside the package, `pkg::` starts at the library root. In application code it starts at the application root. Cross-package imports use `std::` and ordinary public visibility.
 
+With the checkout or bundled library, the resolver loads the entry and follows active imports, qualified paths, aliases and their dependencies. For example, `use std::primitive::min_i32;` loads `lib.hue` and `primitive.hue`. Each loaded module is checked in full, even for calls in unused functions. Compiler-generated paths such as async task support and implicit primitive methods such as `.to_c()` and `.clone@()` can also add modules.
+
+Direct library audits still visit the whole tree. A program combining std with pattern macros also uses full discovery because expansion can assemble a path after import resolution. Replacement libraries and unrecognized installations retain full discovery because they can define implicit trait implementations in arbitrary modules.
+
 The portable compiler always uses its bundled `std/src/lib.hue`. Other builds honor an absolute `HUE_STD_PATH` override. The override accepts an entry file, a directory with `lib.hue`, or a directory with `src/lib.hue`. A directory containing both entries is ambiguous. Without an override, discovery checks `std/src/lib.hue` beside the compiler, under its parent installation directory, and under the compiler's build source root in that order. An arbitrary application directory cannot shadow the installed library.
 
-Check the library directly with `cargo run -- check std/src/lib.hue`. The frontend also checks its callable bodies and interfaces as part of a consuming project. Within a checking session, unchanged library ASTs, typed bodies and proofs can be reused. A different application in the same process can reuse verified std reports and reconstruct its interfaces from current source. The cache requires the same library paths and exact content, verification settings and allocator policy. The library must have no calls into the application. Cached spans and function IDs are rebased to the new project. New processes read and verify their own inputs. Edits to a library body, contract or dependency go through ordinary cache validation.
+Check the library directly with `cargo run -- check std/src/lib.hue`. Within a checking session, unchanged library ASTs, typed bodies and proofs can be reused. A different application in the same process can reuse verified std reports and reconstruct its interfaces from current source. The cache requires the same loaded library paths and exact content, verification settings and allocator policy. The library must have no calls into the application. Cached spans and function IDs are rebased to the new project. New processes read and verify their own inputs. Edits to a library body, contract or dependency go through ordinary cache validation.
 
-Portable std proof snapshots keep independently verified functions. Trusted OS and codec declarations and functions relying on them are checked in the new project. Native builds include standard-library C sources when they reach their foreign interfaces.
+Portable std proof snapshots keep independently verified functions. Trusted OS and codec declarations and functions relying on them are checked in the new project. C and Cranelift emit reachable Hue functions from the entry point, required exports and runtime roots. Reaching a standard-library foreign interface selects its C translation unit, which can contain several operations.
 
 To audit the entire library, run `hue verify std/src/lib.hue --json` from the matching distribution root or `cargo run -- verify std/src/lib.hue --json` in the checkout. The entry must be the same file the compiler uses for `std`. File I/O and native codec wrappers rely on foreign contracts, so the overall status is `CONDITIONAL`. Inspect `verification[].summary.assumes_foreign_contracts` to find those wrappers.
 
@@ -32,7 +36,7 @@ An application inherits these assumptions only through the std functions it call
 | `std::string` | Count the bytes in a borrowed UTF-8 string |
 | `std::ffi` | Profile-aware C scalar names, C strings, and the source-defined `CRepr` trait for C-boundary conversions. [C interoperability](FFI.md) |
 | `std::proof` | Generic, source-defined `InBounds` and `ReadablePrefix` predicates. [Proof contracts](CONTRACTS.md) |
-| `std::math` | Nominal inline `Vec2i` with verified coordinate readers |
+| `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
 | `std::clone` | Allocation-aware `Clone` with a concrete `i32` implementation, plus allocation-free `copy_at<T: Copy>` and `clone_into_i32x3` |
 | `std::collections::buffer` | Allocation-free generic `try_push`, `get`, `take` and `replace` over caller-owned optional slots |
 | `std::serialize` | Allocation-free `Serialize` trait and an i32 record derive |
@@ -61,6 +65,14 @@ fn sample() -> i32 {
 ```
 
 The planned names `std::collections::Map` and `std::path::Path` are opaque source declarations. They have no layout or operations in this phase. `std::memory::Allocator`, `std::marker::Copy` and `std::ops::Drop` are source trait identities reserved for future compiler integration. The frontend rejects custom Allocator and Drop implementations until their compiler integration is available. Built-in cleanup and source helpers that consume an owner can release storage in ordinary `fn` bodies. The source `std::syntax` module declares procedural signature types and supports the bounded record attribute evaluator.
+
+### Fixed-size math
+
+Import float vectors `Vec2`, `Vec3` and `Vec4`, or use `IVec2/3/4` and `UVec2/3/4` for signed and unsigned 32-bit integer components. The old `Vec2i` and its coordinate helpers still work unchanged; it remains a distinct legacy record. Integer vectors are storage types in this slice and gain no implicit wrapping or saturation.
+
+`Mat2`, `Mat3` and `Mat4` store rows as `r0`, `r1`, etc. `mul_vecN(m, v)` treats `v` as a column vector. `mul_matN(a, b)` computes `a Ã— b`, so for column vectors it applies `b` first. `transposeN` and `dotN` use the same dimension suffix (`N` is 2, 3 or 4). Float vectors also have component-wise `addN`, `subN` and `hadamardN` helpers. For a runnable sample, see [std_math.hue](../examples/valid/std_math.hue).
+
+These are portable, allocation-free Hue records, not compiler primitives. Their fields don't imply special SIMD alignment, a vector register representation, or a fixed C ABI.
 
 ### Structural facts, implementations and derives
 

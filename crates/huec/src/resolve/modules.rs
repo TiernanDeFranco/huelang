@@ -94,6 +94,57 @@ pub(super) struct PathRequest {
     pub span: Span,
 }
 
+// These trait methods on primitive receivers can be called without naming
+// their module once std is in scope. Check this list against the full audit.
+const PRIMITIVE_METHODS: &[(&str, &str)] = &[("clone", "clone"), ("to_c", "ffi")];
+
+#[derive(PartialEq, Eq)]
+pub(super) enum StdDiscovery {
+    Lazy,
+    Full,
+    Missing,
+}
+
+#[derive(Default)]
+pub(super) struct StdHints {
+    token: Option<Span>,
+    providers: BTreeMap<&'static str, Span>,
+}
+
+impl StdHints {
+    pub(super) fn collect(tokens: &[Token], text: &str) -> Self {
+        let mut hints = Self::default();
+        for (i, token) in tokens.iter().enumerate() {
+            if token.kind != TokenKind::Ident {
+                continue;
+            }
+            let span = token.span;
+            let name = &text[span.start..span.end];
+            if name == "std" {
+                hints.token.get_or_insert(span);
+            }
+            if i > 0
+                && tokens[i - 1].kind == TokenKind::Dot
+                && matches!(
+                    tokens.get(i + 1).map(|t| &t.kind),
+                    Some(TokenKind::LParen | TokenKind::At)
+                )
+                && let Some(&(_, provider)) =
+                    PRIMITIVE_METHODS.iter().find(|(method, _)| *method == name)
+            {
+                hints.providers.entry(provider).or_insert(span);
+            }
+        }
+        hints
+    }
+
+    pub(super) fn merge(&mut self, other: &Self) {
+        self.token = self.token.or(other.token);
+        self.providers
+            .extend(other.providers.iter().map(|(&name, &span)| (name, span)));
+    }
+}
+
 // Qualified syntax also occurs inside expressions, contracts, attributes and
 // macro templates. Cache the candidate paths alongside the parsed file.
 pub(super) fn qualified_paths(tokens: &[Token], text: &str) -> Vec<PathRequest> {
@@ -521,6 +572,7 @@ impl Loader<'_> {
     }
 
     pub(super) fn discover_standard_modules(&mut self, entry: usize) {
+        self.std_discovery = StdDiscovery::Full;
         let namespace = self.project.namespaces[&entry];
         let span = Span::new(self.project.modules[entry].file, 0, 0);
         let mut pending = vec![namespace];
@@ -661,19 +713,49 @@ impl Loader<'_> {
 
     pub(super) fn discover_paths(&mut self) {
         let mut index = self.discovered_paths;
-        while index < self.path_requests.len() {
-            let (from, request) = self.path_requests[index].clone();
-            if self.project.std_root.is_none()
-                && let Some(span) = self.std_use
-            {
-                let previous = self.project.modules.len();
-                self.load_standard_library(span);
-                if self.project.modules.len() == previous {
+        loop {
+            // Reading a module queues its own imports and qualified paths.
+            while index < self.path_requests.len() {
+                let (from, request) = self.path_requests[index].clone();
+                self.discover_path(from, &request.path, request.span, &mut Vec::new());
+                if self.std_discovery == StdDiscovery::Missing {
                     return;
                 }
+                index += 1;
             }
-            self.discover_path(from, &request.path, request.span, &mut Vec::new());
-            index += 1;
+            if self.std_discovery != StdDiscovery::Lazy {
+                break;
+            }
+            // Pattern macros can assemble paths from separate tokens after
+            // imports are frozen. A bare std name can also enable implicit
+            // methods. Only the distributed library has a known provider list.
+            let pattern = self
+                .project
+                .macros
+                .iter()
+                .any(|m| matches!(m.kind, super::MacroKind::Pattern(_)));
+            if self.project.std_root.is_none()
+                && let Some(span) = self.std_hints.token
+            {
+                let bare_name_only = !pattern && self.std_hints.providers.is_empty();
+                self.load_standard_library(span, bare_name_only);
+                if self.project.std_root.is_some() {
+                    continue;
+                }
+            }
+            let Some(entry) = self.project.std_root else {
+                break;
+            };
+            if pattern {
+                self.discover_standard_modules(entry);
+            } else if !self.std_hints.providers.is_empty() {
+                let namespace = self.project.namespaces[&entry];
+                for (name, span) in std::mem::take(&mut self.std_hints.providers) {
+                    self.ensure_child(namespace, name, span);
+                }
+            } else {
+                break;
+            }
         }
         self.discovered_paths = index;
     }
@@ -706,6 +788,13 @@ impl Loader<'_> {
         // A path can enter this routine recursively through module aliases.
         if imports.len() >= 128 {
             return None;
+        }
+        // An alias may be traversed before its own import is processed.
+        if self.project.std_root.is_none()
+            && self.std_discovery == StdDiscovery::Lazy
+            && path.first().is_some_and(|name| name == "std")
+        {
+            self.load_standard_library(span, false);
         }
         let (mut current, offset) = self.project.path_start(from, path).ok()?;
         let mut target = Target::Module(current);
@@ -757,5 +846,61 @@ impl Loader<'_> {
             }
         }
         Some(target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BTreeSet, PRIMITIVE_METHODS};
+    use crate::{diag::Sources, resolve, traits};
+
+    #[test]
+    fn full_std_audit_covers_implicit_providers_for_lazy_consumers() {
+        let mut sources = Sources::default();
+        let entry = resolve::standard_entry().unwrap();
+        let (project, errors) = resolve::load(&entry, &mut sources);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut files = BTreeSet::new();
+        let mut dirs = vec![entry.parent().unwrap().to_owned()];
+        while let Some(dir) = dirs.pop() {
+            for child in std::fs::read_dir(dir).unwrap() {
+                let child = child.unwrap();
+                if child.file_type().unwrap().is_dir() {
+                    dirs.push(child.path());
+                } else if child.path().extension().is_some_and(|ext| ext == "hue") {
+                    files.insert(child.path());
+                }
+            }
+        }
+        let loaded = sources.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(
+            files, loaded,
+            "the explicit audit must cover every std source"
+        );
+
+        let scopes = &project.scoped;
+        assert!(scopes.has_exports, "review scoped lookup for std consumers");
+        for implementation in &scopes.implementations {
+            assert_eq!(
+                implementation.module, project.traits[implementation.key.trait_id].module,
+                "review std discovery for an impl outside its trait module: {implementation:?}"
+            );
+        }
+        let mut providers = BTreeSet::new();
+        for (receiver, methods) in &scopes.dot_methods {
+            if traits::is_named_concrete(receiver) {
+                for (method, instances) in methods {
+                    for &(id, _) in instances {
+                        let module = scopes.implementations[id].module;
+                        providers.insert((method.clone(), project.module_path(module).join("::")));
+                    }
+                }
+            }
+        }
+        let expected = PRIMITIVE_METHODS
+            .iter()
+            .map(|&(method, module)| (method.to_owned(), module.to_owned()))
+            .collect();
+        assert_eq!(providers, expected);
     }
 }

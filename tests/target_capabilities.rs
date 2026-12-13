@@ -143,6 +143,46 @@ fn reached_hosted_call_reports_the_trace_and_still_works_on_hosted_targets() {
 }
 
 #[test]
+fn hosted_backends_only_reference_reached_file_operations() {
+    let fixture = Fixture::new();
+    let dead = CALL.replace("forward@() }", "if false { forward@(); } 0 }");
+    for (app, reads_file) in [(dead.as_str(), false), (CALL, true)] {
+        fixture.write(APP, app);
+        let checked = fixture.check(TargetKind::Hosted, PackageKind::Exe);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+
+        // The same std::fs translation unit implements both read and write.
+        // Check the generated callers separately from the selected C source.
+        let has_fs = |source: &native::NativeSource| {
+            source
+                .c_sources
+                .iter()
+                .any(|(path, _)| path.ends_with("fs/native.c"))
+        };
+        let c = native::emit(&checked).unwrap();
+        assert_eq!(has_fs(&c), reads_file);
+        let calls = c.units.join("\n");
+        assert_eq!(calls.contains("hue_fs_read_all_into"), reads_file);
+        assert!(!calls.contains("hue_fs_write_all_bytes"));
+
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        {
+            use object::{Object, ObjectSymbol};
+
+            let direct = native::emit_cranelift(&checked, false, false).unwrap();
+            assert_eq!(has_fs(&direct.foreign), reads_file);
+            let file = object::File::parse(direct.code.bytes.as_slice()).unwrap();
+            let imports = |name: &str| {
+                file.symbols()
+                    .any(|s| s.is_undefined() && s.name() == Ok(name))
+            };
+            assert_eq!(imports("hue_fs_read_all_into"), reads_file);
+            assert!(!imports("hue_fs_write_all_bytes"));
+        }
+    }
+}
+
+#[test]
 fn unknown_branch_is_conservative_but_literal_dead_branch_is_not_reached() {
     let fixture = Fixture::new();
     fixture.write(
