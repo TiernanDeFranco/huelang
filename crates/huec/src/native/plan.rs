@@ -314,20 +314,15 @@ pub(super) fn prepare(
             check.proven_branches(instance.template),
             strict && optimizations.storage_elision,
         );
-        // A reachable optional owner can be None on every path. Its ABI and
-        // cleanup still need the header even when no constructor is reached.
+        // Reachable owner types need their definition and cleanup even if no
+        // constructor is reached, including owners nested in records and options.
         for ty in function
             .locals
             .iter()
             .map(|local| &local.ty)
             .chain([&function.signature.ret])
         {
-            let payload = match ty {
-                Type::Option(inner) => inner.as_ref(),
-                other => other,
-            };
-            strings |= matches!(payload, Type::OwnedString);
-            maps |= matches!(payload, Type::HashMap(_));
+            owner_headers(ty, &mut strings, &mut maps);
         }
         let mut dynamic_dispatch = false;
 
@@ -353,6 +348,7 @@ pub(super) fn prepare(
                 walk_mut(root, &mut |expr| {
                     inline_value_wrapper(check, expr, &mut value_wrappers);
                     devirtualize(check, expr, None, &mut forwarders)?;
+                    owner_headers(&expr.ty, &mut strings, &mut maps);
                     let (target, mut types, requested) = match &mut expr.kind {
                         E::Call(target, _, _, types) => (target, std::mem::take(types), allocator),
                         E::FunctionRef(target) => (target, Vec::new(), ordinary_allocator),
@@ -610,6 +606,36 @@ pub(super) fn prepare(
         promoted_storage,
         shared_count_pairs_elided,
     })
+}
+
+fn owner_headers(ty: &Type, strings: &mut bool, maps: &mut bool) {
+    if *strings && *maps {
+        return;
+    }
+    match ty {
+        Type::OwnedString => *strings = true,
+        Type::HashMap(item) => {
+            *maps = true;
+            owner_headers(item, strings, maps);
+        }
+        Type::Record(record) => {
+            for field in &record.fields {
+                owner_headers(&field.ty, strings, maps);
+            }
+        }
+        Type::Function { params, ret, .. } => {
+            for ty in params.iter().chain([ret.as_ref()]) {
+                owner_headers(ty, strings, maps);
+            }
+        }
+        Type::Option(inner)
+        | Type::Owner(inner)
+        | Type::Inline(inner, _)
+        | Type::HeapArray(inner)
+        | Type::Ptr { inner, .. }
+        | Type::RawPtr { inner, .. } => owner_headers(inner, strings, maps),
+        _ => {}
+    }
 }
 
 // The verifier and method resolver have already checked every concrete call.

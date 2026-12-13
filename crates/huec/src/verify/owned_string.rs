@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     diag::Span,
-    ir::{CUSTOM_SLOT_BYTES, Expr, ExprKind, INITIAL_GROWABLE_CAPACITY, OwnedStringOp as Op, Type},
+    ir::{CUSTOM_SLOT_BYTES, Expr, INITIAL_GROWABLE_CAPACITY, OwnedStringOp as Op, Type},
 };
 
 const MAX_CAPACITY: i128 = i64::MAX as i128;
@@ -166,14 +166,11 @@ impl Checker<'_> {
 
     fn owned_string_backing(
         &mut self,
-        state: &State,
+        state: &mut State,
         owner: &Expr,
         span: Span,
     ) -> Checked<(Place, usize, Number)> {
-        let ExprKind::Local(id) = owner.kind else {
-            unreachable!("string methods require local owner bindings");
-        };
-        let binding = self.local_place(state, id, span)?;
+        let binding = self.place(state, owner, false)?;
         let Value::Owned(root) = self.inspect_place(state, &binding, &owner.ty, span)? else {
             unreachable!("an initialized string has one backing identity");
         };
@@ -213,7 +210,7 @@ impl Checker<'_> {
             "Append can grow string backing storage",
             None,
         )?;
-        let (binding, root, length) = self.owned_string_backing(&state, owner, span)?;
+        let (binding, root, length) = self.owned_string_backing(&mut state, owner, span)?;
         let suffix = self.eval(&mut state, suffix)?;
         let suffix_length = self.owned_string_input_length(&state, &suffix, span)?;
         self.live_storage(&state, &binding, span, None)?;
@@ -270,7 +267,10 @@ impl Checker<'_> {
             let new = new_backing(&mut success, length, next_capacity, span);
             success.roots[root].contents =
                 Contents::Invalid(span, "String growth may relocate the original backing");
-            success.roots[binding.root].contents = Contents::Live(Value::Owned(new));
+            // Replace the exact descriptor. Sibling fields retain their
+            // original identities and release obligations.
+            *super::peek_place_mut(&mut success, &binding)
+                .expect("live local or projected string owner") = Value::Owned(new);
         } else {
             let length = Number {
                 min: required.min,

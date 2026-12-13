@@ -1,0 +1,10 @@
+use std::string::inline::InlineString;
+
+struct Label { name: InlineString<7> }
+
+fn escaped() -> string {
+    let made: Option<InlineString<7>> = InlineString::from("é");
+    if made == None { return ""; }
+    let local = Label { name: made.inner() };
+    local.name.as_string()
+}

@@ -1,5 +1,12 @@
 //! Allocation-free fixed-capacity UTF-8 storage.
 
+/// Up to N UTF-8 bytes in place, for N from 1 to 4096.
+/// Use `InlineString<N>::from(text)` or `InlineString<N>::from_bytes(bytes)`.
+/// When the result supplies the capacity, use `InlineString::from(text)` or
+/// `InlineString::from_bytes(bytes)`. Construction returns `None` on overflow
+/// or invalid UTF-8. `as_string()` borrows the initialized bytes.
+export struct InlineString<; N> {}
+
 /// Up to 32 bytes in place. Use inline_string_32 for checked bytes
 /// or inline_string_32_from for a string view. Both fail on overflow.
 #inline_string[inline_string_32]

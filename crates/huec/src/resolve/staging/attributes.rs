@@ -14,10 +14,12 @@ use crate::{
 use super::super::{SimdAdd, StandardItem};
 use super::{
     ExpansionRecord, Loader, MAX_INVOCATIONS, MAX_PROJECT_OUTPUT, MacroKind, Project, Target,
+    generated_source_bytes,
 };
 
 mod inline_string;
 mod static_map;
+pub(in crate::resolve) use inline_string::specialize_inline_strings;
 
 // Gate the first lowering on a small, exact grammar. The ordinary Hue body
 // still runs through type checking and the verifier before either backend.
@@ -221,8 +223,8 @@ fn simd_extent(function: &syntax::Function) -> Option<u32> {
 
 pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
     let mut types = None;
-    let mut bytes = 0;
-    let mut count = 0;
+    let mut bytes = generated_source_bytes(&loader.project.expansions, loader.sources);
+    let mut count = loader.project.expansions.len();
     for (module, record, attr) in std::mem::take(&mut loader.attributes) {
         if attr.path.as_slice() == ["inline_string"] {
             count += 1;
@@ -452,6 +454,7 @@ enum GeneratedItem {
     Soa(String),
     StaticMap,
     InlineString,
+    InlineStringSpecialization,
 }
 
 fn install(
@@ -504,9 +507,9 @@ fn install(
     let (tokens, mut diagnostics) = syntax::lex(file, text);
     loader.project.lex_time += start.elapsed();
     let start = std::time::Instant::now();
-    let (mut body, errors, staging) = syntax::parse_tokens_with_staging(&tokens, text);
-    diagnostics.extend(errors);
-    loader.needs_staging |= staging;
+    let mut parsed = syntax::parse_declarations(&tokens, text, None);
+    diagnostics.extend(parsed.errors);
+    loader.needs_staging |= parsed.has_staging;
     loader.project.parse_time += start.elapsed();
     loader.project.expansions.push(ExpansionRecord {
         name,
@@ -518,7 +521,7 @@ fn install(
         loader.diagnostics.extend(diagnostics);
         return;
     }
-    let valid = match (kind, body.items.as_mut_slice()) {
+    let valid = match (kind, parsed.body.items.as_mut_slice()) {
         (GeneratedItem::Function(expected), [item]) => matches!(&item.kind,
                 ItemKind::Function(function) if function.name == expected
                     && function.foreign.is_none()),
@@ -528,6 +531,13 @@ fn install(
         }
         (GeneratedItem::InlineString, [methods, copy, bytes, text]) => {
             matches!(methods.kind, ItemKind::InherentImpl(_))
+                && matches!(copy.kind, ItemKind::Function(_))
+                && matches!(bytes.kind, ItemKind::Function(_))
+                && matches!(text.kind, ItemKind::Function(_))
+        }
+        (GeneratedItem::InlineStringSpecialization, [record, methods, copy, bytes, text]) => {
+            matches!(record.kind, ItemKind::Struct(_))
+                && matches!(methods.kind, ItemKind::InherentImpl(_))
                 && matches!(copy.kind, ItemKind::Function(_))
                 && matches!(bytes.kind, ItemKind::Function(_))
                 && matches!(text.kind, ItemKind::Function(_))
@@ -553,7 +563,13 @@ fn install(
             .into_iter()
             .map(|path| (module, path)),
     );
-    loader.discover(module, body);
+    loader.capacity_uses.extend(
+        parsed
+            .capacity_uses
+            .into_iter()
+            .map(|use_site| (module, use_site)),
+    );
+    loader.discover(module, parsed.body);
 }
 
 fn generate_soa(

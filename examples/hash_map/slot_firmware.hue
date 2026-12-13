@@ -1,0 +1,38 @@
+#target[freestanding]
+#allocator[slots]
+
+use std::collections::HashMap;
+use std::string::String;
+
+fn slots(bytes: u64, alignment: u64, occupied: u64) -> u64 {
+    if bytes > 64 || alignment > 8 { return 64; }
+    if occupied.bit_and(1) == 0 { return 0; }
+    if occupied.bit_and(2) == 0 { return 1; }
+    if occupied.bit_and(4) == 0 { return 2; }
+    64
+}
+
+#static_map[i32, ("ready", 5)]
+struct Codes { marker: bool }
+
+@fn main() -> i32 {
+    let codes = Codes { marker: false };
+    let result = codes.to_hash_map@();
+    if result == None { return 6; }
+    let copied = result.inner();
+    if (copied.get("ready") ?? 0) != 5 { return 7; }
+    ~copied;
+
+    let mut labels: HashMap<@String> = HashMap::new();
+    let made = String::from@("ready");
+    if made == None { return 1; }
+    if !labels.try_insert@("status", made.inner()) { return 2; }
+    let state = labels.get("status") ?? "";
+    if state.len() != 5 || state.bytes()[0] != 114 { return 3; }
+    let removed = labels.remove("status");
+    if removed == None { return 4; }
+    let owned = removed.inner();
+    ~labels;
+    if owned.len() != 5 { return 5; }
+    0
+}

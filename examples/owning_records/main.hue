@@ -1,0 +1,63 @@
+use std::collections::HashMap;
+use std::string::String;
+use std::string::inline::InlineString32;
+use std::string::inline::inline_string_32_from;
+
+struct Details {
+    title: InlineString32,
+    note: @String,
+    extra: Option<@String>,
+    token: @i32,
+}
+
+struct Job {
+    details: Details,
+    table: HashMap<i32>,
+    revision: i32,
+}
+
+@fn create(enabled: bool) -> Option<Job> {
+    if !enabled { return None; }
+    let title = inline_string_32_from("é");
+    let note = String::from@("a\0é");
+    let token = try_alloc@(27);
+    if title == None || note == None || token == None { return None; }
+    let mut table: HashMap<i32> = HashMap::new();
+    if !table.try_insert@("answer", 42) { return None; }
+    Option::Some(Job {
+        details: Details {
+            title: title.inner(),
+            note: note.inner(),
+            extra: None,
+            token: token.inner(),
+        },
+        table: table,
+        revision: 1,
+    })
+}
+
+fn revise(job: Job) -> Job {
+    let mut job = job;
+    job.revision = 2;
+    job
+}
+
+@fn main() -> i32 {
+    if create@(false) != None { return 1; }
+    let optional = create@(true);
+    if optional == None { return 2; }
+    let mut row = optional.inner();
+    let title = row.details.title.as_string();
+    if title.len() != 2 { return 3; }
+
+    // Move the whole record, then refill the vacant binding.
+    let moved = row;
+    row = moved;
+    let row = revise(row);
+    if row.revision != 2 || *row.details.token != 27 { return 4; }
+    if row.details.extra != None { return 5; }
+    if row.details.note.as_string().len() != 4 { return 6; }
+    if (row.table.get("answer") ?? 0) != 42 { return 7; }
+    ~row;
+    0
+}

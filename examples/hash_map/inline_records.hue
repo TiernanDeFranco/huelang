@@ -1,0 +1,33 @@
+use std::collections::HashMap;
+use std::string::String;
+use std::string::inline::InlineString;
+
+struct Label { key: InlineString<8>, name: @String }
+struct Catalog { label: Label, values: HashMap<@String> }
+
+fn transfer(catalog: Catalog) -> Catalog { catalog }
+
+@fn main() -> i32 {
+    let code: Option<InlineString<8>> = InlineString::from("cat\0🐈");
+    let name = String::from@("Sage");
+    if code == None || name == None { return 1; }
+    let label = Label { key: code.inner(), name: name.inner() };
+    let values: HashMap<@String> = HashMap::new();
+    let mut catalog = Catalog { label: label, values: values };
+    let key = catalog.label.key.as_string();
+    if !catalog.label.name.try_append@("!") { return 2; }
+    if catalog.label.name.len() != 5 || key.len() != 8 { return 3; }
+    let copy = String::from@(catalog.label.name.as_string());
+    if copy == None { return 4; }
+    if !catalog.values.try_insert@(key, copy.inner()) { return 5; }
+    let mut moved = transfer(catalog);
+    let id = moved.label.key.as_string();
+    let view = moved.values.get(id) ?? "";
+    if view.len() != 5 || view.bytes()[4] != 33 { return 6; }
+    let removed = moved.values.remove(id);
+    if removed == None { return 7; }
+    let text = removed.inner();
+    ~moved;
+    if text.len() != 5 || text.as_string().bytes()[0] != 83 { return 8; }
+    0
+}

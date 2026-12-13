@@ -913,13 +913,16 @@ fn record_type(
         crate::layout::sum(&fields)
     } else if fields.iter().all(|field| {
         field.ty.is_copy()
+            || field.ty.needs_drop()
             || scheduled_task && matches!(&field.ty, Type::Record(child) if child.scheduled_task)
     }) {
         crate::layout::record(&fields, u64::from(declaration.minimum_align.unwrap_or(1)))
     } else {
         None
     };
-    if declaration.minimum_align.is_some() && private_layout.is_none() {
+    if declaration.minimum_align.is_some()
+        && (private_layout.is_none() || fields.iter().any(|field| field.ty.needs_drop()))
+    {
         errors.push(Diagnostic::error(
             "HUE-T044",
             "Explicit alignment needs a concrete Copy record with native layout",
@@ -1918,6 +1921,9 @@ fn type_in_context(
                         ),
                         Some(TypeDependency::Standard(StandardItem::String)) => (
                             "HUE-T015", "String requires the owning storage form @String".into(),
+                        ),
+                        Some(TypeDependency::Standard(StandardItem::InlineString)) => (
+                            "HUE-T015", "InlineString needs a byte capacity, such as InlineString<32>".into(),
                         ),
                         Some(_) => ("HUE-T015", format!("std type '{}' has no implementation in this frontend", path.join("::"))),
                         None => ("HUE-T001", format!("unknown type '{}'", path.join("::"))),
@@ -4120,7 +4126,10 @@ impl<'a> Lower<'a> {
         if ty == Type::Error {
             return error_expr(span);
         }
-        let Some(layout) = crate::layout::value(&ty) else {
+        // Compiler-owned representations do not expose a source-level layout.
+        let Some(layout) = crate::layout::value(&ty)
+            .filter(|_| !ty.needs_drop() || matches!(ty, Type::TraitOwner(_)))
+        else {
             let mut diagnostic = Diagnostic::error(
                 "HUE-T044",
                 format!("'{ty}' has no concrete native data layout"),
@@ -5338,6 +5347,42 @@ impl<'a> Lower<'a> {
                 TypeDependency::Standard(StandardItem::String),
             );
             return self.owned_string_constructor(last, args, marker, span);
+        }
+        if let Some((method, family)) = path.split_last()
+            && self.project.lookup_standard(module, family) == Some(StandardItem::InlineString)
+        {
+            if !matches!(method.as_str(), "from" | "from_bytes") {
+                self.error(
+                    "HUE-T002",
+                    format!("InlineString has no constructor '{method}'"),
+                    span,
+                );
+                return error_expr(span);
+            }
+            let capacity = match expected {
+                Some(Type::Record(record)) => self.project.inline_string_capacity(record),
+                Some(Type::Error) => return error_expr(span),
+                _ => None,
+            };
+            let Some(capacity) = capacity else {
+                self.error(
+                    "HUE-T015",
+                    "give the result a type such as Option<InlineString<32>> or use InlineString<32>::from(...) to specify the capacity",
+                    span,
+                );
+                return error_expr(span);
+            };
+            let mut selected = family.to_vec();
+            selected.extend([format!("<{capacity}>"), method.clone()]);
+            let id = match self.project.lookup_function(module, &selected) {
+                Ok(id) => id,
+                Err(message) => {
+                    self.error("HUE-T002", message, span);
+                    return error_expr(span);
+                }
+            };
+            self.callees.insert(selected, id);
+            return self.direct_call(id, args, marker, span);
         }
         if let Some((last, family)) = path.split_last()
             && last == "new"

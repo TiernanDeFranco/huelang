@@ -825,6 +825,7 @@ fn inline_string_native_matches_utf8_reference_at_encoding_boundaries() {
 
 const STATIC_HASH: &str = include_str!("../examples/static_hash/main.hue");
 const INLINE_CAPACITY: &str = include_str!("../examples/inline_capacity/main.hue");
+const INLINE_GENERIC: &str = include_str!("../examples/inline_string/capacity.hue");
 const TEXT_VIEWS: &str = include_str!("../examples/text_views/main.hue");
 
 #[test]
@@ -832,6 +833,7 @@ fn text_and_static_lookup_emit_without_heap_or_foreign_units() {
     for source in [
         TEXT_VIEWS,
         INLINE_CAPACITY,
+        INLINE_GENERIC,
         INLINE_STRING,
         STATIC_MAP,
         STATIC_HASH,
@@ -861,10 +863,39 @@ fn text_and_static_lookup_emit_without_heap_or_foreign_units() {
 }
 
 #[test]
+fn inline_string_capacity_is_visible_in_symbols() {
+    let fixture = Fixture::new(INLINE_GENERIC);
+    let (status, doc) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["symbols", "main.hue", "--clean"],
+    );
+    assert!(status.status.success(), "{doc:#}");
+    let symbols = doc["symbols"].as_array().unwrap();
+    let text = "std::string::inline::InlineString<7>";
+    assert!(
+        symbols
+            .iter()
+            .any(|item| item["kind"] == "record" && item["name"] == text)
+    );
+    assert!(symbols.iter().any(|item| item["fields"][0]["type"] == text));
+}
+
+#[test]
 fn inline_capacity_is_checked_and_stack_views_cannot_escape() {
     for n in [1, 31, 65, 4096] {
         let fixture = Fixture::new(&format!(
             "#inline_string[make] struct Label {{ bytes: [u8; {n}], used: usize }} fn main() {{ let label = make_from(\"x\"); }}"
+        ));
+        let check = Session::one_shot().check(&fixture.0, Settings::default());
+        assert!(
+            check.diagnostics.is_empty(),
+            "{n}: {:#?}",
+            check.diagnostics
+        );
+    }
+    for n in [1, 31, 65, 4096] {
+        let fixture = Fixture::new(&format!(
+            "use std::string::inline::InlineString as Text; fn main() {{ let label: Option<Text<{n}>> = Text::from(\"x\"); }}"
         ));
         let check = Session::one_shot().check(&fixture.0, Settings::default());
         assert!(
@@ -883,6 +914,23 @@ fn inline_capacity_is_checked_and_stack_views_cannot_escape() {
         (
             include_str!("../examples/inline_string/escaping_view_fail.hue").to_string(),
             "HUE-M004",
+        ),
+        (
+            include_str!("../examples/inline_string/capacity_escape_fail.hue").to_string(),
+            "HUE-M004",
+        ),
+        (INLINE_GENERIC.replace("InlineString<7>", "InlineString<0>"), "HUE-T016"),
+        (INLINE_GENERIC.replace("InlineString<7>", "InlineString<4097>"), "HUE-T016"),
+        (
+            INLINE_GENERIC.replace("InlineString<7>> =", "InlineString<8>> ="),
+            "HUE-T004",
+        ),
+        (
+            INLINE_GENERIC.replace(
+                "label.selected = true;",
+                "let next = InlineString<7>::from(\"x\"); if next == None { return 11; } label.name = next.inner();",
+            ),
+            "HUE-M003",
         ),
     ] {
         let fixture = Fixture::new(&source);
@@ -918,9 +966,14 @@ fn text_and_maps_native_matrix() {
         TEXT_VIEWS,
         STATIC_HASH,
         INLINE_CAPACITY,
+        INLINE_GENERIC,
         include_str!("../examples/owned_string/main.hue"),
         include_str!("../examples/owned_string/custom_allocator.hue"),
         include_str!("../examples/hash_map/main.hue"),
+        include_str!("../examples/hash_map/custom_allocator.hue"),
+        include_str!("../examples/hash_map/owners.hue"),
+        include_str!("../examples/hash_map/inline_records.hue"),
+        include_str!("../examples/owning_records/main.hue"),
     ] {
         compare_native(&Fixture::new(source), 0);
     }

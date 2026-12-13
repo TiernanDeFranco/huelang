@@ -1,10 +1,86 @@
 //! Specialize the std inline storage algorithm to the declared byte extent.
 //! Generated Hue goes through normal privacy, type, bounds and lifetime checks.
 use super::{
-    Diagnostic, Expansion, Loader, Span, TokenKind, TokenTree, TypeKind, Visibility,
-    empty_expansion, error, syntax,
+    Diagnostic, Expansion, GeneratedItem, Loader, MAX_INVOCATIONS, Span, StandardItem, Target,
+    TokenKind, TokenTree, TypeKind, Visibility, empty_expansion, error, generated_source_bytes,
+    install, syntax,
 };
-use std::fmt::Write;
+use crate::resolve::inline_string::{CAPACITIES, Instance, record_name};
+use std::{collections::BTreeMap, fmt::Write};
+
+pub(in crate::resolve) fn specialize_inline_strings(loader: &mut Loader<'_>) {
+    if loader.capacity_uses.is_empty() || !loader.diagnostics.is_empty() {
+        return;
+    }
+    let mut pending = BTreeMap::new();
+    for (caller, site) in std::mem::take(&mut loader.capacity_uses) {
+        if CAPACITIES.contains(&site.capacity)
+            && !loader.project.inline_strings.contains_key(&site.capacity)
+            && let Ok((Target::Standard(StandardItem::InlineString, owner), _)) =
+                loader.project.lookup(caller, &site.path)
+        {
+            pending.entry(site.capacity).or_insert((owner, site.span));
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let mut bytes = generated_source_bytes(&loader.project.expansions, loader.sources);
+    for (capacity, (module, invocation)) in pending {
+        if loader.project.expansions.len() >= MAX_INVOCATIONS {
+            loader.diagnostics.push(Diagnostic::error(
+                "HUE-X006",
+                "too many generated declarations",
+                invocation,
+            ));
+            break;
+        }
+        let definition = loader
+            .project
+            .standard_records
+            .iter()
+            .find(|entry| entry.module == module && entry.declaration.name == "InlineString")
+            .expect("registered InlineString template")
+            .span;
+        let name = record_name(capacity);
+        let ctor = format!("hue_inline_string_{capacity}_bytes");
+        let mut out = empty_expansion();
+        writeln!(
+            out.text,
+            "export struct {name} {{ bytes: [u8; {capacity}], used: usize }}"
+        )
+        .unwrap();
+        write_implementation(&mut out, &name, capacity, &ctor, "export ");
+        install(
+            loader,
+            module,
+            None,
+            invocation,
+            definition,
+            format!("InlineString<{capacity}>"),
+            &out,
+            GeneratedItem::InlineStringSpecialization,
+            &mut bytes,
+        );
+
+        let project = &mut loader.project;
+        let (Ok(record), Ok(from_bytes), Ok(from)) = (
+            project.lookup_record(module, &["self".into(), name]),
+            project.lookup_function(module, &["self".into(), ctor.clone()]),
+            project.lookup_function(module, &["self".into(), format!("{ctor}_from")]),
+        ) else {
+            continue; // Installation reported its parse, budget or binding error.
+        };
+        project.inline_strings.insert(
+            capacity,
+            Instance {
+                record,
+                from_bytes,
+                from,
+            },
+        );
+    }
+}
 
 pub(super) fn generate(
     loader: &Loader<'_>,
@@ -56,7 +132,7 @@ pub(super) fn generate(
         return Err(shape_error());
     }
     // Bound emitted literal size before creating the zero initializer.
-    if !(1..=4096).contains(n) {
+    if !CAPACITIES.contains(n) {
         return Err(Box::new(error(
             bytes.span,
             "#inline_string supports 1 to 4096 bytes",
@@ -68,8 +144,13 @@ pub(super) fn generate(
         Visibility::Private => "",
     };
     let name = &decl.name;
-    let zeroes = "0,".repeat(*n);
     let mut out = empty_expansion();
+    write_implementation(&mut out, name, *n, ctor, access);
+    Ok((out, record.span))
+}
+
+fn write_implementation(out: &mut Expansion, name: &str, n: usize, ctor: &str, access: &str) {
+    let zeroes = "0,".repeat(n);
     write!(
         out.text,
         r#"impl self::{name} {{
@@ -110,5 +191,4 @@ fn {ctor}__copy(dst: &mut [u8], src: &[u8])
 "#
     )
     .unwrap();
-    Ok((out, record.span))
 }

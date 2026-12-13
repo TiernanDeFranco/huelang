@@ -177,7 +177,9 @@ pub(super) fn generate(
         "{visibility}fn get(&self, key: string) -> Option<{ty}> {{ self.get_bytes(key.bytes()) }}"
     )
     .unwrap();
-    if loader.project.target == crate::resolve::TargetKind::Hosted {
+    if loader.project.target == crate::resolve::TargetKind::Hosted
+        || loader.project.slot_provider().is_some()
+    {
         conversion::emit(&mut out, visibility, &ty, source, &pairs);
     }
     out.text.push_str("}\n");

@@ -85,7 +85,7 @@ impl Lower<'_> {
                 return error_expr(span);
             }
         };
-        if !matches!(receiver.kind, K::Local(_)) {
+        if !receiver.local_field_path() {
             self.error(
                 "HUE-T005",
                 "bind the @String owner before borrowing it",
@@ -109,10 +109,10 @@ impl Lower<'_> {
             self.error("HUE-T012", "try_append@ is a runtime operation", span);
             return error_expr(span);
         }
-        if !matches!(receiver.kind, K::Local(_)) || !self.writable(&receiver) {
+        if !receiver.local_field_path() || !self.writable(&receiver) {
             self.error(
                 "HUE-T005",
-                "try_append requires a named mutable @String",
+                "try_append requires a mutable @String local or field",
                 receiver.span,
             );
             return error_expr(span);

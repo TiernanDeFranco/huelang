@@ -623,8 +623,25 @@ impl Body<'_, '_> {
     }
 
     fn clear_owner(&mut self, place: Place, ty: &Type, span: Span) -> Result<(), Diagnostic> {
+        if let Type::Record(record) = ty {
+            let base = self.address(place, span)?;
+            for (index, field) in record.fields.iter().enumerate() {
+                if field.ty.needs_drop() {
+                    let offset = layout::field_offset(ty, index, span)?;
+                    let address = self.offset(base, offset);
+                    self.clear_owner(Place::Address(address), &field.ty, span)?;
+                }
+            }
+            return Ok(());
+        }
+        if super::tagged_owner(ty) {
+            let address = self.address(place, span)?;
+            let absent = self.builder.ins().iconst(types::I8, 0);
+            self.store(absent, address, 0);
+            return Ok(());
+        }
         let null = self.builder.ins().iconst(types::I64, 0);
-        if super::aggregate_owner(ty) {
+        if matches!(ty, Type::OwnedString | Type::HashMap(_)) {
             let address = self.address(place, span)?;
             for offset in (0..layout(ty, span)?.size).step_by(8) {
                 self.store(null, address, offset as i32);
@@ -646,20 +663,30 @@ impl Body<'_, '_> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let pointer = match (ty, value) {
-            (Type::Option(payload), NativeValue::Aggregate(address))
-                if super::header_owner(payload) =>
-            {
+            (Type::Option(payload), NativeValue::Aggregate(address)) if super::tagged_owner(ty) => {
                 let present = self.load(types::I8, address, 0);
                 let release = self.builder.create_block();
                 let done = self.builder.create_block();
                 self.builder.ins().brif(present, release, &[], done, &[]);
                 self.builder.switch_to_block(release);
                 self.builder.seal_block(release);
-                let data = self.offset(address, 8);
-                self.drop_owned_value(NativeValue::Aggregate(data), payload, span)?;
+                let data = self.offset(address, layout::payload_offset(payload, span)?);
+                let value = self.read(Place::Address(data), payload, span)?;
+                self.drop_owned_value(value, payload, span)?;
                 self.builder.ins().jump(done, &[]);
                 self.builder.switch_to_block(done);
                 self.builder.seal_block(done);
+                return Ok(());
+            }
+            (Type::Record(record), NativeValue::Aggregate(base)) => {
+                for (index, field) in record.fields.iter().enumerate().rev() {
+                    if field.ty.needs_drop() {
+                        let offset = layout::field_offset(ty, index, span)?;
+                        let address = self.offset(base, offset);
+                        let value = self.read(Place::Address(address), &field.ty, span)?;
+                        self.drop_owned_value(value, &field.ty, span)?;
+                    }
+                }
                 return Ok(());
             }
             (Type::OwnedString, NativeValue::Aggregate(address)) => {
@@ -1637,7 +1664,7 @@ impl Body<'_, '_> {
                 Ok(NativeValue::Scalar(result))
             }
             BinOp::Eq | BinOp::Ne
-                if super::optional_header(&left.ty)
+                if super::tagged_owner(&left.ty)
                     && (matches!(left.kind, E::None) || matches!(right.kind, E::None)) =>
             {
                 let option = if matches!(left.kind, E::None) {
@@ -1645,7 +1672,7 @@ impl Body<'_, '_> {
                 } else {
                     left
                 };
-                let named = matches!(option.kind, E::Local(_));
+                let named = super::projected_place(option);
                 let address = if named {
                     let place = self.place(option)?;
                     self.address(place, option.span)?
@@ -1677,10 +1704,7 @@ impl Body<'_, '_> {
                 } else {
                     left
                 };
-                let named = matches!(
-                    option.kind,
-                    E::Local(_) | E::Deref(_) | E::Index(_, _) | E::Field(..)
-                );
+                let named = super::projected_place(option);
                 let pointer = if named {
                     let place = self.place(option)?;
                     self.read(place, &option.ty, option.span)?

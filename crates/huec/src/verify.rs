@@ -1284,6 +1284,18 @@ fn can_transfer_owner(ty: &Type) -> bool {
     if ty.optional_boxed_payload().is_some() {
         return true;
     }
+    if let Type::Record(record) = ty
+        && ty.needs_drop()
+        && record.native_layout().is_some()
+        && record.enum_payloads.is_none()
+    {
+        return record.fields.iter().all(|field| {
+            can_transfer_owner(&field.ty) || field.ty.is_copy() && unknown(&field.ty).is_some()
+        });
+    }
+    if let Type::Option(payload) = ty {
+        return can_transfer_owner(payload) && crate::layout::value(ty).is_some();
+    }
     let Type::Owner(inner) = ty else {
         return false;
     };
@@ -1311,27 +1323,49 @@ fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
         let value = boundary_value(state, inner, span)?;
         return Some(Value::Owned(state.heap(span, value)));
     }
+    if ty.needs_drop() && can_transfer_owner(ty) {
+        match ty {
+            Type::Record(record) => {
+                let fields = record
+                    .fields
+                    .iter()
+                    .map(|field| boundary_value(state, &field.ty, span))
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(Value::Record(fields));
+            }
+            Type::Option(payload) => {
+                let value = boundary_value(state, payload, span)?;
+                return Some(Value::Maybe(Some(Box::new(PresentPayload {
+                    value,
+                    bounds: Vec::new(),
+                }))));
+            }
+            _ => {}
+        }
+    }
     unknown(ty)
 }
 
 fn owned_roots(state: &State, value: &Value, roots: &mut Vec<usize>) -> bool {
-    let mut current = match value {
-        Value::Some(payload) => payload,
-        Value::Maybe(Some(payload)) => &payload.value,
-        _ => value,
-    };
-    while let Value::Owned(id) = current {
-        let storage = &state.roots[*id];
-        let Contents::Live(inner) = &storage.contents else {
-            return false;
-        };
-        if !storage.heap || roots.contains(id) {
-            return false;
+    match value {
+        Value::Owned(id) => {
+            let storage = &state.roots[*id];
+            let Contents::Live(inner) = &storage.contents else {
+                return false;
+            };
+            if !storage.heap || roots.contains(id) {
+                return false;
+            }
+            roots.push(*id);
+            owned_roots(state, inner, roots)
         }
-        roots.push(*id);
-        current = inner;
+        Value::Record(fields) | Value::Array(fields) => {
+            fields.iter().all(|field| owned_roots(state, field, roots))
+        }
+        Value::Some(payload) => owned_roots(state, payload, roots),
+        Value::Maybe(Some(payload)) => owned_roots(state, &payload.value, roots),
+        _ => true,
     }
-    true
 }
 
 fn maybe_owner(root: usize) -> Value {
@@ -1908,7 +1942,7 @@ impl Checker<'_> {
                         number.symbol = Some(Symbol::Parameter(id));
                         Value::Int(number)
                     }
-                    Some(value @ Value::Owned(_)) => {
+                    Some(value) if can_transfer_owner(ty) => {
                         let mut owned = Vec::new();
                         owned_roots(&initial, &value, &mut owned);
                         for root in owned {
@@ -2044,6 +2078,9 @@ impl Checker<'_> {
                             }
                             growth::Growth::Append(owner, suffix) => {
                                 self.try_append_string(state, owner, suffix, condition.span)
+                            }
+                            growth::Growth::MapInsert(arguments) => {
+                                self.try_insert_hash_map(state, arguments, condition.span)
                             }
                         };
                         match paths {
@@ -4608,9 +4645,12 @@ fn is_read_only(expr: &Expr) -> bool {
                 }
         }
         ExprKind::Slots(crate::ir::SlotOp::Capacity | crate::ir::SlotOp::Get, args)
-        | ExprKind::HashMap(crate::ir::HashMapOp::Len | crate::ir::HashMapOp::Get, args) => {
-            is_read_only_place(&args[0]) && args[1..].iter().all(is_read_only)
-        }
+        | ExprKind::HashMap(
+            crate::ir::HashMapOp::Len
+            | crate::ir::HashMapOp::Get
+            | crate::ir::HashMapOp::ContainsKey,
+            args,
+        ) => is_read_only_place(&args[0]) && args[1..].iter().all(is_read_only),
         ExprKind::Array(items) | ExprKind::MemoryPredicate(_, items) => {
             items.iter().all(is_read_only)
         }
@@ -4823,16 +4863,22 @@ impl Checker<'_> {
             Value::Maybe(payload) => {
                 let payload = payload.take();
                 let replacement = if absent {
-                    if let Some(payload) = payload
-                        && let Value::Owned(heap) | Value::Shared(heap) = payload.value
-                    {
-                        // The absent path owns no object. The hypothetical
-                        // identity is removed without recording a free effect.
-                        state.roots[heap].contents = Contents::Invalid(
-                            option.span,
-                            "Allocation did not succeed on this path",
-                        );
-                        state.roots[heap].shared = None;
+                    if let Some(payload) = payload {
+                        let mut absent_roots = Vec::new();
+                        if let Value::Shared(heap) = payload.value {
+                            absent_roots.push(heap);
+                        } else {
+                            owned_roots(state, &payload.value, &mut absent_roots);
+                        }
+                        // The absent path owns no object. Remove each hypothetical
+                        // identity without recording a free effect.
+                        for root in absent_roots {
+                            state.roots[root].contents = Contents::Invalid(
+                                option.span,
+                                "Allocation did not succeed on this path",
+                            );
+                            state.roots[root].shared = None;
+                        }
                     }
                     Value::None
                 } else {
@@ -6823,6 +6869,15 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
                     state.arithmetic_result(&key)
                 });
             Number { min, max, symbol }
+        }
+        (ExprKind::OwnedString(crate::ir::OwnedStringOp::Len, args), _) => {
+            let Value::Owned(root) = peek_value(state, args.first()?)? else {
+                return None;
+            };
+            let Contents::Live(Value::AbstractArray(length)) = &state.roots[*root].contents else {
+                return None;
+            };
+            length.clone()
         }
         (ExprKind::Len(array), _) if prefix::view(state, array).is_some() => {
             let Type::Inline(_, n) = array.ty else {

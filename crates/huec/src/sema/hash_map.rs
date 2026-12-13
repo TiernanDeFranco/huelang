@@ -21,15 +21,17 @@ pub(super) fn value_type(
         return Type::Error;
     };
     let item = type_of(item, errors, false, abi, lookup);
-    let supported = matches!(
+    let scalar = matches!(
         item,
         Type::Bool | Type::Char | Type::Int(_) | Type::CFloat(_)
     ) || matches!(&item, Type::Record(record) if record.unit_enum && record.enum_args.is_empty());
-    if !supported || !crate::layout::value(&item).is_some_and(|layout| layout.size <= 8) {
+    let compact_copy = scalar && crate::layout::value(&item).is_some_and(|layout| layout.size <= 8);
+    let owner = item == Type::OwnedString || item.boxed_payload().is_some_and(Type::is_copy);
+    if !compact_copy && !owner {
         if item != Type::Error {
             errors.push(Diagnostic::error(
                 "HUE-T015",
-                "HashMap requires a scalar or concrete unit enum value type",
+                "HashMap requires a compact scalar or unit enum, @String, or a boxed Copy value",
                 span,
             ));
         }
@@ -82,11 +84,19 @@ impl Lower<'_> {
         };
         let (operation, result, effect) = match (name, args) {
             ("len", []) => (HashMapOp::Len, Type::USIZE, AllocationEffect::Free),
-            ("get", [_]) => (
-                HashMapOp::Get,
-                Type::Option(item.clone()),
-                AllocationEffect::Free,
-            ),
+            ("contains_key", [_]) => (HashMapOp::ContainsKey, Type::Bool, AllocationEffect::Free),
+            ("get", [_]) => {
+                let value = match item.as_ref() {
+                    Type::OwnedString => Type::String,
+                    Type::Owner(payload) => payload.as_ref().clone(),
+                    copy => copy.clone(),
+                };
+                (
+                    HashMapOp::Get,
+                    Type::Option(Box::new(value)),
+                    AllocationEffect::Free,
+                )
+            }
             ("remove", [_]) => (
                 HashMapOp::Remove,
                 Type::Option(item.clone()),
@@ -108,12 +118,12 @@ impl Lower<'_> {
         let mutable = matches!(operation, HashMapOp::Remove | HashMapOp::Insert);
         if self.staged_block
             || self.proof_depth != 0
-            || !matches!(receiver.kind, E::Local(_))
+            || !receiver.local_field_path()
             || (mutable && !self.writable(&receiver))
         {
             self.error(
                 "HUE-T005",
-                "HashMap methods require a named local (mutable for writes) in executable code",
+                "HashMap methods require a local place (mutable for writes) in executable code",
                 span,
             );
             return error_expr(span);

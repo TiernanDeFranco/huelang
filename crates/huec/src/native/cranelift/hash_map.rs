@@ -1,7 +1,7 @@
 use super::{Body, NativeValue, Place, backend_error, layout, unsupported};
 use crate::{
     diag::{Diagnostic, Span},
-    ir::{AllocatorMode, Expr, HashMapOp, Type},
+    ir::{Expr, HashMapOp, Type},
 };
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Value, types};
 use cranelift_module::{Linkage, Module};
@@ -30,6 +30,13 @@ impl Body<'_, '_> {
         let NativeValue::Pair(bytes, len) = self.value(key)? else {
             return Err(unsupported(key.span, "hash map keys require a string view"));
         };
+        if operation == HashMapOp::ContainsKey {
+            let present =
+                self.hash_map_call("hue_hash_map_contains", &[map, bytes, len], true, span)?;
+            return Ok(NativeValue::Scalar(
+                present.expect("membership returns a boolean"),
+            ));
+        }
         if operation == HashMapOp::Insert {
             let item = &values[0];
             let item_layout = layout(&item.ty, item.span)?;
@@ -40,11 +47,16 @@ impl Body<'_, '_> {
                 .builder
                 .ins()
                 .iconst(types::I64, i64::from(item_layout.size));
-            let permit = matches!(self.allocator, AllocatorMode::Heap | AllocatorMode::Inherit);
+            let (permit, provider) = super::super::hash_map::provider(self.allocator);
+            let provider = self.builder.ins().iconst(types::I64, provider as i64);
+            let owned = self
+                .builder
+                .ins()
+                .iconst(types::I8, i64::from(item.ty.needs_drop()));
             let permit = self.builder.ins().iconst(types::I8, i64::from(permit));
             let result = self.hash_map_call(
                 "hue_hash_map_insert",
-                &[map, bytes, len, snapshot, width, permit],
+                &[map, bytes, len, snapshot, width, owned, permit, provider],
                 true,
                 span,
             )?;
@@ -57,19 +69,47 @@ impl Body<'_, '_> {
             unreachable!()
         };
         let result = self.temporary(layout(&expr.ty, span)?);
+        if expr.ty.optional_boxed_payload().is_some() {
+            debug_assert_eq!(operation, HashMapOp::Remove);
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            let width = self.builder.ins().iconst(types::I64, 8);
+            self.store(zero, result, 0);
+            self.hash_map_call(
+                "hue_hash_map_remove",
+                &[map, bytes, len, result, width],
+                true,
+                span,
+            )?;
+            return Ok(NativeValue::Scalar(self.load(types::I64, result, 0)));
+        }
         let out = self.offset(result, super::layout::payload_offset(payload, span)?);
         let width = self
             .builder
             .ins()
             .iconst(types::I64, i64::from(layout(payload, span)?.size));
-        let symbol = if operation == HashMapOp::Get {
-            "hue_hash_map_get"
+        let present = if operation == HashMapOp::Get {
+            let Type::HashMap(item) = &receiver.ty else {
+                unreachable!()
+            };
+            let indirect = self
+                .builder
+                .ins()
+                .iconst(types::I64, i64::from(item.boxed_payload().is_some()));
+            self.hash_map_call(
+                "hue_hash_map_get",
+                &[map, bytes, len, out, width, indirect],
+                true,
+                span,
+            )?
         } else {
-            "hue_hash_map_remove"
-        };
-        let present = self
-            .hash_map_call(symbol, &[map, bytes, len, out, width], true, span)?
-            .expect("lookup or removal provides a boolean");
+            self.hash_map_call(
+                "hue_hash_map_remove",
+                &[map, bytes, len, out, width],
+                true,
+                span,
+            )?
+        }
+        .expect("lookup or removal provides a boolean");
         self.store(present, result, 0);
         Ok(NativeValue::Aggregate(result))
     }

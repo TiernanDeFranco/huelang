@@ -121,3 +121,45 @@ fn constructors_check_utf8_capacity_and_allocation_effects() {
         );
     }
 }
+
+#[test]
+fn nested_append_tracks_only_the_relocated_field() {
+    let source = r#"
+use std::string::String;
+struct Inner { changing: @String, stable: @String }
+struct Row { inner: Inner }
+@fn main() -> i32 {
+    let first = String::from@("one");
+    let second = String::from@("two");
+    if first == None || second == None { return 0; }
+    let inner = Inner { changing: first.inner(), stable: second.inner() };
+    let mut row = Row { inner: inner };
+    let view = row.inner.stable.as_string();
+    if !row.inner.changing.try_append@("!") { return 0; }
+    if view.len() != 3 { return 1; }
+    if row.inner.changing.len() != 4 { return 2; }
+    0
+}
+"#;
+    let entry = example("owned_string/main.hue");
+    let mut session = Session::default();
+    for (program, stale) in [
+        (source.to_owned(), false),
+        (
+            source.replace("stable.as_string()", "changing.as_string()"),
+            true,
+        ),
+    ] {
+        let checked =
+            session.check_edited_entry(&entry, Settings::default(), &Default::default(), program);
+        if stale {
+            assert!(
+                checked.diagnostics.iter().any(|d| d.code == "HUE-M003"),
+                "{:#?}",
+                checked.diagnostics
+            );
+        } else {
+            assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+        }
+    }
+}

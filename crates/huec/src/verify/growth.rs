@@ -1,13 +1,14 @@
 use super::{Checked, Checker, Contents, HeapPolicy, Place, State, Value};
 use crate::{
     diag::Span,
-    ir::{Expr, ExprKind as E, INITIAL_GROWABLE_CAPACITY, OwnedStringOp, Type},
+    ir::{Expr, ExprKind as E, HashMapOp, INITIAL_GROWABLE_CAPACITY, OwnedStringOp, Type},
     layout,
 };
 
 pub(super) enum Growth<'a> {
     Push(&'a Expr, &'a Expr),
     Append(&'a Expr, &'a Expr),
+    MapInsert(&'a [Expr]),
 }
 
 pub(super) fn condition(condition: &Expr) -> Option<(Growth<'_>, bool)> {
@@ -23,6 +24,7 @@ pub(super) fn condition(condition: &Expr) -> Option<(Growth<'_>, bool)> {
             };
             Growth::Append(owner, suffix)
         }
+        E::HashMap(HashMapOp::Insert, arguments) => Growth::MapInsert(arguments),
         _ => return None,
     };
     Some((operation, negated))

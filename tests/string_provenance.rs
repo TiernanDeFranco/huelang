@@ -344,10 +344,7 @@ struct Row { name: Tiny, token: @i32 }
     0
 }
 "#;
-    // A record containing a separate @i32 is verifier-only in Hue. The
-    // native inline_capacity example covers a nested Copy row on both ABIs.
-    let live = check(source);
-    assert!(live.diagnostics.is_empty(), "{:#?}", live.diagnostics);
+    pass(source);
     fail(
         &source.replace(
             "let moved = row;",

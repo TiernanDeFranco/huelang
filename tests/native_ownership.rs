@@ -231,12 +231,112 @@ struct Codes { marker: bool }
 "#;
     // Decline growth, the first bucket array (after key copy), and the
     // second key of a conversion that already owns one complete entry.
-    observe_native(
+    observe_tracked(
         source,
         12,
         9,
-        false,
+        "requests == 2 || requests == 5 || requests == 8",
+    );
+}
+
+#[test]
+#[ignore = "requires MinGW LLD or a GNU-compatible host linker with --wrap"]
+fn slot_backed_maps_do_not_fall_back_to_the_host_allocator() {
+    observe_tracked(
+        include_str!("../examples/hash_map/custom_allocator.hue"),
+        0,
+        0,
+        "1",
+    );
+}
+
+#[test]
+#[ignore = "requires MinGW LLD or a GNU-compatible host linker with --wrap"]
+fn owned_entries_and_nested_records_release_exactly_once() {
+    let source = r#"
+use std::collections::HashMap;
+use std::string::String;
+struct Leaf { number: @i32, name: @String }
+struct Root { leaf: Leaf, entries: HashMap<@String> }
+fn transfer(root: Root) -> Root { root }
+
+@fn main() -> i32 {
+    let mut entries: HashMap<@String> = HashMap::new();
+    let a = String::from@("first");
+    if a == None { return 1; }
+    // Third request fails after a key copy. Both the key and incoming owner die.
+    if entries.try_insert@("k", a.inner()) { return 2; }
+    if entries.len() != 0 { return 3; }
+    let b = String::from@("second");
+    if b == None { return 4; }
+    if !entries.try_insert@("k", b.inner()) { return 5; }
+    let c = String::from@("third");
+    if c == None { return 6; }
+    if !entries.try_insert@("k", c.inner()) { return 7; }
+    let d = String::from@("fourth");
+    if d == None { return 8; }
+    if !entries.try_insert@("j", d.inner()) { return 9; }
+    let name = entries.remove("k");
+    if name == None { return 10; }
+    let number = try_alloc@(123);
+    if number == None { return 11; }
+    let leaf = Leaf { number: number.inner(), name: name.inner() };
+    let root = Root { leaf: leaf, entries: entries };
+    let moved = transfer(root);
+    ~moved;
+    0
+}
+"#;
+    observe_tracked(source, 10, 9, "requests == 3");
+}
+
+#[test]
+#[ignore = "requires MinGW LLD or a GNU-compatible host linker with --wrap"]
+fn rehash_moves_owned_values_and_rolls_back_failed_growth() {
+    let mut source = String::from(
         r#"
+use std::collections::HashMap;
+use std::string::String;
+@fn main() -> i32 {
+    let mut map: HashMap<@String> = HashMap::new();
+"#,
+    );
+    for i in 0..8 {
+        if i == 6 {
+            // Six entries fill the first table to its growth threshold.
+            source.push_str(
+                r#"
+    let failed = String::from@("discard");
+    if failed == None { return 70; }
+    if map.try_insert@("seventh", failed.inner()) { return 71; }
+    if map.len() != 6 || map.contains_key("seventh") { return 72; }
+"#,
+            );
+        }
+        source.push_str(&format!(
+            r#"
+    let name{i} = String::from@("text{i}");
+    if name{i} == None {{ return 1; }}
+    if !map.try_insert@("key{i}", name{i}.inner()) {{ return 2; }}
+"#
+        ));
+    }
+    for i in 0..8 {
+        source.push_str(&format!(
+            r#"
+    let view{i} = map.get("key{i}") ?? "";
+    if view{i}.len() != 5 || view{i}.bytes()[4] != {} {{ return 3; }}
+"#,
+            48 + i
+        ));
+    }
+    source.push_str("0 }");
+    // Fail only the first replacement bucket array. The next growth succeeds.
+    observe_tracked(&source, 21, 20, "requests == 16");
+}
+
+fn observe_tracked(source: &str, requests: usize, releases: usize, failure: &str) {
+    let wrapper = r#"
 #include <assert.h>
 #include <stddef.h>
 int __real_main(void);
@@ -244,13 +344,13 @@ void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
 void __real_free(void *);
 static int active, requests, releases, count;
-static void *live[16];
+static void *live[32];
 static int refuse(void) {
     ++requests;
-    return requests == 2 || requests == 5 || requests == 8;
+    return FAIL_REQUEST;
 }
 static void *remember(void *p) {
-    assert(p && count < 16);
+    assert(p && count < 32);
     live[count++] = p;
     return p;
 }
@@ -278,9 +378,9 @@ int __wrap_main(void) {
     active = 0;
     if (status) return status;
     return requests == EXPECT_REQUESTS && releases == EXPECT_RELEASES && !count ? 0 : 106;
-}
-"#,
-    );
+}"#
+    .replace("FAIL_REQUEST", failure);
+    observe_native(source, requests, releases, false, &wrapper);
 }
 
 fn observe_native(

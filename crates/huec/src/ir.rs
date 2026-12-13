@@ -365,7 +365,7 @@ impl fmt::Display for Type {
                     }
                     return f.write_str(")");
                 }
-                f.write_str(&record.name)?;
+                f.write_str(&record.display_name())?;
                 if !record.enum_args.is_empty() {
                     f.write_str("<")?;
                     for (index, ty) in record.enum_args.iter().enumerate() {
@@ -434,19 +434,27 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// Stable owner place, without indexing, indirect access or temporaries.
+    pub(crate) fn local_field_path(&self) -> bool {
+        match &self.kind {
+            ExprKind::Local(_) => true,
+            ExprKind::Field(base, _) => base.local_field_path(),
+            _ => false,
+        }
+    }
+
     /// Shape only. The verifier must also establish vacancy on every path
-    /// before moving the RHS. Restrict this to whole, pointer-sized slots;
+    /// before moving the RHS. Restrict this to whole local slots;
     /// no projected moves, allocation, calls or conditional RHS effects.
     pub(crate) fn owner_refill(&self, op: AssignOp, value: &Self) -> bool {
         if op != AssignOp::Set || !matches!(self.kind, ExprKind::Local(_)) || self.ty != value.ty {
             return false;
         }
-        if self.ty.boxed_payload().is_some() {
-            return matches!(value.kind, ExprKind::Local(_));
-        }
-        self.ty.optional_boxed_payload().is_some()
+        self.ty.needs_drop()
+            && crate::layout::value(&self.ty).is_some()
             && match &value.kind {
-                ExprKind::Local(_) | ExprKind::None => true,
+                ExprKind::Local(_) => true,
+                ExprKind::None => matches!(self.ty, Type::Option(_)),
                 ExprKind::Some(inner) => matches!(inner.kind, ExprKind::Local(_)),
                 _ => false,
             }
@@ -474,6 +482,7 @@ pub enum HashMapOp {
     New,
     Len,
     Get,
+    ContainsKey,
     Insert,
     Remove,
 }
