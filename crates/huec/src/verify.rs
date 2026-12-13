@@ -426,6 +426,40 @@ struct ArithmeticKey {
     right: ArithmeticOperand,
 }
 
+impl ArithmeticKey {
+    fn from_numbers(op: BinOp, ty: Int, left: &Number, right: &Number) -> Option<Self> {
+        Some(Self {
+            op,
+            ty,
+            left: ArithmeticOperand::known(left)?,
+            right: ArithmeticOperand::known(right)?,
+        })
+    }
+
+    // Compare already evaluated operands. Never reorder evaluation, change
+    // the integer type, or move parentheses across an overflow check.
+    fn same_expression(&self, other: &Self) -> bool {
+        self == other
+            || self.op == BinOp::Add
+                && other.op == BinOp::Add
+                && self.ty == other.ty
+                && self.left == other.right
+                && self.right == other.left
+    }
+
+    fn base_and_offset(&self) -> Option<(&Symbol, i128)> {
+        use ArithmeticOperand::{Constant, Value};
+        match (&self.left, &self.right) {
+            (Value(base), Constant(n)) | (Constant(n), Value(base))
+                if self.op == BinOp::Add && *n > 0 =>
+            {
+                Some((base, *n))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ArithmeticTerm {
     key: ArithmeticKey,
@@ -659,6 +693,47 @@ impl State {
                 self.upper_bounds.push(bound);
             }
         }
+    }
+
+    fn arithmetic_result(&self, key: &ArithmeticKey) -> Option<Symbol> {
+        let terms = self.arithmetic_terms.as_ref()?;
+        if let Some(term) = terms.iter().find(|term| term.key.same_expression(key)) {
+            return Some(term.result.clone());
+        }
+        // Independent calls keep distinct snapshots. Only a direct equality
+        // in this state lets us substitute the base of the same checked +N.
+        let (base, offset) = key.base_and_offset()?;
+        let le = |a: &Symbol, b: &Symbol| {
+            self.upper_bounds
+                .iter()
+                .any(|edge| !edge.strict && &edge.left == a && &edge.right == b)
+        };
+        terms.iter().find_map(|term| {
+            let (other, n) = term.key.base_and_offset()?;
+            (term.key.ty == key.ty && n == offset && le(base, other) && le(other, base))
+                .then(|| term.result.clone())
+        })
+    }
+
+    // Only allocate a new identity after a checked, nonconstant expression
+    // missed the lookup and there is room to retain it.
+    fn record_new_term(&mut self, key: ArithmeticKey, number: &mut Number, span: Span) {
+        if self
+            .arithmetic_terms
+            .as_ref()
+            .is_some_and(|terms| terms.len() >= MAX_ARITHMETIC_TERMS)
+        {
+            return;
+        }
+        let result = number.symbol.get_or_insert_with(|| {
+            Symbol::Snapshot(self.allocate(span, Contents::Live(Value::Unit)))
+        });
+        self.arithmetic_terms
+            .get_or_insert_with(Vec::new)
+            .push(ArithmeticTerm {
+                key,
+                result: result.clone(),
+            });
     }
 
     fn compact(&mut self) {
@@ -1952,6 +2027,13 @@ impl Checker<'_> {
                             let mut next_state = state.clone();
                             if known.is_none() {
                                 next_state.feasible = false;
+                            }
+                            if truth
+                                && can_reuse
+                                && matches!(condition.kind, ExprKind::Binary(BinOp::And, ..))
+                                && expression_has_no_calls(condition)
+                            {
+                                remember_true_conjuncts(&mut next_state, condition);
                             }
                             if !can_reuse || self.assume(&mut next_state, condition, truth) {
                                 queue.push_back((next, next_state));
@@ -4044,24 +4126,12 @@ impl Checker<'_> {
                 return Ok(result);
             }
             let mut key = if result.singleton().is_none() && state.arithmetic_terms.is_some() {
-                ArithmeticOperand::known(left)
-                    .zip(ArithmeticOperand::known(right))
-                    .map(|(left, right)| ArithmeticKey {
-                        op,
-                        ty: *int,
-                        left,
-                        right,
-                    })
+                ArithmeticKey::from_numbers(op, *int, left, right)
             } else {
                 None
             };
-            if let Some(lookup) = &key
-                && let Some(existing) = state
-                    .arithmetic_terms
-                    .as_ref()
-                    .and_then(|terms| terms.iter().find(|term| &term.key == lookup))
-            {
-                result.symbol = Some(existing.result.clone());
+            if let Some(existing) = key.as_ref().and_then(|key| state.arithmetic_result(key)) {
+                result.symbol = Some(existing);
                 // A call may have supplied the identity without ordering facts.
                 // Still apply the checked operands' current sign information.
                 key = None;
@@ -4097,24 +4167,8 @@ impl Checker<'_> {
                     strict,
                 }]);
             }
-            if let Some(key) = key
-                && state
-                    .arithmetic_terms
-                    .as_ref()
-                    .is_some_and(|terms| terms.len() < MAX_ARITHMETIC_TERMS)
-            {
-                if result.symbol.is_none() {
-                    let identity = state.allocate(span, Contents::Live(Value::Unit));
-                    result.symbol = Some(Symbol::Snapshot(identity));
-                }
-                state
-                    .arithmetic_terms
-                    .as_mut()
-                    .unwrap()
-                    .push(ArithmeticTerm {
-                        key,
-                        result: result.symbol.clone().unwrap(),
-                    });
+            if let Some(key) = key {
+                state.record_new_term(key, &mut result, span);
             }
             return Ok(result);
         }
@@ -6187,11 +6241,10 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
         return;
     }
     state.track_number(span, value);
-    let Value::Int(Number {
-        symbol: Some(result),
-        ..
-    }) = value
-    else {
+    let Value::Int(number) = value else {
+        return;
+    };
+    let Some(result) = &number.symbol else {
         return;
     };
     // Equality alone gives no strict ordering when the second input can
@@ -6201,9 +6254,9 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
         && *offset > 0
     {
         let (lo, hi) = if key.op == BinOp::Add {
-            (input, &*result)
+            (input, result)
         } else {
-            (&*result, input)
+            (result, input)
         };
         state.add_bounds([Relation {
             left: lo.clone(),
@@ -6211,9 +6264,7 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
             strict: true,
         }]);
     }
-    let terms = state.arithmetic_terms.get_or_insert_with(Vec::new);
-    if let Some(existing) = terms.iter().find(|term| term.key == key) {
-        let other = existing.result.clone();
+    if let Some(other) = state.arithmetic_result(&key) {
         if *result != other {
             state.add_bounds([
                 Relation {
@@ -6228,11 +6279,8 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
                 },
             ]);
         }
-    } else if terms.len() < MAX_ARITHMETIC_TERMS {
-        terms.push(ArithmeticTerm {
-            key,
-            result: result.clone(),
-        });
+    } else {
+        state.record_new_term(key, number, span);
     }
 }
 
@@ -6644,20 +6692,12 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
             let symbol = identity_operand(*op, &left, &right)
                 .and_then(|value| value.symbol.clone())
                 .or_else(|| {
-                    let terms = state
+                    state
                         .arithmetic_terms
                         .as_ref()
                         .filter(|terms| !terms.is_empty())?;
-                    let key = ArithmeticKey {
-                        op: *op,
-                        ty: *int,
-                        left: ArithmeticOperand::known(&left)?,
-                        right: ArithmeticOperand::known(&right)?,
-                    };
-                    terms
-                        .iter()
-                        .find(|term| term.key == key)
-                        .map(|term| term.result.clone())
+                    let key = ArithmeticKey::from_numbers(*op, *int, &left, &right)?;
+                    state.arithmetic_result(&key)
                 });
             Number { min, max, symbol }
         }
@@ -6687,6 +6727,33 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
         unreachable!()
     };
     Some(number)
+}
+
+// Both sides of a true, call-free, read-only conjunction ran. The RHS may
+// have been checked in a temporary state. Rebuild identities from the live
+// operands here, never from that state's snapshots or conditional facts.
+fn remember_true_conjuncts(state: &mut State, expr: &Expr) {
+    let ExprKind::Binary(op, left, right) = &expr.kind else {
+        return;
+    };
+    if *op == BinOp::And {
+        remember_true_conjuncts(state, left);
+        remember_true_conjuncts(state, right);
+    } else if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+        for side in [left, right] {
+            if let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b), Type::Int(ty)) =
+                (&side.kind, &side.ty)
+                && [a, b].iter().all(|e| matches!(e.kind, ExprKind::Local(_) | ExprKind::Int(_)))
+                // peek_number independently checks the range in this state.
+                && let Some(mut number) = peek_number(state, side)
+                && number.symbol.is_none() && number.singleton().is_none()
+                && let (Some(a), Some(b)) = (peek_number(state, a), peek_number(state, b))
+                && let Some(key) = ArithmeticKey::from_numbers(*op, *ty, &a, &b)
+            {
+                state.record_new_term(key, &mut number, side.span);
+            }
+        }
+    }
 }
 
 fn assume_order(state: &mut State, op: BinOp, left: &Number, right: &Number, truth: bool) -> bool {

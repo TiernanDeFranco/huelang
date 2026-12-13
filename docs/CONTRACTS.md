@@ -64,7 +64,15 @@ fn next_byte(data: &[u8], cursor: usize, count: usize) -> u8
 }
 ```
 
-The runtime guard is still needed. Hue carries its bound to the result of the verified helper (including a wrapper with the same verified guarantee) without adding a second runtime check. It also handles a guard on an earlier result of the same checked arithmetic. Both use the original evaluated inputs, not a variable's current name or location. Replacing an input, switching to `<=` at a one-past-the-end boundary, or indexing the next position doesn't acquire the old proof. This is bounded matching of checked arithmetic terms, not general algebra or an overflow waiver.
+The runtime guard is still needed. Hue carries its bound to the result of the verified helper or a wrapper with the same verified guarantee. The proof follows the evaluated inputs. Writing a new value through a reference can invalidate the match. A guard using `<=` still permits the one-past-the-end index.
+
+The [runnable cursor checks](../tests/pass/cursor_guard_pairs.hue) cover three more cases.
+
+- A guard on `count + cursor` also bounds `advance(cursor, count)`. Checked integer addition can exchange two inputs of the same type. Subtraction keeps its order. Each intermediate operation must fit its type, so Hue preserves the parentheses.
+- On the true branch of a read-only, call-free `&&`, both comparisons ran. The bound can appear on either side. For example, `count > 0 && cursor + count < data.len()` bounds the index inside the branch. With `||`, a positive count alone could enter the branch.
+- If two live results are proven equal, a guard on `checked + 1` also bounds `next + 1`. It gives no guarantee for `next + 2`. Each addition still needs its own overflow proof.
+
+Matching has a limited budget. The verifier can leave a safe access unproven if it needs more tracked expressions or a different algebraic form. For example, a remaining-length check such as `cursor <= data.len() && count < data.len() - cursor` does not currently establish this helper's index bound.
 
 ## Related proof facilities
 
