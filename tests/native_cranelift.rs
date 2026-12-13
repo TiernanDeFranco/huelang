@@ -632,6 +632,113 @@ fn in_place_simd_runs_on_both_backends() {
     compare_native(&Fixture::new(&SIMD_IN_PLACE.replacen("#simd[4]", "", 1)), 0);
 }
 
+const STATIC_MAP: &str = include_str!("../examples/static_map/main.hue");
+
+#[test]
+fn static_map_rechecks_keys_and_values_across_modules() {
+    let fixture = Fixture::new(
+        "use words::Codes; fn main() { let map = Codes { marker: false }; let count = map.key_count(); #assert[count == 2]; }",
+    );
+    let before = r#"#static_map[u8, ("one", 7), ("two", 8)]
+export struct Codes { export marker: bool }"#;
+    fixture.write("words.hue", before);
+    let entry = fixture.0.join("main.hue");
+    let mut session = Session::default();
+    let pass = session.check(&entry, Settings::default());
+    assert!(pass.diagnostics.is_empty(), "{:#?}", pass.diagnostics);
+    let changed = before.replace("two", "one");
+    fixture.write("words.hue", &changed);
+    let rejected = session.check(&entry, Settings::default());
+    let cold = Session::one_shot().check(&entry, Settings::default());
+    assert_eq!(rejected.diagnostics, cold.diagnostics);
+    let duplicate = rejected
+        .diagnostics
+        .iter()
+        .find(|d| d.message.contains("duplicate #static_map key"))
+        .unwrap();
+    assert!(
+        duplicate
+            .related
+            .iter()
+            .any(|r| r.message.contains("first declaration"))
+    );
+    fixture.write("words.hue", before);
+    assert!(
+        session
+            .check(&entry, Settings::default())
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn static_map_rejects_nonliteral_keys_values_and_expansion_limits() {
+    for (attribute, expected) in [
+        (
+            "#static_map[u8, (3, 1)]".to_owned(),
+            "keys must be string literals",
+        ),
+        (
+            r#"#static_map[u8, ("x", compute())]"#.to_owned(),
+            "values must be scalar literals",
+        ),
+        (
+            r#"#static_map[u8, ("x", Token::Other)]"#.to_owned(),
+            "values must be scalar literals",
+        ),
+        (
+            format!(r#"#static_map[u8, ("{}", 1)]"#, "q".repeat(33)),
+            "keys may be at most",
+        ),
+        (
+            format!(
+                "#static_map[u8, {}]",
+                (0..33)
+                    .map(|i| format!(r#"("key{i}", 1)"#))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            "at most 32 entries",
+        ),
+        (
+            r#"#static_map[Token, ("x", Other::Value)]"#.to_owned(),
+            "values must be scalar literals",
+        ),
+    ] {
+        let fixture = Fixture::new(&format!(
+            "enum Token {{ Other }} enum Other {{ Value }} {attribute} struct Map {{ marker: bool }} fn main() {{}}"
+        ));
+        let got = Session::one_shot().check(&fixture.0, Settings::default());
+        assert!(
+            got.diagnostics
+                .iter()
+                .any(|d| d.code == "HUE-X014" && d.message.contains(expected)),
+            "{attribute}: {:#?}",
+            got.diagnostics
+        );
+    }
+}
+
+#[test]
+fn static_map_checks_maximum_bounded_source_without_allocating() {
+    let keys = (0..32)
+        .map(|i| format!(r#"("{:032}", {i})"#, i))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "#target[freestanding]\n#static_map[u8, {keys}] struct Map {{ marker: bool }}\nfn find(map: &Map, key: &[u8]) -> Option<u8> {{ map.get(key) }}"
+    );
+    let fixture = Fixture::new(&source);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn static_map_hits_and_misses_run_on_both_backends() {
+    compare_native(&Fixture::new(STATIC_MAP), 0);
+}
+
 const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");
 const SIMD_REFERENCE: &str = include_str!("../examples/simd_reference/main.hue");
 

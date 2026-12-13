@@ -16,6 +16,8 @@ use super::{
     ExpansionRecord, Loader, MAX_INVOCATIONS, MAX_PROJECT_OUTPUT, MacroKind, Project, Target,
 };
 
+mod static_map;
+
 // Gate the first lowering on a small, exact grammar. The ordinary Hue body
 // still runs through type checking and the verifier before either backend.
 pub(in crate::resolve) fn register_strict_simd(
@@ -221,6 +223,34 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
     let mut bytes = 0;
     let mut count = 0;
     for (module, record, attr) in std::mem::take(&mut loader.attributes) {
+        if attr.path.as_slice() == ["static_map"] {
+            count += 1;
+            if count > MAX_INVOCATIONS {
+                loader.diagnostics.push(Diagnostic::error(
+                    "HUE-X006",
+                    "too many generated declarations",
+                    attr.span,
+                ));
+                break;
+            }
+            match static_map::generate(loader, &attr, record, module) {
+                Ok((output, definition)) => install(
+                    loader,
+                    module,
+                    record,
+                    attr.span,
+                    definition,
+                    "static_map".into(),
+                    &output,
+                    GeneratedItem::StaticMap,
+                    &mut bytes,
+                ),
+                Err(diagnostic) => loader
+                    .diagnostics
+                    .push(with_invocation(*diagnostic, attr.span)),
+            }
+            continue;
+        }
         if attr.path.as_slice() == ["soa"] {
             count += 1;
             if count > MAX_INVOCATIONS {
@@ -391,6 +421,7 @@ enum GeneratedItem {
     Function(String),
     Impl,
     Soa(String),
+    StaticMap,
 }
 
 fn install(
@@ -465,6 +496,7 @@ fn install(
             matches!(&storage.kind, ItemKind::Struct(record) if record.name == expected)
                 && matches!(&methods.kind, ItemKind::InherentImpl(_))
         }
+        (GeneratedItem::StaticMap, [item]) => matches!(item.kind, ItemKind::InherentImpl(_)),
         (GeneratedItem::Impl, [item]) if matches!(item.kind, ItemKind::Impl(_)) => {
             // Coherence diagnostics point at the handwritten derive.
             // Its method body retains the expansion spans for proof errors.

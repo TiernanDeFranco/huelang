@@ -108,6 +108,35 @@ Built-in `Option<T>` supports exact `Option<T>::Some` and `Option<T>::None` type
 
 `std::result::WriteResult` is an inline Copy enum with package-visible `Written(usize)` and `TooSmall(BufferTooSmall)` variants. Its public API consists of constructors and queries. `written(count)` records a successful count. `buffer_too_small(needed, actual)` requires `actual < needed` and records both counts. Use `written_count(outcome)` or `buffer_error(outcome)` with ordinary Option handling. A capacity error exposes its `needed` and `actual` fields. The API is allocation-free and works on freestanding targets. [Enum rules](SPEC.md#enums)
 
+
+## Static string-key maps
+
+A static map is a concrete Hue record with build-time keys and an ordinary checked lookup method. It needs no heap, can be used in freestanding code, and is independent of the placeholder growable `std::collections::Map`. For example:
+
+```hue
+enum Keyword { Function, Let, Return }
+
+#static_map[
+    Keyword,
+    ("fn", Keyword::Function),
+    ("let", Keyword::Let),
+    ("return", Keyword::Return),
+]
+struct Keywords { marker: bool }
+
+fn lookup(input: &[u8]) -> Option<Keyword> {
+    let keywords = Keywords { marker: false };
+    keywords.get(input)
+}
+```
+
+The marker field is ordinary record storage; its value does not affect the static key set. `get` accepts a live byte slice, compares its length and exact UTF-8 bytes, and returns `None` on a miss. It neither allocates nor validates the input as Unicode independently: arbitrary unmatched bytes are just a miss. `key_count()` reports the number of entries. The generated methods inherit the record's visibility.
+
+The initial builder supports up to 32 string literal keys of at most 32 bytes each, with scalar literal or unit-enum values. Duplicate decoded keys fail at compile time, including different source spellings that decode to the same bytes. There is no Unicode normalization. This version generates length-guarded comparisons, not a perfect hash or a new universal map ABI. Heap-backed conversion and mutation are not implemented by this directive.
+
+Run the [keyword example](../examples/static_map/main.hue) with `hue run examples/static_map`.
+
+
 ## Array storage and shared slice APIs
 
 `std::array::get<T: Copy>` uses a bounds precondition. `try_get<T: Copy>` handles a dynamic index and returns `Option<T>`. Both verified Hue functions accept ordinary slices from fixed arrays, data-stack arrays and heap arrays. Bounded growth remains a compiler-understood operation. [Data-stack arrays](DATA_STACKS.md)
