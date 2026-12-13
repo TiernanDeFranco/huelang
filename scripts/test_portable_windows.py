@@ -32,8 +32,8 @@ version = "0.1.0"
 app = { path = ".", source_root = "src", entry = "src/cli/main.hue", deps = ["values"] }
 values = "deps/values"
 """, encoding="utf-8")
-    (dependency / "lib.hue").write_text("export use numbers::ANSWER;\n", encoding="utf-8")
-    (dependency / "numbers.hue").write_text("export const ANSWER: i32 = 42;\n", encoding="utf-8")
+    (dependency / "lib.hue").write_text("pub use numbers::ANSWER;\n", encoding="utf-8")
+    (dependency / "numbers.hue").write_text("pub const ANSWER: i32 = 42;\n", encoding="utf-8")
     (project / "src" / "expectation.hue").write_text("pkg const EXPECTED: i32 = 42;\n", encoding="utf-8")
     entry.write_text("""use values::lib::ANSWER;
 use pkg::expectation::EXPECTED;
@@ -144,7 +144,7 @@ fn main() -> i32 {
         header = work / "sample.h"
         header.write_text("#include <stddef.h>\nint read_count(size_t count);\n", encoding="utf-8")
         bindings = json.loads(run([hue, "bindgen", header, "--json"], work, env))
-        if "export ffi @fn read_count(" not in bindings["source"]:
+        if "pub ffi @fn read_count(" not in bindings["source"]:
             raise RuntimeError("Portable bindgen did not produce the expected FFI declaration")
         print("bindgen: parsed a header with bundled platform headers")
 

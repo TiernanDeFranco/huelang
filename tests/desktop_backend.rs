@@ -41,7 +41,7 @@ fn hosted_default_respects_the_platform_and_both_explicit_overrides() {
     // A library without native exports needs no host linker or packaged SDK.
     fs::write(
         project.0.join("src/lib.hue"),
-        "export fn answer() -> i32 { 42 }",
+        "pub fn answer() -> i32 { 42 }",
     )
     .unwrap();
     let direct = cfg!(all(

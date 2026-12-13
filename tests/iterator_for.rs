@@ -141,7 +141,7 @@ fn for_uses_scoped_implementations_and_invalidates_cached_selection() {
                 r"
             use pkg::model::Cursor;
             use std::iter::Iterator;
-            export impl Iterator<i32> for Cursor {{
+            pub impl Iterator<i32> for Cursor {{
                 fn next(&mut self) -> Option<i32> {{
                     if !self.pending {{ return None; }}
                     self.pending = false;

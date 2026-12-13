@@ -1,4 +1,4 @@
-export fn source_only(n: i32) -> i32 {
+pub fn source_only(n: i32) -> i32 {
     n
 }
 

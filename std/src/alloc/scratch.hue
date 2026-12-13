@@ -1,32 +1,32 @@
 //! Byte scratch storage over caller-supplied, initialized memory.
 
 /// Cursor and generation for a caller-owned byte buffer. Keep it with its backing.
-export struct Scratch {
+pub struct Scratch {
     used: u32,
     generation: u64,
 }
 
 /// A copyable coordinate within a Scratch generation, not a reference.
-export struct Region {
+pub struct Region {
     offset: u32,
     size: u32,
     generation: u64,
 }
 
-export fn new() -> Scratch {
+pub fn new() -> Scratch {
     Scratch { used: 0, generation: 0 }
 }
 
-export fn used(scratch: &Scratch) -> u32 {
+pub fn used(scratch: &Scratch) -> u32 {
     (*scratch).used
 }
 
-export fn len(region: Region) -> u32 {
+pub fn len(region: Region) -> u32 {
     region.size
 }
 
 /// Reserve bytes at the current cursor. A failed request leaves it unchanged.
-export fn reserve(scratch: &mut Scratch, capacity: usize, size: u32) -> Option<Region>
+pub fn reserve(scratch: &mut Scratch, capacity: usize, size: u32) -> Option<Region>
     ens: [result != None || (*scratch).used == old((*scratch).used)]
 {
     let start = (*scratch).used;
@@ -38,7 +38,7 @@ export fn reserve(scratch: &mut Scratch, capacity: usize, size: u32) -> Option<R
 }
 
 /// Invalidate old regions and rewind. Does not clear the backing memory.
-export fn reset(scratch: &mut Scratch) -> bool {
+pub fn reset(scratch: &mut Scratch) -> bool {
     let generation = (*scratch).generation;
     if generation == 18446744073709551615 { return false; };
     (*scratch).generation = generation + 1;
@@ -60,13 +60,13 @@ fn position(scratch: Scratch, capacity: usize, region: Region, index: u32) -> Op
     usize(at)
 }
 
-export fn read(scratch: Scratch, backing: &[u8], region: Region, index: u32) -> Option<u8> {
+pub fn read(scratch: Scratch, backing: &[u8], region: Region, index: u32) -> Option<u8> {
     let at = position(scratch, backing.len(), region, index);
     if at == None { return None; };
     backing[at.inner()]
 }
 
-export fn write(scratch: Scratch, backing: &mut [u8], region: Region, index: u32, byte: u8) -> bool {
+pub fn write(scratch: Scratch, backing: &mut [u8], region: Region, index: u32, byte: u8) -> bool {
     let at = position(scratch, backing.len(), region, index);
     if at == None { return false; };
     backing[at.inner()] = byte;

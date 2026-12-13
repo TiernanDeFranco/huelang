@@ -2,7 +2,7 @@
 
 /// Creates an independent value of the same type. A call through the trait
 /// uses postfix allocation acknowledgement.
-export trait Clone {
+pub trait Clone {
     /// Returns an independent value. Implementations may allocate.
     ///
     /// ```hue,check
@@ -14,7 +14,7 @@ export trait Clone {
     ///     #assert[cloned == 17];
     /// }
     /// ```
-    export @fn clone(&self) -> Self;
+    pub @fn clone(&self) -> Self;
 }
 
 impl Clone for i32 {
@@ -38,7 +38,7 @@ impl Clone for i32 {
 ///     }
 /// }
 /// ```
-export fn clone_into_i32x3(source: [i32; 3], destination: &mut [i32]) -> bool
+pub fn clone_into_i32x3(source: [i32; 3], destination: &mut [i32]) -> bool
     ens: [result == (destination.len() >= 3)]
 {
     if destination.len() < 3 {
@@ -67,7 +67,7 @@ export fn clone_into_i32x3(source: [i32; 3], destination: &mut [i32]) -> bool
 ///     copy_at(&mut values, 1, 1);
 /// }
 /// ```
-export fn copy_at<T: Copy>(items: &mut [T], from: usize, to: usize)
+pub fn copy_at<T: Copy>(items: &mut [T], from: usize, to: usize)
     req: [from < items.len(), to < items.len()]
 {
     let value = items[from];

@@ -179,7 +179,10 @@ fn transitive_binary_closure_is_linked_and_host_boundary_checked() {
         "helper/hue.toml",
         "name = \"helper\"\n[dependencies]\nscore = \"../vendor/score.huelib\"\n",
     );
-    p.write("helper/lib.hue", "trusted ffi fn score(n:i32) -> i32 effects: [];\nexport fn answer() -> i32 { score(42) }\n");
+    p.write(
+        "helper/lib.hue",
+        "trusted ffi fn score(n:i32) -> i32 effects: [];\npub fn answer() -> i32 { score(42) }\n",
+    );
     p.write(
         "main.hue",
         "fn main() -> i32 { if helper::lib::answer() == 42 { 0 } else { 9 } }\n",
@@ -242,7 +245,7 @@ fn interface_virtual_source_is_an_export_visible_to_the_analyzer() {
         .into(),
         native_interfaces: [(
             "score".into(),
-            "export trusted ffi fn score(n: i32) -> i32 effects: [];\n".into(),
+            "pub trusted ffi fn score(n: i32) -> i32 effects: [];\n".into(),
         )]
         .into(),
         target: None,
@@ -275,7 +278,7 @@ fn interface_virtual_source_is_an_export_visible_to_the_analyzer() {
         .native_interfaces
         .get_mut("score")
         .unwrap()
-        .replace_range(.., "export trusted ffi fn score() -> i32 effects: [];\n");
+        .replace_range(.., "pub trusted ffi fn score() -> i32 effects: [];\n");
     let bad = session.check_edited_package(&graph, Default::default(), IMPORT.into());
     assert!(!bad.diagnostics.is_empty());
     let fixed = session.check_edited_package(
@@ -308,7 +311,7 @@ fn generated_bindings_link_and_surface_in_symbols_without_consumer_prototypes() 
             serde_json::from_str(&p.run(&["lib", "inspect", path, "--json"], true)).unwrap();
         assert_eq!(
             inspect["bindings"]["symbols"]["score"],
-            "export trusted ffi fn score(n: i32) -> i32 effects: [];"
+            "pub trusted ffi fn score(n: i32) -> i32 effects: [];"
         );
         p.write("main.hue", IMPORT);
         p.run(&["lock"], true);
@@ -345,7 +348,7 @@ fn generated_bindings_link_and_surface_in_symbols_without_consumer_prototypes() 
             query["item"]["location"]["source_line"]
                 .as_str()
                 .unwrap()
-                .starts_with("export trusted ffi")
+                .starts_with("pub trusted ffi")
         );
         for backend in ["c", "cranelift"] {
             p.run(&["run", "--locked", "--backend", backend], true);
@@ -391,7 +394,7 @@ fn generated_bindings_link_and_surface_in_symbols_without_consumer_prototypes() 
         );
         p.write(
             "third/lib.hue",
-            "use dep::score::lib::score; export fn answer() -> i32 { score(42) }",
+            "use dep::score::lib::score; pub fn answer() -> i32 { score(42) }",
         );
         assert!(p.run(&["check"], false).contains("not a direct dependency"));
         p.write(

@@ -1,1 +1,1 @@
-export struct Foo { export value: i32 }
+pub struct Foo { pub value: i32 }

@@ -1,33 +1,33 @@
 //! Lazy, allocation-free cursors.
 
 /// Converts an input to a cursor.
-export trait IntoIterator<I> {
-    export fn into_iter(self) -> I;
+pub trait IntoIterator<I> {
+    pub fn into_iter(self) -> I;
 }
 
 /// Removes one item from the front, or returns None at exhaustion.
-export trait Iterator<T> {
-    export fn next(&mut self) -> Option<T>;
+pub trait Iterator<T> {
+    pub fn next(&mut self) -> Option<T>;
 }
 
 /// Removes one item from the back of the same remaining sequence.
-export trait DoubleEndedIterator<T> {
-    export fn next_back(&mut self) -> Option<T>;
+pub trait DoubleEndedIterator<T> {
+    pub fn next_back(&mut self) -> Option<T>;
 }
 
 /// Gives the exact number of items that remain.
-export trait ExactSizeIterator {
-    export fn len(&self) -> usize;
+pub trait ExactSizeIterator {
+    pub fn len(&self) -> usize;
 }
 
 /// Cursor over an ascending, half-open interval of usize values.
-export struct Range {
+pub struct Range {
     front: usize,
     back: usize,
 }
 
 /// Construct a cursor. Reversed and equal endpoints give an empty cursor.
-export fn range(start: usize, end: usize) -> Range {
+pub fn range(start: usize, end: usize) -> Range {
     Range { front: start, back: end }
 }
 
@@ -55,7 +55,7 @@ impl ExactSizeIterator for Range {
 
 impl Range {
     /// Consume the first remaining item.
-    export fn next(&mut self) -> Option<usize> {
+    pub fn next(&mut self) -> Option<usize> {
         let value = self.front;
         if value >= self.back { return None; }
         self.front = value + 1;
@@ -63,7 +63,7 @@ impl Range {
     }
 
     /// Consume the last remaining item.
-    export fn next_back(&mut self) -> Option<usize> {
+    pub fn next_back(&mut self) -> Option<usize> {
         let back = self.back;
         if self.front >= back { return None; }
         let value = back - 1;
@@ -72,7 +72,7 @@ impl Range {
     }
 
     /// Count the remaining items.
-    export fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         let front = self.front;
         let back = self.back;
         if front >= back { return 0; }
@@ -80,22 +80,22 @@ impl Range {
     }
 
     /// Keep at most count items from the front.
-    export fn take(self, count: usize) -> Range {
+    pub fn take(self, count: usize) -> Range {
         range(self.front, cut(self.front, self.back, count))
     }
 
     /// Discard at most count items from the front.
-    export fn skip(self, count: usize) -> Range {
+    pub fn skip(self, count: usize) -> Range {
         range(cut(self.front, self.back, count), self.back)
     }
 
     /// Pair corresponding values. The shorter cursor controls exhaustion.
-    export fn zip(self, other: Range) -> ZipRange {
+    pub fn zip(self, other: Range) -> ZipRange {
         ZipRange { left: self, right: other }
     }
 
     /// Pair each remaining value with an index starting at zero.
-    export fn enumerate(self) -> ZipRange {
+    pub fn enumerate(self) -> ZipRange {
         range(0, self.len()).zip(self)
     }
 }
@@ -108,7 +108,7 @@ fn cut(front: usize, back: usize, count: usize) -> usize {
 }
 
 /// Lazy pairs from two usize ranges.
-export struct ZipRange {
+pub struct ZipRange {
     left: Range,
     right: Range,
 }
@@ -127,7 +127,7 @@ impl ExactSizeIterator for ZipRange {
 
 impl ZipRange {
     /// Consume the first pair, or leave both cursors unchanged at exhaustion.
-    export fn next(&mut self) -> Option<(usize, usize)> {
+    pub fn next(&mut self) -> Option<(usize, usize)> {
         if self.left.front >= self.left.back || self.right.front >= self.right.back { return None; }
         let left = self.left.front;
         let right = self.right.front;
@@ -137,7 +137,7 @@ impl ZipRange {
     }
 
     /// Count the remaining pairs.
-    export fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         let left = self.left.len();
         let right = self.right.len();
         if left < right { left } else { right }

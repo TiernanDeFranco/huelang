@@ -1,6 +1,6 @@
 # Hue keyword reference
 
-Reserved words have a meaning throughout Hue. Contextual words such as `export`, `req`, and `System` get their meaning where the grammar expects them. Native C inside `trusted C` uses C syntax.
+Reserved words have a meaning throughout Hue. Contextual words such as `pub`, `req`, and `System` get their meaning where the grammar expects them. Native C inside `trusted C` uses C syntax.
 
 ## Declarations
 
@@ -27,7 +27,7 @@ Reserved words have a meaning throughout Hue. Contextual words such as `export`,
 | Word | Meaning and use |
 | --- | --- |
 | `pkg` | Makes a declaration visible in its own package. Write `pkg fn helper() {}` or `pkg use util::Item;`. |
-| `export` | Makes a declaration visible to dependent packages. Write `export fn run() {}` or `export use util::Item;`. |
+| `pub` | Makes a declaration visible to dependent packages. Write `pub fn run() {}` or `pub use util::Item;`. |
 
 ## Imports
 
@@ -35,13 +35,13 @@ Reserved words have a meaning throughout Hue. Contextual words such as `export`,
 | --- | --- |
 | `use` | Binds a path in the current file. Write `use geometry::lib::{Point, origin};`. `use C` imports a C file. |
 | `as` | Renames an import. Write `use geometry::lib::Point as Position;`. |
-| `reexport` | Exports an imported name through the current module. Write `reexport Position;` after the import above. The original declaration must allow dependent-package access. |
 | `from` | Selects the native library for an FFI group. Write `ffi from "user32.dll" { ... }`. |
 
 ## Modifiers
 
 | Word | Meaning and use |
 | --- | --- |
+| `export` | After `ffi`, publishes a native linker symbol. For Hue visibility, use `pub`. |
 | `mut` | Permits mutation through a binding, reference, or raw pointer. Write `let mut n = 0;` or `&mut i32`. |
 | `async` | Declares a lazy task-producing function. Write `async fn load() -> i32 { ... }`. |
 | `trusted` | Marks a foreign interface or C body as an explicit trust boundary. Write `trusted ffi fn ...` or `trusted C { ... }`. |

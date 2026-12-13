@@ -2,7 +2,7 @@
 
 /// Copies an element at a caller-proven index. The same slice interface
 /// accepts fixed arrays, data-stack buffers, and heap-backed arrays.
-export fn get<T: Copy>(items: &[T], index: usize) -> T
+pub fn get<T: Copy>(items: &[T], index: usize) -> T
     req: [index < items.len()]
 {
     items[index]
@@ -24,7 +24,7 @@ export fn get<T: Copy>(items: &[T], index: usize) -> T
 ///     #assert[present != None];
 /// }
 /// ```
-export fn try_get<T: Copy>(items: &[T], index: usize) -> Option<T>
+pub fn try_get<T: Copy>(items: &[T], index: usize) -> Option<T>
     ens: [index < items.len() || result == None,
           index >= items.len() || result != None]
 {
@@ -34,7 +34,7 @@ export fn try_get<T: Copy>(items: &[T], index: usize) -> Option<T>
     None
 }
 
-export fn len_i32(items: &[i32]) -> usize
+pub fn len_i32(items: &[i32]) -> usize
     ens: [result == items.len()]
 {
     items.len()
@@ -79,28 +79,28 @@ export fn len_i32(items: &[i32]) -> usize
 ///     items[3]
 /// }
 /// ```
-export fn get_i32(items: &[i32], i: usize) -> i32
+pub fn get_i32(items: &[i32], i: usize) -> i32
     req: [i < items.len()]
     ens: [result == items[i]]
 {
     items[i]
 }
 
-export fn try_get_i32(items: &[i32], i: usize) -> Option<i32> {
+pub fn try_get_i32(items: &[i32], i: usize) -> Option<i32> {
     if i < items.len() {
         return items[i];
     }
     None
 }
 
-export fn last_index_i32(items: &[i32]) -> usize
+pub fn last_index_i32(items: &[i32]) -> usize
     req: [items.len() > 0]
     ens: [result < items.len()]
 {
     items.len() - 1
 }
 
-export fn middle_i32(items: &[i32; 3]) -> i32 {
+pub fn middle_i32(items: &[i32; 3]) -> i32 {
     items[1]
 }
 
@@ -114,7 +114,7 @@ export fn middle_i32(items: &[i32; 3]) -> i32 {
 ///     sorted[0]
 /// }
 /// ```
-export fn sort_pair_i32(first: i32, second: i32) -> [i32; 2]
+pub fn sort_pair_i32(first: i32, second: i32) -> [i32; 2]
     ens: [result[0] <= result[1],
           (result[0] == first && result[1] == second) ||
           (result[0] == second && result[1] == first)]
@@ -126,7 +126,7 @@ export fn sort_pair_i32(first: i32, second: i32) -> [i32; 2]
     return [second, first];
 }
 
-export fn all_nonnegative3_i32(items: &[i32; 3]) -> bool
+pub fn all_nonnegative3_i32(items: &[i32; 3]) -> bool
     cost: [Iterations <= items.len()]
 {
     for item in items {

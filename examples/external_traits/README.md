@@ -2,7 +2,7 @@
 
 `rules` defines the trait and a generic `read_channel<T: ReadAs<i32>>` function. `model` defines the receiver. `adapter` brings both packages together, implements the trait, and calls the helper. The raw reading goes through generic dispatch. The active/inactive result uses a different trait argument. Imports and aliases refer to the original trait and type identities.
 
-The rules package works with any supported receiver that implements its trait. The model package shares the struct directly. Only the adapter names both. A package that wants to expose one import path can re-export the public pieces it uses with `export use`, provided the imports form an acyclic module graph.
+The rules package works with any supported receiver that implements its trait. The model package shares the struct directly. Only the adapter names both. A package that wants to expose one import path can re-export the public pieces it uses with `pub use`, provided the imports form an acyclic module graph.
 
 Run from the Hue repository root.
 

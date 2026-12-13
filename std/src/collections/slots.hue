@@ -1,7 +1,7 @@
 //! Allocation-free slot storage for small pools.
 
 /// Creates four empty slots. Each slot can independently hold an integer.
-export fn empty_i32x4() -> [Option<i32>; 4] {
+pub fn empty_i32x4() -> [Option<i32>; 4] {
     [None, None, None, None]
 }
 
@@ -22,7 +22,7 @@ export fn empty_i32x4() -> [Option<i32>; 4] {
 ///     }
 /// }
 /// ```
-export fn try_insert_i32x4(slots: &mut [Option<i32>; 4], value: i32) -> Option<usize>
+pub fn try_insert_i32x4(slots: &mut [Option<i32>; 4], value: i32) -> Option<usize>
     ens: [result == None || result.inner() < 4]
 {
     let mut index: usize = 0;
@@ -48,7 +48,7 @@ export fn try_insert_i32x4(slots: &mut [Option<i32>; 4], value: i32) -> Option<u
 ///     #assert[outside == None];
 /// }
 /// ```
-export fn get_i32x4(slots: &[Option<i32>; 4], index: usize) -> Option<i32>
+pub fn get_i32x4(slots: &[Option<i32>; 4], index: usize) -> Option<i32>
     ens: [index < 4 || result == None]
 {
     if index < slots.len() {
@@ -59,7 +59,7 @@ export fn get_i32x4(slots: &[Option<i32>; 4], index: usize) -> Option<i32>
 
 /// Clears a slot and returns its previous value.
 /// Returns None for an empty slot or an index outside the pool.
-export fn take_i32x4(slots: &mut [Option<i32>; 4], index: usize) -> Option<i32> {
+pub fn take_i32x4(slots: &mut [Option<i32>; 4], index: usize) -> Option<i32> {
     if index < slots.len() {
         let previous = slots[index];
         slots[index] = None;

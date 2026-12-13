@@ -1,2 +1,2 @@
 // Placeholder declaration. Path layout and target encoding are planned.
-export struct Path {}
+pub struct Path {}

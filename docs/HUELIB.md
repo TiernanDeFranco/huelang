@@ -129,7 +129,7 @@ not a second, potentially inconsistent copy of that interface or any executable
 Hue supplied by a binary publisher. The virtual module for this example contains:
 
 ```hue
-export trusted ffi fn score(n: i32) -> i32 effects: [];
+pub trusted ffi fn score(n: i32) -> i32 effects: [];
 ```
 
 The native symbol name is the Hue import name, including when an export overrides its symbol. The ordinary package resolver
@@ -170,7 +170,7 @@ Verify the publisher and review changes before regenerating it.
 
 **Direction of generation:** the author's `lib.hue` contains the function
 bodies. `hue lib build` checks those bodies and projects the public native
-interface from the verified `ffi export` declarations. A plain `export fn`
+interface from the verified `ffi export` declarations. A plain `pub fn`
 is visible to Hue source dependencies; it does **not** publish a native
 symbol, a C prototype or a contract table entry. A library needs at least
 one `ffi export`. The archive does not redistribute the author's source.

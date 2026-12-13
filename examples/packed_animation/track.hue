@@ -21,7 +21,7 @@ fn decode_lane(data: &[u8], start: usize, lane: usize, width: usize) -> Option<u
 
 /// Return one quantized sample (0..4095) by frame number.
 /// Missing frames, a malformed table and truncated payloads return None.
-export fn sample(data: &[u8], frame: usize) -> Option<u32> {
+pub fn sample(data: &[u8], frame: usize) -> Option<u32> {
     if data.len() == 0 || frame >= 2040 {
         return None;
     }

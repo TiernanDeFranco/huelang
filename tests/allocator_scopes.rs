@@ -102,14 +102,14 @@ fn changing_provider_alias_invalidates_verified_block() {
     )
     .unwrap();
     let mut session = Session::default();
-    fs::write(&imports, "export use std::alloc::Refuse as Selected;").unwrap();
+    fs::write(&imports, "pub use std::alloc::Refuse as Selected;").unwrap();
     assert!(
         session
             .check(&entry, Settings::default())
             .diagnostics
             .is_empty()
     );
-    fs::write(&imports, "export use std::alloc::Heap as Selected;").unwrap();
+    fs::write(&imports, "pub use std::alloc::Heap as Selected;").unwrap();
     let cached = session.check(&entry, Settings::default());
     let clean = Session::default().check(&entry, Settings::default());
     assert_eq!(cached.diagnostics, clean.diagnostics);

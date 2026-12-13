@@ -238,7 +238,7 @@ mod tests {
     fn source_contract_uses_only_ffi_exported_names_and_checks_the_body() {
         let (checked, ordinary) = check(
             r#"
-            export fn other(n: i32) -> i32 { n }
+            pub fn other(n: i32) -> i32 { n }
             ffi export fn inc(a: i32) -> i32
                 symbol: "b"
                 req: [a < 10]
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn plain_exports_are_not_a_native_interface_and_legacy_headers_need_no_sidecar() {
-        let (plain, _) = check("export fn b(a:i32) -> i32 req:[a < 10] { a }");
+        let (plain, _) = check("pub fn b(a:i32) -> i32 req:[a < 10] { a }");
         assert!(plain.diagnostics.is_empty(), "{:?}", plain.diagnostics);
         let diagnostic = native::c_library_header(&plain).unwrap_err();
         assert!(diagnostic.reason.join(" ").contains("ffi export fn"));

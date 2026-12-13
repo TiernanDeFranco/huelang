@@ -8,13 +8,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const PROTOCOL: &str = r#"export trait Read<T> {
-    export fn read(&self, index: usize) -> T
+const PROTOCOL: &str = r#"pub trait Read<T> {
+    pub fn read(&self, index: usize) -> T
         req: [index < 2]
         ens: [result >= 0];
 }
 
-export fn observe<T: Read<i32>>(input: &T, index: usize) -> i32
+pub fn observe<T: Read<i32>>(input: &T, index: usize) -> i32
     req: [index < 2]
     ens: [result >= 0]
 {
@@ -22,12 +22,12 @@ export fn observe<T: Read<i32>>(input: &T, index: usize) -> i32
 }
 "#;
 
-const MODEL: &str = r#"export struct Sensor {
-    export channels: [i32; 2],
+const MODEL: &str = r#"pub struct Sensor {
+    pub channels: [i32; 2],
 }
 
-export struct Counter {
-    export channels: [i32; 2],
+pub struct Counter {
+    pub channels: [i32; 2],
 }
 "#;
 
@@ -183,7 +183,7 @@ impl Fixture {
             Mode::Local => fs::write(first, self.first_module.replacen("*address = 7;", "*address = 8;", 1)).unwrap(),
             Mode::Contract => fs::write(
                 &self.externs["protocol"],
-                PROTOCOL.replace("export fn observe<T: Read<i32>>(input: &T, index: usize) -> i32\n    req: [index < 2]", "export fn observe<T: Read<i32>>(input: &T, index: usize) -> i32\n    req: [index < 1]"),
+                PROTOCOL.replace("pub fn observe<T: Read<i32>>(input: &T, index: usize) -> i32\n    req: [index < 2]", "pub fn observe<T: Read<i32>>(input: &T, index: usize) -> i32\n    req: [index < 1]"),
             ).unwrap(),
             Mode::Selection => {
                 assert!(self.first_module.contains(SELECTION_A));

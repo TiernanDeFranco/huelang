@@ -1,5 +1,5 @@
 // This interface takes a fresh output view, not an initialized slice.
-export fn indices(dst: &mut [usize]) -> usize
+pub fn indices(dst: &mut [usize]) -> usize
     req: [Writable(dst, dst.len()), Uninitialized(dst, dst.len())]
     ens: [result == dst.len(), Initialized(dst, result)]
 {

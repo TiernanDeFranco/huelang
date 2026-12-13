@@ -163,7 +163,7 @@ fn inspect(player: ^Player) -> i32
     (*reference).hp
 }
 
-export fn public_read(player: ^Player) -> i32 req: [Readable(player, 1)] {
+pub fn public_read(player: ^Player) -> i32 req: [Readable(player, 1)] {
     (*player).hp
 }
 

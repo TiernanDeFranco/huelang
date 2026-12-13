@@ -200,7 +200,7 @@ mod hosts {
         let child = p.0.join("platform");
         fs::create_dir(&child).unwrap();
         fs::write(child.join("hue.toml"), "name = \"platform\"").unwrap();
-        fs::write(child.join("lib.hue"), "export fn value() -> i32 { 10 }").unwrap();
+        fs::write(child.join("lib.hue"), "pub fn value() -> i32 { 10 }").unwrap();
         fs::write(p.0.join("hue.toml"), format!("{MANIFEST}[dependencies]\nplatform = {{ path = \"platform\", target = [\"{}\"] }}\n", other.to_lowercase())).unwrap();
         let message = p.rejection(&[]);
         assert!(
@@ -223,7 +223,7 @@ mod hosts {
         };
         assert_eq!(hits(), 0);
         assert!(hits() > 0);
-        fs::write(child.join("lib.hue"), "trusted ffi fn native_only() -> i32 effects: []; export fn value() -> i32 { native_only() }").unwrap();
+        fs::write(child.join("lib.hue"), "trusted ffi fn native_only() -> i32 effects: []; pub fn value() -> i32 { native_only() }").unwrap();
         for flags in [
             &["--clean", "--json"][..],
             &["--proof-cache", "shared.proof", "--json"][..],

@@ -6,7 +6,7 @@ const DEAD_ZONE: i32 = 8;
 const LIMIT: i32 = 512;
 
 /// Read and calibrate one sample. Missing or malformed samples have no axis.
-export fn axis(samples: &[i32], index: usize, center: i32) -> Option<i32> {
+pub fn axis(samples: &[i32], index: usize, center: i32) -> Option<i32> {
     if index >= samples.len() { return None; };
     let raw = samples[index];
     if raw < 0 || raw >= COUNTS || center < 0 || center >= COUNTS { return None; };

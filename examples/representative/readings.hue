@@ -1,25 +1,25 @@
 use std::array::get_i32;
 
-export fn header_index() -> usize {
+pub fn header_index() -> usize {
     1
 }
 
-export fn ready() -> i32 ens: [result > 0] {
+pub fn ready() -> i32 ens: [result > 0] {
     6
 }
 
-export fn trusted(items: &[i32], i: usize) -> i32 req: [i < items.len()] {
+pub fn trusted(items: &[i32], i: usize) -> i32 req: [i < items.len()] {
     get_i32(items, i)
 }
 
-export fn guarded(items: &[i32], i: usize) -> Option<i32> {
+pub fn guarded(items: &[i32], i: usize) -> Option<i32> {
     if i < items.len() {
         return trusted(items, i);
     }
     None
 }
 
-export @fn adjusted() -> Option<i32> {
+pub @fn adjusted() -> Option<i32> {
     let mut values = @[5, 10, 15];
     let left = &mut values[0];
     let right = &mut values[0];

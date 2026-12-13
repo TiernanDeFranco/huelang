@@ -7,21 +7,21 @@ use std::{
 };
 
 const PROTOCOL: &str = r"
-    export trait Bar { export fn bar(&self) -> i32 ens: [result >= 0]; }
-    export fn inner<T: pkg::lib::Bar>(foo: &T) -> i32 { foo.bar() }
-    export fn outer<T: pkg::lib::Bar>(foo: &T) -> i32 { inner(foo) }
+    pub trait Bar { pub fn bar(&self) -> i32 ens: [result >= 0]; }
+    pub fn inner<T: pkg::lib::Bar>(foo: &T) -> i32 { foo.bar() }
+    pub fn outer<T: pkg::lib::Bar>(foo: &T) -> i32 { inner(foo) }
 ";
-const MODEL: &str = "export struct Foo { export value: i32 }";
+const MODEL: &str = "pub struct Foo { pub value: i32 }";
 const ADAPTER_A: &str = r"
     use model::lib::Foo;
     use protocol::lib::Bar;
-    export impl Bar for Foo { fn bar(&self) -> i32 ens: [result == 7] { 7 } }
-    export fn own_default(foo: &Foo) -> i32 ens: [result == 7] { foo.bar() }
+    pub impl Bar for Foo { fn bar(&self) -> i32 ens: [result == 7] { 7 } }
+    pub fn own_default(foo: &Foo) -> i32 ens: [result == 7] { foo.bar() }
 ";
 const ADAPTER_B: &str = r"
     use model::lib::Foo;
     use protocol::lib::Bar;
-    export impl Bar for Foo { fn bar(&self) -> i32 ens: [result == 0] { 0 } }
+    pub impl Bar for Foo { fn bar(&self) -> i32 ens: [result == 0] { 0 } }
 ";
 const IMPORTS: &str = "use adapter_a::lib as A; use adapter_b::lib as B; use model::lib::Foo;";
 
@@ -85,14 +85,14 @@ fn selection_is_lexical_and_qualification_bypasses_the_default() {
     use adapter_a::lib as A;
     use adapter_b::lib as B;
     use impl A::Bar for model::lib::Foo;
-    export fn get(foo: &model::lib::Foo) -> i32 ens: [result == 7] { foo.bar() }
+    pub fn get(foo: &model::lib::Foo) -> i32 ens: [result == 7] { foo.bar() }
     ",
     );
     let second = r"
         use adapter_a::lib as A;
         use adapter_b::lib as B;
         use impl B::Bar for model::lib::Foo;
-        export fn get(foo: &model::lib::Foo) -> i32 ens: [result == 0] { foo.bar() }
+        pub fn get(foo: &model::lib::Foo) -> i32 ens: [result == 0] { foo.bar() }
     ";
     fixture.write_app_module("second", second);
     let app = r"
@@ -227,8 +227,8 @@ fn generic_body_may_not_require_a_concrete_implementation_guarantee() {
 #[test]
 fn repeated_provider_selection_through_diamond_reexports_has_one_identity() {
     let fixture = Fixture::new();
-    fixture.write("via_a", "export use adapter_a::lib as Reader;");
-    fixture.write("via_b", "export use via_a::lib::Reader;");
+    fixture.write("via_a", "pub use adapter_a::lib as Reader;");
+    fixture.write("via_b", "pub use via_a::lib::Reader;");
     fixture.write(
         "app",
         r"
@@ -265,15 +265,15 @@ fn concrete_trait_arguments_survive_explicit_scoped_selection() {
     let fixture = Fixture::new();
     fixture.write(
         "protocol",
-        "export trait ReadAs<T> { export fn read(&self) -> T; }",
+        "pub trait ReadAs<T> { pub fn read(&self) -> T; }",
     );
     fixture.write(
         "adapter_a",
-        "export impl protocol::lib::ReadAs<i32> for model::lib::Foo { fn read(&self) -> i32 { 7 } }",
+        "pub impl protocol::lib::ReadAs<i32> for model::lib::Foo { fn read(&self) -> i32 { 7 } }",
     );
     fixture.write(
         "adapter_b",
-        "export impl protocol::lib::ReadAs<bool> for model::lib::Foo { fn read(&self) -> bool { true } }",
+        "pub impl protocol::lib::ReadAs<bool> for model::lib::Foo { fn read(&self) -> bool { true } }",
     );
     fixture.write(
         "app",
@@ -296,14 +296,14 @@ fn concrete_trait_arguments_survive_explicit_scoped_selection() {
 #[test]
 fn one_provider_rejects_alias_equivalent_generic_applications() {
     let fixture = Fixture::new();
-    fixture.write("protocol", "export trait Marker<T> {}");
+    fixture.write("protocol", "pub trait Marker<T> {}");
     fixture.write(
         "adapter_a",
         r"
         use protocol::lib::Marker as OtherName;
         use model::lib::Foo as Renamed;
-        export impl protocol::lib::Marker<usize> for model::lib::Foo {}
-        export impl OtherName<u64> for Renamed {}
+        pub impl protocol::lib::Marker<usize> for model::lib::Foo {}
+        pub impl OtherName<u64> for Renamed {}
     ",
     );
     let rejected =

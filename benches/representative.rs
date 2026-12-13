@@ -365,7 +365,7 @@ fn main() {
         push("session-edit-macro", macro_edit);
         rehearse(&mut session, &fixture, &entry);
 
-        fixture.rewrite("readings.hue", "export fn ready()", "export@fn ready()");
+        fixture.rewrite("readings.hue", "pub fn ready()", "export@fn ready()");
         let (effect, effect_edit) = check(&mut session, &entry);
         assert_eq!(effect.diagnostics.len(), 1, "{:#?}", effect.diagnostics);
         assert_eq!(effect.diagnostics[0].code, "HUE-T018");

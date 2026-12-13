@@ -27,7 +27,7 @@ use std::ffi::CStr;
 The check follows reachable Hue functions, function references and trait
 witnesses. The executable entry, allocator selectors, and native exports are
 roots. Checking a source library treats its own runtime functions as roots
-because a downstream executable can call into it. An ordinary Hue `export`
+because a downstream executable can call into it. An ordinary Hue `pub`
 from a dependency is not a native export and does not keep its body alive.
 
 Literal false branches do not make a body reachable. Other branches are

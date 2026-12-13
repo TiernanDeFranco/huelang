@@ -45,9 +45,9 @@ fn std_trust_is_audited_directly_and_propagates_only_to_dependent_consumers() {
     let entry = library.0.join("lib.hue");
     fs::write(
         &entry,
-        "export trusted ffi fn external() -> i32 effects: [];\n\
-         export fn wrapper() -> i32 { external() }\n\
-         export fn pure() -> i32 { 0 }",
+        "pub trusted ffi fn external() -> i32 effects: [];\n\
+         pub fn wrapper() -> i32 { external() }\n\
+         pub fn pure() -> i32 { 0 }",
     )
     .unwrap();
     let consumer = Fixture::new();
@@ -412,7 +412,7 @@ fn crepr_is_resolved_from_the_package_defining_the_implementation() {
         &lib,
         r#"
         use std::ffi::CRepr;
-        export struct Token { value: u32 }
+        pub struct Token { value: u32 }
         impl CRepr for Token {
             type Repr = u32;
             fn to_c(self) -> Repr { self.value }

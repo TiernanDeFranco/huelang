@@ -3,25 +3,25 @@
 
 use C "parallel/native.c";
 
-export use self::pool::{filter_u64, hue_std_parallel_pool_close, map_indices_u64, map_u64, pool_close,
+pub use self::pool::{filter_u64, hue_std_parallel_pool_close, map_indices_u64, map_u64, pool_close,
                         pool_open, reduce_f64, reduce_u64, zip_u64};
-export use self::disjoint::{for_each_chunk_u64_mut, for_each_i32_mut, for_each_pair_u64_mut,
+pub use self::disjoint::{for_each_chunk_u64_mut, for_each_i32_mut, for_each_pair_u64_mut,
                             for_each_u64_mut};
 
 /// A result slot for each of the two joined jobs.
 #abi[C]
-export struct JoinedU64 {
-    export left: u64,
-    export right: u64,
+pub struct JoinedU64 {
+    pub left: u64,
+    pub right: u64,
 }
 
 /// Run the left job on a worker and the right job on the calling thread.
 /// Both callbacks must verify for all u64 inputs. Return 0 after publishing
 /// the joined results, or 1 if the worker could not start. A start failure
 /// runs neither job and leaves the destination unchanged.
-export use hue_std_parallel_join_u64 as join_u64;
+pub use hue_std_parallel_join_u64 as join_u64;
 
-export trusted ffi @fn hue_std_parallel_join_u64(
+pub trusted ffi @fn hue_std_parallel_join_u64(
     left: fn(u64) -> u64, left_input: u64,
     right: fn(u64) -> u64, right_input: u64,
     output: &mut JoinedU64

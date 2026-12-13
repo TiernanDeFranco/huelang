@@ -1,3 +1,3 @@
 // Reserved compiler trait identity. Built-in cleanup releases owned storage.
 // Custom implementations need a checked effect at every implicit drop site.
-export trait Drop {}
+pub trait Drop {}

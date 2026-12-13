@@ -6,7 +6,7 @@ use std::ffi::CLong;
 use std::ffi::CSize;
 
 #abi[C]
-export struct Sample {
+pub struct Sample {
     channel: CInt,
     timestamp: CLong,
 }

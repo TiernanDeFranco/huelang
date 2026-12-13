@@ -1,6 +1,6 @@
 # Verified static storage
 
-Module items can declare initialized process-lifetime scalar storage with `static NAME: T = expression;` or `static mut name: T = expression;`. A declaration may be `pkg` or `export`. Module visibility and `use` aliases resolve to the same identity as the defining module. The native C and Cranelift backends emit one object per reachable static. Scalar statics need no destructor or runtime initializer.
+Module items can declare initialized process-lifetime scalar storage with `static NAME: T = expression;` or `static mut name: T = expression;`. A declaration may be `pkg` or `pub`. Module visibility and `use` aliases resolve to the same identity as the defining module. The native C and Cranelift backends emit one object per reachable static. Scalar statics need no destructor or runtime initializer.
 
 ```hue
 static mut counter: u32 = 0;

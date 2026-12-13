@@ -31,8 +31,8 @@ name = "client"
 library = "deps/library"
 """)
     write(dependency, "deps/library/hue.toml", 'format = 1\nname = "library"\n')
-    write(dependency, "deps/library/src/lib.hue", "export fn used() -> i32 { 7 }\n" + "\n".join(
-        f"export fn unused_{i}() -> i32 {{ {i} }}" for i in range(180)
+    write(dependency, "deps/library/src/lib.hue", "pub fn used() -> i32 { 7 }\n" + "\n".join(
+        f"pub fn unused_{i}() -> i32 {{ {i} }}" for i in range(180)
     ))
     write(dependency, "src/main.hue", "use library::lib::used;\nfn main() -> i32 { if used() == 7 { 0 } else { 1 } }\n")
 

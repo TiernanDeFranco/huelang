@@ -1,7 +1,7 @@
 use std::array::get_i32;
 use std::option::or_i32;
 
-export fn step(value: i32) -> i32 req: [value >= 0 && value <= 10] {
+pub fn step(value: i32) -> i32 req: [value >= 0 && value <= 10] {
     value + 1
 }
 
@@ -9,7 +9,7 @@ fn last_index(items: &[i32]) -> usize req: [items.len() > 0] ens: [result < item
     items.len() - 1
 }
 
-export fn last_score(items: &[i32]) -> i32 {
+pub fn last_score(items: &[i32]) -> i32 {
     let value: Option<i32> = if items.len() > 0 {
         get_i32(items, last_index(items))
     } else {
@@ -18,7 +18,7 @@ export fn last_score(items: &[i32]) -> i32 {
     or_i32(value, 0)
 }
 
-export fn count_frames() -> i32 {
+pub fn count_frames() -> i32 {
     let frames = [2, 4, 8];
     let mut total = 0;
     for frame in frames inv: [total >= 0] {

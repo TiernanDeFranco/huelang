@@ -8,12 +8,12 @@ use std::{
 };
 
 const RULES: &str = r#"
-    export trait Convert<To> {
-        export fn convert(&self, value: To) -> To ens: [result == value];
+    pub trait Convert<To> {
+        pub fn convert(&self, value: To) -> To ens: [result == value];
     }
 "#;
 
-const TYPES: &str = "export struct Reading { export value: i32 }";
+const TYPES: &str = "pub struct Reading { pub value: i32 }";
 
 const ADAPTER: &str = r#"
     use dep::rules::lib::Convert as Cast;
@@ -208,13 +208,13 @@ impl Fixture {
         fixture.write("rules/local.hue", "pkg fn number() -> i32 { 11 }");
         fixture.write(
             "rules/lib.hue",
-            "export use pkg::api::Convert; export fn number() -> i32 { pkg::local::number() }",
+            "pub use pkg::api::Convert; pub fn number() -> i32 { pkg::local::number() }",
         );
         fixture.write("types/records.hue", TYPES);
         fixture.write("types/local.hue", "pkg fn number() -> i32 { 22 }");
         fixture.write(
             "types/lib.hue",
-            "export use pkg::records::Reading; export fn number() -> i32 { pkg::local::number() }",
+            "pub use pkg::records::Reading; pub fn number() -> i32 { pkg::local::number() }",
         );
         fixture.write("local.hue", "pkg fn number() -> i32 { 33 }");
         fixture

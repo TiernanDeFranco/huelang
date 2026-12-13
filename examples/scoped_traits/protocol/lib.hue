@@ -1,11 +1,11 @@
-export trait Bar {
-    export fn bar(&self) -> i32 ens: [result >= 0];
+pub trait Bar {
+    pub fn bar(&self) -> i32 ens: [result >= 0];
 }
 
-export fn inner<T: Bar>(item: &T) -> i32 ens: [result >= 0] {
+pub fn inner<T: Bar>(item: &T) -> i32 ens: [result >= 0] {
     item.bar()
 }
 
-export fn outer<T: Bar>(item: &T) -> i32 ens: [result >= 0] {
+pub fn outer<T: Bar>(item: &T) -> i32 ens: [result >= 0] {
     inner(item)
 }

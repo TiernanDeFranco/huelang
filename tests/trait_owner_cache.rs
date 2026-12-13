@@ -7,18 +7,18 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-const PROTOCOL: &str = "export trait Shape { export fn score(&self) -> i32 ens: [result >= 0]; }";
-const MODEL: &str = "export struct Tile { export value: i32 }";
+const PROTOCOL: &str = "pub trait Shape { pub fn score(&self) -> i32 ens: [result >= 0]; }";
+const MODEL: &str = "pub struct Tile { pub value: i32 }";
 const ADAPTER_A: &str = r"
-    export use protocol::lib::Shape as ExportedShape;
+    pub use protocol::lib::Shape as ExportedShape;
     use model::lib::Tile as Receiver;
-    export impl ExportedShape for Receiver { fn score(&self) -> i32 ens: [result == 7] { 7 } }
-    export fn default_score(value: &Receiver) -> i32 ens: [result == 7] { value.score() }
+    pub impl ExportedShape for Receiver { fn score(&self) -> i32 ens: [result == 7] { 7 } }
+    pub fn default_score(value: &Receiver) -> i32 ens: [result == 7] { value.score() }
 ";
 const ADAPTER_B: &str = r"
-    export use protocol::lib::Shape as ExportedShape;
+    pub use protocol::lib::Shape as ExportedShape;
     use model::lib::Tile as Receiver;
-    export impl ExportedShape for Receiver { fn score(&self) -> i32 { 0 } }
+    pub impl ExportedShape for Receiver { fn score(&self) -> i32 { 0 } }
 ";
 const APP: &str = r"
     use adapter_a::lib as A;

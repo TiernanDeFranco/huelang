@@ -63,12 +63,12 @@ impl Fixture {
         for adapter in ["left", "right"] {
             fixture.write(
                 &format!("deps/{adapter}/lib.hue"),
-                "export fn answer() -> i32 ens: [result == 21] { shared::lib::value() }",
+                "pub fn answer() -> i32 ens: [result == 21] { shared::lib::value() }",
             );
         }
         fixture.write(
             "deps/shared/lib.hue",
-            "export fn value() -> i32 ens: [result == 21] { 21 }",
+            "pub fn value() -> i32 ens: [result == 21] { 21 }",
         );
         fixture
     }
@@ -189,7 +189,7 @@ fn locked_source_edits_invalidate_proofs_like_a_clean_check() {
 
     fixture.write(
         "deps/shared/lib.hue",
-        "export fn value() -> i32 ens: [result == 22] { 22 }",
+        "pub fn value() -> i32 ens: [result == 22] { 22 }",
     );
     let edited = fixture.json(&cached, false);
     let clean = fixture.json(&["verify", ".", "--locked", "--clean", "--json"], false);
@@ -222,7 +222,7 @@ fn malformed_cyclic_or_conflicting_manifests_fail_before_checking() {
     );
     fixture.manifest("deps/shared/hue.toml", "shared", "lib.hue", &[]);
     fixture.manifest("deps/duplicate/hue.toml", "shared", "lib.hue", &[]);
-    fixture.write("deps/duplicate/lib.hue", "export fn value() -> i32 { 1 }");
+    fixture.write("deps/duplicate/lib.hue", "pub fn value() -> i32 { 1 }");
     fixture.manifest(
         "deps/right/hue.toml",
         "right",
@@ -290,7 +290,7 @@ fn locked_manifest_builds_a_c_source_dependency_on_both_backends() {
         use C "vendor_answer.h";
         use C "vendor_answer.c";
         trusted ffi fn hue_vendor_answer() -> i32 ens: [result == 42] effects: [];
-        export fn verify_answer() -> i32 ens: [result == 42] { hue_vendor_answer() }
+        pub fn verify_answer() -> i32 ens: [result == 42] { hue_vendor_answer() }
     "#,
     );
     fixture.write(
@@ -365,20 +365,20 @@ fn filesystem_modules_and_reexports_keep_cross_package_types_and_contracts() {
     f.write(
         "deps/drawing/src/lib.hue",
         r#"
-        export use model::{Vec2 as Point, Shade::{self, Light}, Coordinate, LIMIT, Small};
-        export use model::at;
-        export fn shade() -> Shade { Light }
+        pub use model::{Vec2 as Point, Shade::{self, Light}, Coordinate, LIMIT, Small};
+        pub use model::at;
+        pub fn shade() -> Shade { Light }
     "#,
     );
     f.write(
         "deps/drawing/src/model.hue",
         r#"
-        export type Coordinate = usize;
-        export const LIMIT: Coordinate = 2;
-        export enum Shade { Light, Dark, pkg Internal }
-        export struct Vec2 { export x: Coordinate, pkg y: Coordinate, secret: i32 }
-        export contract Small(i: usize) { i < LIMIT }
-        export fn at(v: &[usize], i: usize) -> usize
+        pub type Coordinate = usize;
+        pub const LIMIT: Coordinate = 2;
+        pub enum Shade { Light, Dark, pkg Internal }
+        pub struct Vec2 { pub x: Coordinate, pkg y: Coordinate, secret: i32 }
+        pub contract Small(i: usize) { i < LIMIT }
+        pub fn at(v: &[usize], i: usize) -> usize
             req: [Small(i), v.len() >= LIMIT]
             ens: [result == v[i]]
         { v[i] }
@@ -459,8 +459,8 @@ fn visibility_is_enforced_for_each_item_kind_and_ffi_stays_separate() {
         pkg const HIDDEN_CONST: i32 = 1;
         pkg contract HiddenProof(n: i32) { n == 1 }
         pkg trait HiddenTrait { fn get(self: &Self) -> i32; }
-        export struct Record { pkg member: i32, hidden: i32 }
-        export trait Reader {
+        pub struct Record { pkg member: i32, hidden: i32 }
+        pub trait Reader {
             pkg fn read(self: &Self) -> i32;
             fn private_read(self: &Self) -> i32;
         }
@@ -469,7 +469,7 @@ fn visibility_is_enforced_for_each_item_kind_and_ffi_stays_separate() {
             fn private_read(self: &Self) -> i32 { (*self).hidden }
         }
         ffi export fn callback() -> i32 symbol: "hue_visibility_callback" { 7 }
-        export fn hue_only() -> i32 { 8 }
+        pub fn hue_only() -> i32 { 8 }
     "#,
     );
     for (source, expected) in [
@@ -537,7 +537,7 @@ fn ambiguous_paths_and_overbroad_reexports_report_the_cause() {
         "use pkg::left::local; use dep::left::lib::answer; fn main() { local(); answer(); }",
     );
     f.json(&["check", ".", "--json"], true);
-    f.write("src/program.hue", "export use pkg::left::local;");
+    f.write("src/program.hue", "pub use pkg::left::local;");
     let result = f.json(&["check", ".", "--json"], false);
     assert!(
         result["diagnostics"]
@@ -590,14 +590,13 @@ fn interface_and_incremental_checks_follow_alias_and_visibility_edits() {
         }
     "#,
     );
-    let model = "export struct Value { export count: i32 } export enum Choice { Good, Bad }";
+    let model = "pub struct Value { pub count: i32 } pub enum Choice { Good, Bad }";
     let api = r#"
-        reexport Level;
-        use model::Choice as Level;
-        export type ChoiceType = Level;
-        export use ChoiceType::Good as Active;
+        pub use model::Choice as Level;
+        pub type ChoiceType = Level;
+        pub use ChoiceType::Good as Active;
         use model::Value;
-        export fn make() -> Value ens: [result.count == 4] { Value { count: 4 } }
+        pub fn make() -> Value ens: [result.count == 4] { Value { count: 4 } }
     "#;
     f.write("data/api.hue", api);
     f.write("data/model.hue", model);
@@ -650,17 +649,15 @@ fn interface_and_incremental_checks_follow_alias_and_visibility_edits() {
     for (module, source, expected) in [
         (
             "data/api.hue",
-            api.replace("reexport Level;", ""),
+            api.replace(
+                "pub use model::Choice as Level;",
+                "use model::Choice as Level;",
+            ),
             "private to its file",
         ),
         (
-            "data/api.hue",
-            api.replace("reexport Level;", "reexport Missing;"),
-            "requires an explicit use import",
-        ),
-        (
             "data/model.hue",
-            model.replace("export enum", "pkg    enum"),
+            model.replace("pub enum", "pkg    enum"),
             "cannot re-export",
         ),
         (
@@ -670,7 +667,7 @@ fn interface_and_incremental_checks_follow_alias_and_visibility_edits() {
         ),
         (
             "data/model.hue",
-            model.replace("export count", "pkg    count"),
+            model.replace("pub count", "pkg    count"),
             "package-visible",
         ),
     ] {
@@ -705,7 +702,7 @@ fn interface_and_incremental_checks_follow_alias_and_visibility_edits() {
 #[test]
 fn explicit_source_packages_use_the_same_file_paths_and_visibility() {
     let fixture = Fixture::new();
-    fixture.write("foreign/api.hue", "export fn answer() -> i32 { 42 }");
+    fixture.write("foreign/api.hue", "pub fn answer() -> i32 { 42 }");
     fixture.write("mod.hue", "pkg fn offset() -> i32 { 1 }");
     let args = [
         "verify",
@@ -734,7 +731,7 @@ fn explicit_source_packages_use_the_same_file_paths_and_visibility() {
     for (source, message) in [
         ("use vendor::answer;", "no item 'answer'"),
         ("fn local() {} use pkg::local as alias;", "no item 'local'"),
-        ("pub fn obsolete() {}", "Expected a function"),
+        ("export fn obsolete() {}", "Expected a function"),
         ("mod obsolete;", "Expected a function"),
     ] {
         fixture.write("main.hue", source);
@@ -768,7 +765,7 @@ fn conventional_app_and_dependency_select_main_and_lib_respectively() {
     );
     fixture.write(
         "math/src/lib.hue",
-        "export fn value() -> i32 ens: [result == 7] { 7 }",
+        "pub fn value() -> i32 ens: [result == 7] { 7 }",
     );
     fixture.write("math/src/main.hue", "fn main() { #assert false; }");
 
@@ -788,7 +785,7 @@ fn nested_toml_manifest_keeps_files_outside_the_parent_package() {
     let fixture = Fixture::new();
     fixture.manifest("hue.toml", "app", "main.hue", &[]);
     fixture.manifest("nested/hue.toml", "nested", "lib.hue", &[]);
-    fixture.write("nested/lib.hue", "export fn value() -> i32 { 7 }");
+    fixture.write("nested/lib.hue", "pub fn value() -> i32 { 7 }");
     fixture.write(
         "main.hue",
         "use pkg::nested::lib::value; fn main() -> i32 { value() }",
@@ -812,7 +809,7 @@ fn nested_toml_manifest_keeps_files_outside_the_parent_package() {
 #[test]
 fn library_only_directory_checks_and_cannot_be_built_as_an_executable() {
     let fixture = Fixture::new();
-    fixture.write("src/lib.hue", "export fn value() -> i32 { 7 } fn main() {}");
+    fixture.write("src/lib.hue", "pub fn value() -> i32 { 7 } fn main() {}");
     let report = fixture.json(&["verify", ".", "--json"], true);
     assert_eq!(report["status"], "VERIFIED");
     let report = fixture.json(&["build", ".", "--out", "app.exe", "--json"], false);
@@ -855,7 +852,7 @@ physics = "physics"
     );
     fixture.write(
         "physics/src/lib.hue",
-        "export fn speed() -> i32 ens: [result == 7] { 7 }",
+        "pub fn speed() -> i32 ens: [result == 7] { 7 }",
     );
     fixture.json(&["check", "--json"], true);
     fixture.write(
@@ -888,7 +885,7 @@ nested = "nested"
     fixture.write("hue.toml", manifest);
     fixture.write(
         "nested/lib.hue",
-        "pkg fn internal() -> i32 { 7 } export fn value() -> i32 { internal() }",
+        "pkg fn internal() -> i32 { 7 } pub fn value() -> i32 { internal() }",
     );
     fixture.write(
         "main.hue",
@@ -969,14 +966,14 @@ editor = { path = "editor", deps = ["engine"] }
     );
     fixture.write(
         "external/units/src/lib.hue",
-        "export fn unit() -> i32 ens: [result == 1] { 1 }",
+        "pub fn unit() -> i32 ens: [result == 1] { 1 }",
     );
     fixture.write(
         "engine/code/core.hue",
         r#"
 use dep::units::lib::unit;
 pkg fn ticks() -> i32 ens: [result == 1] { unit() }
-export fn speed() -> i32 ens: [result == 2] { ticks() + 1 }
+pub fn speed() -> i32 ens: [result == 2] { ticks() + 1 }
 "#,
     );
     fixture.write(
@@ -1133,19 +1130,19 @@ root = { path = "root", deps = ["alpha", "beta"] }
     );
     fixture.write(
         "base/src/lib.hue",
-        "export fn value() -> i32 ens: [result == 11] { 11 }",
+        "pub fn value() -> i32 ens: [result == 11] { 11 }",
     );
     for package in ["alpha", "beta"] {
         fixture.write(
             &format!("{package}/src/lib.hue"),
-            "export fn answer() -> i32 ens: [result == 11] { dep::base::lib::value() }",
+            "pub fn answer() -> i32 ens: [result == 11] { dep::base::lib::value() }",
         );
     }
     fixture.write(
         "root/src/lib.hue",
-        "export fn sum() -> i32 ens: [result == 22] { dep::alpha::lib::answer() + dep::beta::lib::answer() }",
+        "pub fn sum() -> i32 ens: [result == 22] { dep::alpha::lib::answer() + dep::beta::lib::answer() }",
     );
-    fixture.write("detached/src/lib.hue", "export fn answer() -> i32 { 0 }");
+    fixture.write("detached/src/lib.hue", "pub fn answer() -> i32 { 0 }");
     for jobs in [None, Some("1"), Some("16")] {
         let mut args = vec!["build", "--all", "--clean", "--json"];
         if let Some(jobs) = jobs {
@@ -1195,11 +1192,11 @@ bridge = "bridge"
         "src/lib.hue",
         &[("blocked", "../hue.toml")],
     );
-    fixture.write("bad/src/lib.hue", "export fn value() { #assert false; }");
+    fixture.write("bad/src/lib.hue", "pub fn value() { #assert false; }");
     for package in ["blocked", "bridge", "independent", "transitive"] {
         fixture.write(
             &format!("{package}/src/lib.hue"),
-            "export fn value() -> i32 { 1 }",
+            "pub fn value() -> i32 { 1 }",
         );
     }
     let report = fixture.json(&["build", "--all", "--jobs", "4", "--json"], false);
@@ -1266,7 +1263,7 @@ backend = "c"
         "engine/src/lib.hue",
         r#"
 ffi export fn project_engine_version() -> i32 { 9 }
-export fn version() -> i32 ens: [result == 9] { 9 }
+pub fn version() -> i32 ens: [result == 9] { 9 }
 "#,
     );
     fixture.write(
@@ -1340,7 +1337,7 @@ export fn version() -> i32 ens: [result == 9] { 9 }
         "engine/src/lib.hue",
         r#"
 ffi export fn project_engine_version() -> i32 { 12 }
-export fn version() -> i32 ens: [result == 12] { 12 }
+pub fn version() -> i32 ens: [result == 12] { 12 }
 "#,
     );
     let exit = fixture.command_with(&compiler, &["run", "editor"]);
@@ -1443,7 +1440,7 @@ fn heap_forbid_follows_reached_calls_into_dependencies() {
     fixture.write("lib/hue.toml", "name = \"lib\"");
     fixture.write(
         "lib/src/lib.hue",
-        "export @fn work() { let _value = try_alloc@(42); }",
+        "pub @fn work() { let _value = try_alloc@(42); }",
     );
     fixture.write("src/main.hue", "@fn main() { lib::lib::work@(); }");
     let json = fixture.json(&["check", "--json"], false);

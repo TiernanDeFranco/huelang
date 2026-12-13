@@ -41,6 +41,6 @@
 ///     view.score()
 /// }
 /// ```
-export trait Shape {
-    export fn score(&self) -> i32 ens: [result >= 0];
+pub trait Shape {
+    pub fn score(&self) -> i32 ens: [result >= 0];
 }

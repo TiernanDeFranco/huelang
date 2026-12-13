@@ -8,16 +8,16 @@ enum Event<T> {
 }
 
 impl<T> Event<T>::Quit {
-    export fn is_terminal(&self) -> bool { true }
+    pub fn is_terminal(&self) -> bool { true }
 }
 
 impl<T> Event<T>::Data {
-    export fn inner(self) -> T { self.0 }
+    pub fn inner(self) -> T { self.0 }
     fn replace(&mut self, value: T) { self.0 = value; }
 }
 
 impl<T> Event<T>::Move {
-    export fn x(&self) -> f32 { self.x }
+    pub fn x(&self) -> f32 { self.x }
 }
 
 fn read(event: Event<i32>) -> i32

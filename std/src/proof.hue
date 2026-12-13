@@ -36,11 +36,11 @@
 ///     #assert_eq[42, 41];
 /// }
 /// ```
-export contract InBounds<T>(items: &[T], index: usize) {
+pub contract InBounds<T>(items: &[T], index: usize) {
     index < items.len()
 }
 
 /// The first `count` elements are readable initialized storage.
-export contract ReadablePrefix<T>(items: &[T], count: usize) {
+pub contract ReadablePrefix<T>(items: &[T], count: usize) {
     Readable(items, count) && Initialized(items, count)
 }

@@ -1,24 +1,24 @@
-export struct NodeKey {
+pub struct NodeKey {
     slot: usize,
     generation: u32,
 }
 
-export struct Node {
+pub struct Node {
     parent: Option<NodeKey>,
-    export position: i32,
+    pub position: i32,
 }
 
-export struct Slot {
+pub struct Slot {
     node: Option<Node>,
     generation: u32,
 }
 
-export fn new() -> [Slot; 4] {
+pub fn new() -> [Slot; 4] {
     let empty = Slot { node: None, generation: 0 };
     [empty, empty, empty, empty]
 }
 
-export fn lookup(scene: &[Slot], key: NodeKey) -> Option<Node> {
+pub fn lookup(scene: &[Slot], key: NodeKey) -> Option<Node> {
     if key.slot >= scene.len() {
         return None;
     }
@@ -29,7 +29,7 @@ export fn lookup(scene: &[Slot], key: NodeKey) -> Option<Node> {
     slot.node
 }
 
-export fn parent_of(scene: &[Slot], key: NodeKey) -> Option<Node> {
+pub fn parent_of(scene: &[Slot], key: NodeKey) -> Option<Node> {
     let child = lookup(scene, key);
     if child == None {
         return None;
@@ -42,7 +42,7 @@ export fn parent_of(scene: &[Slot], key: NodeKey) -> Option<Node> {
     lookup(scene, link.inner())
 }
 
-export fn spawn(scene: &mut [Slot], index: usize, parent: Option<NodeKey>, position: i32) -> Option<NodeKey> {
+pub fn spawn(scene: &mut [Slot], index: usize, parent: Option<NodeKey>, position: i32) -> Option<NodeKey> {
     if index >= scene.len() {
         return None;
     }
@@ -57,7 +57,7 @@ export fn spawn(scene: &mut [Slot], index: usize, parent: Option<NodeKey>, posit
     NodeKey { slot: index, generation: generation }
 }
 
-export fn despawn(scene: &mut [Slot], key: NodeKey) -> bool {
+pub fn despawn(scene: &mut [Slot], key: NodeKey) -> bool {
     if key.slot >= scene.len() {
         return false;
     }

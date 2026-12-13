@@ -1,7 +1,7 @@
 use pkg::api::Shape;
 
-export struct Dot { export score: u8 }
-export struct Line { export length: u8 }
+pub struct Dot { pub score: u8 }
+pub struct Line { pub length: u8 }
 
 impl Shape for Dot {
     fn score(self: &Dot) -> u8 { (*self).score }

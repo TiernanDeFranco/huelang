@@ -1,1 +1,1 @@
-export fn marker() -> u8 { 76 } // ASCII L
+pub fn marker() -> u8 { 76 } // ASCII L

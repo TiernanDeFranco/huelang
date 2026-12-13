@@ -26,10 +26,10 @@ def scaled_project(root, count):
     for package in ("app", "protocol", "model", "adapter_a", "adapter_b"):
         (root / package).mkdir(parents=True)
     (root / "protocol/lib.hue").write_text(
-        "export trait ReadAs<T> { export fn read(&self) -> T; }\n", encoding="utf-8"
+        "pub trait ReadAs<T> { pub fn read(&self) -> T; }\n", encoding="utf-8"
     )
     (root / "model/lib.hue").write_text(
-        "".join(f"export struct R{i} {{ export value: i32 }}\n" for i in range(count)),
+        "".join(f"pub struct R{i} {{ pub value: i32 }}\n" for i in range(count)),
         encoding="utf-8",
     )
     for package, indices in (("adapter_a", range(0, count, 2)), ("adapter_b", range(1, count, 2))):

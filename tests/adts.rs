@@ -185,8 +185,8 @@ fn enum_layout_changes_invalidate_cached_callers() {
     project.write(
         "kinds.hue",
         r"
-        export enum Event { Quit, Damage(i32) }
-        export fn make() -> Event ens: [result is Event::Damage] { Event::Damage(7) }
+        pub enum Event { Quit, Damage(i32) }
+        pub fn make() -> Event ens: [result is Event::Damage] { Event::Damage(7) }
     ",
     );
     project.write(
@@ -207,8 +207,8 @@ fn enum_layout_changes_invalidate_cached_callers() {
     project.write(
         "kinds.hue",
         r"
-        export enum Event { Damage(i32), Added { size: i64 }, Quit }
-        export fn make() -> Event ens: [result is Event::Damage] { Event::Damage(7) }
+        pub enum Event { Damage(i32), Added { size: i64 }, Quit }
+        pub fn make() -> Event ens: [result is Event::Damage] { Event::Damage(7) }
     ",
     );
     let changed = project.check(&mut session);

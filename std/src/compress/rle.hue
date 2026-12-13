@@ -7,15 +7,15 @@ use super::CodecResult;
 /// One decoded run or the next run to encode.
 /// `consumed` refers to the bytes read in the operation that produced it.
 /// Status is 0 for a run, 7 at end, 2 for an invalid run, and 3 for truncation.
-export struct Run {
-    export length: u8,
-    export value: u8,
-    export consumed: usize,
-    export status: u8,
+pub struct Run {
+    pub length: u8,
+    pub value: u8,
+    pub consumed: usize,
+    pub status: u8,
 }
 
 /// Choose a leading run of up to eight equal bytes from uncompressed input.
-export fn next(input: &[u8]) -> Run
+pub fn next(input: &[u8]) -> Run
     ens: [result.consumed <= input.len()]
 {
     if input.len() == 0 {
@@ -38,7 +38,7 @@ export fn next(input: &[u8]) -> Run
 }
 
 /// Parse the next two-byte run from compressed input.
-export fn parse(input: &[u8]) -> Run
+pub fn parse(input: &[u8]) -> Run
     ens: [result.consumed <= input.len()]
 {
     if input.len() == 0 {
@@ -55,7 +55,7 @@ export fn parse(input: &[u8]) -> Run
 }
 
 /// Write a complete two-byte run. Failures leave the destination unchanged.
-export fn emit(run: Run, output: &mut [u8]) -> CodecResult
+pub fn emit(run: Run, output: &mut [u8]) -> CodecResult
     ens: [result.written <= output.len()]
 {
     if run.status != 0 || run.length == 0 || run.length > 8 {
@@ -70,7 +70,7 @@ export fn emit(run: Run, output: &mut [u8]) -> CodecResult
 }
 
 /// Expand one run into caller-provided output. Failures leave it unchanged.
-export fn expand(run: Run, output: &mut [u8], limit: usize) -> CodecResult
+pub fn expand(run: Run, output: &mut [u8], limit: usize) -> CodecResult
     ens: [result.written <= output.len(), result.written <= limit]
 {
     if run.status != 0 || run.length == 0 || run.length > 8 {

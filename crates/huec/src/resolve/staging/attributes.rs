@@ -607,7 +607,7 @@ impl Eval<'_> {
         let mut output = empty_expansion();
         writeln!(
             output.text,
-            "export fn {}(value: self::{}, out: &mut [i32]) -> std::result::WriteResult\n{{",
+            "pub fn {}(value: self::{}, out: &mut [i32]) -> std::result::WriteResult\n{{",
             self.ident, self.record_name
         )
         .unwrap();

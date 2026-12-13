@@ -60,10 +60,10 @@ fn replacement_std_keeps_implicit_impls_outside_the_imported_module() {
     let _cleanup = Cleanup(root.clone());
     let library = root.join("custom");
     fs::create_dir(&library).unwrap();
-    fs::write(library.join("lib.hue"), "export fn value() -> i32 { 1 }").unwrap();
+    fs::write(library.join("lib.hue"), "pub fn value() -> i32 { 1 }").unwrap();
     fs::write(
         library.join("elsewhere.hue"),
-        "export trait Echo { export fn echo(self) -> i32; }
+        "pub trait Echo { pub fn echo(self) -> i32; }
          impl Echo for i32 { fn echo(self) -> i32 { self } }",
     )
     .unwrap();
@@ -215,11 +215,7 @@ fn standard_proofs_rebase_between_projects_and_incremental_diagnostics_match() {
         assert_eq!(actual.states, expected.states);
     }
 
-    fs::write(
-        root.join("helper.hue"),
-        "export fn index() -> usize { 3 }\n",
-    )
-    .unwrap();
+    fs::write(root.join("helper.hue"), "pub fn index() -> usize { 3 }\n").unwrap();
     let invalid = session.check(&entry, settings);
     let clean_invalid = Session::default().check(&entry, settings);
     assert_eq!(invalid.diagnostics, clean_invalid.diagnostics);

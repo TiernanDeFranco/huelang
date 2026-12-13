@@ -5,32 +5,32 @@ use C "channel.c";
 
 /// Start a worker and reserve room for capacity outstanding requests.
 /// Returns null on failure.
-export use hue_std_channel_open_u64 as open_u64;
-export trusted ffi @fn hue_std_channel_open_u64(worker: fn(u64) -> u64, capacity: usize) -> ^mut ()
+pub use hue_std_channel_open_u64 as open_u64;
+pub trusted ffi @fn hue_std_channel_open_u64(worker: fn(u64) -> u64, capacity: usize) -> ^mut ()
     req: [capacity > 0]
     effects: [Start(worker), Acquire(hue_std_channel_close), Alloc, Dealloc];
 
 /// Enqueue a copied value. Returns 0 when every slot is occupied, including
 /// slots holding results the caller has yet to receive.
-export use hue_std_channel_try_send_u64 as try_send_u64;
-export trusted ffi fn hue_std_channel_try_send_u64(channel: ^mut (), input: u64) -> u8
+pub use hue_std_channel_try_send_u64 as try_send_u64;
+pub trusted ffi fn hue_std_channel_try_send_u64(channel: ^mut (), input: u64) -> u8
     ens: [result <= 1]
     effects: [BorrowHandle(channel, hue_std_channel_close)];
 
 /// Receive the oldest completed result if one is ready.
-export use hue_std_channel_try_receive_u64 as try_receive_u64;
-export trusted ffi fn hue_std_channel_try_receive_u64(channel: ^mut (), output: &mut u64) -> u8
+pub use hue_std_channel_try_receive_u64 as try_receive_u64;
+pub trusted ffi fn hue_std_channel_try_receive_u64(channel: ^mut (), output: &mut u64) -> u8
     ens: [result <= 1]
     effects: [BorrowHandle(channel, hue_std_channel_close), Write(output)];
 
 /// Wait for the oldest submitted result, or return 0 if the queue is empty.
-export use hue_std_channel_receive_u64 as receive_u64;
-export trusted ffi fn hue_std_channel_receive_u64(channel: ^mut (), output: &mut u64) -> u8
+pub use hue_std_channel_receive_u64 as receive_u64;
+pub trusted ffi fn hue_std_channel_receive_u64(channel: ^mut (), output: &mut u64) -> u8
     ens: [result <= 1]
     effects: [BorrowHandle(channel, hue_std_channel_close), Write(output)];
 
 /// Discard outstanding requests and results, finish any running callback,
 /// and release the channel.
-export use hue_std_channel_close as close;
-export trusted ffi fn hue_std_channel_close(channel: ^mut ())
+pub use hue_std_channel_close as close;
+pub trusted ffi fn hue_std_channel_close(channel: ^mut ())
     effects: [Release(channel)];

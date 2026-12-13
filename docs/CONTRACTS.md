@@ -54,7 +54,7 @@ The `requires`, `ensures` and `invariant` forms are aliases, including their dir
 For exact proof ranges, the checker can report a violating member. For symbolic ranges, it can prove the predicate under the bounds of an arbitrary member. This supports a checked range read when its index and element facts follow from those bounds. Loop induction currently proves a stable bound and exit counter equality for a narrow counted pattern. It cannot derive a quantified predicate over values written across an arbitrary loop. [Counted loops and quantified ranges](SYMBOLIC_LOOPS.md)
 
 ```hue
-export contract InBounds<T>(items: &[T], index: usize) {
+pub contract InBounds<T>(items: &[T], index: usize) {
     index < items.len()
 }
 

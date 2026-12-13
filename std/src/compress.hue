@@ -10,32 +10,32 @@
 /// data, 3 for truncated input, 4 for allocation failure, and 5 for an
 /// unsupported format feature or buffer extent.
 /// Some failures leave a partial write in the supplied destination.
-export struct CodecResult {
-    export written: usize,
-    export status: u8,
+pub struct CodecResult {
+    pub written: usize,
+    pub status: u8,
 }
 
 /// A complete conversion.
-export fn succeeded(result: CodecResult) -> bool {
+pub fn succeeded(result: CodecResult) -> bool {
     result.status == 0
 }
 
 /// Interpret an individual decoder step. Status 0 means more input or
 /// output space is required. Status 7 means the frame or stream is complete.
 /// Other statuses follow CodecResult.
-export fn stream_finished(status: u8) -> bool {
+pub fn stream_finished(status: u8) -> bool {
     status == 7
 }
 
 /// Largest supported input or output region for a foreign codec call.
-export fn max_region() -> usize
+pub fn max_region() -> usize
     ens: [result == 2147483647]
 {
     2147483647
 }
 
 // Native bridges reserve high values for failures and return a length otherwise.
-export fn from_native(raw: usize, limit: usize) -> CodecResult
+pub fn from_native(raw: usize, limit: usize) -> CodecResult
     ens: [result.written <= limit]
 {
     if raw <= limit && raw <= 2147483647 {

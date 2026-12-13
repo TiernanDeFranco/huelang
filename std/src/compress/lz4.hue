@@ -5,7 +5,7 @@ use super::CodecResult;
 
 /// Encode an LZ4-compatible block with a single final literal sequence.
 /// A larger block needs the extended-length format and returns status 5.
-export fn encode_literals(input: &[u8], output: &mut [u8]) -> CodecResult
+pub fn encode_literals(input: &[u8], output: &mut [u8]) -> CodecResult
     req: [Disjoint(input, input.len(), output, output.len())]
     ens: [result.written <= output.len()]
 {
@@ -29,7 +29,7 @@ export fn encode_literals(input: &[u8], output: &mut [u8]) -> CodecResult
 
 /// Decode a short literal-only LZ4 block. Match sequences and length extensions
 /// return status 5. Incomplete literals return status 3.
-export fn decode_literals(input: &[u8], output: &mut [u8], max_output: usize) -> CodecResult
+pub fn decode_literals(input: &[u8], output: &mut [u8], max_output: usize) -> CodecResult
     req: [Disjoint(input, input.len(), output, output.len())]
     ens: [result.written <= output.len(), result.written <= max_output]
 {

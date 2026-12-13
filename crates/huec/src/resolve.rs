@@ -1831,7 +1831,6 @@ impl Loader<'_> {
 
     fn discover(&mut self, module: usize, body: Module) {
         let tasks = async_tasks::ModuleTasks::new(&body);
-        let mut reexports = Vec::new();
         for Item {
             visibility,
             kind,
@@ -1968,7 +1967,6 @@ impl Loader<'_> {
                         });
                     }
                 }
-                ItemKind::Reexport(name) => reexports.push((name, span)),
                 ItemKind::Directive(directive) => {
                     self.project_directive(module, visibility, directive)
                 }
@@ -2280,27 +2278,6 @@ impl Loader<'_> {
                     self.impl_uses.push((module, span, trait_ty, target))
                 }
             }
-        }
-        // Apply after registering the file's imports and before other files
-        // traverse its exported aliases during module discovery.
-        for (name, span) in reexports {
-            let Some(Binding {
-                symbol: Symbol::Import(id),
-                visibility,
-                ..
-            }) = self.project.modules[module].names.get_mut(&name)
-            else {
-                self.diagnostics.push(Diagnostic::error(
-                    "HUE-R004",
-                    format!("reexport '{name}' requires an explicit use import in this file"),
-                    span,
-                ));
-                continue;
-            };
-            *visibility = Visibility::Export;
-            let import = &mut self.project.imports[*id];
-            import.visibility = Visibility::Export;
-            import.span = span;
         }
     }
 
@@ -3344,8 +3321,8 @@ mod tests {
     fn parse_cache_reuses_exact_text_with_stable_file_ids() {
         let fixture = Fixture::new();
         fixture.write("main.hue", "use first; use second;");
-        fixture.write("first.hue", "export fn first() {}");
-        fixture.write("second.hue", "export fn earlier() {}");
+        fixture.write("first.hue", "pub fn first() {}");
+        fixture.write("second.hue", "pub fn earlier() {}");
 
         let mut cache = ParseCache::default();
         let (_, _, cold) = check(&fixture, &mut cache, 0, 3);
@@ -3353,7 +3330,7 @@ mod tests {
         let (_, _, warm) = check(&fixture, &mut cache, 3, 0);
         assert!(warm.is_empty());
 
-        fixture.write("second.hue", "export fn revised() {}");
+        fixture.write("second.hue", "pub fn revised() {}");
         let (edited, _, errors) = check(&fixture, &mut cache, 2, 1);
         assert!(errors.is_empty());
         assert_eq!(edited.functions[1].function.name, "revised");
@@ -3372,8 +3349,8 @@ mod tests {
     fn parse_cache_replays_and_rebases_lexer_diagnostics() {
         let fixture = Fixture::new();
         fixture.write("main.hue", "use first; use second;");
-        fixture.write("first.hue", "export fn clean() {}");
-        fixture.write("second.hue", "` export fn untidy() {}");
+        fixture.write("first.hue", "pub fn clean() {}");
+        fixture.write("second.hue", "` pub fn untidy() {}");
 
         let mut cache = ParseCache::default();
         let (_, _, cold) = check(&fixture, &mut cache, 0, 3);

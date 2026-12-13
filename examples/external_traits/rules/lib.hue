@@ -1,2 +1,2 @@
-export use pkg::protocol::ReadAs;
-export use pkg::protocol::read_channel;
+pub use pkg::protocol::ReadAs;
+pub use pkg::protocol::read_channel;

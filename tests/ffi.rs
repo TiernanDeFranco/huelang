@@ -157,7 +157,7 @@ fn generated_c_bindings_check_as_declarations_without_trust() {
     let source = result["source"].as_str().unwrap();
     assert!(source.contains("header.h:1:8"));
     assert!(source.contains("header.h:2:5"));
-    assert!(source.contains("export ffi @fn score(items: ^std::ffi::CInt, count: u64)"));
+    assert!(source.contains("pub ffi @fn score(items: ^std::ffi::CInt, count: u64)"));
     assert!(!source.contains("#trust"));
     let file = File::new();
     file.write(source);

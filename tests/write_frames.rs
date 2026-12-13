@@ -331,8 +331,8 @@ fn package_effect_edits_invalidate_persistent_callers() {
     fs::create_dir(&game).unwrap();
     let lib = game.join("lib.hue");
     let source = r#"
-        export struct Hud { export score: u32, export shots_left: u32 }
-        export fn set_score(hud: &mut Hud, score: u32) { hud.score = score; }
+        pub struct Hud { pub score: u32, pub shots_left: u32 }
+        pub fn set_score(hud: &mut Hud, score: u32) { hud.score = score; }
     "#;
     fs::write(&lib, source).unwrap();
 

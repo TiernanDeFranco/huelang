@@ -24,35 +24,35 @@
 ///     value
 /// }
 /// ```
-export fn read_i32(pointer: &i32) -> i32 {
+pub fn read_i32(pointer: &i32) -> i32 {
     *pointer
 }
 
 /// Proves that a raw address names writable, uninitialized storage for one value.
-export contract CanInitialize<T>(address: ^mut T) {
+pub contract CanInitialize<T>(address: ^mut T) {
     Writable(address, 1) && Uninitialized(address, 1)
 }
 
 // Reserved for the future verified provider ABI. Allocation and growth
 // operations will use @fn. Releasing an issued block may be allocation-free.
-export trait Allocator {}
+pub trait Allocator {}
 
-export fn equal_i32(left: &i32, right: &i32) -> bool {
+pub fn equal_i32(left: &i32, right: &i32) -> bool {
     *left == *right
 }
 
 /// Consumes the owner and releases its backing storage without allocating.
 /// Existing aliases to the allocation become invalid.
-export fn release_i32(owner: @i32) {
+pub fn release_i32(owner: @i32) {
     ~owner;
 }
 
 /// Single-threaded ownership mode. Its counts need no atomic operations.
-export struct Local {}
+pub struct Local {}
 
 /// Atomic ownership mode. Atomic counts do not synchronize access to T.
 /// Cross-thread use remains outside the verified frontend subset.
-export struct Atomic {}
+pub struct Atomic {}
 
 /// Move-only shared owner. `Shared::local@(value)` and
 /// `Shared::atomic@(value)` allocate storage under the usual heap policy.
@@ -74,7 +74,7 @@ export struct Atomic {}
 ///     ~owner;
 /// }
 /// ```
-export struct Shared<T, Mode> {}
+pub struct Shared<T, Mode> {}
 
 /// Move-only observer. `upgrade()` acquires another strong owner when the
 /// payload is live. It returns `None` after the final strong owner is released.
@@ -93,4 +93,4 @@ export struct Shared<T, Mode> {}
 ///     #assert[expired == None];
 /// }
 /// ```
-export struct Watch<T, Mode> {}
+pub struct Watch<T, Mode> {}

@@ -1,5 +1,5 @@
-export use protocol::lib::ReadAs;
-export use model::lib::Record;
+pub use protocol::lib::ReadAs;
+pub use model::lib::Record;
 use protocol::lib::ReadAs as SourceRead;
 use model::lib::Record as Data;
 
@@ -9,7 +9,7 @@ impl SourceRead<i32> for Data {
     }
 }
 
-export fn read_record(record: &Data, channel: usize) -> i32
+pub fn read_record(record: &Data, channel: usize) -> i32
     req: [channel < 2]
 {
     SourceRead::<i32>::Data::read(record, channel)

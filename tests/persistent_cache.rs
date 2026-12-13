@@ -111,7 +111,7 @@ fn inferred_bounds_survive_restart_and_only_changed_interfaces_recheck_callers()
          fn main() -> i32 { let items = [10, 20]; forward(&items, 1) }\n\
          fn unrelated() -> i32 { 9 }",
     );
-    let original = "export fn get(items: &[i32], i: usize) -> i32 { let spare = 0; items[i] }";
+    let original = "pub fn get(items: &[i32], i: usize) -> i32 { let spare = 0; items[i] }";
     project.write("helper.hue", original);
 
     let cold = project.verify(&[]);
@@ -254,7 +254,7 @@ fn proof_file_survives_processes_and_rechecks_only_affected_interfaces() {
     );
     project.write(
         "helper.hue",
-        "[#ensures: { result >= 0 }] export fn value() -> i32 { 1 }",
+        "[#ensures: { result >= 0 }] pub fn value() -> i32 { 1 }",
     );
 
     let cold = project.verify(&[]);
@@ -272,7 +272,7 @@ fn proof_file_survives_processes_and_rechecks_only_affected_interfaces() {
 
     project.write(
         "helper.hue",
-        "[#ensures: { result >= 0 }] export fn value() -> i32 { 12 }",
+        "[#ensures: { result >= 0 }] pub fn value() -> i32 { 12 }",
     );
     let edit = project.verify(&[]);
     assert_eq!(
@@ -285,7 +285,7 @@ fn proof_file_survives_processes_and_rechecks_only_affected_interfaces() {
 
     project.write(
         "helper.hue",
-        "[#ensures: { result >= 2 }] export fn value() -> i32 { 12 }",
+        "[#ensures: { result >= 2 }] pub fn value() -> i32 { 12 }",
     );
     let edit = project.verify(&[]);
     assert_eq!(
@@ -298,7 +298,7 @@ fn proof_file_survives_processes_and_rechecks_only_affected_interfaces() {
 
     project.write(
         "helper.hue",
-        "[#ensures: { result >= 2 }] export fn value() -> i32 { 0 }",
+        "[#ensures: { result >= 2 }] pub fn value() -> i32 { 0 }",
     );
     let broken = project.verify(&[]);
     assert_eq!(broken["ok"], false);
@@ -419,14 +419,14 @@ fn documented_proof_file_can_keep_std_dependencies() {
 fn imported_predicate_edits_invalidate_proofs_through_calls() {
     let project = Fixture::new();
     project.write("main.hue", "use helper; use helper::Small; fn target(n: usize) req: [Small(n)] {} fn call() { target(3); } fn unrelated() {}");
-    project.write("helper.hue", "export contract Small(n: usize) { n < 4 }");
+    project.write("helper.hue", "pub contract Small(n: usize) { n < 4 }");
     let cold = project.verify(&[]);
     assert_eq!(cold["ok"], true, "{}", cold["diagnostics"]);
     let warm = project.verify(&[]);
     assert_eq!(warm["verification_cache"]["persistent"]["hits"], 3);
     equivalent(&warm, &cold);
 
-    project.write("helper.hue", "export contract Small(n: usize) { n < 3 }");
+    project.write("helper.hue", "pub contract Small(n: usize) { n < 3 }");
     let broken = project.verify(&[]);
     assert_eq!(broken["ok"], false);
     assert_eq!(
@@ -458,7 +458,7 @@ fn unrelated() -> i32 { 7 }
     );
     let helper = r#"
 spec fn Model(n: i32) -> i32 = n;
-export contract Bridge(a: i32, b: i32, c: i32)
+pub contract Bridge(a: i32, b: i32, c: i32)
     req: [a <= b, b <= c]
     ens: [Model(a) <= c]
 { #assert a <= c; }
@@ -499,7 +499,7 @@ fn new_modules_and_layout_edits_keep_unrelated_proofs() {
         "main.hue",
         "fn unrelated() -> i32 { 9 } use helper; fn read(v: helper::Payload) -> i32 { v.value }",
     );
-    project.write("helper.hue", "export struct Payload { export value: i32 }");
+    project.write("helper.hue", "pub struct Payload { pub value: i32 }");
     let added = project.verify(&[]);
     assert_eq!(added["ok"], true, "{}", added["diagnostics"]);
     assert_eq!(decision(&added, "pkg::main::unrelated"), "persistent_hit");
@@ -511,7 +511,7 @@ fn new_modules_and_layout_edits_keep_unrelated_proofs() {
 
     project.write(
         "helper.hue",
-        "export struct Payload { export value: i32, export extra: i32 }",
+        "pub struct Payload { pub value: i32, pub extra: i32 }",
     );
     let edited = project.verify(&[]);
     assert_eq!(edited["ok"], true);

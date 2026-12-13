@@ -1,13 +1,13 @@
 use std::proof::InBounds;
 
-export fn pick(scores: &[i32], index: usize) -> i32
+pub fn pick(scores: &[i32], index: usize) -> i32
     req: [InBounds(scores, index)]
     ens: [result == scores[index]]
 {
     scores[index]
 }
 
-export fn count_three() -> usize
+pub fn count_three() -> usize
     ens: [result == 3]
 {
     let mut count: usize = 0;
