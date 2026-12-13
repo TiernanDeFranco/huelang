@@ -474,8 +474,13 @@ enum ResultOrigin {
     DeclaredC,
 }
 
+struct ResultTerm {
+    key: ArithmeticKey,
+    relation: ResultTermKind,
+}
+
 enum CallFacts {
-    Result(Option<ArithmeticKey>),
+    Result(Option<ResultTerm>),
     AfterWrite,
 }
 
@@ -821,6 +826,37 @@ impl State {
             (term.key.ty == key.ty && n == offset && le(base, other) && le(other, base))
                 .then(|| term.result.clone())
         })
+    }
+
+    fn ensure_arithmetic_result(&mut self, key: &ArithmeticKey, span: Span) -> Option<Symbol> {
+        if let Some(result) = self.arithmetic_result(key) {
+            return Some(result);
+        }
+        self.arithmetic_terms.get_or_insert_with(Vec::new);
+        let operand = |operand: &ArithmeticOperand| match operand {
+            ArithmeticOperand::Constant(value) => Number::exact(*value),
+            ArithmeticOperand::Value(symbol) => self
+                .narrowed(&Number {
+                    min: key.ty.limits().0,
+                    max: key.ty.limits().1,
+                    symbol: Some(symbol.clone()),
+                })
+                .clone(),
+        };
+        let left = operand(&key.left);
+        let right = operand(&key.right);
+        let (min, max, bounds) = self.bounded_arithmetic(key.op, &left, &right, &key.ty)?;
+        if min > max || min < key.ty.limits().0 || max > key.ty.limits().1 {
+            return None;
+        }
+        let mut result = Number {
+            min,
+            max,
+            symbol: None,
+        };
+        self.record_new_term(key.clone(), &mut result, span);
+        self.apply_sum_bounds(key, &mut result, &bounds, span);
+        result.symbol
     }
 
     // Only allocate a new identity after a checked, nonconstant expression
@@ -6318,14 +6354,14 @@ fn symbol_is_visible(symbol: &Symbol, roots: usize) -> bool {
     }
 }
 
-/// Recognize a direct equality over argument *values*. Never reload the
+/// Recognize a direct result relation over argument *values*. Never reload the
 /// argument's storage or export a symbol allocated in the callee's proof.
 fn result_term(
     state: &State,
     ensures: &[Expr],
     arguments: &[Value],
     origin: ResultOrigin,
-) -> Option<ArithmeticKey> {
+) -> Option<ResultTerm> {
     let pure = matches!(origin, ResultOrigin::PureHue);
     if !arguments.iter().all(|arg| matches!(arg, Value::Int(_))
         || pure && matches!(arg, Value::Pointer(p) if !p.mutable && p.place.array_len(state).is_some())) {
@@ -6351,18 +6387,42 @@ fn result_term(
         }
         _ => None,
     };
-    ensures.iter().find_map(|ens| {
-        let ExprKind::Binary(BinOp::Eq, lhs, rhs) = &ens.kind else {
+    let candidate = |ens: &Expr| {
+        let ExprKind::Binary(op, lhs, rhs) = &ens.kind else {
             return None;
         };
+        if !matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge) {
+            return None;
+        }
         let result = |expr: &Expr| matches!(expr.kind, ExprKind::Local(usize::MAX));
-        let expression = if result(lhs) {
-            rhs
+        let (expression, relation) = if result(lhs) {
+            (
+                rhs,
+                match op {
+                    BinOp::Eq => ResultTermKind::Exact,
+                    BinOp::Le => ResultTermKind::Upper,
+                    BinOp::Ge => ResultTermKind::Lower,
+                    _ => unreachable!(),
+                },
+            )
         } else if result(rhs) {
-            lhs
+            (
+                lhs,
+                match op {
+                    BinOp::Eq => ResultTermKind::Exact,
+                    BinOp::Le => ResultTermKind::Lower,
+                    BinOp::Ge => ResultTermKind::Upper,
+                    _ => unreachable!(),
+                },
+            )
         } else {
             return None;
         };
+        // Directional result facts are inferred from checked Hue bodies. C
+        // declarations retain the old exact-equality import only.
+        if !pure && !matches!(relation, ResultTermKind::Exact) {
+            return None;
+        }
         let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), left, right), Type::Int(ty)) =
             (&expression.kind, &expression.ty)
         else {
@@ -6377,32 +6437,78 @@ fn result_term(
             _ if pure => argument(right)?,
             _ => return None,
         };
-        Some(ArithmeticKey {
+        let key = ArithmeticKey {
             op: *op,
             ty: *ty,
             left,
             right,
-        })
-    })
+        };
+        Some(ResultTerm { key, relation })
+    };
+    // An exact postcondition carries strictly more information than a
+    // directional one. Do not let ensure ordering weaken an exact contract.
+    let mut directional = None;
+    for ens in ensures {
+        let candidate = candidate(ens);
+        if matches!(
+            candidate,
+            Some(ResultTerm {
+                relation: ResultTermKind::Exact,
+                ..
+            })
+        ) {
+            return candidate;
+        }
+        if directional.is_none() {
+            directional = candidate;
+        }
+    }
+    directional
+}
+
+#[derive(Clone, Copy)]
+enum ResultTermKind {
+    Exact,
+    Upper,
+    Lower,
 }
 
 /// Publish only after checking the requirements and successfully refining
 /// the return. Keep the caller's evaluated values in their original order.
-fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value, span: Span) {
+fn remember_result_term(state: &mut State, term: ResultTerm, value: &mut Value, span: Span) {
     if !matches!(value, Value::Int(n) if n.singleton().is_none()) {
         return;
     }
+    let ResultTerm { key, relation } = term;
     state.track_number(span, value);
     let Value::Int(number) = value else {
         return;
     };
+    let Some(result) = number.symbol.clone() else {
+        return;
+    };
+    if !matches!(relation, ResultTermKind::Exact) {
+        // A directional postcondition can transfer only the corresponding
+        // order relation to a caller expression that has its own checked
+        // identity. It never creates the reverse bound or an equality.
+        if let Some(expression) = state.ensure_arithmetic_result(&key, span) {
+            let (left, right) = match relation {
+                ResultTermKind::Upper => (result.clone(), expression),
+                ResultTermKind::Lower => (expression, result.clone()),
+                ResultTermKind::Exact => unreachable!(),
+            };
+            state.add_bounds([Relation {
+                left,
+                right,
+                strict: false,
+            }]);
+        }
+        return;
+    }
     // The caller may have proved a tighter bound than the callee required.
     // Recover it only from the verified equality on these evaluated inputs.
     let bounds = state.sum_bounds(&key);
     state.apply_sum_bounds(&key, number, &bounds, span);
-    let Some(result) = &number.symbol else {
-        return;
-    };
     // Equality alone gives no strict ordering when the second input can
     // be zero or negative. Preserve the checked positive-offset shortcut.
     if let (ArithmeticOperand::Value(input), ArithmeticOperand::Constant(offset)) =
@@ -6410,9 +6516,9 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
         && *offset > 0
     {
         let (lo, hi) = if key.op == BinOp::Add {
-            (input, result)
+            (input, &result)
         } else {
-            (result, input)
+            (&result, input)
         };
         state.add_bounds([Relation {
             left: lo.clone(),
@@ -6421,7 +6527,7 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
         }]);
     }
     if let Some(other) = state.arithmetic_result(&key) {
-        if *result != other {
+        if result != other {
             state.add_bounds([
                 Relation {
                     left: other.clone(),
