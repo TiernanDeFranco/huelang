@@ -72,7 +72,22 @@ The [runnable cursor checks](../tests/pass/cursor_guard_pairs.hue) cover three m
 - On the true branch of a read-only, call-free `&&`, both comparisons ran. The bound can appear on either side. For example, `count > 0 && cursor + count < data.len()` bounds the index inside the branch. With `||`, a positive count alone could enter the branch.
 - If two live results are proven equal, a guard on `checked + 1` also bounds `next + 1`. It gives no guarantee for `next + 2`. Each addition still needs its own overflow proof.
 
-Matching has a limited budget. The verifier can leave a safe access unproven if it needs more tracked expressions or a different algebraic form. For example, a remaining-length check such as `cursor <= data.len() && count < data.len() - cursor` does not currently establish this helper's index bound.
+### Checking remaining space
+
+For unsigned offsets, check the start before subtracting it from the limit.
+
+```hue
+fn read(data: &[u8], a: usize, b: usize) -> u8 {
+    if a <= data.len() && b < data.len() - a { return data[a + b]; }
+    0
+}
+```
+
+Short-circuit evaluation makes the subtraction safe. Adding `a` to both sides of the strict comparison proves `a + b < data.len()`. The length fits `usize`, so the addition fits too. With `<=`, the sum can equal the length. That permits `data[a..a + b]`, including an empty window at the end, but an element read still needs `<`.
+
+The [runnable example](../tests/pass/remaining_length.hue) also uses an early return, a local holding the remaining space, and helpers with verified equalities. A pure helper can return the available space with `ens: [result == data.len() - start]`. A helper returning `ens: [result == a + b]` can use the caller's stricter bound even if the helper only requires enough space for a slice. Keep the check on the same values and view. Assigning a new value through an alias may invalidate the match. The proof establishes no initialization or lifetime facts.
+
+The checker tracks a bounded set of expressions. If a proof needs a different algebraic form or an inline call inside a lazy Boolean operand, see [remaining proof limits](REMAINING_SPACE_PROOFS.md#open-case).
 
 ## Related proof facilities
 
@@ -156,7 +171,7 @@ The verifier checks named proofs in callee-first order. A failed or conditional 
 
 ## Trait models
 
-A trait can declare a pure model method with `spec fn` and a shared predicate with `contract`. The supported model methods take only `&self`. An empty trait contract block, such as `contract Valid(&self) {}`, delegates the predicate to each implementation. A Boolean tail in the trait body defines a sealed default. The checker substitutes the selected model into call requirements and verifies inherited guarantees on the implementation. The stack example proves the exact subtraction in its return guarantee. Hue can reuse the identity of matching checked integer expressions with unchanged operands within a block. General algebraic equivalence, abstract generic dispatch over model contracts and trait-associated named proofs remain unsupported. See the [stack model example](../examples/valid/trait_models.hue).
+A trait can declare a pure model method with `spec fn` and a shared predicate with `contract`. The supported model methods take only `&self`. An empty trait contract block, such as `contract Valid(&self) {}`, delegates the predicate to each implementation. A Boolean tail in the trait body defines a sealed default. The checker substitutes the selected model into call requirements and verifies inherited guarantees on the implementation. The stack example proves the exact subtraction in its return guarantee. Hue can reuse the identity of matching checked integer expressions with unchanged operands within a block and across supported cursor guards. General algebraic equivalence, abstract generic dispatch over model contracts and trait-associated named proofs remain unsupported. See the [stack model example](../examples/valid/trait_models.hue).
 
 ## Ghost bindings
 
