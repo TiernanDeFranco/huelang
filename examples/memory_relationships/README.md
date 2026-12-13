@@ -38,18 +38,70 @@ The last command also runs the native matrix. On Windows, point
 `HUE_TEST_PORTABLE_CLI` at a freshly built packaged Hue executable with its
 native tools. Use the same source revision as the Cargo tests.
 The [main test index](../../tests/memory_relationships.rs) and
-[scoped tests](../../tests/worker_relationships.rs) cover **34 positive
-programs**, including reusable examples elsewhere in this tree. They pin 40
+[scoped tests](../../tests/worker_relationships.rs) cover **35 positive
+programs**, including reusable examples elsewhere in this tree. They pin 41
 `#assert_fail` blocks to a diagnostic, operation and explanation, compare
 clean and incremental checks after edits, and mutate two dependency bodies
 in a scratch package. Expected failures are never executed. A check that
 fails for a different reason is not a passing regression.
 
-Of the positives, 28 checked programs and five programs with trusted native
-adapters are in the native matrix (33 programs on two backends). One more
+Of the positives, 29 checked programs and five programs with trusted native
+adapters are in the native matrix (34 programs on two backends). One more
 is checker-only. A native success checks that program's observable results,
 not every possible input. Zero assumptions about allocation success are
 needed by this catalog.
+
+## Does this state belong to this instance?
+
+[Two scripts](script_state.hue) each contain a `State` with `ticks == 7`.
+The call must supply the instance's actual field. Testing equal ticks would
+accept the crossed call, as the [regression test](../../tests/memory_relationships.rs) demonstrates.
+
+```hue
+fn read(script: &Script, state: &State) -> i32
+    req: [!Disjoint(&(*script).state, 1, state, 1)]
+{ (*state).ticks }
+```
+
+| Call | Checker result |
+| --- | --- |
+| `read(&a, &a.state)` | Pass |
+| `let saved = &a.state; read(&a, saved)` | Pass through a copied reference |
+| `read(&a, &b.state)` | HUE-M009, [crossed call](identities_fail.hue#L71) |
+| `let copy = a.state; read(&a, &copy)` | HUE-M009, fresh storage |
+
+Both references here cover exactly one live, nonempty, whole `State`.
+In this layout their ranges overlap only when they designate the same
+field. The runnable example names that predicate `SameState`. Overlap alone
+does not establish identity for arbitrary slices. Nor does this check track
+a logical instance across replacement of a field in the same storage.
+
+For writes, `dispatch` takes one `&mut Script`, derives the target, checks
+the relation with `#assert` and passes that same reference to `tick`.
+Redirecting the target to a local copy fails the assertion. At runtime
+only A changes to 8. A standalone `tick(&mut State)` has no instance
+parameter against which to check a pairing.
+
+### Current boundary
+
+Hue rejects direct reference equality with HUE-T006. A function taking
+both `&Script` and `&mut State` hits the writable-call restriction (HUE-M090).
+Even this read-only wrapper loses the relation at the inner call (HUE-M009).
+
+```hue
+fn forward(script: &Script, state: &State) -> i32
+    req: [SameState(&(*script).state, state)]
+{ read(script, state) }
+```
+
+The caller knows the concrete field. The wrapper starts with two abstract
+references and cannot reuse negated disjointness as exact identity.
+A small general extension would be a proof-only `SamePlace(p, q)` for
+same-typed, sized references. Prove it from a live storage identity and
+the same field or element path, and retain that equality across verified
+calls. Preserve each reference's own permission and invalidate stale
+paths on rebinding or storage death. Supporting a mixed writable pair
+would also require applying writes through both aliases in the checker.
 
 ## Read the examples as pairs
 

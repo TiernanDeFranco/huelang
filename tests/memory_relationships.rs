@@ -13,6 +13,7 @@ const VERIFIED: &[&str] = &[
     "memory_relationships/exported",
     "memory_relationships/arena.hue",
     "memory_relationships/selection.hue",
+    "memory_relationships/script_state.hue",
     "memory_relationships/split.hue",
     "memory_relationships/copy_prefix.hue",
     "memory_relationships/take_restore.hue",
@@ -135,6 +136,7 @@ fn failures_match_the_intended_operation_not_just_an_exit_code() {
                 ("Optional extraction", "slots.get(old).inner()"),
                 ("unestablished precondition", "return read("),
                 ("unestablished precondition", "return pick("),
+                ("violates the callee", "read(&a, &b.state)"),
             ],
         ),
         (
@@ -242,6 +244,39 @@ fn check_edits(positive: &str, cases: &[(String, Option<&str>)]) {
             native::emit_cranelift(&check, false, false).unwrap();
         }
     }
+}
+
+#[test]
+fn script_state_follows_the_selected_field_even_when_values_match() {
+    let good = include_str!("../examples/memory_relationships/script_state.hue");
+    let crossed = good.replacen("read(&a, &a.state)", "read(&a, &b.state)", 1);
+    let value_only = crossed.replace(
+        "req: [SameState(&(*script).state, state)]",
+        "req: [(*script).state.ticks == (*state).ticks]",
+    );
+    let alias = good.replacen(
+        "if read(&a, &a.state)",
+        "let saved = &a.state; if read(&a, saved)",
+        1,
+    );
+    let detached = alias.replace("let saved = &a.state;", "let copy = a.state; let saved = &copy;");
+    let wrong_writer = good.replace(
+        "let target = &mut (*script).state;",
+        "let mut copy = (*script).state; let target = &mut copy;",
+    );
+    assert_ne!(value_only, crossed);
+    assert_ne!(alias, good);
+    check_edits(
+        good,
+        &[
+            (crossed, Some("HUE-M009")),
+            // Control: only comparing the contents admits the crossed call.
+            (value_only, None),
+            (alias, None),
+            (detached, Some("HUE-M009")),
+            (wrong_writer, Some("HUE-M009")),
+        ],
+    );
 }
 
 #[test]

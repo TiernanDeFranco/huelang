@@ -1,0 +1,32 @@
+struct State { ticks: i32 }
+struct Script { state: State }
+
+// Both arguments name one live, nonempty State. Overlap means the same field.
+contract SameState(expected: &State, actual: &State) {
+    !Disjoint(expected, 1, actual, 1)
+}
+
+fn read(script: &Script, state: &State) -> i32
+    req: [SameState(&(*script).state, state)]
+{ (*state).ticks }
+
+fn tick(state: &mut State) { (*state).ticks = 8; }
+
+fn dispatch(script: &mut Script) {
+    // Generated glue proves the exact target before handing it to the writer.
+    let target = &mut (*script).state;
+    #assert[SameState(&(*script).state, &*target)];
+    tick(target);
+}
+
+fn main() -> i32 {
+    // Equal contents make a value comparison insufficient.
+    let mut a = Script { state: State { ticks: 7 } };
+    let b = Script { state: State { ticks: 7 } };
+    if read(&a, &a.state) != 7 { return 1; }
+    if read(&b, &b.state) != 7 { return 2; }
+    dispatch(&mut a);
+    if read(&a, &a.state) != 8 { return 3; }
+    if read(&b, &b.state) != 7 { return 4; }
+    0
+}
