@@ -145,7 +145,7 @@ fn both_kinds_link_from_manifest_with_both_native_backends() {
         } else {
             "libscore.so"
         };
-        let runtime = p.0.join("target/hue/dev").join(lib);
+        let runtime = p.0.join(".output/dev").join(lib);
         assert_eq!(runtime.is_file(), kind == Kind::Dynamic);
         if kind == Kind::Dynamic {
             fs::write(&runtime, b"unrelated").unwrap();

@@ -193,7 +193,7 @@ fn manifest_default_build_links_a_firmware_image_and_reports_reserved_memory() {
     fs::write(fixture.0.join("hue.toml"), "name = \"app\"\n").unwrap();
     let report = json(&hue(&fixture, &["build", "--json"]), true);
     assert!(report.get("firmware").is_none());
-    let executable = format!("target/hue/dev/app{}", env::consts::EXE_SUFFIX);
+    let executable = format!(".output/dev/app{}", env::consts::EXE_SUFFIX);
     assert!(fixture.0.join(executable).is_file());
 }
 
