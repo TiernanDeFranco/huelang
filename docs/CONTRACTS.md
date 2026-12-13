@@ -41,7 +41,30 @@ fn checked(i: i32) -> i32 {
 
 The guard establishes the requirement. The caller can prove the exact equality even when `i` is only known at runtime. A verified wrapper can pass the same guarantee on to its callers. The equality refers to the value passed in. Assigning to the variable later, even through an alias, gives it a new value.
 
-This rule covers pure integer calls with a direct equality between the result and an integer argument plus or minus a positive literal. Either side can hold `result`. A bound like `result <= a + 1` alone cannot prove equality. A wrapper over a [trusted native import](../examples/huelib_contract/README.md) retains the foreign assumption.
+This rule covers verified pure integer calls with a direct equality between the result and checked addition or subtraction of two integer arguments, or an integer argument and a positive literal. Either side can hold `result`. A bound like `result <= a + 1` alone cannot prove equality. A wrapper over a [trusted native import](../examples/huelib_contract/README.md) retains the foreign assumption.
+
+### Carrying a cursor bound through a helper
+
+The [cursor example](../examples/cursor_contracts/main.hue) checks a runtime slice once, then uses a verified helper's result as the index:
+
+```hue
+fn advance(cursor: usize, count: usize) -> usize
+    req: [cursor <= 4096, count <= 4096]
+    ens: [result == cursor + count]
+{ cursor + count }
+
+fn next_byte(data: &[u8], cursor: usize, count: usize) -> u8
+    req: [cursor <= 4096, count <= 4096]
+{
+    if cursor + count < data.len() {
+        let next = advance(cursor, count);
+        return data[next];
+    }
+    0
+}
+```
+
+The runtime guard is still needed. Hue carries its bound to the result of the verified helper (including a wrapper with the same verified guarantee) without adding a second runtime check. It also handles a guard on an earlier result of the same checked arithmetic. Both use the original evaluated inputs, not a variable's current name or location. Replacing an input, switching to `<=` at a one-past-the-end boundary, or indexing the next position doesn't acquire the old proof. This is bounded matching of checked arithmetic terms, not general algebra or an overflow waiver.
 
 ## Related proof facilities
 

@@ -664,3 +664,97 @@ fn check(i: i32, j: i32) req: [i >= 0, i <= 10, j >= 0, j <= 10] {
         }
     }
 }
+
+const CURSOR: &str = include_str!("../examples/cursor_contracts/main.hue");
+
+#[test]
+fn checked_cursor_terms_keep_bounds_through_branches_and_helper_calls() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let mut session = Session::default();
+    project.write("main.hue", CURSOR);
+    let check = session.check(&entry, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    assert_eq!(session.check(&entry, Settings::default()).cache.hits, 5);
+    assert!(native::emit(&check).is_ok());
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    assert!(native::emit_cranelift(&check, false, false).is_ok());
+
+    let (advance, relay) = CURSOR.split_once("fn relay").unwrap();
+    let weaker =
+        advance.to_owned() + "fn relay" + &relay.replacen("ens: [result == cursor + count]", "", 1);
+    project.write("main.hue", &weaker);
+    let cold = Session::one_shot().check(&entry, Settings::default());
+    let warm = session.check(&entry, Settings::default());
+    assert_eq!(warm.diagnostics, cold.diagnostics);
+    assert!(warm.diagnostics.iter().any(|d| d.code == "HUE-M001"));
+
+    project.write("main.hue", CURSOR);
+    assert!(
+        session
+            .check(&entry, Settings::default())
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn cursor_guards_do_not_survive_wider_bounds_or_changed_inputs() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let cursor = CURSOR.replace("\r\n", "\n");
+    for source in [
+        cursor.replacen("cursor + count < data.len()", "cursor + count <= data.len()", 1),
+        cursor.replacen("checked < data.len()", "checked <= data.len()", 1),
+        cursor.replacen("let next = relay(cursor, count);", "let next = relay(cursor, 4096);", 1),
+        cursor.replacen(
+            "if cursor + count < data.len() {\n        let next = relay(cursor, count);",
+            "let mut seen = count;\n    if cursor + seen < data.len() {\n        seen = 4096;\n        let next = relay(cursor, seen);",
+            1,
+        ),
+        cursor.replacen("return data[next];", "return data[next + 1];", 1),
+    ] {
+        assert_ne!(source, cursor);
+        project.write("main.hue", &source);
+        let check = Session::one_shot().check(&entry, Settings::default());
+        assert!(check.diagnostics.iter().any(|d| d.code == "HUE-M001"), "{:#?}", check.diagnostics);
+        assert!(native::emit(&check).is_err());
+    }
+}
+
+#[test]
+fn cursor_bounds_use_the_exported_wrapper_guarantee() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let (helpers, caller) = CURSOR.split_once("fn next_byte(").unwrap();
+    let helpers = helpers
+        .replace("fn relay", "pub fn relay")
+        .replace("fn advance", "pub fn advance");
+    project.write("facts.hue", &helpers);
+    project.write(
+        "main.hue",
+        &format!("use facts::advance; use facts::relay;\nfn next_byte({caller}"),
+    );
+    let mut session = Session::default();
+    assert!(
+        session
+            .check(&entry, Settings::default())
+            .diagnostics
+            .is_empty()
+    );
+    let (advance, relay) = helpers.split_once("pub fn relay").unwrap();
+    project.write(
+        "facts.hue",
+        &(advance.to_owned()
+            + "pub fn relay"
+            + &relay.replacen("ens: [result == cursor + count]", "", 1)),
+    );
+    let warm = session.check(&entry, Settings::default());
+    let cold = Session::one_shot().check(&entry, Settings::default());
+    assert_eq!(warm.diagnostics, cold.diagnostics);
+    assert!(
+        warm.diagnostics.iter().any(|d| d.code == "HUE-M001"),
+        "{:#?}",
+        warm.diagnostics
+    );
+}
