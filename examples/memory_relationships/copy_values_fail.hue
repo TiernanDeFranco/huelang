@@ -1,0 +1,65 @@
+#assert_fail["HUE-M002": {
+    use std::memory::replace;
+    fn uninitialized() -> i32 {
+        let mut slot: i32;
+        // Initialize the slot before asking for its previous value.
+        replace(&mut slot, 42)
+    }
+}]
+
+#assert_fail["HUE-T015": {
+    use std::memory::replace;
+    fn owner(mut slot: @i32, next: @i32) -> @i32 {
+        // Each owner carries one release obligation.
+        replace(&mut slot, next)
+    }
+}]
+
+#assert_fail["HUE-T015": {
+    use std::memory::take;
+    fn owned_option(mut slot: Option<@i32>) -> Option<@i32> {
+        // Wrapping an owner in Option still requires a move.
+        take(&mut slot)
+    }
+}]
+
+#assert_fail["HUE-T015": {
+    use std::memory::replace;
+    fn pointer() {
+        let a = 1;
+        let b = 2;
+        let mut slot = &a;
+        // The generic payload must be self-contained.
+        replace(&mut slot, &b);
+    }
+}]
+
+#assert_fail["HUE-M006": {
+    use std::memory::take;
+    fn stale() -> i32 {
+        let mut slot: Option<i32> = 7;
+        let observer = &slot;
+        let saved = take(&mut slot);
+        // The old presence proof cannot justify a read through the alias.
+        (*observer).inner()
+    }
+}]
+
+#assert_fail["HUE-M009": {
+    use std::memory::swap_at;
+    fn past_end() {
+        let mut values = [4, 5, 6];
+        // Bounds are relative to the selected window.
+        swap_at(values[1..3], 0, 2);
+    }
+}]
+
+#assert_fail["HUE-M009": {
+    use std::memory::swap_at;
+    fn unknown_index(values: &mut [i32], i: usize) {
+        if values.len() > 0 {
+            // The first index also needs a bound.
+            swap_at(values, i, 0);
+        }
+    }
+}]

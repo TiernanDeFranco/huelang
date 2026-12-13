@@ -38,15 +38,15 @@ The last command also runs the native matrix. On Windows, point
 `HUE_TEST_PORTABLE_CLI` at a freshly built packaged Hue executable with its
 native tools. Use the same source revision as the Cargo tests.
 The [main test index](../../tests/memory_relationships.rs) and
-[scoped tests](../../tests/worker_relationships.rs) cover **34 positive
-programs**, including reusable examples elsewhere in this tree. They pin 40
+[scoped tests](../../tests/worker_relationships.rs) cover **35 positive
+programs**, including reusable examples elsewhere in this tree. They pin 47
 `#assert_fail` blocks to a diagnostic, operation and explanation, compare
 clean and incremental checks after edits, and mutate two dependency bodies
 in a scratch package. Expected failures are never executed. A check that
 fails for a different reason is not a passing regression.
 
-Of the positives, 28 checked programs and five programs with trusted native
-adapters are in the native matrix (33 programs on two backends). One more
+Of the positives, 29 checked programs and five programs with trusted native
+adapters are in the native matrix (34 programs on two backends). One more
 is checker-only. A native success checks that program's observable results,
 not every possible input. Zero assumptions about allocation success are
 needed by this catalog.
@@ -71,6 +71,7 @@ checked here.
 | Can two mutable regions share a backing? | [Guarded split](split.hue) and [nested disjoint windows](../failure_types/memory_disjoint_fixed.hue). | [Overlapping ranges](../failure_types/memory_disjoint_fail.hue), M009: the called API requires full disjointness. |
 | Does changing a record revoke its ID? | [Slot](exported/main.hue): updating payload preserves generation equality. | Identities 3, M009: revalidate after generation changes. |
 | Can the same coordinate identify new storage? | [Arena reset and pool release](../manual_storage/main.hue); [generation-checked links](../inline_scene/scene.hue) retire before wraparound. | [SlotMap](recycle.hue) verifies stale-key absence; identities 2, M006 rejects extracting it. Native SlotMap is not supported here. |
+| How can I edit initialized Copy values? | [Replace, take and swap](copy_values.hue) checks an existing alias, an empty option, record values and equal indices. | [Rejected calls](copy_values_fail.hue) cover initialization, ownership, pointer payloads, stale reads and both index bounds. |
 | Can a generic helper temporarily remove a job? | [Take and restore](take_restore.hue) specializes for a record and a bool. [Buffer edits](../valid/buffer_edit.hue) cover replacement and missing slots. | Identities 1, M006: recheck occupancy after removal. These are Copy values, not arbitrary owners or exclusive leases. |
 | Can a job move out and back without a copy? | [Owner slot](owner_slot.hue) moves an optional owner by value. Cancellation releases the active job; resuming returns the same allocation. | [Owner failures](owner_slots_fail.hue): moved binding (M003), empty option (M006), and occupied or possibly occupied destination (M008). |
 | When can a batch's buffer be reused? | [Scoped reuse](workers/main.hue) reads and rewrites a slot after submission returns and before closing the pool. | [Worker failures](workers/checks.hue): overlap, shared-state writes, escape and expired backing. |
