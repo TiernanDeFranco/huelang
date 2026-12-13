@@ -86,3 +86,19 @@ fn directional_return_bounds_do_not_become_equalities_or_lower_bounds() {
         "data[i]",
     );
 }
+
+#[test]
+fn result_on_the_right_can_be_strictly_smaller_than_the_sum() {
+    let mut session = Session::default();
+    let smaller = SOURCE
+        .replace("result <= a + b", "a + b >= result")
+        .replace("{ a + b }", "{ if b == 0 { return 0; } a + b }");
+    let result = check(&mut session, &smaller);
+    assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
+    reject(
+        &mut session,
+        &smaller.replace("return data[i];", "#assert[a <= i]; return data[i];"),
+        "HUE-M009",
+        "a <= i",
+    );
+}
