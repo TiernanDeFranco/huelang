@@ -43,7 +43,7 @@ pub(in crate::resolve) fn register_strict_simd(
         )),
         _ => loader.diagnostics.push(error(
             attr.span,
-            "#simd[4] requires a plain f32 add kernel: the fixed-array for loop or the borrowed-slice while loop with i starting at zero, i < out.len(), out[i] = a[i] + b[i], then i += 1",
+            "#simd[4] requires a plain f32 add kernel: the fixed-array for loop or a slice-ref while loop starting at zero, guarded by i < out.len(), with out[i] = a[i] + b[i] or out[i] = out[i] + src[i], then i += 1",
         )),
     }
 }
@@ -62,20 +62,24 @@ fn simd_plan(function: &syntax::Function) -> Option<SimdAdd> {
     {
         return None;
     }
-    let [left, right, out] = function.params.as_slice() else {
-        return None;
-    };
     let view = |ty: &syntax::Type, writable| {
         matches!(&ty.kind,
         TypeKind::Pointer { mutable, inner } if *mutable == writable
             && matches!(&inner.kind, TypeKind::Slice(item)
                 if matches!(&item.kind, TypeKind::Named(path) if path.as_slice() == ["f32"])))
     };
-    if view(&left.ty, false) && view(&right.ty, false) && view(&out.ty, true) {
-        return simd_slice_loop(function, &left.name, &right.name, &out.name)
-            .then_some(SimdAdd::Slices);
+    match function.params.as_slice() {
+        [a, b, out] if view(&a.ty, false) && view(&b.ty, false) && view(&out.ty, true) => {
+            simd_slice_loop(function, &a.name, &b.name, &out.name).then_some(SimdAdd::Slices)
+        }
+        [src, out] if view(&src.ty, false) && view(&out.ty, true) => {
+            // One view supplies both the read and the write of the same lane.
+            // The verifier still requires the separate source to be disjoint.
+            simd_slice_loop(function, &out.name, &src.name, &out.name)
+                .then_some(SimdAdd::InPlaceSlice)
+        }
+        _ => simd_extent(function).map(SimdAdd::Array),
     }
-    simd_extent(function).map(SimdAdd::Array)
 }
 
 fn simd_slice_loop(function: &syntax::Function, a: &str, b: &str, out: &str) -> bool {

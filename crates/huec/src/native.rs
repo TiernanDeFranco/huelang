@@ -1813,6 +1813,7 @@ impl Body<'_> {
             let (a, b, out, len) = match simd {
                 SimdAdd::Array(extent) => ("v0.items", "v1.items", "v2->items", extent.to_string()),
                 SimdAdd::Slices => ("v0.data", "v1.data", "v2.data", "v2.len".to_owned()),
+                SimdAdd::InPlaceSlice => ("v1.data", "v0.data", "v1.data", "v1.len".to_owned()),
             };
             // Copy by bytes, not by a vector pointer cast: the Hue array
             // guarantees only f32 alignment and no vector aliasing type.

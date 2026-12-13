@@ -146,6 +146,7 @@ pub enum StandardItem {
 pub(crate) enum SimdAdd {
     Array(u32),
     Slices,
+    InPlaceSlice,
 }
 
 #[derive(Debug, Default)]

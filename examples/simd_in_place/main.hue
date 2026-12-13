@@ -1,0 +1,50 @@
+// A single writable slice ref reads and updates each destination lane.
+#simd[4]
+fn add_to(src: &[f32], out: &mut [f32])
+    req: [out.len() <= src.len()]
+    req: [Disjoint(src, src.len(), out, out.len())]
+{
+    let mut i: usize = 0;
+    while i < out.len() {
+        out[i] = out[i] + src[i];
+        i += 1;
+    }
+}
+
+[#align: { 16 }]
+struct Storage {
+    values: [f32; 13],
+}
+
+fn exercise(n: usize) -> bool
+    req: [n <= 9]
+{
+    let src = Storage { values: [90.0, 90.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 90.0, 90.0] };
+    let mut dst = Storage { values: [91.0, 91.0, 91.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 93.0] };
+    // Source and destination start at offsets 8 and 12, respectively.
+    add_to(src.values[2..11], dst.values[3..n + 3]);
+    if dst.values[2] != 91.0 || dst.values[12] != 93.0 { return false; }
+    let start: [f32; 9] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
+    let expected: [f32; 9] = [11.0, 22.0, 33.0, 44.0, 55.0, 66.0, 77.0, 88.0, 99.0];
+    for i in 0..9 {
+        if i < n {
+            if dst.values[i + 3] != expected[i] { return false; }
+        } else {
+            if dst.values[i + 3] != start[i] { return false; }
+        }
+    }
+    true
+}
+
+fn main() -> i32 {
+    #assert align_of::<Storage>() == 16;
+    #assert offset_of::<Storage>(values) == 0;
+    if !exercise(0) || !exercise(3) || !exercise(4) || !exercise(5) || !exercise(9) { return 1; }
+    let mut shared: [f32; 12] = [91.0, 10.0, 20.0, 30.0, 40.0, 50.0, 1.0, 2.0, 3.0, 4.0, 5.0, 93.0];
+    add_to(shared[0..0], shared[0..0]);
+    add_to(shared[1..6], shared[6..11]);
+    if shared[0] != 91.0 || shared[11] != 93.0 { return 2; }
+    if shared[1] != 10.0 || shared[5] != 50.0 { return 3; }
+    if shared[6] != 11.0 || shared[7] != 22.0 || shared[8] != 33.0 || shared[9] != 44.0 || shared[10] != 55.0 { return 4; }
+    0
+}

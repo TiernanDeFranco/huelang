@@ -533,6 +533,105 @@ fn slice_simd_runs_on_both_backends() {
     compare_native(&Fixture::new(&SIMD_SLICES.replacen("#simd[4]", "", 1)), 0);
 }
 
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+const SIMD_IN_PLACE: &str = include_str!("../examples/simd_in_place/main.hue");
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn in_place_simd_lowers_a_verified_same_lane_update() {
+    let scalar = Fixture::new(&SIMD_IN_PLACE.replacen("#simd[4]", "", 1));
+    let check = Session::one_shot().check(&scalar.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+
+    let fixture = Fixture::new(SIMD_IN_PLACE);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let c = native::emit(&check).unwrap().units.join("\n");
+    assert!(c.contains("__builtin_memcpy(&a, &v1.data[i], 16)"), "{c}");
+    assert!(c.contains("__builtin_memcpy(&v1.data[i], &sum, 16)"), "{c}");
+    assert!(c.contains("v1.data[i] = v1.data[i] + v0.data[i]"), "{c}");
+    let (status, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["ir", "main.hue", "--cranelift", "--clean"],
+    );
+    assert!(status.status.success(), "{payload:#}");
+    let (_, add) = payload["ir"]
+        .as_str()
+        .unwrap()
+        .split_once("; add_to (hue_f")
+        .unwrap();
+    let body = add.split("\n; ").next().unwrap();
+    let packed = body
+        .lines()
+        .find(|line| line.contains("load.f32x4"))
+        .unwrap();
+    let address = packed.split("load.f32x4 ").nth(1).unwrap().trim();
+    assert!(
+        body.lines().any(|line| {
+            line.trim_start().starts_with("store ")
+                && line.trim_end().ends_with(&format!(", {address}"))
+        }),
+        "{body}"
+    );
+    assert!(
+        body.contains("load.f32 ") && !body.contains("stack_slot") && !body.contains("aligned"),
+        "{body}"
+    );
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn in_place_simd_rejects_shifted_overlap_and_unproved_access() {
+    for (before, after, code) in [
+        (
+            "add_to(shared[1..6], shared[6..11]);",
+            "add_to(shared[1..6], shared[2..7]);",
+            "HUE-M009",
+        ),
+        (
+            "add_to(shared[1..6], shared[6..11]);",
+            "add_to(shared[6..11], shared[6..11]);",
+            "HUE-M009",
+        ),
+        ("src.values[2..11]", "src.values[2..3]", "HUE-M009"),
+        (
+            "req: [Disjoint(src, src.len(), out, out.len())]",
+            "",
+            "HUE-M090",
+        ),
+        (
+            "out[i] = out[i] + src[i]",
+            "out[i] = out[i + 1] + src[i]",
+            "HUE-X014",
+        ),
+        (
+            "out[i] = out[i] + src[i]",
+            "out[i] = out[i] + src[i + 1]",
+            "HUE-X014",
+        ),
+    ] {
+        assert!(SIMD_IN_PLACE.contains(before), "{before}");
+        let fixture = Fixture::new(&SIMD_IN_PLACE.replacen(before, after, 1));
+        let (output, payload) = fixture.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &["verify", "main.hue", "--clean"],
+        );
+        assert!(!output.status.success(), "{after}: {payload:#}");
+        assert_eq!(
+            payload["diagnostics"][0]["code"], code,
+            "{after}: {payload:#}"
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn in_place_simd_runs_on_both_backends() {
+    compare_native(&Fixture::new(SIMD_IN_PLACE), 0);
+    compare_native(&Fixture::new(&SIMD_IN_PLACE.replacen("#simd[4]", "", 1)), 0);
+}
+
 const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");
 const SIMD_REFERENCE: &str = include_str!("../examples/simd_reference/main.hue");
 

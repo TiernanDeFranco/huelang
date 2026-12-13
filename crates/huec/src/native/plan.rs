@@ -48,17 +48,18 @@ impl Program<'_> {
         let Some(&(plan, span)) = self.check.project.simd_adds.get(&function.id) else {
             return Ok(None);
         };
-        let [a, b, out] = function.signature.params.as_slice() else {
-            return Err(unsupported(span, "invalid typed #simd signature").into());
-        };
         if self.check.project.target != crate::resolve::TargetKind::Hosted
             || self.check.project.ape
             || self.check.project.firmware.is_some()
         {
             return Err(unsupported(span, "#simd[4] requires hosted x64 Windows or Linux").into());
         }
-        let valid = match plan {
-            SimdAdd::Array(extent) => {
+        let view = |ty: &Type, writable| {
+            matches!(ty, Type::Ptr { mutable, inner }
+                if *mutable == writable && matches!(inner.as_ref(), Type::Slice(item) if **item == Type::CFloat(32)))
+        };
+        let valid = match (plan, function.signature.params.as_slice()) {
+            (SimdAdd::Array(extent), [a, b, out]) => {
                 let array = |ty: &Type| {
                     matches!(ty, Type::Inline(item, n)
                     if **item == Type::CFloat(32) && u64::try_from(*n).ok() == Some(u64::from(extent)))
@@ -67,13 +68,11 @@ impl Program<'_> {
                     && array(&b.ty)
                     && matches!(&out.ty, Type::Ptr { mutable: true, inner } if array(inner))
             }
-            SimdAdd::Slices => {
-                let view = |ty: &Type, writable| {
-                    matches!(ty, Type::Ptr { mutable, inner }
-                    if *mutable == writable && matches!(inner.as_ref(), Type::Slice(item) if **item == Type::CFloat(32)))
-                };
+            (SimdAdd::Slices, [a, b, out]) => {
                 view(&a.ty, false) && view(&b.ty, false) && view(&out.ty, true)
             }
+            (SimdAdd::InPlaceSlice, [src, out]) => view(&src.ty, false) && view(&out.ty, true),
+            _ => false,
         };
         if !valid || function.signature.ret != Type::Unit {
             return Err(unsupported(span, "invalid typed #simd signature").into());

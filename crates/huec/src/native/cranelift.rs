@@ -329,6 +329,7 @@ fn lower_strict_simd_add(
             builder.ins().iconst(types::I64, i64::from(extent)),
         ),
         (SimdAdd::Slices, &[a, _, b, _, out, len]) => (a, b, out, len),
+        (SimdAdd::InPlaceSlice, &[src, _, out, len]) => (out, src, out, len),
         _ => return Err(unsupported(span, "invalid native ABI for #simd").into()),
     };
     let mask = builder.ins().iconst(types::I64, -4);
@@ -348,7 +349,11 @@ fn lower_strict_simd_add(
         let byte_index = builder.ins().ishl_imm_u(i, 2);
         let a_addr = builder.ins().iadd(a, byte_index);
         let b_addr = builder.ins().iadd(b, byte_index);
-        let output = builder.ins().iadd(out, byte_index);
+        let output = if a == out {
+            a_addr
+        } else {
+            builder.ins().iadd(out, byte_index)
+        };
         let flags = MemFlagsData::new();
         let left = builder.ins().load(lane_type, flags, a_addr, 0);
         let right = builder.ins().load(lane_type, flags, b_addr, 0);
