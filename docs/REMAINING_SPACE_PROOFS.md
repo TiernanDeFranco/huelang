@@ -2,7 +2,7 @@
 
 ## What changed
 
-These are the same inputs on both compilers. The baseline is the local pub-visibility revision `3e40a3c` over `b245d1a`. The checker changes end at `c64c49c`. The [runnable example](../tests/pass/remaining_length.hue) has no inferred caller requirements.
+These are the same inputs on both compilers. The baseline is the local pub-visibility revision `3e40a3c` over `b245d1a`. The initial bounds changes end at `c64c49c`. The [runnable example](../tests/pass/remaining_length.hue) has no inferred caller requirements.
 
 | Source | Before | After |
 | --- | --- | --- |
@@ -55,34 +55,33 @@ Both compiler binaries were built with `cargo build --locked --bin hue` in the d
 
 The first two inputs pass on both compilers. The last goes from rejection to successful proof, changing the work performed. The timings cover verification only. These small samples do not establish a general speedup.
 
-## Open case
+## Helper calls
 
-This safe form still reports HUE-M007 at the sum.
+Two additional forms failed on `5973fb8`. Both verify without extra caller contracts.
 
-```hue
-fn room(data: &[u8], a: usize) -> usize
-    req: [a <= data.len()]
-    ens: [result == data.len() - a]
-{ data.len() - a }
+| Code | Earlier diagnostic | Why it works |
+| --- | --- | --- |
+| [`a <= data.len() && b < room(data, a)`](../tests/pass/lazy_guard_calls.hue) | HUE-M007 on `a + b` | The first test proves the helper precondition. Its checked result equals the remaining length on the edge that runs it. A false edge cannot assume a skipped call ran. |
+| [`let i = end(data, a, b); return data[i];`](../tests/pass/return_bounds.hue) with `ens: [result <= a + b]` | HUE-M001 on `data[i]` | The guard proves a representable sum strictly below the length. The contract gives `i <= a + b < data.len()`. |
 
-fn read(data: &[u8], a: usize, b: usize) -> u8 {
-    if a <= data.len() && b < room(data, a) { return data[a + b]; }
-    0
-}
-```
+The [short-circuit regressions](../tests/lazy_guard_calls.rs) include a conditional static write and a known-true right operand with an unknown left side. The [return tests](../tests/return_bounds.rs) reject reversing the inequality, treating an upper bound as equality, and permitting a one-past-end sum.
 
-The right operand of `&&` runs in a temporary state. Its call result has an identity local to that state. Carrying it out requires preserving the evaluated result only along edges where the call ran, remapping live identities and respecting effects. Replaying the call or importing the temporary state on every edge would be unsafe.
+### Follow-up measurements
 
-Split the guard to keep the call result on the evaluated path. No extra contract is needed.
+Compared the compiler from the previous pass with `d408247` on identical inputs. Same dev profile, alternating order and timing method as above. Each cell shows median / p95 verification time in ms for 240 fresh checks.
 
-```hue
-if a > data.len() { return 0; }
-if b >= room(data, a) { return 0; }
-data[b + a]
-```
+| Input | Before | After |
+| --- | ---: | ---: |
+| Contract calls | 0.2102 / 0.3984 | 0.2182 / 0.3368 |
+| Slice selection | 0.2672 / 0.4245 | 0.2775 / 0.3889 |
+| Remaining space | 1.2734 / 2.0364 | 1.3357 / 2.1794 |
+| Inline helper in a conjunction | 0.4091 / 0.6625 | 0.4792 / 0.7520 |
+| One-sided return guarantee | 0.3438 / 0.5954 | 0.3243 / 0.5454 |
 
-### A one-sided helper guarantee
+The first three inputs passed on both builds. Their median cost increased by about 4–5% in this run. The last two changed from rejection to proof. An additional read-only forwarding probe using the previous single-object `!Disjoint` contract also went from rejection to proof (0.4304 / 0.7827 to 0.4531 / 0.7187 ms).
 
-Changing only the [example's end helper](../tests/pass/remaining_length.hue) to `ens: [result <= a + b]` preserves a useful inequality. Under the strict guard, `result <= a + b < data.len()` is sufficient for an unsigned index. The checker still reports HUE-M001 at `data[i]` for `let i = end(data, a, b)`. An explicit `if i < data.len()` works.
+The four executable examples were [remaining space](../tests/pass/remaining_length.hue), [lazy guards](../tests/pass/lazy_guard_calls.hue), [directional returns](../tests/pass/return_bounds.hue) and [instance pairing](../examples/memory_relationships/script_state.hue). They exited 0 on C and Cranelift in dev and release. All four configurations rejected each original unsafe bounds edit and the saved state after whole-script replacement. No runtime arithmetic, generated checks or backend code changed.
 
-Transferring this inequality needs directional relations across the call boundary. The result might be smaller than `a`, so it cannot inherit the sum's lower bound or identity. The reverse inequality `result >= a + b` is insufficient for the read. The paired tests reject that direction.
+The 128 original arithmetic pairs passed again. A separate generated matrix of 96 helper guards exercised both comparison directions, nested conjunctions, direct and local results, commuted sums and a one-sided helper return. All 48 strict variants passed and all 48 inclusive variants failed with HUE-M001. A further 96 identity cases covered sibling fields, replacement of the whole record or either field, payload updates and reborrows. The checker accepted 40 and rejected the expected 56 with HUE-M009.
+
+Final Windows x64 run at `d408247` passed 26 focused tests, 774 default tests and all 80 separately enabled tests (854 total, zero failures). Focused tests are a subset of the default suite. The opt-in run used the staged local CLI, fixture paths and single-threaded setup above.
