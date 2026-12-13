@@ -664,10 +664,6 @@ impl State {
     fn compact(&mut self) {
         // Inferred arithmetic guards currently belong only to straight-line bodies.
         self.arithmetic_guard = None;
-        // Terms are local to a block. Clear them before root IDs can be reused.
-        if let Some(terms) = &mut self.arithmetic_terms {
-            terms.clear();
-        }
         let mut keep = vec![false; self.roots.len()];
         let mut pending: Vec<_> = self.locals.iter().flatten().copied().collect();
         self.statics.keep_roots(&mut pending);
@@ -694,6 +690,38 @@ impl State {
             }
             if let Contents::Live(value) = &self.roots[root].contents {
                 referenced_roots(value, &mut pending);
+            }
+        }
+        if let Some(terms) = &self.arithmetic_terms {
+            // Keep a temporary from a checked guard such as a + b < len
+            // only if its operands and the other side of the bound stay
+            // live. Preserve values, never storage that has gone out of
+            // scope or been overwritten. The term budget bounds extra roots.
+            let live = |symbol: &Symbol| match *symbol {
+                Symbol::Parameter(_) => true,
+                Symbol::Length(id) | Symbol::Snapshot(id) => keep[id],
+            };
+            let operand_live = |operand: &ArithmeticOperand| match operand {
+                ArithmeticOperand::Constant(_) => true,
+                ArithmeticOperand::Value(symbol) => live(symbol),
+            };
+            let mut guarded = [None; MAX_ARITHMETIC_TERMS];
+            for (slot, term) in guarded.iter_mut().zip(terms) {
+                if let Symbol::Snapshot(root) = term.result
+                    && !keep[root]
+                    && matches!(term.key.op, BinOp::Add | BinOp::Sub)
+                    && operand_live(&term.key.left)
+                    && operand_live(&term.key.right)
+                    && self.upper_bounds.iter().any(|edge| {
+                        edge.left == term.result && live(&edge.right)
+                            || edge.right == term.result && live(&edge.left)
+                    })
+                {
+                    *slot = Some(root);
+                }
+            }
+            for root in guarded.into_iter().flatten() {
+                keep[root] = true;
             }
         }
         let mut remap = vec![None; self.roots.len()];
@@ -726,6 +754,18 @@ impl State {
             true
         });
         self.variant_facts.remap_roots(&remap);
+        if let Some(terms) = &mut self.arithmetic_terms {
+            let remap_operand = |operand: &mut ArithmeticOperand| match operand {
+                ArithmeticOperand::Constant(_) => true,
+                ArithmeticOperand::Value(symbol) => remap_symbol(symbol, &remap),
+            };
+            terms.retain_mut(|term| {
+                matches!(term.key.op, BinOp::Add | BinOp::Sub)
+                    && remap_operand(&mut term.key.left)
+                    && remap_operand(&mut term.key.right)
+                    && remap_symbol(&mut term.result, &remap)
+            });
+        }
         self.upper_bounds.retain_mut(|relation| {
             remap_symbol(&mut relation.left, &remap) && remap_symbol(&mut relation.right, &remap)
         });
@@ -1894,9 +1934,17 @@ impl Checker<'_> {
                         }
                         continue;
                     }
+                    let can_reuse = is_read_only(condition);
+                    if can_reuse
+                        && matches!(&condition.kind,
+                            ExprKind::Binary(BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, left, right)
+                            if [left, right].iter().any(|expr|
+                                matches!(expr.kind, ExprKind::Binary(BinOp::Add | BinOp::Sub, ..))))
+                    {
+                        state.arithmetic_terms.get_or_insert_with(Vec::new);
+                    }
                     if let Ok(Value::Bool(known)) = self.eval(&mut state, condition) {
                         branches[id].observe(known);
-                        let can_reuse = is_read_only(condition);
                         for (truth, next) in [(true, *yes), (false, *no)] {
                             if known.is_some_and(|value| value != truth) {
                                 continue;
@@ -6593,8 +6641,24 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
             if min < floor || max > ceiling {
                 return None;
             }
-            let symbol =
-                identity_operand(*op, &left, &right).and_then(|value| value.symbol.clone());
+            let symbol = identity_operand(*op, &left, &right)
+                .and_then(|value| value.symbol.clone())
+                .or_else(|| {
+                    let terms = state
+                        .arithmetic_terms
+                        .as_ref()
+                        .filter(|terms| !terms.is_empty())?;
+                    let key = ArithmeticKey {
+                        op: *op,
+                        ty: *int,
+                        left: ArithmeticOperand::known(&left)?,
+                        right: ArithmeticOperand::known(&right)?,
+                    };
+                    terms
+                        .iter()
+                        .find(|term| term.key == key)
+                        .map(|term| term.result.clone())
+                });
             Number { min, max, symbol }
         }
         (ExprKind::Len(array), _) if prefix::view(state, array).is_some() => {
