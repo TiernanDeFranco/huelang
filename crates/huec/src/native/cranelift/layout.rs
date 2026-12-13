@@ -56,7 +56,7 @@ pub(super) fn is_slice(ty: &Type) -> bool {
 
 pub(super) fn is_pair(ty: &Type) -> bool {
     is_slice(ty)
-        || *ty == Type::String
+        || super::super::utf8_view(ty)
         || matches!(
             ty,
             Type::TraitRef(_) | Type::TraitOwner(_) | Type::DataArray(..)

@@ -945,6 +945,7 @@ pub(crate) struct CallMemory {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextReturn {
+    pub may_be_literal: bool,
     pub sources: Vec<WritePath>,
     pub may_be_absent: bool,
     pub extent: Option<TextExtent>,

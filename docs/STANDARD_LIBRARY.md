@@ -33,8 +33,9 @@ An application inherits these assumptions only through the std functions it call
 | `std::iter` | Cursor traits and lazy range, take, skip, zip and enumerate. [Iteration](SPEC.md#iteration) |
 | `std::alloc` | Selectable hosted and refusal providers, source bump reservations, fixed buffers, and a reusable scalar pool |
 | `std::memory` | Read or compare live read-only scalar pointers, release an `@i32`, and use locally verified `Shared<T, Mode>` and `Watch<T, Mode>` handles |
-| `std::string` | Count the bytes in a borrowed UTF-8 string |
-| `std::string::inline` | Validate and own up to 32 UTF-8 bytes in an inline record without allocating |
+| `std::string` | Grow and own UTF-8 bytes with `@String`. Count legacy `&str` bytes with `len_bytes` |
+| `std::string::inline` | Own up to 32 UTF-8 bytes inline and borrow the initialized prefix |
+| `std::collections::HashMap` | Own UTF-8 keys and scalar or unit-enum values in a growable table |
 | `std::ffi` | Profile-aware C scalar names, C strings, and the source-defined `CRepr` trait for C-boundary conversions. [C interoperability](FFI.md) |
 | `std::proof` | Generic, source-defined `InBounds` and `ReadablePrefix` predicates. [Proof contracts](CONTRACTS.md) |
 | `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
@@ -110,39 +111,81 @@ Built-in `Option<T>` supports exact `Option<T>::Some` and `Option<T>::None` type
 `std::result::WriteResult` is an inline Copy enum with package-visible `Written(usize)` and `TooSmall(BufferTooSmall)` variants. Its public API consists of constructors and queries. `written(count)` records a successful count. `buffer_too_small(needed, actual)` requires `actual < needed` and records both counts. Use `written_count(outcome)` or `buffer_error(outcome)` with ordinary Option handling. A capacity error exposes its `needed` and `actual` fields. The API is allocation-free and works on freestanding targets. [Enum rules](SPEC.md#enums)
 
 
+## UTF-8 views
+
+A `string` is a read-only address and byte length passed by value. Copying a view leaves the bytes in place. A literal has static storage. Empty text, embedded NUL and all Unicode scalar values are valid. Length counts UTF-8 bytes. Conversion to a C string has separate encoding and termination requirements.
+
+```hue
+fn checked(bytes: &[u8]) -> Option<string> {
+    bytes.to_string()
+}
+
+fn main() -> i32 {
+    let text: string = "é\0!";
+    let bytes = text.bytes();
+    if text.len() != 4 || bytes[2] != 0 { return 1; }
+    0
+}
+```
+
+`bytes()` exposes a read-only slice. `to_string()` checks a byte slice in place, returning `None` for malformed, truncated, overlong, surrogate or out-of-range encodings. Check a byte window again to form text from a substring. A [returned view](../examples/text_views/main.hue) retains its caller's backing identity. See the [memory rules](MEMORY_MODEL.md#utf-8-view-lifetimes).
+
+Unannotated text literals infer `string`. Existing `&str` parameters and explicit `let old: &str = "…";` retain their contextual literal type. Annotate a local passed to an older `&str` API. Use `string` for new code. The legacy `@"…"` spelling is separate from growable `@String` construction.
+
 ## Fixed-capacity UTF-8 text
 
-[InlineString32](../examples/inline_string/main.hue) is an ordinary standard-library type, not a new language primitive. Import `std::string::inline::inline_string_32` to validate and copy a byte slice into the private inline backing. The result is `None` for invalid UTF-8 or more than 32 bytes. The constructor never truncates input. It accepts empty strings and embedded NUL bytes; it does not add a C terminator. `byte_len()`, `is_empty()`, and `byte_at(index)` read the value without copying the buffer. Byte indices are not Unicode character indices.
+Import `std::string::inline::inline_string_32` for the [32-byte helper](../examples/inline_string/main.hue). Define a [custom capacity](../examples/inline_capacity/main.hue) by specifying the private backing array on a concrete record.
 
-This version has a concrete capacity. User-defined capacity-parameterized records and returning a ref to the input storage are not yet supported, so there is no generic `InlineString<N>` or zero-copy string-view return here. The helper does not change the existing string spelling or heap ownership.
+```hue
+#inline_string[tiny]
+struct Tiny { bytes: [u8; 7], used: usize }
+```
+
+This generates checked Hue functions `tiny(bytes)` and `tiny_from(text)` returning `Option<Tiny>`. Each copies a complete valid input or returns `None`. Capacity is 1 through 4096 bytes per record. No heap is needed. Use `capacity()`, `byte_len()`, `is_empty()` and `byte_at(index)` to inspect it. The `as_string()` method validates the initialized prefix in place and returns a zero-copy view. It returns empty text if code inside the defining module constructed an invalid record. A view of a field remains tied to that field's storage.
+
+## Growable UTF-8 text
+
+Import `std::string::String`. Bind the [owner](../examples/owned_string/main.hue) as `@String`. `String::new()` constructs an empty descriptor without allocating. The allocating constructors return `Option<@String>` and require an allocating context such as `@fn main()`.
+
+| Call | Effect |
+| --- | --- |
+| `String::with_capacity@(n)` | Reserve exactly n bytes with length zero |
+| `String::from@(text)` | Copy a validated view into independent storage |
+| `String::from_bytes@(bytes)` | Validate a byte slice and copy on success |
+| `owner.as_string()` | Borrow the initialized bytes without allocating |
+| `owner.len()`, `owner.capacity()` | Read byte counts |
+| `if !owner.try_append@(text) { return 1; }` | Append to a named mutable owner and branch directly on the result |
+
+Append uses spare space first. Growth copies the existing bytes and suffix before releasing old storage, including when the suffix aliases the owner. Refusal or overflow preserves the old length, capacity and contents. An owner transfers its release obligation on move. Scope exit or explicit `~owner;` releases the allocation once. See the [custom slot provider](../examples/owned_string/custom_allocator.hue).
 
 ## Static string-key maps
 
-A static map is a concrete Hue record with build-time keys and an ordinary checked lookup method. It needs no heap, can be used in freestanding code, and is independent of the placeholder growable `std::collections::Map`. For example:
-
 ```hue
 enum Keyword { Function, Let, Return }
-
-#static_map[
-    Keyword,
-    ("fn", Keyword::Function),
-    ("let", Keyword::Let),
-    ("return", Keyword::Return),
-]
+#static_map[Keyword, ("fn", Keyword::Function), ("let", Keyword::Let), ("return", Keyword::Return)]
 struct Keywords { marker: bool }
 
-fn lookup(input: &[u8]) -> Option<Keyword> {
+fn lookup(input: string) -> Option<Keyword> {
     let keywords = Keywords { marker: false };
     keywords.get(input)
 }
 ```
 
-The marker field is ordinary record storage; its value does not affect the static key set. `get` accepts a live byte slice, compares its length and exact UTF-8 bytes, and returns `None` on a miss. It neither allocates nor validates the input as Unicode independently: arbitrary unmatched bytes are just a miss. `key_count()` reports the number of entries. The generated methods inherit the record's visibility.
+The [record](../examples/static_map/main.hue) supplies `get(string)`, `get_bytes(&[u8])` and `key_count()` with the record's visibility. Migrate byte-slice callers to `get_bytes`. Both lookups compare exact bytes, including interior NUL. No normalization occurs. An arbitrary unmatched byte slice returns `None`. The marker value does not affect the key set. Static lookup is allocation-free and works in freestanding builds.
 
-The initial builder supports up to 32 string literal keys of at most 32 bytes each, with scalar literal or unit-enum values. Duplicate decoded keys fail at compile time, including different source spellings that decode to the same bytes. There is no Unicode normalization. This version generates length-guarded comparisons, not a perfect hash or a new universal map ABI. Heap-backed conversion and mutation are not implemented by this directive.
+The builder accepts up to 32 distinct decoded literal keys, each at most 32 UTF-8 bytes, with scalar literals or concrete unit-enum values. It groups by byte length. For at least four keys of one length it greedily selects distinguishing byte positions and tries up to 96 deterministic combinations of factor and modulus. A [collision-free plan](../examples/static_hash/main.hue) dispatches through a balanced tree and checks the full candidate at each leaf. Small groups and exhausted searches use direct comparisons.
 
-Run the [keyword example](../examples/static_map/main.hue) with `hue run examples/static_map`.
+Run `cargo test --lib static_map_dispatch_cost -- --nocapture` to compare generated Hue body sizes and candidate counts for five-byte keys starting at `key00`. For two and three keys, direct comparisons take 268 and 402 bytes against 360 and 520 for hashing. At four keys, 680 bytes of hashed dispatch versus 536 linear reduce the worst case from four candidates to one. At 32 keys two byte probes select one candidate. These counts measure generated source and comparison bounds. Native timing depends on the backend and inputs.
 
+## Growable string-key maps
+
+Import `std::collections::HashMap` and use `let mut map: HashMap<i32> = HashMap::new();` for an initially empty table. The move-only descriptor lives inline and owns buckets and key bytes. Supported values are Copy scalars and concrete unit enums up to eight bytes. Methods operate on a named local.
+
+Hosted static maps supply `to_hash_map@()` returning `Option<HashMap<V>>`. Conversion inserts each entry into an independent table. Any failed insert releases the partial table and returns `None`. Changing the result leaves static lookup unchanged.
+
+`try_insert@(key, value)` accepts a `string`, copies a new key once and returns a success flag. The source may change or go out of scope afterwards. An update reuses the key. `get(key)` and `remove(key)` return copied optional values. `len()` counts live entries. The table uses FNV-1a with linear probing, exact byte comparisons and backward-shift deletion. Growth transfers key descriptors. Deletion frees the removed key. Destruction releases all remaining keys and buckets.
+
+New storage uses the hosted heap. Refusal and custom slot scopes decline new map allocations. Updates that need no allocation still work. See the [conversion, collision, growth and refusal example](../examples/hash_map/main.hue).
 
 ## Array storage and shared slice APIs
 
@@ -215,26 +258,12 @@ Reservations and leases are checked coordinates. They do not carry raw address a
 
 A general provider needs to issue an independently verified, unforgeable region token recording provider identity, storage identity, alignment, extent and initialization. Allocation starts with uninitialized bytes. Logical release ends that token's lifetime and all derived views, including when an arena retains the physical backing. Recoverable resize needs to retain the old token and valid views on failure. Successful relocation requires new identity, preservation of the initialized prefix, and release through the original provider. Runtime-selected ownership and custom `Drop` need the same rules. The old `std::memory::Allocator` identity is still reserved for owning provider integration.
 
-## Text, paths and maps
-
-### Text
-
-`char` is one Unicode scalar value, excluding surrogate code points. It fits a 32-bit representation and needs no heap. `&str` is a non-owning UTF-8 view bounded by a byte length. A literal such as `"Hello"` uses immutable static backing storage. `@str` owns a growable UTF-8 buffer. Length and capacity count bytes, and no terminator is required. Iteration over scalars decodes UTF-8. Byte slicing must prove UTF-8 boundaries before forming a text view.
-
-Building `@"Hello"` allocates and copies the literal into an owned buffer. If `owned` has type `@str`, `&owned` creates a view of its backing bytes. The frontend checks byte lengths and rejects use after destruction. A mutation must preserve UTF-8 and the buffer's initialization invariant. Relocation and destruction invalidate derived views. Operations that change length or character boundaries must also preserve the validity of any view they leave usable.
-
-### Paths
+## Path design
 
 `&Path` is a borrowed, bounded path view. `Path::view("assets")` creates a UTF-8 view without transcoding. Its contract excludes the NUL byte. The fallible form for an input of unknown validity remains to be named. The view carries an encoding tag. Target-native views support opaque non-NUL bytes on Unix targets and non-NUL 16-bit code units on Windows targets. The native form can preserve platform path data that has no UTF-8 spelling.
 
 `@Path` owns growable storage in the view's encoding. Length and capacity count bytes or 16-bit code units according to that encoding. Conversion at a filesystem boundary is an explicit checked operation with a storage and capability requirement. It may use caller-provided scratch storage or a verified allocator. Paths do not normalize separators, case or components during view creation. Owner growth, destruction and representation changes follow the same view-validity rules as other heap storage.
 
-### Maps
+## Future map types
 
-Local growable arrays can own inline trait values or separately allocated trait payloads, and can store borrowed descriptors. Owning existential values in maps still require generic entries and checked rehash, removal and invalidation effects. [Trait collection design](TRAIT_COLLECTIONS.md#owning-storage-design)
-
-`Map<K, V>` is a library type with an inline descriptor for an allocator-backed hash table. `Map::new()` builds an empty descriptor without allocating. `@Map::new()` places that descriptor in owned heap storage. Insertion and table growth allocate through the responsible provider. Their Hue implementations express the allocation effects explicitly and offer a failure result when capacity is unavailable. The descriptor carries the table's release responsibility and protects the initialization of occupied entries. Its eventual cleanup destroys initialized keys and values and releases their backing storage.
-
-An ordinary sized key is stored by value. For `Map<str, V>`, the table owns the UTF-8 bytes of each inserted key. Insertion from `&str` copies the key bytes, and lookup can use a borrowed `&str` without copying. Hashing and equality compare UTF-8 bytes. An owned key representation can later support an explicit transfer operation. Entry views are tied to the table's storage generation. Removal, replacement and relocation invalidate affected views according to their effects. Borrowed pointer keys need checked retention and lifetime contracts before support.
-
-The public names follow storage syntax. Fixed arrays use `[T; N]`, growable arrays use `@[T]`, individual heap owners use `@T`, owned text uses `@str`, and owned paths use `@Path`. These forms cover the roles often given separate owning container names.
+The general `Map<K, V>` declaration remains a placeholder. Support for arbitrary owned values requires checked destruction, relocation and entry lifetimes. See [trait collection design](TRAIT_COLLECTIONS.md#owning-storage-design). Use [HashMap<V>](#growable-string-key-maps) for supported string-key tables.

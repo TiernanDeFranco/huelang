@@ -1342,6 +1342,10 @@ fn write_mapped_source(
     Ok(())
 }
 
+fn utf8_view(ty: &Type) -> bool {
+    *ty == Type::String || matches!(ty, Type::Ptr { mutable: false, inner } if **inner == Type::Str)
+}
+
 fn header_owner(ty: &Type) -> bool {
     matches!(ty, Type::OwnedString | Type::HashMap(_))
 }
@@ -1407,13 +1411,9 @@ impl Types {
             }) => {
                 format!("{}int{bits}_t", if *signed { "" } else { "u" })
             }
-            Type::String => self.aggregate(
-                &Type::Slice(Box::new(Type::Int(crate::ir::Int {
-                    bits: 8,
-                    signed: false,
-                }))),
-                span,
-            )?,
+            ty if utf8_view(ty) => {
+                self.aggregate(&Type::Slice(Box::new(owned_string::BYTE)), span)?
+            }
             Type::Ptr { inner, .. } if matches!(inner.as_ref(), Type::Slice(_)) => {
                 self.aggregate(inner, span)?
             }
@@ -2262,13 +2262,13 @@ impl Body<'_> {
     /// and must be saved before a later effect can change the storage it reads.
     fn value(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         let value = match &expr.kind {
-            E::Text(bytes) if expr.ty == Type::String || crate::ffi::c_str_view(&expr.ty) => {
+            E::Text(bytes) if utf8_view(&expr.ty) || crate::ffi::c_str_view(&expr.ty) => {
                 let mut literal = String::from("\"");
                 for byte in bytes.bytes() {
                     write!(literal, "\\{byte:03o}").unwrap();
                 }
                 literal.push('"');
-                if expr.ty == Type::String {
+                if utf8_view(&expr.ty) {
                     let ty = self.types.name(&expr.ty, expr.span)?;
                     format!(
                         "(({ty}){{ (uint8_t *){literal}, UINT64_C({}) }})",
@@ -2821,7 +2821,7 @@ impl Body<'_> {
 
     fn length(&mut self, array: &Expr) -> Result<String, Diagnostic> {
         let n = match &array.ty {
-            Type::String => return Ok(format!("({}).len", self.value(array)?)),
+            ty if utf8_view(ty) => return Ok(format!("({}).len", self.value(array)?)),
             Type::Inline(_, n) => {
                 let _ = self.place(array)?;
                 *n

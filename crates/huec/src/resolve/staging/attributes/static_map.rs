@@ -163,16 +163,7 @@ pub(super) fn generate(
     for (len, group) in groups {
         writeln!(out.text, "if key.len() == {len} {{").unwrap();
         if let Some(plan) = perfect_hash(&group) {
-            writeln!(out.text, "let mut slot: usize = 0;").unwrap();
-            for offset in plan.offsets {
-                writeln!(
-                    out.text,
-                    "slot = (slot * {} + usize(key[{offset}])) % {};",
-                    plan.factor, plan.modulus
-                )
-                .unwrap();
-            }
-            emit_tree(&mut out, &ty, source, &plan.slots);
+            emit_plan(&mut out, &ty, source, &plan);
         } else {
             for entry in group {
                 emit_entry(&mut out, &ty, source, entry);
@@ -206,6 +197,10 @@ fn perfect_hash<'a>(entries: &[Entry<'a>]) -> Option<Plan<'a>> {
     if entries.len() < 4 {
         return None;
     }
+    search_hash(entries)
+}
+
+fn search_hash<'a>(entries: &[Entry<'a>]) -> Option<Plan<'a>> {
     // A bit per position where two keys differ. Pick the offset that
     // separates most remaining pairs, breaking ties by lowest offset.
     let mut differences = Vec::new();
@@ -261,6 +256,19 @@ fn perfect_hash<'a>(entries: &[Entry<'a>]) -> Option<Plan<'a>> {
     None
 }
 
+fn emit_plan(out: &mut Expansion, ty: &str, source: &str, plan: &Plan<'_>) {
+    writeln!(out.text, "let mut slot: usize = 0;").unwrap();
+    for offset in &plan.offsets {
+        writeln!(
+            out.text,
+            "slot = (slot * {} + usize(key[{offset}])) % {};",
+            plan.factor, plan.modulus
+        )
+        .unwrap();
+    }
+    emit_tree(out, ty, source, &plan.slots);
+}
+
 fn emit_tree(out: &mut Expansion, ty: &str, source: &str, slots: &[(usize, Entry<'_>)]) {
     if let [(_, entry)] = slots {
         // Nonmembers may reach any leaf. Recheck every byte even on a hash hit.
@@ -298,5 +306,51 @@ fn emit_entry(out: &mut Expansion, ty: &str, source: &str, (text, _, value): Ent
     out.text.push_str("; return Option::Some(value);\n");
     if !text.is_empty() {
         out.text.push_str("}\n");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_map_dispatch_cost() {
+        // Compare bodies for the same input, excluding the common length guard.
+        // Size is generated Hue bytes. Candidate count is for a full miss.
+        let span = Span::new(0, 0, 1);
+        for n in [2, 3, 4, 8, 16, 32] {
+            let names: Vec<_> = (0..n).map(|i| format!("key{i:02}")).collect();
+            let group: Vec<_> = names
+                .iter()
+                .map(|name| (name.as_str(), span, span))
+                .collect();
+            let mut linear = empty_expansion();
+            for &entry in &group {
+                emit_entry(&mut linear, "u8", "0", entry);
+            }
+            let plan = search_hash(&group).unwrap();
+            assert_eq!(plan.slots.len(), n);
+            assert!(plan.slots.windows(2).all(|p| p[0].0 < p[1].0));
+            let mut hashed = empty_expansion();
+            emit_plan(&mut hashed, "u8", "0", &plan);
+            println!(
+                "{n} keys: linear {} B, {n} candidates; hash {} B, {} byte probes, 1 candidate",
+                linear.text.len(),
+                hashed.text.len(),
+                plan.offsets.len()
+            );
+            match perfect_hash(&group) {
+                None => {
+                    assert!(n < 4);
+                    assert!(linear.text.len() < hashed.text.len());
+                }
+                Some(selected) => {
+                    assert!(n >= 4);
+                    let mut repeated = empty_expansion();
+                    emit_plan(&mut repeated, "u8", "0", &selected);
+                    assert_eq!(hashed.text, repeated.text);
+                }
+            }
+        }
     }
 }

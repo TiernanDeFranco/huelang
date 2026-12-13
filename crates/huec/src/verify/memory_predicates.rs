@@ -347,6 +347,16 @@ fn disjoint(state: &State, left: Option<Range<'_>>, right: Option<Range<'_>>) ->
     if state.roots[left.place.root].text_backing.is_some()
         || state.roots[right.place.root].text_backing.is_some()
     {
+        // A literal has no expiring origins. Its bytes can still alias another
+        // read-only argument or a pooled literal, including on fallback paths.
+        let may_share_literal = |a: &Range<'_>, b: &Range<'_>| {
+            let other = &state.roots[b.place.root];
+            state.roots[a.place.root].may_be_literal
+                && (other.may_be_literal || (!b.mutable && other.may_alias_external))
+        };
+        if may_share_literal(&left, &right) || may_share_literal(&right, &left) {
+            return None;
+        }
         return super::text::separate_backing(state, left.place, right.place).then_some(true);
     }
     if left.place.root != right.place.root {

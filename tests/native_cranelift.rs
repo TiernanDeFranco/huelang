@@ -899,6 +899,22 @@ fn inline_capacity_is_checked_and_stack_views_cannot_escape() {
 #[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
 fn text_and_maps_native_matrix() {
     for source in [
+        r#"use std::string::String;
+           use std::collections::HashMap;
+           fn main() -> i32 {
+               let empty: Option<@String> = None;
+               let map: Option<HashMap<i32>> = None;
+               if empty != None { return 1; }
+               if map != None { return 2; }
+               0
+           }"#,
+        r#"use std::string::len_bytes;
+           fn main() -> i32 {
+               let old: &str = "é\0!";
+               if len_bytes(old) != 4 { return 1; }
+               if len_bytes("") != 0 { return 2; }
+               0
+           }"#,
         TEXT_VIEWS,
         STATIC_HASH,
         INLINE_CAPACITY,

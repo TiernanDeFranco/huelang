@@ -314,6 +314,21 @@ pub(super) fn prepare(
             check.proven_branches(instance.template),
             strict && optimizations.storage_elision,
         );
+        // A reachable optional owner can be None on every path. Its ABI and
+        // cleanup still need the header even when no constructor is reached.
+        for ty in function
+            .locals
+            .iter()
+            .map(|local| &local.ty)
+            .chain([&function.signature.ret])
+        {
+            let payload = match ty {
+                Type::Option(inner) => inner.as_ref(),
+                other => other,
+            };
+            strings |= matches!(payload, Type::OwnedString);
+            maps |= matches!(payload, Type::HashMap(_));
+        }
         let mut dynamic_dispatch = false;
 
         // Only executable operands participate. Erased contracts and dead CFG

@@ -13,6 +13,8 @@ must explicitly pass `--install-ape` when the SDK is missing.
 
 ## Direct native output
 
+Both backends pass [UTF-8 views](STANDARD_LIBRARY.md#utf-8-views) as an address and a byte count. They lower validation, inline buffers and static lookup without a heap. Hosted `@String` and `HashMap<V>` descriptors each use three words. Both backends link compiler-supplied C helpers for the corresponding storage operations when needed. Freestanding static maps omit allocating conversion.
+
 Borrowed `&Trait` descriptors, read-only descriptor slices, inline `Trait` values and local `@Trait` owners lower on both backends. The optimizer resolves supported forwarding calls directly when the constructed witness is known. Dynamic calls select an immutable witness-table entry. The C backend uses an adapter with the erased receiver ABI. Moving a local erased owner transfers the original data address. Cleanup releases it through the existing hosted allocator path. [Representation and proof rules](TRAIT_COLLECTIONS.md)
 
 Local growable arrays lower to an address, initialized length and capacity. An empty array starts with all three fields zero. `try_push@` uses spare capacity or computes a checked allocation size and calls the hosted `realloc`. The new backing and length become visible only on success. Inline trait elements use 32-byte, 16-byte-aligned slots with a payload and witness. The array uses one backing allocation at a time. An array of borrowed descriptors stores 16-byte handles. An array of erased heap owners releases each owned payload before freeing the backing. [Growable shapes example](../examples/growable_shapes/README.md)

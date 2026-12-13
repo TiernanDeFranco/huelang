@@ -232,3 +232,70 @@ fn main() -> i32 {
         "HUE-M003",
     );
 }
+
+#[test]
+fn static_bytes_are_live_but_not_necessarily_disjoint() {
+    fail(
+        r#"fn main() -> i32 {
+        let x = "a".bytes();
+        #assert[Disjoint(x, 1, x, 1)];
+        0
+    }"#,
+        "HUE-M009",
+    );
+    fail(
+        r#"fn choose(b: bool, x: string) -> string {
+        if b { return "a"; }
+        x
+    }
+    fn main() -> i32 {
+        let x = "a".bytes();
+        let bytes: [u8; 1] = [65];
+        let y = choose(true, bytes[0..1].to_string() ?? "").bytes();
+        #assert[Disjoint(x, 1, y, 1)];
+        0
+    }"#,
+        "HUE-M009",
+    );
+    fail(
+        "fn forge(raw: &[u8]) -> string { raw } fn main() -> i32 { 0 }",
+        "HUE-T004",
+    );
+}
+
+#[test]
+fn cached_return_summary_tracks_the_selected_argument() {
+    let entry =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pass/native_cranelift_scalar.hue");
+    let source = r#"
+fn pick(a: string, b: string) -> string { a }
+fn main() -> i32 {
+    let a: [u8; 1] = [65];
+    let mut b: [u8; 1] = [66];
+    let text = pick(a[0..1].to_string() ?? "", b[0..1].to_string() ?? "");
+    b[0] = 255;
+    if text.len() == 1 { return 0; }
+    1
+}"#;
+    let changed = source.replace("{ a }", "{ b }");
+    let mut session = Session::default();
+    for (program, stale) in [(source, false), (changed.as_str(), true), (source, false)] {
+        let warm = session.check_edited_entry(
+            &entry,
+            Settings::default(),
+            &Default::default(),
+            program.to_owned(),
+        );
+        for result in [warm, check(program)] {
+            assert_eq!(
+                result.diagnostics.is_empty(),
+                !stale,
+                "{:#?}",
+                result.diagnostics
+            );
+            if stale {
+                assert!(result.diagnostics.iter().any(|d| d.code == "HUE-M003"));
+            }
+        }
+    }
+}

@@ -159,25 +159,11 @@ fn cancelled_and_restored_slots_release_each_allocation_once() {
 }
 
 fn observe_allocator(source: &str, requests: usize, releases: usize, fail_first: bool) {
-    let clang = if let Some(path) = env::var_os("HUE_TEST_PORTABLE_CLI") {
-        PathBuf::from(path)
-            .parent()
-            .unwrap()
-            .join("libexec/llvm-mingw/bin/clang.exe")
-    } else {
-        PathBuf::from("clang")
-    };
-    let fixture = Fixture::new();
-    let entry = fixture.0.join("main.hue");
-    fs::write(&entry, source).unwrap();
-    let check = Session::default().check(&entry, Settings::default());
-    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
-
-    // Interpose only this test executable's linked allocator calls. Observe
-    // real backend cleanup while keeping the production ABI and API intact.
-    let wrapper = fixture.0.join("observe.c");
-    fs::write(
-        &wrapper,
+    observe_native(
+        source,
+        requests,
+        releases,
+        fail_first,
         r#"
 #include <assert.h>
 #include <stddef.h>
@@ -210,8 +196,118 @@ int __wrap_main(void) {
     return requests == EXPECT_REQUESTS && releases == EXPECT_RELEASES && live == NULL ? 0 : 106;
 }
 "#,
-    )
-    .unwrap();
+    );
+}
+
+#[test]
+#[ignore = "requires MinGW LLD or a GNU-compatible host linker with --wrap"]
+fn text_growth_and_partial_table_failures_release_each_allocation_once() {
+    let source = r#"
+use std::string::String;
+#static_map[i32, ("a", 1), ("b", 2)]
+struct Codes { marker: bool }
+
+@fn main() -> i32 {
+    let made = String::from@("ab");
+    if made == None { return 1; }
+    let mut owner = made.inner();
+    let view = owner.as_string();
+    if owner.try_append@(view) { return 2; }
+    if owner.capacity() != 2 || owner.len() != 2 || view.bytes()[1] != 98 { return 3; }
+    if !owner.try_append@(view) { return 4; }
+    if owner.as_string().bytes()[3] != 98 { return 5; }
+    ~owner;
+    let codes = Codes { marker: false };
+    if codes.to_hash_map@() != None { return 6; }
+    if codes.to_hash_map@() != None { return 7; }
+    let ok = codes.to_hash_map@();
+    if ok == None { return 8; }
+    let mut table = ok.inner();
+    if !table.try_insert@("c", 3) { return 9; }
+    if (table.remove("b") ?? 0) != 2 { return 10; }
+    if (table.get("a") ?? 0) != 1 { return 11; }
+    0
+}
+"#;
+    // Decline growth, the first bucket array (after key copy), and the
+    // second key of a conversion that already owns one complete entry.
+    observe_native(
+        source,
+        12,
+        9,
+        false,
+        r#"
+#include <assert.h>
+#include <stddef.h>
+int __real_main(void);
+void *__real_malloc(size_t);
+void *__real_calloc(size_t, size_t);
+void __real_free(void *);
+static int active, requests, releases, count;
+static void *live[16];
+static int refuse(void) {
+    ++requests;
+    return requests == 2 || requests == 5 || requests == 8;
+}
+static void *remember(void *p) {
+    assert(p && count < 16);
+    live[count++] = p;
+    return p;
+}
+void *__wrap_malloc(size_t n) {
+    if (!active) return __real_malloc(n);
+    return refuse() ? NULL : remember(__real_malloc(n));
+}
+void *__wrap_calloc(size_t n, size_t size) {
+    if (!active) return __real_calloc(n, size);
+    return refuse() ? NULL : remember(__real_calloc(n, size));
+}
+void __wrap_free(void *p) {
+    if (active && p) {
+        int i = 0;
+        while (i < count && live[i] != p) ++i;
+        assert(i < count);
+        live[i] = live[--count];
+        ++releases;
+    }
+    __real_free(p);
+}
+int __wrap_main(void) {
+    active = 1;
+    int status = __real_main();
+    active = 0;
+    if (status) return status;
+    return requests == EXPECT_REQUESTS && releases == EXPECT_RELEASES && !count ? 0 : 106;
+}
+"#,
+    );
+}
+
+fn observe_native(
+    source: &str,
+    requests: usize,
+    releases: usize,
+    fail_first: bool,
+    wrapper_source: &str,
+) {
+    let clang = if let Some(path) = env::var_os("HUE_TEST_PORTABLE_CLI") {
+        PathBuf::from(path)
+            .parent()
+            .unwrap()
+            .join("libexec/llvm-mingw/bin/clang.exe")
+    } else {
+        PathBuf::from("clang")
+    };
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("main.hue");
+    fs::write(&entry, source).unwrap();
+    let check = Session::default().check(&entry, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+
+    // Interpose only this test executable's linked allocator calls. Observe
+    // real backend cleanup while keeping the production ABI and API intact.
+    let wrapper = fixture.0.join("observe.c");
+    fs::write(&wrapper, wrapper_source).unwrap();
 
     let c = native::emit(&check).unwrap();
     let unit = fixture.0.join("emitted.c");
@@ -221,16 +317,37 @@ int __wrap_main(void) {
         let cranelift = native::emit_cranelift(&check, release, false).unwrap();
         let object = fixture.0.join("emitted.o");
         fs::write(&object, cranelift.code.bytes).unwrap();
-        for input in [&unit, &object] {
+        for (input, program) in [(&unit, &c), (&object, &cranelift.foreign)] {
+            fs::write(fixture.0.join("program.h"), &program.header).unwrap();
+            let helpers: Vec<_> = program
+                .foreign_units
+                .iter()
+                .enumerate()
+                .map(|(id, unit)| {
+                    let path = fixture.0.join(format!("helper{id}.c"));
+                    fs::write(&path, &unit.text).unwrap();
+                    path
+                })
+                .collect();
+            let wrap = if wrapper_source.contains("__wrap_calloc") {
+                "-Wl,--wrap=main,--wrap=malloc,--wrap=calloc,--wrap=free"
+            } else {
+                "-Wl,--wrap=main,--wrap=malloc,--wrap=free"
+            };
             let output = Command::new(&clang)
                 .arg(profile)
-                .args(["-fno-builtin-malloc", "-fno-builtin-free"])
+                .args([
+                    "-fno-builtin-malloc",
+                    "-fno-builtin-calloc",
+                    "-fno-builtin-free",
+                ])
                 .arg(format!("-DEXPECT_REQUESTS={requests}"))
                 .arg(format!("-DEXPECT_RELEASES={releases}"))
                 .arg(format!("-DFAIL_FIRST={}", u8::from(fail_first)))
                 .arg(input)
+                .args(&helpers)
                 .arg(&wrapper)
-                .arg("-Wl,--wrap=main,--wrap=malloc,--wrap=free")
+                .arg(wrap)
                 .arg("-o")
                 .arg(&executable)
                 .output()

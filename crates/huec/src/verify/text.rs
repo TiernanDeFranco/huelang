@@ -46,6 +46,7 @@ pub(super) fn literal(state: &mut State, text: &str, span: Span) -> Value {
         .collect();
     let root = state.allocate(span, Contents::Live(Value::Array(bytes)));
     state.roots[root].text_backing = Some(Box::default());
+    state.roots[root].may_be_literal = true;
     pointer(root, span)
 }
 
@@ -237,6 +238,7 @@ impl Checker<'_> {
         bytes: Option<Vec<u8>>,
         span: Span,
     ) -> Value {
+        let may_be_literal = sources.iter().any(|s| state.roots[s.root].may_be_literal);
         let mut basis = Vec::new();
         for source in sources {
             for origin in backing(state, source) {
@@ -264,6 +266,7 @@ impl Checker<'_> {
         let root = state.allocate(span, Contents::Live(contents));
         let storage = &mut state.roots[root];
         storage.text_backing = Some(basis.into_boxed_slice());
+        storage.may_be_literal = may_be_literal;
         storage.may_alias_external = externally_visible;
         storage.stable_reads = stable;
         pointer(root, span)
@@ -346,7 +349,9 @@ impl Checker<'_> {
                 sources.push(origin);
             }
         }
-        Ok(self.string_view(
+        let literal = state.roots[source.place.root].may_be_literal
+            || absent.roots[fallback.place.root].may_be_literal;
+        let result = self.string_view(
             state,
             &sources,
             Number {
@@ -355,7 +360,11 @@ impl Checker<'_> {
                 symbol: None,
             },
             span,
-        ))
+        );
+        if let Value::Pointer(pointer) = &result {
+            state.roots[pointer.place.root].may_be_literal |= literal;
+        }
+        Ok(result)
     }
 
     pub(super) fn check_text_call_alias(
@@ -398,6 +407,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Checked<()> {
         let mut next = TextReturn {
+            may_be_literal: false,
             sources: Vec::new(),
             may_be_absent: matches!(value, Value::None | Value::Maybe(_)),
             extent: None,
@@ -406,6 +416,7 @@ impl Checker<'_> {
             let Value::Pointer(view) = value else {
                 unreachable!("returned string has a tracked descriptor");
             };
+            next.may_be_literal = state.roots[view.place.root].may_be_literal;
             for origin in backing(state, &view.place) {
                 let Some(path) = frames::access_path(state, origin, self.locals) else {
                     self.fail(
@@ -442,10 +453,12 @@ impl Checker<'_> {
             });
         }
         let summary = self.report.text_return.get_or_insert_with(|| TextReturn {
+            may_be_literal: false,
             sources: Vec::new(),
             may_be_absent: false,
             extent: None,
         });
+        summary.may_be_literal |= next.may_be_literal;
         summary.sources.append(&mut next.sources);
         summary.sources.sort();
         summary.sources.dedup();
@@ -512,6 +525,9 @@ impl Checker<'_> {
                 symbol: None,
             });
         let value = self.string_view(state, &sources, length, span);
+        if let Value::Pointer(pointer) = &value {
+            state.roots[pointer.place.root].may_be_literal |= summary.may_be_literal;
+        }
         Ok(if matches!(ty, Type::Option(_)) {
             optional(value, summary.may_be_absent)
         } else {

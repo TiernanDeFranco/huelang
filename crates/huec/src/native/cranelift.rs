@@ -1110,7 +1110,7 @@ impl Body<'_, '_> {
                 self.clear_owner(place, &expr.ty, span)?;
                 return Ok(value);
             }
-            E::Text(bytes) if expr.ty == Type::String || crate::ffi::c_str_view(&expr.ty) => {
+            E::Text(bytes) if super::utf8_view(&expr.ty) || crate::ffi::c_str_view(&expr.ty) => {
                 // Literal storage is read-only and equal literals may share an address.
                 let id = if let Some(&id) = self.string_literals.get(bytes.as_str()) {
                     id
@@ -1133,7 +1133,7 @@ impl Body<'_, '_> {
                 };
                 let location = self.module.declare_data_in_func(id, self.builder.func);
                 let data = self.builder.ins().symbol_value(types::I64, location);
-                if expr.ty == Type::String {
+                if super::utf8_view(&expr.ty) {
                     let len = self.builder.ins().iconst(types::I64, bytes.len() as i64);
                     return Ok(NativeValue::Pair(data, len));
                 }
