@@ -946,9 +946,17 @@ pub(crate) struct CallMemory {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextReturn {
     pub may_be_literal: bool,
-    pub sources: Vec<WritePath>,
+    pub sources: Vec<TextSource>,
     pub may_be_absent: bool,
     pub extent: Option<TextExtent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct TextSource {
+    pub path: WritePath,
+    // A known byte offset and length relative to the selected parameter place.
+    // Dynamic offsets or incomplete paths retain the entire enclosing place.
+    pub window: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -51,6 +51,11 @@ hue ir examples/native_proofs --cranelift --release
 hue build examples/inline_c --out inline-c.exe --allow-trusted-c pkg::main
 hue build examples/reflected_writer --out writer.exe
 hue build examples/serialize_trait --out serialize.exe
+hue run examples/text_views --out text-views.exe
+hue run examples/inline_capacity --out inline-capacity.exe
+hue run examples/owned_string --out owned-string.exe
+hue run examples/static_hash --out static-hash.exe
+hue run examples/hash_map --out hash-map.exe
 cargo run -- query examples/reflected_writer pkg::main::encode_command
 cargo run -- check std/src/lib.hue
 cargo run -- doc std/src/lib.hue --test

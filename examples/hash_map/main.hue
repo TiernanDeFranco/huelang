@@ -31,10 +31,12 @@ struct Tokens { marker: bool }
 
     // Insertion copies the validated key while its source is still in scope.
     {
-        let bytes: [u8; 3] = [195, 169, 33];
+        let mut bytes: [u8; 3] = [195, 169, 33];
         let checked = bytes[0..3].to_string();
         if checked == None { return 8; }
         if !map.try_insert@(checked.inner(), Token::Second) { return 9; }
+        bytes[0] = 255;
+        if map.get("é!") == None { return 26; }
     }
     let from_scope = map.get("é!");
     if from_scope == None || !(from_scope.inner() is Token::Second) { return 10; }

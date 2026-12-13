@@ -299,3 +299,64 @@ fn main() -> i32 {
         }
     }
 }
+
+#[test]
+fn returned_subwindows_compose_with_the_callers_offset() {
+    let source = r#"
+fn middle(input: &[u8]) -> string {
+    if input.len() < 3 { return ""; }
+    input[1..3].to_string() ?? ""
+}
+fn forward(input: &[u8]) -> string { middle(input) }
+fn main() -> i32 {
+    let mut bytes: [u8; 5] = [65, 66, 67, 68, 69];
+    let text = forward(bytes[1..5]);
+    bytes[1] = 255;
+    bytes[4] = 255;
+    if text.len() != 2 { return 1; }
+    if text.bytes()[1] != 68 { return 2; }
+    0
+}
+"#;
+    pass(source);
+    for index in [2, 3] {
+        fail(
+            &source.replace("bytes[1] = 255", &format!("bytes[{index}] = 255")),
+            "HUE-M003",
+        );
+    }
+}
+
+#[test]
+fn moving_a_noncopy_parent_ends_the_child_view() {
+    let source = r#"
+#inline_string[tiny]
+struct Tiny { bytes: [u8; 7], used: usize }
+struct Row { name: Tiny, token: @i32 }
+@fn main() -> i32 {
+    let made = tiny_from("a");
+    let token = try_alloc@(1);
+    if token == None || made == None { return 0; }
+    let row = Row { name: made.inner(), token: token.inner() };
+    let text = row.name.as_string();
+    if text.len() != 1 { return 1; }
+    let moved = row;
+    0
+}
+"#;
+    // A record containing a separate @i32 is verifier-only in Hue. The
+    // native inline_capacity example covers a nested Copy row on both ABIs.
+    let live = check(source);
+    assert!(live.diagnostics.is_empty(), "{:#?}", live.diagnostics);
+    fail(
+        &source.replace(
+            "let moved = row;",
+            "let moved = row; if text.len() != 1 { return 1; }",
+        ),
+        "HUE-M003",
+    );
+    fail(
+        "use std::string::inline::InlineString32; fn leak(x: InlineString32) -> string { x.as_string() } fn main() -> i32 { 0 }",
+        "HUE-M004",
+    );
+}

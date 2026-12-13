@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     diag::{Related, Span},
-    ir::{Expr, Signature, TextExtent, TextReturn, Type},
+    ir::{Expr, Signature, TextExtent, TextReturn, TextSource, Type},
 };
 
 pub(super) fn is_text(ty: &Type) -> bool {
@@ -436,7 +436,15 @@ impl Checker<'_> {
                     );
                     return Err(());
                 };
-                next.sources.push(path);
+                let window = origin.window.as_ref().and_then(|window| {
+                    if path.projections.len() != origin.selectors.len() {
+                        return None;
+                    }
+                    let start = state.narrowed(&window.start).singleton()?;
+                    let len = state.narrowed(&window.len).singleton()?;
+                    Some((u64::try_from(start).ok()?, u64::try_from(len).ok()?))
+                });
+                next.sources.push(TextSource { path, window });
             }
             self.check_string(state, value, span)?;
             let len = checked_length(state, &view.place).expect("returned text length");
@@ -490,15 +498,28 @@ impl Checker<'_> {
             return Ok(Value::None);
         };
         let mut sources = Vec::with_capacity(summary.sources.len());
-        for path in &summary.sources {
+        for TextSource { path, window } in &summary.sources {
             match present(&arguments[path.parameter]) {
                 Some(Value::Pointer(pointer)) => {
-                    let Some(source) = frames::project(state, &pointer.place, &path.projections)
+                    let Some(mut source) =
+                        frames::project(state, &pointer.place, &path.projections)
                     else {
                         self.unsupported(state, span, "The returned string's backing cannot be projected from the caller's argument.");
                         return Err(());
                     };
                     self.live_storage(state, &source, span, Some(pointer.created))?;
+                    // Compose with the caller's window before tracking overlap.
+                    // This is a footprint only, never a proof of readable length.
+                    if let Some((start, len)) = *window {
+                        let mut start = Number::exact(i128::from(start));
+                        if let Some(outer) = &source.window {
+                            start = super::add_offsets(state.narrowed(&outer.start), &start);
+                        }
+                        source.window = Some(Box::new(super::SliceWindow {
+                            start,
+                            len: Number::exact(i128::from(len)),
+                        }));
+                    }
                     sources.push(source);
                 }
                 None if matches!(arguments[path.parameter], Value::None) => {}

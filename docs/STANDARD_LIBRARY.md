@@ -128,7 +128,7 @@ fn main() -> i32 {
 }
 ```
 
-`bytes()` exposes a read-only slice. `to_string()` checks a byte slice in place, returning `None` for malformed, truncated, overlong, surrogate or out-of-range encodings. Check a byte window again to form text from a substring. A [returned view](../examples/text_views/main.hue) retains its caller's backing identity. See the [memory rules](MEMORY_MODEL.md#utf-8-view-lifetimes).
+`bytes()` exposes a read-only slice. `to_string()` checks a byte slice in place, returning `None` for malformed, truncated, overlong, surrogate or out-of-range encodings. Check a byte window again to form text from a substring. A [returned view](../examples/text_views/main.hue) retains its caller's backing identity. Known byte windows compose across calls. For unknown ranges the verifier conservatively tracks the enclosing storage. See the [memory rules](MEMORY_MODEL.md#utf-8-view-lifetimes).
 
 Unannotated text literals infer `string`. Existing `&str` parameters and explicit `let old: &str = "…";` retain their contextual literal type. Annotate a local passed to an older `&str` API. Use `string` for new code. The legacy `@"…"` spelling is separate from growable `@String` construction.
 
@@ -157,6 +157,8 @@ Import `std::string::String`. Bind the [owner](../examples/owned_string/main.hue
 | `if !owner.try_append@(text) { return 1; }` | Append to a named mutable owner and branch directly on the result |
 
 Append uses spare space first. Growth copies the existing bytes and suffix before releasing old storage, including when the suffix aliases the owner. Refusal or overflow preserves the old length, capacity and contents. An owner transfers its release obligation on move. Scope exit or explicit `~owner;` releases the allocation once. See the [custom slot provider](../examples/owned_string/custom_allocator.hue).
+
+A function taking ownership of a heap value cannot also take borrowed pointers or text views in the same signature. Use a borrowing call and an ownership transfer in separate steps. Nested inline text in Copy records works on both native backends. A record containing a separate heap owner, such as an `@i32` sibling field, currently supports verification only. The paired move test in `tests/string_provenance.rs` checks the lifetime of that field's neighboring inline text.
 
 ## Static string-key maps
 
