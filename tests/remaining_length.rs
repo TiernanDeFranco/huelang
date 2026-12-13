@@ -41,6 +41,7 @@ fn remaining_space_bounds_reads_and_half_open_windows() {
     verify(&mut session, EXAMPLE);
     let warm = check(&mut session, EXAMPLE);
     assert_eq!(warm.cache.misses, 0);
+    assert!(warm.inferred_requirements.iter().flatten().next().is_none());
     assert!(warm.cache.hits > 0);
     assert!(native::emit(&warm).is_ok());
     #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
@@ -178,4 +179,78 @@ fn expired(data: &[u8], a: usize, b: usize, flag: bool) -> u8 {
         &expired.replace("p = inner[0..1];", "p = data;"),
     );
     reject(&mut session, expired, "HUE-M003", "p");
+}
+
+#[test]
+fn checked_helper_results_preserve_only_their_verified_relation() {
+    let mut session = Session::default();
+    verify(&mut session, EXAMPLE);
+    for (from, to, code, site) in [
+        ("b < available", "b <= available", "HUE-M001", "data[a + b]"),
+        (
+            "result == data.len() - start",
+            "result >= data.len() - start",
+            "HUE-M007",
+            "a + b",
+        ),
+        (
+            "result == a + b",
+            "result >= a + b",
+            "HUE-M001",
+            "data[end(data, a, b)]",
+        ),
+        (
+            "end(data, a, b)",
+            "end(data, a, a)",
+            "HUE-M009",
+            "end(data, a, a)",
+        ),
+        (
+            "start <= data.len()",
+            "start < data.len()",
+            "HUE-M009",
+            "by_slice(&data, 4, 0)",
+        ),
+        (
+            "{ data.len() - start }",
+            "{ data.len() }",
+            "HUE-M009",
+            "result == data.len() - start",
+        ),
+    ] {
+        let bad = EXAMPLE.replacen(from, to, 1);
+        assert_ne!(bad, EXAMPLE);
+        reject(&mut session, &bad, code, site);
+        verify(&mut session, EXAMPLE);
+    }
+    let scalar = r#"
+fn rest(n: usize, a: usize) -> usize req: [a <= n] ens: [n - a == result] { n - a }
+fn advance(n: usize, a: usize, b: usize) -> usize
+    req: [a <= n, b <= n - a] ens: [result == b + a] { b + a }
+fn relay(n: usize, a: usize, b: usize) -> usize
+    req: [a <= n, b <= n - a] ens: [result == a + b] { advance(n, a, b) }
+fn read(data: &[u8], a: usize, b: usize) -> u8 {
+    if a > data.len() { return 0; }
+    let remaining = rest(data.len(), a);
+    if b >= remaining { return 0; }
+    let next = relay(data.len(), a, b);
+    data[next]
+}"#;
+    verify(&mut session, scalar);
+    reject(
+        &mut session,
+        &scalar.replace("b >= remaining", "b > remaining"),
+        "HUE-M001",
+        "data[next]",
+    );
+    reject(
+        &mut session,
+        &scalar.replace("ens: [result == a + b]", ""),
+        "HUE-M001",
+        "data[next]",
+    );
+    let other = scalar
+        .replace("fn read(data:", "fn read(other: &[u8], data:")
+        .replace("data[next]", "other[next]");
+    reject(&mut session, &other, "HUE-M001", "other[next]");
 }

@@ -5102,7 +5102,7 @@ impl Checker<'_> {
                     .as_ref()
                     .map_or(!signature.mutable_statics, |effects| effects.is_empty())
             {
-                result_term(ensures, &arguments, ResultOrigin::PureHue)
+                result_term(state, ensures, &arguments, ResultOrigin::PureHue)
             } else {
                 None
             };
@@ -5764,7 +5764,9 @@ impl Checker<'_> {
             };
             let (mut value, bounds) = rehome_call_value(state, &after, value.clone(), span);
             state.add_bounds(bounds);
-            if let Some(term) = result_term(&signature.ensures, &values, ResultOrigin::DeclaredC) {
+            if let Some(term) =
+                result_term(state, &signature.ensures, &values, ResultOrigin::DeclaredC)
+            {
                 remember_result_term(state, term, &mut value, span);
             }
             value
@@ -6236,18 +6238,35 @@ fn symbol_is_visible(symbol: &Symbol, roots: usize) -> bool {
 /// Recognize a direct equality over argument *values*. Never reload the
 /// argument's storage or export a symbol allocated in the callee's proof.
 fn result_term(
+    state: &State,
     ensures: &[Expr],
     arguments: &[Value],
     origin: ResultOrigin,
 ) -> Option<ArithmeticKey> {
-    if !arguments.iter().all(|arg| matches!(arg, Value::Int(_))) {
+    let pure = matches!(origin, ResultOrigin::PureHue);
+    if !arguments.iter().all(|arg| matches!(arg, Value::Int(_))
+        || pure && matches!(arg, Value::Pointer(p) if !p.mutable && p.place.array_len(state).is_some())) {
         return None;
     }
-    let argument = |id: usize| {
-        let Value::Int(value) = arguments.get(id)? else {
-            return None;
-        };
-        ArithmeticOperand::known(value)
+    let argument = |expr: &Expr| match &expr.kind {
+        ExprKind::Local(id) => {
+            let Value::Int(value) = arguments.get(*id)? else {
+                return None;
+            };
+            ArithmeticOperand::known(value)
+        }
+        // Use the caller's live view extent, including a subslice's own
+        // window. No element values or memory permissions cross this path.
+        ExprKind::Len(base) if pure => {
+            let ExprKind::Local(id) = base.kind else {
+                return None;
+            };
+            let Value::Pointer(pointer) = arguments.get(id)? else {
+                return None;
+            };
+            ArithmeticOperand::known(&pointer.place.array_len(state)?)
+        }
+        _ => None,
     };
     ensures.iter().find_map(|ens| {
         let ExprKind::Binary(BinOp::Eq, lhs, rhs) = &ens.kind else {
@@ -6266,16 +6285,13 @@ fn result_term(
         else {
             return None;
         };
-        let ExprKind::Local(id) = left.kind else {
-            return None;
-        };
-        let left = argument(id)?;
+        let left = argument(left)?;
         let right = match right.kind {
             ExprKind::Int(offset) if offset > 0 => {
                 ArithmeticOperand::Constant(i128::try_from(offset).ok()?)
             }
             // Only verified Hue bodies establish checked two-input arithmetic.
-            ExprKind::Local(id) if matches!(origin, ResultOrigin::PureHue) => argument(id)?,
+            _ if pure => argument(right)?,
             _ => return None,
         };
         Some(ArithmeticKey {
@@ -6297,6 +6313,10 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
     let Value::Int(number) = value else {
         return;
     };
+    // The caller may have proved a tighter bound than the callee required.
+    // Recover it only from the verified equality on these evaluated inputs.
+    let bounds = state.sum_bounds(&key);
+    state.apply_sum_bounds(&key, number, &bounds, span);
     let Some(result) = &number.symbol else {
         return;
     };
