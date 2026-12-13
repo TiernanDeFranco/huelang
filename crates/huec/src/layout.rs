@@ -27,7 +27,7 @@ pub(crate) fn value(ty: &Type) -> Option<Layout> {
         }
         Type::CFloat(32) => (4, 4),
         Type::CFloat(64) => (8, 8),
-        Type::TraitRef(_) | Type::TraitOwner(_) => (16, 8),
+        Type::TraitRef(_) | Type::TraitOwner(_) | Type::String => (16, 8),
         Type::TraitInline(_) => (32, 16),
         Type::Ptr { inner, .. } if matches!(**inner, Type::Slice(_)) => (16, 8),
         Type::Ptr { inner, mutable } if **inner == Type::CStr && !mutable => (8, 8),

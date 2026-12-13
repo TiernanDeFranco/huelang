@@ -1,6 +1,13 @@
 // Placeholder declaration. Map layout and allocation are not lowered.
 export struct Map<K, V> {}
 
+/// Growable hash table with owned UTF-8 keys and Copy scalar or unit enum
+/// values. Use HashMap::new() with an expected HashMap<V> type. Methods
+/// operate on a named local map. get and remove return a copied value.
+/// try_insert@ copies a new key before it can outlive the source. Refusal
+/// preserves the entries. An update of an existing key needs no allocation.
+export struct HashMap<V> {}
+
 
 
 /// Inline, allocation-free storage for N optional values.

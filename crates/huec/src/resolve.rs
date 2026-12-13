@@ -134,7 +134,9 @@ pub enum StandardItem {
     SyntaxIdent,
     SyntaxDecl,
     SlotMap,
+    HashMap,
     SlotKey,
+    String,
     Shared,
     Watch,
     Local,
@@ -2030,6 +2032,12 @@ impl Loader<'_> {
                         && self.project.is_std_top_module(module)
                     {
                         match declaration.name.as_str() {
+                            "HashMap"
+                                if declaration.generics.len() == 1
+                                    && declaration.capacity_param.is_none() =>
+                            {
+                                StandardItem::HashMap
+                            }
                             "SlotMap"
                                 if declaration.generics.len() == 1
                                     && declaration.capacity_param.is_some() =>
@@ -2044,6 +2052,13 @@ impl Loader<'_> {
                             }
                             _ => StandardItem::Opaque,
                         }
+                    } else if self.project.modules[module].name == "string"
+                        && self.project.is_std_top_module(module)
+                        && declaration.name == "String"
+                        && declaration.generics.is_empty()
+                        && declaration.capacity_param.is_none()
+                    {
+                        StandardItem::String
                     } else if self.project.modules[module].name == "ffi"
                         && self.project.is_std_top_module(module)
                         && declaration.generics.is_empty()

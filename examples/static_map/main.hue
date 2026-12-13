@@ -12,7 +12,7 @@ enum Keyword { Function, Let, Return, Accent, Empty }
 struct Keywords { marker: bool }
 
 fn classify(keywords: &Keywords, key: &[u8]) -> i32 {
-    let value = keywords.get(key);
+    let value = keywords.get_bytes(key);
     if value == None { return 0; }
     let item = value.inner();
     if item is Keyword::Function { return 1; }
@@ -31,6 +31,8 @@ fn main() -> i32 {
     let accent: [u8; 3] = [101, 204, 129];
     let miss: [u8; 2] = [102, 111];
     let suffix: [u8; 3] = [102, 110, 33];
+    if words.get("fn") == None || words.get("fo") != None { return 9; }
+    if words.get("") == None || words.get("é") == None { return 10; }
     if words.key_count() != 5 { return 1; }
     if classify(&words, &function) != 1 { return 2; }
     if classify(&words, &binding) != 2 { return 3; }

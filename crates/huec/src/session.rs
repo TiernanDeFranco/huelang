@@ -1130,10 +1130,11 @@ fn call_memory(function: &Function, report: &verify::Report) -> Option<Arc<crate
         Some(inference::ReturnFacts::Owned(facts)) => Some(facts),
         _ => None,
     };
-    (scalar_update.is_some() || owner_result.is_some()).then(|| {
+    (scalar_update.is_some() || owner_result.is_some() || report.text_return.is_some()).then(|| {
         Arc::new(crate::ir::CallMemory {
             scalar_update,
             owner_result,
+            text_result: report.text_return.clone(),
         })
     })
 }

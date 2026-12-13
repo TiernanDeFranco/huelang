@@ -1,77 +1,9 @@
 //! Allocation-free fixed-capacity UTF-8 storage.
 
-// Owns up to 32 UTF-8 bytes in place. The fields stay private so
-// only constructors which validate the encoding can create a value.
+/// Up to 32 bytes in place. Use inline_string_32 for checked bytes
+/// or inline_string_32_from for a string view. Both fail on overflow.
+#inline_string[inline_string_32]
 export struct InlineString32 {
     bytes: [u8; 32],
     used: usize,
-}
-
-impl InlineString32 {
-    export fn byte_len(&self) -> usize { self.used }
-    export fn is_empty(&self) -> bool { self.used == 0 }
-
-    // A byte offset, not a character index.
-    export fn byte_at(&self, index: usize) -> Option<u8> {
-        if index >= self.used || index >= 32 { return None; }
-        self.bytes[index]
-    }
-}
-
-// UTF-8 DFA: 0 is a character boundary, 1..3 are generic continuation
-// counts, 4..7 restrict a leading byte's first continuation, 255 rejects.
-fn inline_utf8_step(state: u8, byte: u8) -> u8 {
-    if state == 0 {
-        if byte <= 127 { return 0; }
-        if byte >= 194 && byte <= 223 { return 1; }
-        if byte == 224 { return 4; }
-        if byte == 237 { return 5; }
-        if byte >= 225 && byte <= 239 { return 2; }
-        if byte == 240 { return 6; }
-        if byte == 244 { return 7; }
-        if byte >= 241 && byte <= 243 { return 3; }
-        return 255;
-    }
-    if byte < 128 || byte > 191 { return 255; }
-    if state == 4 {
-        if byte < 160 { return 255; }
-        return 1;
-    }
-    if state == 5 {
-        if byte > 159 { return 255; }
-        return 1;
-    }
-    if state == 6 {
-        if byte < 144 { return 255; }
-        return 2;
-    }
-    if state == 7 {
-        if byte > 143 { return 255; }
-        return 2;
-    }
-    if state >= 1 && state <= 3 { return state - 1; }
-    255
-}
-
-/// Validate and copy a complete UTF-8 string into its inline storage.
-/// Returns None for either insufficient capacity or invalid UTF-8.
-/// No byte is truncated, and no heap allocation or C code is involved.
-export fn inline_string_32(input: &[u8]) -> Option<InlineString32> {
-    if input.len() > 32 { return None; }
-    let mut bytes: [u8; 32] = [
-        0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0,
-    ];
-    let mut state: u8 = 0;
-    for i in 0..32 {
-        if i >= input.len() { break; }
-        let byte = input[i];
-        state = inline_utf8_step(state, byte);
-        if state == 255 { return None; }
-        bytes[i] = byte;
-    }
-    if state != 0 { return None; }
-    InlineString32 { bytes: bytes, used: input.len() }
 }

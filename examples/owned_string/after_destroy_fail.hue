@@ -1,0 +1,10 @@
+use std::string::String;
+
+@fn stale() -> usize {
+    let made = String::from@("é");
+    if made == None { return 0; }
+    let owner = made.inner();
+    let view = owner.as_string();
+    ~owner;
+    view.len()
+}

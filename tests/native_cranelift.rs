@@ -726,7 +726,7 @@ fn static_map_checks_maximum_bounded_source_without_allocating() {
         .collect::<Vec<_>>()
         .join(", ");
     let source = format!(
-        "#target[freestanding]\n#static_map[u8, {keys}] struct Map {{ marker: bool }}\nfn find(map: &Map, key: &[u8]) -> Option<u8> {{ map.get(key) }}"
+        "#target[freestanding]\n#static_map[u8, {keys}] struct Map {{ marker: bool }}\nfn find(map: &Map, key: &[u8]) -> Option<u8> {{ map.get_bytes(key) }}"
     );
     let fixture = Fixture::new(&source);
     let check = Session::one_shot().check(&fixture.0, Settings::default());
@@ -821,6 +821,93 @@ fn inline_string_native_matches_utf8_reference_at_encoding_boundaries() {
     }
     source.push_str("0 }");
     compare_native(&Fixture::new(&source), 0);
+}
+
+const STATIC_HASH: &str = include_str!("../examples/static_hash/main.hue");
+const INLINE_CAPACITY: &str = include_str!("../examples/inline_capacity/main.hue");
+const TEXT_VIEWS: &str = include_str!("../examples/text_views/main.hue");
+
+#[test]
+fn text_and_static_lookup_emit_without_heap_or_foreign_units() {
+    for source in [
+        TEXT_VIEWS,
+        INLINE_CAPACITY,
+        INLINE_STRING,
+        STATIC_MAP,
+        STATIC_HASH,
+    ] {
+        let fixture = Fixture::new(&format!("#target[freestanding]\n{source}"));
+        let mut session = Session::one_shot();
+        session.set_firmware_target(Some(hue::target::FirmwareTarget::X86_64Qemu));
+        let check = session.check(&fixture.0, Settings::default());
+        assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+        let native = native::emit_firmware_c(&check, native::Optimizations::default()).unwrap();
+        assert!(
+            native.foreign_units.is_empty()
+                && native.c_sources.is_empty()
+                && native.links.is_empty()
+        );
+        let generated = native.header + &native.units.join("\n");
+        for forbidden in [
+            "malloc(",
+            "realloc(",
+            "free(",
+            "hue_hash_map_",
+            "hue_string_extend",
+        ] {
+            assert!(!generated.contains(forbidden), "unexpected {forbidden}");
+        }
+    }
+}
+
+#[test]
+fn inline_capacity_is_checked_and_stack_views_cannot_escape() {
+    for n in [1, 31, 65, 4096] {
+        let fixture = Fixture::new(&format!(
+            "#inline_string[make] struct Label {{ bytes: [u8; {n}], used: usize }} fn main() {{ let label = make_from(\"x\"); }}"
+        ));
+        let check = Session::one_shot().check(&fixture.0, Settings::default());
+        assert!(
+            check.diagnostics.is_empty(),
+            "{n}: {:#?}",
+            check.diagnostics
+        );
+    }
+    for (source, code) in [
+        (INLINE_CAPACITY.replace("[u8; 7]", "[u8; 0]"), "HUE-X014"),
+        (INLINE_CAPACITY.replace("[u8; 7]", "[u8; 4097]"), "HUE-X014"),
+        (
+            INLINE_CAPACITY.replace("bytes: [u8; 7]", "export bytes: [u8; 7]"),
+            "HUE-X014",
+        ),
+        (
+            include_str!("../examples/inline_string/escaping_view_fail.hue").to_string(),
+            "HUE-M004",
+        ),
+    ] {
+        let fixture = Fixture::new(&source);
+        let check = Session::one_shot().check(&fixture.0, Settings::default());
+        assert!(
+            check.diagnostics.iter().any(|d| d.code == code),
+            "{:#?}",
+            check.diagnostics
+        );
+    }
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn text_and_maps_native_matrix() {
+    for source in [
+        TEXT_VIEWS,
+        STATIC_HASH,
+        INLINE_CAPACITY,
+        include_str!("../examples/owned_string/main.hue"),
+        include_str!("../examples/owned_string/custom_allocator.hue"),
+        include_str!("../examples/hash_map/main.hue"),
+    ] {
+        compare_native(&Fixture::new(source), 0);
+    }
 }
 
 const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");

@@ -35,7 +35,9 @@ use target_lexicon::HOST;
 
 mod data_stack;
 mod growable;
+mod hash_map;
 mod layout;
+mod owned_string;
 #[cfg(test)]
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod tests;
@@ -179,6 +181,7 @@ pub(super) fn emit(
     let mut builder_context = FunctionBuilderContext::new();
     let mut context = module.make_context();
     let mut string_literals = HashMap::new();
+    let mut utf8_table = None;
     for function in &program.functions {
         if explicit_extern(&function.signature) {
             continue;
@@ -196,6 +199,7 @@ pub(super) fn emit(
             statics: &statics,
             trait_tables: &trait_tables,
             string_literals: &mut string_literals,
+            utf8_table: &mut utf8_table,
             storage: Vec::new(),
             data_regions: HashMap::new(),
             allocator: crate::ir::AllocatorMode::Heap,
@@ -393,6 +397,7 @@ struct Body<'a, 'f> {
     statics: &'a HashMap<usize, DataId>,
     trait_tables: &'a HashMap<Vec<usize>, DataId>,
     string_literals: &'a mut HashMap<String, DataId>,
+    utf8_table: &'a mut Option<DataId>,
     storage: Vec<Storage>,
     data_regions: HashMap<usize, DataId>,
     allocator: crate::ir::AllocatorMode,
@@ -619,6 +624,13 @@ impl Body<'_, '_> {
 
     fn clear_owner(&mut self, place: Place, ty: &Type, span: Span) -> Result<(), Diagnostic> {
         let null = self.builder.ins().iconst(types::I64, 0);
+        if super::aggregate_owner(ty) {
+            let address = self.address(place, span)?;
+            for offset in (0..layout(ty, span)?.size).step_by(8) {
+                self.store(null, address, offset as i32);
+            }
+            return Ok(());
+        }
         let empty = match ty {
             Type::TraitOwner(_) => NativeValue::Pair(null, null),
             Type::HeapArray(_) => NativeValue::HeapArray([null; 3]),
@@ -634,6 +646,28 @@ impl Body<'_, '_> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let pointer = match (ty, value) {
+            (Type::Option(payload), NativeValue::Aggregate(address))
+                if super::header_owner(payload) =>
+            {
+                let present = self.load(types::I8, address, 0);
+                let release = self.builder.create_block();
+                let done = self.builder.create_block();
+                self.builder.ins().brif(present, release, &[], done, &[]);
+                self.builder.switch_to_block(release);
+                self.builder.seal_block(release);
+                let data = self.offset(address, 8);
+                self.drop_owned_value(NativeValue::Aggregate(data), payload, span)?;
+                self.builder.ins().jump(done, &[]);
+                self.builder.switch_to_block(done);
+                self.builder.seal_block(done);
+                return Ok(());
+            }
+            (Type::OwnedString, NativeValue::Aggregate(address)) => {
+                self.load(types::I64, address, 0)
+            }
+            (Type::HashMap(_), NativeValue::Aggregate(address)) => {
+                return self.hash_map_drop(address, span);
+            }
             (Type::TraitOwner(_), NativeValue::Pair(data, _)) => data,
             (Type::HeapArray(item), NativeValue::HeapArray([data, len, _])) => {
                 self.drop_elements(item, data, len, span)?;
@@ -1065,10 +1099,18 @@ impl Body<'_, '_> {
             E::Local(id) if expr.ty.needs_drop() => {
                 let place = Place::Local(*id);
                 let value = self.read(place, &expr.ty, span)?;
+                let value = if let NativeValue::Aggregate(src) = value {
+                    let shape = layout(&expr.ty, span)?;
+                    let saved = self.temporary(shape);
+                    self.copy(saved, src, shape, true);
+                    NativeValue::Aggregate(saved)
+                } else {
+                    value
+                };
                 self.clear_owner(place, &expr.ty, span)?;
                 return Ok(value);
             }
-            E::Text(bytes) if crate::ffi::c_str_view(&expr.ty) => {
+            E::Text(bytes) if expr.ty == Type::String || crate::ffi::c_str_view(&expr.ty) => {
                 // Literal storage is read-only and equal literals may share an address.
                 let id = if let Some(&id) = self.string_literals.get(bytes.as_str()) {
                     id
@@ -1078,7 +1120,11 @@ impl Body<'_, '_> {
                         .declare_anonymous_data(false, false)
                         .map_err(|error| backend_error(span, error))?;
                     let mut contents = DataDescription::new();
-                    contents.define(bytes.as_bytes().into());
+                    contents.define(if bytes.is_empty() {
+                        vec![0].into()
+                    } else {
+                        bytes.as_bytes().into()
+                    });
                     self.module
                         .define_data(id, &contents)
                         .map_err(|error| backend_error(span, error))?;
@@ -1086,7 +1132,30 @@ impl Body<'_, '_> {
                     id
                 };
                 let location = self.module.declare_data_in_func(id, self.builder.func);
-                self.builder.ins().symbol_value(types::I64, location)
+                let data = self.builder.ins().symbol_value(types::I64, location);
+                if expr.ty == Type::String {
+                    let len = self.builder.ins().iconst(types::I64, bytes.len() as i64);
+                    return Ok(NativeValue::Pair(data, len));
+                }
+                data
+            }
+            E::OwnedString(op, args) => return self.owned_string(expr, *op, args),
+            E::HashMap(op, args) => return self.hash_map(expr, *op, args),
+            E::StringFromBytes(input) => {
+                let NativeValue::Pair(data, len) = self.value(input)? else {
+                    return Err(unsupported(span, "UTF-8 validation needs a byte slice"));
+                };
+                let valid = self.valid_utf8(data, len, span)?;
+                let address = self.temporary(layout(&expr.ty, span)?);
+                self.store(valid, address, 0);
+                let payload = self.offset(address, layout::payload_offset(&Type::String, span)?);
+                self.write(
+                    Place::Address(payload),
+                    &Type::String,
+                    NativeValue::Pair(data, len),
+                    span,
+                )?;
+                return Ok(NativeValue::Aggregate(address));
             }
             E::Field(base, field) if base.ty.is_copy() => {
                 let address = self.value(base)?.address(base.span)?;
@@ -1442,11 +1511,64 @@ impl Body<'_, '_> {
         Ok(NativeValue::Scalar(result))
     }
 
+    fn valid_utf8(&mut self, data: Value, len: Value, span: Span) -> Result<Value, Diagnostic> {
+        let id = match *self.utf8_table {
+            Some(id) => id,
+            None => {
+                let id = self
+                    .module
+                    .declare_anonymous_data(false, false)
+                    .map_err(|error| backend_error(span, error))?;
+                let mut desc = DataDescription::new();
+                desc.define(super::utf8::table().into());
+                self.module
+                    .define_data(id, &desc)
+                    .map_err(|error| backend_error(span, error))?;
+                *self.utf8_table = Some(id);
+                id
+            }
+        };
+        let location = self.module.declare_data_in_func(id, self.builder.func);
+        let table = self.builder.ins().symbol_value(types::I64, location);
+        let head = self.builder.create_block();
+        let body = self.builder.create_block();
+        let done = self.builder.create_block();
+        let index = self.builder.append_block_param(head, types::I64);
+        let state = self.builder.append_block_param(head, types::I64);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.builder.ins().jump(head, &[zero.into(), zero.into()]);
+        self.builder.switch_to_block(head);
+        let more = self.builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+        self.builder.ins().brif(more, body, &[], done, &[]);
+        self.builder.switch_to_block(body);
+        self.builder.seal_block(body);
+        let pointer = self.builder.ins().iadd(data, index);
+        let byte = self.load(types::I8, pointer, 0);
+        let byte = self.builder.ins().uextend(types::I64, byte);
+        let row = self.builder.ins().ishl_imm_u(state, 8);
+        let slot = self.builder.ins().iadd(row, byte);
+        let address = self.builder.ins().iadd(table, slot);
+        let next = self.load(types::I8, address, 0);
+        let next = self.builder.ins().uextend(types::I64, next);
+        let index = self.builder.ins().iadd_imm_u(index, 1);
+        self.builder.ins().jump(head, &[index.into(), next.into()]);
+        self.builder.seal_block(head);
+        self.builder.switch_to_block(done);
+        self.builder.seal_block(done);
+        Ok(self.builder.ins().icmp_imm_u(IntCC::Equal, state, 0))
+    }
+
     fn length(&mut self, array: &Expr) -> Result<Value, Diagnostic> {
         if let Some((_, len)) = self.array_data_and_length(array)? {
             return Ok(len);
         }
         let len = match &array.ty {
+            Type::String => {
+                if let NativeValue::Pair(_, len) = self.value(array)? {
+                    return Ok(len);
+                }
+                return Err(unsupported(array.span, "invalid UTF-8 descriptor"));
+            }
             Type::Inline(_, len) => {
                 self.place(array)?;
                 *len
@@ -1512,6 +1634,38 @@ impl Body<'_, '_> {
                 self.builder.ins().jump(join, &[ir::BlockArg::Value(value)]);
                 self.builder.switch_to_block(join);
                 self.builder.seal_block(join);
+                Ok(NativeValue::Scalar(result))
+            }
+            BinOp::Eq | BinOp::Ne
+                if super::optional_header(&left.ty)
+                    && (matches!(left.kind, E::None) || matches!(right.kind, E::None)) =>
+            {
+                let option = if matches!(left.kind, E::None) {
+                    right
+                } else {
+                    left
+                };
+                let named = matches!(option.kind, E::Local(_));
+                let address = if named {
+                    let place = self.place(option)?;
+                    self.address(place, option.span)?
+                } else {
+                    self.value(option)?.address(option.span)?
+                };
+                let tag = self.load(types::I8, address, 0);
+                let cc = if op == BinOp::Eq {
+                    IntCC::Equal
+                } else {
+                    IntCC::NotEqual
+                };
+                let result = self.builder.ins().icmp_imm_u(cc, tag, 0);
+                if !named {
+                    self.drop_owned_value(
+                        NativeValue::Aggregate(address),
+                        &option.ty,
+                        option.span,
+                    )?;
+                }
                 Ok(NativeValue::Scalar(result))
             }
             BinOp::Eq | BinOp::Ne

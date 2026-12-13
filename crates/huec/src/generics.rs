@@ -189,6 +189,7 @@ fn substitute_expression(expr: &mut Expr, substitute: &impl Fn(&Type) -> Type) {
         | E::Len(inner)
         | E::Deref(inner)
         | E::Slice(inner)
+        | E::StringFromBytes(inner)
         | E::Borrow { place: inner, .. }
         | E::Field(inner, _) => substitute_expression(inner, substitute),
         E::Binary(_, left, right)
@@ -222,7 +223,7 @@ fn substitute_expression(expr: &mut Expr, substitute: &impl Fn(&Type) -> Type) {
             }
             substitute_expression(condition, substitute);
         }
-        E::Slots(_, args) | E::MemoryPredicate(_, args) => {
+        E::Slots(_, args) | E::HashMap(_, args) | E::MemoryPredicate(_, args) => {
             for arg in args {
                 substitute_expression(arg, substitute);
             }

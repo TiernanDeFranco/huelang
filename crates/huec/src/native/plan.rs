@@ -27,6 +27,8 @@ pub(super) struct Program<'a> {
     pub(super) check: &'a Check,
     pub(super) entry: Option<usize>,
     pub(super) root: Span,
+    pub(super) strings: bool,
+    pub(super) maps: bool,
     pub(super) slot_providers: BTreeSet<usize>,
     pub(super) slot_payloads: Vec<(Type, Span)>,
     pub(super) slot_arrays: Vec<(Type, usize, Span)>,
@@ -230,6 +232,8 @@ pub(super) fn prepare(
     }
     let mut external_symbols = BTreeMap::new();
     let mut origins = HashMap::new();
+    let mut strings = false;
+    let mut maps = false;
     let mut functions = Vec::new();
     let mut statics = BTreeMap::new();
     let mut trait_tables = BTreeMap::new();
@@ -364,6 +368,24 @@ pub(super) fn prepare(
                                 expr.span,
                                 "use a direct call so the allocator provider can be selected for this call",
                             ));
+                        }
+                        E::OwnedString(..) => {
+                            strings = true;
+                            let byte = super::owned_string::BYTE;
+                            if slot_provider.is_some()
+                                && !slot_arrays.iter().any(|(ty, _, _)| *ty == byte)
+                            {
+                                slot_arrays.push((
+                                    byte,
+                                    crate::ir::CUSTOM_SLOT_BYTES as usize,
+                                    expr.span,
+                                ));
+                            }
+                            return Ok(());
+                        }
+                        E::HashMap(..) => {
+                            maps = true;
+                            return Ok(());
                         }
                         E::HeapArray(values) if slot_provider.is_some() && !values.is_empty() => {
                             return Err(unsupported(
@@ -559,6 +581,8 @@ pub(super) fn prepare(
         check,
         entry,
         root,
+        strings,
+        maps,
         slot_providers,
         slot_payloads,
         slot_arrays,
@@ -666,7 +690,7 @@ fn compiler_symbol(symbol: &str) -> bool {
                 !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
             })
         })
-        || ["hue_c_", "hue_trait_", "hue_data_stack_"]
+        || ["hue_c_", "hue_trait_", "hue_data_stack_", "hue_hash_", "hue_string_", "hue_owned_string", "hue_valid_utf8"]
             .iter()
             .any(|prefix| symbol.starts_with(prefix))
 }
@@ -1173,6 +1197,7 @@ macro_rules! children {
             | E::DataPop(value)
             | E::RawIsNull(value)
             | E::Inner(value)
+            | E::StringFromBytes(value)
             | E::Slice(value)
             | E::PackTraitRef {
                 reference: value, ..
@@ -1215,6 +1240,8 @@ macro_rules! children {
                 }
             }
             E::Array(values)
+            | E::HashMap(_, values)
+            | E::OwnedString(_, values)
             | E::HeapArray(values)
             | E::DataArray(values)
             | E::Call(_, values, ..)

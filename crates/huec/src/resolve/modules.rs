@@ -872,7 +872,14 @@ mod tests {
                 }
             }
         }
-        let loaded = sources.files.iter().map(|f| f.path.clone()).collect();
+        // A generated impl has a virtual source span but no on-disk .hue file.
+        let loaded = sources
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(id, _)| !project.expansions.iter().any(|e| e.generated_file == *id))
+            .map(|(_, f)| f.path.clone())
+            .collect();
         assert_eq!(
             files, loaded,
             "the explicit audit must cover every std source"

@@ -1,0 +1,8 @@
+use std::string::inline::inline_string_32_from;
+
+fn escaped() -> string {
+    let made = inline_string_32_from("inline");
+    if made == None { return ""; }
+    let inline = made.inner();
+    inline.as_string()
+}

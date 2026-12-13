@@ -32,6 +32,8 @@ pub enum Type {
     Bool,
     Char,
     Str,
+    /// Validated, read-only UTF-8 view (pointer and byte count).
+    String,
     CStr,
     /// An incomplete C struct tag, with no known value layout.
     COpaque {
@@ -60,10 +62,12 @@ pub enum Type {
     },
     Inline(Box<Type>, usize),
     SlotMap(Box<Type>, usize),
+    HashMap(Box<Type>),
     SlotKey,
     Shared(Box<Type>, SharingMode),
     Watch(Box<Type>, SharingMode),
     HeapArray(Box<Type>),
+    OwnedString,
     DataArray(Box<Type>, usize),
     Slice(Box<Type>),
     Owner(Box<Type>),
@@ -302,12 +306,14 @@ impl Type {
             | Self::TraitOwner(_)
             | Self::TraitInline(_)
             | Self::HeapArray(_)
+            | Self::OwnedString
             | Self::DataArray(..)
             | Self::Slice(_)
             | Self::Str
             | Self::CStr
             | Self::COpaque { .. }
             | Self::SlotMap(..)
+            | Self::HashMap(_)
             | Self::Shared(..)
             | Self::Watch(..) => false,
             _ => true,
@@ -319,6 +325,8 @@ impl Type {
             Self::Owner(_)
             | Self::TraitOwner(_)
             | Self::HeapArray(_)
+            | Self::OwnedString
+            | Self::HashMap(_)
             | Self::Shared(..)
             | Self::Watch(..) => true,
             Self::Record(record) => record.fields.iter().any(|field| field.ty.needs_drop()),
@@ -335,6 +343,7 @@ impl fmt::Display for Type {
             Self::Bool => f.write_str("bool"),
             Self::Char => f.write_str("char"),
             Self::Str => f.write_str("str"),
+            Self::String => f.write_str("string"),
             Self::CStr => f.write_str("CStr"),
             Self::COpaque { tag, .. } => f.write_str(tag),
             Self::CFloat(32) => f.write_str("CFloat"),
@@ -399,10 +408,12 @@ impl fmt::Display for Type {
             }
             Self::Inline(inner, n) => write!(f, "[{inner}; {n}]"),
             Self::SlotMap(inner, n) => write!(f, "SlotMap<{inner}; {n}>"),
+            Self::HashMap(inner) => write!(f, "HashMap<{inner}>"),
             Self::SlotKey => f.write_str("SlotKey"),
             Self::Shared(inner, mode) => write!(f, "Shared<{inner}, {mode:?}>"),
             Self::Watch(inner, mode) => write!(f, "Watch<{inner}, {mode:?}>"),
             Self::HeapArray(inner) => write!(f, "@[{inner}]"),
+            Self::OwnedString => f.write_str("@String"),
             Self::DataArray(inner, _) => write!(f, "[{inner}]"),
             Self::Slice(inner) => write!(f, "[{inner}]"),
             Self::Owner(inner) => write!(f, "@{inner}"),
@@ -456,6 +467,15 @@ pub enum SharedOp {
     Watch,
     Upgrade,
     Borrow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HashMapOp {
+    New,
+    Len,
+    Get,
+    Insert,
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -571,6 +591,8 @@ pub enum ExprKind {
     /// logical view invalidation still applies.
     PushWithinCapacity(Box<Expr>, Box<Expr>),
     Slots(SlotOp, Vec<Expr>),
+    HashMap(HashMapOp, Vec<Expr>),
+    OwnedString(OwnedStringOp, Vec<Expr>),
     Shared(SharedOp, Box<Expr>),
     RawIsNull(Box<Expr>),
     RawToRef {
@@ -608,7 +630,20 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     Slice(Box<Expr>),
+    StringFromBytes(Box<Expr>),
     Error,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OwnedStringOp {
+    New,
+    WithCapacity,
+    FromString,
+    FromBytes,
+    Len,
+    Capacity,
+    View,
+    Append,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -905,6 +940,21 @@ impl WriteFootprint {
 pub(crate) struct CallMemory {
     pub scalar_update: Option<ScalarUpdate>,
     pub owner_result: Option<crate::inference::ScalarFacts>,
+    pub text_result: Option<TextReturn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TextReturn {
+    pub sources: Vec<WritePath>,
+    pub may_be_absent: bool,
+    pub extent: Option<TextExtent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TextExtent {
+    pub min: u64,
+    pub max: u64,
+    pub len_argument: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1011,7 +1061,7 @@ impl Function {
 
 fn contains_pointer(ty: &Type) -> bool {
     match ty {
-        Type::Ptr { .. } | Type::RawPtr { .. } | Type::TraitRef(_) => true,
+        Type::Ptr { .. } | Type::RawPtr { .. } | Type::TraitRef(_) | Type::String => true,
         Type::Record(record) => record
             .fields
             .iter()
@@ -1096,11 +1146,36 @@ fn summarize_expr(expr: &Expr, effects: &mut Effects, calls: &mut CalleeUses, st
             effects.may_read_pointee |= !constructor;
             summarize_expr(operand, effects, calls, staging);
         }
+        E::HashMap(op, args) => {
+            effects.may_allocate |= *op == HashMapOp::Insert;
+            effects.may_deallocate |= matches!(op, HashMapOp::Insert | HashMapOp::Remove);
+            for arg in args {
+                summarize_expr(arg, effects, calls, staging);
+            }
+        }
         E::Slots(op, args) => {
             if let Some(receiver) = args.first() {
                 effects.may_write_pointee |=
                     matches!(op, SlotOp::Insert | SlotOp::Take) && indirect(receiver);
             }
+            for arg in args {
+                summarize_expr(arg, effects, calls, staging);
+            }
+        }
+        E::OwnedString(op, args) => {
+            let append = matches!(op, OwnedStringOp::Append);
+            effects.may_allocate |= append
+                || matches!(
+                    op,
+                    OwnedStringOp::WithCapacity
+                        | OwnedStringOp::FromString
+                        | OwnedStringOp::FromBytes
+                );
+            effects.may_read_pointee |=
+                append || matches!(op, OwnedStringOp::FromString | OwnedStringOp::FromBytes);
+            effects.may_resize |= append;
+            effects.may_deallocate |= append;
+            effects.may_invalidate_heap |= append;
             for arg in args {
                 summarize_expr(arg, effects, calls, staging);
             }
@@ -1139,6 +1214,10 @@ fn summarize_expr(expr: &Expr, effects: &mut Effects, calls: &mut CalleeUses, st
             effects.may_read_pointee |= matches!(expr.kind, E::Len(_) | E::Slice(_))
                 && matches!(value.ty, Type::Ptr { .. } | Type::HeapArray(_));
             summarize_expr(value, effects, calls, staging);
+        }
+        E::StringFromBytes(bytes) => {
+            effects.may_read_pointee = true;
+            summarize_expr(bytes, effects, calls, staging);
         }
         E::RawInit { pointer, value } => {
             effects.may_write_pointee = true;

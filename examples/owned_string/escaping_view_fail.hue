@@ -1,0 +1,8 @@
+use std::string::String;
+
+@fn escaped() -> string {
+    let made = String::from@("outlives owner");
+    if made == None { return ""; }
+    let owner = made.inner();
+    owner.as_string()
+}

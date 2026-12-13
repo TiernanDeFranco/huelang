@@ -63,6 +63,7 @@ fn collect_old<'a>(expr: &'a Expr, requests: &mut BTreeSet<(usize, bool, &'a [us
         | E::Field(value, _)
         | E::Inner(value)
         | E::Slice(value)
+        | E::StringFromBytes(value)
         | E::Len(value) => add(value),
         E::Index(left, right)
         | E::Binary(_, left, right)

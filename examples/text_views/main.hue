@@ -1,0 +1,26 @@
+// Native text is a read-only address and a UTF-8 byte count.
+fn identity(text: string) -> string { text }
+fn checked(bytes: &[u8]) -> Option<string> { bytes.to_string() }
+
+fn inspect(text: string) -> bool {
+    let raw = text.bytes();
+    raw.len() == 4 && raw[0] == 195 && raw[1] == 169 && raw[2] == 0 && raw[3] == 33
+}
+
+fn main() -> i32 {
+    let literal: string = "é\0!";
+    if !inspect(identity(literal)) { return 1; }
+    if identity("").len() != 0 { return 2; }
+    let mut bytes: [u8; 5] = [195, 169, 0, 33, 255];
+    if checked(&bytes) != None { return 3; }
+    let made = checked(bytes[0..4]);
+    if made == None { return 4; }
+    let view = made.inner();
+    bytes[4] = 0;
+    if !inspect(view) { return 5; }
+    bytes[3] = 63;
+    let changed = checked(&bytes);
+    if changed == None { return 6; }
+    if changed.inner().len() != 5 { return 7; }
+    0
+}

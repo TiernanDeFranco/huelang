@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fmt::Write};
+mod conversion;
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write,
+};
 
 use super::{
     Diagnostic, E, Expansion, Loader, Origin, Related, Span, Target, UnOp, Visibility,
@@ -88,6 +93,7 @@ pub(super) fn generate(
         Visibility::Export => "export ",
     };
     let mut seen = HashMap::new();
+    let mut pairs = Vec::new();
     let mut out = empty_expansion();
     let ty = ty.join("::");
     writeln!(out.text, "impl self::{} {{", decl.name).unwrap();
@@ -99,7 +105,7 @@ pub(super) fn generate(
     .unwrap();
     writeln!(
         out.text,
-        "{visibility}fn get(&self, key: &[u8]) -> Option<{ty}> {{"
+        "{visibility}fn get_bytes(&self, key: &[u8]) -> Option<{ty}> {{"
     )
     .unwrap();
     for entry in entries {
@@ -147,23 +153,150 @@ pub(super) fn generate(
                 "#static_map values must be scalar literals or unit variants of the declared enum",
             ));
         }
-        // The emitted Hue source remains ordinary checked code. A length
-        // test dominates every indexed byte read; a hit matches every byte.
-        write!(out.text, "if key.len() == {}", text.len()).unwrap();
-        for (index, byte) in text.bytes().enumerate() {
-            write!(out.text, " && key[{index}] == {byte}").unwrap();
-        }
-        write!(out.text, " {{ let value: {ty} = ").unwrap();
-        let start = out.text.len();
-        out.text.push_str(&source[value.span.start..value.span.end]);
-        out.origins.push(Origin {
-            start,
-            end: out.text.len(),
-            source: value.span,
-            from_definition: false,
-        });
-        writeln!(out.text, "; return Option::Some(value); }}").unwrap();
+        pairs.push((text.as_str(), key.span, value.span));
     }
-    out.text.push_str("None\n}\n}\n");
+    // Group by byte length first. Each case proves all of its accesses.
+    let mut groups = BTreeMap::<usize, Vec<Entry>>::new();
+    for &entry in &pairs {
+        groups.entry(entry.0.len()).or_default().push(entry);
+    }
+    for (len, group) in groups {
+        writeln!(out.text, "if key.len() == {len} {{").unwrap();
+        if let Some(plan) = perfect_hash(&group) {
+            writeln!(out.text, "let mut slot: usize = 0;").unwrap();
+            for offset in plan.offsets {
+                writeln!(
+                    out.text,
+                    "slot = (slot * {} + usize(key[{offset}])) % {};",
+                    plan.factor, plan.modulus
+                )
+                .unwrap();
+            }
+            emit_tree(&mut out, &ty, source, &plan.slots);
+        } else {
+            for entry in group {
+                emit_entry(&mut out, &ty, source, entry);
+            }
+        }
+        out.text.push_str("}\n");
+    }
+    out.text.push_str("None\n}\n");
+    writeln!(
+        out.text,
+        "{visibility}fn get(&self, key: string) -> Option<{ty}> {{ self.get_bytes(key.bytes()) }}"
+    )
+    .unwrap();
+    if loader.project.target == crate::resolve::TargetKind::Hosted {
+        conversion::emit(&mut out, visibility, &ty, source, &pairs);
+    }
+    out.text.push_str("}\n");
     Ok((out, record.span))
+}
+
+type Entry<'a> = (&'a str, Span, Span);
+
+struct Plan<'a> {
+    offsets: Vec<usize>,
+    factor: usize,
+    modulus: usize,
+    slots: Vec<(usize, Entry<'a>)>,
+}
+
+fn perfect_hash<'a>(entries: &[Entry<'a>]) -> Option<Plan<'a>> {
+    if entries.len() < 4 {
+        return None;
+    }
+    // A bit per position where two keys differ. Pick the offset that
+    // separates most remaining pairs, breaking ties by lowest offset.
+    let mut differences = Vec::new();
+    for (i, a) in entries.iter().enumerate() {
+        for b in &entries[..i] {
+            differences.push(
+                a.0.bytes()
+                    .zip(b.0.bytes())
+                    .enumerate()
+                    .fold(0u32, |mask, (i, (x, y))| mask | (u32::from(x != y) << i)),
+            );
+        }
+    }
+    let mut offsets = Vec::new();
+    while !differences.is_empty() {
+        let offset = (0..entries[0].0.len()).rev().max_by_key(|i| {
+            differences
+                .iter()
+                .filter(|mask| **mask & (1 << i) != 0)
+                .count()
+        })?;
+        let bit = 1 << offset;
+        if !differences.iter().any(|mask| mask & bit != 0) {
+            return None;
+        }
+        offsets.push(offset);
+        differences.retain(|mask| mask & bit == 0);
+    }
+    // No runtime slot array. Larger moduli cost only an immediate operand.
+    // The largest intermediate (4092 * 65 + 255) fits every Hue usize.
+    for modulus in [257, 1021, 4093] {
+        for factor in (3..=65).step_by(2) {
+            let mut slots = entries
+                .iter()
+                .map(|&entry| {
+                    let hash = offsets.iter().fold(0, |h, &i| {
+                        (h * factor + usize::from(entry.0.as_bytes()[i])) % modulus
+                    });
+                    (hash, entry)
+                })
+                .collect::<Vec<_>>();
+            slots.sort_unstable_by_key(|e| e.0);
+            if slots.windows(2).all(|pair| pair[0].0 != pair[1].0) {
+                return Some(Plan {
+                    offsets,
+                    factor,
+                    modulus,
+                    slots,
+                });
+            }
+        }
+    }
+    None
+}
+
+fn emit_tree(out: &mut Expansion, ty: &str, source: &str, slots: &[(usize, Entry<'_>)]) {
+    if let [(_, entry)] = slots {
+        // Nonmembers may reach any leaf. Recheck every byte even on a hash hit.
+        emit_entry(out, ty, source, *entry);
+        return;
+    }
+    let (left, right) = slots.split_at(slots.len() / 2);
+    writeln!(out.text, "if slot < {} {{", right[0].0).unwrap();
+    emit_tree(out, ty, source, left);
+    out.text.push_str("} else {\n");
+    emit_tree(out, ty, source, right);
+    out.text.push_str("}\n");
+}
+
+fn emit_entry(out: &mut Expansion, ty: &str, source: &str, (text, _, value): Entry<'_>) {
+    if !text.is_empty() {
+        out.text.push_str("if ");
+        for (index, byte) in text.bytes().enumerate() {
+            if index != 0 {
+                out.text.push_str(" && ");
+            }
+            write!(out.text, "key[{index}] == {byte}").unwrap();
+        }
+        out.text.push_str(" { ");
+    }
+    write!(out.text, "let value: {ty} = ").unwrap();
+    let start = out.text.len();
+    out.text.push_str(&source[value.start..value.end]);
+    out.origins.push(Origin {
+        start,
+        end: out.text.len(),
+        source: value,
+        from_definition: false,
+    });
+    out.text.push_str("; return Option::Some(value);\n");
+    if !text.is_empty() {
+        out.text.push_str("}\n");
+    }
 }

@@ -17,6 +17,12 @@ impl Checker<'_> {
         span: Span,
         callee: Option<Span>,
     ) -> Checked<()> {
+        if let Some(sources) = &state.roots[place.root].text_backing {
+            for source in sources {
+                self.record_read(state, source, span, callee)?;
+            }
+            return Ok(());
+        }
         if let Some(definition) = state.statics.definition(place.root) {
             return self.record_static(state, definition, false, span, callee);
         }
@@ -86,9 +92,18 @@ impl Checker<'_> {
             if matches!(arguments.get(read.parameter), Some(Value::TraitRef(_))) {
                 continue;
             }
-            let Some(Value::Pointer(pointer) | Value::RawPointer(Some(pointer))) =
-                arguments.get(read.parameter)
-            else {
+            let Some(argument) = arguments.get(read.parameter) else {
+                unreachable!("verified read parameter");
+            };
+            let argument = if super::text::is_text(&signature.params[read.parameter].ty) {
+                let Some(present) = super::text::present(argument) else {
+                    continue;
+                };
+                present
+            } else {
+                argument
+            };
+            let (Value::Pointer(pointer) | Value::RawPointer(Some(pointer))) = argument else {
                 return self.opaque_read(
                     state,
                     span,

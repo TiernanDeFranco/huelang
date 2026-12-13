@@ -16,6 +16,7 @@ use super::{
     ExpansionRecord, Loader, MAX_INVOCATIONS, MAX_PROJECT_OUTPUT, MacroKind, Project, Target,
 };
 
+mod inline_string;
 mod static_map;
 
 // Gate the first lowering on a small, exact grammar. The ordinary Hue body
@@ -223,6 +224,34 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
     let mut bytes = 0;
     let mut count = 0;
     for (module, record, attr) in std::mem::take(&mut loader.attributes) {
+        if attr.path.as_slice() == ["inline_string"] {
+            count += 1;
+            if count > MAX_INVOCATIONS {
+                loader.diagnostics.push(Diagnostic::error(
+                    "HUE-X006",
+                    "too many generated declarations",
+                    attr.span,
+                ));
+                break;
+            }
+            match inline_string::generate(loader, &attr, record) {
+                Ok((output, definition)) => install(
+                    loader,
+                    module,
+                    record,
+                    attr.span,
+                    definition,
+                    "inline_string".into(),
+                    &output,
+                    GeneratedItem::InlineString,
+                    &mut bytes,
+                ),
+                Err(diagnostic) => loader
+                    .diagnostics
+                    .push(with_invocation(*diagnostic, attr.span)),
+            }
+            continue;
+        }
         if attr.path.as_slice() == ["static_map"] {
             count += 1;
             if count > MAX_INVOCATIONS {
@@ -422,6 +451,7 @@ enum GeneratedItem {
     Impl,
     Soa(String),
     StaticMap,
+    InlineString,
 }
 
 fn install(
@@ -495,6 +525,12 @@ fn install(
         (GeneratedItem::Soa(expected), [storage, methods]) => {
             matches!(&storage.kind, ItemKind::Struct(record) if record.name == expected)
                 && matches!(&methods.kind, ItemKind::InherentImpl(_))
+        }
+        (GeneratedItem::InlineString, [methods, copy, bytes, text]) => {
+            matches!(methods.kind, ItemKind::InherentImpl(_))
+                && matches!(copy.kind, ItemKind::Function(_))
+                && matches!(bytes.kind, ItemKind::Function(_))
+                && matches!(text.kind, ItemKind::Function(_))
         }
         (GeneratedItem::StaticMap, [item]) => matches!(item.kind, ItemKind::InherentImpl(_)),
         (GeneratedItem::Impl, [item]) if matches!(item.kind, ItemKind::Impl(_)) => {

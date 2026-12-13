@@ -56,6 +56,7 @@ pub(super) fn is_slice(ty: &Type) -> bool {
 
 pub(super) fn is_pair(ty: &Type) -> bool {
     is_slice(ty)
+        || *ty == Type::String
         || matches!(
             ty,
             Type::TraitRef(_) | Type::TraitOwner(_) | Type::DataArray(..)
@@ -84,7 +85,10 @@ pub(super) fn layout(ty: &Type, span: Span) -> Result<Layout, Diagnostic> {
     if is_pair(ty) {
         return Ok(Layout { size: 16, align: 8 });
     }
-    if matches!(ty, Type::HeapArray(_)) {
+    if super::super::optional_header(ty) {
+        return Ok(Layout { size: 32, align: 8 });
+    }
+    if super::super::header_owner(ty) || matches!(ty, Type::HeapArray(_)) {
         return Ok(Layout { size: 24, align: 8 });
     }
     if matches!(ty, Type::TraitInline(_)) {
@@ -352,6 +356,7 @@ fn find_addresses(expr: &Expr, addressed: &mut [bool]) {
         | E::Len(value)
         | E::DataCapacity(value)
         | E::Some(value)
+        | E::StringFromBytes(value)
         | E::Slice(value)
         | E::Inner(value)
         | E::DataPop(value)
@@ -379,9 +384,12 @@ fn find_addresses(expr: &Expr, addressed: &mut [bool]) {
             find_addresses(start, addressed);
             find_addresses(end, addressed);
         }
-        E::Array(args) | E::HeapArray(args) | E::DataArray(args) | E::Call(_, args, _, _) => {
-            args.iter().for_each(|arg| find_addresses(arg, addressed))
-        }
+        E::HashMap(_, args)
+        | E::OwnedString(_, args)
+        | E::Array(args)
+        | E::HeapArray(args)
+        | E::DataArray(args)
+        | E::Call(_, args, _, _) => args.iter().for_each(|arg| find_addresses(arg, addressed)),
         E::Record(fields) => fields
             .iter()
             .for_each(|(_, field)| find_addresses(field, addressed)),

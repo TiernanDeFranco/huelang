@@ -19,8 +19,10 @@ mod adts;
 mod contracts;
 mod existential;
 mod frames;
+mod hash_map;
 mod iteration;
 mod option_variants;
+mod owned_string;
 mod range;
 mod resources;
 mod statics;
@@ -1827,6 +1829,7 @@ fn type_in_context(
                     "f32" => return Type::CFloat(32),
                     "f64" => return Type::CFloat(64),
                     "char" => return Type::Char,
+                    "string" => return Type::String,
                     "str" if behind_pointer => return Type::Str,
                     "str" => {
                         errors.push(Diagnostic::error(
@@ -1913,6 +1916,9 @@ fn type_in_context(
                             "HUE-T015",
                             "SlotMap requires a payload type and a capacity, such as SlotMap<i32; 256>".into(),
                         ),
+                        Some(TypeDependency::Standard(StandardItem::String)) => (
+                            "HUE-T015", "String requires the owning storage form @String".into(),
+                        ),
                         Some(_) => ("HUE-T015", format!("std type '{}' has no implementation in this frontend", path.join("::"))),
                         None => ("HUE-T001", format!("unknown type '{}'", path.join("::"))),
                     };
@@ -1950,6 +1956,9 @@ fn type_in_context(
                     .expect("qualified Option variant");
             }
             let dependency = lookup(path, errors);
+            if dependency == Some(TypeDependency::Standard(StandardItem::HashMap)) {
+                return hash_map::value_type(args, ty.span, abi, lookup, errors);
+            }
             if let Some(TypeDependency::Record(Type::Record(record))) = &dependency
                 && !record.enum_args.is_empty()
             {
@@ -2095,6 +2104,9 @@ fn type_in_context(
                 A::Named(path) => lookup(path, errors),
                 _ => None,
             };
+            if named == Some(TypeDependency::Standard(StandardItem::String)) {
+                return Type::OwnedString;
+            }
             if let Some(TypeDependency::Trait(interface)) = named {
                 return interface.resolve_owner(inner.span, errors);
             }
@@ -3243,6 +3255,15 @@ impl<'a> Lower<'a> {
         let E::Method(receiver, name, args, marker) = &call.kind else {
             return None;
         };
+        if name == "try_append" && self.hint(receiver) == Some(Type::OwnedString) {
+            let value = self.expression(receiver, None);
+            let operation = self.owned_string_append(value, args, *marker, call.span);
+            return Some(if negated {
+                ex(K::Not(Box::new(operation)), Type::Bool, condition.span)
+            } else {
+                operation
+            });
+        }
         if name != "try_push" || !matches!(self.hint(receiver), Some(Type::HeapArray(_))) {
             return None;
         }
@@ -3836,14 +3857,18 @@ impl<'a> Lower<'a> {
             }
             E::Bool(b) => ex(K::Bool(*b), Type::Bool, e.span),
             E::Char(c) => ex(K::Char(*c), Type::Char, e.span),
-            E::Text(text) => ex(
-                K::Text(text.clone()),
-                Type::Ptr {
-                    mutable: false,
-                    inner: Box::new(Type::Str),
-                },
-                e.span,
-            ),
+            E::Text(text) => {
+                let ty = match hint {
+                    Some(
+                        ty @ Type::Ptr {
+                            inner,
+                            mutable: false,
+                        },
+                    ) if **inner == Type::Str => ty.clone(),
+                    _ => Type::String,
+                };
+                ex(K::Text(text.clone()), ty, e.span)
+            }
             E::Comptime(inner) => self.comptime(inner, expected, e.span),
             E::ComptimeBlock(block) => self.comptime_block(block, expected, e.span),
             E::Quote(_) => {
@@ -4668,6 +4693,10 @@ impl<'a> Lower<'a> {
                 }
                 match name.as_str() {
                     "len" => Some(Type::USIZE),
+                    "bytes" if self.hint(receiver) == Some(Type::String) => Some(byte_view()),
+                    "to_string" if self.hint(receiver).is_some_and(|ty| can_read_bytes(&ty)) => {
+                        Some(Type::Option(Box::new(Type::String)))
+                    }
                     "inner" => match self.hint(receiver) {
                         Some(Type::Option(inner)) => Some(*inner),
                         _ => None,
@@ -4734,6 +4763,7 @@ impl<'a> Lower<'a> {
             }
             E::Bool(_) => Some(Type::Bool),
             E::Char(_) => Some(Type::Char),
+            E::Text(_) => Some(Type::String),
             E::Unary(UnOp::Neg, value) => self.hint(value),
             E::Unary(UnOp::Deref, value) => match self.hint(value)? {
                 Type::Ptr { inner, .. } | Type::RawPtr { inner, .. } | Type::Owner(inner) => {
@@ -4861,9 +4891,15 @@ impl<'a> Lower<'a> {
                 ex(K::Deref(Box::new(value)), ty, span)
             }
             UnOp::Alloc => {
+                // Retain the legacy @str spelling for allocated text literals.
+                let legacy = Type::Ptr {
+                    mutable: false,
+                    inner: Box::new(Type::Str),
+                };
                 let value = self.expression(
                     value,
                     match hint {
+                        _ if matches!(value.kind, E::Text(_)) => Some(&legacy),
                         Some(Type::Owner(inner))
                             if !matches!(inner.as_ref(), Type::Str | Type::CStr) =>
                         {
@@ -5295,6 +5331,21 @@ impl<'a> Lower<'a> {
             return ex(K::Shared(SharedOp::New, Box::new(value)), ty, span);
         }
         if let Some((last, family)) = path.split_last()
+            && self.project.lookup_standard(module, family) == Some(StandardItem::String)
+        {
+            self.type_refs.insert(
+                family.to_vec(),
+                TypeDependency::Standard(StandardItem::String),
+            );
+            return self.owned_string_constructor(last, args, marker, span);
+        }
+        if let Some((last, family)) = path.split_last()
+            && last == "new"
+            && self.project.lookup_standard(module, family) == Some(StandardItem::HashMap)
+        {
+            return self.hash_map_new(family, args, marker, expected, span);
+        }
+        if let Some((last, family)) = path.split_last()
             && last == "new"
             && self.project.lookup_standard(module, family) == Some(StandardItem::SlotMap)
         {
@@ -5629,6 +5680,12 @@ impl<'a> Lower<'a> {
         if let Some(inner) = self.exact_option_inner(&value, name, args, marker, span) {
             return inner;
         }
+        if value.ty == Type::OwnedString {
+            return self.owned_string_method(value, name, args, marker, span);
+        }
+        if let Type::HashMap(_) = &value.ty {
+            return self.hash_map_method(value, name, args, marker, span);
+        }
         if let Type::DataArray(item, _) = &value.ty {
             return match (name, args) {
                 ("len", []) | ("capacity", []) => {
@@ -5928,6 +5985,19 @@ impl<'a> Lower<'a> {
                 self.check_call_marker(marker, AllocationEffect::Free, span, None);
                 ex(K::Len(Box::new(value)), Type::USIZE, span)
             }
+            ("bytes", []) if value.ty == Type::String => {
+                self.check_call_marker(marker, AllocationEffect::Free, span, None);
+                ex(K::Slice(Box::new(value)), byte_view(), span)
+            }
+            ("to_string", []) if can_read_bytes(&value.ty) => {
+                self.check_call_marker(marker, AllocationEffect::Free, span, None);
+                let bytes = self.coerce(value, &byte_view());
+                ex(
+                    K::StringFromBytes(Box::new(bytes)),
+                    Type::Option(Box::new(Type::String)),
+                    span,
+                )
+            }
             ("inner", []) if matches!(value.ty, Type::Option(_)) => {
                 self.check_call_marker(marker, AllocationEffect::Free, span, None);
                 let Type::Option(inner) = &value.ty else {
@@ -5999,8 +6069,25 @@ fn addressable(e: &Expr) -> bool {
     }
 }
 
+fn byte_view() -> Type {
+    Type::Ptr {
+        mutable: false,
+        inner: Box::new(Type::Slice(Box::new(Type::Int(Int {
+            signed: false,
+            bits: 8,
+        })))),
+    }
+}
+
+fn can_read_bytes(ty: &Type) -> bool {
+    matches!(ty, Type::Ptr { inner, .. } if matches!(inner.as_ref(),
+        Type::Slice(item) | Type::Inline(item, _) | Type::HeapArray(item)
+            if matches!(item.as_ref(), Type::Int(Int { signed: false, bits: 8 }))))
+}
+
 fn text_view(ty: &Type) -> bool {
-    matches!(ty, Type::Ptr { inner, .. } | Type::Owner(inner) if matches!(inner.as_ref(), Type::Str | Type::CStr))
+    *ty == Type::String
+        || matches!(ty, Type::Ptr { inner, .. } | Type::Owner(inner) if matches!(inner.as_ref(), Type::Str | Type::CStr))
 }
 
 impl Lower<'_> {

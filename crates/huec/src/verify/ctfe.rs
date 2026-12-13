@@ -112,6 +112,7 @@ impl Pass<'_> {
             | E::DataPop(value)
             | E::Inner(value)
             | E::Slice(value)
+            | E::StringFromBytes(value)
             | E::Borrow { place: value, .. } => self.fold(value),
             E::PackTraitRef { reference, .. } => self.fold(reference),
             E::PackTraitOwner { owner, .. }
@@ -170,6 +171,8 @@ impl Pass<'_> {
             | E::HeapArray(args)
             | E::DataArray(args)
             | E::Slots(_, args)
+            | E::HashMap(_, args)
+            | E::OwnedString(_, args)
             | E::MemoryPredicate(_, args) => {
                 for arg in args {
                     self.fold(arg);
@@ -374,12 +377,15 @@ impl<'a> Checker<'a> {
                     | E::DataPop(_)
                     | E::DataCapacity(_)
                     | E::Slots(..)
+                    | E::HashMap(..)
+                    | E::OwnedString(..)
                     | E::Shared(..)
                     | E::RawIsNull(_)
                     | E::RawToRef { .. }
                     | E::RawInit { .. }
                     | E::MemoryPredicate(..)
                     | E::Slice(_)
+                    | E::StringFromBytes(_)
             )
         {
             let mut error = Diagnostic::error(

@@ -18,12 +18,15 @@ mod existential;
 mod frames;
 mod ghost;
 mod growth;
+mod hash_map;
 mod induction;
 mod memory_predicates;
+mod owned_string;
 mod permissions;
 mod prefix;
 mod quantified;
 mod statics;
+mod text;
 mod trait_owner;
 mod variant_facts;
 
@@ -55,6 +58,7 @@ pub struct Report {
     pub read_footprint: ReadFootprint,
     pub(crate) static_effects: crate::ir::StaticEffects,
     pub(crate) return_facts: Option<ReturnFacts>,
+    pub(crate) text_return: Option<crate::ir::TextReturn>,
     pub(crate) requirement_gaps: Vec<RequirementGap>,
     pub(crate) inference_blocked: bool,
 }
@@ -311,6 +315,8 @@ struct Storage {
     may_alias_external: bool,
     entry_parameter: Option<std::num::NonZeroUsize>,
     last_write: Option<Span>,
+    text_backing: Option<Box<[Place]>>,
+    text_entry: bool,
     stable_reads: bool,
     shared: Option<Box<SharedCounts>>,
     handle: Option<Box<ForeignHandle>>,
@@ -523,6 +529,8 @@ impl State {
             may_alias_external: false,
             entry_parameter: None,
             last_write: None,
+            text_backing: None,
+            text_entry: false,
             stable_reads: false,
             shared: None,
             handle: None,
@@ -763,8 +771,14 @@ impl State {
             if std::mem::replace(&mut keep[root], true) {
                 continue;
             }
-            if let Contents::Live(value) = &self.roots[root].contents {
+            let storage = &self.roots[root];
+            if let Contents::Live(value) = &storage.contents {
                 referenced_roots(value, &mut pending);
+            }
+            if let Some(backing) = &storage.text_backing {
+                for place in backing {
+                    referenced_place_roots(place, &mut pending);
+                }
             }
         }
         if let Some(terms) = &self.arithmetic_terms {
@@ -855,6 +869,11 @@ impl State {
                 if let Contents::Live(value) = &mut storage.contents {
                     remap_value(value, &remap);
                 }
+                if let Some(backing) = &mut storage.text_backing {
+                    for place in backing {
+                        remap_place(place, &remap);
+                    }
+                }
                 Some(storage)
             })
             .collect();
@@ -889,8 +908,12 @@ fn referenced_roots(value: &Value, output: &mut Vec<usize>) {
 }
 
 fn referenced_pointer_roots(pointer: &Pointer, output: &mut Vec<usize>) {
-    output.push(pointer.place.root);
-    if let Some(window) = &pointer.place.window {
+    referenced_place_roots(&pointer.place, output);
+}
+
+fn referenced_place_roots(place: &Place, output: &mut Vec<usize>) {
+    output.push(place.root);
+    if let Some(window) = &place.window {
         for number in [&window.start, &window.len] {
             if let Some(Symbol::Length(root) | Symbol::Snapshot(root)) = number.symbol {
                 output.push(root);
@@ -943,8 +966,12 @@ fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
 }
 
 fn remap_pointer(pointer: &mut Pointer, remap: &[Option<usize>]) {
-    pointer.place.root = remap[pointer.place.root].unwrap();
-    if let Some(window) = &mut pointer.place.window {
+    remap_place(&mut pointer.place, remap);
+}
+
+fn remap_place(place: &mut Place, remap: &[Option<usize>]) {
+    place.root = remap[place.root].unwrap();
+    if let Some(window) = &mut place.window {
         for number in [&mut window.start, &mut window.len] {
             if let Some(symbol) = &mut number.symbol {
                 assert!(remap_symbol(symbol, remap));
@@ -1249,6 +1276,9 @@ fn unknown(ty: &Type) -> Option<Value> {
     }
 }
 fn can_transfer_owner(ty: &Type) -> bool {
+    if owned_string::is_transfer(ty) || hash_map::is_transfer(ty) {
+        return true;
+    }
     if ty.optional_boxed_payload().is_some() {
         return true;
     }
@@ -1265,6 +1295,12 @@ fn can_transfer_owner(ty: &Type) -> bool {
 /// Materialize the initialized shape supplied by a verified by-value boundary.
 /// This creates abstract identities without claiming a new allocation event.
 fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
+    if owned_string::is_transfer(ty) {
+        return Some(owned_string::boundary(state, ty, span));
+    }
+    if hash_map::is_transfer(ty) {
+        return Some(hash_map::boundary(state, ty, span));
+    }
     if let Some(payload) = ty.optional_boxed_payload() {
         let value = unknown(payload)?;
         return Some(maybe_owner(state.heap(span, value)));
@@ -1774,6 +1810,7 @@ impl Checker<'_> {
             .any(|param| can_transfer_owner(&param.ty))
             && function.signature.params.iter().any(|param| {
                 matches!(param.ty, Type::Ptr { .. })
+                    || text::is_text(&param.ty)
                     || existential::uses_descriptor_parameter(&param.ty)
             })
         {
@@ -1801,6 +1838,13 @@ impl Checker<'_> {
         for (id, parameter) in function.signature.params.iter().enumerate() {
             let value = match &parameter.ty {
                 Type::TraitRef(_) => existential::parameter(&mut initial, id, parameter.span),
+                Type::String => text::entry(&mut initial, id, parameter.span),
+                Type::Option(inner) if **inner == Type::String => {
+                    Value::Maybe(Some(Box::new(PresentPayload {
+                        value: text::entry(&mut initial, id, parameter.span),
+                        bounds: Vec::new(),
+                    })))
+                }
                 Type::RawPtr { mutable, inner } if matches!(raw, Some(RawEntry::Read(parameter) | RawEntry::Write(parameter) | RawEntry::Initialize(parameter)) if parameter == id) =>
                 {
                     let contents = if raw == Some(RawEntry::Initialize(id)) {
@@ -1991,8 +2035,16 @@ impl Checker<'_> {
             match &block.end {
                 Terminator::Goto(next) => queue.push_back((*next, state)),
                 Terminator::Branch { condition, yes, no } => {
-                    if let Some((array, item, negated)) = growth::push_condition(condition) {
-                        match self.try_push(state, array, item, condition.span) {
+                    if let Some((operation, negated)) = growth::condition(condition) {
+                        let paths = match operation {
+                            growth::Growth::Push(array, item) => {
+                                self.try_push(state, array, item, condition.span)
+                            }
+                            growth::Growth::Append(owner, suffix) => {
+                                self.try_append_string(state, owner, suffix, condition.span)
+                            }
+                        };
+                        match paths {
                             Ok(paths) => {
                                 let known = paths.known().map(|success| success != negated);
                                 branches[id].observe(known);
@@ -2111,6 +2163,11 @@ impl Checker<'_> {
                 )
             }
             Contents::Live(value) => {
+                if let Some(backing) = &storage.text_backing {
+                    for source in backing {
+                        self.live_storage(state, source, span, created)?;
+                    }
+                }
                 if created.is_some() {
                     self.prove("HUE-M003", span);
                 }
@@ -3264,6 +3321,7 @@ impl Checker<'_> {
             }
             ExprKind::Bool(value) => Ok(Value::Bool(Some(*value))),
             ExprKind::Char(value) => Ok(Value::Char(Some(*value))),
+            ExprKind::Text(value) if expr.ty == Type::String => Ok(text::literal(state, value, at)),
             ExprKind::Text(value) => {
                 let terminator = usize::from(
                     matches!(&expr.ty, Type::Ptr { inner, .. } if **inner == Type::CStr),
@@ -3330,6 +3388,8 @@ impl Checker<'_> {
                 self.memory_predicate(state, *op, operands, at)
             }
             ExprKind::Slots(op, args) => self.slots(state, *op, args, at),
+            ExprKind::HashMap(op, args) => self.hash_map(state, *op, args, at),
+            ExprKind::OwnedString(op, args) => self.owned_string(state, *op, args, at),
             ExprKind::Shared(op, operand) => self.shared(state, *op, operand, at),
             ExprKind::InlineC(block) => {
                 self.declared_c_call(state, None, &block.contract, &block.arguments, at)
@@ -3726,6 +3786,9 @@ impl Checker<'_> {
                     }
                     (BinOp::Coalesce, Value::Some(value)) => Ok(*value),
                     (BinOp::Coalesce, Value::None) => self.eval(state, right),
+                    (BinOp::Coalesce, Value::Maybe(Some(payload))) if expr.ty == Type::String => {
+                        self.coalesce_string(state, left, payload, right, at)
+                    }
                     (BinOp::Coalesce, Value::Maybe(_)) => {
                         if !is_read_only(right) {
                             self.unsupported(state, at, "An unresolved optional fallback must preserve ownership and storage.");
@@ -3785,6 +3848,13 @@ impl Checker<'_> {
                 Ok(Value::Bool(result))
             }
             ExprKind::Len(array) => {
+                if array.ty == Type::String {
+                    let value = self.eval(state, array)?;
+                    let pointer = self.check_string(state, &value, at)?;
+                    return Ok(Value::Int(
+                        pointer.place.array_len(state).expect("text length"),
+                    ));
+                }
                 if matches!(&array.ty, Type::Ptr { inner, .. } | Type::Owner(inner) if matches!(inner.as_ref(), Type::Str | Type::CStr))
                 {
                     let place = self.deref_place(state, array, at, false)?;
@@ -3898,6 +3968,17 @@ impl Checker<'_> {
                     "Recoverable growth needs a direct branch condition so both outcomes can be verified.",
                 );
                 Err(())
+            }
+            ExprKind::StringFromBytes(bytes) => {
+                let Value::Pointer(pointer) = self.eval(state, bytes)? else {
+                    unreachable!("typed checked UTF-8 input")
+                };
+                self.checked_string(state, pointer, at)
+            }
+            ExprKind::Slice(inner) if inner.ty == Type::String => {
+                let value = self.eval(state, inner)?;
+                self.check_string(state, &value, at)?;
+                Ok(value)
             }
             ExprKind::Slice(inner) => {
                 let Value::Pointer(mut pointer) = self.eval(state, inner)? else {
@@ -4498,6 +4579,12 @@ fn is_read_only(expr: &Expr) -> bool {
         | ExprKind::Old { .. }
         | ExprKind::FunctionRef(_) => true,
         ExprKind::Len(array) | ExprKind::DataCapacity(array) => is_read_only_array(array),
+        ExprKind::OwnedString(
+            crate::ir::OwnedStringOp::Len
+            | crate::ir::OwnedStringOp::Capacity
+            | crate::ir::OwnedStringOp::View,
+            args,
+        ) => args.iter().all(is_read_only_place),
         ExprKind::Local(_) => expr.ty.is_copy(),
         ExprKind::Borrow { place, .. } => is_read_only_place(place),
         ExprKind::RawToRef { pointer, .. } => is_read_only(pointer),
@@ -4508,7 +4595,8 @@ fn is_read_only(expr: &Expr) -> bool {
         | ExprKind::Not(value)
         | ExprKind::Inner(value)
         | ExprKind::RawIsNull(value)
-        | ExprKind::Slice(value) => expr.ty.is_copy() && is_read_only(value),
+        | ExprKind::Slice(value)
+        | ExprKind::StringFromBytes(value) => expr.ty.is_copy() && is_read_only(value),
         ExprKind::Deref(value) => {
             expr.ty.is_copy()
                 && if matches!(value.ty, Type::Owner(_)) {
@@ -4517,7 +4605,8 @@ fn is_read_only(expr: &Expr) -> bool {
                     is_read_only(value)
                 }
         }
-        ExprKind::Slots(crate::ir::SlotOp::Capacity | crate::ir::SlotOp::Get, args) => {
+        ExprKind::Slots(crate::ir::SlotOp::Capacity | crate::ir::SlotOp::Get, args)
+        | ExprKind::HashMap(crate::ir::HashMapOp::Len | crate::ir::HashMapOp::Get, args) => {
             is_read_only_place(&args[0]) && args[1..].iter().all(is_read_only)
         }
         ExprKind::Array(items) | ExprKind::MemoryPredicate(_, items) => {
@@ -4585,7 +4674,8 @@ fn is_read_only_place(place: &Expr) -> bool {
 fn is_read_only_array(array: &Expr) -> bool {
     // Array operations can resolve a computed reference to its checked
     // backing place. Other shapes still need a non-moving place read.
-    is_read_only_place(array) || matches!(array.ty, Type::Ptr { .. }) && is_read_only(array)
+    is_read_only_place(array)
+        || matches!(array.ty, Type::Ptr { .. } | Type::String) && is_read_only(array)
 }
 
 impl Checker<'_> {
@@ -4904,6 +4994,7 @@ impl Checker<'_> {
         if takes_owner
             && signature.params.iter().any(|param| {
                 matches!(param.ty, Type::Ptr { .. })
+                    || text::is_text(&param.ty)
                     || existential::uses_descriptor_parameter(&param.ty)
             })
         {
@@ -4922,6 +5013,12 @@ impl Checker<'_> {
             self.check_handle_local(state, value, argument.span)?;
             if existential::uses_descriptor_parameter(&parameter.ty) {
                 self.check_trait_argument(state, value, &parameter.ty, argument.span)?;
+                continue;
+            }
+            if text::is_text(&parameter.ty) {
+                if let Some(value) = text::present(value) {
+                    self.check_string(state, value, argument.span)?;
+                }
                 continue;
             }
             if let Type::Ptr { mutable, inner } = &parameter.ty {
@@ -5012,6 +5109,10 @@ impl Checker<'_> {
             }
         }
 
+        if writes && footprint.is_none_or(|effects| !effects.is_empty()) {
+            self.check_text_call_alias(state, signature, &arguments, &writable_targets, span)?;
+        }
+        let text_arguments = text::is_text(&signature.ret).then(|| arguments.clone());
         self.record_call_reads(state, signature, &arguments, declared.is_some(), span)?;
         let scalar_update = call_memory.and_then(|summary| summary.scalar_update);
         let update_operand = scalar_update.map(|update| arguments[update.operand].clone());
@@ -5200,14 +5301,17 @@ impl Checker<'_> {
                 }
             }
         }
-        let Some(mut value) = result else {
+        let text_result = text_arguments
+            .filter(|_| self.verified_callees.get(id) == Some(&true))
+            .zip(call_memory.and_then(|memory| memory.text_result.as_ref()));
+        if result.is_none() && text_result.is_none() {
             self.unsupported(
                 state,
                 span,
                 "Returning this ownership or pointer shape is outside the verified call model.",
             );
             return Err(());
-        };
+        }
         if footprint.is_none() {
             self.opaque_write(
                 state,
@@ -5278,6 +5382,19 @@ impl Checker<'_> {
                 self.havoc_writable_argument(state, &place, ty, span)?;
             }
         }
+        if let Some(initialization) = pending {
+            self.publish_output(state, initialization, span)?;
+        }
+        if let Some((arguments, summary)) = text_result {
+            result = Some(self.instantiate_text_result(
+                state,
+                &signature.ret,
+                summary,
+                &arguments,
+                span,
+            )?);
+        }
+        let mut value = result.expect("verified call result");
         if let Some((arguments, old_parameters)) = post_parameters {
             // The same argument addresses see the new contents. Only explicit
             // old snapshots keep their pre-call values.
@@ -5296,9 +5413,6 @@ impl Checker<'_> {
                 span,
                 CallFacts::AfterWrite,
             );
-        }
-        if let Some(initialization) = pending {
-            self.publish_output(state, initialization, span)?;
         }
         self.reached_calls
             .insert((span.file, span.start, span.end, id));
@@ -5947,7 +6061,11 @@ impl Checker<'_> {
         if self.check_handle_local(state, &value, expr.span).is_err() {
             return;
         }
-        if let Some(pointer) = first_pointer(&value) {
+        if text::is_text(&function.signature.ret) {
+            if self.record_text_result(state, &value, expr.span).is_err() {
+                return;
+            }
+        } else if let Some(pointer) = first_pointer(&value) {
             let storage = &state.roots[pointer.place.root];
             let mut related = vec![
                 Related {
@@ -6004,7 +6122,9 @@ impl Checker<'_> {
                 );
                 return;
             }
-        } else if unknown(&function.signature.ret).is_none() {
+        } else if !text::is_text(&function.signature.ret)
+            && unknown(&function.signature.ret).is_none()
+        {
             self.unsupported(
                 state,
                 expr.span,
@@ -6116,6 +6236,7 @@ fn first_pointer(value: &Value) -> Option<&Pointer> {
         Value::Pointer(pointer) => Some(pointer),
         Value::TraitRef(origins) => origins.pointers().first(),
         Value::Some(value) => first_pointer(value),
+        Value::Maybe(Some(payload)) => first_pointer(&payload.value),
         Value::Record(values) | Value::Array(values) => values.iter().find_map(first_pointer),
         _ => None,
     }
@@ -6847,6 +6968,7 @@ fn expression_has_no_calls(expr: &Expr) -> bool {
         | ExprKind::CallIndirect(..)
         | ExprKind::InlineC(_)
         | ExprKind::TryPush(..)
+        | ExprKind::OwnedString(..)
         | ExprKind::DataArray(_)
         | ExprKind::DataPush { .. }
         | ExprKind::DataPop(_)
@@ -6905,6 +7027,7 @@ fn expression_has_no_calls(expr: &Expr) -> bool {
         | ExprKind::DataCapacity(inner)
         | ExprKind::Inner(inner)
         | ExprKind::Slice(inner)
+        | ExprKind::StringFromBytes(inner)
         | ExprKind::RawToRef { pointer: inner, .. }
         | ExprKind::Borrow { place: inner, .. } => expression_has_no_calls(inner),
         ExprKind::Binary(_, left, right)
@@ -6922,6 +7045,7 @@ fn expression_has_no_calls(expr: &Expr) -> bool {
         ExprKind::Array(items)
         | ExprKind::HeapArray(items)
         | ExprKind::Slots(_, items)
+        | ExprKind::HashMap(_, items)
         | ExprKind::MemoryPredicate(_, items) => items.iter().all(expression_has_no_calls),
         ExprKind::Error | ExprKind::ComptimeBlock(_) => false,
     }

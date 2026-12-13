@@ -233,7 +233,8 @@ fn tracked_range<'a>(
     let contents = &state.roots[pointer.place.root].contents;
     let output =
         state.roots[pointer.place.root].initialization == super::prefix::Initialization::Output;
-    let initialized = !output && matches!(contents, Contents::Live(_));
+    let live_backing = super::text::backing_is_live(state, &pointer.place);
+    let initialized = !output && matches!(contents, Contents::Live(_)) && live_backing;
     let uninitialized = (output || matches!(contents, Contents::Uninitialized(_)))
         && pointer.place.selectors.is_empty()
         && pointer.place.window.is_none();
@@ -250,7 +251,7 @@ fn tracked_range<'a>(
         }
     };
     let (length, nonzero_element) = extent(state, ty, &pointer.place);
-    let in_bounds = if matches!(contents, Contents::Invalid(..)) {
+    let in_bounds = if matches!(contents, Contents::Invalid(..)) || !live_backing {
         Some(false)
     } else if let Some(length) = length {
         if state.less_or_equal(&end, &length) {
@@ -342,6 +343,11 @@ fn disjoint(state: &State, left: Option<Range<'_>>, right: Option<Range<'_>>) ->
     }
     if left.count.singleton() == Some(0) || right.count.singleton() == Some(0) {
         return Some(true);
+    }
+    if state.roots[left.place.root].text_backing.is_some()
+        || state.roots[right.place.root].text_backing.is_some()
+    {
+        return super::text::separate_backing(state, left.place, right.place).then_some(true);
     }
     if left.place.root != right.place.root {
         // Distinct synthetic roots for incoming references do not establish
