@@ -6,6 +6,7 @@ Run from the project root with `cargo run -- check <path>`. Use `verify --json` 
 | --- | --- |
 | [contract_calls.hue](contract_calls.hue) | Demonstrates a proven caller, a rejected call, and a runtime guard whose return proof justifies indexing |
 | [memory_relationships/](memory_relationships/README.md) | Runnable memory catalog: guards, aliases, initialization, ownership, handles, suspension and worker boundaries, with pinned rejection cases |
+| [linked_list/](linked_list/README.md) | Proves successor preservation and tests stale handles after a list splice |
 | [initialized_prefix/](initialized_prefix/main.hue) | A separately verified producer initializes exactly a runtime-sized prefix of a fresh array |
 | [failure_types/](failure_types/README.md) | Diagnostic guide, paired memory fixes, and native behavior oracles |
 | `native/` | Builds a verified host executable with overlapping writable aliases, source std, and a compile-time function |

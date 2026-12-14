@@ -1,0 +1,87 @@
+struct Node { live: bool, generation: u32, next: usize, next_generation: u32, value: i32 }
+struct Key { slot: usize, generation: u32 }
+
+fn lookup(nodes: &[Node], key: Key) -> Option<i32> {
+    if key.slot >= nodes.len() { return None; }
+    let node = nodes[key.slot];
+    if !node.live || node.generation != key.generation { return None; }
+    node.value
+}
+
+// Two links refer to the same slot generation, not just the same index.
+contract SameSuccessor(a: Node, b: Node) {
+    a.next == b.next && a.next_generation == b.next_generation
+}
+
+// Rewire one predecessor using a copied victim record.
+fn splice(previous: Node, victim: Node) -> Node
+    ens: [SameSuccessor(result, victim), result.generation == previous.generation,
+          result.value == previous.value]
+{
+    let mut rewire = previous;
+    rewire.next = victim.next;
+    rewire.next_generation = victim.next_generation;
+    rewire
+}
+
+fn retire(victim: Node) -> Node
+    req: [victim.generation < 4294967295]
+    ens: [!result.live, result.generation > victim.generation]
+{
+    let mut retired = victim;
+    retired.live = false;
+    retired.generation += 1;
+    retired
+}
+
+fn erase_after(nodes: &mut [Node], previous: Key) -> bool {
+    if previous.slot >= nodes.len() { return false; }
+    let parent = nodes[previous.slot];
+    if !parent.live || parent.generation != previous.generation { return false; }
+    let at = parent.next;
+    if at >= nodes.len() || at == previous.slot { return false; }
+    let victim = nodes[at];
+    if !victim.live || victim.generation != parent.next_generation || victim.generation == 4294967295 { return false; }
+    let relinked = splice(parent, victim);
+    #assert[SameSuccessor(relinked, victim)];
+    nodes[previous.slot] = relinked;
+    nodes[at] = retire(victim);
+    true
+}
+
+fn next_value(nodes: &[Node], key: Key) -> Option<i32> {
+    if key.slot >= nodes.len() { return None; }
+    let node = nodes[key.slot];
+    if !node.live || node.generation != key.generation { return None; }
+    lookup(nodes, Key { slot: node.next, generation: node.next_generation })
+}
+
+fn main() -> i32 {
+    let mut nodes: [Node; 4] = [
+        Node { live: true, generation: 0, next: 1, next_generation: 0, value: 10 },
+        Node { live: true, generation: 0, next: 2, next_generation: 0, value: 20 },
+        Node { live: true, generation: 0, next: 18446744073709551615, next_generation: 0, value: 30 },
+        Node { live: false, generation: 0, next: 18446744073709551615, next_generation: 0, value: 0 },
+    ];
+    let a = Key { slot: 0, generation: 0 };
+    let b = Key { slot: 1, generation: 0 };
+    if (next_value(&nodes, a) ?? -1) != 20 { return 1; }
+    if !erase_after(&mut nodes, a) { return 2; }
+    if (next_value(&nodes, a) ?? -1) != 30 { return 3; }
+    if lookup(&nodes, b) != None { return 4; }
+    let fresh = Key { slot: 1, generation: nodes[1].generation };
+    nodes[1] = Node { live: true, generation: fresh.generation, next: 18446744073709551615, next_generation: 0, value: 99 };
+    if lookup(&nodes, b) != None { return 5; }
+    if (lookup(&nodes, fresh) ?? -1) != 99 { return 6; }
+    if (next_value(&nodes, a) ?? -1) != 30 { return 7; }
+    let stale = Key { slot: 0, generation: 1 };
+    if erase_after(&mut nodes, stale) { return 8; }
+    let c = Key { slot: 2, generation: 0 };
+    if erase_after(&mut nodes, c) { return 9; }
+    // The generation counter must not wrap and revive an older handle.
+    nodes[2].generation = 4294967295;
+    nodes[0].next_generation = 4294967295;
+    if erase_after(&mut nodes, a) { return 10; }
+    if (next_value(&nodes, a) ?? -1) != 30 { return 11; }
+    0
+}
