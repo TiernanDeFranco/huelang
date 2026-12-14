@@ -26,6 +26,7 @@ struct CountedLoop<'a> {
     step: Option<usize>,
     exit: usize,
     written_array: Option<usize>,
+    float_accumulator: Option<usize>,
 }
 
 impl<'a> CountedLoop<'a> {
@@ -76,8 +77,21 @@ impl<'a> CountedLoop<'a> {
         // Invariants may name the counter and the same stable bound, or
         // report a tighter relation through an ordinary checked assertion
         // outside this narrowly summarized loop shape.
-        if !header
-            .instructions
+        // A lowered range loop binds its immutable index from the hidden counter.
+        let (range_binder, invariants) = match header.instructions.as_slice() {
+            [binding, invariants @ ..] => match &binding.kind {
+                I::Live(id, Some(value))
+                    if matches!(value.kind, E::Local(local) if local == counter)
+                        && value.ty == Type::USIZE
+                        && !function.locals.get(*id)?.mutable =>
+                {
+                    (Some(*id), invariants)
+                }
+                _ => (None, header.instructions.as_slice()),
+            },
+            [] => (None, header.instructions.as_slice()),
+        };
+        if !invariants
             .iter()
             .all(|instruction| match &instruction.kind {
                 I::Assert(Expr {
@@ -102,7 +116,10 @@ impl<'a> CountedLoop<'a> {
             let (increment, operations) = body_block.instructions.split_last()?;
             (increment, operations, None, None)
         } else {
-            if !(trait_slice || mutable_scalar_slice) || next == *body || next == *exit {
+            if !(trait_slice || mutable_scalar_slice || range_binder.is_some())
+                || next == *body
+                || next == *exit
+            {
                 return None;
             }
             let step_block = &function.blocks[next];
@@ -112,23 +129,34 @@ impl<'a> CountedLoop<'a> {
             if step_block.end != T::Goto(head) {
                 return None;
             }
-            let [binding, operations @ .., end] = body_block.instructions.as_slice() else {
-                return None;
-            };
-            let I::Live(element, Some(value)) = &binding.kind else {
-                return None;
-            };
-            let indexed_binding = if trait_slice {
-                descriptor_index(value, length_of, counter)
+            if let Some(binder) = range_binder {
+                let (end, operations) = body_block.instructions.split_last()?;
+                if !matches!(end.kind, I::End(id) if id == binder) {
+                    return None;
+                }
+                (increment, operations, None, Some(next))
             } else {
-                matches!(&value.kind, E::Borrow { mutable: true, raw: false, place }
+                let [binding, operations @ .., end] = body_block.instructions.as_slice() else {
+                    return None;
+                };
+                let I::Live(element, Some(value)) = &binding.kind else {
+                    return None;
+                };
+                let indexed_binding = if trait_slice {
+                    descriptor_index(value, length_of, counter)
+                } else {
+                    matches!(&value.kind, E::Borrow { mutable: true, raw: false, place }
                     if element_index(place, length_of, counter))
-            };
-            if !matches!(end.kind, I::End(id) if id == *element) || !indexed_binding {
-                return None;
+                };
+                if !matches!(end.kind, I::End(id) if id == *element) || !indexed_binding {
+                    return None;
+                }
+                (increment, operations, Some(*element), Some(next))
             }
-            (increment, operations, Some(*element), Some(next))
         };
+        if range_binder.is_some() && step.is_none() {
+            return None;
+        }
         if !matches!(
             &increment.kind,
             I::Store { place, value, op: AssignOp::Add }
@@ -138,8 +166,22 @@ impl<'a> CountedLoop<'a> {
             return None;
         }
         let mut written_array = None;
+        let mut float_accumulator = None;
+        let mut range_temporaries = Vec::new();
         for operation in operations {
             match &operation.kind {
+                I::Live(id, Some(value))
+                    if range_binder.is_some()
+                        && !function.locals.get(*id)?.mutable
+                        && matches!(value.ty, Type::Int(_) | Type::CFloat(32))
+                        && is_read_only(value)
+                        && expression_has_no_calls(value) =>
+                {
+                    range_temporaries.push(*id);
+                }
+                I::End(id) if range_temporaries.last() == Some(id) => {
+                    range_temporaries.pop();
+                }
                 I::AssertProof(proof) if is_read_only(proof) && expression_has_no_calls(proof) => {}
                 I::Eval(Expr {
                     kind: E::CallTrait { receiver, args, .. },
@@ -153,12 +195,34 @@ impl<'a> CountedLoop<'a> {
                     } else {
                         descriptor_index(receiver, length_of, counter)
                     } => {}
+                // Initialized f32 values are opaque to the verifier. A checked
+                // update from read-only expressions preserves that abstraction
+                // at every iteration, independent of the floating-point result.
+                I::Store {
+                    place,
+                    value,
+                    op: AssignOp::Set,
+                } if range_binder.is_some()
+                    && float_accumulator.is_none()
+                    && written_array.is_none()
+                    && place.ty == Type::CFloat(32)
+                    && value.ty == place.ty
+                    && matches!(place.kind, E::Local(id) if function.locals[id].mutable)
+                    && is_read_only(value)
+                    && expression_has_no_calls(value) =>
+                {
+                    let E::Local(id) = place.kind else {
+                        unreachable!()
+                    };
+                    float_accumulator = Some(id);
+                }
                 I::Store {
                     place,
                     value,
                     op: AssignOp::Set,
                 } if !trait_slice
                     && written_array.is_none()
+                    && float_accumulator.is_none()
                     && matches!(place.ty, Type::Int(_) | Type::CFloat(32))
                     && is_read_only(value)
                     && expression_has_no_calls(value) =>
@@ -166,13 +230,33 @@ impl<'a> CountedLoop<'a> {
                     let through_element = mutable_scalar_slice
                         && matches!(&place.kind, E::Deref(pointer)
                             if matches!(pointer.kind, E::Local(id) if Some(id) == element_binding));
-                    if !through_element && !element_index(place, length_of, counter) {
-                        return None;
-                    }
-                    written_array = length_of;
+                    let array = if let Some(binder) = range_binder {
+                        let E::Index(array, _) = &place.kind else {
+                            return None;
+                        };
+                        let E::Local(array_id) = array.kind else {
+                            return None;
+                        };
+                        if !matches!(&array.ty, Type::Ptr { inner, mutable: true }
+                            if matches!(inner.as_ref(), Type::Slice(_)))
+                            || !element_index(place, Some(array_id), binder)
+                        {
+                            return None;
+                        }
+                        array_id
+                    } else {
+                        if !through_element && !element_index(place, length_of, counter) {
+                            return None;
+                        }
+                        length_of?
+                    };
+                    written_array = Some(array);
                 }
                 _ => return None,
             }
+        }
+        if !range_temporaries.is_empty() {
+            return None;
         }
         Some(Self {
             counter,
@@ -183,6 +267,7 @@ impl<'a> CountedLoop<'a> {
             step,
             exit: *exit,
             written_array,
+            float_accumulator,
         })
     }
 }
@@ -293,6 +378,16 @@ pub(super) fn summarize(
         return None;
     }
     let mut header = state.clone();
+    if let Some(local) = plan.float_accumulator {
+        let root = local_root(&header, local)?;
+        if !matches!(
+            header.roots[root].contents,
+            Contents::Live(Value::ForeignFloat)
+        ) {
+            return None;
+        }
+        header.forget_instances(&super::Place::root(root));
+    }
     if let Some(local) = plan.written_array {
         let root = local_root(&header, local)?;
         let Contents::Live(Value::Pointer(view)) = &header.roots[root].contents else {
@@ -308,6 +403,14 @@ pub(super) fn summarize(
             header.roots[array].contents,
             Contents::Live(Value::AbstractArray(_))
         ) {
+            return None;
+        }
+        // A lowered range binds a stable endpoint, but it need not cover every
+        // slot. Only the exact zero-to-length while shape may publish fresh
+        // output as fully initialized; range stores need ordinary storage.
+        if plan.step.is_some()
+            && header.roots[array].initialization != super::prefix::Initialization::Ordinary
+        {
             return None;
         }
         header.forget_instances(&super::Place::root(array));

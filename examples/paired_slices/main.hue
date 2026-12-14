@@ -1,0 +1,77 @@
+// Fixed arrays: the range fits both inputs without an explicit contract.
+fn dot_fixed(left: &[f32; 4], right: &[f32; 4]) -> f32 {
+    let mut total: f32 = 0.0;
+    for i in 0..4 {
+        total = total + (*left)[i] * (*right)[i];
+    }
+    total
+}
+
+// Runtime slices: validate the relation once, outside the loop.
+fn dot_equal(left: &[f32], right: &[f32]) -> Option<f32> {
+    if left.len() != right.len() { return None; }
+    let mut total: f32 = 0.0;
+    for i in 0..left.len() {
+        total = total + left[i] * right[i];
+    }
+    total
+}
+
+// This helper promises an extent that fits both inputs, not a particular algorithm.
+fn common_count(left: &[f32], right: &[f32]) -> usize
+    ens: [result <= left.len(), result <= right.len()]
+{
+    if left.len() < right.len() { return left.len(); }
+    right.len()
+}
+
+// The caller can use the helper's proven extent for both reads.
+fn dot_common(left: &[f32], right: &[f32]) -> f32 {
+    let count = common_count(left, right);
+    let mut total: f32 = 0.0;
+    for i in 0..count {
+        total = total + left[i] * right[i];
+    }
+    total
+}
+
+// Skip a header in one input. Check the slice boundary once, then reuse
+// the proven common-length operation on the new window.
+fn dot_window(left: &[f32], right: &[f32], offset: usize) -> Option<f32> {
+    if offset > left.len() { return None; }
+    dot_common(left[offset..left.len()], right)
+}
+
+// Apply one lane of inputs into a different writable lane.
+fn accumulate(dst: &mut [f32], src: &[f32]) -> bool
+    req: [Disjoint(dst, dst.len(), src, src.len())]
+{
+    if dst.len() != src.len() { return false; }
+    for i in 0..dst.len() {
+        let input = src[i];
+        dst[i] = dst[i] + input;
+    }
+    true
+}
+
+fn main() -> i32 {
+    let a: [f32; 4] = [1.0, 2.0, 3.0, 4.0];
+    let b: [f32; 4] = [10.0, 20.0, 30.0, 40.0];
+    if dot_fixed(&a, &b) != 300.0 { return 1; }
+    if (dot_equal(a[1..3], b[0..2]) ?? -1.0) != 80.0 { return 2; }
+    if dot_equal(a[0..2], b[0..1]) != None { return 3; }
+    if (dot_equal(a[0..0], b[0..0]) ?? -1.0) != 0.0 { return 4; }
+    if dot_common(a[0..4], b[2..4]) != 110.0 { return 5; }
+    if dot_common(a[2..3], b[0..4]) != 30.0 { return 6; }
+    if dot_common(a[0..4], b[0..0]) != 0.0 { return 7; }
+    if (dot_window(&a, &b, 2) ?? -1.0) != 110.0 { return 8; }
+    if (dot_window(&a, &b, 4) ?? -1.0) != 0.0 { return 9; }
+    if dot_window(&a, &b, 5) != None { return 10; }
+    let mut lanes: [f32; 6] = [1.0, 2.0, 3.0, 10.0, 20.0, 30.0];
+    if !accumulate(lanes[0..3], lanes[3..6]) { return 11; }
+    if lanes[0] != 11.0 || lanes[1] != 22.0 || lanes[2] != 33.0 { return 12; }
+    if accumulate(lanes[0..1], lanes[3..6]) { return 13; }
+    if !accumulate(lanes[3..3], lanes[6..6]) { return 14; }
+    if lanes[0] != 11.0 || lanes[3] != 10.0 || lanes[5] != 30.0 { return 15; }
+    0
+}

@@ -2957,8 +2957,10 @@ impl Checker<'_> {
         let first = state.narrowed(&first).clone();
         let last = state.narrowed(&last).clone();
         let len = state.narrowed(&len);
-        if first.min < 0 || !state.less_or_equal(&first, &last) || !state.less_or_equal(&last, len)
-        {
+        let nonnegative = first.min >= 0;
+        let ordered = state.less_or_equal(&first, &last);
+        let fits = state.less_or_equal(&last, len);
+        if !nonnegative || !ordered || !fits {
             let definite = first.max < 0
                 || state.strictly_less(&last, &first)
                 || state.strictly_less(len, &last);
@@ -2980,7 +2982,15 @@ impl Checker<'_> {
                 definite,
                 format!("{}; {}; {}", describe_number(&lower, &first),
                     describe_number(&upper, &last), describe_number(&length, len)),
-                &format!("0 <= {lower} && {lower} <= {upper} && {upper} <= {length}"),
+                &[
+                    (!nonnegative).then(|| format!("0 <= {lower}")),
+                    (!ordered).then(|| format!("{lower} <= {upper}")),
+                    (!fits).then(|| format!("{upper} <= {length}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" && "),
                 if definite { "The known endpoints contradict the backing bounds or their required order." }
                 else { "The current facts do not establish that the entire half-open range fits." },
                 if definite { "Correct the endpoints, or use backing storage that includes the intended range." }

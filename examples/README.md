@@ -16,6 +16,7 @@ Run from the project root with `cargo run -- check <path>`. Use `verify --json` 
 | `static_storage/` | Tracks a cross-module scalar static through guarded writes, `old` postconditions, and inferred static effects |
 | `trait_collections/` | Compares static dispatch over concrete values with ordered borrowed trait dispatch and verified result bounds |
 | `borrowed_shapes/` | Exercises dynamic witness tables, scalar and unit method slots, and direct calls for a known witness |
+| [paired_slices/](paired_slices/README.md) | Checks fixed arrays, runtime slice pairs, helper guarantees, and disjoint writes without per-element guards |
 | `symbolic_loop/` | Proves a runtime-sized slice loop's bounds and shares a verified length guarantee with its caller |
 | `parallel/` | Joins two independently checked scalar jobs through a trusted hosted adapter |
 | `native_layout/` | Checks field offsets, padding and minimum alignment against the emitted native representation |
