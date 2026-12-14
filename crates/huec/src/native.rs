@@ -2004,7 +2004,9 @@ impl Body<'_> {
                         writeln!(self.out, "    return {value};").unwrap();
                     }
                 }
-                Terminator::Unreachable => self.out.push_str("    abort();\n"),
+                Terminator::Unreachable | Terminator::RequirementFailed => {
+                    self.out.push_str("    abort();\n")
+                }
             }
             self.out.push_str("}\n");
         }

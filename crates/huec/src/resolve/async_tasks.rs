@@ -559,6 +559,7 @@ impl Generated {
             kind: FunctionKind::Runtime,
             allocation: AllocationEffect::Free,
             async_contract: None,
+            runtime_requirement: None,
             generics: Vec::new(),
             copy_generics: Vec::new(),
             trait_bound: None,

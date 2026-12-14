@@ -2149,7 +2149,8 @@ fn print_dot(result: &Check) {
                     println!("    f{id}b{block} -> f{id}b{yes} [label=\"true\"];");
                     println!("    f{id}b{block} -> f{id}b{no} [label=\"false\"];");
                 }
-                Terminator::Return(_) | Terminator::Unreachable => {}
+                Terminator::Return(_) | Terminator::Unreachable | Terminator::RequirementFailed => {
+                }
             }
         }
         println!("  }}");

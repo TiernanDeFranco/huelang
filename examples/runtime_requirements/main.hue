@@ -1,0 +1,37 @@
+// A checked entry with an explicit failure result.
+fn get(xs: &[i32], i: usize) -> Option<i32>
+    req: [i < xs.len()] else { return None; }
+{
+    Option::Some(xs[i])
+}
+
+// The value of i is not statically known inside this function.
+fn from_input(xs: &[i32], i: usize) -> Option<i32> {
+    let found = get(xs, i);
+    if found == None { return None; }
+    Option::Some(found.inner())
+}
+
+// A stronger domain rule than the array's ordinary bounds.
+fn write_first_half(xs: &mut [i32; 4], i: usize, value: i32) -> bool
+    req: [i < 2] else { return false; }
+{
+    xs[i] = value;
+    true
+}
+
+fn main() -> i32 {
+    let mut data = [11, 22, 33, 44];
+    let fixed = get(&data, 1);
+    if fixed == None { return 1; }
+    if fixed.inner() != 22 { return 2; }
+    let valid = from_input(&data, 2);
+    if valid == None { return 3; }
+    if valid.inner() != 33 { return 4; }
+    if from_input(&data, 4) != None { return 5; }
+    if !write_first_half(&mut data, 1, 7) { return 6; }
+    if write_first_half(&mut data, 2, 8) { return 7; }
+    if data[1] != 7 { return 8; }
+    if data[2] != 33 { return 9; }
+    0
+}

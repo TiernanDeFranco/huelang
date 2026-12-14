@@ -716,6 +716,7 @@ pub enum Terminator {
     },
     Return(Expr),
     Unreachable,
+    RequirementFailed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1073,7 +1074,7 @@ impl Function {
                 Terminator::Branch { condition, .. } | Terminator::Return(condition) => {
                     summarize_expr(condition, &mut effects, &mut calls, &mut staging);
                 }
-                Terminator::Goto(_) | Terminator::Unreachable => {}
+                Terminator::Goto(_) | Terminator::Unreachable | Terminator::RequirementFailed => {}
             }
         }
         self.effects = effects;

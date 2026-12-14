@@ -859,7 +859,7 @@ fn visit_block(block: &mut Block, visit: &mut impl FnMut(Node<'_>)) {
                 visit_block(body, visit);
             }
             S::Allocator(directive) => visit_expr(&mut directive.argument, visit),
-            S::Break | S::Continue | S::Return(None) => {}
+            S::RequirementFailed | S::Break | S::Continue | S::Return(None) => {}
         }
     }
     if let Some(tail) = &mut block.tail {

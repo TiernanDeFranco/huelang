@@ -394,7 +394,11 @@ impl Expander<'_> {
                     self.block(body);
                     self.scopes.pop();
                 }
-                S::Return(None) | S::Break | S::Continue | S::Allocator(_) => {}
+                S::RequirementFailed
+                | S::Return(None)
+                | S::Break
+                | S::Continue
+                | S::Allocator(_) => {}
             }
         }
         if let Some(tail) = &mut block.tail {

@@ -2274,6 +2274,7 @@ impl Checker<'_> {
                         self.return_value(&mut state, function, result, value);
                     }
                 }
+                Terminator::RequirementFailed => {}
                 Terminator::Unreachable => {
                     self.unsupported(
                         &state,

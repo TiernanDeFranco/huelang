@@ -1000,6 +1000,7 @@ pub struct Function {
     pub permissions: Option<Box<PermissionClause>>,
     pub cost: Option<Box<CostClause>>,
     pub async_contract: Option<Box<AsyncContract>>,
+    pub runtime_requirement: Option<Span>,
     pub body: Arc<Block>,
 }
 
@@ -1149,6 +1150,7 @@ pub enum StmtKind {
     Expr(Expr),
     Assert(Expr),
     Return(Option<Expr>),
+    RequirementFailed,
     Break,
     Continue,
     While {
@@ -3467,6 +3469,7 @@ impl Parser<'_> {
         let mut permissions = Option::None;
         let mut cost = Option::None;
         let mut abi_configured = false;
+        let mut runtime_requirements = Vec::new();
         loop {
             if ffi.is_some() && self.clause_start(Word::Abi) {
                 if abi_configured {
@@ -3485,7 +3488,43 @@ impl Parser<'_> {
                 self.bump();
                 descriptor.symbol = Some(self.ffi_text("a quoted native symbol name")?);
             } else if self.clause_start(Word::Req) {
-                requires.extend(self.clause_list()?);
+                let clauses = self.clause_list()?;
+                if self.eat(Else) {
+                    if proof || kind != FunctionContext::Free || async_contract.is_some() {
+                        self.error(self.previous, "A runtime requirement fallback needs an ordinary synchronous Hue function");
+                        return Err(());
+                    }
+                    let mut clauses = clauses.into_iter();
+                    let Some(first) = clauses.next() else {
+                        self.error(
+                            self.previous,
+                            "A runtime requirement needs at least one condition",
+                        );
+                        return Err(());
+                    };
+                    let condition = clauses.fold(first, |left, right| Expr {
+                        span: left.span.join(right.span),
+                        kind: ExprKind::Binary(BinOp::And, Box::new(left), Box::new(right)),
+                    });
+                    let fallback = if self.peek().kind == Ident
+                        && &self.text[self.peek().span.start..self.peek().span.end] == "panic"
+                    {
+                        let span = self.bump_as(HighlightKind::Keyword).span;
+                        Block {
+                            stmts: vec![Stmt {
+                                kind: StmtKind::RequirementFailed,
+                                span,
+                            }],
+                            tail: Option::None,
+                            span,
+                        }
+                    } else {
+                        self.block()?
+                    };
+                    runtime_requirements.push((condition, fallback));
+                } else {
+                    requires.extend(clauses);
+                }
             } else if self.clause_start(Word::Ens) {
                 ensures.extend(self.postconditions()?);
             } else if self.clause_start(Word::Inv)
@@ -3601,6 +3640,33 @@ impl Parser<'_> {
         } else {
             (true, self.block()?)
         };
+        let runtime_requirement = runtime_requirements
+            .first()
+            .map(|(condition, _)| condition.span);
+        let body =
+            runtime_requirements
+                .into_iter()
+                .rev()
+                .fold(body, |body, (condition, fallback)| {
+                    let span = condition.span.join(body.span);
+                    let fallback_span = fallback.span;
+                    Block {
+                        stmts: Vec::new(),
+                        span,
+                        tail: Some(Box::new(Expr {
+                            span,
+                            kind: ExprKind::If {
+                                staged: false,
+                                condition: Box::new(condition),
+                                then_block: body,
+                                else_expr: Some(Box::new(Expr {
+                                    span: fallback_span,
+                                    kind: ExprKind::Block(fallback),
+                                })),
+                            },
+                        })),
+                    }
+                });
         let declaration = if is_contract && (body.tail.is_some() || !has_body) {
             ret = Some(Type {
                 kind: TypeKind::Named(vec!["bool".into()]),
@@ -3646,6 +3712,7 @@ impl Parser<'_> {
                 permissions,
                 cost,
                 async_contract,
+                runtime_requirement,
                 body: Arc::new(body),
             },
         })

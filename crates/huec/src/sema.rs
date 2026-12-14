@@ -2865,6 +2865,7 @@ impl<'a> Lower<'a> {
                     stmt.span,
                 );
             }
+            S::RequirementFailed => self.end(T::RequirementFailed),
             S::Return(value) => {
                 let ret = self.current_signature().ret.clone();
                 let value = if let Some(value) = value {

@@ -90,7 +90,7 @@ and the current limits.
 
 | Word | Meaning and use |
 | --- | --- |
-| `req` | Preconditions that each checked call must prove. The body can assume them on entry. Write `req: [n <= LIMIT]`. |
+| `req` | Preconditions that a checked call must prove, or entry guards with an explicit fallback. Write `req: [n <= LIMIT]` for a proof, or `req: [n <= LIMIT] else panic` / `else { ... }` for a [checked entry](../examples/runtime_requirements/README.md). |
 | `ens` | Postconditions the body must prove on return. Write `ens: [result == n]` to describe the returned value. |
 | `inv` | A loop invariant proved at first entry and each reached back edge. Write `inv: [i <= n]`. |
 

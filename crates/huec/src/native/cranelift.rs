@@ -536,7 +536,7 @@ impl Body<'_, '_> {
                         }
                     }
                 }
-                Terminator::Unreachable => {
+                Terminator::Unreachable | Terminator::RequirementFailed => {
                     self.builder.ins().trap(TrapCode::unwrap_user(1));
                 }
             }

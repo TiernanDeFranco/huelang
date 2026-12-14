@@ -167,8 +167,82 @@ struct Instance {
     template: usize,
     types: Vec<Type>,
     allocator: AllocatorMode,
+    skip_entry_guard: bool,
 }
 
+/// Specialize only direct calls when a pure entry guard is known from the
+/// typed operands. Pointer identity, user calls, mutable loads and dynamic
+/// lengths do not get guessed. Only the guarded original can be referenced.
+fn entry_guard_proved(check: &Check, target: usize, args: &[Expr]) -> bool {
+    let function = &check.functions[target];
+    if function.signature.ffi.is_some()
+        || check.summaries[target].status != super::VerificationStatus::Verified
+        || check.summaries[target].assumes_foreign_contracts
+        || check.summaries[target].assumes_allocation_success
+    {
+        return false;
+    }
+    let Some(span) = check.project.functions[target].function.runtime_requirement else {
+        return false;
+    };
+    let Some(block) = function.blocks.first() else {
+        return false;
+    };
+    let Terminator::Branch { condition, .. } = &block.end else {
+        return false;
+    };
+    if !block.instructions.is_empty() || condition.span != span {
+        return false;
+    }
+    let E::Binary(op, left, right) = &condition.kind else {
+        return matches!(condition.kind, E::Bool(true));
+    };
+    if !matches!(left.ty, Type::Int(int) if !int.signed) || left.ty != right.ty {
+        return false;
+    }
+    fn array_len(ty: &Type) -> Option<u128> {
+        match ty {
+            Type::Inline(_, count) => Some(*count as u128),
+            Type::Ptr { inner, .. } => array_len(inner),
+            _ => None,
+        }
+    }
+    fn operand(expr: &Expr, args: &[Expr]) -> Option<u128> {
+        match &expr.kind {
+            E::Int(value) => Some(*value),
+            E::Local(id) => match args.get(*id)?.kind {
+                E::Int(value) => Some(value),
+                _ => None,
+            },
+            E::Len(base) => {
+                if let Some(length) = array_len(&base.ty) {
+                    return Some(length);
+                }
+                let E::Local(id) = base.kind else { return None };
+                let actual = args.get(id)?;
+                if let E::Slice(array) = &actual.kind {
+                    array_len(&array.ty)
+                } else {
+                    array_len(&actual.ty)
+                }
+            }
+            _ => None,
+        }
+    }
+    let (Some(left), Some(right)) = (operand(left, args), operand(right, args)) else {
+        return false;
+    };
+    use crate::syntax::BinOp;
+    match op {
+        BinOp::Lt => left < right,
+        BinOp::Le => left <= right,
+        BinOp::Gt => left > right,
+        BinOp::Ge => left >= right,
+        BinOp::Eq => left == right,
+        BinOp::Ne => left != right,
+        _ => false,
+    }
+}
 pub(super) fn prepare(
     check: &Check,
     root: Span,
@@ -194,6 +268,7 @@ pub(super) fn prepare(
                 template: entry,
                 types: Vec::new(),
                 allocator: root_allocator,
+                skip_entry_guard: false,
             },
         ));
         originals[entry] = true;
@@ -207,6 +282,7 @@ pub(super) fn prepare(
                     template: selector,
                     types: Vec::new(),
                     allocator: ordinary_allocator,
+                    skip_entry_guard: false,
                 },
             ));
         }
@@ -226,6 +302,7 @@ pub(super) fn prepare(
                     template: function.id,
                     types: Vec::new(),
                     allocator: ordinary_allocator,
+                    skip_entry_guard: false,
                 },
             ));
         }
@@ -309,6 +386,12 @@ pub(super) fn prepare(
         if strict {
             shared_count_pairs_elided += shared::legalize_shared(&mut function);
         }
+        if instance.skip_entry_guard {
+            let Terminator::Branch { yes, .. } = function.blocks[0].end else {
+                unreachable!("entry guard selected for this specialization")
+            };
+            function.blocks[0].end = Terminator::Goto(yes);
+        }
         promoted_storage += optimizer::optimize(
             &mut function,
             check.proven_branches(instance.template),
@@ -341,6 +424,7 @@ pub(super) fn prepare(
                         template: selector,
                         types: Vec::new(),
                         allocator: ordinary_allocator,
+                        skip_entry_guard: false,
                     },
                 ));
             }
@@ -349,6 +433,10 @@ pub(super) fn prepare(
                     inline_value_wrapper(check, expr, &mut value_wrappers);
                     devirtualize(check, expr, None, &mut forwarders)?;
                     owner_headers(&expr.ty, &mut strings, &mut maps);
+                    let skip_entry_guard = match &expr.kind {
+                        E::Call(target, args, _, _) => entry_guard_proved(check, *target, args),
+                        _ => false,
+                    };
                     let (target, mut types, requested) = match &mut expr.kind {
                         E::Call(target, _, _, types) => (target, std::mem::take(types), allocator),
                         E::FunctionRef(target) => (target, Vec::new(), ordinary_allocator),
@@ -495,6 +583,7 @@ pub(super) fn prepare(
                                             template: target,
                                             types: Vec::new(),
                                             allocator: ordinary_allocator,
+                                            skip_entry_guard: false,
                                         },
                                     ));
                                 }
@@ -526,7 +615,7 @@ pub(super) fn prepare(
                             "a native export uses one allocator context across all its calls",
                         ));
                     }
-                    if types.is_empty() && original_allocator == selected {
+                    if !skip_entry_guard && types.is_empty() && original_allocator == selected {
                         if !std::mem::replace(&mut originals[*target], true) {
                             pending.push((
                                 *target,
@@ -534,6 +623,7 @@ pub(super) fn prepare(
                                     template: *target,
                                     types,
                                     allocator: selected,
+                                    skip_entry_guard: false,
                                 },
                             ));
                         }
@@ -559,6 +649,7 @@ pub(super) fn prepare(
                         template: *target,
                         types,
                         allocator: selected,
+                        skip_entry_guard,
                     };
                     if let Some(id) = instances.get(&instance) {
                         *target = *id;

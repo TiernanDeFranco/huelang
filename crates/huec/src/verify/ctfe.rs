@@ -83,7 +83,9 @@ pub(crate) fn fold_staged(
                     Terminator::Branch { condition, .. } | Terminator::Return(condition) => {
                         pass.fold(condition);
                     }
-                    Terminator::Goto(_) | Terminator::Unreachable => {}
+                    Terminator::Goto(_)
+                    | Terminator::Unreachable
+                    | Terminator::RequirementFailed => {}
                 }
             }
             function.summarize();
@@ -584,6 +586,14 @@ impl<'a> Checker<'a> {
                         }
                     }
                     return Ok(result);
+                }
+                Terminator::RequirementFailed => {
+                    self.stage_error(
+                        "HUE-C003",
+                        "compile-time execution failed a runtime requirement",
+                        function.signature.span,
+                    );
+                    return Err(());
                 }
                 Terminator::Unreachable => {
                     self.stage_error(
