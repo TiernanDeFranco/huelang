@@ -25,6 +25,7 @@ Run from the project root with `cargo run -- check <path>`. Use `verify --json` 
 | `modules_and_packages/` | Uses both conventional entry files, grouped imports, aliases, and a re-exported dependency type |
 | `package_c/` | Builds a locked local dependency graph with a C-backed library and explicit foreign trust |
 | `file_io/` | Writes and reads a binary file using scoped handles and bounded buffers |
+| [staged_binary_reader/](staged_binary_reader/README.md) | Folds wire offsets at build time and verifies a decoder with one runtime length check |
 | `binary_io/` | Checks endian fields, LEB128, ZigZag, alignment and bit fields |
 | `compression/` | Checks bounded Zstandard and DEFLATE, streaming progress and verified RLE |
 | `packed_animation/` | Quantizes samples, chooses bit widths and decodes a frame by offset |

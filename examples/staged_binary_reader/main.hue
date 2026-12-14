@@ -1,0 +1,56 @@
+// One fixed wire format, independent of host struct layout:
+// kind: one byte, flags: two LE bytes, sequence: four LE bytes.
+// Layout alignment is a property of the wire format, not the host CPU.
+struct Header { kind: u8, flags: u16, sequence: u32 }
+
+fn wire_layout(slot: usize, flags_align: usize, sequence_align: usize) -> usize
+    req: [slot <= 2,
+          flags_align >= 1, flags_align <= 2,
+          sequence_align >= 1, sequence_align <= 4, sequence_align != 3]
+{
+    let flags = ((1 + (flags_align - 1)) / flags_align) * flags_align;
+    let sequence = ((flags + 2 + (sequence_align - 1)) / sequence_align) * sequence_align;
+    if slot == 0 { return flags; }
+    if slot == 1 { return sequence; }
+    sequence + 4
+}
+
+macro header_layout {
+    ($slot: expr) => { #wire_layout[$slot, 2, 4] }
+}
+
+fn decode_header(bytes: &[u8]) -> Option<Header> {
+    let flags_at = #header_layout[0];
+    let sequence_at = #header_layout[1];
+    let required = #header_layout[2];
+    if bytes.len() < required { return None; }
+    let flags = u16(bytes[flags_at]) + u16(bytes[flags_at + 1]).shl(8);
+    let sequence = u32(bytes[sequence_at])
+        + u32(bytes[sequence_at + 1]).shl(8)
+        + u32(bytes[sequence_at + 2]).shl(16)
+        + u32(bytes[sequence_at + 3]).shl(24);
+    Header { kind: bytes[0], flags: flags, sequence: sequence }
+}
+
+fn main() -> i32 {
+    let bytes: [u8; 9] = [7, 255, 52, 18, 120, 86, 52, 18, 99];
+    let mut length: usize = 0;
+    while length < 8 {
+        if decode_header(bytes[0..length]) != None { return 1; }
+        length += 1;
+    }
+    let exact = decode_header(bytes[0..8]);
+    if exact == None { return 2; }
+    let header = exact.inner();
+    if header.kind != 7 || header.flags != 4660 || header.sequence != 305419896 { return 3; }
+    let trailing = decode_header(&bytes);
+    if trailing == None { return 4; }
+    let other = trailing.inner();
+    if other.kind != 7 || other.flags != 4660 || other.sequence != 305419896 { return 5; }
+    let ones: [u8; 8] = [255, 0, 255, 255, 255, 255, 255, 255];
+    let wide = decode_header(&ones);
+    if wide == None { return 6; }
+    let max = wide.inner();
+    if max.kind != 255 || max.flags != 65535 || max.sequence != 4294967295 { return 7; }
+    0
+}
