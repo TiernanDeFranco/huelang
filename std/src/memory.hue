@@ -1,4 +1,4 @@
-//! Memory helpers for tracked pointers and unique or shared ownership.
+//! Allocation-free updates to Copy values, tracked pointers and ownership helpers.
 
 /// Reads a live, initialized integer through a read-only reference.
 ///
@@ -39,6 +39,44 @@ export trait Allocator {}
 
 export fn equal_i32(left: &i32, right: &i32) -> bool {
     *left == *right
+}
+
+/// Stores a new value in an initialized slot and returns its previous value.
+/// The generic Copy bound excludes owners and values containing pointers.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::memory::replace;
+///
+/// fn reset(counter: &mut u32) -> u32 {
+///     replace(counter, 0)
+/// }
+/// ```
+export fn replace<T: Copy>(slot: &mut T, value: T) -> T {
+    let previous = *slot;
+    *slot = value;
+    previous
+}
+
+/// Returns the previous option and leaves the slot empty, including when
+/// it was already empty. Check the returned tag before extracting a value.
+export fn take<T: Copy>(slot: &mut Option<T>) -> Option<T>
+    ens: [*slot == None]
+{
+    let previous = *slot;
+    *slot = None;
+    previous
+}
+
+/// Exchanges two initialized elements of one slice. Both indices must be
+/// in bounds. Equal indices preserve the value.
+export fn swap_at<T: Copy>(items: &mut [T], a: usize, b: usize)
+    req: [a < items.len(), b < items.len()]
+{
+    let left = items[a];
+    let right = items[b];
+    items[a] = right;
+    items[b] = left;
 }
 
 /// Consumes the owner and releases its backing storage without allocating.

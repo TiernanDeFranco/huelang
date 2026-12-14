@@ -32,7 +32,7 @@ An application inherits these assumptions only through the std functions it call
 | `std::array` | Read-only slice length, guarded and optional element access, checked last index, bounded fixed-array traversal and allocation-free `sort_pair_i32` |
 | `std::iter` | Cursor traits and lazy range, take, skip, zip and enumerate. [Iteration](SPEC.md#iteration) |
 | `std::alloc` | Selectable hosted and refusal providers, source bump reservations, fixed buffers, and a reusable scalar pool |
-| `std::memory` | Read or compare live read-only scalar pointers, release an `@i32`, and use locally verified `Shared<T, Mode>` and `Watch<T, Mode>` handles |
+| `std::memory` | [Replace, take and swap Copy values](#memory-helpers), check initialization, read or compare integers, release an `@i32`, and use `Shared<T, Mode>` and `Watch<T, Mode>` |
 | `std::string` | Grow and own UTF-8 bytes with `@String`. Count legacy `&str` bytes with `len_bytes` |
 | `std::string::inline` | Store UTF-8 bytes in `InlineString<N>` or the existing `InlineString32` helper |
 | `std::collections::HashMap` | Own UTF-8 keys and store scalar, unit-enum, boxed or growable text values |
@@ -231,6 +231,32 @@ use std::string::String;
 Static maps on hosted targets and [freestanding targets with a root slot provider](../examples/hash_map/slot_firmware.hue) supply `to_hash_map@()` returning `Option<HashMap<V>>`. Conversion inserts each entry into an independent table. Any failed insert releases the partial table and returns `None`. Changing the result leaves static lookup unchanged.
 
 Both storage modes use FNV-1a and exact byte comparisons. The [hosted heap table](../examples/hash_map/main.hue) grows by moving entries into a larger array. It uses linear probing and backward-shift deletion. A [custom fixed-slot provider](../examples/hash_map/custom_allocator.hue) supplies a directory of eight chains and one node per entry. The node holds up to eight key bytes inline. Longer keys use blocks of 56 bytes. Each request fits the existing 64-byte slot limit. The directory's issuing pool backs growth, even when called under another custom selector. `Refuse` prevents new storage requests. Existing keys can still be updated. Value allocations retain their own issuers.
+## Memory helpers
+
+Use [`std::memory`](../std/src/memory.hue) for edits to initialized values. For shorter calls such as `mem::replace(&mut count, 0)`, write `use std::memory as mem;`. A separate `std::mem` module would duplicate the same API.
+
+| Allocation-free Hue source | Behavior |
+| --- | --- |
+| `replace(slot, value)` | Copy the previous `T` from `&mut T`, store the replacement and return the copy. |
+| `take(slot)` | Copy the previous `Option<T>` from `&mut Option<T>` and store `None`. An empty slot returns `None`. |
+| `swap_at(items, a, b)` | Exchange two elements of one `&mut [T]`. Prove both indices in bounds relative to this view. Equal indices work. |
+
+All three use the current self-contained `T: Copy` generic subset. Owners and pointer-bearing payloads are excluded. Aliases can observe the writes. Recheck option presence before extraction. The checker verifies that `take` clears the slot in its body, while caller facts about mutable storage can widen after a call. See [the runnable example](../examples/memory_relationships/copy_values.hue) and [rejected calls](../examples/memory_relationships/copy_values_fail.hue).
+
+The single-slice interface fits the verifier's current call rules. A general `swap(&mut T, &mut T)` hits `HUE-M090` for two writable scalar parameters. Hue references remain nonexclusive. [Overlapping views](MEMORY_MODEL.md#access-aliasing-and-evaluation-order) are valid, and a specific operation can require `Disjoint`.
+
+### Choosing the right operation
+
+- **Layout.** The compiler folds `size_of::<T>()`, `align_of::<T>()` and `offset_of::<T>(field)` to byte counts of type `usize` for supported concrete layouts. The current x64 targets use a 64-bit `usize`. Field visibility applies. Equal layouts grant no byte access. Padding can be uninitialized.
+- **Initialization.** Use `init(address, value)` for one whole Copy object in tracked, writable, uninitialized storage. `CanInitialize` combines the write and vacancy predicates. Converting a raw address to a reference needs proven provenance, lifetime, extent, alignment, permission and initialization. [Memory predicates](CONTRACTS.md)
+- **Ownership.** Moving a named owner transfers cleanup once. Use [checked vacant slots](MEMORY_MODEL.md#refilling-an-owner-slot) for owner moves. `std::alloc` provides allocation policies and bounded reservations. A reservation or aligned address alone cannot establish a live typed value.
+- **Bytes.** Use `std::io` for explicit little- or big-endian `u16`, `u32` and `u64` fields and `std::bits` for bit fields. At C boundaries, [`std::ffi::CRepr`](FFI.md) accepts only 0 and 1 for a boolean. Tagged values require a recognized tag and a valid active payload. The outer `Option` reports decoding success.
+
+### Proposed extensions
+
+1. **Checked ranges in Hue.** Extend [single-element copying](../std/src/clone.hue) with a disjoint, equal-length slice copy and an overlap-safe `copy_within` over one slice. Validate both ranges before writing. Copy backwards when the destination starts inside the source at a higher index. These operations duplicate Copy values. [Fresh output prefixes](../examples/memory_relationships/copy_prefix.hue) and moves that leave vacant owner slots require separate proofs.
+2. **Typed zero in Hue.** Construct a known valid zero, as `std::primitive::Zero` does for `i32`. Add typed fills only where that value is defined. A Copy bound alone cannot justify clearing an arbitrary representation.
+3. **Scalar bits in the compiler.** Hue source has no `f32` ↔ `u32` bit cast. Dedicated value intrinsics would need exact 32-bit round trips on both backends, including signed zero, subnormals, infinities and NaN payloads. Keep byte order in the I/O layer. Exclude pointers, owners, padding and types with invalid bit patterns. No generic safe size-based transmute or new raw escape hatch is provided. Foreign representation assumptions remain explicit [trusted contracts](FFI.md).
 
 ## Array storage and shared slice APIs
 
@@ -264,7 +290,7 @@ The array type fixes capacity while each option represents occupancy. The public
 
 | Layer | Current source support | Future capability |
 | --- | --- | --- |
-| Platform-independent | Scalar helpers, optional helpers, slice and inline-array algorithms, read-only memory operations, UTF-8 length and static trait calls | Generic algorithms and richer proof and lifetime contracts |
+| Platform-independent | Scalar helpers, optional helpers, slice and inline-array algorithms, read-only memory operations, checked Copy updates, UTF-8 length and static trait calls | Generic algorithms and richer proof and lifetime contracts |
 | Allocator-backed | Fallible scalar and fixed-aggregate allocation, growable arrays, owned text, string-key maps, named fixed-slot pools and scoped provider selection | Runtime-created owning providers and arbitrary owned map values |
 | Operating system | Hosted `std::fs` with Windows and POSIX C implementations | Target-specific process and other services |
 
@@ -278,12 +304,14 @@ The planned source `std::option::Option<T>` will be available through the prelud
 | --- | --- |
 | Scalar types, operators and literals | Numeric ranges, representations and checked arithmetic |
 | Array and slice indexing and lengths | Bounds, initialization and backing-storage identity |
+| `size_of`, `align_of`, `offset_of` | Concrete target layout and field visibility |
+| `init` | Whole-object initialization, storage identity and alias state |
 | Pointer syntax and access | Provenance, read/write permission and liveness |
 | Option construction, presence, `.inner()` and `??` | Presence proof and lazy fallback |
 | String literals and byte lengths | UTF-8 literal validity and static backing |
 | `@`, `try_alloc@`, growable-array `.try_push@()`, `~` and scope cleanup | Allocation effects, explicit refusal, storage generation and ownership |
 
-Ordinary helpers have Hue bodies and use the built-in semantics above. The current SlotMap implementation has Hue-source declarations and dedicated typed IR operations. Future intrinsics should supply fundamental operations such as checked target layout or creating tracked storage from an allocator-issued block. Ordinary collection logic, algorithms and traits remain source-level.
+Ordinary helpers have Hue bodies and use the built-in semantics above. The current SlotMap implementation has Hue-source declarations and dedicated typed IR operations. Creating tracked storage from an allocator-issued block would require compiler support. Ordinary collection logic, algorithms and traits remain source-level.
 
 The shared types and their mode identities resolve from `std/src/memory.hue`. The frontend lowers construction, retain, observer creation, upgrade and borrow to typed operations. Cleanup uses the same move and scope rules as unique owners. This boundary supplies counted destruction and control-block lifetimes until source generic implementations, allocator primitives and verified `Drop` can express them. The [shared-ownership example](../examples/assumed-allocation/shared_ownership.hue) checks under the hosted allocation-success premise.
 

@@ -15,6 +15,7 @@ const VERIFIED: &[&str] = &[
     "memory_relationships/selection.hue",
     "memory_relationships/split.hue",
     "memory_relationships/copy_prefix.hue",
+    "memory_relationships/copy_values.hue",
     "memory_relationships/take_restore.hue",
     "memory_relationships/owner_slot.hue",
     "memory_relationships/cleanup.hue",
@@ -103,10 +104,50 @@ fn check_public_examples_and_distinguish_trust() {
 }
 
 #[test]
+fn copy_helpers_only_update_borrowed_storage() {
+    let result = report("verify", "memory_relationships/copy_values.hue");
+    let functions = result["verification"].as_array().unwrap();
+    for name in ["replace", "take", "swap_at"] {
+        let path = format!("std::memory::{name}");
+        let helper = functions.iter().find(|f| f["function"] == path).unwrap();
+        let summary = &helper["summary"];
+        assert_eq!(summary["allocation"], "free", "{path}");
+        assert_eq!(summary["assumes_foreign_contracts"], false, "{path}");
+        for effect in [
+            "may_allocate",
+            "may_deallocate",
+            "may_resize",
+            "may_invalidate_heap",
+        ] {
+            assert_eq!(summary["effects"][effect], false, "{path}: {effect}");
+        }
+        assert_eq!(
+            helper["write_footprint"],
+            serde_json::json!({
+                "unknown": false, "writes": [{"parameter": 0, "projections": []}]
+            }),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn failures_match_the_intended_operation_not_just_an_exit_code() {
     // hue test already pins one diagnostic and its exact code per block.
     // Also pin what failed and where: unrelated diagnostics must not count.
     let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "memory_relationships/copy_values_fail.hue",
+            &[
+                ("initialized value", "replace(&mut slot, 42)"),
+                ("matching Copy type", "replace(&mut slot, next)"),
+                ("matching Copy type", "take(&mut slot)"),
+                ("matching Copy type", "replace(&mut slot, &b)"),
+                ("Optional extraction", "(*observer).inner()"),
+                ("violates the callee", "swap_at(values[1..3], 0, 2)"),
+                ("unestablished precondition", "swap_at(values, i, 0)"),
+            ],
+        ),
         (
             "memory_relationships/owner_slots_fail.hue",
             &[

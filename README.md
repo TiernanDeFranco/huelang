@@ -48,6 +48,21 @@ cargo run -- run examples/project_hello
 
 The first command checks the prefix example. The second builds and runs a small Hue project that exits successfully if its assertion passes. On Windows x64, see the [portable toolchain instructions](docs/PORTABLE_WINDOWS.md) if you’d rather run `hue.exe` directly.
 
+Try the text and map examples with `hue` on your path.
+
+```sh
+hue run examples/text_views --out text-views.exe
+hue run examples/inline_capacity --out inline-capacity.exe
+hue run examples/owned_string --out owned-string.exe
+hue run examples/static_hash --out static-hash.exe
+hue run examples/hash_map --out hash-map.exe
+hue run examples/inline_string/capacity.hue --out inline-text.exe
+hue run examples/hash_map/owners.hue --out map-owners.exe
+hue run examples/hash_map/custom_allocator.hue --out map-slots.exe
+hue run examples/hash_map/inline_records.hue --out catalog.exe
+hue run examples/owning_records --out owning-records.exe
+```
+
 ## Where to go next
 
 - [Native builds](docs/NATIVE_BUILD.md) and [benchmarks](benchmarks/RESULTS.md): see what you can build today and how compile times were measured.
