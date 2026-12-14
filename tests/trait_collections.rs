@@ -19,24 +19,24 @@ impl Fixture {
             (
                 "model.hue",
                 r#"
-export trait Score { export fn score(&self) -> u32; }
-export struct Tile { export value: u32 }
+pub trait Score { pub fn score(&self) -> u32; }
+pub struct Tile { pub value: u32 }
 "#,
             ),
             (
                 "a.hue",
                 r#"
-export use pkg::model::Score;
+pub use pkg::model::Score;
 use pkg::model::Tile;
-export impl Score for Tile { fn score(&self) -> u32 { (*self).value } }
+pub impl Score for Tile { fn score(&self) -> u32 { (*self).value } }
 "#,
             ),
             (
                 "b.hue",
                 r#"
-export use pkg::model::Score;
+pub use pkg::model::Score;
 use pkg::model::Tile;
-export impl Score for Tile { fn score(&self) -> u32 { 9 } }
+pub impl Score for Tile { fn score(&self) -> u32 { 9 } }
 "#,
             ),
             (
@@ -45,7 +45,7 @@ export impl Score for Tile { fn score(&self) -> u32 { 9 } }
 use pkg::b as B;
 use pkg::model::Score;
 use impl B::Score for pkg::model::Tile;
-export fn read(value: &Score) -> u32 { value.score() }
+pub fn read(value: &Score) -> u32 { value.score() }
 "#,
             ),
         ] {
@@ -136,8 +136,8 @@ fn edited_trait_guarantee_invalidates_dynamic_caller_proof() {
     fs::write(fixture.0.join("main.hue"), body).unwrap();
     let shapes = fixture.0.join("shapes.hue");
     let source = r#"
-        export trait Score { export fn score(&self) -> i32 ens: [0 <= result, result <= LIMIT]; }
-        export struct Tile { export code: i32 }
+        pub trait Score { pub fn score(&self) -> i32 ens: [0 <= result, result <= LIMIT]; }
+        pub struct Tile { pub code: i32 }
         impl Score for Tile { fn score(&self) -> i32 { 4 } }
     "#;
     fs::write(&shapes, source.replace("LIMIT", "4")).unwrap();

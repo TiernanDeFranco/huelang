@@ -1,3 +1,3 @@
-export struct Sensor {
-    export levels: [i32; 2],
+pub struct Sensor {
+    pub levels: [i32; 2],
 }

@@ -1,9 +1,9 @@
-export trait ReadAs<T> {
-    export fn read(&self, channel: usize) -> T
+pub trait ReadAs<T> {
+    pub fn read(&self, channel: usize) -> T
         req: [channel < 2];
 }
 
-export fn read_integer<T: ReadAs<i32>>(record: &T, channel: usize) -> i32
+pub fn read_integer<T: ReadAs<i32>>(record: &T, channel: usize) -> i32
     req: [channel < 2]
 {
     record.read(channel)

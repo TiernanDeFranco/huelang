@@ -28,12 +28,12 @@ fn fixture(root: &Path, count: usize) -> Result<()> {
     }
     fs::write(
         root.join("protocol/lib.hue"),
-        "export trait ReadAs<T> { export fn read(&self) -> T; }\n",
+        "pub trait ReadAs<T> { pub fn read(&self) -> T; }\n",
     )?;
     fs::write(
         root.join("model/lib.hue"),
         (0..count)
-            .map(|i| format!("export struct R{i} {{ export value: i32 }}\n"))
+            .map(|i| format!("pub struct R{i} {{ pub value: i32 }}\n"))
             .collect::<String>(),
     )?;
     for (name, start) in [("adapter_a", 0), ("adapter_b", 1)] {

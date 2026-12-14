@@ -3263,7 +3263,7 @@ mod tests {
 
     #[test]
     fn library_header_requires_an_actual_native_export() {
-        let checked = check("export fn hidden() -> i32 { 42 }", Settings::default());
+        let checked = check("pub fn hidden() -> i32 { 42 }", Settings::default());
         let error = c_library_header(&checked).unwrap_err();
         assert!(
             error.reason.join(" ").contains("ffi export fn"),

@@ -1,5 +1,5 @@
-export use protocol::lib::ReadAs as PublicRead;
-export use model::lib::Record as PublicRecord;
+pub use protocol::lib::ReadAs as PublicRead;
+pub use model::lib::Record as PublicRecord;
 
 impl self::PublicRead<i32> for self::PublicRecord {
     fn read(&self, channel: usize) -> i32 {
@@ -7,7 +7,7 @@ impl self::PublicRead<i32> for self::PublicRecord {
     }
 }
 
-export fn shared_read(record: &PublicRecord, channel: usize) -> i32
+pub fn shared_read(record: &PublicRecord, channel: usize) -> i32
     req: [channel < 2]
 {
     PublicRead::<i32>::PublicRecord::read(record, channel)

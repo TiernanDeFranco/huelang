@@ -1,20 +1,20 @@
 // Representative telemetry workload source fragments.
-pub const PROTOCOL: &str = r###"export trait Read<T> {
-    export fn read(&self, index: usize) -> T
+pub const PROTOCOL: &str = r###"pub trait Read<T> {
+    pub fn read(&self, index: usize) -> T
         req: [index < 2]
         ens: [result >= 0];
 }
 
-export fn observe<T: Read<i32>>(input: &T, index: usize) -> i32
+pub fn observe<T: Read<i32>>(input: &T, index: usize) -> i32
     req: [index < 2]
     ens: [result >= 0]
 {
     input.read(index)
 }
 "###;
-pub const MODEL: &str = r###"export struct Sensor { export channels: [i32; 2], }
+pub const MODEL: &str = r###"pub struct Sensor { pub channels: [i32; 2], }
 "###;
-pub const ADAPTER: &str = r###"export impl protocol::lib::Read<i32> for model::lib::Sensor {
+pub const ADAPTER: &str = r###"pub impl protocol::lib::Read<i32> for model::lib::Sensor {
     fn read(&self, index: usize) -> i32 {
         let sample = (*self).channels[index];
         if sample >= 0 {

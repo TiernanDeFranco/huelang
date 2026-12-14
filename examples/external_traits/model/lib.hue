@@ -1,1 +1,1 @@
-export use pkg::device::Sensor;
+pub use pkg::device::Sensor;

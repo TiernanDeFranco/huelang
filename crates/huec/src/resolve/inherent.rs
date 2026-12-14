@@ -308,15 +308,15 @@ mod tests {
     fn registers_methods_for_all_variant_shapes_and_their_parent() {
         let (project, diagnostics) = resolve(
             "
-            export enum Event<T> { Quit, pkg Data(T), Move { x: f32, y: f32 } }
+            pub enum Event<T> { Quit, pkg Data(T), Move { x: f32, y: f32 } }
             impl<T> Event<T>::Quit {
-                export fn inspect(&self) -> bool { true }
+                pub fn inspect(&self) -> bool { true }
             }
             impl<T> Event<T>::Data {
-                export fn inspect(self) -> T { self.0 }
+                pub fn inspect(self) -> T { self.0 }
             }
             impl<T> Event<T>::Move {
-                export fn inspect(&self) -> f32 { self.x }
+                pub fn inspect(&self) -> f32 { self.x }
             }
             impl<T> Event<T> {
                 fn inspect(self) -> Self { self }

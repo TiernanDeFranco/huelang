@@ -1,17 +1,17 @@
 //! Typed fixed storage and fallible hosted allocation.
 
-export use pool::Pool;
+pub use pool::Pool;
 
 /// Selects the hosted provider for supported owned allocations.
-export struct Heap { marker: u8, }
+pub struct Heap { marker: u8, }
 
 /// Selects a provider that rejects every allocation request.
-export struct Refuse { marker: u8, }
+pub struct Refuse { marker: u8, }
 
 /// A byte range measured in sixteen-byte chunks of an initialized arena.
 /// A reservation carries a reset generation, which access checks compare
 /// against the supplied arena before using its coordinates.
-export struct Reservation {
+pub struct Reservation {
     offset: usize,
     bytes: usize,
     generation: u64,
@@ -20,8 +20,8 @@ export struct Reservation {
 /// A provider of bounded reservations in existing inline storage.
 /// Implementations may be ordinary Hue records. This interface does not
 /// confer a release obligation or serve as the provider for `@T` owners.
-export trait Allocator {
-    export fn reserve(&mut self, bytes: usize) -> Option<Reservation>
+pub trait Allocator {
+    pub fn reserve(&mut self, bytes: usize) -> Option<Reservation>
         ens: [(bytes > 0 && bytes <= 64) || result == None]
        ;
 }
@@ -33,14 +33,14 @@ struct Chunk {
 
 /// A sixty-four byte bump arena stored inline. Reservations have sixteen-byte
 /// alignment. Track the exact byte end and round up at the next reservation.
-export struct StackArena {
+pub struct StackArena {
     chunks: [Chunk; 4],
     next: usize,
     generation: u64,
 }
 
 /// This arena uses inline storage, so callers can choose where it lives.
-export use StackArena as Arena;
+pub use StackArena as Arena;
 
 /// Constructs an empty arena with initialized backing bytes.
 ///
@@ -60,12 +60,12 @@ export use StackArena as Arena;
 ///     read(&storage, region, 5)
 /// }
 /// ```
-export fn arena() -> StackArena {
+pub fn arena() -> StackArena {
     let chunk = Chunk { bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
     StackArena { chunks: [chunk, chunk, chunk, chunk], next: 0, generation: 0 }
 }
 
-export impl Allocator for StackArena {
+pub impl Allocator for StackArena {
     fn reserve(&mut self, bytes: usize) -> Option<Reservation> {
         if bytes == 0 || bytes > 64 { return None; }
         let cursor = (*self).next;
@@ -92,25 +92,25 @@ export impl Allocator for StackArena {
 
 /// Reserves the requested bytes in the arena, or leaves it unchanged if the
 /// request does not fit. A zero-length reservation is also refused.
-export fn reserve(arena: &mut StackArena, bytes: usize) -> Option<Reservation>
+pub fn reserve(arena: &mut StackArena, bytes: usize) -> Option<Reservation>
 {
     Allocator::StackArena::reserve(arena, bytes)
 }
 
 /// Reports the requested length, excluding unused bytes in the last chunk.
-export fn length(region: Reservation) -> usize {
+pub fn length(region: Reservation) -> usize {
     region.bytes
 }
 
 /// The start coordinate relative to the arena's backing storage.
-export fn start(region: Reservation) -> usize {
+pub fn start(region: Reservation) -> usize {
     region.offset
 }
 
 /// Grows the last active reservation in place. A successful result has the
 /// same start and reset generation. Earlier copies still name their original
 /// subrange. Refusal leaves every backing byte and reservation intact.
-export fn grow(arena: &mut StackArena, region: Reservation, bytes: usize) -> Option<Reservation>
+pub fn grow(arena: &mut StackArena, region: Reservation, bytes: usize) -> Option<Reservation>
     ens: [result != None || (*arena).next == old((*arena).next)]
 {
     if region.generation != (*arena).generation || region.offset >= 64 ||
@@ -126,7 +126,7 @@ export fn grow(arena: &mut StackArena, region: Reservation, bytes: usize) -> Opt
 
 /// Invalidates previous reservations in this arena and reuses the backing
 /// bytes. If the generation counter is exhausted, preserves the arena.
-export fn reset(arena: &mut StackArena) -> bool
+pub fn reset(arena: &mut StackArena) -> bool
 {
     let generation = (*arena).generation;
     if generation == 18446744073709551615 { return false; };
@@ -137,7 +137,7 @@ export fn reset(arena: &mut StackArena) -> bool
 
 /// Read one initialized byte of a reservation. Reject an out-of-range
 /// access or an inactive generation before reading any backing bytes.
-export fn read(arena: &StackArena, region: Reservation, index: usize) -> Option<u8>
+pub fn read(arena: &StackArena, region: Reservation, index: usize) -> Option<u8>
 {
     if region.generation != (*arena).generation || index >= region.bytes ||
         index >= 64 || region.offset >= 64
@@ -151,7 +151,7 @@ export fn read(arena: &StackArena, region: Reservation, index: usize) -> Option<
 
 /// Write one byte of a reservation. Return false for an out-of-range
 /// access or an inactive generation, leaving the arena unchanged.
-export fn write(arena: &mut StackArena, region: Reservation, index: usize, value: u8) -> bool
+pub fn write(arena: &mut StackArena, region: Reservation, index: usize, value: u8) -> bool
 {
     if region.generation != (*arena).generation || index >= region.bytes ||
         index >= 64 || region.offset >= 64
@@ -166,14 +166,14 @@ export fn write(arena: &mut StackArena, region: Reservation, index: usize, value
 
 /// A cursor for caller-owned byte storage. Pass the backing slice into each
 /// operation. The cursor never creates a pointer or takes ownership of it.
-export struct FixedBuffer {
-    export used: u32,
+pub struct FixedBuffer {
+    pub used: u32,
 }
 
 /// Reserves a nonempty byte range beginning at the given cursor. Returns its
 /// end on success. The caller commits the end to advance a `FixedBuffer`.
 /// The byte alignment of the backing slice applies.
-export fn reserve_bytes(backing: &[u8], cursor: FixedBuffer, bytes: u32) -> Option<usize>
+pub fn reserve_bytes(backing: &[u8], cursor: FixedBuffer, bytes: u32) -> Option<usize>
     ens: [result == None || result.inner() <= backing.len(), result == None || result.inner() <= 4294967295]
 {
     if bytes == 0 { return None; }

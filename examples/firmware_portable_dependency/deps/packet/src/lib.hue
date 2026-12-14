@@ -1,7 +1,7 @@
 use std::ffi::CStr;
 use std::fs::{File, ok};
 
-export fn decode(bytes: &[u8]) -> i32 {
+pub fn decode(bytes: &[u8]) -> i32 {
     if bytes.len() < 4 {
         return 1;
     }
@@ -12,7 +12,7 @@ export fn decode(bytes: &[u8]) -> i32 {
     }
 }
 
-export @fn load_file(path: &CStr) -> i32 {
+pub @fn load_file(path: &CStr) -> i32 {
     let mut bytes: [u8; 4] = [0, 0, 0, 0];
     let transfer = File::read_all@(path, &mut bytes);
     if transfer.status != ok() || transfer.bytes != 4 {

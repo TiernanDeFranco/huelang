@@ -56,6 +56,7 @@ impl Checker<'_> {
         let place = Place::root(root);
         self.live_storage(state, &place, expr.span, None)?;
         Ok(Value::TraitRef(TraitOrigins::One(Pointer {
+            instance: None,
             place,
             mutable: false,
             created: expr.span,
@@ -110,6 +111,7 @@ impl Checker<'_> {
             self.inspect_place(state, &place, &value.ty, expr.span)?;
         }
         Ok(Value::TraitRef(TraitOrigins::One(Pointer {
+            instance: None,
             place,
             mutable: false,
             created: expr.span,

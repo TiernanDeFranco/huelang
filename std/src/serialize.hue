@@ -2,7 +2,7 @@
 
 /// Encode a value into the supplied slice and return a successful word count
 /// or a recoverable capacity error. Each implementation defines its word order.
-export trait Serialize {
+pub trait Serialize {
     /// Encode using this type's format.
     /// The derived implementation writes retained i32 fields in declaration order.
     /// The field directive `#serialize[skip]` omits a field.
@@ -26,5 +26,5 @@ export trait Serialize {
     ///     written_count(player.serialize(&mut words)) ?? 0
     /// }
     /// ```
-    export fn serialize(self, out: &mut [i32]) -> std::result::WriteResult;
+    pub fn serialize(self, out: &mut [i32]) -> std::result::WriteResult;
 }

@@ -161,7 +161,7 @@ fn cache_matches_clean_check_and_tracks_contract_changes() {
     let dir = TestDir::new();
     dir.write("main.hue", "fn main() -> i32 { lib::get(1) }");
     let source =
-        "[#requires: { n > 0 }] export fn get(n: i32) -> i32 { n }\nexport fn other() -> i32 { 7 }";
+        "[#requires: { n > 0 }] pub fn get(n: i32) -> i32 { n }\npub fn other() -> i32 { 7 }";
     dir.write("lib.hue", source);
     let settings = Settings::default();
     let mut session = Session::default();
@@ -238,7 +238,7 @@ fn guard_and_compile_time_assert_discharge_bounds_contract() {
             items[i]
         }
 
-        export fn get(items: &[i32], i: usize) -> Option<i32> {
+        pub fn get(items: &[i32], i: usize) -> Option<i32> {
             if i >= items.len() {
                 return None;
             }
@@ -316,7 +316,7 @@ fn reaches_rejected_callees_only_on_live_paths_after_an_incremental_edit() {
     let verified_source = r#"
         fn low() -> i32 { let items = [5]; items[0] }
         fn middle() -> i32 { low() }
-        export fn outer() -> i32 { middle() }
+        pub fn outer() -> i32 { middle() }
         fn unused() -> i32 { if false { low() } else { 0 } }
     "#;
     let rejected_source = verified_source.replace("items[0]", "items[1]");
@@ -876,9 +876,9 @@ fn macro_import_hygiene_and_expansion_cache_follow_definitions() {
     "#,
     );
     let definitions = r#"
-        export fn helper() -> i32 { 9 }
-        export macro add { ($n: expr) => { $n + 1 } }
-        export macro helper_value { () => { helper() } }
+        pub fn helper() -> i32 { 9 }
+        pub macro add { ($n: expr) => { $n + 1 } }
+        pub macro helper_value { () => { helper() } }
     "#;
     dir.write("definitions.hue", definitions);
 

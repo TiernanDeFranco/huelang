@@ -38,14 +38,14 @@ const EVENTS: &str = r"
     enum Event<T> { Quit, Data(T), Move { x: f32, y: f32 } }
 
     impl<T> Event<T>::Quit {
-        export fn is_terminal(&self) -> bool ens: [result] { true }
+        pub fn is_terminal(&self) -> bool ens: [result] { true }
     }
     impl<T> Event<T>::Data {
-        export fn inner(self) -> T { self.0 }
+        pub fn inner(self) -> T { self.0 }
         fn replace(&mut self, value: T) { self.0 = value; }
     }
     impl<T> Event<T>::Move {
-        export fn x(&self) -> f32 { self.x }
+        pub fn x(&self) -> f32 { self.x }
         fn update_x(&mut self, x: f32) { self.x = x; }
     }
 ";
@@ -125,11 +125,11 @@ fn checked_methods_keep_visibility_contracts_and_mutability() {
     project.write(
         "event.hue",
         r"
-        export enum Event { End, Data(i32) }
+        pub enum Event { End, Data(i32) }
         impl Event::Data {
             fn private_value(self) -> i32 { self.0 }
-            export fn needs_positive(self) -> i32 req: [self.0 > 0] { self.0 }
-            export fn change(&mut self) { self.0 = 5; }
+            pub fn needs_positive(self) -> i32 req: [self.0 > 0] { self.0 }
+            pub fn change(&mut self) { self.0 = 5; }
         }
     ",
     );
@@ -158,8 +158,8 @@ fn checked_methods_keep_visibility_contracts_and_mutability() {
 fn exact_inherent_and_parent_methods_have_stable_precedence_after_edits() {
     let project = Project::new();
     let declaration = r"
-        export enum Mode { Ready, Busy }
-        impl Mode { export fn rank(self) -> i32 ens: [result == 1] { 1 } }
+        pub enum Mode { Ready, Busy }
+        impl Mode { pub fn rank(self) -> i32 ens: [result == 1] { 1 } }
     ";
     project.write("mode.hue", declaration);
     project.write(
@@ -177,7 +177,7 @@ fn exact_inherent_and_parent_methods_have_stable_precedence_after_edits() {
     let mut session = Session::default();
     let checked = project.check(&mut session);
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
-    project.write("mode.hue", &format!("{declaration}\nimpl Mode::Ready {{ export fn rank(self) -> i32 ens: [result == 2] {{ 2 }} }}"));
+    project.write("mode.hue", &format!("{declaration}\nimpl Mode::Ready {{ pub fn rank(self) -> i32 ens: [result == 2] {{ 2 }} }}"));
     let edited = project.check(&mut session);
     assert!(edited.diagnostics.is_empty(), "{:#?}", edited.diagnostics);
     let cold = project.check(&mut Session::default());

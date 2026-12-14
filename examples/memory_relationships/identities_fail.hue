@@ -67,3 +67,18 @@
         -1
     }
 }]
+
+#assert_fail["HUE-M009": {
+    struct State { ticks: i32 }
+    struct Script { state: State }
+    fn read(script: &Script, state: &State) -> i32
+        req: [SameInstance(&(*script).state, state)]
+    { (*state).ticks }
+
+    fn crossed() -> i32 {
+        let a = Script { state: State { ticks: 7 } };
+        let b = Script { state: State { ticks: 7 } };
+        // Same type and equal ticks, but this is b's storage.
+        read(&a, &b.state)
+    }
+}]

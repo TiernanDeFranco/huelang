@@ -1,11 +1,11 @@
-export trait Shape {
-    export fn score(self: &Self) -> u8;
+pub trait Shape {
+    pub fn score(self: &Self) -> u8;
 }
 
-export fn keep(shape: Shape) -> Shape {
+pub fn keep(shape: Shape) -> Shape {
     shape
 }
 
-export fn read(shape: Shape) -> u8 {
+pub fn read(shape: Shape) -> u8 {
     shape.score()
 }

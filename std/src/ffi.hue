@@ -1,19 +1,19 @@
 //! Names for types in the project's selected C ABI profile.
 
 /// C `int`, a signed 32-bit value in the supported profiles.
-export struct CInt {}
+pub struct CInt {}
 /// C `unsigned int`, an unsigned 32-bit value.
-export struct CUInt {}
+pub struct CUInt {}
 /// C `long`. Signed 64-bit on sysv64 and signed 32-bit on win64.
-export struct CLong {}
+pub struct CLong {}
 /// Signed 8-bit C `char` in the supported default-char profiles.
-export struct CChar {}
+pub struct CChar {}
 /// C `float` representation. Hue arithmetic on this type remains future work.
-export struct CFloat {}
+pub struct CFloat {}
 /// C `double` representation. Hue arithmetic on this type remains future work.
-export struct CDouble {}
+pub struct CDouble {}
 /// C `size_t`, an unsigned 64-bit value in the supported profiles.
-export struct CSize {}
+pub struct CSize {}
 
 /// C NUL-terminated byte storage. A raw `^CStr` carries neither a
 /// validity proof nor ownership. `CStr::literal("text")` produces a checked
@@ -43,17 +43,17 @@ export struct CSize {}
 ///     name.len()
 /// }
 /// ```
-export struct CStr {}
+pub struct CStr {}
 
 /// Total encoding and checked decoding of a value at a C boundary.
 /// The outer Option returned by from_c signals validity, not presence.
 /// inactive_c initializes dormant fields without inventing a value of Self.
 /// Never decode an inactive payload.
-export trait CRepr {
+pub trait CRepr {
     type Repr;
-    export fn to_c(self) -> Repr;
-    export fn from_c(raw: Repr) -> Option<Self>;
-    export fn inactive_c() -> Repr;
+    pub fn to_c(self) -> Repr;
+    pub fn from_c(raw: Repr) -> Option<Self>;
+    pub fn inactive_c() -> Repr;
 }
 
 impl CRepr for i8 {

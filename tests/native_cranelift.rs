@@ -330,7 +330,7 @@ fn soa_directive_keeps_the_row_schema_exportable_across_modules() {
         Fixture::new("use schema::Columns;\nfn main() { #assert offset_of::<Columns>(y) == 4; }");
     fixture.write(
         "schema.hue",
-        "#soa[Columns, 3]\nexport struct Sample { export x: u8, export y: u32 }",
+        "#soa[Columns, 3]\nexport struct Sample { pub x: u8, pub y: u32 }",
     );
     let (output, payload) = fixture.cli(
         Path::new(env!("CARGO_BIN_EXE_hue")),
@@ -343,7 +343,7 @@ fn soa_directive_keeps_the_row_schema_exportable_across_modules() {
 fn soa_directive_capacity_edit_rechecks_dependent_layout() {
     let fixture =
         Fixture::new("use schema::Columns;\nfn main() { #assert offset_of::<Columns>(y) == 4; }");
-    let schema = "#soa[Columns, 3]\nexport struct Sample { export x: u8, export y: u32 }";
+    let schema = "#soa[Columns, 3]\nexport struct Sample { pub x: u8, pub y: u32 }";
     fixture.write("schema.hue", schema);
     let mut session = Session::default();
     let first = session.check(&fixture.0, Settings::default());
@@ -640,7 +640,7 @@ fn static_map_rechecks_keys_and_values_across_modules() {
         "use words::Codes; fn main() { let map = Codes { marker: false }; let count = map.key_count(); #assert[count == 2]; }",
     );
     let before = r#"#static_map[u8, ("one", 7), ("two", 8)]
-export struct Codes { export marker: bool }"#;
+pub struct Codes { pub marker: bool }"#;
     fixture.write("words.hue", before);
     let entry = fixture.0.join("main.hue");
     let mut session = Session::default();
@@ -908,7 +908,7 @@ fn inline_capacity_is_checked_and_stack_views_cannot_escape() {
         (INLINE_CAPACITY.replace("[u8; 7]", "[u8; 0]"), "HUE-X014"),
         (INLINE_CAPACITY.replace("[u8; 7]", "[u8; 4097]"), "HUE-X014"),
         (
-            INLINE_CAPACITY.replace("bytes: [u8; 7]", "export bytes: [u8; 7]"),
+            INLINE_CAPACITY.replace("bytes: [u8; 7]", "pub bytes: [u8; 7]"),
             "HUE-X014",
         ),
         (

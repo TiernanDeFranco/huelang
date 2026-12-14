@@ -28,9 +28,9 @@ fn static_identity_contracts_and_effects_compose_across_modules() {
     fixture.write(
         "state.hue",
         r#"
-        export static mut counter: u32 = 0;
-        export static mut untouched: u32 = 7;
-        export fn increment()
+        pub static mut counter: u32 = 0;
+        pub static mut untouched: u32 = 7;
+        pub fn increment()
             req: [counter < 4294967295]
             ens: [counter == old(counter) + 1]
         { counter += 1; }
@@ -40,7 +40,7 @@ fn static_identity_contracts_and_effects_compose_across_modules() {
         "main.hue",
         r#"
         use state::counter as count;
-        export static MAX_LEVEL: u32 = LIMIT * 3;
+        pub static MAX_LEVEL: u32 = LIMIT * 3;
         static LIMIT: u32 = 12;
         fn step()
             req: [count < 4294967295]
@@ -123,7 +123,7 @@ fn initializer_edit_rechecks_dependent_module() {
         "main.hue",
         "fn unrelated() -> bool { true } fn main() { #assert state::n == 3; }",
     );
-    fixture.write("state.hue", "export static mut n: u32 = 3;");
+    fixture.write("state.hue", "pub static mut n: u32 = 3;");
     let root = fixture.0.join("main.hue");
     let mut session = Session::default();
     assert!(
@@ -132,7 +132,7 @@ fn initializer_edit_rechecks_dependent_module() {
             .diagnostics
             .is_empty()
     );
-    fixture.write("state.hue", "export static mut n: u32 = 4;");
+    fixture.write("state.hue", "pub static mut n: u32 = 4;");
     let warm = session.check(&root, Settings::default());
     let clean = Session::default().check(&root, Settings::default());
     assert_eq!(warm.type_cache.hits, 1);
@@ -174,8 +174,7 @@ fn warm_callers_invalidate_when_a_callee_switches_static_targets() {
         "main.hue",
         "fn main() { state::touch(); #assert state::n == 0; }",
     );
-    let module =
-        "export static mut n: u32 = 0; static mut m: u32 = 0; export fn touch() { m = 4; }";
+    let module = "pub static mut n: u32 = 0; static mut m: u32 = 0; pub fn touch() { m = 4; }";
     fixture.write("state.hue", module);
     let root = fixture.0.join("main.hue");
     let mut session = Session::default();

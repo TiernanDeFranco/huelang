@@ -315,11 +315,11 @@
         },
         {
           "name": "storage.modifier.visibility.hue",
-          "match": "\\b(?:pkg|export)\\b"
+          "match": "\\b(?:pkg|pub)\\b"
         },
         {
           "name": "keyword.control.import.hue",
-          "match": "\\b(?:use|as|reexport|from)\\b"
+          "match": "\\b(?:use|as|from)\\b"
         },
         {
           "name": "keyword.other.contract.hue",
@@ -344,6 +344,17 @@
         {
           "name": "storage.modifier.hue",
           "match": "\\b(?:async)\\b(?=\\s+(?:@\\s*)?fn\\b)"
+        },
+        {
+          "match": "\\b(ffi)\\s+(\\b(?:export)\\b)",
+          "captures": {
+            "1": {
+              "name": "storage.type.hue"
+            },
+            "2": {
+              "name": "storage.modifier.hue"
+            }
+          }
         },
         {
           "name": "storage.type.hue",

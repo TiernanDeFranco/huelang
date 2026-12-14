@@ -185,7 +185,7 @@ fn headers_supply_types_constants_and_contract_checked_symbols_to_native_program
     assert!(
         root_bindings.clone().any(|binding| {
             binding["name"] == "register_callback"
-                && binding["declaration"] == "export ffi @fn register_callback(arg0: fn(u32));\n"
+                && binding["declaration"] == "pub ffi @fn register_callback(arg0: fn(u32));\n"
         }),
         "{bindings:#?}"
     );
@@ -193,7 +193,7 @@ fn headers_supply_types_constants_and_contract_checked_symbols_to_native_program
         root_bindings.clone().any(|binding| {
             binding["name"] == "register_pointer_callback"
                 && binding["declaration"]
-                    == "export ffi @fn register_pointer_callback(arg0: fn(^mut u32));\n"
+                    == "pub ffi @fn register_pointer_callback(arg0: fn(^mut u32));\n"
         }),
         "{bindings:#?}"
     );

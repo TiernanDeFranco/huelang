@@ -3,11 +3,11 @@ import { createHueHighlighter, parsedColors, parseHue, theme } from './highlight
 
 const source = String.raw`//! Exported module
 use vector::Vec2 as Point;
-reexport Point;
+pub use math::Point;
 
 #target[freestanding]
 pkg const LIMIT: usize = 8;
-export fn advance(limit: usize) -> usize
+pub fn advance(limit: usize) -> usize
     req: [limit <= LIMIT]
     ens: [items[0] == result]
 {
@@ -30,18 +30,19 @@ fn zero() -> i32 { 0 }
 contract Bounded(i: usize) { i <= LIMIT }
 macro preserve { ($value: expr) => { $value } }
 fn staged() -> i32 { #preserve[7] }
-let a = "reexport \u{03bb}";
-/* nested /* export */ pkg */
+let a = "pub \u{03bb}";
+/* nested /* pub */ pkg */
 trusted C(x) -> u32
     ens: [result <= 255]
 {
     if (x) { return (uint32_t)x; }
     return 0;
 }
-export fn after_c() {}
+pub fn after_c() {}
+ffi export fn native_entry() {}
 fn check(event: Event) -> bool { event is Event::Quit }
 fn pi() -> f32 { 3.14159e0 }
-impl<T> Event<T>::Quit { export fn is_terminal(&self) -> bool { true } }
+impl<T> Event<T>::Quit { pub fn is_terminal(&self) -> bool { true } }
 async fn animate(ticks: u64) -> i32
     inv: [ticks > 0]
     inv cancel: [ticks < 9]
@@ -77,12 +78,12 @@ try {
   for (const [line, token, scope] of [
     ['//!', '//! Exported module', 'comment.line.documentation.hue'],
     ['use', 'as', 'keyword.control.import.hue'],
-    ['reexport', 'reexport', 'keyword.control.import.hue'],
+    ['pub use math::Point', 'use', 'keyword.control.import.hue'],
     ['#target', 'target', 'entity.name.type.directive.hue'],
     ['pkg', 'pkg', 'storage.modifier.visibility.hue'],
     ['pkg', 'LIMIT', 'variable.other.constant.hue'],
-    ['export fn advance', 'export', 'storage.modifier.visibility.hue'],
-    ['export fn advance', 'advance', 'entity.name.function.hue'],
+    ['pub fn advance', 'pub', 'storage.modifier.visibility.hue'],
+    ['pub fn advance', 'advance', 'entity.name.function.hue'],
     ['    req', 'req', 'keyword.other.contract.hue'],
     ['    ens', 'ens', 'keyword.other.contract.hue'],
     ['    ens', 'result', 'variable.language.result.hue'],
@@ -100,7 +101,8 @@ try {
     ['trusted C', 'trusted', 'storage.modifier.hue'],
     ['    if (x)', 'return', 'meta.embedded.block.c'],
     ['    return 0', 'return', 'meta.embedded.block.c'],
-    ['export fn after_c', 'export', 'storage.modifier.visibility.hue'],
+    ['pub fn after_c', 'pub', 'storage.modifier.visibility.hue'],
+    ['ffi export fn native_entry', 'export', 'storage.modifier.hue'],
     ['fn check', 'is', 'keyword.operator.variant.hue'],
     ['fn pi', '3.14159e0', 'constant.numeric.float.hue'],
     ['impl<T>', 'impl', 'storage.type.hue'],
@@ -114,7 +116,7 @@ try {
   assert.ok(!scopesAt('    req', 'LIMIT').includes('variable.other.constant.hue'));
   assert.ok(!scopesAt('    let unsafe', 'unsafe').includes('storage.modifier.hue'));
   assert.ok(!scopesAt('    let result', 'result').includes('variable.language.result.hue'));
-  assert.ok(!scopesAt('export fn after_c', 'export').includes('meta.embedded.block.c'));
+  assert.ok(!scopesAt('pub fn after_c', 'pub').includes('meta.embedded.block.c'));
   assert.ok(!scopesAt('fn async()', 'async').includes('storage.modifier.hue'));
   console.log('Hue grammar scopes verified');
 
@@ -123,7 +125,7 @@ try {
     'pkg const limit: usize = 8;',
     'struct LIMIT { req: usize }',
     '#ensures[result == self::limit]',
-    'export fn count(req: usize) -> usize',
+    'pub fn count(req: usize) -> usize',
     '    req: [req <= limit]',
     '    ens: [result == req]',
     '{',
@@ -152,9 +154,9 @@ try {
     '    answer',
     '}',
     'enum Generic<T> { Quit, Data(T), Move { x: f32 } }',
-    'impl<T> Generic<T>::Quit { export fn is_terminal(&self) -> bool { true } }',
-    'impl<T> Generic<T>::Data { export fn inner(self) -> T { self.0 } }',
-    'impl<T> Generic<T>::Move { export fn x(&self) -> f32 { self.x } }',
+    'impl<T> Generic<T>::Quit { pub fn is_terminal(&self) -> bool { true } }',
+    'impl<T> Generic<T>::Data { pub fn inner(self) -> T { self.0 } }',
+    'impl<T> Generic<T>::Move { pub fn x(&self) -> f32 { self.x } }',
     'fn make() -> Generic<i32>::Data { Generic::Data(7) }',
     'fn missing() -> Option<i32>::None { Option::None }',
     'trusted ffi @fn start(worker: fn(u64) -> u64) -> ^mut () effects: [Start(worker), Alloc, Acquire(close)];',
@@ -182,7 +184,7 @@ try {
     ['struct LIMIT { req:', 'req', 0, 'property'],
     ['#ensures[result == self::limit]', 'result', 0, 'result'],
     ['#ensures[result == self::limit]', 'limit', 0, 'constant'],
-    ['export fn count(req:', 'req', 0, 'parameter'],
+    ['pub fn count(req:', 'req', 0, 'parameter'],
     ['    req: [req <= limit]', 'req', 0, 'keyword'],
     ['    req: [req <= limit]', 'req', 1, 'variable'],
     ['    req: [req <= limit]', 'limit', 0, 'constant'],
@@ -211,9 +213,9 @@ try {
     ['    let (answer,) = (limit,);', 'limit', 0, 'variable'],
     ['impl<T> Generic<T>::Quit {', 'Generic', 0, 'type'],
     ['impl<T> Generic<T>::Quit {', 'Quit', 0, 'type'],
-    ['impl<T> Generic<T>::Quit { export fn is_terminal', 'is_terminal', 0, 'method'],
-    ['impl<T> Generic<T>::Data { export fn inner(self)', 'inner', 0, 'method'],
-    ['impl<T> Generic<T>::Move { export fn x(&self) -> f32 { self.x', 'x', 1, 'property'],
+    ['impl<T> Generic<T>::Quit { pub fn is_terminal', 'is_terminal', 0, 'method'],
+    ['impl<T> Generic<T>::Data { pub fn inner(self)', 'inner', 0, 'method'],
+    ['impl<T> Generic<T>::Move { pub fn x(&self) -> f32 { self.x', 'x', 1, 'property'],
     ['fn make() -> Generic<i32>::Data { Generic::Data', 'Data', 0, 'type'],
     ['fn make() -> Generic<i32>::Data { Generic::Data', 'Data', 1, 'enumMember'],
     ['fn missing() -> Option<i32>::None { Option::None', 'None', 0, 'type'],

@@ -66,9 +66,9 @@ fn fixtures(dir: &Path) -> Result<Vec<(&'static str, PathBuf)>> {
         &dep.join("deps/library/hue.toml"),
         "format = 1\nname = \"library\"\n",
     )?;
-    let mut unused = String::from("export fn used() -> i32 { 7 }\n");
+    let mut unused = String::from("pub fn used() -> i32 { 7 }\n");
     for i in 0..180 {
-        unused.push_str(&format!("export fn unused_{i}() -> i32 {{ {i} }}\n"));
+        unused.push_str(&format!("pub fn unused_{i}() -> i32 {{ {i} }}\n"));
     }
     write(&dep.join("deps/library/src/lib.hue"), unused)?;
     write(

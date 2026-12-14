@@ -1,6 +1,6 @@
-export struct Vec2 {
-    export x: i32,
-    export y: i32,
+pub struct Vec2 {
+    pub x: i32,
+    pub y: i32,
 }
 
 pkg fn unit() -> Vec2 ens: [result.x == 1] {

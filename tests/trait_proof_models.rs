@@ -6,11 +6,11 @@ use std::{
 };
 
 const MODEL: &str = r"
-export trait Stackable {
-    export spec fn count(&self) -> u32;
-    export spec fn capacity(&self) -> u32;
-    export contract Valid(&self) { self.count() <= self.capacity() }
-    export fn inspect(&self) -> u32
+pub trait Stackable {
+    pub spec fn count(&self) -> u32;
+    pub spec fn capacity(&self) -> u32;
+    pub contract Valid(&self) { self.count() <= self.capacity() }
+    pub fn inspect(&self) -> u32
         req: [Valid(self)]
         ens: [result <= self.capacity()]
        ;

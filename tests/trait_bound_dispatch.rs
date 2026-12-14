@@ -7,20 +7,20 @@ use std::{
 };
 
 const PROTOCOL: &str = r"
-    export trait Read<Index> {
-        export fn read(&self, channel: Index) -> i32
+    pub trait Read<Index> {
+        pub fn read(&self, channel: Index) -> i32
             req: [channel < 2]
             ens: [result >= 1];
     }
 
-    export fn checked<T: pkg::lib::Read<usize>>(item: &T, channel: usize) -> i32
+    pub fn checked<T: pkg::lib::Read<usize>>(item: &T, channel: usize) -> i32
         req: [channel < 2]
         ens: [result >= 1]
     {
         item.read(channel)
     }
 
-    export fn guarded<T: pkg::lib::Read<usize>>(item: &T, channel: usize) {
+    pub fn guarded<T: pkg::lib::Read<usize>>(item: &T, channel: usize) {
         if channel < 2 {
             let score = item.read(channel);
             [#assert: { score >= 1 }]
@@ -29,8 +29,8 @@ const PROTOCOL: &str = r"
 ";
 
 const MODEL: &str = r"
-    export struct Low { export levels: [i32; 2] }
-    export struct High { export levels: [i32; 2] }
+    pub struct Low { pub levels: [i32; 2] }
+    pub struct High { pub levels: [i32; 2] }
 ";
 
 const ADAPTER: &str = r"
@@ -210,11 +210,11 @@ fn external_import_cycle_points_to_the_adapter_layout() {
     let fixture = Fixture::new("fn main() {}");
     fixture.write(
         "protocol.hue",
-        "use model::lib::Sensor; export trait Read { export fn read(&self); }",
+        "use model::lib::Sensor; pub trait Read { pub fn read(&self); }",
     );
     fixture.write(
         "model.hue",
-        "use protocol::lib::Read; export struct Sensor { id: i32 }",
+        "use protocol::lib::Read; pub struct Sensor { id: i32 }",
     );
     let check = Session::default().check_with_externs(
         &fixture.entry(),

@@ -20,11 +20,7 @@ impl Drop for Fixture {
 #[test]
 fn layout_obligations_reject_unsupported_or_false_queries() {
     let fixture = Fixture::new();
-    fs::write(
-        fixture.0.join("data.hue"),
-        "export struct Sample { code: u8 }",
-    )
-    .unwrap();
+    fs::write(fixture.0.join("data.hue"), "pub struct Sample { code: u8 }").unwrap();
     for (source, expected) in [
         ("fn main() { #assert size_of::<[u16; 4]>() == 8; }", None),
         (
@@ -62,11 +58,7 @@ fn layout_obligations_reject_unsupported_or_false_queries() {
 fn layout_edit_rechecks_folded_constants_with_a_persistent_cache() {
     let fixture = Fixture::new();
     let record = fixture.0.join("data.hue");
-    fs::write(
-        &record,
-        "[#align: { 16 }] export struct Sample { code: u8 }",
-    )
-    .unwrap();
+    fs::write(&record, "[#align: { 16 }] pub struct Sample { code: u8 }").unwrap();
     fs::write(
         fixture.0.join("main.hue"),
         "fn main() { #assert size_of::<data::Sample>() == 16; }",
@@ -84,7 +76,7 @@ fn layout_edit_rechecks_folded_constants_with_a_persistent_cache() {
     };
     let cache = ["--proof-cache", "proofs.json"];
     assert!(check(&cache).0);
-    fs::write(&record, "[#align: { 8 }] export struct Sample { code: u8 }").unwrap();
+    fs::write(&record, "[#align: { 8 }] pub struct Sample { code: u8 }").unwrap();
     let (valid, warm) = check(&cache);
     let (clean_valid, clean) = check(&["--clean"]);
     assert!(!valid && !clean_valid, "{warm:#}\n{clean:#}");

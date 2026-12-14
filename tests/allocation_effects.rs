@@ -297,13 +297,13 @@ fn imported_allocation_interface_edits_invalidate_callers() {
     let fixture = Fixture::new();
     let library = fixture.0.join("api.hue");
     let entry = fixture.0.join("main.hue");
-    fs::write(&library, "export  fn work() {}").unwrap();
+    fs::write(&library, "pub  fn work() {}").unwrap();
     fs::write(&entry, "fn caller() { api::work(); } fn unchanged() {}").unwrap();
     let mut session = Session::default();
     assert!(session.check(&entry, HOSTED).diagnostics.is_empty());
     assert_eq!(session.check(&entry, HOSTED).cache.misses, 0);
 
-    fs::write(&library, "export @fn work() {}").unwrap();
+    fs::write(&library, "pub @fn work() {}").unwrap();
     for (main, wanted) in [
         (
             "fn caller() { api::work(); } fn unchanged() {}",

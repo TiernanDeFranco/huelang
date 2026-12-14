@@ -33,7 +33,7 @@ impl Scratch {
             "{producer}\n{}",
             caller.replace("use sequence::lib::indices;", "")
         );
-        let source = source.replace("export fn indices", "fn indices");
+        let source = source.replace("pub fn indices", "fn indices");
         let file = self.0.join("checks.hue");
         fs::write(&file, source).unwrap();
         session.check(&file, Settings::default())

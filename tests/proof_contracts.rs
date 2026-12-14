@@ -41,8 +41,8 @@ fn composed_contracts_check_generic_views_and_resolve_in_the_defining_module() {
         r"
 fn below(a: usize, b: usize) -> bool { a < b }
 spec fn Length<T>(a: &[T]) -> usize = a.len();
-export contract InBounds<T>(a: &[T], i: usize) { below(i, Length(a)) }
-export contract Good<T>(a: &[T], i: usize) { InBounds(a, i) && Readable(a, i) }
+pub contract InBounds<T>(a: &[T], i: usize) { below(i, Length(a)) }
+pub contract Good<T>(a: &[T], i: usize) { InBounds(a, i) && Readable(a, i) }
 ",
     );
     project.write(
@@ -192,10 +192,10 @@ fn unchanged() -> i32 { 7 }
     let entry = project.0.join("main.hue");
     let settings = Settings::default();
     let mut session = Session::default();
-    project.write("facts.hue", "export contract Positive(n: i32) { n > 0 }\n");
+    project.write("facts.hue", "pub contract Positive(n: i32) { n > 0 }\n");
     assert!(session.check(&entry, settings).diagnostics.is_empty());
     assert_eq!(session.check(&entry, settings).cache.misses, 0);
-    project.write("facts.hue", "export contract Positive(n: i32) { n > 2 }\n");
+    project.write("facts.hue", "pub contract Positive(n: i32) { n > 2 }\n");
     let edited = session.check(&entry, settings);
     let clean = Session::default().check(&entry, settings);
     assert_eq!(edited.diagnostics, clean.diagnostics);
@@ -384,7 +384,7 @@ fn unrelated() -> i32 { 7 }
 "#,
     );
     let source =
-        "export contract Bridge(a: i32, b: i32, c: i32) req: [a <= b, b <= c] ens: [a <= c] {}";
+        "pub contract Bridge(a: i32, b: i32, c: i32) req: [a <= b, b <= c] ens: [a <= c] {}";
     project.write("facts.hue", source);
     let entry = project.0.join("main.hue");
     let settings = Settings::default();
@@ -728,8 +728,8 @@ fn cursor_bounds_use_the_exported_wrapper_guarantee() {
     let entry = project.0.join("main.hue");
     let (helpers, caller) = CURSOR.split_once("fn next_byte(").unwrap();
     let helpers = helpers
-        .replace("fn relay", "export fn relay")
-        .replace("fn advance", "export fn advance");
+        .replace("fn relay", "pub fn relay")
+        .replace("fn advance", "pub fn advance");
     project.write("facts.hue", &helpers);
     project.write(
         "main.hue",
@@ -742,11 +742,11 @@ fn cursor_bounds_use_the_exported_wrapper_guarantee() {
             .diagnostics
             .is_empty()
     );
-    let (advance, relay) = helpers.split_once("export fn relay").unwrap();
+    let (advance, relay) = helpers.split_once("pub fn relay").unwrap();
     project.write(
         "facts.hue",
         &(advance.to_owned()
-            + "export fn relay"
+            + "pub fn relay"
             + &relay.replacen("ens: [result == cursor + count]", "", 1)),
     );
     let warm = session.check(&entry, Settings::default());

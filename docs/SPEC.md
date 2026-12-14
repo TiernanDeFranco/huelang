@@ -20,17 +20,17 @@ A standalone file uses its containing directory as the source root. A package ca
 |---|---|
 | `fn helper() {}` | Its defining file |
 | `pkg fn calculate() {}` | Files in the defining package |
-| `export fn render() {}` | Files in the defining package and packages that depend on it |
+| `pub fn render() {}` | Files in the defining package and packages that depend on it |
 
 The same rules apply to structs, fields, enums, traits and their methods, contracts, constants, type aliases, and statics. A field's visibility governs both construction and access. A trait method defaults to file-private and is bounded by its trait's visibility. Implementations keep the method's declared access and contracts. Enum variants inherit the enum's visibility and can be narrowed with `pkg`. Variant payload fields inherit their variant's visibility unless an explicit modifier narrows access.
 
 ```hue
 use math::vector::{Vec2, length as magnitude};
 pkg use math::vector::Point;
-export use math::vector::Vec2 as Vector;
+pub use math::vector::Vec2 as Vector;
 ```
 
-`use` binds a name in the current file. `pkg use` and `export use` make the alias available at that file's module path under the corresponding visibility. They preserve the declaration's identity and cannot widen its visibility. Imported names can be grouped, including nested groups. A grouped `self` imports the enclosing path. Use `as` to avoid a collision. After `use math::vector::Vec2;`, write `reexport Vec2;` to expose that same binding from the current module. The name can be an import alias, and the original visibility still applies.
+`use` binds a name in the current file. `pkg use` and `pub use` make the alias available at that file's module path under the corresponding visibility. They preserve the declaration's identity and cannot widen its visibility. Imported names can be grouped, including nested groups. A grouped `self` imports the enclosing path. Use `as` to avoid a collision. Use `pub use math::vector::Vec2 as Vector;` to expose an imported binding from the current module under an alias.
 
 An unqualified path starts with a binding in the current file, a package-root module, or a direct dependency name. `self::` stays in the current module. `super::` starts in the enclosing directory's namespace and can repeat. `pkg::` starts at the current package's source root, including when the executable entry lives deeper in the tree. `std::` starts at the bundled standard library. Packages name direct dependencies by their manifest keys. Use `dep::name::` to disambiguate a dependency from a local module. A dependency can expose another package's exported declaration through an explicit re-export.
 
@@ -107,7 +107,7 @@ A function can declare one type parameter with one trait bound. The bound can us
 
 A dot call on the bounded receiver selects a declared `self` method from that implementation. The receiver must match the method's parameter type under the ordinary coercion rules. Write an explicit borrow or dereference where required. The selected method retains its inherited requirements, verified guarantees, and allocation effect. The function's own requirements and guarantees are checked for each specialization. The frontend records direct call targets in typed IR. Native code generation can choose a separate specialization policy when a backend is available.
 
-Put the trait and generic function together when the function needs only the trait's interface. Define concrete types in the package that owns them. An adapter package can import both and supply the implementation. Use `export use` to expose a public type, trait or helper through a shorter path. The [three-package example](../examples/external_traits/) follows this layout.
+Put the trait and generic function together when the function needs only the trait's interface. Define concrete types in the package that owns them. An adapter package can import both and supply the implementation. Use `pub use` to expose a public type, trait or helper through a shorter path. The [three-package example](../examples/external_traits/) follows this layout.
 
 ## Fixed-capacity slot maps
 
@@ -123,7 +123,7 @@ The frontend supports self-contained Copy payloads such as scalars, inline array
 
 On the current x64 native targets, a private-ABI Copy record may request minimum alignment with `#align[16]`. The permitted values are 1, 2, 4, 8 and 16. Natural field alignment still applies. This directive cannot be combined with `#abi[C]`. `size_of::<T>()`, `align_of::<T>()` and `offset_of::<T>(field)` produce `usize` constants for supported concrete layouts. The last query respects field visibility. These constants work in executable and proof expressions. [Layout rules](MEMORY_MODEL.md#representations-and-boundaries)
 
-A non-generic `struct` declares a nominal inline record with at least one named field. A field is file-private by default and may be marked `pkg` or `export`. A record item follows ordinary module and import visibility. `Point { x: 1, y: 2 }` names the record and initializes each field once. Initializers evaluate in written order. Field declaration order controls cleanup. The frontend bounds record dependency depth and projected shape size. Recursive record layouts, including recursive pointers, await a separate nominal layout representation.
+A non-generic `struct` declares a nominal inline record with at least one named field. A field is file-private by default and may be marked `pkg` or `pub`. A record item follows ordinary module and import visibility. `Point { x: 1, y: 2 }` names the record and initializes each field once. Initializers evaluate in written order. Field declaration order controls cleanup. The frontend bounds record dependency depth and projected shape size. Recursive record layouts, including recursive pointers, await a separate nominal layout representation.
 
 `point.x` projects a named place from a stored record. With a checked reference, `p.x` uses the same checked dereference as `(*p).x`. Raw pointers still need explicit dereference. A field inherits its base's access permissions. Borrowing a field preserves its storage identity and projection. A field of an uninitialized record cannot be independently initialized. Copy and destruction recurse into fields. The current subset supports moving a whole record. Extracting an owning field by value requires future partial-move tracking. Cross-call records must have a supported abstract value. Owning and embedded-pointer transfers across calls remain outside this subset.
 
@@ -218,15 +218,15 @@ enum Event<T> {
 }
 
 impl<T> Event<T>::Quit {
-    export fn is_terminal(&self) -> bool { true }
+    pub fn is_terminal(&self) -> bool { true }
 }
 
 impl<T> Event<T>::Data {
-    export fn inner(self) -> T { self.0 }
+    pub fn inner(self) -> T { self.0 }
 }
 
 impl<T> Event<T>::Move {
-    export fn x(&self) -> f32 { self.x }
+    pub fn x(&self) -> f32 { self.x }
 }
 ```
 
@@ -276,7 +276,7 @@ Raw pointer creation from typed storage preserves tracked identity, bounds and a
 - `&place` requires tracked live initialized storage and creates read-only access. `&mut place` also requires a writable place. `*p` accesses the pointee. `*owner` accesses the value held by a scalar heap owner. Multiple pointers can name a place, including multiple writable pointers. Every read and write must satisfy the applicable lifetime, initialization, bounds and permission rules.
 - `~owner` consumes a named local owner and destroys its owned contents and storage. Scope exit destroys remaining owners in reverse local declaration order. A move or early destruction leaves no cleanup obligation for that value at its former place. Return evaluates its operand before ending local lifetimes. Assignments currently require a copyable destination type.
 - Ending a local's lifetime invalidates pointers into that local. Destroying heap storage invalidates all derived pointers and views. `array.push@(value)` appends to a named mutable heap array and always relocates its backing storage in this frontend's semantics. Existing pointers and views into that backing storage retain its old identity and fail verification if accessed. A new borrow can address the new backing storage.
-- A supported read-only call checks the argument's provenance, lifetime and initialization. A writable call permits one writable Copy reference or two supported Copy slices with a full-extent `Disjoint` precondition. A single writable reference may target a supported scalar Copy value, a record of those values, an inline array or a slice. Its callee must already have a completed proof. Existing caller aliases can remain live across the call. The interface grants access only to initialized storage and preserves the backing identity and length. A verified write-free summary preserves stored facts. A verified simple integer update computes the new caller value. Other writes conservatively discard affected facts. Writable bodies still check their own postconditions. Importing writable postconditions at the call site, retaining or returning pointers and callee-side relocation of borrowed storage need further effect rules. Completed verified calls can move supported pointer-free `@T` values, including nested owners. Arguments that transfer an owner cannot share an interface with borrowed-pointer inputs. An old caller alias to a transferred owner becomes unusable. A returned owner supplies fresh tracked authority and initialized storage. The checker imports its shape and, for scalar payloads, verified joined integer or Boolean facts. Other contents use conservative abstractions. Growable array owners and aggregates with embedded owners remain outside the call-transfer subset.
+- A supported read-only call checks the argument's provenance, lifetime and initialization. A writable call permits one writable Copy reference, two supported Copy slices with a full-extent `Disjoint` precondition, or a read-only and writable Copy pair with a verified [exact alias requirement](CONTRACTS.md#memory-predicates). A single writable reference may target a supported scalar Copy value, a record of those values, an inline array or a slice. Its callee must already have a completed proof. Existing caller aliases can remain live across the call. The interface grants access only to initialized storage and preserves the backing identity and length. A verified write-free summary preserves stored facts. A verified simple integer update computes the new caller value. Other writes conservatively discard affected facts. Writable bodies still check their own postconditions. Importing writable postconditions at the call site, retaining or returning pointers and callee-side relocation of borrowed storage need further effect rules. Completed verified calls can move supported pointer-free `@T` values, including nested owners. Arguments that transfer an owner cannot share an interface with borrowed-pointer inputs. An old caller alias to a transferred owner becomes unusable. A returned owner supplies fresh tracked authority and initialized storage. The checker imports its shape and, for scalar payloads, verified joined integer or Boolean facts. Other contents use conservative abstractions. Growable array owners and aggregates with embedded owners remain outside the call-transfer subset.
 
 ### Allocation effects
 
@@ -322,7 +322,7 @@ For a nominal cursor source, `for item in source` evaluates the source once and 
 
 `use C "file.c";` adds a C translation unit. `use C "file.h";` includes the header in the declaring module's generated C unit and introduces its supported types, constants and declaration-only prototypes into that Hue module. `trusted C { ... }` adds module-scope C, and `trusted C(captures) -> Type` embeds a C expression implementation. Omit `-> Type` for a statement block. `trusted ffi fn` declares a linked symbol with an explicit trust boundary. Hue compares a matching imported prototype against the explicit declaration, proves each reached boundary's `req`, and checks that the audited `effects: [...]` metadata is compatible with the caller's authority and state. Any use of a foreign guarantee is conditional on the C implementation honoring the boundary. Native foreign calls are unavailable during compile-time evaluation.
 
-`ffi fn` introduces a native interface. A declaration ending in `;` imports a symbol and requires reviewed trust before a reached call. A definition has a verified Hue body. `ffi export fn` publishes a definition under its native linker name. A leading `pkg` or `export` controls Hue visibility. A per-function `symbol: "name"` selects a linker name independently of its calling convention. A `trusted ffi export fn` attaches an explicit whole-object raw memory contract to the native entry. Hue checks the body under the contract and checks its requirements at ordinary Hue calls. Native callers must establish the requirements and avoid conflicting concurrent access.
+`ffi fn` introduces a native interface. A declaration ending in `;` imports a symbol and requires reviewed trust before a reached call. A definition has a verified Hue body. `ffi export fn` publishes a definition under its native linker name. A leading `pkg` or `pub` controls Hue visibility. A per-function `symbol: "name"` selects a linker name independently of its calling convention. A `trusted ffi export fn` attaches an explicit whole-object raw memory contract to the native entry. Hue checks the body under the contract and checks its requirements at ordinary Hue calls. Native callers must establish the requirements and avoid conflicting concurrent access.
 
 `ffi { ... }` groups imports. `ffi from "name.dll" { ... }` selects a library, and `abi: System;` supplies an optional group default. Functions can instead supply `abi: C` or `abi: System` after their signatures and before contract clauses. The default is the target C ABI. Project link directives select native libraries separately from ABI. `#layout[C]` or `#abi[C]` gives a struct the selected C field layout. Raw foreign pointers, checked C strings and verified Hue references remain distinct types. `syscall` is reserved for a future direct kernel-call interface. The [native interoperability specification](FFI.md) defines the supported profiles, proof obligations and exposed assumptions.
 
@@ -554,7 +554,7 @@ Hue has no orphan rule. A package can implement a public trait from one package 
 
 `&Trait` carries a borrowed concrete value and the implementation selected by the constructing scope. Arrays `[&Trait; N]` and `@[&Trait]` can mix these descriptors and supply a read-only slice `&[&Trait]`. A bare `Trait` captures a supported inline Copy payload in a move-only slot. Its supported positions are local bindings, plain Hue function parameters and results, and local `[Trait; N]` and `@[Trait]` elements. A local `@Trait` moves ownership from an existing concrete heap owner without allocating again. It can also be stored in `@[@Trait]`. Borrow its payload with `&*owner`. Iteration over an owning trait array borrows each element in index order. The executable subset proves each captured read-only method against its trait contract. Supported requirements describe scalar arguments. Supported guarantees describe those values and the result. Concrete families can use a statically dispatched `&[T]` with a supported bound. [Trait value and collection rules](TRAIT_COLLECTIONS.md)
 
-Plain `impl` retains build-wide coherence. Write `export impl Trait for Type` to provide an exported implementation owned by its declaring module. Different modules can export competing implementations. A module can declare one implementation for a resolved trait application and receiver within its scope. Exporting requires a public trait. Imports, re-exports and aliases preserve the implementation's defining identity.
+Plain `impl` retains build-wide coherence. Write `pub impl Trait for Type` to provide an exported implementation owned by its declaring module. Different modules can export competing implementations. A module can declare one implementation for a resolved trait application and receiver within its scope. Exporting requires a public trait. Imports, re-exports and aliases preserve the implementation's defining identity.
 
 ```hue
 use adapter_a::lib as A;
@@ -625,7 +625,7 @@ fn read_at(items: &[i32], i: usize) -> i32
     items[i]
 }
 
-export fn get(items: &[i32], i: usize) -> Option<i32> {
+pub fn get(items: &[i32], i: usize) -> Option<i32> {
     if i < items.len() {
         #assert[i < items.len()];
         return read_at(items, i);

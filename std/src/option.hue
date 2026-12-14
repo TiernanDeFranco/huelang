@@ -17,7 +17,7 @@
 ///     result
 /// }
 /// ```
-export fn or_i32(value: Option<i32>, fallback: i32) -> i32 {
+pub fn or_i32(value: Option<i32>, fallback: i32) -> i32 {
     value ?? fallback
 }
 
@@ -29,6 +29,6 @@ export fn or_i32(value: Option<i32>, fallback: i32) -> i32 {
 ///     some.inner()
 /// }
 /// ```
-export fn is_some_i32(value: Option<i32>) -> bool {
+pub fn is_some_i32(value: Option<i32>) -> bool {
     value != None
 }

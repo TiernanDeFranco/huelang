@@ -95,6 +95,7 @@ impl State {
     }
 
     fn change_static(&mut self, root: usize, mut value: Value, span: Span) {
+        self.forget_instances(&super::Place::root(root));
         self.track_number(span, &mut value);
         self.roots[root].contents = Contents::Live(value);
         self.roots[root].last_write = Some(span);
@@ -290,6 +291,7 @@ impl Checker<'_> {
                     Value::Int(operand),
                     &definition.ty,
                     span,
+                    None,
                 )
                 .ok()
             }

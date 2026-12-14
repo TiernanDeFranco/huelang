@@ -34,6 +34,7 @@ fn optional(value: Value, maybe: bool) -> Value {
 fn pointer(root: usize, span: Span) -> Value {
     Value::Pointer(Pointer {
         place: Place::root(root),
+        instance: None,
         mutable: false,
         created: span,
     })

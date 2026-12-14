@@ -620,7 +620,7 @@ fn generate_soa(
     let visibility = |visibility| match visibility {
         Visibility::Private => "",
         Visibility::Package => "pkg ",
-        Visibility::Export => "export ",
+        Visibility::Export => "pub ",
     };
     let mut output = empty_expansion();
     let contents = &mut output.text;
@@ -1044,7 +1044,7 @@ impl Eval<'_> {
         let mut output = empty_expansion();
         writeln!(
             output.text,
-            "export fn {}(value: self::{}, out: &mut [i32]) -> std::result::WriteResult\n{{",
+            "pub fn {}(value: self::{}, out: &mut [i32]) -> std::result::WriteResult\n{{",
             self.ident, self.record_name
         )
         .unwrap();

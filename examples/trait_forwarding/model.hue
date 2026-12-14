@@ -1,4 +1,4 @@
-export trait Score {
-    export fn score(&self, first: i8, second: i8) -> i8;
+pub trait Score {
+    pub fn score(&self, first: i8, second: i8) -> i8;
 }
-export struct Tile { export value: i8 }
+pub struct Tile { pub value: i8 }

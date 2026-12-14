@@ -112,13 +112,13 @@ fn documents_public_proof_declarations_and_verified_guarantees() {
         &path,
         r#"
 /// Capacity of the item model.
-export spec fn MaxCount() -> i32 = 99;
+pub spec fn MaxCount() -> i32 = 99;
 
 /// Counts accepted by the model.
-export contract ValidCount(n: i32) { 0 < n && n <= MaxCount() }
+pub contract ValidCount(n: i32) { 0 < n && n <= MaxCount() }
 
 /// A reusable bound on an accepted count.
-export contract CountCap(n: i32)
+pub contract CountCap(n: i32)
     req: [ValidCount(n)]
     ens: [n <= MaxCount()]
 {
@@ -144,14 +144,14 @@ export contract CountCap(n: i32)
 
     let model = find("pkg::proofs::MaxCount");
     assert_eq!(model["kind"], "specification function");
-    assert_eq!(model["signature"], "export spec fn MaxCount() -> i32 = 99;");
+    assert_eq!(model["signature"], "pub spec fn MaxCount() -> i32 = 99;");
     assert!(model["verified"].is_null());
 
     let predicate = find("pkg::proofs::ValidCount");
     assert_eq!(predicate["kind"], "contract");
     assert_eq!(
         predicate["signature"],
-        "export contract ValidCount(n: i32) { 0 < n && n <= MaxCount() }"
+        "pub contract ValidCount(n: i32) { 0 < n && n <= MaxCount() }"
     );
     assert!(predicate["verified"].is_null());
 
@@ -274,7 +274,7 @@ fn expected_failure_requires_the_right_reason_and_location() {
         for line in body.lines() {
             source.push_str(&format!("/// {line}\n"));
         }
-        source.push_str("/// ```\nexport fn documented() {}\n");
+        source.push_str("/// ```\npub fn documented() {}\n");
         fs::write(&path, source).unwrap();
         let (ok, result) = doc(&path, true);
         assert_eq!(ok, passes, "{fence}: {result:#}");
@@ -305,16 +305,16 @@ fn doc_assertions_fail_with_their_own_obligation_and_original_origin() {
 //! An example package.
 
 /// A direct source doc.
-export fn published() -> i32 { 7 }
+pub fn published() -> i32 { 7 }
 
 /// This doc is separated by a blank line.
 
-export fn unrelated() {}
+pub fn unrelated() {}
 
 use visibility;
 
 /* /// This looks like a doc comment. */
-export fn ordinary() {}
+pub fn ordinary() {}
 
 /// Demonstrates a rejected example.
 /// ```hue,check
@@ -322,7 +322,7 @@ export fn ordinary() {}
 ///     [#assert: { 1 == 2 }]
 /// }
 /// ```
-export fn invalid_example() {}
+pub fn invalid_example() {}
 "#,
     )
     .unwrap();

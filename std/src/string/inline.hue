@@ -5,12 +5,12 @@
 /// When the result supplies the capacity, use `InlineString::from(text)` or
 /// `InlineString::from_bytes(bytes)`. Construction returns `None` on overflow
 /// or invalid UTF-8. `as_string()` borrows the initialized bytes.
-export struct InlineString<; N> {}
+pub struct InlineString<; N> {}
 
 /// Up to 32 bytes in place. Use inline_string_32 for checked bytes
 /// or inline_string_32_from for a string view. Both fail on overflow.
 #inline_string[inline_string_32]
-export struct InlineString32 {
+pub struct InlineString32 {
     bytes: [u8; 32],
     used: usize,
 }

@@ -374,11 +374,7 @@ fn library_analysis_rejects_unpublishable_contracts_and_incompatible_commands() 
             "HUE-N003",
             "unsupported ens",
         ),
-        (
-            "export fn b(a:i32) -> i32 { a }",
-            "HUE-N003",
-            "ffi export fn",
-        ),
+        ("pub fn b(a:i32) -> i32 { a }", "HUE-N003", "ffi export fn"),
     ] {
         fs::write(dir.0.join("lib.hue"), source).unwrap();
         let report = dir.analyze("check", &["--library"], false);

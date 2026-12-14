@@ -13,23 +13,23 @@
 ///     None
 /// }
 /// ```
-export enum Result<T, E> {
+pub enum Result<T, E> {
     Ok(T),
     Err(E),
 }
 
 impl<T, E> Result<T, E>::Ok {
-    export fn inner(self) -> T { self.0 }
+    pub fn inner(self) -> T { self.0 }
 }
 
 impl<T, E> Result<T, E>::Err {
-    export fn into_error(self) -> E { self.0 }
+    pub fn into_error(self) -> E { self.0 }
 }
 
 /// The output buffer was too small for the complete write.
-export struct BufferTooSmall {
-    export needed: usize,
-    export actual: usize,
+pub struct BufferTooSmall {
+    pub needed: usize,
+    pub actual: usize,
 }
 
 /// A completed write or a buffer-capacity error. The result is inline and
@@ -53,25 +53,25 @@ export struct BufferTooSmall {
 ///     written_count(written(4)) ?? 0
 /// }
 /// ```
-export enum WriteResult {
+pub enum WriteResult {
     pkg Written(usize),
     pkg TooSmall(BufferTooSmall),
 }
 
 /// Report a successful write of the given number of elements.
-export fn written(count: usize) -> WriteResult {
+pub fn written(count: usize) -> WriteResult {
     WriteResult::Written(count)
 }
 
 /// Report that the required element count exceeds the available capacity.
-export fn buffer_too_small(needed: usize, actual: usize) -> WriteResult
+pub fn buffer_too_small(needed: usize, actual: usize) -> WriteResult
     req: [actual < needed]
 {
     WriteResult::TooSmall(BufferTooSmall { needed: needed, actual: actual })
 }
 
 /// Read the successful element count, or return None after a failed write.
-export fn written_count(outcome: WriteResult) -> Option<usize> {
+pub fn written_count(outcome: WriteResult) -> Option<usize> {
     match outcome {
         WriteResult::Written(count) => count,
         WriteResult::TooSmall(_) => None,
@@ -79,7 +79,7 @@ export fn written_count(outcome: WriteResult) -> Option<usize> {
 }
 
 /// Read the capacity error, or return None after a successful write.
-export fn buffer_error(outcome: WriteResult) -> Option<BufferTooSmall> {
+pub fn buffer_error(outcome: WriteResult) -> Option<BufferTooSmall> {
     match outcome {
         WriteResult::Written(_) => None,
         WriteResult::TooSmall(error) => error,

@@ -38,18 +38,70 @@ The last command also runs the native matrix. On Windows, point
 `HUE_TEST_PORTABLE_CLI` at a freshly built packaged Hue executable with its
 native tools. Use the same source revision as the Cargo tests.
 The [main test index](../../tests/memory_relationships.rs) and
-[scoped tests](../../tests/worker_relationships.rs) cover **35 positive
-programs**, including reusable examples elsewhere in this tree. They pin 47
+[scoped tests](../../tests/worker_relationships.rs) cover **36 positive
+programs**, including reusable examples elsewhere in this tree. They pin 48
 `#assert_fail` blocks to a diagnostic, operation and explanation, compare
 clean and incremental checks after edits, and mutate two dependency bodies
 in a scratch package. Expected failures are never executed. A check that
 fails for a different reason is not a passing regression.
 
-Of the positives, 29 checked programs and five programs with trusted native
-adapters are in the native matrix (34 programs on two backends). One more
+Of the positives, 30 checked programs and five programs with trusted native
+adapters are in the native matrix (35 programs on two backends). One more
 is checker-only. A native success checks that program's observable results,
 not every possible input. Zero assumptions about allocation success are
 needed by this catalog.
+
+## Does this state belong to this instance?
+
+[Two scripts](script_state.hue) have the same type and start with equal
+ticks. Their state fields occupy distinct storage. The generated glue
+requires a reference to the selected field's current instance.
+
+```hue
+fn dispatch(script: &Script, state: &mut State)
+    req: [SameInstance(&(*script).state, state)]
+{ tick(script, state); }
+```
+
+The same contract on `tick` accepts the forwarded pair. Writing
+`(*state).ticks = 8` changes the value seen through `script`. The
+checker tracks the write through the writable argument and invalidates
+stale caller facts there. Only A's ticks change in the executable.
+
+| Call or edit | Checker result |
+| --- | --- |
+| `dispatch(&a, &mut a.state)` | Pass |
+| `let saved = &a.state;` followed by a ticks update and `read(&a, saved)` | Pass |
+| `read(&a, &b.state)` | HUE-M009, [crossed call](identities_fail.hue#L71) |
+| `let copy = a.state; read(&a, &copy)` | HUE-M009, different storage |
+| Replace `a` or `a.state` and pass `saved` | HUE-M009, missing current instance proof |
+| Borrow `&a.state` again after replacement | Pass |
+
+Use `SamePlace` for a storage-only interface. A saved reference can still
+point to that place after a whole assignment. `SameInstance` also requires
+evidence that the object there has survived since the reference was taken.
+Neither predicate adds a runtime tag or changes access rights.
+The [paired tests](../../tests/memory_relationships.rs) also cover the
+older single-object `!Disjoint` idiom, reborrows and replacement in a helper.
+
+### Open case
+
+Forwarding currently requires a whole reference parameter on at least one
+side. This wrapper still reports HUE-M009 at `get`.
+
+```hue
+struct Item { count: i32 }
+struct Boxed { item: Item }
+fn get(a: &Item, b: &Item) -> i32 req: [SamePlace(a, b)] { (*b).count }
+fn forward(a: &Boxed, b: &Boxed) -> i32
+    req: [SamePlace(&(*a).item, &(*b).item)]
+{ get(&(*a).item, &(*b).item) }
+```
+
+Supporting two projected paths needs a relation between subobjects.
+A general solution would track equal paths and translate reads and writes
+within their matching suffixes. Equating both parent objects would give
+unjustified facts about their other fields.
 
 ## Read the examples as pairs
 

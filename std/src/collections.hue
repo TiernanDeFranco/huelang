@@ -1,5 +1,5 @@
 // Placeholder declaration. Map layout and allocation are not lowered.
-export struct Map<K, V> {}
+pub struct Map<K, V> {}
 
 /// Growable hash table with owned UTF-8 keys. Values can be compact scalars
 /// or unit enums, @String, or a boxed self-contained Copy value. Construct
@@ -15,7 +15,7 @@ export struct Map<K, V> {}
 /// key releases its old value and needs no allocation. A successful write,
 /// transfer through a call, or destruction invalidates earlier map views.
 /// Check insertion directly in a branch to keep views on the failure path.
-export struct HashMap<V> {}
+pub struct HashMap<V> {}
 
 
 
@@ -39,7 +39,7 @@ export struct HashMap<V> {}
 ///     #assert[objects.get(key) == None];
 /// }
 /// ```
-export struct SlotMap<T; N> {}
+pub struct SlotMap<T; N> {}
 
 /// Copyable key issued by SlotMap. A key never grants pointer access.
-export struct SlotKey {}
+pub struct SlotKey {}

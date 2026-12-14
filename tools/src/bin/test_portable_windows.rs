@@ -87,10 +87,10 @@ app = { path = ".", source_root = "src", entry = "src/cli/main.hue", deps = ["va
 values = "deps/values"
 "#,
         )?;
-        fs::write(dependency.join("lib.hue"), "export use numbers::ANSWER;\n")?;
+        fs::write(dependency.join("lib.hue"), "pub use numbers::ANSWER;\n")?;
         fs::write(
             dependency.join("numbers.hue"),
-            "export const ANSWER: i32 = 42;\n",
+            "pub const ANSWER: i32 = 42;\n",
         )?;
         fs::write(
             project.join("src/expectation.hue"),
@@ -231,7 +231,7 @@ fn main() -> i32 {
         )?)?;
         if !bindings["source"]
             .as_str()
-            .is_some_and(|s| s.contains("export ffi @fn read_count("))
+            .is_some_and(|s| s.contains("pub ffi @fn read_count("))
         {
             return Err("Portable bindgen did not produce the expected FFI declaration".into());
         }

@@ -6,8 +6,8 @@
 /// Constructors that can allocate return `Option<@String>`.
 /// `.try_append@(text)` returns false on refusal and preserves the old contents.
 /// `.as_string()` borrows the initialized bytes in place.
-export struct String {}
+pub struct String {}
 
-export fn len_bytes(text: &str) -> usize {
+pub fn len_bytes(text: &str) -> usize {
     text.len()
 }

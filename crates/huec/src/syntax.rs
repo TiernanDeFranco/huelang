@@ -98,7 +98,7 @@ contextual_words! {
     Is => "is",
     Link => "link",
     Pkg => "pkg",
-    Reexport => "reexport",
+    Pub => "pub",
     Req => "req",
     Serialize => "serialize",
     Spec => "spec",
@@ -784,7 +784,6 @@ pub enum ItemKind {
         alias: Option<String>,
     },
     UseGroup(Vec<Item>),
-    Reexport(String),
     UseImpl {
         trait_ty: Type,
         target: Type,
@@ -1957,8 +1956,7 @@ impl Parser<'_> {
                 self.contract_start()
                     || self.spec_start()
                     || self.async_start()
-                    || self.next_name_is(0, Word::Reexport) && self.next(1) == Some(Ident)
-                    || (self.next_name_is(0, Word::Pkg) || self.next_name_is(0, Word::Export))
+                    || (self.next_name_is(0, Word::Pkg) || self.next_name_is(0, Word::Pub))
                         && self.next(1).is_some_and(|kind| {
                             matches!(kind, Fn | At | Struct | Use | Trait | Impl | Macro | Ident)
                         })
@@ -2406,19 +2404,6 @@ impl Parser<'_> {
                 self.expect(Semi, "`;` after C import")?;
                 ItemKind::CImport { path, span }
             }
-            Ident if self.next_name_is(0, Word::Reexport) => {
-                if !visibility.is_private() || !attributes.is_empty() {
-                    self.error(
-                        start,
-                        "`reexport` already exports the name and takes no modifiers or attributes",
-                    );
-                    return Err(());
-                }
-                self.bump_as(HighlightKind::Keyword);
-                let name = self.name()?;
-                self.expect(Semi, "`;` after the imported name")?;
-                ItemKind::Reexport(name)
-            }
             Use => {
                 self.bump();
                 let mut imports = Vec::new();
@@ -2459,7 +2444,7 @@ impl Parser<'_> {
     }
 
     fn visibility(&mut self) -> Visibility {
-        if self.next_name_is(0, Word::Export) {
+        if self.next_name_is(0, Word::Pub) {
             self.bump_as(HighlightKind::Modifier);
             Visibility::Export
         } else if self.next_name_is(0, Word::Pkg)
@@ -3023,7 +3008,7 @@ impl Parser<'_> {
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                let modifier = p.next_name_is(0, Word::Pkg) || p.next_name_is(0, Word::Export);
+                let modifier = p.next_name_is(0, Word::Pkg) || p.next_name_is(0, Word::Pub);
                 let visibility = p.visibility();
                 let mut method = p.function(contracts, kind)?;
                 method.visibility = modifier.then_some(visibility);
@@ -4912,10 +4897,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn public_visibility_is_distinct_from_native_export() {
+        let (module, diagnostics) = parse(
+            0,
+            "pub struct Vec3 { pub x: f32, pkg y: f32, z: f32 }
+            pub use math::Vec3 as Vector;
+            pub ffi export fn entry() {}
+            ffi fn callback() {}",
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+        assert_eq!(module.items.len(), 4);
+        assert_eq!(module.items[0].visibility, Visibility::Export);
+        assert_eq!(module.items[1].visibility, Visibility::Export);
+        assert_eq!(module.items[2].visibility, Visibility::Export);
+        assert_eq!(module.items[3].visibility, Visibility::Private);
+
+        for obsolete in [
+            "export fn old() {}",
+            "export use math::Vec3;",
+            "pub struct V { export x: f32 }",
+            "use math::Vec3; reexport Vec3;",
+        ] {
+            let (_, diagnostics) = parse(0, obsolete);
+            assert!(!diagnostics.is_empty(), "accepted {obsolete}");
+        }
+    }
+
+    #[test]
     fn parses_async_functions_await_precedence_and_proof_clauses() {
         let source = r#"
             [#requires: { delay > 0 }]
-            export async @fn compute(delay: u64) -> i32
+            pub async @fn compute(delay: u64) -> i32
                 inv: [delay > 0]
                 inv cancel: [delay < 10, delay != 7]
                 ens: [result > 0]
@@ -5370,7 +5382,7 @@ mod tests {
             use std::ffi::CInt;
             ffi {
                 [#trust: { scalar_noalloc }]
-                export fn sample() -> CInt;
+                pub fn sample() -> CInt;
             }
             struct ffi { value: CInt }
             fn make_sample() -> ffi { ffi { value: 1 } }
@@ -5404,7 +5416,7 @@ mod tests {
     #[test]
     fn parses_standalone_ffi_declarations_with_visibility_effect_and_trust() {
         let source = r"
-            export ffi @fn imported() -> i32;
+            pub ffi @fn imported() -> i32;
             [#trust: { scalar_noalloc }]
             ffi fn checked() -> i32;
         ";
@@ -5449,7 +5461,7 @@ mod tests {
                 fn as_c() abi: C;
             }
             ffi fn callback() {}
-            export ffi export fn on_ready() abi: System symbol: "ready" {}
+            pub ffi export fn on_ready() abi: System symbol: "ready" {}
         "#;
         let (module, diagnostics) = parse(0, source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -5511,7 +5523,7 @@ mod tests {
             "ffi fn duplicate() symbol: \"s\" symbol: \"t\";",
             "ffi fn untrusted() effects: [];",
             "extern fn obsolete();",
-            "pub fn obsolete() {}",
+            "export fn obsolete() {}",
             "mod obsolete;",
             "mod obsolete { fn helper() {} }",
             "syscall fn write();",
@@ -5636,7 +5648,7 @@ mod tests {
     #[test]
     fn parses_declarative_macros_and_staged_invocation_token_trees() {
         let text = r#"
-            export macro query {
+            pub macro query {
                 ($a: type) => { Query::<$a>::new() }
                 ($a: type, $b: type) => { Query::<($a, $b)>::new() }
                 ($(($a: type)),*) => { $(#nested($a)),* }
@@ -5707,14 +5719,14 @@ mod tests {
     fn parses_macro_function_quotes_attributes_and_structs() {
         let text = r#"
             use std::syntax::*;
-            export macro fn query(types: ...TypeSyntax) -> ExprSyntax {
+            pub macro fn query(types: ...TypeSyntax) -> ExprSyntax {
                 let tuple = TypeSyntax::tuple(types);
                 return quote { Query::<$(tuple)>::new() };
             }
             [#Identifiable]
             [#script: { game::player }]
             [#derive: { Copy, Clone }]
-            export struct Player { export health: i32, }
+            pub struct Player { pub health: i32, }
         "#;
         let (module, diagnostics) = parse(0, text);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -5755,7 +5767,7 @@ mod tests {
         let text = r#"
             struct Player {
                 [#serialize: { rename("life\u{2D}total") }]
-                export health: i32,
+                pub health: i32,
                 [#serialize: { skip }]
                 scratch: bool,
                 [#serialize: { rename("") }]
@@ -5771,10 +5783,7 @@ mod tests {
         let [health, scratch, empty, gold] = record.fields.as_slice() else {
             panic!("expected four fields")
         };
-        assert_eq!(
-            &text[health.span.start..health.span.end],
-            "export health: i32"
-        );
+        assert_eq!(&text[health.span.start..health.span.end], "pub health: i32");
         assert!(matches!(
             &health.serialization,
             Some(FieldSerialization::Rename { name, span })
@@ -5976,7 +5985,7 @@ mod tests {
     fn parser_rejects_unsafe_forms_and_accepts_the_word_as_an_identifier() {
         for source in [
             "unsafe fn f() {}",
-            "export unsafe fn f() {}",
+            "pub unsafe fn f() {}",
             "ffi unsafe fn f();",
             "fn f() -> i32 { unsafe { 2 } }",
         ] {
@@ -5992,7 +6001,7 @@ mod tests {
 
     #[test]
     fn parser_handles_exported_functions_and_assertions() {
-        let source = "[#requires: { i < 2 }] export fn f(i: usize) { [#assert: { i < 2 }] [#assert: { i != 3 }] } fn g() {}";
+        let source = "[#requires: { i < 2 }] pub fn f(i: usize) { [#assert: { i < 2 }] [#assert: { i != 3 }] } fn g() {}";
         let (module, diagnostics) = parse(2, source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(module.items[0].visibility.is_exported());
@@ -6022,7 +6031,7 @@ mod tests {
 
     #[test]
     fn parser_handles_imports_contracts_and_nested_options() {
-        let source = "[#requires: { i < items.len() }] [#ensures: { true }] export fn f(items: &[i32], i: usize) -> Option<i32> { let x: Option<Option<i32>>=None; items[i] } use utilities::f as get;";
+        let source = "[#requires: { i < items.len() }] [#ensures: { true }] pub fn f(items: &[i32], i: usize) -> Option<i32> { let x: Option<Option<i32>>=None; items[i] } use utilities::f as get;";
         let (module, diagnostics) = parse(0, source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let ItemKind::Function(function) = &module.items[0].kind else {
@@ -6145,7 +6154,7 @@ mod tests {
     #[test]
     fn parser_handles_named_contracts_and_clause_lists() {
         let source = r#"
-            export contract Fits<T>(items: &[T], i: usize) { i < items.len() }
+            pub contract Fits<T>(items: &[T], i: usize) { i < items.len() }
             contract Active(flag: bool) { flag }
 
             [#requires: { true }]
@@ -6229,7 +6238,7 @@ mod tests {
     #[test]
     fn parser_shares_function_syntax_for_predicates_lemmas_and_specifications() {
         let source = r#"
-            export contract Positive(n: i32) { n > 0 }
+            pub contract Positive(n: i32) { n > 0 }
             spec fn max_count() -> i32 = 99;
             contract VerifyLimit(n: i32)
                 req: [Positive(n), n <= max_count()]
@@ -6406,7 +6415,7 @@ mod tests {
     #[test]
     fn parser_handles_trait_contracts_and_storage_types() {
         let source = r#"
-            export trait Collection<T> {
+            pub trait Collection<T> {
                 fn len(&self) -> usize;
 
                 [#requires: { i < self.len() }]
@@ -6474,16 +6483,16 @@ mod tests {
             }
 
             impl<T> Event<T>::Quit {
-                export fn is_terminal(&self) -> bool { true }
+                pub fn is_terminal(&self) -> bool { true }
             }
 
             impl<T> Event<T>::Data {
-                export fn inner(self) -> T { self.0 }
+                pub fn inner(self) -> T { self.0 }
                 fn set(&mut self, value: T) { self.0 = value; }
             }
 
             impl<T> Event<T>::Move {
-                export fn x(&self) -> f32 { self.x }
+                pub fn x(&self) -> f32 { self.x }
             }
 
             impl Event<i32> {
@@ -6595,7 +6604,7 @@ mod tests {
     #[test]
     fn parser_handles_exported_implementations_and_local_selections() {
         let source = r#"
-            export impl protocol::ReadAs<i32> for model::Foo {
+            pub impl protocol::ReadAs<i32> for model::Foo {
                 fn read(self: &model::Foo) -> i32 { 1 }
             }
             use adapter_a as A;
@@ -6627,7 +6636,7 @@ mod tests {
             !plain_impl.visibility.is_exported() && matches!(&plain_impl.kind, ItemKind::Impl(_))
         );
 
-        let (_, diagnostics) = parse(0, "export use impl A::ReadAs<i32> for model::Foo;");
+        let (_, diagnostics) = parse(0, "pub use impl A::ReadAs<i32> for model::Foo;");
         assert!(diagnostics.iter().any(|diagnostic| {
             diagnostic
                 .message

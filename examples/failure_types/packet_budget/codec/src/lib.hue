@@ -1,3 +1,3 @@
-export fn frame_checksum(sequence: u8, payload: u8) -> u16 {
+pub fn frame_checksum(sequence: u8, payload: u8) -> u16 {
     u16(sequence) + u16(payload) + 1
 }

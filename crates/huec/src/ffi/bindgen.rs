@@ -565,7 +565,7 @@ fn function_parts(signature: &str) -> Result<(&str, &str), String> {
 
 fn record(decl: &Value, types: &Types<'_>) -> Result<String, String> {
     let name = checked_type_name(decl["name"].as_str().unwrap_or(""))?;
-    let mut code = format!("#abi[C]\nexport struct {name} {{\n");
+    let mut code = format!("#abi[C]\npub struct {name} {{\n");
     let mut fields = 0;
     for member in children(decl) {
         if member["kind"] != "FieldDecl" || member["isBitfield"] == true {
@@ -586,7 +586,7 @@ fn record(decl: &Value, types: &Types<'_>) -> Result<String, String> {
         {
             return Err("recursive C struct layout requires manual binding".into());
         }
-        writeln!(code, "    export {field}: {ty},").unwrap();
+        writeln!(code, "    pub {field}: {ty},").unwrap();
         fields += 1;
     }
     if fields == 0 {
@@ -654,10 +654,7 @@ fn render(decl: &Value, types: &Types<'_>) -> Result<Option<(BindingKind, String
             };
             (
                 BindingKind::Function,
-                format!(
-                    "export ffi @fn {name}({}){result};\n",
-                    parameters.join(", ")
-                ),
+                format!("pub ffi @fn {name}({}){result};\n", parameters.join(", ")),
             )
         }
         "TypedefDecl" => {
@@ -1058,7 +1055,7 @@ mod tests {
             assert_eq!(output.declarations[1].source, word);
             assert_eq!(
                 output.declarations[2].source,
-                format!("export ffi @fn width(arg0: ^Grid) -> {word};\n")
+                format!("pub ffi @fn width(arg0: ^Grid) -> {word};\n")
             );
             assert_eq!(
                 (output.declarations[2].line, output.declarations[2].column),
@@ -1104,7 +1101,7 @@ mod tests {
         let rejected: Vec<_> = output.diagnostics.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
             output.declarations[3].source,
-            "export ffi @fn cb(arg0: fn(^mut i32) -> i32) -> i32;\n"
+            "pub ffi @fn cb(arg0: fn(^mut i32) -> i32) -> i32;\n"
         );
         assert_eq!(rejected, ["UnknownLayout", "alternate", "WRAPPED"]);
         assert!(
@@ -1139,7 +1136,7 @@ mod tests {
         assert_eq!(output.declarations[2].source, "fn(i8, f64) -> i32");
         assert_eq!(
             output.declarations[3].source,
-            "export ffi @fn apply(arg0: fn(i8, f64) -> i32, arg1: f32, arg2: fn()) -> i32;\n"
+            "pub ffi @fn apply(arg0: fn(i8, f64) -> i32, arg1: f32, arg2: fn()) -> i32;\n"
         );
     }
 
@@ -1187,11 +1184,11 @@ mod tests {
         assert_eq!(output.declarations[2].source, "^mut Image");
         assert_eq!(
             output.declarations[4].source,
-            "export ffi @fn create() -> ^mut Image;\n"
+            "pub ffi @fn create() -> ^mut Image;\n"
         );
         assert_eq!(
             output.declarations[5].source,
-            "export ffi @fn use_both(arg0: ^Image, arg1: ^mut Window) -> i32;\n"
+            "pub ffi @fn use_both(arg0: ^Image, arg1: ^mut Window) -> i32;\n"
         );
         assert_eq!(output.diagnostics.len(), 1);
         assert_eq!(output.diagnostics[0].name, "by_value");
@@ -1207,9 +1204,9 @@ mod tests {
         .unwrap();
         assert_eq!(standalone.declarations.len(), names.len());
         assert!(standalone.source.contains("with use C"));
-        assert!(standalone.source.contains("export ffi @fn unrelated"));
-        assert!(!standalone.source.contains("export ffi @fn create"));
-        assert!(!standalone.source.contains("export ffi @fn use_both"));
+        assert!(standalone.source.contains("pub ffi @fn unrelated"));
+        assert!(!standalone.source.contains("pub ffi @fn create"));
+        assert!(!standalone.source.contains("pub ffi @fn use_both"));
     }
 
     #[test]
@@ -1228,7 +1225,7 @@ mod tests {
         assert_eq!(output.declarations[0].line, 3);
         assert_eq!(
             output.declarations[1].source,
-            "export ffi @fn create() -> Image;\n"
+            "pub ffi @fn create() -> Image;\n"
         );
     }
 
@@ -1253,8 +1250,8 @@ mod tests {
         .unwrap();
         assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
         assert_eq!(output.declarations.len(), 4);
-        assert!(!output.source.contains("export struct"));
-        assert!(!output.source.contains("export ffi"));
+        assert!(!output.source.contains("pub struct"));
+        assert!(!output.source.contains("pub ffi"));
     }
 
     #[test]
@@ -1304,7 +1301,7 @@ mod tests {
         assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
         assert_eq!(
             output.declarations[0].source,
-            "export ffi @fn takes_long_arg(arg0: fn(i64) -> i32) -> i32;\n"
+            "pub ffi @fn takes_long_arg(arg0: fn(i64) -> i32) -> i32;\n"
         );
     }
 }

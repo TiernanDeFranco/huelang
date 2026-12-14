@@ -133,7 +133,7 @@ fn project(header: &str, contracts: Option<&Table>) -> Result<Bindings, String> 
             .map(|p| format!("{}: {}", p.name, p.ty))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut proto = format!("export trusted ffi fn {}({params})", function.symbol);
+        let mut proto = format!("pub trusted ffi fn {}({params})", function.symbol);
         if function.result != "void" {
             proto.push_str(" -> ");
             proto.push_str(&function.result);
@@ -165,7 +165,7 @@ mod tests {
         );
         let info = bindings(&h).unwrap();
         assert_eq!(info, bindings(&h.replace('\n', "\r\n")).unwrap());
-        assert!(info.source.contains("export trusted ffi fn add(x: i32, y: u8) -> i32 effects: [];\nexport trusted ffi fn mix(x: f32, yes: u8) -> f64 effects: [];\nexport trusted ffi fn reset() effects: [];"));
+        assert!(info.source.contains("pub trusted ffi fn add(x: i32, y: u8) -> i32 effects: [];\npub trusted ffi fn mix(x: f32, yes: u8) -> f64 effects: [];\npub trusted ffi fn reset() effects: [];"));
     }
     #[test]
     fn unsupported_shapes_do_not_generate_partial_or_injected_bindings() {
@@ -176,7 +176,7 @@ mod tests {
             "int32_t copy(int32_t * p);",
             "int32_t fn(void);",
             "int32_t get(int32_t n, int32_t n);",
-            "void bad(void); export fn demo(void);",
+            "void bad(void); pub fn demo(void);",
             "int32_t other();",
             "struct X { int32_t y; };",
             "int32_t f(int32_t x, ...);",

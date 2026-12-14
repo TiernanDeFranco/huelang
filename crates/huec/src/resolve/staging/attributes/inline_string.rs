@@ -47,10 +47,10 @@ pub(in crate::resolve) fn specialize_inline_strings(loader: &mut Loader<'_>) {
         let mut out = empty_expansion();
         writeln!(
             out.text,
-            "export struct {name} {{ bytes: [u8; {capacity}], used: usize }}"
+            "pub struct {name} {{ bytes: [u8; {capacity}], used: usize }}"
         )
         .unwrap();
-        write_implementation(&mut out, &name, capacity, &ctor, "export ");
+        write_implementation(&mut out, &name, capacity, &ctor, "pub ");
         install(
             loader,
             module,
@@ -139,7 +139,7 @@ pub(super) fn generate(
         )));
     }
     let access = match record.visibility {
-        Visibility::Export => "export ",
+        Visibility::Export => "pub ",
         Visibility::Package => "pkg ",
         Visibility::Private => "",
     };

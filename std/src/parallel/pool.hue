@@ -3,11 +3,11 @@
 
 use C "pool.c";
 use C "pool_kernels.c";
-export use super::handle::{hue_std_parallel_pool_close, pool_open, pool_close};
+pub use super::handle::{hue_std_parallel_pool_close, pool_open, pool_close};
 
 /// Map each input into the same index in the initialized output.
-export use hue_std_parallel_map_u64 as map_u64;
-export trusted ffi @fn hue_std_parallel_map_u64(
+pub use hue_std_parallel_map_u64 as map_u64;
+pub trusted ffi @fn hue_std_parallel_map_u64(
     pool: ^mut (), apply: fn(u64) -> u64, input: &[u64], output: &mut [u64]
 )
     req: [input.len() == output.len(), Disjoint(input, input.len(), output, output.len())]
@@ -15,16 +15,16 @@ export trusted ffi @fn hue_std_parallel_map_u64(
            Read(input), Write(output), Alloc, Dealloc];
 
 /// Map the range 0..output.len() into the initialized output.
-export use hue_std_parallel_map_indices_u64 as map_indices_u64;
-export trusted ffi @fn hue_std_parallel_map_indices_u64(
+pub use hue_std_parallel_map_indices_u64 as map_indices_u64;
+pub trusted ffi @fn hue_std_parallel_map_indices_u64(
     pool: ^mut (), apply: fn(u64) -> u64, output: &mut [u64]
 )
     effects: [BorrowHandle(pool, hue_std_parallel_pool_close), Spawn(apply),
            Write(output), Alloc, Dealloc];
 
 /// Map paired elements. Both inputs can share readable storage.
-export use hue_std_parallel_zip_u64 as zip_u64;
-export trusted ffi @fn hue_std_parallel_zip_u64(
+pub use hue_std_parallel_zip_u64 as zip_u64;
+pub trusted ffi @fn hue_std_parallel_zip_u64(
     pool: ^mut (), apply: fn(u64, u64) -> u64, left: &[u64], right: &[u64], output: &mut [u64]
 )
     req: [left.len() == output.len(), right.len() == output.len(),
@@ -38,8 +38,8 @@ export trusted ffi @fn hue_std_parallel_zip_u64(
 /// initialized output slot per input element and a nonempty count buffer.
 /// Each count slot allows one work block. Only the returned prefix contains
 /// the stable filtered result.
-export use hue_std_parallel_filter_u64 as filter_u64;
-export trusted ffi @fn hue_std_parallel_filter_u64(
+pub use hue_std_parallel_filter_u64 as filter_u64;
+pub trusted ffi @fn hue_std_parallel_filter_u64(
     pool: ^mut (), keep: fn(u64) -> u8, input: &[u64], counts: &mut [u64], output: &mut [u64]
 ) -> usize
     req: [counts.len() > 0, input.len() <= output.len(),
@@ -54,8 +54,8 @@ export trusted ffi @fn hue_std_parallel_filter_u64(
 /// from identity. Scratch length selects the block count, capped at input
 /// length. Use an associative operation and its identity for an ordinary
 /// reduction. Empty input returns identity.
-export use hue_std_parallel_reduce_u64 as reduce_u64;
-export trusted ffi @fn hue_std_parallel_reduce_u64(
+pub use hue_std_parallel_reduce_u64 as reduce_u64;
+pub trusted ffi @fn hue_std_parallel_reduce_u64(
     pool: ^mut (), combine: fn(u64, u64) -> u64, identity: u64,
     input: &[u64], scratch: &mut [u64]
 ) -> u64
@@ -66,8 +66,8 @@ export trusted ffi @fn hue_std_parallel_reduce_u64(
 /// Floating-point block reduction. Equal inputs and scratch lengths use the
 /// same grouping across worker counts. Different groupings can round
 /// differently, including compared with a single sequential fold.
-export use hue_std_parallel_reduce_f64 as reduce_f64;
-export trusted ffi @fn hue_std_parallel_reduce_f64(
+pub use hue_std_parallel_reduce_f64 as reduce_f64;
+pub trusted ffi @fn hue_std_parallel_reduce_f64(
     pool: ^mut (), combine: fn(f64, f64) -> f64, identity: f64,
     input: &[f64], scratch: &mut [f64]
 ) -> f64

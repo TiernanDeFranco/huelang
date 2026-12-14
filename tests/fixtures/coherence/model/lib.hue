@@ -1,3 +1,3 @@
-export struct Record {
-    export values: [i32; 2],
+pub struct Record {
+    pub values: [i32; 2],
 }

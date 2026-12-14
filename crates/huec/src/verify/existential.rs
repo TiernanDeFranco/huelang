@@ -60,6 +60,7 @@ pub(super) fn mark_parameter(state: &mut State, root: usize, index: usize) {
 
 fn parameter_pointer(root: usize, span: Span) -> Value {
     Value::TraitRef(TraitOrigins::One(Pointer {
+        instance: None,
         place: Place::root(root),
         mutable: false,
         created: span,

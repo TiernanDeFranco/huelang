@@ -72,7 +72,22 @@ The [runnable cursor checks](../tests/pass/cursor_guard_pairs.hue) cover three m
 - On the true branch of a read-only, call-free `&&`, both comparisons ran. The bound can appear on either side. For example, `count > 0 && cursor + count < data.len()` bounds the index inside the branch. With `||`, a positive count alone could enter the branch.
 - If two live results are proven equal, a guard on `checked + 1` also bounds `next + 1`. It gives no guarantee for `next + 2`. Each addition still needs its own overflow proof.
 
-Matching has a limited budget. The verifier can leave a safe access unproven if it needs more tracked expressions or a different algebraic form. For example, a remaining-length check such as `cursor <= data.len() && count < data.len() - cursor` does not currently establish this helper's index bound.
+### Checking remaining space
+
+For unsigned offsets, check the start before subtracting it from the limit.
+
+```hue
+fn read(data: &[u8], a: usize, b: usize) -> u8 {
+    if a <= data.len() && b < data.len() - a { return data[a + b]; }
+    0
+}
+```
+
+Short-circuit evaluation makes the subtraction safe. Adding `a` to both sides of the strict comparison proves `a + b < data.len()`. The length fits `usize`, so the addition fits too. With `<=`, the sum can equal the length. That permits `data[a..a + b]`, including an empty window at the end, but an element read still needs `<`.
+
+The [runnable example](../tests/pass/remaining_length.hue) also uses an early return, a local holding the remaining space, and helpers with verified equalities. A pure helper can return the available space with `ens: [result == data.len() - start]`. A helper returning `ens: [result == a + b]` can use the caller's stricter bound even if the helper only requires enough space for a slice. Keep the check on the same values and view. Assigning a new value through an alias may invalidate the match. The proof establishes no initialization or lifetime facts.
+
+The checker tracks a bounded set of expressions. In a read-only `&&` guard, a call on the right can use the left guard and supply its checked result to the true branch. For a pure checked Hue helper, `result <= a + b` allows a caller to use a proven upper bound on the sum. It supplies no matching lower bound. See the [paired examples](REMAINING_SPACE_PROOFS.md#helper-calls).
 
 ## Related proof facilities
 
@@ -85,7 +100,7 @@ The `requires`, `ensures` and `invariant` forms are aliases, including their dir
 For exact proof ranges, the checker can report a violating member. For symbolic ranges, it can prove the predicate under the bounds of an arbitrary member. This supports a checked range read when its index and element facts follow from those bounds. Loop induction currently proves a stable bound and exit counter equality for a narrow counted pattern. It cannot derive a quantified predicate over values written across an arbitrary loop. [Counted loops and quantified ranges](SYMBOLIC_LOOPS.md)
 
 ```hue
-export contract InBounds<T>(items: &[T], index: usize) {
+pub contract InBounds<T>(items: &[T], index: usize) {
     index < items.len()
 }
 
@@ -156,7 +171,7 @@ The verifier checks named proofs in callee-first order. A failed or conditional 
 
 ## Trait models
 
-A trait can declare a pure model method with `spec fn` and a shared predicate with `contract`. The supported model methods take only `&self`. An empty trait contract block, such as `contract Valid(&self) {}`, delegates the predicate to each implementation. A Boolean tail in the trait body defines a sealed default. The checker substitutes the selected model into call requirements and verifies inherited guarantees on the implementation. The stack example proves the exact subtraction in its return guarantee. Hue can reuse the identity of matching checked integer expressions with unchanged operands within a block. General algebraic equivalence, abstract generic dispatch over model contracts and trait-associated named proofs remain unsupported. See the [stack model example](../examples/valid/trait_models.hue).
+A trait can declare a pure model method with `spec fn` and a shared predicate with `contract`. The supported model methods take only `&self`. An empty trait contract block, such as `contract Valid(&self) {}`, delegates the predicate to each implementation. A Boolean tail in the trait body defines a sealed default. The checker substitutes the selected model into call requirements and verifies inherited guarantees on the implementation. The stack example proves the exact subtraction in its return guarantee. Hue can reuse the identity of matching checked integer expressions with unchanged operands within a block and across supported cursor guards. General algebraic equivalence, abstract generic dispatch over model contracts and trait-associated named proofs remain unsupported. See the [stack model example](../examples/valid/trait_models.hue).
 
 ## Ghost bindings
 
@@ -186,8 +201,12 @@ Use a block expression in clause lists, such as `ens: [{ let before = old((*view
 | `Writable(p, n)` | A prefix of `n` elements in live typed storage with write permission, regardless of initialization |
 | `Initialized(p, n)` | The prefix lies in initialized storage |
 | `Uninitialized(p, n)` | The prefix lies in live, uninitialized storage. Raw `init` initializes a whole object. A [checked output slice](SYMBOLIC_LOOPS.md#initializing-a-fresh-prefix) can also initialize a runtime-sized prefix. |
+| `SamePlace(p, q)` | Safe references to the same live, sized, typed place with the same exact projection |
+| `SameInstance(p, q)` | Same place and both references still identify the current object there |
 | `Disjoint(p, n, q, m)` | The two typed prefixes do not overlap |
 | `Disjoint(p, i, n, q, j, m)` | The two element ranges starting at `i` and `j` do not overlap |
+
+Use the [instance example](../examples/memory_relationships/README.md#does-this-state-belong-to-this-instance) for checked aliasing. A direct requirement can tie one of two supported Copy references to the other or to a fixed record field path through it. At most one can be writable. A single-object `!Disjoint` requirement also establishes storage identity for matching nonempty whole objects with unit counts. General overlap supplies no such evidence.
 
 These built-ins consult the current checker state. An invalidated address loses its liveness facts. A raw address without verified provenance gives no access evidence. An incoming pair of references may alias even if the checker uses separate abstract roots for them. Predicate definitions and declared requirements cannot create or broaden access permission. Actual reads and writes still have to pass the memory checker. No extra traits or runtime checks provide these facts.
 

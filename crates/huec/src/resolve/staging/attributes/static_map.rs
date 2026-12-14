@@ -90,7 +90,7 @@ pub(super) fn generate(
     let visibility = match record.visibility {
         Visibility::Private => "",
         Visibility::Package => "pkg ",
-        Visibility::Export => "export ",
+        Visibility::Export => "pub ",
     };
     let mut seen = HashMap::new();
     let mut pairs = Vec::new();

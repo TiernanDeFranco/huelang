@@ -14,7 +14,7 @@ ffi export fn ready(value: i32) -> i32 symbol: "hue_on_ready" {
 }
 ```
 
-The default ABI is `C`. Use `abi: C` or `abi: System` after a function's result type or parameter list and before its contracts. Both select the target's native platform ABI in the supported x64 profiles. Use `symbol: "name"` in the same position to choose the linker name. Its default is the function name. A leading `pkg` or `export` controls Hue module visibility. `ffi export fn` publishes a native linker symbol. `export ffi export fn` exposes both interfaces. Ordinary `ffi fn` definitions can supply verified callbacks.
+The default ABI is `C`. Use `abi: C` or `abi: System` after a function's result type or parameter list and before its contracts. Both select the target's native platform ABI in the supported x64 profiles. Use `symbol: "name"` in the same position to choose the linker name. Its default is the function name. A leading `pkg` or `pub` controls Hue module visibility. `ffi export fn` publishes a native linker symbol. `pub ffi export fn` exposes both interfaces. Ordinary `ffi fn` definitions can supply verified callbacks.
 
 Native definitions accept scalar integers, floats, thin raw addresses, and pointer-free C-layout Copy records. Results are scalars, C-layout Copy records or void. C-layout records follow the target's C ABI. Cranelift supports the Windows x64 packed and indirect record conventions, and the single INTEGER register class for SysV x64 records. Other SysV by-value record classes require the C backend. Callbacks accept scalar or raw address arguments and scalar or void results.
 
@@ -284,7 +284,7 @@ fn try_sum(data: &[CInt], count: CSize) -> Option<CInt> {
 }
 ```
 
-Put declarations at module scope. Use `pkg ffi fn` for package visibility or `export ffi fn` for dependent packages. Inside `ffi { ... }`, write `fn` or `@fn` signatures and mark each `pkg` or `export` as needed. Import C types such as `CInt` from `std::ffi`.
+Put declarations at module scope. Use `pkg ffi fn` for package visibility or `pub ffi fn` for dependent packages. Inside `ffi { ... }`, write `fn` or `@fn` signatures and mark each `pkg` or `pub` as needed. Import C types such as `CInt` from `std::ffi`.
 
 ## Targets and layouts
 
@@ -330,6 +330,6 @@ Verification records direct assumption sites and exposes the dependency transiti
 
 ## Binding generation
 
-`hue bindgen header.h --abi win64` parses C and emits Hue source. Windows defaults to `win64` and uses the package's native tools and Windows headers. Unix defaults to `sysv64` and uses `clang`, configurable via `--clang`. `--ast ast.json` reads a saved Clang AST produced for the same ABI and header. JSON mode returns the generated source and unsupported-declaration diagnostics separately. The generator handles named ordinary structs and monomorphic prototypes with supported types. It carries C file, line and column in generated comments. It emits `export ffi @fn` declarations and leaves trust directives for the library author or reviewer to supply.
+`hue bindgen header.h --abi win64` parses C and emits Hue source. Windows defaults to `win64` and uses the package's native tools and Windows headers. Unix defaults to `sysv64` and uses `clang`, configurable via `--clang`. `--ast ast.json` reads a saved Clang AST produced for the same ABI and header. JSON mode returns the generated source and unsupported-declaration diagnostics separately. The generator handles named ordinary structs and monomorphic prototypes with supported types. It carries C file, line and column in generated comments. It emits `pub ffi @fn` declarations and leaves trust directives for the library author or reviewer to supply.
 
 Unsupported declarations produce `HUE-B001` and a nonzero exit. The command can still emit the declarations it supports. Check those interfaces with `hue check` and review the linked implementation before supplying a trusted contract. [Clang AST documentation](https://clang.llvm.org/docs/IntroductionToTheClangAST.html)

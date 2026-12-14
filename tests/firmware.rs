@@ -334,7 +334,7 @@ fn manifest_firmware_abi_flows_into_dependencies_and_rejects_conflicting_source(
         dependency.join("lib.hue"),
         r#"
         use std::ffi::CLong;
-        export fn width() -> usize ens: [result == size_of::<CLong>()] {
+        pub fn width() -> usize ens: [result == size_of::<CLong>()] {
             size_of::<CLong>()
         }
         "#,

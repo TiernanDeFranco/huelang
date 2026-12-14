@@ -20,7 +20,7 @@ impl Allocator for AssetAllocator {
     }
 }
 
-export fn custom_allocator() -> bool {
+pub fn custom_allocator() -> bool {
     let mut allocator = AssetAllocator { backing: arena() };
     if Allocator::AssetAllocator::reserve(&mut allocator, 33) != None { return false; }
     let accepted = Allocator::AssetAllocator::reserve(&mut allocator, 12);
@@ -29,7 +29,7 @@ export fn custom_allocator() -> bool {
     start(region) == 0 && length(region) == 12
 }
 
-export fn encode(storage: &mut StackArena, tag: u8) -> i32 {
+pub fn encode(storage: &mut StackArena, tag: u8) -> i32 {
     let bytes = reserve(storage, 33);
     if bytes == None { return 1; }
     let region = bytes.inner();

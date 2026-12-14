@@ -85,7 +85,9 @@ or group them under `#target[Linux: { ... }]`. Groups share their containing
 scope. You can also target a method or a group of methods inside one impl.
 Inactive items still need valid syntax; their names and paths are not resolved. [Portable builds](APE.md) validate each host independently.
 
-Modules follow each package's source tree. `pkg::` starts at the current package's source root. `pkg` visibility stops at the package boundary, including between members of the same project. `export` exposes a declaration to dependents. The app can use `geometry::lib::Vec2` or `dep::geometry::lib::Vec2`. `dep::` resolves ambiguity with a package-local module of the same name. `use`, `pkg use`, `export use`, and `reexport` preserve the defining declaration's identity and contracts.
+Modules follow each package's source tree. `pkg::` starts at the current package's source root. `pkg` visibility stops at the package boundary, including between members of the same project. `pub` exposes a declaration to dependents. The app can use `geometry::lib::Vec2` or `dep::geometry::lib::Vec2`. `dep::` resolves ambiguity with a package-local module of the same name. `use`, `pkg use`, and `pub use` preserve the defining declaration's identity and contracts.
+
+When updating older Hue source, replace the visibility modifier `export` with `pub`. Combine `use model::Value as PublicValue;` followed by `reexport PublicValue;` into `pub use model::Value as PublicValue;`. Keep `ffi export` unchanged. The same visibility rules apply in `lib.hue` and every other module.
 
 Without a manifest, pass an entry file or a directory with a conventional entry. Use `--extern NAME=FILE` to supply a source dependency to that invocation. A direct source build takes an explicit `--out`.
 
@@ -93,7 +95,7 @@ Without a manifest, pass an entry file or a directory with a conventional entry.
 
 Native executables built by `hue build` and `hue run` go in the project root's `.output/dev` or `.output/release`. `target/hue` still holds libraries, firmware, portable bundles, and build caches. Set `target_dir` at the project root to put all of them under a custom directory instead. Each selected package has its own proof snapshot in that shared cache directory. `--clean` bypasses persisted proofs and foreign C object reuse. A source or contract edit invalidates affected proofs, including those for dependent calls.
 
-An executable gets its package name as its filename and the platform executable suffix. A library build emits `libNAME.a` with its native `ffi export` definitions. A native consumer links the archive and any native libraries the archive calls. Ordinary Hue `export` declarations cross package boundaries as checked source and are specialized when a consumer builds. A source-only library can produce an empty native archive.
+An executable gets its package name as its filename and the platform executable suffix. A library build emits `libNAME.a` with its native `ffi export` definitions. A native consumer links the archive and any native libraries the archive calls. Ordinary Hue `pub` declarations cross package boundaries as checked source and are specialized when a consumer builds. A source-only library can produce an empty native archive.
 
 Put shared defaults in `[build]`. To override them for one target, declare the package as a table and add `[packages.<name>.build]`.
 

@@ -2,7 +2,7 @@
 
 Hue exposes one public namespace, `std`. The library entry is [`std/src/lib.hue`](../std/src/lib.hue), with ordinary Hue modules, declarations, imports and contracts. Core functions use the same source pipeline, type checker and Memory Checker as application functions. The same core modules are available in hosted and freestanding projects.
 
-Standard library modules use paths relative to `std/src`. For example, `std/src/collections.hue` defines `std::collections`, and `std/src/collections/slots.hue` defines `std::collections::slots`. APIs use `export` and shared implementation helpers use `pkg`.
+Standard library modules use paths relative to `std/src`. For example, `std/src/collections.hue` defines `std::collections`, and `std/src/collections/slots.hue` defines `std::collections::slots`. APIs use `pub` and shared implementation helpers use `pkg`.
 
 ## Source discovery and verification
 

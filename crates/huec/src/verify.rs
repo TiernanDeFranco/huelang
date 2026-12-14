@@ -19,6 +19,7 @@ mod frames;
 mod ghost;
 mod growth;
 mod hash_map;
+mod identity;
 mod induction;
 mod memory_predicates;
 mod owned_string;
@@ -194,6 +195,8 @@ struct PresentPayload {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pointer {
+    // Proof-only token of the value occupying this place at borrow time.
+    instance: Option<usize>,
     place: Place,
     mutable: bool,
     created: Span,
@@ -399,6 +402,8 @@ struct State {
     proof_locals: Vec<(usize, usize)>,
     roots: Vec<Storage>,
     disjoint_entry_views: [Option<(usize, usize)>; 2],
+    write_alias: Option<Box<identity::Pair>>,
+    instances: Vec<(usize, Place)>,
     upper_bounds: Vec<Relation>,
     ranges: Vec<(Symbol, Number)>,
     variant_facts: variant_facts::VariantFacts,
@@ -417,10 +422,8 @@ enum ArithmeticOperand {
 impl ArithmeticOperand {
     fn known(number: &Number) -> Option<Self> {
         match &number.symbol {
-            Some(symbol @ (Symbol::Parameter(_) | Symbol::Snapshot(_))) => {
-                Some(Self::Value(symbol.clone()))
-            }
-            _ => number.singleton().map(Self::Constant),
+            Some(symbol) => Some(Self::Value(symbol.clone())),
+            None => number.singleton().map(Self::Constant),
         }
     }
 }
@@ -473,13 +476,23 @@ struct ArithmeticTerm {
     result: Symbol,
 }
 
+struct SumBound {
+    limit: Number,
+    strict: bool,
+}
+
 enum ResultOrigin {
     PureHue,
     DeclaredC,
 }
 
+struct ResultTerm {
+    key: ArithmeticKey,
+    relation: ResultTermKind,
+}
+
 enum CallFacts {
-    Result(Option<ArithmeticKey>),
+    Result(Option<ResultTerm>),
     AfterWrite,
 }
 
@@ -509,6 +522,8 @@ impl State {
             proof_locals: Vec::new(),
             roots: Vec::new(),
             disjoint_entry_views: [None; 2],
+            write_alias: None,
+            instances: Vec::new(),
             upper_bounds: Vec::new(),
             ranges: Vec::new(),
             variant_facts: variant_facts::VariantFacts::default(),
@@ -705,6 +720,111 @@ impl State {
         }
     }
 
+    // Every retained unsigned subtraction was checked before it was recorded.
+    // If count <= limit - start, adding start is representable in that same
+    // type. Only a strict comparison excludes the one-past-the-end index.
+    fn sum_bounds(&self, sum: &ArithmeticKey) -> Vec<SumBound> {
+        let Some(terms) = &self.arithmetic_terms else {
+            return Vec::new();
+        };
+        if sum.op != BinOp::Add || sum.ty.signed {
+            return Vec::new();
+        }
+        let number = |operand: &ArithmeticOperand| match operand {
+            ArithmeticOperand::Constant(n) => Number::exact(*n),
+            ArithmeticOperand::Value(symbol) => self
+                .narrowed(&Number {
+                    symbol: Some(symbol.clone()),
+                    ..Number::full(&sum.ty)
+                })
+                .clone(),
+        };
+        terms
+            .iter()
+            .filter_map(|term| {
+                if term.key.op != BinOp::Sub || term.key.ty != sum.ty {
+                    return None;
+                }
+                let count = if term.key.right == sum.left {
+                    number(&sum.right)
+                } else if term.key.right == sum.right {
+                    number(&sum.left)
+                } else {
+                    return None;
+                };
+                let room = number(&ArithmeticOperand::Value(term.result.clone()));
+                let strict = self.strictly_less(&count, &room);
+                (strict || self.less_or_equal(&count, &room)).then(|| SumBound {
+                    limit: number(&term.key.left),
+                    strict,
+                })
+            })
+            .collect()
+    }
+
+    // Expression checking, inferred requirements and branch refinement must
+    // agree on which intermediate operations fit. Never rearrange evaluation.
+    fn bounded_arithmetic(
+        &self,
+        op: BinOp,
+        left: &Number,
+        right: &Number,
+        ty: &Int,
+    ) -> Option<(i128, i128, Vec<SumBound>)> {
+        let (mut min, mut max) = arithmetic_range(op, left, right, ty)?;
+        let mut bounds = Vec::new();
+        if !ty.signed {
+            if op == BinOp::Sub && min < 0 && self.less_or_equal(right, left) {
+                min = 0;
+            } else if op == BinOp::Add
+                && self.arithmetic_terms.is_some()
+                && let Some(key) = ArithmeticKey::from_numbers(op, *ty, left, right)
+            {
+                bounds = self.sum_bounds(&key);
+                for bound in &bounds {
+                    max = max.min(bound.limit.max - i128::from(bound.strict));
+                }
+            }
+        }
+        Some((min, max, bounds))
+    }
+
+    fn apply_sum_bounds(
+        &mut self,
+        key: &ArithmeticKey,
+        result: &mut Number,
+        bounds: &[SumBound],
+        span: Span,
+    ) {
+        if bounds.is_empty() {
+            return;
+        }
+        let sum = result.symbol.get_or_insert_with(|| {
+            Symbol::Snapshot(self.allocate(span, Contents::Live(Value::Unit)))
+        });
+        // Either operand is a valid lower endpoint, including empty windows.
+        for operand in [&key.left, &key.right] {
+            if let ArithmeticOperand::Value(left) = operand
+                && left != sum
+            {
+                self.add_bounds([Relation {
+                    left: left.clone(),
+                    right: sum.clone(),
+                    strict: false,
+                }]);
+            }
+        }
+        for bound in bounds {
+            if let Some(right) = &bound.limit.symbol {
+                self.add_bounds([Relation {
+                    left: sum.clone(),
+                    right: right.clone(),
+                    strict: bound.strict,
+                }]);
+            }
+        }
+    }
+
     fn arithmetic_result(&self, key: &ArithmeticKey) -> Option<Symbol> {
         let terms = self.arithmetic_terms.as_ref()?;
         if let Some(term) = terms.iter().find(|term| term.key.same_expression(key)) {
@@ -723,6 +843,37 @@ impl State {
             (term.key.ty == key.ty && n == offset && le(base, other) && le(other, base))
                 .then(|| term.result.clone())
         })
+    }
+
+    fn ensure_arithmetic_result(&mut self, key: &ArithmeticKey, span: Span) -> Option<Symbol> {
+        if let Some(result) = self.arithmetic_result(key) {
+            return Some(result);
+        }
+        self.arithmetic_terms.get_or_insert_with(Vec::new);
+        let operand = |operand: &ArithmeticOperand| match operand {
+            ArithmeticOperand::Constant(value) => Number::exact(*value),
+            ArithmeticOperand::Value(symbol) => self
+                .narrowed(&Number {
+                    min: key.ty.limits().0,
+                    max: key.ty.limits().1,
+                    symbol: Some(symbol.clone()),
+                })
+                .clone(),
+        };
+        let left = operand(&key.left);
+        let right = operand(&key.right);
+        let (min, max, bounds) = self.bounded_arithmetic(key.op, &left, &right, &key.ty)?;
+        if min > max || min < key.ty.limits().0 || max > key.ty.limits().1 {
+            return None;
+        }
+        let mut result = Number {
+            min,
+            max,
+            symbol: None,
+        };
+        self.record_new_term(key.clone(), &mut result, span);
+        self.apply_sum_bounds(key, &mut result, &bounds, span);
+        result.symbol
     }
 
     // Only allocate a new identity after a checked, nonconstant expression
@@ -860,6 +1011,14 @@ impl State {
         self.upper_bounds.retain_mut(|relation| {
             remap_symbol(&mut relation.left, &remap) && remap_symbol(&mut relation.right, &remap)
         });
+        self.instances.retain_mut(|(token, place)| {
+            let (Some(next), Some(root)) = (remap[*token], remap[place.root]) else {
+                return false;
+            };
+            *token = next;
+            place.root = root;
+            true
+        });
         self.roots = self
             .roots
             .drain(..)
@@ -910,6 +1069,7 @@ fn referenced_roots(value: &Value, output: &mut Vec<usize>) {
 }
 
 fn referenced_pointer_roots(pointer: &Pointer, output: &mut Vec<usize>) {
+    output.extend(pointer.instance);
     referenced_place_roots(&pointer.place, output);
 }
 
@@ -968,6 +1128,7 @@ fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
 }
 
 fn remap_pointer(pointer: &mut Pointer, remap: &[Option<usize>]) {
+    pointer.instance = pointer.instance.map(|id| remap[id].unwrap());
     remap_place(&mut pointer.place, remap);
 }
 
@@ -1120,10 +1281,12 @@ fn supported_pointer_parameters(signature: &Signature) -> bool {
     };
     if !first_mutable {
         return pointers.all(|(mutable, _)| !mutable)
-            || disjoint_entry_pairs(signature)[0].is_some();
+            || disjoint_entry_pairs(signature)[0].is_some()
+            || identity::entry_pair(signature).is_some();
     }
     if pointers.next().is_some() {
-        return disjoint_entry_pairs(signature)[0].is_some();
+        return disjoint_entry_pairs(signature)[0].is_some()
+            || identity::entry_pair(signature).is_some();
     }
     match first_inner {
         Type::Slice(element) | Type::Inline(element, _) => writable_scalar(element),
@@ -1856,7 +2019,7 @@ impl Checker<'_> {
         }
         if !supported_pointer_parameters(&function.signature) {
             self.unsupported(&initial, function.signature.span,
-                "A writable call supports one writable Copy view, two disjoint Copy slices, or two read-only f32 slices and one writable f32 slice with a full-view Disjoint precondition for each input versus the output.");
+                "A writable call needs one writable Copy view, two Copy slices with a Disjoint precondition for their full extents, or a SamePlace or SameInstance precondition tying a writable view to one read-only view.");
             return;
         }
         let raw = raw_entry(&function.signature);
@@ -1894,6 +2057,7 @@ impl Checker<'_> {
                     initial.roots[root].may_alias_external = true;
                     initial.roots[root].entry_parameter = std::num::NonZeroUsize::new(id + 1);
                     Value::RawPointer(Some(Pointer {
+                        instance: None,
                         place: Place::root(root),
                         mutable: *mutable,
                         created: parameter.span,
@@ -1932,6 +2096,7 @@ impl Checker<'_> {
                     initial.roots[target].may_alias_external = true;
                     initial.roots[target].entry_parameter = std::num::NonZeroUsize::new(id + 1);
                     Value::Pointer(Pointer {
+                        instance: None,
                         place: Place::root(target),
                         mutable: *mutable,
                         created: parameter.span,
@@ -1996,6 +2161,9 @@ impl Checker<'_> {
             }
         }
         initial.disjoint_entry_views = disjoint_entry_pairs(&function.signature);
+        if let Some(pair) = identity::entry_pair(&function.signature) {
+            pair.install(&mut initial);
+        }
         if !function.signature.ensures.is_empty() {
             initial.snapshot_parameters(&function.signature);
             let count = function.signature.params.len();
@@ -2100,39 +2268,8 @@ impl Checker<'_> {
                         }
                         continue;
                     }
-                    let can_reuse = is_read_only(condition);
-                    if can_reuse
-                        && matches!(&condition.kind,
-                            ExprKind::Binary(BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, left, right)
-                            if [left, right].iter().any(|expr|
-                                matches!(expr.kind, ExprKind::Binary(BinOp::Add | BinOp::Sub, ..))))
-                    {
-                        state.arithmetic_terms.get_or_insert_with(Vec::new);
-                    }
-                    if let Ok(Value::Bool(known)) = self.eval(&mut state, condition) {
-                        branches[id].observe(known);
-                        for (truth, next) in [(true, *yes), (false, *no)] {
-                            if known.is_some_and(|value| value != truth) {
-                                continue;
-                            }
-                            let mut next_state = state.clone();
-                            if known.is_none() {
-                                next_state.feasible = false;
-                            }
-                            if truth
-                                && can_reuse
-                                && matches!(condition.kind, ExprKind::Binary(BinOp::And, ..))
-                                && expression_has_no_calls(condition)
-                            {
-                                remember_true_conjuncts(&mut next_state, condition);
-                            }
-                            if !can_reuse || self.assume(&mut next_state, condition, truth) {
-                                queue.push_back((next, next_state));
-                            }
-                        }
-                    } else {
-                        branches[id].observe(None);
-                    }
+                    let known = self.enqueue_branch(state, condition, *yes, *no, &mut queue);
+                    branches[id].observe(known);
                 }
                 Terminator::Return(result) => {
                     if let Ok(value) = self.eval(&mut state, result) {
@@ -2161,6 +2298,78 @@ impl Checker<'_> {
     }
 }
 impl Checker<'_> {
+    /// A checked call's result exists only on the edge that evaluated it.
+    /// Split read-only conjunctions containing calls in evaluation order.
+    /// Each false edge leaves immediately with its own effects and facts.
+    /// The true edge continues with the already evaluated comparison.
+    fn enqueue_branch(
+        &mut self,
+        mut state: State,
+        mut condition: &Expr,
+        yes: usize,
+        no: usize,
+        queue: &mut VecDeque<(usize, State)>,
+    ) -> Option<bool> {
+        let can_reuse = is_read_only(condition);
+        let split = can_reuse
+            && self.stage.is_none()
+            && matches!(condition.kind, ExprKind::Binary(BinOp::And, ..))
+            && !expression_has_no_calls(condition);
+        let mut pending = Vec::new();
+        let mut known = Some(true);
+        loop {
+            if split {
+                while let ExprKind::Binary(BinOp::And, left, right) = &condition.kind {
+                    pending.push(right.as_ref());
+                    condition = left;
+                }
+            }
+            if can_reuse
+                && matches!(&condition.kind,
+                    ExprKind::Binary(BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, left, right)
+                    if [left, right].iter().any(|expr|
+                        matches!(expr.kind, ExprKind::Binary(BinOp::Add | BinOp::Sub, ..))))
+            {
+                state.arithmetic_terms.get_or_insert_with(Vec::new);
+            }
+            let mut comparison = None;
+            let Ok(Value::Bool(value)) = self.eval_branch(&mut state, condition, &mut comparison)
+            else {
+                return None;
+            };
+            if value.is_none() {
+                state.feasible = false;
+                known = None;
+            }
+            let mut possible = |path: &mut State, truth| {
+                if !can_reuse {
+                    true
+                } else if let Some((op, left, right)) = &comparison {
+                    assume_order(path, *op, left, right, truth)
+                } else {
+                    self.assume(path, condition, truth)
+                }
+            };
+            if value != Some(true) {
+                let mut failed = state.clone();
+                if possible(&mut failed, false) {
+                    queue.push_back((no, failed));
+                }
+            }
+            if value == Some(false) {
+                return Some(false);
+            }
+            if !possible(&mut state, true) {
+                return None;
+            }
+            let Some(next) = pending.pop() else {
+                queue.push_back((yes, state));
+                return known;
+            };
+            condition = next;
+        }
+    }
+
     fn local_place(&mut self, state: &State, id: usize, span: Span) -> Checked<Place> {
         if let Some(root) = local_root(state, id) {
             return Ok(Place::root(root));
@@ -2449,7 +2658,11 @@ impl Checker<'_> {
                     help,
                 )
             } else {
-                let help = if !matches!(index.kind, ExprKind::Local(_) | ExprKind::Int(_)) {
+                let help = if index_value.min >= 0 && state.less_or_equal(&index_value, &len) {
+                    format!(
+                        "The proven bound permits equality. A slice can end at {array}.len(), but reading an element requires {lower} < {array}.len()."
+                    )
+                } else if !matches!(index.kind, ExprKind::Local(_) | ExprKind::Int(_)) {
                     "Bind the index expression to a local, prove that value is in bounds, and use the same value for the access.".into()
                 } else if let Some(predicate) =
                     index_guard(&index.ty, &lower, &array, &index_value, &len, state)
@@ -2554,6 +2767,7 @@ impl Checker<'_> {
                 unreachable!()
             };
             Pointer {
+                instance: None,
                 place: Place::root(root),
                 mutable: true,
                 created: base.span,
@@ -2801,6 +3015,7 @@ impl Checker<'_> {
             len: length,
         }));
         Ok(Value::Pointer(Pointer {
+            instance: None,
             place,
             mutable,
             created: expr.span,
@@ -2905,6 +3120,7 @@ impl Checker<'_> {
     ) -> Checked<()> {
         self.check_handle_local(state, &value, span)?;
         self.record_write(state, &place, span, None)?;
+        state.forget_instances(&place);
         state.track_number(span, &mut value);
         let root = place.root;
         if place.selectors.is_empty() {
@@ -3024,6 +3240,7 @@ impl Checker<'_> {
                         result,
                         &target.ty,
                         span,
+                        Some((target, value)),
                     )?;
                 }
                 self.store(state, place, target, result, span)?;
@@ -3282,6 +3499,15 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
                 .collect();
             format!("{}({})", op.name(), names.join(", "))
         }
+        ExprKind::Borrow {
+            place,
+            raw: false,
+            mutable,
+        } => format!(
+            "&{}{}",
+            if *mutable { "mut " } else { "" },
+            expression_name(place, locals)
+        ),
         ExprKind::Deref(inner) => format!("*{}", expression_name(inner, locals)),
         ExprKind::Neg(inner) => format!("-{}", expression_name(inner, locals)),
         ExprKind::IntCast(inner) => format!("{}({})", expr.ty, expression_name(inner, locals)),
@@ -3291,7 +3517,11 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
         ExprKind::Field(base, field) => match &base.ty {
             Type::Record(layout) => format!(
                 "{}.{}",
-                expression_name(base, locals),
+                if matches!(base.kind, ExprKind::Deref(_)) {
+                    format!("({})", expression_name(base, locals))
+                } else {
+                    expression_name(base, locals)
+                },
                 layout.fields[*field].name
             ),
             _ => "field".into(),
@@ -3330,6 +3560,38 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
     }
 }
 impl Checker<'_> {
+    // A call has no stable place to peek at when refining the two successors.
+    // Save the actual comparison operands, never replay the call or substitute
+    // its arguments after evaluation. The caller preserves the state on
+    // the corresponding short-circuit edge.
+    fn eval_branch(
+        &mut self,
+        state: &mut State,
+        expr: &Expr,
+        comparison: &mut Option<(BinOp, Number, Number)>,
+    ) -> Checked<Value> {
+        if self.stage.is_none()
+            && let ExprKind::Binary(
+                op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                left,
+                right,
+            ) = &expr.kind
+            && matches!(left.ty, Type::Int(_))
+            && !expression_has_no_calls(expr)
+        {
+            let Value::Int(left) = self.eval(state, left)? else {
+                unreachable!()
+            };
+            let Value::Int(right) = self.eval(state, right)? else {
+                unreachable!()
+            };
+            let known = compare_numbers(state, *op, &left, &right).expect("integer order");
+            *comparison = Some((*op, left, right));
+            return Ok(Value::Bool(known));
+        }
+        self.eval(state, expr)
+    }
+
     fn eval(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
         let at = expr.span;
         if self.stage.is_some() {
@@ -3371,6 +3633,7 @@ impl Checker<'_> {
                 );
                 state.roots[root].may_alias_external = true;
                 Ok(Value::Pointer(Pointer {
+                    instance: None,
                     place: Place::root(root),
                     mutable: false,
                     created: at,
@@ -3663,6 +3926,19 @@ impl Checker<'_> {
                 place,
             } => {
                 let place_ty = &place.ty;
+                // A reborrow of the same target cannot renew a stale reference.
+                let reborrow = match &place.kind {
+                    ExprKind::Deref(base)
+                        if matches!(base.ty, Type::Ptr { .. } | Type::RawPtr { .. }) =>
+                    {
+                        Some(
+                            peek_value(state, base)
+                                .and_then(c_pointer)
+                                .and_then(|p| p.instance),
+                        )
+                    }
+                    _ => None,
+                };
                 let mut place = self.place(state, place, *mutable)?;
                 if !raw
                     && !mutable
@@ -3684,6 +3960,12 @@ impl Checker<'_> {
                     self.prove("HUE-M003", at);
                 }
                 let pointer = Pointer {
+                    instance: if *raw || matches!(place_ty, Type::Slice(_) | Type::Str | Type::CStr)
+                    {
+                        None
+                    } else {
+                        reborrow.unwrap_or_else(|| state.capture_instance(&place, at))
+                    },
                     place,
                     mutable: *mutable,
                     created: at,
@@ -3714,6 +3996,7 @@ impl Checker<'_> {
                     inner,
                     &expr.ty,
                     at,
+                    None,
                 )
             }
             ExprKind::IntBits(op, left, right) => {
@@ -3853,7 +4136,15 @@ impl Checker<'_> {
                             let equal = equal_product(state, &left.ty, &left_value, &right_value);
                             return Ok(Value::Bool(equal.map(|equal| equal == (*op == BinOp::Eq))));
                         }
-                        self.binary(state, *op, left_value, right_value, &expr.ty, at)
+                        self.binary(
+                            state,
+                            *op,
+                            left_value,
+                            right_value,
+                            &expr.ty,
+                            at,
+                            Some((left, right)),
+                        )
                     }
                 }
             }
@@ -3870,7 +4161,8 @@ impl Checker<'_> {
                 let left = state.narrowed(&left);
                 let right = state.narrowed(&right);
                 let (min, max) = int.limits();
-                let (lo, hi) = arithmetic_range(*op, left, right, &int)
+                let (lo, hi, _) = state
+                    .bounded_arithmetic(*op, left, right, &int)
                     .expect("add and subtract use widened bounds");
                 let result = if lo >= min && hi <= max
                     || state
@@ -4107,6 +4399,7 @@ impl Checker<'_> {
         right: Value,
         ty: &Type,
         span: Span,
+        operands: Option<(&Expr, &Expr)>,
     ) -> Checked<Value> {
         if matches!((&left, &right), (Value::ForeignFloat, Value::ForeignFloat)) {
             return Ok(
@@ -4123,7 +4416,7 @@ impl Checker<'_> {
             }
             let Type::Int(int) = ty else { unreachable!() };
             return self
-                .arithmetic(state, op, left, right, int, span)
+                .arithmetic(state, op, left, right, int, span, operands)
                 .map(Value::Int);
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -4154,6 +4447,7 @@ impl Checker<'_> {
         right: &Number,
         int: &Int,
         span: Span,
+        operands: Option<(&Expr, &Expr)>,
     ) -> Checked<Number> {
         let (minimum, maximum) = int.limits();
         if matches!(op, BinOp::Div | BinOp::Rem) && right.min <= 0 && right.max >= 0 {
@@ -4208,15 +4502,8 @@ impl Checker<'_> {
             return Err(());
         }
 
-        let range = arithmetic_range(op, left, right, int).map(|(min, max)| {
-            if op == BinOp::Sub && !int.signed && min < minimum && state.less_or_equal(right, left)
-            {
-                (minimum, max)
-            } else {
-                (min, max)
-            }
-        });
-        if let Some((min, max)) = range
+        let range = state.bounded_arithmetic(op, left, right, int);
+        if let Some((min, max, _)) = &range
             && state
                 .arithmetic_guard
                 .as_ref()
@@ -4224,14 +4511,15 @@ impl Checker<'_> {
         {
             self.prove("HUE-M007", span);
             return Ok(Number {
-                min: min.max(minimum),
-                max: max.min(maximum),
+                min: (*min).max(minimum),
+                max: (*max).min(maximum),
                 symbol: None,
             });
         }
 
-        if let Some((min, max)) = range
+        if let Some((min, max, ref bounds)) = range
             && minimum <= min
+            && min <= max
             && max <= maximum
         {
             self.prove("HUE-M007", span);
@@ -4240,23 +4528,25 @@ impl Checker<'_> {
                 max,
                 symbol: None,
             };
-            // Preserve the original identity across mathematical no-ops.
-            if let Some(operand) = identity_operand(op, left, right) {
-                result.symbol.clone_from(&operand.symbol);
-                return Ok(result);
-            }
-            let mut key = if result.singleton().is_none() && state.arithmetic_terms.is_some() {
+            let key = if state.arithmetic_terms.is_some() || op == BinOp::Sub && !int.signed {
                 ArithmeticKey::from_numbers(op, *int, left, right)
             } else {
                 None
             };
-            if let Some(existing) = key.as_ref().and_then(|key| state.arithmetic_result(key)) {
-                result.symbol = Some(existing);
-                // A call may have supplied the identity without ordering facts.
-                // Still apply the checked operands' current sign information.
-                key = None;
+            // Preserve the original identity across mathematical no-ops.
+            let identity = identity_operand(op, left, right);
+            let existing = key.as_ref().and_then(|key| state.arithmetic_result(key));
+            let reused = existing.is_some();
+            result.symbol = identity
+                .and_then(|operand| operand.symbol.clone())
+                .or(existing);
+            if let Some(key) = &key {
+                state.apply_sum_bounds(key, &mut result, bounds, span);
             }
-            // These relationships hold after representability is proven.
+            if identity.is_some() || result.singleton().is_some() {
+                return Ok(result);
+            }
+            // Even a reused identity can gain order facts on this path.
             let ordered_operand = match op {
                 BinOp::Sub if right.min >= 0 => left
                     .symbol
@@ -4287,22 +4577,48 @@ impl Checker<'_> {
                     strict,
                 }]);
             }
-            if let Some(key) = key {
+            if !reused && let Some(key) = key {
                 state.record_new_term(key, &mut result, span);
             }
             return Ok(result);
         }
-        let definitely_overflows = range.is_some_and(|(min, max)| min > maximum || max < minimum)
+        let definitely_overflows = range
+            .as_ref()
+            .is_some_and(|(min, max, _)| *min > maximum || *max < minimum)
             || (range.is_none() && left.singleton().is_some() && right.singleton().is_some());
         let mut known = format!(
             "{}; {}",
             describe_number("left operand", left),
             describe_number("right operand", right)
         );
-        if let Some((min, max)) = range
+        if let Some((min, max, _)) = range
             && min == max
         {
             known.push_str(&format!("; mathematical result = {min}"));
+        }
+        // Use source names only in the current function. During contract
+        // evaluation the local IDs may belong to a different signature.
+        let mut required = format!("{minimum} <= result <= {maximum}");
+        let mut repair =
+            "Narrow the operand ranges with guards or requires, or select a wider type.";
+        if !int.signed
+            && !definitely_overflows
+            && !self.proving_assertion
+            && let Some((lhs, rhs)) = operands
+        {
+            let a = expression_name(lhs, self.locals);
+            let b = expression_name(rhs, self.locals);
+            match op {
+                BinOp::Sub => {
+                    required = format!("{b} <= {a}");
+                    repair = "Check this order before evaluating the unsigned subtraction.";
+                }
+                BinOp::Add => {
+                    required = format!("{b} <= {maximum} - {a}");
+                    repair = "Check that the first offset fits the limit, then compare the second with the remaining space. Use a strict bound for an index.";
+                }
+                _ => {}
+            }
         }
         self.fail(
             state,
@@ -4315,7 +4631,7 @@ impl Checker<'_> {
             },
             definitely_overflows,
             known,
-            &format!("{minimum} <= result <= {maximum}"),
+            &required,
             if definitely_overflows {
                 "No value in the inferred result range fits the selected integer type."
             } else {
@@ -4324,7 +4640,7 @@ impl Checker<'_> {
             if definitely_overflows {
                 "Correct the operands or choose a type that can represent the result."
             } else {
-                "Narrow the operand ranges with guards or requires, or select a wider type."
+                repair
             },
             vec![],
         );
@@ -4828,10 +5144,10 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Binary(op, left, right) => {
-                let Some(left) = peek_number(state, left) else {
+                let Some(left) = comparison_number(state, left) else {
                     return true;
                 };
-                let Some(right) = peek_number(state, right) else {
+                let Some(right) = comparison_number(state, right) else {
                     return true;
                 };
                 assume_order(state, *op, &left, &right, truth)
@@ -4956,7 +5272,7 @@ impl Checker<'_> {
                 .any(|param| is_writable_pointer(&param.ty));
         if !supported_pointer_parameters(signature) {
             self.unsupported(state, span,
-                "A writable call supports one writable Copy view, two disjoint Copy slices, or two read-only f32 slices and one writable f32 slice with a full-view Disjoint precondition for each input versus the output.");
+                "A writable call needs one writable Copy view, two Copy slices with a Disjoint precondition for their full extents, or a SamePlace or SameInstance precondition tying a writable view to one read-only view.");
             return Err(());
         }
         if raw.is_some() && self.verified_callees.get(id) != Some(&true) {
@@ -5198,7 +5514,7 @@ impl Checker<'_> {
                     .as_ref()
                     .map_or(!signature.mutable_statics, |effects| effects.is_empty())
             {
-                result_term(ensures, &arguments, ResultOrigin::PureHue)
+                result_term(state, ensures, &arguments, ResultOrigin::PureHue)
             } else {
                 None
             };
@@ -5414,6 +5730,7 @@ impl Checker<'_> {
                         state.with_range(right.clone()),
                         ty,
                         span,
+                        None,
                     )?;
                     let target = Expr {
                         kind: ExprKind::Deref(Box::new(args[update.pointer].clone())),
@@ -5873,7 +6190,9 @@ impl Checker<'_> {
             };
             let (mut value, bounds) = rehome_call_value(state, &after, value.clone(), span);
             state.add_bounds(bounds);
-            if let Some(term) = result_term(&signature.ensures, &values, ResultOrigin::DeclaredC) {
+            if let Some(term) =
+                result_term(state, &signature.ensures, &values, ResultOrigin::DeclaredC)
+            {
                 remember_result_term(state, term, &mut value, span);
             }
             value
@@ -5969,6 +6288,7 @@ impl Checker<'_> {
         ty: &Type,
         span: Span,
     ) -> Checked<()> {
+        state.forget_instances(place);
         let replacement = if let Type::Slice(element) = ty {
             match peek_place(state, place) {
                 Some(Value::Array(items)) => {
@@ -6353,73 +6673,161 @@ fn symbol_is_visible(symbol: &Symbol, roots: usize) -> bool {
     }
 }
 
-/// Recognize a direct equality over argument *values*. Never reload the
+/// Recognize a direct result relation over argument *values*. Never reload the
 /// argument's storage or export a symbol allocated in the callee's proof.
 fn result_term(
+    state: &State,
     ensures: &[Expr],
     arguments: &[Value],
     origin: ResultOrigin,
-) -> Option<ArithmeticKey> {
-    if !arguments.iter().all(|arg| matches!(arg, Value::Int(_))) {
+) -> Option<ResultTerm> {
+    let pure = matches!(origin, ResultOrigin::PureHue);
+    if !arguments.iter().all(|arg| matches!(arg, Value::Int(_))
+        || pure && matches!(arg, Value::Pointer(p) if !p.mutable && p.place.array_len(state).is_some())) {
         return None;
     }
-    let argument = |id: usize| {
-        let Value::Int(value) = arguments.get(id)? else {
-            return None;
-        };
-        ArithmeticOperand::known(value)
+    let argument = |expr: &Expr| match &expr.kind {
+        ExprKind::Local(id) => {
+            let Value::Int(value) = arguments.get(*id)? else {
+                return None;
+            };
+            ArithmeticOperand::known(value)
+        }
+        // Use the caller's live view extent, including a subslice's own
+        // window. No element values or memory permissions cross this path.
+        ExprKind::Len(base) if pure => {
+            let ExprKind::Local(id) = base.kind else {
+                return None;
+            };
+            let Value::Pointer(pointer) = arguments.get(id)? else {
+                return None;
+            };
+            ArithmeticOperand::known(&pointer.place.array_len(state)?)
+        }
+        _ => None,
     };
-    ensures.iter().find_map(|ens| {
-        let ExprKind::Binary(BinOp::Eq, lhs, rhs) = &ens.kind else {
+    let candidate = |ens: &Expr| {
+        let ExprKind::Binary(op, lhs, rhs) = &ens.kind else {
             return None;
         };
+        if !matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge) {
+            return None;
+        }
         let result = |expr: &Expr| matches!(expr.kind, ExprKind::Local(usize::MAX));
-        let expression = if result(lhs) {
-            rhs
+        let (expression, relation) = if result(lhs) {
+            (
+                rhs,
+                match op {
+                    BinOp::Eq => ResultTermKind::Exact,
+                    BinOp::Le => ResultTermKind::Upper,
+                    BinOp::Ge => ResultTermKind::Lower,
+                    _ => unreachable!(),
+                },
+            )
         } else if result(rhs) {
-            lhs
+            (
+                lhs,
+                match op {
+                    BinOp::Eq => ResultTermKind::Exact,
+                    BinOp::Le => ResultTermKind::Lower,
+                    BinOp::Ge => ResultTermKind::Upper,
+                    _ => unreachable!(),
+                },
+            )
         } else {
             return None;
         };
+        // Directional result facts are inferred from checked Hue bodies. C
+        // declarations retain the old exact-equality import only.
+        if !pure && !matches!(relation, ResultTermKind::Exact) {
+            return None;
+        }
         let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), left, right), Type::Int(ty)) =
             (&expression.kind, &expression.ty)
         else {
             return None;
         };
-        let ExprKind::Local(id) = left.kind else {
-            return None;
-        };
-        let left = argument(id)?;
+        let left = argument(left)?;
         let right = match right.kind {
             ExprKind::Int(offset) if offset > 0 => {
                 ArithmeticOperand::Constant(i128::try_from(offset).ok()?)
             }
             // Only verified Hue bodies establish checked two-input arithmetic.
-            ExprKind::Local(id) if matches!(origin, ResultOrigin::PureHue) => argument(id)?,
+            _ if pure => argument(right)?,
             _ => return None,
         };
-        Some(ArithmeticKey {
+        let key = ArithmeticKey {
             op: *op,
             ty: *ty,
             left,
             right,
-        })
-    })
+        };
+        Some(ResultTerm { key, relation })
+    };
+    // An exact postcondition carries strictly more information than a
+    // directional one. Do not let ensure ordering weaken an exact contract.
+    let mut directional = None;
+    for ens in ensures {
+        let candidate = candidate(ens);
+        if matches!(
+            candidate,
+            Some(ResultTerm {
+                relation: ResultTermKind::Exact,
+                ..
+            })
+        ) {
+            return candidate;
+        }
+        if directional.is_none() {
+            directional = candidate;
+        }
+    }
+    directional
+}
+
+#[derive(Clone, Copy)]
+enum ResultTermKind {
+    Exact,
+    Upper,
+    Lower,
 }
 
 /// Publish only after checking the requirements and successfully refining
 /// the return. Keep the caller's evaluated values in their original order.
-fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value, span: Span) {
+fn remember_result_term(state: &mut State, term: ResultTerm, value: &mut Value, span: Span) {
     if !matches!(value, Value::Int(n) if n.singleton().is_none()) {
         return;
     }
+    let ResultTerm { key, relation } = term;
     state.track_number(span, value);
     let Value::Int(number) = value else {
         return;
     };
-    let Some(result) = &number.symbol else {
+    let Some(result) = number.symbol.clone() else {
         return;
     };
+    if !matches!(relation, ResultTermKind::Exact) {
+        // A directional postcondition can transfer only the corresponding
+        // order relation to a caller expression that has its own checked
+        // identity. It never creates the reverse bound or an equality.
+        if let Some(expression) = state.ensure_arithmetic_result(&key, span) {
+            let (left, right) = match relation {
+                ResultTermKind::Upper => (result.clone(), expression),
+                ResultTermKind::Lower => (expression, result.clone()),
+                ResultTermKind::Exact => unreachable!(),
+            };
+            state.add_bounds([Relation {
+                left,
+                right,
+                strict: false,
+            }]);
+        }
+        return;
+    }
+    // The caller may have proved a tighter bound than the callee required.
+    // Recover it only from the verified equality on these evaluated inputs.
+    let bounds = state.sum_bounds(&key);
+    state.apply_sum_bounds(&key, number, &bounds, span);
     // Equality alone gives no strict ordering when the second input can
     // be zero or negative. Preserve the checked positive-offset shortcut.
     if let (ArithmeticOperand::Value(input), ArithmeticOperand::Constant(offset)) =
@@ -6427,9 +6835,9 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
         && *offset > 0
     {
         let (lo, hi) = if key.op == BinOp::Add {
-            (input, result)
+            (input, &result)
         } else {
-            (result, input)
+            (&result, input)
         };
         state.add_bounds([Relation {
             left: lo.clone(),
@@ -6438,7 +6846,7 @@ fn remember_result_term(state: &mut State, key: ArithmeticKey, value: &mut Value
         }]);
     }
     if let Some(other) = state.arithmetic_result(&key) {
-        if *result != other {
+        if result != other {
             state.add_bounds([
                 Relation {
                     left: other.clone(),
@@ -6857,9 +7265,9 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
         (ExprKind::Binary(op, left, right), Type::Int(int)) => {
             let left = peek_number(state, left)?;
             let right = peek_number(state, right)?;
-            let (min, max) = arithmetic_range(*op, &left, &right, int)?;
+            let (min, max, _) = state.bounded_arithmetic(*op, &left, &right, int)?;
             let (floor, ceiling) = int.limits();
-            if min < floor || max > ceiling {
+            if min < floor || min > max || max > ceiling {
                 return None;
             }
             let symbol = identity_operand(*op, &left, &right)
@@ -6911,31 +7319,22 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
     Some(number)
 }
 
-// Both sides of a true, call-free, read-only conjunction ran. The RHS may
-// have been checked in a temporary state. Rebuild identities from the live
-// operands here, never from that state's snapshots or conditional facts.
-fn remember_true_conjuncts(state: &mut State, expr: &Expr) {
-    let ExprKind::Binary(op, left, right) = &expr.kind else {
-        return;
-    };
-    if *op == BinOp::And {
-        remember_true_conjuncts(state, left);
-        remember_true_conjuncts(state, right);
-    } else if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
-        for side in [left, right] {
-            if let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b), Type::Int(ty)) =
-                (&side.kind, &side.ty)
-                && [a, b].iter().all(|e| matches!(e.kind, ExprKind::Local(_) | ExprKind::Int(_)))
-                // peek_number independently checks the range in this state.
-                && let Some(mut number) = peek_number(state, side)
-                && number.symbol.is_none() && number.singleton().is_none()
-                && let (Some(a), Some(b)) = (peek_number(state, a), peek_number(state, b))
-                && let Some(key) = ArithmeticKey::from_numbers(*op, *ty, &a, &b)
-            {
-                state.record_new_term(key, &mut number, side.span);
-            }
-        }
+// Lazy Boolean operands may have run only in a temporary state. Rebuild
+// their checked identities in evaluation order, after assuming earlier guards.
+// Never copy a root or a conditional fact out of that temporary state.
+fn comparison_number(state: &mut State, expr: &Expr) -> Option<Number> {
+    let mut number = peek_number(state, expr)?;
+    if number.symbol.is_none()
+        && number.singleton().is_none()
+        && let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b), Type::Int(ty)) =
+            (&expr.kind, &expr.ty)
+        && expression_has_no_calls(expr)
+        && let (Some(a), Some(b)) = (peek_number(state, a), peek_number(state, b))
+        && let Some(key) = ArithmeticKey::from_numbers(*op, *ty, &a, &b)
+    {
+        state.record_new_term(key, &mut number, expr.span);
     }
+    Some(number)
 }
 
 fn assume_order(state: &mut State, op: BinOp, left: &Number, right: &Number, truth: bool) -> bool {
@@ -7187,6 +7586,7 @@ impl Checker<'_> {
             let place = Place::root(root);
             self.live_storage(state, &place, span, None)?;
             return Ok(Value::Pointer(Pointer {
+                instance: None,
                 place,
                 mutable: false,
                 created: span,

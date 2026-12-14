@@ -216,7 +216,7 @@ fn public_record_keeps_its_derived_method_across_packages() {
         &model,
         r"
         [#derive: { std::serialize::Serialize }]
-        export struct PublicPlayer { export hp: i32, export gold: i32, }
+        pub struct PublicPlayer { pub hp: i32, pub gold: i32, }
         ",
     )
     .unwrap();

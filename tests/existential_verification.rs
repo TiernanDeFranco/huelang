@@ -98,10 +98,10 @@ fn read_only_trait_iteration_proves_arbitrary_slice_lengths() {
     let path = fixture.source(&format!(
         "{SHAPE}{}",
         r#"
-export fn visit(items: &[&Shape]) {
+pub fn visit(items: &[&Shape]) {
     for item in items { item.measure(0); }
 }
-export fn visit_indexed(items: &[&Shape]) {
+pub fn visit_indexed(items: &[&Shape]) {
     let mut i: usize = 0;
     while i < items.len() {
         items[i].measure(0);
@@ -120,7 +120,7 @@ fn dynamic_index_retains_possible_receiver_lifetimes() {
     let path = fixture.source(&format!(
         "{SHAPE}{}",
         r#"
-export fn inspect(i: usize) -> i32 req: [i < 2] {
+pub fn inspect(i: usize) -> i32 req: [i < 2] {
     let first = Dot { size: 2 };
     let mut items: [&Shape; 2] = [&first, &first];
     {
@@ -151,7 +151,7 @@ fn narrowed_indexes_exclude_expired_descriptors() {
     let path = fixture.source(&format!(
         "{SHAPE}{}",
         r#"
-export fn inspect(i: usize) -> i32 req: [1 <= i, i < 3] {
+pub fn inspect(i: usize) -> i32 req: [1 <= i, i < 3] {
     let first = Dot { size: 2 };
     let mut items: [&Shape; 3] = [&first, &first, &first];
     {
@@ -200,7 +200,7 @@ fn read_footprints_propagate_to_outer_calls() {
         "{SHAPE}{}",
         r#"
 fn raw_read(shape: &Shape) -> i32 { shape.measure(0) }
-export fn quiet(value: &Dot) -> i32 {
+pub fn quiet(value: &Dot) -> i32 {
     let erased: &Shape = value;
     raw_read(erased)
 }
@@ -310,7 +310,7 @@ fn erased_call_diagnostics_distinguish_a_false_clause_from_missing_evidence() {
     let fixture = Fixture::new();
     for (argument, expected) in [("0", "VIOLATION"), ("width", "UNPROVEN")] {
         let path = fixture.source(&format!(
-            "{SCALAR_CONTRACT} export fn unchecked(shape: &Scaled, width: i32) -> i32 {{ shape.scale({argument}, true) }}"
+            "{SCALAR_CONTRACT} pub fn unchecked(shape: &Scaled, width: i32) -> i32 {{ shape.scale({argument}, true) }}"
         ));
         let check = Session::default().check(&path, Settings::default());
         let diagnostic = check.diagnostics.iter().find(|d| d.code == "HUE-M009");
@@ -430,7 +430,7 @@ trait Scaled {
     spec fn limit(self: &Self) -> i32;
     fn scale(self: &Self, width: i32) -> i32 req: [width <= self.limit()];
 }
-export fn rejected(shape: &Scaled) {}
+pub fn rejected(shape: &Scaled) {}
 "#,
     );
     let check = Session::default().check(&path, Settings::default());

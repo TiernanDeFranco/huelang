@@ -4,16 +4,16 @@
 use C "thread/native.c";
 
 /// Start a worker with a copied input. Null reports that no worker started.
-export use hue_std_thread_start_u64 as start_u64;
-export trusted ffi @fn hue_std_thread_start_u64(worker: fn(u64) -> u64, input: u64) -> ^mut ()
+pub use hue_std_thread_start_u64 as start_u64;
+pub trusted ffi @fn hue_std_thread_start_u64(worker: fn(u64) -> u64, input: u64) -> ^mut ()
     effects: [Start(worker), Alloc, Dealloc, Acquire(hue_std_thread_close)];
 
 /// Join the worker if necessary and read its result. The handle stays live.
-export use hue_std_thread_wait_u64 as wait_u64;
-export trusted ffi fn hue_std_thread_wait_u64(thread: ^mut ()) -> u64
+pub use hue_std_thread_wait_u64 as wait_u64;
+pub trusted ffi fn hue_std_thread_wait_u64(thread: ^mut ()) -> u64
     effects: [BorrowHandle(thread, hue_std_thread_close), Dealloc];
 
 /// Join the worker if necessary and consume the handle.
-export use hue_std_thread_close as close;
-export trusted ffi fn hue_std_thread_close(thread: ^mut ())
+pub use hue_std_thread_close as close;
+pub trusted ffi fn hue_std_thread_close(thread: ^mut ())
     effects: [Release(thread)];

@@ -29,7 +29,7 @@ Put `//! ` comments at the start of an external module file. Use an adjacent blo
 ///     #assert[answer == 5];
 /// }
 /// ```
-export fn read(items: &[i32], i: usize) -> i32
+pub fn read(items: &[i32], i: usize) -> i32
     req: [i < items.len()]
 {
     items[i]

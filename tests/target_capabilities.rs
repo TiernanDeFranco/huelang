@@ -230,7 +230,7 @@ fn native_exports_and_source_library_apis_are_not_discarded() {
             .any(|item| item.message.contains("status"))
     );
 
-    fixture.write(APP, "use std::fs::ok; export fn status() -> i32 { ok() }");
+    fixture.write(APP, "use std::fs::ok; pub fn status() -> i32 { ok() }");
     let checked = fixture.check(TargetKind::Freestanding, PackageKind::Lib);
     assert!(
         checked
@@ -281,7 +281,7 @@ fn a_reachable_foreign_call_cannot_certify_the_filesystem_absent() {
 #[test]
 fn portable_only_std_usage_does_not_reject_indirect_calls() {
     let fixture = Fixture::new();
-    fixture.write(PKG, "export fn value() -> i32 { 0 }");
+    fixture.write(PKG, "pub fn value() -> i32 { 0 }");
     fixture.write(
         APP,
         "use std::ffi::CStr; use packet::lib::value;

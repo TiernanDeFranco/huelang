@@ -1,0 +1,71 @@
+fn direct(data: &[u8], a: usize, b: usize) -> u8 {
+    if a <= data.len() && b < data.len() - a { return data[a + b]; }
+    0
+}
+
+fn local(data: &[u8], a: usize, b: usize) -> u8 {
+    if a > data.len() { return 0; }
+    let room = data.len() - a;
+    if b >= room { return 0; }
+    let i = b + a;
+    data[i]
+}
+fn window(data: &[u8], a: usize, b: usize) -> usize {
+    if a <= data.len() && b <= data.len() - a {
+        let part = data[a..a + b];
+        return part.len();
+    }
+    0
+}
+
+fn room(data: &[u8], start: usize) -> usize
+    req: [start <= data.len()]
+    ens: [result == data.len() - start]
+{ data.len() - start }
+
+fn by_slice(data: &[u8], a: usize, b: usize) -> u8 {
+    if a > data.len() { return 0; }
+    let available = room(data, a);
+    if b < available { return data[a + b]; }
+    0
+}
+
+fn inline_room(data: &[u8], a: usize, b: usize) -> u8 {
+    if a > data.len() { return 0; }
+    if b >= room(data, a) { return 0; }
+    data[b + a]
+}
+
+fn end(data: &[u8], a: usize, b: usize) -> usize
+    req: [a <= data.len(), b <= data.len() - a]
+    ens: [result == a + b]
+{ a + b }
+
+fn via_end(data: &[u8], a: usize, b: usize) -> u8 {
+    if a <= data.len() && b < data.len() - a {
+        return data[end(data, a, b)];
+    }
+    0
+}
+
+fn main() -> i32 {
+    let data: [u8; 4] = [10, 20, 30, 40];
+    if direct(&data, 1, 2) != 40 { return 1; }
+    if direct(&data, 1, 3) != 0 { return 2; }
+    if direct(&data, 18446744073709551615, 1) != 0 { return 3; }
+    if direct(&data, 1, 18446744073709551615) != 0 { return 4; }
+    if direct(data[0..0], 0, 0) != 0 { return 5; }
+    if local(&data, 0, 0) != 10 { return 6; }
+    if local(&data, 4, 0) != 0 { return 7; }
+    if window(&data, 1, 3) != 3 { return 8; }
+    if window(&data, 4, 0) != 0 { return 9; }
+    if window(&data, 1, 4) != 0 { return 10; }
+    if by_slice(data[1..4], 1, 1) != 40 { return 11; }
+    if by_slice(data[1..4], 1, 2) != 0 { return 12; }
+    if via_end(&data, 2, 1) != 40 { return 13; }
+    if via_end(&data, 2, 2) != 0 { return 14; }
+    if by_slice(&data, 4, 0) != 0 { return 15; }
+    if inline_room(&data, 1, 2) != 40 { return 16; }
+    if inline_room(&data, 1, 3) != 0 { return 17; }
+    0
+}

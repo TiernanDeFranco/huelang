@@ -7,23 +7,23 @@ struct Slot {
 }
 
 /// Inline, aligned storage for four reusable slots.
-export struct Pool {
+pub struct Pool {
     slots: [Slot; 4],
 }
 
 /// A coordinate and generation relative to the pool that issued it.
-export struct Lease {
+pub struct Lease {
     slot: usize,
     generation: u64,
 }
 
-export fn new() -> Pool {
+pub fn new() -> Pool {
     let empty = Slot { value: 0, generation: 0, occupied: false };
     Pool { slots: [empty, empty, empty, empty] }
 }
 
 /// Uses the first vacant, reusable slot. Refusal leaves the pool unchanged.
-export fn allocate(pool: &mut Pool, value: u64) -> Option<Lease>
+pub fn allocate(pool: &mut Pool, value: u64) -> Option<Lease>
 {
     for index in 0..(*pool).slots.len() {
         let previous = (*pool).slots[index];
@@ -36,7 +36,7 @@ export fn allocate(pool: &mut Pool, value: u64) -> Option<Lease>
     None
 }
 
-export fn read(pool: &Pool, lease: Lease) -> Option<u64>
+pub fn read(pool: &Pool, lease: Lease) -> Option<u64>
 {
     if lease.slot >= (*pool).slots.len() { return None; }
     let slot = (*pool).slots[lease.slot];
@@ -46,7 +46,7 @@ export fn read(pool: &Pool, lease: Lease) -> Option<u64>
 
 /// Releases the matching lease from this pool. Prior leases for the same slot
 /// are rejected after reuse. Slots retire before a generation can wrap.
-export fn release(pool: &mut Pool, lease: Lease) -> bool
+pub fn release(pool: &mut Pool, lease: Lease) -> bool
 {
     if lease.slot >= (*pool).slots.len() { return false; }
     let slot = (*pool).slots[lease.slot];

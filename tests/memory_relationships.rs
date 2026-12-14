@@ -13,6 +13,7 @@ const VERIFIED: &[&str] = &[
     "memory_relationships/exported",
     "memory_relationships/arena.hue",
     "memory_relationships/selection.hue",
+    "memory_relationships/script_state.hue",
     "memory_relationships/split.hue",
     "memory_relationships/copy_prefix.hue",
     "memory_relationships/copy_values.hue",
@@ -176,6 +177,7 @@ fn failures_match_the_intended_operation_not_just_an_exit_code() {
                 ("Optional extraction", "slots.get(old).inner()"),
                 ("unestablished precondition", "return read("),
                 ("unestablished precondition", "return pick("),
+                ("violates the callee", "read(&a, &b.state)"),
             ],
         ),
         (
@@ -283,6 +285,174 @@ fn check_edits(positive: &str, cases: &[(String, Option<&str>)]) {
             native::emit_cranelift(&check, false, false).unwrap();
         }
     }
+}
+
+#[test]
+fn script_state_follows_the_selected_field_even_when_values_match() {
+    let good = include_str!("../examples/memory_relationships/script_state.hue");
+    let crossed = good.replacen("read(&a, &a.state)", "read(&a, &b.state)", 1);
+    let relation = "SameInstance(&(*script).state, state)";
+    let value_only = crossed.replacen(relation, "(*script).state.ticks == (*state).ticks", 1);
+    let detached = good.replace(
+        "let saved = &a.state;",
+        "let copy = a.state; let saved = &copy;",
+    );
+    let dispatch = "dispatch(&a, &mut a.state);";
+    let wrong_writer = good.replace(dispatch, "let mut copy = a.state; dispatch(&a, &mut copy);");
+    let (before, dispatch_body) = good.split_once("fn dispatch").unwrap();
+    let weak = format!(
+        "{before}fn dispatch{}",
+        dispatch_body.replace("SameInstance", "SamePlace")
+    );
+    check_edits(
+        good,
+        &[
+            (crossed, Some("HUE-M009")),
+            (value_only, None),
+            (detached, Some("HUE-M009")),
+            (wrong_writer, Some("HUE-M009")),
+            (weak, Some("HUE-M009")),
+            (
+                good.replace(relation, "SamePlace(state, &(*script).state)"),
+                None,
+            ),
+            (
+                good.replace(relation, "!Disjoint(&(*script).state, 1, state, 1)"),
+                None,
+            ),
+            (
+                good.replace(relation, "(*script).state.ticks == (*state).ticks"),
+                Some("HUE-M090"),
+            ),
+            // Invalid ranges can make Disjoint false without proving aliasing.
+            (
+                good.replace(relation, "!Disjoint(&(*script).state, 2, state, 1)"),
+                Some("HUE-M090"),
+            ),
+            (
+                good.replace(
+                    dispatch,
+                    "dispatch(&a, &mut a.state); #assert[a.state.ticks == 7];",
+                ),
+                Some("HUE-M009"),
+            ),
+            (
+                good.replace("(*script).state.ticks == 8", "(*script).state.ticks == 7"),
+                Some("HUE-M009"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn instance_tracks_whole_replacement_even_with_equal_contents() {
+    let good = include_str!("../examples/memory_relationships/script_state.hue");
+    let change = |action: &str| good.replace("dispatch(&a, &mut a.state);", action);
+    let stale = change("a = Script { state: State { ticks: 7 } };");
+    let helper = format!(
+        "fn reset(p: &mut State) {{ *p = State {{ ticks: 7 }}; }}\n{}",
+        change("reset(&mut a.state);")
+    );
+    check_edits(
+        good,
+        &[
+            (stale.clone(), Some("HUE-M009")),
+            (
+                stale.replace("read(&a, saved)", "read(&a, &*saved)"),
+                Some("HUE-M009"),
+            ),
+            (stale.replace("SameInstance", "SamePlace"), None),
+            (stale.replace("read(&a, saved)", "read(&a, &a.state)"), None),
+            (change("a.state = State { ticks: 7 };"), Some("HUE-M009")),
+            (
+                change("let alias = &mut a.state; *alias = State { ticks: 7 };"),
+                Some("HUE-M009"),
+            ),
+            (helper, Some("HUE-M009")),
+            (change("a.state.ticks = 8;"), None),
+            (
+                good.replace("(*state).ticks = 8;", "*state = State { ticks: 8 };"),
+                Some("HUE-M009"),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn exact_place_forwards_without_granting_write_access_or_assuming_aliases() {
+    let good = r#"
+struct Cell { x: i32 }
+struct Pair { left: Cell, right: Cell }
+fn get(p: &Pair, c: &Cell) -> i32 req: [SamePlace(&(*p).left, c)] { (*c).x }
+fn forward(p: &Pair, c: &Cell) -> i32 req: [SamePlace(c, &(*p).left)] { get(p, c) }
+fn main() -> i32 {
+    let p = Pair { left: Cell { x: 1 }, right: Cell { x: 1 } };
+    #assert[!SamePlace(&p.left, &p.right)];
+    forward(&p, &p.left)
+}"#;
+    check_edits(
+        good,
+        &[
+            (
+                good.replace("forward(&p, &p.left)", "forward(&p, &p.right)"),
+                Some("HUE-M009"),
+            ),
+            (
+                good.replace("req: [SamePlace(c, &(*p).left)]", ""),
+                Some("HUE-M009"),
+            ),
+            (
+                good.replace("{ (*c).x }", "{ (*c).x = 1; (*c).x }"),
+                Some("HUE-T005"),
+            ),
+            (
+                good.replace("SamePlace(c, &(*p).left)", "!Disjoint(c, 1, &(*p).left, 1)"),
+                None,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn alias_write_footprints_preserve_unrelated_fields_in_either_parameter_order() {
+    let good = r#"
+struct Node { x: i32 }
+struct Row { key: i32, node: Node }
+fn set(node: &mut Node, row: &Row)
+    req: [SameInstance(node, &(*row).node)]
+{
+    (*node).x = 9;
+    #assert[(*row).node.x == 9];
+}
+fn main() -> i32 {
+    let mut row = Row { key: 2, node: Node { x: 1 } };
+    let saved = &row.node;
+    set(&mut row.node, &row);
+    #assert[row.key == 2];
+    #assert[SameInstance(saved, &row.node)];
+    0
+}
+"#;
+    check_edits(
+        good,
+        &[
+            (
+                good.replace("row.key == 2", "row.node.x == 1"),
+                Some("HUE-M009"),
+            ),
+            (
+                good.replace("(*node).x = 9;", "*node = Node { x: 9 };"),
+                Some("HUE-M009"),
+            ),
+            (
+                good.replace(
+                    "let saved = &row.node;",
+                    "let saved = &row.node; row.key = 2;",
+                ),
+                None,
+            ),
+        ],
+    );
 }
 
 #[test]

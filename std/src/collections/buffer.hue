@@ -18,7 +18,7 @@
 ///     #assert[outside == None];
 /// }
 /// ```
-export fn try_push<T: Copy>(storage: &mut [Option<T>], used: usize, value: T) -> Option<usize>
+pub fn try_push<T: Copy>(storage: &mut [Option<T>], used: usize, value: T) -> Option<usize>
     ens: [used < storage.len() || result == None]
 {
     if used >= storage.len() {
@@ -33,7 +33,7 @@ export fn try_push<T: Copy>(storage: &mut [Option<T>], used: usize, value: T) ->
 
 /// Reads a slot if its index is within the backing slice and it holds a value.
 /// An empty slot or an out-of-range index returns None.
-export fn get<T: Copy>(storage: &[Option<T>], index: usize) -> Option<T>
+pub fn get<T: Copy>(storage: &[Option<T>], index: usize) -> Option<T>
     ens: [index < storage.len() || result == None]
 {
     if index < storage.len() {
@@ -57,7 +57,7 @@ export fn get<T: Copy>(storage: &[Option<T>], index: usize) -> Option<T>
 ///     take(&mut slots, 1)
 /// }
 /// ```
-export fn take<T: Copy>(storage: &mut [Option<T>], index: usize) -> Option<T>
+pub fn take<T: Copy>(storage: &mut [Option<T>], index: usize) -> Option<T>
     ens: [index < storage.len() || result == None]
 {
     if index < storage.len() {
@@ -70,7 +70,7 @@ export fn take<T: Copy>(storage: &mut [Option<T>], index: usize) -> Option<T>
 
 /// Replaces an occupied slot and returns the previous value.
 /// Returns None for an empty or out-of-range slot without writing.
-export fn replace<T: Copy>(storage: &mut [Option<T>], index: usize, value: T) -> Option<T>
+pub fn replace<T: Copy>(storage: &mut [Option<T>], index: usize, value: T) -> Option<T>
     ens: [index < storage.len() || result == None]
 {
     if index < storage.len() {

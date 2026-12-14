@@ -18,7 +18,7 @@ Run `hue verify examples/initialized_prefix` or `hue run examples/initialized_pr
 The producer receives exactly the portion it must initialize.
 
 ```hue
-export fn indices(dst: &mut [usize]) -> usize
+pub fn indices(dst: &mut [usize]) -> usize
     req: [Writable(dst, dst.len()), Uninitialized(dst, dst.len())]
     ens: [result == dst.len(), Initialized(dst, result)]
 {

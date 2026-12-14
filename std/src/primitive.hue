@@ -1,6 +1,6 @@
 // Scalar helpers use the same arithmetic and proof rules as application code.
 
-export fn min_i32(left: i32, right: i32) -> i32
+pub fn min_i32(left: i32, right: i32) -> i32
     ens: [result <= left && result <= right, result == left || result == right]
 {
     if left <= right {
@@ -9,7 +9,7 @@ export fn min_i32(left: i32, right: i32) -> i32
     right
 }
 
-export fn max_i32(left: i32, right: i32) -> i32
+pub fn max_i32(left: i32, right: i32) -> i32
     ens: [result >= left && result >= right, result == left || result == right]
 {
     if left >= right {
@@ -18,7 +18,7 @@ export fn max_i32(left: i32, right: i32) -> i32
     right
 }
 
-export fn nonnegative_i32(value: i32) -> i32
+pub fn nonnegative_i32(value: i32) -> i32
     ens: [result >= 0]
 {
     if value >= 0 {
@@ -27,8 +27,8 @@ export fn nonnegative_i32(value: i32) -> i32
     0
 }
 
-export trait Zero {
-    export fn zero() -> Self ens: [result == 0];
+pub trait Zero {
+    pub fn zero() -> Self ens: [result == 0];
 }
 
 impl Zero for i32 {

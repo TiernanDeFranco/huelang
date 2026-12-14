@@ -121,7 +121,8 @@ fn module_imports_find_generated_names_and_edits_recheck_reflection() {
         }
     "#,
     );
-    let model = "use std::syntax::Serialize; [#Serialize: { encode }] export struct Packet { export a: i32, }";
+    let model =
+        "use std::syntax::Serialize; [#Serialize: { encode }] pub struct Packet { pub a: i32, }";
     fixture.write("model.hue", model);
     let mut session = Session::default();
     let path = fixture.0.join("main.hue");
@@ -130,10 +131,7 @@ fn module_imports_find_generated_names_and_edits_recheck_reflection() {
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
     let warm = session.check(&path, settings);
     assert_eq!(warm.cache.hits, checked.functions.len());
-    fixture.write(
-        "model.hue",
-        &model.replace("export a: i32", "export a: bool"),
-    );
+    fixture.write("model.hue", &model.replace("pub a: i32", "pub a: bool"));
     let edited = session.check(&path, settings);
     assert_eq!(
         edited.diagnostics,

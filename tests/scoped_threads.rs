@@ -169,7 +169,7 @@ fn cached_worker_proof_is_invalidated_when_its_callee_becomes_trusted() {
     );
     let entry = fixture.0.join("main.hue");
     let jobs = fixture.0.join("jobs.hue");
-    let pure = "export fn process(n: u64) -> u64 { n }\n";
+    let pure = "pub fn process(n: u64) -> u64 { n }\n";
     fs::write(&jobs, pure).unwrap();
     let settings = Settings::default();
     let mut session = Session::default();
@@ -180,7 +180,7 @@ fn cached_worker_proof_is_invalidated_when_its_callee_becomes_trusted() {
 
     fs::write(
         &jobs,
-        "export fn process(n: u64) -> u64 { trusted C(n) -> u64 effects: [] { return n; } }\n",
+        "pub fn process(n: u64) -> u64 { trusted C(n) -> u64 effects: [] { return n; } }\n",
     )
     .unwrap();
     let changed = session.check(&entry, settings);
