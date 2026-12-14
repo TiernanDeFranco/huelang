@@ -1167,6 +1167,7 @@ pub enum StmtKind {
         body: Block,
     },
     ForRange {
+        staged: bool,
         name: String,
         start: Expr,
         end: Expr,
@@ -1252,6 +1253,7 @@ pub enum ExprKind {
     Block(Block),
     Match(Box<Expr>, Vec<MatchArm>),
     If {
+        staged: bool,
         condition: Box<Expr>,
         then_block: Block,
         else_expr: Option<Box<Expr>>,
@@ -3936,7 +3938,7 @@ impl Parser<'_> {
                     self.peek().kind,
                     Let | Assert | Return | Break | Continue | While | Loop
                 )
-                || !contract_body && self.at(For)
+                || !contract_body && (self.at(For) || self.at(Hash) && self.next(1) == Some(For))
             {
                 match self.stmt() {
                     Ok(stmt) => stmts.push(stmt),
@@ -4126,6 +4128,44 @@ impl Parser<'_> {
             return self.directive_stmt();
         }
         let start = self.peek().span;
+        if self.at(Hash) && self.next(1) == Some(For) {
+            self.bump();
+            self.bump_as(HighlightKind::Keyword);
+            let kind = match self.for_kind(Vec::new())? {
+                StmtKind::ForRange {
+                    name,
+                    start,
+                    end,
+                    invariants,
+                    body,
+                    ..
+                } => {
+                    if !invariants.is_empty() {
+                        self.error(
+                            start.span,
+                            "Compile-time ranges do not take loop invariants",
+                        );
+                        return Err(());
+                    }
+                    StmtKind::ForRange {
+                        staged: true,
+                        name,
+                        start,
+                        end,
+                        invariants,
+                        body,
+                    }
+                }
+                _ => {
+                    self.error(start, "Compile-time for needs a start..end range");
+                    return Err(());
+                }
+            };
+            return Ok(Stmt {
+                kind,
+                span: self.finish(start),
+            });
+        }
         if self.proof_assertion_start() {
             let comparison = self.proof_comparison_operator();
             self.bump();
@@ -4277,6 +4317,7 @@ impl Parser<'_> {
                 return Err(());
             };
             StmtKind::ForRange {
+                staged: false,
                 name,
                 start: first,
                 end,
@@ -4597,6 +4638,51 @@ impl Parser<'_> {
         })
     }
 
+    fn if_kind(&mut self, staged: bool) -> Parse<ExprKind> {
+        use TokenKind::*;
+        self.bump_as(HighlightKind::Keyword);
+        let condition = Box::new(self.expr(0)?);
+        let then_block = self.block()?;
+        let has_else = if staged {
+            if self.at(Hash) && self.next(1) == Some(Else) {
+                self.bump();
+                self.bump_as(HighlightKind::Keyword);
+                true
+            } else {
+                false
+            }
+        } else {
+            self.eat(Else)
+        };
+        let else_expr = if has_else {
+            let chained = if staged {
+                self.at(Hash) && self.next(1) == Some(If)
+            } else {
+                self.at(If)
+            };
+            if !chained && !self.at(LBrace) {
+                self.error(
+                    self.peek().span,
+                    if staged {
+                        "Expected a block or #if after #else"
+                    } else {
+                        "Expected if or a block after else"
+                    },
+                );
+                return Err(());
+            }
+            Some(Box::new(self.nested(Self::prefix)?))
+        } else {
+            Option::None
+        };
+        Ok(ExprKind::If {
+            staged,
+            condition,
+            then_block,
+            else_expr,
+        })
+    }
+
     fn prefix(&mut self) -> Parse<Expr> {
         use TokenKind::*;
         let start = self.peek().span;
@@ -4607,7 +4693,9 @@ impl Parser<'_> {
             Hash => {
                 self.has_staging = true;
                 self.bump();
-                if self.at(LBrace) {
+                if self.at(If) {
+                    self.if_kind(true)?
+                } else if self.at(LBrace) {
                     ExprKind::ComptimeBlock(self.block()?)
                 } else if self.stage_path_starts() {
                     let path = self.path()?;
@@ -4798,25 +4886,7 @@ impl Parser<'_> {
                 })?;
                 ExprKind::Match(value, arms)
             }
-            If => {
-                self.bump();
-                let condition = Box::new(self.expr(0)?);
-                let then_block = self.block()?;
-                let else_expr = if self.eat(Else) {
-                    if !matches!(self.peek().kind, If | LBrace) {
-                        self.error(self.peek().span, "Expected `if` or a block after `else`");
-                        return Err(());
-                    }
-                    Some(Box::new(self.nested(Self::prefix)?))
-                } else {
-                    Option::None
-                };
-                ExprKind::If {
-                    condition,
-                    then_block,
-                    else_expr,
-                }
-            }
+            If => self.if_kind(false)?,
             At => {
                 self.bump();
                 if self.eat(LBracket) {

@@ -478,6 +478,7 @@ impl Generated {
 
     fn branch(&self, condition: Expr, body: Vec<Stmt>) -> Stmt {
         self.statement(S::Expr(self.expr(E::If {
+            staged: false,
             condition: Box::new(condition),
             then_block: self.block(body, None),
             else_expr: None,

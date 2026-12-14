@@ -377,6 +377,7 @@ impl Expander<'_> {
                     end,
                     invariants,
                     body,
+                    ..
                 } => {
                     self.expression(start);
                     self.expression(end);
@@ -504,6 +505,7 @@ impl Expander<'_> {
                 condition,
                 then_block,
                 else_expr,
+                ..
             } => {
                 self.expression(condition);
                 self.block(then_block);

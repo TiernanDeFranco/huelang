@@ -62,6 +62,14 @@ Reserved words have a meaning throughout Hue. Contextual words such as `pub`, `r
 | `return` | Returns from the current function. Write `return value;` or `return;`. |
 | `await` | Suspends an async task until a timer or scoped child is ready. Write `await sleep(5);` or `let value = await child(input);`. |
 
+## Compile-time control
+
+`#if condition { ... } #else { ... }` chooses a body before type checking.
+`#for index in start..end { ... }` emits one copy of the body per compile-time
+index. The resulting code is checked normally. See the
+[runnable generic example](../examples/staged_generics/) for supported inputs
+and the current limits.
+
 ## Proof words
 
 | Word | Meaning and use |

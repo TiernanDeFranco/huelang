@@ -174,6 +174,7 @@ fn simd_extent(function: &syntax::Function) -> Option<u32> {
                     end,
                     invariants,
                     body,
+                    staged: false,
                 },
             ..
         },
@@ -936,6 +937,7 @@ impl Eval<'_> {
                 condition,
                 then_block,
                 else_expr,
+                ..
             } => match self.eval(condition, locals)? {
                 Value::Bool(true) => self.block(then_block, &mut locals.clone(), false),
                 Value::Bool(false) => self.eval(

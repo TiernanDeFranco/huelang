@@ -25,6 +25,7 @@ mod option_variants;
 mod owned_string;
 mod range;
 mod resources;
+mod staged_control;
 mod statics;
 mod variant_dispatch;
 mod variant_methods;
@@ -2330,6 +2331,7 @@ fn element(ty: &Type) -> Option<&Type> {
 
 #[derive(Default)]
 struct Scope {
+    stage_indices: HashMap<String, u64>,
     names: HashMap<String, usize>,
     locals: Vec<usize>,
     restore_allocator: ir::AllocatorMode,
@@ -2366,6 +2368,7 @@ struct Lower<'a> {
     scoped_callees: Vec<(CallPath, usize)>,
     proof_binders: Vec<(String, usize, Type)>,
     staged_block: bool,
+    expansion_budget: usize,
     callees: BTreeMap<Vec<String>, usize>,
     explicit_trait_callees: Vec<(ast::TraitMethodPath, usize)>,
     type_refs: BTreeMap<Vec<String>, TypeDependency>,
@@ -2463,6 +2466,7 @@ impl<'a> Lower<'a> {
             scoped_callees: Vec::new(),
             proof_binders: Vec::new(),
             staged_block: false,
+            expansion_budget: staged_control::MAX_EXPANSION,
             callees: BTreeMap::new(),
             explicit_trait_callees: Vec::new(),
             type_refs: BTreeMap::new(),
@@ -2830,6 +2834,15 @@ impl<'a> Lower<'a> {
                 body,
             } => self.for_loop(binding, iterable, invariants, body),
             S::ForRange {
+                staged: true,
+                name,
+                start,
+                end,
+                body,
+                ..
+            } => self.staged_range(name, start, end, body),
+            S::ForRange {
+                staged: false,
                 name,
                 start,
                 end,
@@ -3060,6 +3073,21 @@ impl<'a> Lower<'a> {
                 self.match_value(subject, arms, None, e.span, true);
             }
             E::If {
+                staged: true,
+                condition,
+                then_block,
+                else_expr,
+            } => match self.staged_condition(condition) {
+                Some(true) => self.body(then_block),
+                Some(false) => {
+                    if let Some(other) = else_expr {
+                        self.effect(other);
+                    }
+                }
+                None => {}
+            },
+            E::If {
+                staged: false,
                 condition,
                 then_block,
                 else_expr,
@@ -3204,6 +3232,30 @@ impl<'a> Lower<'a> {
                 }
             }
             E::If {
+                staged: true,
+                condition,
+                then_block,
+                else_expr,
+            } => {
+                if else_expr.is_none() && expected != Some(&Type::Unit) {
+                    self.error(
+                        "HUE-T004",
+                        "#if expressions used as values need a #else branch",
+                        e.span,
+                    );
+                    return error_expr(e.span);
+                }
+                match self.staged_condition(condition) {
+                    Some(true) => self.block_value(then_block, expected),
+                    Some(false) => else_expr.as_ref().map_or_else(
+                        || ex(K::Unit, Type::Unit, e.span),
+                        |other| self.value(other, expected),
+                    ),
+                    None => error_expr(e.span),
+                }
+            }
+            E::If {
+                staged: false,
                 condition,
                 then_block,
                 else_expr: Some(other),
@@ -3897,7 +3949,9 @@ impl<'a> Lower<'a> {
             E::None => self.option_none(expected, e.span),
             E::Path(path) if path == &["Option", "None"] => self.option_none(expected, e.span),
             E::Path(path) => {
-                if let Some(id) = self.path_local(path) {
+                if let Some(value) = self.stage_index(path) {
+                    ex(K::Int(u128::from(value)), Type::USIZE, e.span)
+                } else if let Some(id) = self.path_local(path) {
                     if id == usize::MAX {
                         ex(
                             K::Local(id),

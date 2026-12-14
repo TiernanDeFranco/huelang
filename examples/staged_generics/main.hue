@@ -1,0 +1,40 @@
+const LANES: usize = 3;
+
+fn last_of_three<T: Copy>(items: &[T]) -> T
+    req: [items.len() == LANES]
+{
+    let mut result = items[0];
+    #for i in 1..LANES {
+        result = items[i];
+    }
+    result
+}
+
+trait Select {
+    type Output;
+    fn select(self) -> Output;
+}
+
+impl<T; N> Select for [T; N] {
+    type Output = T;
+    fn select(self) -> T {
+        #if self.len() == 2 && size_of::<T>() == 4 {
+            self[1]
+        } #else #if self.len() == 2 {
+            self[0]
+        } #else {
+            self[2]
+        }
+    }
+}
+
+fn main() -> i32 {
+    let ints = [10, 20, 30];
+    let flags = [false, false, true];
+    if last_of_three(&ints) != 30 { return 1; }
+    if !last_of_three(&flags) { return 2; }
+    if Select::<[i32; 2]>::select([7, 11]) != 11 { return 3; }
+    if !Select::<[bool; 3]>::select(flags) { return 4; }
+    if !Select::<[bool; 2]>::select([true, false]) { return 5; }
+    0
+}

@@ -48,6 +48,10 @@ async fn animate(ticks: u64) -> i32
     inv cancel: [ticks < 9]
 { await show(ticks) }
 fn async() {}
+fn staging(x: i32) -> i32 {
+    #for i in 0..1 { #if i == 0 { #assert[true]; } }
+    #if true { x } #else { 0 }
+}
 `;
 
 const highlighter = await createHueHighlighter();
@@ -110,6 +114,9 @@ try {
     ['    inv:', 'inv', 'keyword.other.contract.hue'],
     ['    inv cancel', 'cancel', 'keyword.other.hue'],
     ['{ await show', 'await', 'keyword.control.hue'],
+    ['    #for i', 'for', 'entity.name.type.directive.hue'],
+    ['    #if true', 'if', 'entity.name.type.directive.hue'],
+    ['    #if true', 'else', 'entity.name.type.directive.hue'],
   ]) {
     assert.ok(scopesAt(line, token).includes(scope), `${token} needs scope ${scope}`);
   }

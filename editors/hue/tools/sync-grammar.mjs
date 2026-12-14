@@ -38,10 +38,20 @@ grammar.repository.literals.patterns.find(rule => rule.name === 'constant.langua
 grammar.repository.names.patterns.find(rule => rule.name === 'support.function.proof.hue').match =
   `${wordGroup('Proof functions and foreign effects')}(?=\\s*\\()`;
 
+// These stage operators are not bracket directives.
+const stagedControl = {
+  match: '(#)\\s*(if|else|for)\\b',
+  captures: {
+    1: { name: 'punctuation.definition.annotation.hue' },
+    2: { name: 'entity.name.type.directive.hue' },
+  },
+};
 const directives = wordPattern([...wordsIn('Compiler directives'), 'assert', 'assert_eq', 'assert_ne', 'assert_fail', 'requires', 'ensures', 'invariant']);
 grammar.repository.directives.patterns[0].match = `(\\[)\\s*(#)\\s*(${directives})(?=\\s*:)`;
 
 grammar.repository.directives.patterns[1].match = `(#)\\s*(${directives})\\s*(\\[)`;
+const controlRule = grammar.repository.directives.patterns.findIndex(rule => rule.match === stagedControl.match);
+if (controlRule < 0) grammar.repository.directives.patterns.push(stagedControl);
 
 const generated = `${JSON.stringify(grammar, null, 2)}\n`;
 if (process.argv.includes('--check')) {

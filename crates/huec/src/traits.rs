@@ -884,6 +884,7 @@ fn visit_expr(expr: &mut Expr, visit: &mut impl FnMut(Node<'_>)) {
             condition,
             then_block,
             else_expr,
+            ..
         } => {
             visit_expr(condition, visit);
             visit_block(then_block, visit);

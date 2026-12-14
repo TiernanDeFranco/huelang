@@ -242,6 +242,17 @@
               "name": "punctuation.section.brackets.begin.hue"
             }
           }
+        },
+        {
+          "match": "(#)\\s*(if|else|for)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.annotation.hue"
+            },
+            "2": {
+              "name": "entity.name.type.directive.hue"
+            }
+          }
         }
       ]
     },
