@@ -6,7 +6,7 @@ The portable TextMate grammar in `syntaxes/hue.tmLanguage.json` handles comments
 
 In `impl<T> Event<T>::Quit { ... }`, the compiler highlighter marks `Quit` as a type. A same-file constructor expression such as `Event::Quit` highlights it as an enum member.
 
-The repository's `docs/KEYWORDS.md` explains the language words and supplies the fallback grammar's keyword lists. After a keyword change, update that reference and run `npm run sync` from this directory. The compiler test compares the reference with the word lists used by the lexer, parser, and resolver. The editor tests exercise the fallback grammar, compiler spans, and HTML rendering.
+The repository's `docs/KEYWORDS.md` explains the language words and supplies the fallback grammar's keyword lists. After a keyword change, update that reference and run `npm run sync` from this directory. The compiler test compares the reference with the word lists used by the lexer, parser, and resolver. The editor tests exercise the fallback grammar, compiler spans, HTML rendering, and visibility and clause keywords in the standard library.
 
 ## Build and install
 
@@ -16,7 +16,7 @@ Build the compiler from the repository root with `cargo build --bin hue`. Run th
 npm ci
 npm test
 npx --yes @vscode/vsce@4.1.1 package --no-dependencies --allow-missing-repository --skip-license
-code --install-extension hue-language-0.5.0.vsix
+code --install-extension hue-language-0.5.1.vsix
 ```
 
 For parsed colors, use a Hue compiler with the `highlight` command. The extension checks `hue.compilerPath`, the packaged `bin/hue.exe` or `bin/hue`, and the system PATH in that order. For a Windows x64 VSIX with the compiler included, stage `hue.exe` in `bin/` before packaging with `--target win32-x64`.
