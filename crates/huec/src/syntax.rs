@@ -1418,8 +1418,27 @@ pub(crate) fn parse_tokens_with_staging(
     tokens: &[Token],
     text: &str,
 ) -> (Module, Vec<Diagnostic>, bool) {
-    let (body, errors, staged, _) = parse_declarations(tokens, text, None);
-    (body, errors, staged)
+    let parsed = parse_declarations(tokens, text, None);
+    (parsed.body, parsed.errors, parsed.has_staging)
+}
+
+#[derive(Clone)]
+pub(crate) struct CapacityUse {
+    pub path: Vec<String>,
+    pub capacity: usize,
+    pub span: Span,
+}
+
+pub(crate) fn capacity_value(member: &str) -> Option<usize> {
+    member.strip_prefix('<')?.strip_suffix('>')?.parse().ok()
+}
+
+pub(crate) struct DeclarationParse {
+    pub body: Module,
+    pub errors: Vec<Diagnostic>,
+    pub has_staging: bool,
+    pub inactive: Vec<Span>,
+    pub capacity_uses: Vec<CapacityUse>,
 }
 
 /// Structural parsing and highlighting keep both branches. The resolver also
@@ -1428,13 +1447,24 @@ pub(crate) fn parse_declarations(
     tokens: &[Token],
     text: &str,
     os: Option<SourceOs>,
-) -> (Module, Vec<Diagnostic>, bool, Vec<Span>) {
+) -> DeclarationParse {
     let Some(mut parser) = parser(tokens, text) else {
-        return (Module { items: Vec::new() }, Vec::new(), false, Vec::new());
+        return DeclarationParse {
+            body: Module { items: Vec::new() },
+            errors: Vec::new(),
+            has_staging: false,
+            inactive: Vec::new(),
+            capacity_uses: Vec::new(),
+        };
     };
     parser.os = os;
-    let module = parser.module();
-    (module, parser.errors, parser.has_staging, parser.inactive)
+    DeclarationParse {
+        body: parser.module(),
+        errors: parser.errors,
+        has_staging: parser.has_staging,
+        inactive: parser.inactive,
+        capacity_uses: parser.capacity_uses,
+    }
 }
 
 fn parser<'a>(tokens: &'a [Token], text: &'a str) -> Option<Parser<'a>> {
@@ -1450,11 +1480,19 @@ fn parser<'a>(tokens: &'a [Token], text: &'a str) -> Option<Parser<'a>> {
         highlighting: None,
         os: None,
         inactive: Vec::new(),
+        capacity_uses: Vec::new(),
     })
 }
 
 pub fn parse_expression(file: usize, text: &str) -> (Option<Expr>, Vec<Diagnostic>) {
     fragment(file, text, |p| p.expr(0))
+}
+
+pub(crate) fn parse_staged_expression(
+    file: usize,
+    text: &str,
+) -> (Option<Expr>, Vec<Diagnostic>, Vec<CapacityUse>) {
+    fragment_range_with_capacity_uses(file, text, 0, text.len(), |p| p.expr(0))
 }
 
 pub fn parse_type(file: usize, text: &str) -> (Option<Type>, Vec<Diagnostic>) {
@@ -1506,6 +1544,17 @@ fn fragment_range<T>(
     end: usize,
     parse: impl FnOnce(&mut Parser<'_>) -> Parse<T>,
 ) -> (Option<T>, Vec<Diagnostic>) {
+    let (value, errors, _) = fragment_range_with_capacity_uses(file, text, start, end, parse);
+    (value, errors)
+}
+
+fn fragment_range_with_capacity_uses<T>(
+    file: usize,
+    text: &str,
+    start: usize,
+    end: usize,
+    parse: impl FnOnce(&mut Parser<'_>) -> Parse<T>,
+) -> (Option<T>, Vec<Diagnostic>, Vec<CapacityUse>) {
     let Some(source) = text.get(start..end) else {
         return (
             None,
@@ -1514,6 +1563,7 @@ fn fragment_range<T>(
                 "Invalid source range for syntax fragment",
                 Span::new(file, start.min(text.len()), start.min(text.len())),
             )],
+            Vec::new(),
         );
     };
     let (mut tokens, mut errors) = lex(file, source);
@@ -1532,7 +1582,7 @@ fn fragment_range<T>(
     });
     errors.extend(parser.errors);
     let value = if errors.is_empty() { parsed.ok() } else { None };
-    (value, errors)
+    (value, errors, parser.capacity_uses)
 }
 
 type Parse<T> = Result<T, ()>;
@@ -1563,6 +1613,7 @@ struct Parser<'a> {
     highlighting: Option<Highlighting>,
     os: Option<SourceOs>,
     inactive: Vec<Span>,
+    capacity_uses: Vec<CapacityUse>,
 }
 
 impl Parser<'_> {
@@ -1680,6 +1731,9 @@ impl Parser<'_> {
     fn trait_method_path(&mut self, trait_path: Vec<String>) -> Parse<ExprKind> {
         use TokenKind::*;
         self.expect(Lt, "`<` before trait arguments")?;
+        if self.at(Integer) {
+            return self.capacity_constructor_path(trait_path);
+        }
         if self.at(Gt) {
             self.error(self.peek().span, "Expected a trait type argument");
             return Err(());
@@ -1701,6 +1755,13 @@ impl Parser<'_> {
             target,
             method,
         }))
+    }
+
+    fn capacity_constructor_path(&mut self, path: Vec<String>) -> Parse<ExprKind> {
+        let mut path = self.capacity_path(path)?;
+        self.expect(TokenKind::PathSep, "`::` before the constructor name")?;
+        path.push(self.name_as(HighlightKind::Method)?);
+        Ok(ExprKind::Path(path))
     }
 
     fn layout_query(&mut self, name: &str) -> Parse<ExprKind> {
@@ -1969,7 +2030,12 @@ impl Parser<'_> {
             return Ok(());
         };
         let start = self.peek().span;
-        let checkpoint = (out.len(), self.inactive.len(), self.has_staging);
+        let checkpoint = (
+            out.len(),
+            self.inactive.len(),
+            self.has_staging,
+            self.capacity_uses.len(),
+        );
         let grouped = self.at(Hash) && self.next(4) == Some(Colon);
         if grouped {
             self.bump();
@@ -2016,6 +2082,7 @@ impl Parser<'_> {
             self.inactive.truncate(checkpoint.1);
             self.inactive.push(self.finish(start));
             self.has_staging = checkpoint.2;
+            self.capacity_uses.truncate(checkpoint.3);
         }
         Ok(())
     }
@@ -2977,12 +3044,15 @@ impl Parser<'_> {
         if !self.eat(Lt) {
             return Ok((Vec::new(), Option::None));
         }
-        let mut names = vec![self.name()?];
-        while self.eat(Comma) {
-            if self.at(Gt) || self.at(Ge) {
-                break;
-            }
+        let mut names = Vec::new();
+        if !allow_capacity || !self.at(Semi) {
             names.push(self.name()?);
+            while self.eat(Comma) {
+                if self.at(Gt) || self.at(Ge) {
+                    break;
+                }
+                names.push(self.name()?);
+            }
         }
         let capacity = if allow_capacity && self.eat(Semi) {
             Some(self.name()?)
@@ -3672,6 +3742,23 @@ impl Parser<'_> {
         self.nested(Self::type_inner)
     }
 
+    // Encode a concrete capacity as a synthetic nominal path member. Only the
+    // resolved std family can supply members with this spelling.
+    fn capacity_path(&mut self, mut path: Vec<String>) -> Parse<Vec<String>> {
+        let start = self.peek().span;
+        let capacity = usize::try_from(self.integer()?).map_err(|_| {
+            self.error(start, "Capacity exceeds the frontend size limit");
+        })?;
+        self.type_gt()?;
+        self.capacity_uses.push(CapacityUse {
+            path: path.clone(),
+            capacity,
+            span: start,
+        });
+        path.push(format!("<{capacity}>"));
+        Ok(path)
+    }
+
     fn array_type(&mut self, heap: bool) -> Parse<TypeKind> {
         use TokenKind::*;
         let start = self.expect(LBracket, "`[` to open array type")?.span;
@@ -3802,6 +3889,9 @@ impl Parser<'_> {
                     } else {
                         TypeKind::Option(Box::new(inner))
                     }
+                } else if self.at(Lt) && self.next(1) == Some(Integer) {
+                    self.bump();
+                    TypeKind::Named(self.capacity_path(path)?)
                 } else if self.eat(Lt) {
                     let first = self.ty()?;
                     if self.eat(Semi) {
@@ -4606,6 +4696,14 @@ impl Parser<'_> {
                         self.mark(name_span, HighlightKind::Type);
                         self.trait_method_path(path)?
                     }
+                } else if self.at(Lt)
+                    && self.lookahead_kind(1) == Some(Integer)
+                    && self.lookahead_kind(2) == Some(Gt)
+                    && self.lookahead_kind(3) == Some(PathSep)
+                {
+                    self.mark(name_span, HighlightKind::Type);
+                    self.bump();
+                    self.capacity_constructor_path(path)?
                 } else if self.at(LBrace)
                     && self
                         .tokens

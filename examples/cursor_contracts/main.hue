@@ -1,0 +1,42 @@
+// The caller checks the slice length once. The helper describes how its
+// returned position relates to the already-checked inputs.
+fn advance(cursor: usize, count: usize) -> usize
+    req: [cursor <= 4096, count <= 4096]
+    ens: [result == cursor + count]
+{ cursor + count }
+
+fn relay(cursor: usize, count: usize) -> usize
+    req: [cursor <= 4096, count <= 4096]
+    ens: [result == cursor + count]
+{ advance(cursor, count) }
+
+fn next_byte(data: &[u8], cursor: usize, count: usize) -> u8
+    req: [cursor <= 4096, count <= 4096]
+{
+    if cursor + count < data.len() {
+        let next = relay(cursor, count);
+        return data[next];
+    }
+    0
+}
+
+fn next_byte_after_call(data: &[u8], cursor: usize, count: usize) -> u8
+    req: [cursor <= 4096, count <= 4096]
+{
+    let checked = advance(cursor, count);
+    if checked < data.len() {
+        let next = relay(cursor, count);
+        return data[next];
+    }
+    0
+}
+
+fn main() -> i32 {
+    let bytes: [u8; 4] = [1, 2, 3, 4];
+    if next_byte(&bytes, 1, 1) != 3 { return 1; }
+    if next_byte(&bytes, 3, 1) != 0 { return 2; }
+    if next_byte_after_call(&bytes, 1, 1) != 3 { return 3; }
+    if next_byte_after_call(&bytes, 1, 4) != 0 { return 4; }
+    if next_byte(bytes[0..0], 0, 0) != 0 { return 5; }
+    0
+}

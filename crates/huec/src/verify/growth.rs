@@ -1,19 +1,33 @@
 use super::{Checked, Checker, Contents, HeapPolicy, Place, State, Value};
 use crate::{
     diag::Span,
-    ir::{Expr, ExprKind as E, INITIAL_GROWABLE_CAPACITY, Type},
+    ir::{Expr, ExprKind as E, HashMapOp, INITIAL_GROWABLE_CAPACITY, OwnedStringOp, Type},
     layout,
 };
 
-pub(super) fn push_condition(condition: &Expr) -> Option<(&Expr, &Expr, bool)> {
+pub(super) enum Growth<'a> {
+    Push(&'a Expr, &'a Expr),
+    Append(&'a Expr, &'a Expr),
+    MapInsert(&'a [Expr]),
+}
+
+pub(super) fn condition(condition: &Expr) -> Option<(Growth<'_>, bool)> {
     let (kind, negated) = match &condition.kind {
         E::Not(inner) => (&inner.kind, true),
         kind => (kind, false),
     };
-    let E::TryPush(array, item) = kind else {
-        return None;
+    let operation = match kind {
+        E::TryPush(array, item) => Growth::Push(array, item),
+        E::OwnedString(OwnedStringOp::Append, arguments) => {
+            let [owner, suffix] = arguments.as_slice() else {
+                unreachable!("append takes an owner and a suffix");
+            };
+            Growth::Append(owner, suffix)
+        }
+        E::HashMap(HashMapOp::Insert, arguments) => Growth::MapInsert(arguments),
+        _ => return None,
     };
-    Some((array, item, negated))
+    Some((operation, negated))
 }
 
 pub(super) struct PushPaths {

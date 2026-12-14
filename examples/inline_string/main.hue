@@ -1,0 +1,32 @@
+use std::string::inline::{InlineString32, inline_string_32, inline_string_32_from};
+
+struct Label { name: InlineString32, selected: bool, }
+
+fn main() -> i32 {
+    let raw: [u8; 7] = [72, 195, 169, 240, 159, 152, 128]; // Hé😀
+    let made = inline_string_32(&raw);
+    if made == None { return 1; }
+    let text = made.inner();
+    if text.byte_len() != 7 || text.is_empty() { return 2; }
+    if (text.byte_at(1) ?? 0) != 195 || (text.byte_at(6) ?? 0) != 128 { return 3; }
+    if text.byte_at(7) != None { return 4; }
+    let invalid: [u8; 3] = [237, 160, 128]; // UTF-16 surrogate.
+    if inline_string_32(&invalid) != None { return 5; }
+    if inline_string_32(raw[3..6]) != None { return 6; } // Truncated emoji.
+    let empty = inline_string_32(raw[0..0]);
+    if empty == None { return 7; }
+    let blank = empty.inner();
+    if !blank.is_empty() { return 8; }
+    let exact = inline_string_32_from("abcdefghijklmnopqrstuvwxyz\0éabc");
+    if exact == None { return 9; }
+    let mut nested = Label { name: exact.inner(), selected: false };
+    if nested.name.byte_len() != 32 || nested.name.capacity() != 32 { return 10; }
+    let view = nested.name.as_string();
+    nested.selected = true;
+    if view.len() != 32 { return 11; }
+    let bytes = view.bytes();
+    if bytes.len() != 32 || bytes[26] != 0 || bytes[27] != 195 || bytes[28] != 169 { return 12; }
+    if inline_string_32_from("abcdefghijklmnopqrstuvwxyzabcd😀") != None { return 13; }
+    if blank.as_string().len() != 0 { return 14; }
+    0
+}

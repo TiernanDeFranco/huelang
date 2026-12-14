@@ -1,0 +1,21 @@
+#inline_string[tiny]
+struct Tiny { bytes: [u8; 7], used: usize }
+struct Row { label: Tiny }
+
+fn main() -> i32 {
+    let exact = tiny_from("é\0😀");
+    if exact == None { return 1; }
+    let row = Row { label: exact.inner() };
+    if row.label.capacity() != 7 { return 2; }
+    let text = row.label.as_string();
+    let bytes = text.bytes();
+    if bytes.len() != 7 || bytes[2] != 0 || bytes[6] != 128 { return 3; }
+    if tiny_from("é\0!😀") != None { return 4; }
+    let blank = tiny_from("");
+    if blank == None { return 5; }
+    let empty = blank.inner();
+    if !empty.is_empty() { return 6; }
+    let invalid: [u8; 2] = [192, 128];
+    if tiny(&invalid) != None { return 7; }
+    0
+}

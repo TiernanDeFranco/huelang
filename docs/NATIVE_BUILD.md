@@ -13,6 +13,8 @@ must explicitly pass `--install-ape` when the SDK is missing.
 
 ## Direct native output
 
+Both backends pass [UTF-8 views](STANDARD_LIBRARY.md#utf-8-views) as an address and a byte count. They lower validation, inline buffers and static lookup without a heap. Hosted `@String` and `HashMap<V>` descriptors each use three words. Both backends link compiler-supplied C helpers for the corresponding storage operations when needed. Freestanding static maps omit allocating conversion.
+
 Borrowed `&Trait` descriptors, read-only descriptor slices, inline `Trait` values and local `@Trait` owners lower on both backends. The optimizer resolves supported forwarding calls directly when the constructed witness is known. Dynamic calls select an immutable witness-table entry. The C backend uses an adapter with the erased receiver ABI. Moving a local erased owner transfers the original data address. Cleanup releases it through the existing hosted allocator path. [Representation and proof rules](TRAIT_COLLECTIONS.md)
 
 Local growable arrays lower to an address, initialized length and capacity. An empty array starts with all three fields zero. `try_push@` uses spare capacity or computes a checked allocation size and calls the hosted `realloc`. The new backing and length become visible only on success. Inline trait elements use 32-byte, 16-byte-aligned slots with a payload and witness. The array uses one backing allocation at a time. An array of borrowed descriptors stores 16-byte handles. An array of erased heap owners releases each owned payload before freeing the backing. [Growable shapes example](../examples/growable_shapes/README.md)
@@ -37,7 +39,7 @@ Reachable scalar statics lower to one initialized native data symbol per declara
 
 The shared optimizer uses independently proven CFG edges, keeps effectful condition evaluation, and removes unreachable bodies. It folds local scalar constants and copies, promotes eligible scalar references and aggregates, removes dead local stores while retaining effectful right-hand sides, and specializes supported generic calls by verified type arguments. Proven spare-capacity appends lower directly to the slot store and length update. It erases proof instructions and Copy-only lifetime markers and preserves cleanup that requires destruction. The `lookup` guard in the proof example remains because the caller can supply an arbitrary index. The identical guard in `get` is removed because its precondition already establishes it. [Memory verification and optimization](MEMORY_OPTIMIZATION.md) · [Proof example](../examples/native_proofs/main.hue)
 
-Direct native output supports checked integer and Boolean operations, basic control flow, concrete records and fixed arrays, slices, Copy options, direct and resolved indirect calls, raw initialization and verified pointer conversions. It supports the checked C ABI subset, including scalar arguments and results, thin pointers and supported aggregates. Win64 handles register-sized records and larger records passed indirectly. SysV foreign aggregates are limited to a single integer-class eightbyte. Hosted scalar and self-contained fixed-aggregate owners created by `try_alloc@` lower on both backends, including transfer and cleanup. Scoped provider selection specializes direct calls and adds no runtime provider field. Supported record layouts share exact offsets between backends. Supported Hue `ffi export fn` definitions are available as native symbols, including the checked scalar and whole-object raw-pointer subsets. Named static fixed-slot policies support fallible owning allocation and growth within their layout limits. General owning fields, shared observer runtime support, runtime-created owning providers and custom destructors still need runtime work. General alias-derived SIMD and liveness analysis remain future work.
+Direct native output supports checked integer and Boolean operations, basic control flow, concrete records and fixed arrays, slices, Copy options, direct and resolved indirect calls, raw initialization and verified pointer conversions. It supports the checked C ABI subset, including scalar arguments and results, thin pointers and supported aggregates. Win64 handles register-sized records and larger records passed indirectly. SysV foreign aggregates are limited to a single integer-class eightbyte. Hosted scalar and self-contained fixed-aggregate owners created by `try_alloc@` lower on both backends, including transfer and cleanup. Scoped provider selection specializes direct calls and adds no runtime provider field. Supported record layouts share exact offsets between backends. Supported Hue `ffi export fn` definitions are available as native symbols, including the checked scalar and whole-object raw-pointer subsets. Named static fixed-slot policies support fallible owning allocation and growth within their layout limits. Nested Hue records can transfer supported heap owners, including boxes, growable strings, maps and their optional forms. Cleanup walks initialized fields in reverse declaration order. Moves clear the previous release obligations. The nullable-pointer representation of optional boxes is unchanged. Individual field moves, runtime-created owning providers and custom destructors remain unsupported. General alias-derived SIMD and liveness analysis remain future work.
 
 Native timing JSON includes `optimize_ms`, `lower_ms`, `machine_codegen_ms`, `object_ms`, `c_compile_ms`, and `link_ms`. `emit_ms` covers the remaining emitter work, including C source generation when the build uses it. `c_compile_invocations` counts C compile and preprocess launches. The C backend's existing `codegen_ms` field includes its staged compilation work. [Measured phase timings](../benchmarks/CRANELIFT.md)
 
@@ -155,7 +157,17 @@ target = "x86_64-qemu"
 `hue build` writes `target/hue/dev/<package>.bin` by default. Use `--out
 FILE.bin` to choose the path or `--release` for the release profile. The
 target implies the freestanding environment and requires a C backend
-executable. The embedded preset additionally forbids heap use.
+executable. The embedded preset forbids heap use by default.
+
+A named fixed-slot allocator can back growable text, string-key maps and
+explicit static map conversion without a host allocator. In an embedded
+manifest, set `heap = "allow"` under `[build]` to permit these allocation
+requests. The [slot-backed firmware example](../examples/hash_map/slot_firmware.hue)
+uses three 64-byte slots and reuses space released by the converted map.
+
+```console
+hue build examples/hash_map/slot_firmware.hue --firmware x86_64-qemu --out slot-firmware.bin --release
+```
 
 The explicit CLI form remains available: `hue build --firmware
 x86_64-qemu --out firmware.bin`. For an input without a manifest target,

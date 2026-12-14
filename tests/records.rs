@@ -39,12 +39,20 @@ fn engine_sample_verifies_fields_traits_macros_and_cleanup() {
     let mut session = Session::default();
     let check = session.check(&sample(), HOSTED_ALLOCATION);
     assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
-    assert_eq!(check.project.expansions.len(), 1);
     let main = check
         .functions
         .iter()
         .find(|function| function.signature.name == "main")
         .unwrap();
+    // Standard library attributes are expanded separately from the example.
+    let entry_macros: Vec<_> = check
+        .project
+        .expansions
+        .iter()
+        .filter(|item| item.invocation.file == main.signature.declaration.file)
+        .map(|item| item.name.as_str())
+        .collect();
+    assert_eq!(entry_macros, ["position"]);
     assert!(check.summaries[main.id].assumes_allocation_success);
     let writer = check
         .functions

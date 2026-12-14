@@ -1,0 +1,92 @@
+#allocator[pool]
+
+use std::alloc::Refuse;
+use std::collections::HashMap;
+use std::string::String;
+
+// Only five slots. One directory plus four short entries exhausts the pool.
+fn pool(bytes: u64, alignment: u64, occupied: u64) -> u64 {
+    if bytes > 64 || alignment > 8 { return 64; }
+    if occupied.bit_and(1) == 0 { return 0; }
+    if occupied.bit_and(2) == 0 { return 1; }
+    if occupied.bit_and(4) == 0 { return 2; }
+    if occupied.bit_and(8) == 0 { return 3; }
+    if occupied.bit_and(16) == 0 { return 4; }
+    64
+}
+
+fn deny(bytes: u64, alignment: u64, occupied: u64) -> u64 { 64 }
+
+#static_map[i32, ("a", 1), ("i", 2)]
+struct Codes { marker: bool }
+
+#static_map[i32, ("a", 1), ("i", 2), ("q", 3), ("y", 4), ("z", 5)]
+struct TooBig { marker: bool }
+
+@fn main() -> i32 {
+    let large = TooBig { marker: false };
+    if large.to_hash_map@() != None { return 1; }
+    let codes = Codes { marker: false };
+    let made = codes.to_hash_map@();
+    if made == None { return 2; }
+    let mut map = made.inner();
+    let long = "01234567890123456789012345678901234567890123456789012345é\0tail";
+    // Two slots remain. A node plus two key blocks needs three.
+    if map.try_insert@(long, 10) { return 3; }
+    if map.len() != 2 || map.contains_key(long) { return 4; }
+    {
+        #allocator[deny]
+        // Growth of a live map stays with its original issuer.
+        if !map.try_insert@("q", 3) { return 5; }
+        if !map.try_insert@("y", 4) { return 6; }
+        let mut other: HashMap<i32> = HashMap::new();
+        if other.try_insert@("n", 9) { return 7; }
+    }
+    if map.try_insert@("fifth", 5) { return 8; }
+    {
+        #allocator[Refuse]
+        if !map.try_insert@("i", 22) { return 9; }
+        if map.try_insert@("", 33) { return 10; }
+    }
+    if (map.remove("q") ?? 0) != 3 { return 11; }
+    if (map.remove("i") ?? 0) != 22 { return 12; }
+    if (map.remove("a") ?? 0) != 1 { return 13; }
+    if !map.try_insert@(long, 10) { return 14; }
+    if (map.get(long) ?? 0) != 10 || (map.get("y") ?? 0) != 4 { return 15; }
+    if (codes.get("i") ?? 0) != 2 { return 16; }
+    ~map;
+
+    // The key aliases incoming text. Insertion must finish copying it first.
+    let mut names: HashMap<@String> = HashMap::new();
+    let rejected = String::from@("discard");
+    if rejected == None { return 27; }
+    {
+        #allocator[Refuse]
+        if names.try_insert@("unused", rejected.inner()) { return 28; }
+    }
+    let first = String::from@("same");
+    if first == None { return 17; }
+    let owner = first.inner();
+    let key = owner.as_string();
+    if !names.try_insert@(key, owner) { return 18; }
+    let old = names.get("same") ?? "";
+    let other = String::from@("new");
+    if other == None { return 19; }
+    if !names.try_insert@(old, other.inner()) { return 20; }
+    let text = names.get("same") ?? "";
+    if text.len() != 3 || text.bytes()[0] != 110 { return 21; }
+    let taken = names.remove("same");
+    if taken == None { return 22; }
+    let item = taken.inner();
+    ~names;
+    if item.len() != 3 { return 23; }
+    ~item;
+
+    // Reuse all five slots after partial conversion, rollback, update and removal.
+    let again = codes.to_hash_map@();
+    if again == None { return 24; }
+    let mut last = again.inner();
+    if !last.try_insert@("q", 3) { return 25; }
+    if !last.try_insert@("y", 4) { return 26; }
+    0
+}

@@ -24,6 +24,7 @@ mod c_config;
 mod coherence;
 mod headers;
 mod inherent;
+mod inline_string;
 mod modules;
 pub use modules::PATH_ROOTS;
 mod scoped;
@@ -134,7 +135,10 @@ pub enum StandardItem {
     SyntaxIdent,
     SyntaxDecl,
     SlotMap,
+    HashMap,
     SlotKey,
+    String,
+    InlineString,
     Shared,
     Watch,
     Local,
@@ -142,11 +146,19 @@ pub enum StandardItem {
     CScalar(CScalar),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SimdAdd {
+    Array(u32),
+    Slices,
+    InPlaceSlice,
+}
+
 #[derive(Debug, Default)]
 pub struct Project {
     pub source_os: SourceOs,
     pub modules: Vec<ModuleInfo>,
     pub functions: Vec<FunctionEntry>,
+    pub(crate) simd_adds: BTreeMap<usize, (SimdAdd, Span)>,
     pub(crate) bound_functions: Vec<BoundFunction>,
     pub(crate) proofs: Vec<ProofEntry>,
     pub(crate) records: Vec<RecordEntry>,
@@ -157,6 +169,7 @@ pub struct Project {
     pub(crate) statics: Vec<StaticEntry>,
     pub(crate) typed_statics: std::sync::OnceLock<Vec<Option<Arc<crate::ir::Static>>>>,
     pub(crate) standard_records: Vec<RecordEntry>,
+    inline_strings: BTreeMap<usize, inline_string::Instance>,
     pub dependencies: Vec<Dependency>,
     entry_kind: Option<PackageKind>,
     pub lex_time: Duration,
@@ -615,7 +628,9 @@ impl Project {
 
     pub(crate) fn path_denial(&self, module: usize, path: &[String]) -> Option<String> {
         self.lookup(module, path).err().filter(|error| {
-            error.contains(Visibility::Private.denial())
+            path.last()
+                .is_some_and(|name| syntax::capacity_value(name).is_some())
+                || error.contains(Visibility::Private.denial())
                 || error.contains(Visibility::Package.denial())
                 || error.contains("is not a direct dependency")
                 || error.contains("ambiguous module path")
@@ -1053,6 +1068,20 @@ impl Project {
             }
             match next {
                 Target::Module(index) => current = index,
+                Target::Standard(StandardItem::InlineString, owner)
+                    if let Some(capacity) = components
+                        .peek()
+                        .and_then(|name| syntax::capacity_value(name)) =>
+                {
+                    components.next();
+                    let method = components.next().map(String::as_str);
+                    if components.next().is_some() {
+                        return Err(format!("InlineString<{capacity}> has no such nested item"));
+                    }
+                    return self
+                        .lookup_inline_string_member(owner, capacity, method)
+                        .map(|target| (target, ceiling));
+                }
                 Target::Function(_) | Target::BoundFunction(_) => {
                     return Err(format!(
                         "'{component}' is a function, so it has no nested items"
@@ -1127,6 +1156,7 @@ struct CachedSyntax {
     std_hints: modules::StdHints,
     diagnostics: Vec<Diagnostic>,
     paths: Arc<Vec<modules::PathRequest>>,
+    capacity_uses: Arc<Vec<syntax::CapacityUse>>,
 }
 
 pub fn load(path: &Path, sources: &mut Sources) -> (Project, Vec<Diagnostic>) {
@@ -1220,6 +1250,7 @@ pub(crate) fn load_cached_with_externs(
         syntax_globs: Vec::new(),
         entry_text,
         path_requests: Vec::new(),
+        capacity_uses: Vec::new(),
         discovered_paths: 0,
         directories: HashMap::new(),
         package_dirs: packages.map(|graph| &graph.package_dirs),
@@ -1265,16 +1296,25 @@ pub(crate) fn load_cached_with_externs(
                 loader.project.c_header_time = headers.elapsed();
             }
             loader.resolve_syntax_globs();
-            if !loader.attributes.is_empty() && loader.diagnostics.is_empty() {
+            if (!loader.attributes.is_empty() || !loader.capacity_uses.is_empty())
+                && loader.diagnostics.is_empty()
+            {
                 loader.resolve_imports(false);
+                staging::specialize_inline_strings(&mut loader);
                 staging::expand_record_attributes(&mut loader);
                 loader.discover_paths();
+                if !loader.capacity_uses.is_empty() && loader.diagnostics.is_empty() {
+                    loader.resolve_imports(false);
+                    staging::specialize_inline_strings(&mut loader);
+                }
             }
             loader.resolve_imports(true);
             loader.record_qualified_dependencies();
             loader.validate_allocator_scopes();
             loader.resolve_inherent_impls();
             staging::expand_project(&mut loader);
+            staging::specialize_inline_strings(&mut loader);
+            loader.resolve_inherent_impls();
             associated::lower(&mut loader);
             for declaration in &loader.project.traits {
                 traits::validate_declaration(
@@ -1446,6 +1486,7 @@ struct Loader<'a> {
     syntax_globs: Vec<(usize, Visibility, Span)>,
     entry_text: Option<String>,
     path_requests: Vec<(usize, modules::PathRequest)>,
+    capacity_uses: Vec<(usize, syntax::CapacityUse)>,
     discovered_paths: usize,
     directories: HashMap<PathBuf, modules::Directory>,
     package_dirs: Option<&'a std::collections::BTreeSet<PathBuf>>,
@@ -1695,6 +1736,13 @@ impl Loader<'_> {
             self.diagnostics.extend(entry.diagnostics.iter().cloned());
             self.path_requests
                 .extend(entry.paths.iter().cloned().map(|path| (module, path)));
+            self.capacity_uses.extend(
+                entry
+                    .capacity_uses
+                    .iter()
+                    .cloned()
+                    .map(|use_site| (module, use_site)),
+            );
             return entry.body.clone();
         }
 
@@ -1706,12 +1754,18 @@ impl Loader<'_> {
         let mut parsed = syntax::parse_declarations(&tokens, text, Some(self.project.source_os));
         // A source-only freestanding declaration may appear after gated items.
         // Reproject before loading names or paths; the host has no OS there.
-        if module == 0 && self.project.source_os != SourceOs::Other && parsed.0.items.iter().any(|item| matches!(&item.kind,
+        if module == 0 && self.project.source_os != SourceOs::Other && parsed.body.items.iter().any(|item| matches!(&item.kind,
             ItemKind::Directive(d) if d.name == "target" && matches!(&d.argument.kind, ExprKind::Path(p) if p.as_slice() == ["freestanding"]))) {
             self.project.source_os = SourceOs::Other;
             parsed = syntax::parse_declarations(&tokens, text, Some(SourceOs::Other));
         }
-        let (body, parse_diagnostics, has_staging, inactive) = parsed;
+        let syntax::DeclarationParse {
+            body,
+            errors: parse_diagnostics,
+            has_staging,
+            inactive,
+            capacity_uses,
+        } = parsed;
         if !inactive.is_empty() {
             // Qualified paths and std discovery scan tokens, not the AST.
             let mut spans = inactive.into_iter().peekable();
@@ -1732,6 +1786,13 @@ impl Loader<'_> {
         let paths = Arc::new(modules::qualified_paths(&tokens, text));
         self.path_requests
             .extend(paths.iter().cloned().map(|path| (module, path)));
+        let capacity_uses = Arc::new(capacity_uses);
+        self.capacity_uses.extend(
+            capacity_uses
+                .iter()
+                .cloned()
+                .map(|use_site| (module, use_site)),
+        );
         self.project.parse_time += parse.elapsed();
         self.needs_staging |= has_staging;
         diagnostics.extend(parse_diagnostics);
@@ -1747,6 +1808,7 @@ impl Loader<'_> {
                     std_hints,
                     diagnostics: diagnostics.clone(),
                     paths,
+                    capacity_uses,
                 },
             );
         }
@@ -2022,6 +2084,12 @@ impl Loader<'_> {
                         && self.project.is_std_top_module(module)
                     {
                         match declaration.name.as_str() {
+                            "HashMap"
+                                if declaration.generics.len() == 1
+                                    && declaration.capacity_param.is_none() =>
+                            {
+                                StandardItem::HashMap
+                            }
                             "SlotMap"
                                 if declaration.generics.len() == 1
                                     && declaration.capacity_param.is_some() =>
@@ -2036,6 +2104,19 @@ impl Loader<'_> {
                             }
                             _ => StandardItem::Opaque,
                         }
+                    } else if self.project.modules[module].name == "string"
+                        && self.project.is_std_top_module(module)
+                        && declaration.name == "String"
+                        && declaration.generics.is_empty()
+                        && declaration.capacity_param.is_none()
+                    {
+                        StandardItem::String
+                    } else if declaration.name == "InlineString"
+                        && declaration.generics.is_empty()
+                        && declaration.capacity_param.is_some()
+                        && self.project.qualified_module(module) == "std::string::inline"
+                    {
+                        StandardItem::InlineString
                     } else if self.project.modules[module].name == "ffi"
                         && self.project.is_std_top_module(module)
                         && declaration.generics.is_empty()
@@ -2259,15 +2340,21 @@ impl Loader<'_> {
                 }
                 ItemKind::Attributed { attributes, item } => {
                     let record = matches!(&item.kind, ItemKind::Struct(_));
+                    let function = matches!(&item.kind, ItemKind::Function(_));
                     let first = self.project.records.len();
+                    let function_id = self.project.functions.len();
                     self.discover(module, Module { items: vec![*item] });
                     let record =
                         (record && self.project.records.len() == first + 1).then_some(first);
-                    self.attributes.extend(
-                        attributes
-                            .into_iter()
-                            .map(|attribute| (module, record, attribute)),
-                    );
+                    for attribute in attributes {
+                        if attribute.path.as_slice() == ["simd"] {
+                            let id = (function && self.project.functions.len() == function_id + 1)
+                                .then_some(function_id);
+                            staging::register_strict_simd(self, id, &attribute);
+                        } else {
+                            self.attributes.push((module, record, attribute));
+                        }
+                    }
                 }
                 ItemKind::Impl(declaration) => {
                     self.project.scoped.has_exports |= !visibility.is_private();

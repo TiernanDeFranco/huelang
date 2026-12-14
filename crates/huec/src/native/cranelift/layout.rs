@@ -56,6 +56,7 @@ pub(super) fn is_slice(ty: &Type) -> bool {
 
 pub(super) fn is_pair(ty: &Type) -> bool {
     is_slice(ty)
+        || super::super::utf8_view(ty)
         || matches!(
             ty,
             Type::TraitRef(_) | Type::TraitOwner(_) | Type::DataArray(..)
@@ -84,27 +85,24 @@ pub(super) fn layout(ty: &Type, span: Span) -> Result<Layout, Diagnostic> {
     if is_pair(ty) {
         return Ok(Layout { size: 16, align: 8 });
     }
-    if matches!(ty, Type::HeapArray(_)) {
+    if matches!(
+        ty,
+        Type::OwnedString | Type::HashMap(_) | Type::HeapArray(_)
+    ) {
         return Ok(Layout { size: 24, align: 8 });
     }
     if matches!(ty, Type::TraitInline(_)) {
         let descriptor = crate::layout::value(ty).expect("concrete trait layout");
         return Layout::new(descriptor.size, descriptor.align as u32, span);
     }
-    if ty.needs_drop() {
-        return Err(unsupported(
-            span,
-            format!("native ownership of type `{ty}`"),
-        ));
-    }
     match ty {
         Type::Unit => Ok(Layout { size: 1, align: 1 }),
-        Type::Inline(inner, count) => {
+        Type::Inline(inner, count) if !inner.needs_drop() => {
             let element = layout(inner, span)?;
             let size = u64::from(element.size).saturating_mul((*count).max(1) as u64);
             Layout::new(size, element.align, span)
         }
-        Type::Option(payload) if payload.is_copy() => {
+        Type::Option(payload) if payload.is_copy() || super::super::tagged_owner(ty) => {
             let payload = layout(payload, span)?;
             Layout::new(
                 u64::from(payload.align) + u64::from(payload.size),
@@ -112,7 +110,7 @@ pub(super) fn layout(ty: &Type, span: Span) -> Result<Layout, Diagnostic> {
                 span,
             )
         }
-        Type::Record(record) if ty.is_copy() || record.scheduled_task => {
+        Type::Record(record) => {
             let native = record
                 .native_layout()
                 .ok_or_else(|| unsupported(span, "record has no direct native representation"))?;
@@ -352,6 +350,7 @@ fn find_addresses(expr: &Expr, addressed: &mut [bool]) {
         | E::Len(value)
         | E::DataCapacity(value)
         | E::Some(value)
+        | E::StringFromBytes(value)
         | E::Slice(value)
         | E::Inner(value)
         | E::DataPop(value)
@@ -379,9 +378,12 @@ fn find_addresses(expr: &Expr, addressed: &mut [bool]) {
             find_addresses(start, addressed);
             find_addresses(end, addressed);
         }
-        E::Array(args) | E::HeapArray(args) | E::DataArray(args) | E::Call(_, args, _, _) => {
-            args.iter().for_each(|arg| find_addresses(arg, addressed))
-        }
+        E::HashMap(_, args)
+        | E::OwnedString(_, args)
+        | E::Array(args)
+        | E::HeapArray(args)
+        | E::DataArray(args)
+        | E::Call(_, args, _, _) => args.iter().for_each(|arg| find_addresses(arg, addressed)),
         E::Record(fields) => fields
             .iter()
             .for_each(|(_, field)| find_addresses(field, addressed)),

@@ -7,11 +7,12 @@ use crate::{
 impl Checker<'_> {
     pub(super) fn record_write(
         &mut self,
-        state: &State,
+        state: &mut State,
         place: &Place,
         span: Span,
         callee: Option<Span>,
     ) -> Checked<()> {
+        state.invalidate_written_text(place, span);
         if let Some(definition) = state.statics.definition(place.root) {
             return self.record_static(state, definition, true, span, callee);
         }
@@ -43,11 +44,12 @@ impl Checker<'_> {
 
     pub(super) fn opaque_write(
         &mut self,
-        state: &State,
+        state: &mut State,
         span: Span,
         reason: &str,
         callee: Option<Span>,
     ) -> Checked<()> {
+        state.invalidate_opaque_text(span);
         self.report.write_footprint.unknown = true;
         self.report.write_footprint.writes.clear();
         self.opaque_permission(state, span, reason, callee)
@@ -56,7 +58,9 @@ impl Checker<'_> {
 
 pub(super) fn access_path(state: &State, place: &Place, locals: &[Local]) -> Option<WritePath> {
     let parameter = state.roots[place.root].entry_parameter?.get() - 1;
-    if matches!(locals[parameter].ty, Type::TraitRef(_)) {
+    if matches!(locals[parameter].ty, Type::TraitRef(_))
+        || super::text::is_text(&locals[parameter].ty)
+    {
         return Some(WritePath {
             parameter,
             projections: Vec::new(),

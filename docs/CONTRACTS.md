@@ -41,7 +41,38 @@ fn checked(i: i32) -> i32 {
 
 The guard establishes the requirement. The caller can prove the exact equality even when `i` is only known at runtime. A verified wrapper can pass the same guarantee on to its callers. The equality refers to the value passed in. Assigning to the variable later, even through an alias, gives it a new value.
 
-This rule covers pure integer calls with a direct equality between the result and an integer argument plus or minus a positive literal. Either side can hold `result`. A bound like `result <= a + 1` alone cannot prove equality. A wrapper over a [trusted native import](../examples/huelib_contract/README.md) retains the foreign assumption.
+This rule covers verified pure integer calls with a direct equality between the result and checked addition or subtraction of two integer arguments, or an integer argument and a positive literal. Either side can hold `result`. A bound like `result <= a + 1` alone cannot prove equality. A wrapper over a [trusted native import](../examples/huelib_contract/README.md) retains the foreign assumption.
+
+### Carrying a cursor bound through a helper
+
+The [cursor example](../examples/cursor_contracts/main.hue) checks a runtime slice once, then uses a verified helper's result as the index:
+
+```hue
+fn advance(cursor: usize, count: usize) -> usize
+    req: [cursor <= 4096, count <= 4096]
+    ens: [result == cursor + count]
+{ cursor + count }
+
+fn next_byte(data: &[u8], cursor: usize, count: usize) -> u8
+    req: [cursor <= 4096, count <= 4096]
+{
+    if cursor + count < data.len() {
+        let next = advance(cursor, count);
+        return data[next];
+    }
+    0
+}
+```
+
+The runtime guard is still needed. Hue carries its bound to the result of the verified helper or a wrapper with the same verified guarantee. The proof follows the evaluated inputs. Writing a new value through a reference can invalidate the match. A guard using `<=` still permits the one-past-the-end index.
+
+The [runnable cursor checks](../tests/pass/cursor_guard_pairs.hue) cover three more cases.
+
+- A guard on `count + cursor` also bounds `advance(cursor, count)`. Checked integer addition can exchange two inputs of the same type. Subtraction keeps its order. Each intermediate operation must fit its type, so Hue preserves the parentheses.
+- On the true branch of a read-only, call-free `&&`, both comparisons ran. The bound can appear on either side. For example, `count > 0 && cursor + count < data.len()` bounds the index inside the branch. With `||`, a positive count alone could enter the branch.
+- If two live results are proven equal, a guard on `checked + 1` also bounds `next + 1`. It gives no guarantee for `next + 2`. Each addition still needs its own overflow proof.
+
+Matching has a limited budget. The verifier can leave a safe access unproven if it needs more tracked expressions or a different algebraic form. For example, a remaining-length check such as `cursor <= data.len() && count < data.len() - cursor` does not currently establish this helper's index bound.
 
 ## Related proof facilities
 

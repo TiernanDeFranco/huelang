@@ -14,6 +14,7 @@ use crate::{
         AllocatorMode, Block, Expr, ExprKind as E, Function, InlineC, InstrKind as I, Signature,
         Static, Terminator, TraitObjectMethod, Type,
     },
+    resolve::SimdAdd,
     syntax::AllocationEffect,
 };
 
@@ -26,6 +27,8 @@ pub(super) struct Program<'a> {
     pub(super) check: &'a Check,
     pub(super) entry: Option<usize>,
     pub(super) root: Span,
+    pub(super) strings: bool,
+    pub(super) maps: bool,
     pub(super) slot_providers: BTreeSet<usize>,
     pub(super) slot_payloads: Vec<(Type, Span)>,
     pub(super) slot_arrays: Vec<(Type, usize, Span)>,
@@ -37,6 +40,47 @@ pub(super) struct Program<'a> {
     pub(super) promoted_storage: usize,
     pub(super) shared_count_pairs_elided: usize,
     origins: HashMap<usize, usize>,
+}
+
+impl Program<'_> {
+    pub(super) fn strict_simd_add(
+        &self,
+        function: &Function,
+    ) -> Result<Option<SimdAdd>, Box<Diagnostic>> {
+        let Some(&(plan, span)) = self.check.project.simd_adds.get(&function.id) else {
+            return Ok(None);
+        };
+        if self.check.project.target != crate::resolve::TargetKind::Hosted
+            || self.check.project.ape
+            || self.check.project.firmware.is_some()
+        {
+            return Err(unsupported(span, "#simd[4] requires hosted x64 Windows or Linux").into());
+        }
+        let view = |ty: &Type, writable| {
+            matches!(ty, Type::Ptr { mutable, inner }
+                if *mutable == writable && matches!(inner.as_ref(), Type::Slice(item) if **item == Type::CFloat(32)))
+        };
+        let valid = match (plan, function.signature.params.as_slice()) {
+            (SimdAdd::Array(extent), [a, b, out]) => {
+                let array = |ty: &Type| {
+                    matches!(ty, Type::Inline(item, n)
+                    if **item == Type::CFloat(32) && u64::try_from(*n).ok() == Some(u64::from(extent)))
+                };
+                array(&a.ty)
+                    && array(&b.ty)
+                    && matches!(&out.ty, Type::Ptr { mutable: true, inner } if array(inner))
+            }
+            (SimdAdd::Slices, [a, b, out]) => {
+                view(&a.ty, false) && view(&b.ty, false) && view(&out.ty, true)
+            }
+            (SimdAdd::InPlaceSlice, [src, out]) => view(&src.ty, false) && view(&out.ty, true),
+            _ => false,
+        };
+        if !valid || function.signature.ret != Type::Unit {
+            return Err(unsupported(span, "invalid typed #simd signature").into());
+        }
+        Ok(Some(plan))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -188,6 +232,8 @@ pub(super) fn prepare(
     }
     let mut external_symbols = BTreeMap::new();
     let mut origins = HashMap::new();
+    let mut strings = false;
+    let mut maps = false;
     let mut functions = Vec::new();
     let mut statics = BTreeMap::new();
     let mut trait_tables = BTreeMap::new();
@@ -268,6 +314,16 @@ pub(super) fn prepare(
             check.proven_branches(instance.template),
             strict && optimizations.storage_elision,
         );
+        // Reachable owner types need their definition and cleanup even if no
+        // constructor is reached, including owners nested in records and options.
+        for ty in function
+            .locals
+            .iter()
+            .map(|local| &local.ty)
+            .chain([&function.signature.ret])
+        {
+            owner_headers(ty, &mut strings, &mut maps);
+        }
         let mut dynamic_dispatch = false;
 
         // Only executable operands participate. Erased contracts and dead CFG
@@ -292,6 +348,7 @@ pub(super) fn prepare(
                 walk_mut(root, &mut |expr| {
                     inline_value_wrapper(check, expr, &mut value_wrappers);
                     devirtualize(check, expr, None, &mut forwarders)?;
+                    owner_headers(&expr.ty, &mut strings, &mut maps);
                     let (target, mut types, requested) = match &mut expr.kind {
                         E::Call(target, _, _, types) => (target, std::mem::take(types), allocator),
                         E::FunctionRef(target) => (target, Vec::new(), ordinary_allocator),
@@ -322,6 +379,24 @@ pub(super) fn prepare(
                                 expr.span,
                                 "use a direct call so the allocator provider can be selected for this call",
                             ));
+                        }
+                        E::OwnedString(..) => {
+                            strings = true;
+                            let byte = super::owned_string::BYTE;
+                            if slot_provider.is_some()
+                                && !slot_arrays.iter().any(|(ty, _, _)| *ty == byte)
+                            {
+                                slot_arrays.push((
+                                    byte,
+                                    crate::ir::CUSTOM_SLOT_BYTES as usize,
+                                    expr.span,
+                                ));
+                            }
+                            return Ok(());
+                        }
+                        E::HashMap(..) => {
+                            maps = true;
+                            return Ok(());
                         }
                         E::HeapArray(values) if slot_provider.is_some() && !values.is_empty() => {
                             return Err(unsupported(
@@ -517,6 +592,8 @@ pub(super) fn prepare(
         check,
         entry,
         root,
+        strings,
+        maps,
         slot_providers,
         slot_payloads,
         slot_arrays,
@@ -529,6 +606,36 @@ pub(super) fn prepare(
         promoted_storage,
         shared_count_pairs_elided,
     })
+}
+
+fn owner_headers(ty: &Type, strings: &mut bool, maps: &mut bool) {
+    if *strings && *maps {
+        return;
+    }
+    match ty {
+        Type::OwnedString => *strings = true,
+        Type::HashMap(item) => {
+            *maps = true;
+            owner_headers(item, strings, maps);
+        }
+        Type::Record(record) => {
+            for field in &record.fields {
+                owner_headers(&field.ty, strings, maps);
+            }
+        }
+        Type::Function { params, ret, .. } => {
+            for ty in params.iter().chain([ret.as_ref()]) {
+                owner_headers(ty, strings, maps);
+            }
+        }
+        Type::Option(inner)
+        | Type::Owner(inner)
+        | Type::Inline(inner, _)
+        | Type::HeapArray(inner)
+        | Type::Ptr { inner, .. }
+        | Type::RawPtr { inner, .. } => owner_headers(inner, strings, maps),
+        _ => {}
+    }
 }
 
 // The verifier and method resolver have already checked every concrete call.
@@ -624,7 +731,7 @@ fn compiler_symbol(symbol: &str) -> bool {
                 !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
             })
         })
-        || ["hue_c_", "hue_trait_", "hue_data_stack_"]
+        || ["hue_c_", "hue_trait_", "hue_data_stack_", "hue_hash_", "hue_string_", "hue_owned_string", "hue_valid_utf8"]
             .iter()
             .any(|prefix| symbol.starts_with(prefix))
 }
@@ -1131,6 +1238,7 @@ macro_rules! children {
             | E::DataPop(value)
             | E::RawIsNull(value)
             | E::Inner(value)
+            | E::StringFromBytes(value)
             | E::Slice(value)
             | E::PackTraitRef {
                 reference: value, ..
@@ -1173,6 +1281,8 @@ macro_rules! children {
                 }
             }
             E::Array(values)
+            | E::HashMap(_, values)
+            | E::OwnedString(_, values)
             | E::HeapArray(values)
             | E::DataArray(values)
             | E::Call(_, values, ..)

@@ -233,7 +233,8 @@ fn tracked_range<'a>(
     let contents = &state.roots[pointer.place.root].contents;
     let output =
         state.roots[pointer.place.root].initialization == super::prefix::Initialization::Output;
-    let initialized = !output && matches!(contents, Contents::Live(_));
+    let live_backing = super::text::backing_is_live(state, &pointer.place);
+    let initialized = !output && matches!(contents, Contents::Live(_)) && live_backing;
     let uninitialized = (output || matches!(contents, Contents::Uninitialized(_)))
         && pointer.place.selectors.is_empty()
         && pointer.place.window.is_none();
@@ -250,7 +251,7 @@ fn tracked_range<'a>(
         }
     };
     let (length, nonzero_element) = extent(state, ty, &pointer.place);
-    let in_bounds = if matches!(contents, Contents::Invalid(..)) {
+    let in_bounds = if matches!(contents, Contents::Invalid(..)) || !live_backing {
         Some(false)
     } else if let Some(length) = length {
         if state.less_or_equal(&end, &length) {
@@ -343,13 +344,28 @@ fn disjoint(state: &State, left: Option<Range<'_>>, right: Option<Range<'_>>) ->
     if left.count.singleton() == Some(0) || right.count.singleton() == Some(0) {
         return Some(true);
     }
+    if state.roots[left.place.root].text_backing.is_some()
+        || state.roots[right.place.root].text_backing.is_some()
+    {
+        // A literal has no expiring origins. Its bytes can still alias another
+        // read-only argument or a pooled literal, including on fallback paths.
+        let may_share_literal = |a: &Range<'_>, b: &Range<'_>| {
+            let other = &state.roots[b.place.root];
+            state.roots[a.place.root].may_be_literal
+                && (other.may_be_literal || (!b.mutable && other.may_alias_external))
+        };
+        if may_share_literal(&left, &right) || may_share_literal(&right, &left) {
+            return None;
+        }
+        return super::text::separate_backing(state, left.place, right.place).then_some(true);
+    }
     if left.place.root != right.place.root {
         // Distinct synthetic roots for incoming references do not establish
         // disjointness. Each can denote part of the same caller allocation.
         let left = &state.roots[left.place.root];
         let right = &state.roots[right.place.root];
         let might_alias = left.may_alias_external && right.may_alias_external;
-        let disjoint_entry = state.disjoint_entry_views.is_some_and(|(a, b)| {
+        let disjoint_entry = state.disjoint_entry_views.iter().flatten().any(|&(a, b)| {
             let left = left.entry_parameter.map(|id| id.get() - 1);
             let right = right.entry_parameter.map(|id| id.get() - 1);
             (left == Some(a) && right == Some(b)) || (left == Some(b) && right == Some(a))

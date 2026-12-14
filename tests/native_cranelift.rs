@@ -301,6 +301,684 @@ fn compare_native(fixture: &Fixture, expected_exit: i32) {
     }
 }
 
+const SOA_DIRECTIVE: &str = include_str!("../examples/soa/main.hue");
+const SIMD_DIRECTIVE: &str = include_str!("../examples/simd/main.hue");
+
+#[test]
+fn soa_directive_expands_and_rejects_invalid_shape_and_access() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_hue"));
+    let fixture = Fixture::new(SOA_DIRECTIVE);
+    let (output, payload) = fixture.cli(compiler, &["verify", "main.hue", "--clean"]);
+    assert!(output.status.success(), "{payload:#}");
+    for (before, after, code) in [
+        ("#soa[Columns, 7]", "#soa[Columns, 0]", "HUE-X014"),
+        ("tag: u32", "tag: @u32", "HUE-X014"),
+        ("columns.get_row(0)", "columns.get_row(7)", "HUE-M009"),
+    ] {
+        let source = SOA_DIRECTIVE.replacen(before, after, 1);
+        assert_ne!(source, SOA_DIRECTIVE);
+        let fixture = Fixture::new(&source);
+        let (output, payload) = fixture.cli(compiler, &["verify", "main.hue", "--clean"]);
+        assert!(!output.status.success(), "{after}: {payload:#}");
+        assert_eq!(payload["diagnostics"][0]["code"], code, "{payload:#}");
+    }
+}
+
+#[test]
+fn soa_directive_keeps_the_row_schema_exportable_across_modules() {
+    let fixture =
+        Fixture::new("use schema::Columns;\nfn main() { #assert offset_of::<Columns>(y) == 4; }");
+    fixture.write(
+        "schema.hue",
+        "#soa[Columns, 3]\nexport struct Sample { export x: u8, export y: u32 }",
+    );
+    let (output, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["verify", "main.hue", "--clean"],
+    );
+    assert!(output.status.success(), "{payload:#}");
+}
+
+#[test]
+fn soa_directive_capacity_edit_rechecks_dependent_layout() {
+    let fixture =
+        Fixture::new("use schema::Columns;\nfn main() { #assert offset_of::<Columns>(y) == 4; }");
+    let schema = "#soa[Columns, 3]\nexport struct Sample { export x: u8, export y: u32 }";
+    fixture.write("schema.hue", schema);
+    let mut session = Session::default();
+    let first = session.check(&fixture.0, Settings::default());
+    assert!(first.diagnostics.is_empty(), "{:#?}", first.diagnostics);
+
+    fixture.write("schema.hue", &schema.replace("Columns, 3", "Columns, 7"));
+    let stale = session.check(&fixture.0, Settings::default());
+    assert_eq!(
+        stale.diagnostics[0].code, "HUE-M009",
+        "{:#?}",
+        stale.diagnostics
+    );
+
+    fixture.write(
+        "main.hue",
+        "use schema::Columns;\nfn main() { #assert offset_of::<Columns>(y) == 8; }",
+    );
+    let updated = session.check(&fixture.0, Settings::default());
+    assert!(updated.diagnostics.is_empty(), "{:#?}", updated.diagnostics);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn soa_directive_matches_the_reference_on_both_backends() {
+    compare_native(&Fixture::new(SOA_DIRECTIVE), 0);
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn strict_simd_directive_checks_shape_then_emits_packed_ir_in_both_backends() {
+    let fixture = Fixture::new(SIMD_DIRECTIVE);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let c = native::emit(&check).unwrap().units.join("\n");
+    assert!(
+        c.contains("vector_size(16)") && c.contains("__builtin_memcpy"),
+        "{c}"
+    );
+    let (status, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["ir", "main.hue", "--cranelift", "--clean"],
+    );
+    assert!(status.status.success(), "{payload:#}");
+    let dump = payload["ir"].as_str().unwrap();
+    let (_, add) = dump.split_once("; add (hue_f").unwrap();
+    let body = add.split("\n; ").next().unwrap();
+    assert!(
+        body.contains("load.f32x4") && body.contains("fadd"),
+        "{body}"
+    );
+    assert!(
+        body.contains("load.f32 ") && !body.contains("aligned"),
+        "{body}"
+    );
+
+    for (before, after) in [
+        ("#simd[4]", "#simd[8]"),
+        ("a[i] + b[i]", "a[i] - b[i]"),
+        ("a[i] + b[i]", "a[i] + (*out)[i]"),
+        ("0..5", "0..4"),
+        ("#simd[4]", "[#target: { freestanding }]\n#simd[4]"),
+    ] {
+        let source = SIMD_DIRECTIVE.replacen(before, after, 1);
+        let bad = Fixture::new(&source);
+        let (output, payload) = bad.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &["verify", "main.hue", "--clean"],
+        );
+        assert!(!output.status.success(), "{after}: {payload:#}");
+        assert_eq!(payload["diagnostics"][0]["code"], "HUE-X014", "{payload:#}");
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn strict_simd_directive_runs_packed_body_and_scalar_tail_on_both_backends() {
+    compare_native(&Fixture::new(SIMD_DIRECTIVE), 0);
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+const SIMD_SLICES: &str = include_str!("../examples/simd_slices/main.hue");
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn slice_simd_verifies_scalar_body_then_lowers_without_array_copies() {
+    let scalar = Fixture::new(&SIMD_SLICES.replacen("#simd[4]", "", 1));
+    let check = Session::one_shot().check(&scalar.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+
+    let fixture = Fixture::new(SIMD_SLICES);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let c = native::emit(&check).unwrap().units.join("\n");
+    assert!(c.contains("const uint64_t len = v2.len;"), "{c}");
+    assert!(c.contains("__builtin_memcpy(&a, &v0.data[i], 16)"), "{c}");
+    assert!(c.contains("__builtin_memcpy(&b, &v1.data[i], 16)"), "{c}");
+    let (status, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["ir", "main.hue", "--cranelift", "--clean"],
+    );
+    assert!(status.status.success(), "{payload:#}");
+    let body = payload["ir"]
+        .as_str()
+        .unwrap()
+        .split_once("; add (hue_f")
+        .unwrap()
+        .1
+        .split("\n; ")
+        .next()
+        .unwrap();
+    assert!(
+        body.contains("load.f32x4") && body.contains("load.f32 ") && body.contains("fadd"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("aligned")
+            && !body.contains("stack_slot")
+            && !body
+                .lines()
+                .any(|line| line.trim_start().starts_with("call ")),
+        "{body}"
+    );
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn slice_simd_rejects_unproved_lengths_permissions_and_shifted_alias() {
+    for (before, after, code) in [
+        ("b.values[2..11]", "b.values[2..3]", "HUE-M009"),
+        ("shared[4..8]", "shared[1..5]", "HUE-M009"),
+        (
+            "shared[0..4], shared[0..4], shared[4..8]",
+            "shared[4..8], shared[4..8], shared[4..8]",
+            "HUE-M009",
+        ),
+        (", Disjoint(b, b.len(), out, out.len())", "", "HUE-M090"),
+        (", out.len() <= b.len()", "", "HUE-M001"),
+        (
+            "out[i] = a[i] + b[i]",
+            "out[i] = a[i + 1] + b[i]",
+            "HUE-X014",
+        ),
+    ] {
+        assert!(SIMD_SLICES.contains(before), "{before}");
+        let fixture = Fixture::new(&SIMD_SLICES.replacen(before, after, 1));
+        let (output, payload) = fixture.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &["verify", "main.hue", "--clean"],
+        );
+        assert!(!output.status.success(), "{after}: {payload:#}");
+        assert_eq!(
+            payload["diagnostics"][0]["code"], code,
+            "{after}: {payload:#}"
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn proving_output_separation_does_not_make_readers_disjoint() {
+    let source = SIMD_SLICES.replacen("#simd[4]", "", 1).replacen(
+        "let mut i: usize = 0;",
+        "#assert[Disjoint(a, a.len(), b, b.len())]; let mut i: usize = 0;",
+        1,
+    );
+    let fixture = Fixture::new(&source);
+    let (output, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["verify", "main.hue", "--clean"],
+    );
+    assert!(!output.status.success(), "{payload:#}");
+    assert!(
+        payload["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("assert"),
+        "{payload:#}"
+    );
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn slice_simd_runs_on_both_backends() {
+    compare_native(&Fixture::new(SIMD_SLICES), 0);
+    compare_native(&Fixture::new(&SIMD_SLICES.replacen("#simd[4]", "", 1)), 0);
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+const SIMD_IN_PLACE: &str = include_str!("../examples/simd_in_place/main.hue");
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn in_place_simd_lowers_a_verified_same_lane_update() {
+    let scalar = Fixture::new(&SIMD_IN_PLACE.replacen("#simd[4]", "", 1));
+    let check = Session::one_shot().check(&scalar.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+
+    let fixture = Fixture::new(SIMD_IN_PLACE);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let c = native::emit(&check).unwrap().units.join("\n");
+    assert!(c.contains("__builtin_memcpy(&a, &v1.data[i], 16)"), "{c}");
+    assert!(c.contains("__builtin_memcpy(&v1.data[i], &sum, 16)"), "{c}");
+    assert!(c.contains("v1.data[i] = v1.data[i] + v0.data[i]"), "{c}");
+    let (status, payload) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["ir", "main.hue", "--cranelift", "--clean"],
+    );
+    assert!(status.status.success(), "{payload:#}");
+    let (_, add) = payload["ir"]
+        .as_str()
+        .unwrap()
+        .split_once("; add_to (hue_f")
+        .unwrap();
+    let body = add.split("\n; ").next().unwrap();
+    let packed = body
+        .lines()
+        .find(|line| line.contains("load.f32x4"))
+        .unwrap();
+    let address = packed.split("load.f32x4 ").nth(1).unwrap().trim();
+    assert!(
+        body.lines().any(|line| {
+            line.trim_start().starts_with("store ")
+                && line.trim_end().ends_with(&format!(", {address}"))
+        }),
+        "{body}"
+    );
+    assert!(
+        body.contains("load.f32 ") && !body.contains("stack_slot") && !body.contains("aligned"),
+        "{body}"
+    );
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn in_place_simd_rejects_shifted_overlap_and_unproved_access() {
+    for (before, after, code) in [
+        (
+            "add_to(shared[1..6], shared[6..11]);",
+            "add_to(shared[1..6], shared[2..7]);",
+            "HUE-M009",
+        ),
+        (
+            "add_to(shared[1..6], shared[6..11]);",
+            "add_to(shared[6..11], shared[6..11]);",
+            "HUE-M009",
+        ),
+        ("src.values[2..11]", "src.values[2..3]", "HUE-M009"),
+        (
+            "req: [Disjoint(src, src.len(), out, out.len())]",
+            "",
+            "HUE-M090",
+        ),
+        (
+            "out[i] = out[i] + src[i]",
+            "out[i] = out[i + 1] + src[i]",
+            "HUE-X014",
+        ),
+        (
+            "out[i] = out[i] + src[i]",
+            "out[i] = out[i] + src[i + 1]",
+            "HUE-X014",
+        ),
+    ] {
+        assert!(SIMD_IN_PLACE.contains(before), "{before}");
+        let fixture = Fixture::new(&SIMD_IN_PLACE.replacen(before, after, 1));
+        let (output, payload) = fixture.cli(
+            Path::new(env!("CARGO_BIN_EXE_hue")),
+            &["verify", "main.hue", "--clean"],
+        );
+        assert!(!output.status.success(), "{after}: {payload:#}");
+        assert_eq!(
+            payload["diagnostics"][0]["code"], code,
+            "{after}: {payload:#}"
+        );
+    }
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn in_place_simd_runs_on_both_backends() {
+    compare_native(&Fixture::new(SIMD_IN_PLACE), 0);
+    compare_native(&Fixture::new(&SIMD_IN_PLACE.replacen("#simd[4]", "", 1)), 0);
+}
+
+const STATIC_MAP: &str = include_str!("../examples/static_map/main.hue");
+
+#[test]
+fn static_map_rechecks_keys_and_values_across_modules() {
+    let fixture = Fixture::new(
+        "use words::Codes; fn main() { let map = Codes { marker: false }; let count = map.key_count(); #assert[count == 2]; }",
+    );
+    let before = r#"#static_map[u8, ("one", 7), ("two", 8)]
+export struct Codes { export marker: bool }"#;
+    fixture.write("words.hue", before);
+    let entry = fixture.0.join("main.hue");
+    let mut session = Session::default();
+    let pass = session.check(&entry, Settings::default());
+    assert!(pass.diagnostics.is_empty(), "{:#?}", pass.diagnostics);
+    let changed = before.replace("two", "one");
+    fixture.write("words.hue", &changed);
+    let rejected = session.check(&entry, Settings::default());
+    let cold = Session::one_shot().check(&entry, Settings::default());
+    assert_eq!(rejected.diagnostics, cold.diagnostics);
+    let duplicate = rejected
+        .diagnostics
+        .iter()
+        .find(|d| d.message.contains("duplicate #static_map key"))
+        .unwrap();
+    assert!(
+        duplicate
+            .related
+            .iter()
+            .any(|r| r.message.contains("first declaration"))
+    );
+    fixture.write("words.hue", before);
+    assert!(
+        session
+            .check(&entry, Settings::default())
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn static_map_rejects_nonliteral_keys_values_and_expansion_limits() {
+    for (attribute, expected) in [
+        (
+            "#static_map[u8, (3, 1)]".to_owned(),
+            "keys must be string literals",
+        ),
+        (
+            r#"#static_map[u8, ("x", compute())]"#.to_owned(),
+            "values must be scalar literals",
+        ),
+        (
+            r#"#static_map[u8, ("x", Token::Other)]"#.to_owned(),
+            "values must be scalar literals",
+        ),
+        (
+            format!(r#"#static_map[u8, ("{}", 1)]"#, "q".repeat(33)),
+            "keys may be at most",
+        ),
+        (
+            format!(
+                "#static_map[u8, {}]",
+                (0..33)
+                    .map(|i| format!(r#"("key{i}", 1)"#))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            "at most 32 entries",
+        ),
+        (
+            r#"#static_map[Token, ("x", Other::Value)]"#.to_owned(),
+            "values must be scalar literals",
+        ),
+    ] {
+        let fixture = Fixture::new(&format!(
+            "enum Token {{ Other }} enum Other {{ Value }} {attribute} struct Map {{ marker: bool }} fn main() {{}}"
+        ));
+        let got = Session::one_shot().check(&fixture.0, Settings::default());
+        assert!(
+            got.diagnostics
+                .iter()
+                .any(|d| d.code == "HUE-X014" && d.message.contains(expected)),
+            "{attribute}: {:#?}",
+            got.diagnostics
+        );
+    }
+}
+
+#[test]
+fn static_map_checks_maximum_bounded_source_without_allocating() {
+    let keys = (0..32)
+        .map(|i| format!(r#"("{:032}", {i})"#, i))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "#target[freestanding]\n#static_map[u8, {keys}] struct Map {{ marker: bool }}\nfn find(map: &Map, key: &[u8]) -> Option<u8> {{ map.get_bytes(key) }}"
+    );
+    let fixture = Fixture::new(&source);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn static_map_hits_and_misses_run_on_both_backends() {
+    compare_native(&Fixture::new(STATIC_MAP), 0);
+}
+
+const INLINE_STRING: &str = include_str!("../examples/inline_string/main.hue");
+
+#[test]
+fn inline_string_checks_capacity_and_protects_storage() {
+    let fixture = Fixture::new(INLINE_STRING);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let leaked = INLINE_STRING.replace(
+        "if text.byte_at(7) != None { return 4; }",
+        "if text.bytes[7] != 0 { return 4; }",
+    );
+    let fixture = Fixture::new(&leaked);
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(
+        check
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "HUE-T016" && d.message.contains("private")),
+        "{:#?}",
+        check.diagnostics
+    );
+
+    let bytes = [255u8].into_iter().chain([0; 31]).collect::<Vec<_>>();
+    let fixture = Fixture::new(&format!(
+        "use std::string::inline::InlineString32; fn main() {{ let forged = InlineString32 {{ bytes: {bytes:?}, used: 1 }}; }}"
+    ));
+    let check = Session::one_shot().check(&fixture.0, Settings::default());
+    assert!(
+        check
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "HUE-T016" && d.message.contains("private")),
+        "{:#?}",
+        check.diagnostics
+    );
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn inline_string_native_matches_utf8_reference_at_encoding_boundaries() {
+    compare_native(&Fixture::new(INLINE_STRING), 0);
+    let cases: Vec<Vec<u8>> = vec![
+        vec![0],
+        vec![0x7f],
+        vec![0x80],
+        vec![0xbf],
+        vec![0xc0, 0x80],
+        vec![0xc1, 0xbf],
+        vec![0xc2, 0x80],
+        vec![0xdf, 0xbf],
+        vec![0xdf],
+        vec![0xdf, 0xc0],
+        vec![0xe0, 0x9f, 0xbf],
+        vec![0xe0, 0xa0, 0x80],
+        vec![0xed, 0x9f, 0xbf],
+        vec![0xed, 0xa0, 0x80],
+        vec![0xef, 0xbf, 0xbf],
+        vec![0xe2, 0x82],
+        vec![0xf0, 0x8f, 0xbf, 0xbf],
+        vec![0xf0, 0x90, 0x80, 0x80],
+        vec![0xf4, 0x8f, 0xbf, 0xbf],
+        vec![0xf4, 0x90, 0x80, 0x80],
+        vec![0xf5, 0x80, 0x80, 0x80],
+        vec![0xff],
+        vec![0xf0, 0x90, 0x80],
+        vec![b'a'; 32],
+        vec![b'a'; 33],
+        [vec![b'a'; 28], vec![0xf0, 0x9f, 0x98, 0x80]].concat(),
+        [vec![b'a'; 29], vec![0xf0, 0x9f, 0x98, 0x80]].concat(),
+    ];
+    let mut source = "use std::string::inline::inline_string_32; ".to_owned();
+    source.push_str("fn main() -> i32 { ");
+    for (index, bytes) in cases.iter().enumerate() {
+        let valid = bytes.len() <= 32 && std::str::from_utf8(bytes).is_ok();
+        let compare = if valid { "==" } else { "!=" };
+        source.push_str(&format!(
+            "let b{index}: [u8; {}] = {bytes:?}; if inline_string_32(&b{index}) {compare} None {{ return {}; }} ",
+            bytes.len(), index + 1,
+        ));
+    }
+    source.push_str("0 }");
+    compare_native(&Fixture::new(&source), 0);
+}
+
+const STATIC_HASH: &str = include_str!("../examples/static_hash/main.hue");
+const INLINE_CAPACITY: &str = include_str!("../examples/inline_capacity/main.hue");
+const INLINE_GENERIC: &str = include_str!("../examples/inline_string/capacity.hue");
+const TEXT_VIEWS: &str = include_str!("../examples/text_views/main.hue");
+
+#[test]
+fn text_and_static_lookup_emit_without_heap_or_foreign_units() {
+    for source in [
+        TEXT_VIEWS,
+        INLINE_CAPACITY,
+        INLINE_GENERIC,
+        INLINE_STRING,
+        STATIC_MAP,
+        STATIC_HASH,
+    ] {
+        let fixture = Fixture::new(&format!("#target[freestanding]\n{source}"));
+        let mut session = Session::one_shot();
+        session.set_firmware_target(Some(hue::target::FirmwareTarget::X86_64Qemu));
+        let check = session.check(&fixture.0, Settings::default());
+        assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+        let native = native::emit_firmware_c(&check, native::Optimizations::default()).unwrap();
+        assert!(
+            native.foreign_units.is_empty()
+                && native.c_sources.is_empty()
+                && native.links.is_empty()
+        );
+        let generated = native.header + &native.units.join("\n");
+        for forbidden in [
+            "malloc(",
+            "realloc(",
+            "free(",
+            "hue_hash_map_",
+            "hue_string_extend",
+        ] {
+            assert!(!generated.contains(forbidden), "unexpected {forbidden}");
+        }
+    }
+}
+
+#[test]
+fn inline_string_capacity_is_visible_in_symbols() {
+    let fixture = Fixture::new(INLINE_GENERIC);
+    let (status, doc) = fixture.cli(
+        Path::new(env!("CARGO_BIN_EXE_hue")),
+        &["symbols", "main.hue", "--clean"],
+    );
+    assert!(status.status.success(), "{doc:#}");
+    let symbols = doc["symbols"].as_array().unwrap();
+    let text = "std::string::inline::InlineString<7>";
+    assert!(
+        symbols
+            .iter()
+            .any(|item| item["kind"] == "record" && item["name"] == text)
+    );
+    assert!(symbols.iter().any(|item| item["fields"][0]["type"] == text));
+}
+
+#[test]
+fn inline_capacity_is_checked_and_stack_views_cannot_escape() {
+    for n in [1, 31, 65, 4096] {
+        let fixture = Fixture::new(&format!(
+            "#inline_string[make] struct Label {{ bytes: [u8; {n}], used: usize }} fn main() {{ let label = make_from(\"x\"); }}"
+        ));
+        let check = Session::one_shot().check(&fixture.0, Settings::default());
+        assert!(
+            check.diagnostics.is_empty(),
+            "{n}: {:#?}",
+            check.diagnostics
+        );
+    }
+    for n in [1, 31, 65, 4096] {
+        let fixture = Fixture::new(&format!(
+            "use std::string::inline::InlineString as Text; fn main() {{ let label: Option<Text<{n}>> = Text::from(\"x\"); }}"
+        ));
+        let check = Session::one_shot().check(&fixture.0, Settings::default());
+        assert!(
+            check.diagnostics.is_empty(),
+            "{n}: {:#?}",
+            check.diagnostics
+        );
+    }
+    for (source, code) in [
+        (INLINE_CAPACITY.replace("[u8; 7]", "[u8; 0]"), "HUE-X014"),
+        (INLINE_CAPACITY.replace("[u8; 7]", "[u8; 4097]"), "HUE-X014"),
+        (
+            INLINE_CAPACITY.replace("bytes: [u8; 7]", "export bytes: [u8; 7]"),
+            "HUE-X014",
+        ),
+        (
+            include_str!("../examples/inline_string/escaping_view_fail.hue").to_string(),
+            "HUE-M004",
+        ),
+        (
+            include_str!("../examples/inline_string/capacity_escape_fail.hue").to_string(),
+            "HUE-M004",
+        ),
+        (INLINE_GENERIC.replace("InlineString<7>", "InlineString<0>"), "HUE-T016"),
+        (INLINE_GENERIC.replace("InlineString<7>", "InlineString<4097>"), "HUE-T016"),
+        (
+            INLINE_GENERIC.replace("InlineString<7>> =", "InlineString<8>> ="),
+            "HUE-T004",
+        ),
+        (
+            INLINE_GENERIC.replace(
+                "label.selected = true;",
+                "let next = InlineString<7>::from(\"x\"); if next == None { return 11; } label.name = next.inner();",
+            ),
+            "HUE-M003",
+        ),
+    ] {
+        let fixture = Fixture::new(&source);
+        let check = Session::one_shot().check(&fixture.0, Settings::default());
+        assert!(
+            check.diagnostics.iter().any(|d| d.code == code),
+            "{:#?}",
+            check.diagnostics
+        );
+    }
+}
+
+#[test]
+#[ignore = "set HUE_TEST_PORTABLE_CLI to Hue with its native tools"]
+fn text_and_maps_native_matrix() {
+    for source in [
+        r#"use std::string::String;
+           use std::collections::HashMap;
+           fn main() -> i32 {
+               let empty: Option<@String> = None;
+               let map: Option<HashMap<i32>> = None;
+               if empty != None { return 1; }
+               if map != None { return 2; }
+               0
+           }"#,
+        r#"use std::string::len_bytes;
+           fn main() -> i32 {
+               let old: &str = "é\0!";
+               if len_bytes(old) != 4 { return 1; }
+               if len_bytes("") != 0 { return 2; }
+               0
+           }"#,
+        TEXT_VIEWS,
+        STATIC_HASH,
+        INLINE_CAPACITY,
+        INLINE_GENERIC,
+        include_str!("../examples/owned_string/main.hue"),
+        include_str!("../examples/owned_string/custom_allocator.hue"),
+        include_str!("../examples/hash_map/main.hue"),
+        include_str!("../examples/hash_map/custom_allocator.hue"),
+        include_str!("../examples/hash_map/owners.hue"),
+        include_str!("../examples/hash_map/inline_records.hue"),
+        include_str!("../examples/owning_records/main.hue"),
+    ] {
+        compare_native(&Fixture::new(source), 0);
+    }
+}
+
 const SOA_REFERENCE: &str = include_str!("../examples/dense_storage/main.hue");
 const SIMD_REFERENCE: &str = include_str!("../examples/simd_reference/main.hue");
 

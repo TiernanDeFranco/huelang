@@ -1,0 +1,45 @@
+// Key strings are decoded at build time. Running code only sees UTF-8 bytes.
+enum Keyword { Function, Let, Return, Accent, Empty }
+
+#static_map[
+    Keyword,
+    ("fn", Keyword::Function),
+    ("let", Keyword::Let),
+    ("return", Keyword::Return),
+    ("é", Keyword::Accent),
+    ("", Keyword::Empty),
+]
+struct Keywords { marker: bool }
+
+fn classify(keywords: &Keywords, key: &[u8]) -> i32 {
+    let value = keywords.get_bytes(key);
+    if value == None { return 0; }
+    let item = value.inner();
+    if item is Keyword::Function { return 1; }
+    if item is Keyword::Let { return 2; }
+    if item is Keyword::Return { return 3; }
+    if item is Keyword::Accent { return 4; }
+    if item is Keyword::Empty { return 5; }
+    6
+}
+
+fn main() -> i32 {
+    let words = Keywords { marker: false };
+    let function: [u8; 2] = [102, 110];
+    let binding: [u8; 3] = [108, 101, 116];
+    let ret: [u8; 6] = [114, 101, 116, 117, 114, 110];
+    let accent: [u8; 3] = [101, 204, 129];
+    let miss: [u8; 2] = [102, 111];
+    let suffix: [u8; 3] = [102, 110, 33];
+    if words.get("fn") == None || words.get("fo") != None { return 9; }
+    if words.get("") == None || words.get("é") == None { return 10; }
+    if words.key_count() != 5 { return 1; }
+    if classify(&words, &function) != 1 { return 2; }
+    if classify(&words, &binding) != 2 { return 3; }
+    if classify(&words, &ret) != 3 { return 4; }
+    if classify(&words, &accent) != 4 { return 5; }
+    if classify(&words, &miss) != 0 { return 6; }
+    if classify(&words, &suffix) != 0 { return 7; }
+    if classify(&words, miss[0..0]) != 5 { return 8; }
+    0
+}

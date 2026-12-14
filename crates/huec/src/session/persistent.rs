@@ -502,6 +502,7 @@ pub(super) fn trusted(summary: FunctionSummary) -> bool {
 
 pub(super) fn eligible(report: &Report) -> bool {
     report.diagnostics.is_empty()
+        && report.text_return.is_none()
         && report.allocation_assumptions.is_empty()
         && !report.assumes_foreign_contracts
         && report.requirement_gaps.is_empty()

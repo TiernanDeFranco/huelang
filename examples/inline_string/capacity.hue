@@ -1,0 +1,34 @@
+use std::string::inline::InlineString;
+
+struct Label { name: InlineString<7>, selected: bool }
+
+fn label_text(label: &Label) -> string {
+    label.name.as_string()
+}
+
+fn main() -> i32 {
+    let made: Option<InlineString<7>> = InlineString::from("é\0😀");
+    if made == None { return 1; }
+    let mut label = Label { name: made.inner(), selected: false };
+    let view = label_text(&label);
+    label.selected = true;
+    let bytes = view.bytes();
+    if label.name.capacity() != 7 || label.name.byte_len() != 7 { return 2; }
+    if bytes.len() != 7 || bytes[0] != 195 || bytes[2] != 0 || bytes[6] != 128 { return 3; }
+    if label.name.byte_at(7) != None { return 4; }
+
+    if InlineString<6>::from("é\0😀") != None { return 5; }
+    let invalid: [u8; 3] = [240, 159, 152]; // Incomplete emoji.
+    let rejected: Option<InlineString<7>> = InlineString::from_bytes(&invalid);
+    if rejected != None { return 6; }
+
+    let empty = InlineString::<1>::from("");
+    if empty == None { return 7; }
+    let blank = empty.inner();
+    if !blank.is_empty() || blank.as_string().len() != 0 { return 8; }
+    let checked = InlineString<2>::from_bytes(bytes[0..2]);
+    if checked == None { return 9; }
+    let two = checked.inner();
+    if two.byte_len() != 2 || (two.byte_at(1) ?? 0) != 169 { return 10; }
+    0
+}

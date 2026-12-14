@@ -7,20 +7,309 @@ use crate::{
     reflection::{RecordShape, RecordTypes},
     syntax::{
         self, AllocationEffect, BinOp, Block, Expr, ExprKind as E, ItemKind, ProceduralMacro,
-        StmtKind as S, TokenKind, TokenTree, TypeKind, UnOp,
+        StmtKind as S, TokenKind, TokenTree, TypeKind, UnOp, Visibility,
     },
 };
 
-use super::super::StandardItem;
+use super::super::{SimdAdd, StandardItem};
 use super::{
     ExpansionRecord, Loader, MAX_INVOCATIONS, MAX_PROJECT_OUTPUT, MacroKind, Project, Target,
+    generated_source_bytes,
 };
+
+mod inline_string;
+mod static_map;
+pub(in crate::resolve) use inline_string::specialize_inline_strings;
+
+// Gate the first lowering on a small, exact grammar. The ordinary Hue body
+// still runs through type checking and the verifier before either backend.
+pub(in crate::resolve) fn register_strict_simd(
+    loader: &mut Loader<'_>,
+    id: Option<usize>,
+    attr: &syntax::Attribute,
+) {
+    let plan = id.and_then(|id| simd_plan(&loader.project.functions[id].function));
+    let width_ok = matches!(attr.arguments.as_deref(),
+        Some([TokenTree::Token { kind: TokenKind::Integer, text, .. }]) if text == "4");
+    match (id, plan, width_ok) {
+        (Some(id), Some(plan), true)
+            if !loader.project.ape
+                && loader.project.firmware.is_none()
+                && cfg!(all(target_arch = "x86_64", any(windows, target_os = "linux")))
+                && matches!(loader.project.source_os, crate::target::SourceOs::Windows | crate::target::SourceOs::Linux) =>
+        {
+            if loader.project.simd_adds.insert(id, (plan, attr.span)).is_some() {
+                loader.diagnostics.push(error(attr.span, "duplicate #simd directive"));
+            }
+        }
+        (_, Some(_), true) => loader.diagnostics.push(error(
+            attr.span,
+            "#simd[4] requires a hosted x64 Windows or Linux build",
+        )),
+        _ => loader.diagnostics.push(error(
+            attr.span,
+            "#simd[4] requires a plain f32 add kernel: the fixed-array for loop or a slice-ref while loop starting at zero, guarded by i < out.len(), with out[i] = a[i] + b[i] or out[i] = out[i] + src[i], then i += 1",
+        )),
+    }
+}
+
+fn simd_plan(function: &syntax::Function) -> Option<SimdAdd> {
+    if function.kind != syntax::FunctionKind::Runtime
+        || function.allocation != AllocationEffect::Free
+        || !function.generics.is_empty()
+        || function.ffi.is_some()
+        || function.foreign.is_some()
+        || function
+            .ret
+            .as_ref()
+            .is_some_and(|ret| ret.kind != TypeKind::Unit)
+        || function.body.tail.is_some()
+    {
+        return None;
+    }
+    let view = |ty: &syntax::Type, writable| {
+        matches!(&ty.kind,
+        TypeKind::Pointer { mutable, inner } if *mutable == writable
+            && matches!(&inner.kind, TypeKind::Slice(item)
+                if matches!(&item.kind, TypeKind::Named(path) if path.as_slice() == ["f32"])))
+    };
+    match function.params.as_slice() {
+        [a, b, out] if view(&a.ty, false) && view(&b.ty, false) && view(&out.ty, true) => {
+            simd_slice_loop(function, &a.name, &b.name, &out.name).then_some(SimdAdd::Slices)
+        }
+        [src, out] if view(&src.ty, false) && view(&out.ty, true) => {
+            // One view supplies both the read and the write of the same lane.
+            // The verifier still requires the separate source to be disjoint.
+            simd_slice_loop(function, &out.name, &src.name, &out.name)
+                .then_some(SimdAdd::InPlaceSlice)
+        }
+        _ => simd_extent(function).map(SimdAdd::Array),
+    }
+}
+
+fn simd_slice_loop(function: &syntax::Function, a: &str, b: &str, out: &str) -> bool {
+    let [init, loop_stmt] = function.body.stmts.as_slice() else {
+        return false;
+    };
+    let S::Let {
+        name: i,
+        mutable: true,
+        ty: Some(ty),
+        init: Some(init),
+    } = &init.kind
+    else {
+        return false;
+    };
+    if !matches!(&ty.kind, TypeKind::Named(path) if path.as_slice() == ["usize"])
+        || !matches!(init.kind, E::Int(0))
+    {
+        return false;
+    }
+    let S::While {
+        condition,
+        invariants,
+        body,
+    } = &loop_stmt.kind
+    else {
+        return false;
+    };
+    let named = |expr: &Expr, param: &str| matches!(&expr.kind, E::Path(path) if path.as_slice() == [param]);
+    let len = |expr: &Expr| matches!(&expr.kind, E::Method(base, name, args, _) if named(base, out) && name == "len" && args.is_empty());
+    if !matches!(&condition.kind, E::Binary(BinOp::Lt, index, bound) if named(index, i) && len(bound))
+        || !invariants.is_empty()
+        || body.tail.is_some()
+    {
+        return false;
+    }
+    let [store, step] = body.stmts.as_slice() else {
+        return false;
+    };
+    let (S::Expr(store), S::Expr(step)) = (&store.kind, &step.kind) else {
+        return false;
+    };
+    let E::Assign(syntax::AssignOp::Set, dest, value) = &store.kind else {
+        return false;
+    };
+    let E::Binary(BinOp::Add, lhs, rhs) = &value.kind else {
+        return false;
+    };
+    let indexed = |expr: &Expr, param| matches!(&expr.kind, E::Index(base, index) if named(base, param) && named(index, i));
+    indexed(dest, out)
+        && indexed(lhs, a)
+        && indexed(rhs, b)
+        && matches!(&step.kind, E::Assign(syntax::AssignOp::Add, counter, one)
+            if named(counter, i) && matches!(one.kind, E::Int(1)))
+}
+
+fn simd_extent(function: &syntax::Function) -> Option<u32> {
+    let f32_extent = |ty: &syntax::Type| match &ty.kind {
+        TypeKind::InlineArray(item, extent) if matches!(&item.kind, TypeKind::Named(path) if path.as_slice() == ["f32"]) => {
+            u32::try_from(*extent)
+                .ok()
+                .filter(|n| (4..=1_048_576).contains(n))
+        }
+        _ => None,
+    };
+    let [left, right, out] = function.params.as_slice() else {
+        return None;
+    };
+    let size = f32_extent(&left.ty)?;
+    let TypeKind::Pointer {
+        mutable: true,
+        inner,
+    } = &out.ty.kind
+    else {
+        return None;
+    };
+    if f32_extent(&right.ty) != Some(size) || f32_extent(inner) != Some(size) {
+        return None;
+    }
+
+    let [
+        syntax::Stmt {
+            kind:
+                S::ForRange {
+                    name,
+                    start,
+                    end,
+                    invariants,
+                    body,
+                },
+            ..
+        },
+    ] = function.body.stmts.as_slice()
+    else {
+        return None;
+    };
+    if !matches!(start.kind, E::Int(0))
+        || !matches!(end.kind, E::Int(n) if n == u128::from(size))
+        || !invariants.is_empty()
+        || body.tail.is_some()
+    {
+        return None;
+    }
+    let [
+        syntax::Stmt {
+            kind: S::Expr(expr),
+            ..
+        },
+    ] = body.stmts.as_slice()
+    else {
+        return None;
+    };
+    let E::Assign(syntax::AssignOp::Set, dest, operation) = &expr.kind else {
+        return None;
+    };
+    let E::Binary(BinOp::Add, lhs, rhs) = &operation.kind else {
+        return None;
+    };
+    let named = |expr: &Expr, expected: &str| matches!(&expr.kind, E::Path(path) if path.as_slice() == [expected]);
+    let indexed = |expr: &Expr, param: &str, deref| {
+        let E::Index(base, index) = &expr.kind else {
+            return false;
+        };
+        named(index, name)
+            && if deref {
+                matches!(&base.kind, E::Unary(UnOp::Deref, value) if named(value, param))
+            } else {
+                named(base, param)
+            }
+    };
+    (indexed(dest, &out.name, true)
+        && indexed(lhs, &left.name, false)
+        && indexed(rhs, &right.name, false))
+    .then_some(size)
+}
 
 pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
     let mut types = None;
-    let mut bytes = 0;
-    let mut count = 0;
+    let mut bytes = generated_source_bytes(&loader.project.expansions, loader.sources);
+    let mut count = loader.project.expansions.len();
     for (module, record, attr) in std::mem::take(&mut loader.attributes) {
+        if attr.path.as_slice() == ["inline_string"] {
+            count += 1;
+            if count > MAX_INVOCATIONS {
+                loader.diagnostics.push(Diagnostic::error(
+                    "HUE-X006",
+                    "too many generated declarations",
+                    attr.span,
+                ));
+                break;
+            }
+            match inline_string::generate(loader, &attr, record) {
+                Ok((output, definition)) => install(
+                    loader,
+                    module,
+                    record,
+                    attr.span,
+                    definition,
+                    "inline_string".into(),
+                    &output,
+                    GeneratedItem::InlineString,
+                    &mut bytes,
+                ),
+                Err(diagnostic) => loader
+                    .diagnostics
+                    .push(with_invocation(*diagnostic, attr.span)),
+            }
+            continue;
+        }
+        if attr.path.as_slice() == ["static_map"] {
+            count += 1;
+            if count > MAX_INVOCATIONS {
+                loader.diagnostics.push(Diagnostic::error(
+                    "HUE-X006",
+                    "too many generated declarations",
+                    attr.span,
+                ));
+                break;
+            }
+            match static_map::generate(loader, &attr, record, module) {
+                Ok((output, definition)) => install(
+                    loader,
+                    module,
+                    record,
+                    attr.span,
+                    definition,
+                    "static_map".into(),
+                    &output,
+                    GeneratedItem::StaticMap,
+                    &mut bytes,
+                ),
+                Err(diagnostic) => loader
+                    .diagnostics
+                    .push(with_invocation(*diagnostic, attr.span)),
+            }
+            continue;
+        }
+        if attr.path.as_slice() == ["soa"] {
+            count += 1;
+            if count > MAX_INVOCATIONS {
+                loader.diagnostics.push(Diagnostic::error(
+                    "HUE-X006",
+                    "too many generated declarations",
+                    attr.span,
+                ));
+                break;
+            }
+            match generate_soa(loader, &attr, record) {
+                Ok((output, definition, storage)) => install(
+                    loader,
+                    module,
+                    record,
+                    attr.span,
+                    definition,
+                    "soa".into(),
+                    &output,
+                    GeneratedItem::Soa(storage),
+                    &mut bytes,
+                ),
+                Err(diagnostic) => loader
+                    .diagnostics
+                    .push(with_invocation(*diagnostic, attr.span)),
+            }
+            continue;
+        }
         if attr.path.as_slice() == ["derive"] {
             count += 1;
             if count > MAX_INVOCATIONS {
@@ -162,6 +451,10 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
 enum GeneratedItem {
     Function(String),
     Impl,
+    Soa(String),
+    StaticMap,
+    InlineString,
+    InlineStringSpecialization,
 }
 
 fn install(
@@ -214,9 +507,9 @@ fn install(
     let (tokens, mut diagnostics) = syntax::lex(file, text);
     loader.project.lex_time += start.elapsed();
     let start = std::time::Instant::now();
-    let (mut body, errors, staging) = syntax::parse_tokens_with_staging(&tokens, text);
-    diagnostics.extend(errors);
-    loader.needs_staging |= staging;
+    let mut parsed = syntax::parse_declarations(&tokens, text, None);
+    diagnostics.extend(parsed.errors);
+    loader.needs_staging |= parsed.has_staging;
     loader.project.parse_time += start.elapsed();
     loader.project.expansions.push(ExpansionRecord {
         name,
@@ -228,10 +521,28 @@ fn install(
         loader.diagnostics.extend(diagnostics);
         return;
     }
-    let valid = match (kind, body.items.as_mut_slice()) {
+    let valid = match (kind, parsed.body.items.as_mut_slice()) {
         (GeneratedItem::Function(expected), [item]) => matches!(&item.kind,
                 ItemKind::Function(function) if function.name == expected
                     && function.foreign.is_none()),
+        (GeneratedItem::Soa(expected), [storage, methods]) => {
+            matches!(&storage.kind, ItemKind::Struct(record) if record.name == expected)
+                && matches!(&methods.kind, ItemKind::InherentImpl(_))
+        }
+        (GeneratedItem::InlineString, [methods, copy, bytes, text]) => {
+            matches!(methods.kind, ItemKind::InherentImpl(_))
+                && matches!(copy.kind, ItemKind::Function(_))
+                && matches!(bytes.kind, ItemKind::Function(_))
+                && matches!(text.kind, ItemKind::Function(_))
+        }
+        (GeneratedItem::InlineStringSpecialization, [record, methods, copy, bytes, text]) => {
+            matches!(record.kind, ItemKind::Struct(_))
+                && matches!(methods.kind, ItemKind::InherentImpl(_))
+                && matches!(copy.kind, ItemKind::Function(_))
+                && matches!(bytes.kind, ItemKind::Function(_))
+                && matches!(text.kind, ItemKind::Function(_))
+        }
+        (GeneratedItem::StaticMap, [item]) => matches!(item.kind, ItemKind::InherentImpl(_)),
         (GeneratedItem::Impl, [item]) if matches!(item.kind, ItemKind::Impl(_)) => {
             // Coherence diagnostics point at the handwritten derive.
             // Its method body retains the expansion spans for proof errors.
@@ -252,7 +563,133 @@ fn install(
             .into_iter()
             .map(|path| (module, path)),
     );
-    loader.discover(module, body);
+    loader.capacity_uses.extend(
+        parsed
+            .capacity_uses
+            .into_iter()
+            .map(|use_site| (module, use_site)),
+    );
+    loader.discover(module, parsed.body);
+}
+
+fn generate_soa(
+    loader: &Loader<'_>,
+    attr: &syntax::Attribute,
+    record: Option<usize>,
+) -> Result<(Expansion, Span, String), Box<Diagnostic>> {
+    let fail = |span, message| Box::new(Diagnostic::error("HUE-X014", message, span));
+    let Some(record) = record.map(|id| &loader.project.records[id]) else {
+        return Err(fail(attr.span, "#soa must be attached to a record"));
+    };
+    let [
+        TokenTree::Token {
+            kind: TokenKind::Ident,
+            text: storage,
+            ..
+        },
+        TokenTree::Token {
+            kind: TokenKind::Comma,
+            ..
+        },
+        TokenTree::Token {
+            kind: TokenKind::Integer,
+            text: size,
+            span: size_span,
+        },
+    ] = attr.arguments.as_deref().unwrap_or_default()
+    else {
+        return Err(fail(attr.span, "use #soa[StorageName, capacity]"));
+    };
+    let Ok(capacity) = size.parse::<u32>() else {
+        return Err(fail(*size_span, "#soa needs a positive decimal capacity"));
+    };
+    if capacity == 0 {
+        return Err(fail(*size_span, "#soa needs a positive decimal capacity"));
+    }
+    let declaration = &record.declaration;
+    if !declaration.generics.is_empty()
+        || declaration.capacity_param.is_some()
+        || declaration.c_layout
+        || declaration.fields.is_empty()
+    {
+        return Err(fail(
+            record.span,
+            "#soa requires a nonempty, concrete Hue record without C layout",
+        ));
+    }
+    let visibility = |visibility| match visibility {
+        Visibility::Private => "",
+        Visibility::Package => "pkg ",
+        Visibility::Export => "export ",
+    };
+    let mut output = empty_expansion();
+    let contents = &mut output.text;
+    let access = visibility(record.visibility);
+    let row = &declaration.name;
+    writeln!(contents, "{access}struct {storage} {{").unwrap();
+    for field in &declaration.fields {
+        let TypeKind::Named(path) = &field.ty.kind else {
+            return Err(fail(
+                field.span,
+                "#soa currently requires primitive scalar fields",
+            ));
+        };
+        let [scalar] = path.as_slice() else {
+            return Err(fail(
+                field.span,
+                "#soa currently requires primitive scalar fields",
+            ));
+        };
+        if !matches!(
+            scalar.as_str(),
+            "bool"
+                | "char"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "usize"
+                | "f32"
+                | "f64"
+        ) {
+            return Err(fail(
+                field.span,
+                "#soa currently requires primitive scalar fields",
+            ));
+        }
+        writeln!(
+            contents,
+            "    {}{}: [{scalar}; {capacity}],",
+            visibility(field.visibility),
+            field.name
+        )
+        .unwrap();
+    }
+    writeln!(contents, "}}\nimpl self::{storage} {{").unwrap();
+    writeln!(
+        contents,
+        "    {access}fn get_row(&self, index: usize) -> self::{row}\n        req: [index < {capacity}]\n    {{\n        self::{row} {{"
+    )
+    .unwrap();
+    for field in &declaration.fields {
+        writeln!(contents, "            {0}: self.{0}[index],", field.name).unwrap();
+    }
+    contents.push_str("        }\n    }\n");
+    writeln!(
+        contents,
+        "    {access}fn set_row(&mut self, index: usize, value: self::{row})\n        req: [index < {capacity}]\n    {{"
+    )
+    .unwrap();
+    for field in &declaration.fields {
+        writeln!(contents, "        self.{0}[index] = value.{0};", field.name).unwrap();
+    }
+    contents.push_str("    }\n}\n");
+    Ok((output, record.span, storage.clone()))
 }
 
 fn derive_serialize(

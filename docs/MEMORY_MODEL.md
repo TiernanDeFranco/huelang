@@ -23,13 +23,21 @@ Static scalar objects live for the process. Their initial values are checked ind
 | `&mut T` | A non-owning reference to a live, initialized `T`, with nonexclusive read and write permission. |
 | `^T`, `^mut T` | A typed raw address. A raw address can name uninitialized storage or have opaque provenance. Access requires proof of the target and its permissions. |
 | `&[T]`, `&mut [T]` | Non-owning views of a range of array backing with a length and the corresponding permission. |
-| `&str`, `@str` | A non-owning UTF-8 view and a unique owner of UTF-8 bytes. Length counts bytes. Text literals have immutable static storage. |
+| `string`, `@String` | A read-only UTF-8 view and a unique growable owner. Length counts bytes. Text literals have immutable static storage. |
+| `InlineString<N>` | An inline value with room for N bytes plus an initialized length. A view borrows the original backing. |
+| `HashMap<V>` | A move-only inline descriptor owning entries, independent UTF-8 keys and any stored owners. |
 
 A storage instance has an identity unique among instances, even when an implementation reuses an address. Provenance identifies an instance and the object or subobject within it. A pointer copy or permitted view conversion preserves provenance. A slice conversion from a pointer to a heap array observes its current backing. A move of the owner preserves that backing until an operation destroys or replaces it. Taking the address of an inline binding targets that binding's storage.
 
 A typed access identifies one live instance and an in-bounds, properly aligned object or subobject of the requested type. It needs read or write permission as appropriate. A read needs an initialized value. Alignment and typed layout are implicit guarantees of typed storage creation in the current subset. Raw allocation, byte views, fabricated pointers, integer-to-pointer conversions, one-past arithmetic, packed access and layout reinterpretation have no supported source semantics here.
 
 Each freshly initialized inline array has exactly its declared element count. All initialized elements have their declared type. A declared but uninitialized local has storage, with no readable value. Assign directly to the named local or use `init(address, value)` to initialize it through a tracked writable raw address. `init` establishes the value of one whole Copy object. It requires live, correctly aligned, uninitialized storage, with write permission and enough extent for that object. It evaluates the address and then the value, and validates the selected storage for the write. After initialization, every alias observes the initialized object. Partial initialization and moves of owners out of projected elements remain outside the supported subset.
+
+## UTF-8 view lifetimes
+
+A `string` descriptor and its `.bytes()` slice retain the backing identity and the range justified by validation. A returned `string` or `Option<string>` may refer to static literals or live caller inputs. The checker projects returned backing paths onto arguments at each call. It rejects local backing that would expire on return. When several sources are possible, all must stay valid. Literals may share storage.
+
+An overlapping write invalidates existing views. Revalidate the modified bytes for subsequent text use. A proven disjoint write leaves the view usable. This permits sequential and disjoint access through nonexclusive references. A writable argument that could modify the backing of a text argument during the same call requires separation. Moving or replacing inline backing, ending its scope, releasing owned bytes or potentially relocating them ends the affected proof. A proven in-capacity append preserves an existing prefix view. Failure preserves the old allocation.
 
 ## Access, aliasing and evaluation order
 
@@ -59,10 +67,16 @@ A consuming use of a non-Copy value transfers destruction responsibility once. T
 
 The built-in ownership rules drive the current compiler. The source `Copy`, `Clone` and `Drop` traits reserve names for future integration. The planned `Clone` operation creates a separately valid value under a verified effect and failure contract. A planned custom `Drop` hook runs once on an initialized receiver with its fields live. After the hook returns, remaining initialized owned fields are destroyed and any outer heap backing is released. A hook cannot consume its own release responsibility a second time, escape a short-lived receiver, or rely on unwinding for cleanup. Field ordering and interactions with partial moves require rules before custom destruction is enabled.
 
+### Ownership inside maps
+
+Insertion transfers its argument to the operation. A successful insert hands ownership to the table. On failure the operation releases the incoming value. Either outcome ends pre-insertion aliases to the incoming owner. Key comparison or copying finishes before releasing any value that might supply those bytes. Removing an entry transfers its value and releases the key. Destruction releases all remaining entries.
+
+A text view returned by `HashMap<@String>.get` depends on that map's backing. A successful insert, a potentially mutating removal, destruction or a consuming call ends the proof. Branching directly on insertion preserves prior map views on failure. A boxed Copy lookup produces an independent value. See [map operations](STANDARD_LIBRARY.md#growable-string-key-maps).
+
 ### Refilling an owner slot
 
-A named mutable local of type `@T` or `Option<@T>` with a supported boxed
-payload may receive a named owner of the corresponding type, including
+A named mutable local with a supported owner, owning record or optional owner
+may receive a named value of the corresponding type, including
 the ordinary implicit wrapping of `@T` into `Some`. A local option also
 accepts `None`. The checker proves the local is uninitialized, moved,
 explicitly destroyed or known `None` on every path reaching the assignment.
@@ -118,7 +132,7 @@ Erasing a supported concrete value into a bare `Trait` initializes an inline pay
 
 On current native x64 targets, supported concrete Copy records have declaration-order fields, padding before fields as required by natural alignment, and trailing padding that rounds their total size up to their alignment. `#align[n]` raises the minimum alignment of a private-ABI record up to 16 bytes. `size_of`, `align_of` and `offset_of` expose compile-time layout constants. Padding does not become initialized user storage. Layout queries confer no permission to reinterpret bytes. `#abi[C]` uses the target C layout instead. The private layout rules permit equivalent C and Cranelift code generation within this target profile.
 
-Integer widths are explicit, and this frontend currently models `usize` and `isize` as 64-bit. Integer literals may take a contextual integer type when representable. Operands generally require equal types. Current conversions include a payload to a present option and supported array-pointer to slice views. An initialized `char` is a Unicode scalar. `str` contains valid UTF-8. Bool encoding, byte order, alignment values, padding, pointer size, option encoding, niche layouts and external calling conventions are not fixed by this frontend. The semantic contracts remain valid under a future target layout that respects them. No unrestricted numeric, pointer or layout cast is provided here.
+Integer widths are explicit, and this frontend currently models `usize` and `isize` as 64-bit. Integer literals may take a contextual integer type when representable. Operands generally require equal types. Current conversions include a payload to a present option and supported array-pointer to slice views. An initialized `char` is a Unicode scalar. `string` contains valid UTF-8. Bool encoding, byte order, alignment values, padding, pointer size, option encoding, niche layouts and external calling conventions are not fixed by this frontend. The semantic contracts remain valid under a future target layout that respects them. No unrestricted numeric, pointer or layout cast is provided here.
 
 Owned workers receive copied scalars. Scoped partition workers may instead borrow one writable element or chunk. Hue checks each worker independently and bounds its external reads and writes to its assigned region. The Memory Checker proves concurrently writable views disjoint, and the trusted host adapter joins the workers before returning access to the caller. General shared atomics and shared owners need additional publication, lifetime, and synchronization rules. [Hosted threads and partition proofs](SCOPED_THREADS.md)
 

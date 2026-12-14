@@ -10,9 +10,12 @@ use std::{
 };
 
 mod cranelift;
+mod hash_map;
 mod optimizer;
+mod owned_string;
 mod plan;
 mod shared;
+mod utf8;
 
 use crate::{
     Check, VerificationStatus,
@@ -252,7 +255,13 @@ fn emit_c_target(
             allocator: crate::ir::AllocatorMode::Heap,
             slot_layout: program.slot_layout(),
         };
-        body.function(function, &mut declarations)?;
+        body.function(
+            function,
+            &mut declarations,
+            program
+                .strict_simd_add(function)
+                .map_err(|diagnostic| *diagnostic)?,
+        )?;
     }
     // Each APE host gets a private translation unit; only its entry
     // wrapper crosses that boundary. Function IDs are local to each graph.
@@ -311,11 +320,7 @@ fn emit_c_target(
         units.clear();
     }
     let mut source = finish_c_units(&program, types, declarations, work, true)?;
-    if firmware.is_some()
-        && (!source.c_sources.is_empty()
-            || !source.links.is_empty()
-            || source.foreign_units.len() != usize::from(!program.slot_providers.is_empty()))
-    {
+    if firmware.is_some() && (!source.c_sources.is_empty() || !source.links.is_empty()) {
         return Err(unsupported(
             program.root,
             "firmware cannot depend on foreign sources or native libraries",
@@ -743,8 +748,12 @@ fn finish_c_units(
             dll_name,
         })
         .collect();
-    let uses_native_abi =
-        uses_ffi || !work.foreign.is_empty() || !c_sources.is_empty() || !links.is_empty();
+    let uses_native_abi = program.maps
+        || program.strings
+        || uses_ffi
+        || !work.foreign.is_empty()
+        || !c_sources.is_empty()
+        || !links.is_empty();
     let native_abi = if check.project.ape {
         CAbi::Sysv64
     } else {
@@ -777,7 +786,17 @@ fn finish_c_units(
         writeln!(slot_members, "    {name} array{index}[{count}];").unwrap();
         writeln!(slot_cases, "    case {kind}: return bytes <= sizeof(slot->array{index}) && alignment == _Alignof({name}) && bytes % sizeof({name}) == 0 ? slot->array{index} : NULL;").unwrap();
     }
+    if program.maps && program.slot_layout().is_some() {
+        // The slot adapter returns pointers to the active typed member. Each
+        // map allocation fits a single fixed slot, including key fragments.
+        for (tag, ty) in [("DIRECTORY", "directory"), ("NODE", "node"), ("KEY", "key")] {
+            writeln!(slot_members, "    hue_hash_{ty} hash_{ty};").unwrap();
+            writeln!(slot_cases, "    case HUE_HASH_{tag}: return bytes == sizeof(hue_hash_{ty}) && alignment == _Alignof(hue_hash_{ty}) ? &slot->hash_{ty} : NULL;").unwrap();
+        }
+    }
     let mut header = if emitting_hue_c
+        || program.strings
+        || program.maps
         || !types.declarations.is_empty()
         || !declarations.is_empty()
         || !work.foreign.is_empty()
@@ -822,11 +841,65 @@ fn finish_c_units(
         );
     }
     header.reserve(types.declarations.len() + declarations.len());
+    if program.maps {
+        if program.slot_layout().is_some() {
+            header.push_str("#define HUE_HASH_SLOTS 1\n");
+        }
+        header.push_str(include_str!("native/hash_map.h"));
+        header.push('\n');
+    }
+    if program.strings {
+        header.push_str("typedef struct { uint8_t *data; uint64_t len, cap; } hue_owned_string;\nextern uint8_t hue_string_extend(hue_owned_string *, const uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);\n");
+    }
     header.push_str(&types.declarations);
     header.push_str(&declarations);
     let mut foreign_units = foreign_units(check, work.foreign)?;
+    // Check user-provided C before adding compiler helpers. Only the fixed
+    // slot variants of the container helpers are freestanding.
+    if check.project.firmware.is_some() {
+        if !foreign_units.is_empty() {
+            return Err(unsupported(
+                program.root,
+                "firmware cannot depend on foreign sources or native libraries",
+            ));
+        }
+        if (program.maps || program.strings) && program.slot_layout().is_none() {
+            return Err(unsupported(
+                program.root,
+                "firmware container storage requires a fixed slot provider",
+            ));
+        }
+    }
+    if program.maps {
+        foreign_units.push(ForeignUnit {
+            text: format!(
+                "#include \"program.h\"\n{}",
+                include_str!("native/hash_map.c")
+            ),
+            origin: program.root,
+        });
+    }
+    if program.strings {
+        let mut text = String::from("#include \"program.h\"\n");
+        if !types.has_utf8 {
+            utf8::emit_c(&mut text);
+        }
+        if program.slot_layout().is_some() {
+            writeln!(
+                text,
+                "#define HUE_STRING_SLOTS {}",
+                crate::ir::CUSTOM_SLOT_BYTES
+            )
+            .unwrap();
+        }
+        text.push_str(include_str!("native/owned_string.c"));
+        foreign_units.push(ForeignUnit {
+            text,
+            origin: program.root,
+        });
+    }
     if let Some(&selector) = program.slot_providers.first() {
-        header.push_str("extern void *hue_c_slot_alloc(uint64_t, uint64_t, uint64_t, uint64_t);\nextern void hue_c_slot_release(void *);\nextern void *hue_c_slot_resize(uint64_t, uint64_t, void *, uint64_t, uint64_t, uint64_t);\n");
+        header.push_str("extern void *hue_c_slot_reserve(uint64_t, uint64_t, const void *, uint64_t, uint64_t);\nextern void *hue_c_slot_alloc(uint64_t, uint64_t, uint64_t, uint64_t);\nextern void hue_c_slot_release(void *);\nextern void *hue_c_slot_resize(uint64_t, uint64_t, void *, uint64_t, uint64_t, uint64_t);\n");
         foreign_units.push(ForeignUnit {
             text: slot_provider_source(
                 &program.slot_providers,
@@ -1104,6 +1177,11 @@ static void hue_c_release_from_pool(size_t pool, void *pointer) {{
     atomic_fetch_and_explicit(&storage->used, ~(UINT64_C(1) << slot), memory_order_release);
 }}
 
+void *hue_c_slot_reserve(uint64_t provider, uint64_t kind, const void *old, uint64_t bytes, uint64_t alignment) {{
+    size_t pool = old ? hue_c_issuer_pool(old) : hue_c_provider_pool(provider);
+    return hue_c_allocate_in_pool(pool, kind, bytes, alignment);
+}}
+
 void *hue_c_slot_alloc(uint64_t provider, uint64_t kind, uint64_t bytes, uint64_t alignment) {{
     return hue_c_allocate_in_pool(hue_c_provider_pool(provider), kind, bytes, alignment);
 }}
@@ -1294,6 +1372,22 @@ fn write_mapped_source(
     Ok(())
 }
 
+fn utf8_view(ty: &Type) -> bool {
+    *ty == Type::String || matches!(ty, Type::Ptr { mutable: false, inner } if **inner == Type::Str)
+}
+
+fn tagged_owner(ty: &Type) -> bool {
+    matches!(ty, Type::Option(payload) if payload.needs_drop())
+        && ty.optional_boxed_payload().is_none()
+}
+
+fn projected_place(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        E::Local(_) | E::Deref(_) | E::Index(_, _) | E::Field(..)
+    )
+}
+
 #[derive(Default)]
 struct Types {
     ape: bool,
@@ -1304,6 +1398,7 @@ struct Types {
     declarations: String,
     has_trait_descriptor: bool,
     has_inline_trait: bool,
+    has_utf8: bool,
     inline_trait_members: HashMap<Type, usize>,
 }
 
@@ -1319,7 +1414,16 @@ impl Types {
             self.define_inline_trait(&[], span)?;
             return Ok("hue_trait_inline".into());
         }
-        if matches!(ty, Type::HeapArray(item) if item.growable_element()) {
+        if *ty == Type::OwnedString {
+            return Ok("hue_owned_string".into());
+        }
+        if matches!(ty, Type::HashMap(_)) {
+            return Ok("hue_hash_map".into());
+        }
+        if tagged_owner(ty)
+            || matches!(ty, Type::HeapArray(item) if item.growable_element())
+            || matches!(ty, Type::Record(record) if record.native_layout().is_some())
+        {
             return self.aggregate(ty, span);
         }
         if ty.needs_drop() {
@@ -1339,6 +1443,9 @@ impl Types {
                 signed,
             }) => {
                 format!("{}int{bits}_t", if *signed { "" } else { "u" })
+            }
+            ty if utf8_view(ty) => {
+                self.aggregate(&Type::Slice(Box::new(owned_string::BYTE)), span)?
             }
             Type::Ptr { inner, .. } if matches!(inner.as_ref(), Type::Slice(_)) => {
                 self.aggregate(inner, span)?
@@ -1777,6 +1884,7 @@ impl Body<'_> {
         &mut self,
         function: &Function,
         declarations: &mut String,
+        simd: Option<crate::resolve::SimdAdd>,
     ) -> Result<(), Diagnostic> {
         let signature = &function.signature;
         let params = signature.params.len();
@@ -1808,12 +1916,43 @@ impl Body<'_> {
             writeln!(declarations, "{head};").unwrap();
         }
         writeln!(self.out, "{head} {{").unwrap();
+        if let Some(simd) = simd {
+            use crate::resolve::SimdAdd;
+            let (a, b, out, len) = match simd {
+                SimdAdd::Array(extent) => ("v0.items", "v1.items", "v2->items", extent.to_string()),
+                SimdAdd::Slices => ("v0.data", "v1.data", "v2.data", "v2.len".to_owned()),
+                SimdAdd::InPlaceSlice => ("v1.data", "v0.data", "v1.data", "v1.len".to_owned()),
+            };
+            // Copy by bytes, not by a vector pointer cast: the Hue array
+            // guarantees only f32 alignment and no vector aliasing type.
+            writeln!(
+                self.out,
+                r#"    typedef float hue_f32x4 __attribute__((vector_size(16)));
+    const uint64_t len = {len};
+    const uint64_t packed = len & ~UINT64_C(3);
+    uint64_t i = 0;
+    for (; i < packed; i += 4) {{
+        hue_f32x4 a, b, sum;
+        __builtin_memcpy(&a, &{a}[i], 16);
+        __builtin_memcpy(&b, &{b}[i], 16);
+        sum = a + b;
+        __builtin_memcpy(&{out}[i], &sum, 16);
+    }}
+    for (; i < len; ++i) {out}[i] = {a}[i] + {b}[i];
+}}"#,
+            )
+            .unwrap();
+            return Ok(());
+        }
         for (i, local) in function.locals.iter().enumerate().skip(params) {
             let ty = self.types.name(&local.ty, local.span)?;
-            let initializer = if matches!(local.ty, Type::TraitOwner(_) | Type::HeapArray(_)) {
-                " = {0}"
-            } else if local.ty.needs_drop() {
-                " = NULL"
+            let initializer = if local.ty.needs_drop() {
+                if local.ty.boxed_payload().is_some() || local.ty.optional_boxed_payload().is_some()
+                {
+                    " = NULL"
+                } else {
+                    " = {0}"
+                }
             } else {
                 ""
             };
@@ -2014,7 +2153,21 @@ impl Body<'_> {
 
     fn drop_owned_value(&mut self, value: &str, ty: &Type) {
         match ty {
-            Type::TraitOwner(_) => self.drop_owner(&format!("({value}).data")),
+            Type::Option(payload) if tagged_owner(ty) => {
+                writeln!(self.out, "    if (({value}).present) {{").unwrap();
+                self.drop_owned_value(&format!("({value}).payload"), payload);
+                self.out.push_str("    }\n");
+            }
+            Type::Record(record) => {
+                for (index, field) in record.fields.iter().enumerate().rev() {
+                    if field.ty.needs_drop() {
+                        let name = field_name(ty, index);
+                        self.drop_owned_value(&format!("({value}).{name}"), &field.ty);
+                    }
+                }
+            }
+            Type::HashMap(_) => writeln!(self.out, "    hue_hash_map_drop(&({value}));").unwrap(),
+            Type::OwnedString | Type::TraitOwner(_) => self.drop_owner(&format!("({value}).data")),
             Type::HeapArray(item) => {
                 if matches!(item.as_ref(), Type::TraitOwner(_)) {
                     let len = self.temp("uint64_t", Some(&format!("({value}).len")));
@@ -2030,10 +2183,10 @@ impl Body<'_> {
     }
 
     fn clear_owner(&mut self, id: usize, ty: &Type, span: Span) -> Result<(), Diagnostic> {
-        let empty = if matches!(ty, Type::TraitOwner(_) | Type::HeapArray(_)) {
-            format!("({}){{0}}", self.types.name(ty, span)?)
-        } else {
+        let empty = if ty.boxed_payload().is_some() || ty.optional_boxed_payload().is_some() {
             "NULL".into()
+        } else {
+            format!("({}){{0}}", self.types.name(ty, span)?)
         };
         writeln!(self.out, "    v{id} = {empty};").unwrap();
         Ok(())
@@ -2154,13 +2307,32 @@ impl Body<'_> {
     /// and must be saved before a later effect can change the storage it reads.
     fn value(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         let value = match &expr.kind {
-            E::Text(bytes) if crate::ffi::c_str_view(&expr.ty) => {
+            E::Text(bytes) if utf8_view(&expr.ty) || crate::ffi::c_str_view(&expr.ty) => {
                 let mut literal = String::from("\"");
                 for byte in bytes.bytes() {
                     write!(literal, "\\{byte:03o}").unwrap();
                 }
                 literal.push('"');
-                literal
+                if utf8_view(&expr.ty) {
+                    let ty = self.types.name(&expr.ty, expr.span)?;
+                    format!(
+                        "(({ty}){{ (uint8_t *){literal}, UINT64_C({}) }})",
+                        bytes.len()
+                    )
+                } else {
+                    literal
+                }
+            }
+            E::OwnedString(op, args) => return self.owned_string(expr, *op, args),
+            E::HashMap(op, args) => return self.hash_map(expr, *op, args),
+            E::StringFromBytes(input) => {
+                let value = self.value(input)?;
+                let bytes = self.snapshot(input, &value)?;
+                if !std::mem::replace(&mut self.types.has_utf8, true) {
+                    utf8::emit_c(&mut self.types.declarations);
+                }
+                let ty = self.types.name(&expr.ty, expr.span)?;
+                format!("(({ty}){{ hue_valid_utf8({bytes}.data, {bytes}.len), {bytes} }})")
             }
             E::Int(bits) if expr.ty == Type::CFloat(32) => {
                 let value = f32::from_bits(*bits as u32);
@@ -2585,6 +2757,29 @@ impl Body<'_> {
                 Ok(result)
             }
             BinOp::Eq | BinOp::Ne
+                if tagged_owner(&left.ty)
+                    && (matches!(left.kind, E::None) || matches!(right.kind, E::None)) =>
+            {
+                let option = if matches!(left.kind, E::None) {
+                    right
+                } else {
+                    left
+                };
+                let named = projected_place(option);
+                let value = if named {
+                    self.place(option)?
+                } else {
+                    let value = self.value(option)?;
+                    self.snapshot(option, &value)?
+                };
+                let neg = if op == BinOp::Eq { "!" } else { "" };
+                let result = self.snapshot(expr, &format!("{neg}({value}).present"))?;
+                if !named {
+                    self.drop_owned_value(&value, &option.ty);
+                }
+                Ok(result)
+            }
+            BinOp::Eq | BinOp::Ne
                 if left.ty.optional_boxed_payload().is_some()
                     && (matches!(left.kind, E::None) || matches!(right.kind, E::None)) =>
             {
@@ -2593,10 +2788,7 @@ impl Body<'_> {
                 } else {
                     left
                 };
-                let named = matches!(
-                    option.kind,
-                    E::Local(_) | E::Deref(_) | E::Index(_, _) | E::Field(..)
-                );
+                let named = projected_place(option);
                 let pointer = if named {
                     self.place(option)?
                 } else {
@@ -2676,6 +2868,7 @@ impl Body<'_> {
 
     fn length(&mut self, array: &Expr) -> Result<String, Diagnostic> {
         let n = match &array.ty {
+            ty if utf8_view(ty) => return Ok(format!("({}).len", self.value(array)?)),
             Type::Inline(_, n) => {
                 let _ = self.place(array)?;
                 *n
@@ -2820,6 +3013,9 @@ impl Body<'_> {
 
     fn slice(&mut self, expr: &Expr, array: &Expr) -> Result<String, Diagnostic> {
         let source = self.value(array)?;
+        if array.ty == Type::String {
+            return Ok(source);
+        }
         let Type::Ptr { inner, .. } = &array.ty else {
             return Err(unsupported(
                 array.span,
@@ -2953,6 +3149,8 @@ fn has_effect(expr: &Expr) -> bool {
         | E::CallIndirect(..)
         | E::CallTrait { .. }
         | E::InlineC(_)
+        | E::HashMap(..)
+        | E::OwnedString(..)
         | E::TryPush(..)
         | E::PushWithinCapacity(..)
         | E::DataPush { .. }
@@ -2975,6 +3173,7 @@ fn has_effect(expr: &Expr) -> bool {
         | E::Len(value)
         | E::DataCapacity(value)
         | E::Slice(value)
+        | E::StringFromBytes(value)
         | E::Some(value) => has_effect(value),
         E::BorrowTraitOwner(owner) | E::BorrowTraitInline(owner) | E::TraitOwnerData(owner) => {
             !matches!(owner.kind, E::Local(_))

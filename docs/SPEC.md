@@ -52,7 +52,7 @@ Module items `static NAME: T = expression;` and `static mut name: T = expression
 | `f32`, `f64` | IEEE 754 single- and double-precision floating-point values |
 | `bool`, `()` | Boolean and unit |
 | `char` | A Unicode scalar value |
-| `&str`, `@str` | An immutable UTF-8 view and an owned UTF-8 buffer |
+| `string`, `@String` | A validated UTF-8 view passed by value and a growable owner. Contextual `&str` literals remain supported. [Text APIs](STANDARD_LIBRARY.md#utf-8-views) |
 | `[T; N]` | Array of `N` inline elements |
 | `@[T]` | Owning growable heap array |
 | `@T` | Heap owner holding a value. `@[T; N]` owns an inline array on the heap. |

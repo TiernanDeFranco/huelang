@@ -93,7 +93,7 @@ impl RecordTypes {
         let source = &project.records[id];
         let mut next_index = 0;
         Some(RecordShape {
-            name: record.name.clone(),
+            name: record.display_name().into_owned(),
             span: source.span,
             visibility: source.visibility,
             fields: record

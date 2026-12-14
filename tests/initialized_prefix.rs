@@ -140,7 +140,9 @@ fn rejected_producers_and_callers_do_not_acquire_prefix_facts() {
             "HUE-M090",
         ),
         (
-            PRODUCER.replace("    i\n}", "    1\n}"),
+            PRODUCER
+                .replace("\r\n", "\n")
+                .replace("    i\n}", "    1\n}"),
             CALLER.to_owned(),
             "HUE-M009",
         ),

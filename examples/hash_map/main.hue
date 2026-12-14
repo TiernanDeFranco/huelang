@@ -1,0 +1,75 @@
+use std::alloc::Refuse;
+use std::collections::HashMap;
+
+enum Token { First, Second }
+
+#static_map[Token, ("a", Token::First), ("i", Token::Second), ("é\0", Token::First)]
+struct Tokens { marker: bool }
+
+@fn main() -> i32 {
+    let tokens = Tokens { marker: false };
+    let refused = {
+        #allocator[Refuse]
+        tokens.to_hash_map@()
+    };
+    if refused != None { return 1; }
+
+    let converted = tokens.to_hash_map@();
+    if converted == None { return 2; }
+    let mut map = converted.inner();
+    if map.len() != 3 { return 3; }
+
+    // "a" and "i" start at the same bucket in an eight-bucket table.
+    let deleted = map.remove("a");
+    if deleted == None || !(deleted.inner() is Token::First) { return 4; }
+    let collided = map.get("i");
+    if collided == None || !(collided.inner() is Token::Second) { return 5; }
+    if map.get("a") != None { return 6; }
+    if tokens.get("a") == None { return 6; }
+    if map.get("é") != None { return 7; }
+    if map.get("é\0") == None { return 7; }
+
+    // Insertion copies the validated key while its source is still in scope.
+    {
+        let mut bytes: [u8; 3] = [195, 169, 33];
+        let checked = bytes[0..3].to_string();
+        if checked == None { return 8; }
+        if !map.try_insert@(checked.inner(), Token::Second) { return 9; }
+        bytes[0] = 255;
+        if map.get("é!") == None { return 26; }
+    }
+    let from_scope = map.get("é!");
+    if from_scope == None || !(from_scope.inner() is Token::Second) { return 10; }
+
+    {
+        #allocator[Refuse]
+        if map.try_insert@("new", Token::First) { return 11; }
+        if !map.try_insert@("i", Token::First) { return 12; }
+    }
+    let updated = map.get("i");
+    let static_value = tokens.get("i");
+    if updated == None || !(updated.inner() is Token::First) { return 13; }
+    if static_value == None || !(static_value.inner() is Token::Second) { return 14; }
+
+    // Grow beyond the initial table, then check a key from the old allocation.
+    if !map.try_insert@("four", Token::First) { return 15; }
+    if !map.try_insert@("five", Token::First) { return 16; }
+    if !map.try_insert@("six", Token::First) { return 17; }
+    {
+        #allocator[Refuse]
+        if map.try_insert@("", Token::Second) { return 23; }
+    }
+    if map.len() != 6 { return 24; }
+    if map.get("é!") == None { return 25; }
+    if !map.try_insert@("", Token::Second) { return 18; }
+    if map.len() != 7 { return 19; }
+    if map.get("é!") == None { return 19; }
+    if map.remove("") == None { return 19; }
+    if map.len() != 6 { return 20; }
+    if map.get("") != None { return 20; }
+
+    let mut values: HashMap<i32> = HashMap::new();
+    if !values.try_insert@("fresh", 17) { return 21; }
+    if (values.get("fresh") ?? 0) != 17 { return 22; }
+    0
+}

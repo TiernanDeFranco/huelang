@@ -1,5 +1,13 @@
 // UTF-8 byte counts. Text allocation and construction stay explicit.
 
+/// Growable UTF-8 storage in the form `@String`.
+/// `String::new()` starts empty. `String::with_capacity@(n)` reserves bytes.
+/// `String::from@(text)` copies a string, and `String::from_bytes@(bytes)` validates and copies bytes.
+/// Constructors that can allocate return `Option<@String>`.
+/// `.try_append@(text)` returns false on refusal and preserves the old contents.
+/// `.as_string()` borrows the initialized bytes in place.
+export struct String {}
+
 export fn len_bytes(text: &str) -> usize {
     text.len()
 }

@@ -1,0 +1,47 @@
+#allocator[primary]
+
+use std::string::String;
+
+fn primary(bytes: u64, alignment: u64, occupied: u64) -> u64 {
+    if bytes > 64 || alignment != 1 { return 64; }
+    if occupied.bit_and(1) == 0 { return 0; }
+    if occupied.bit_and(2) == 0 { return 1; }
+    64
+}
+
+fn refuses(bytes: u64, alignment: u64, occupied: u64) -> u64 {
+    64
+}
+
+@fn main() -> i32 {
+    let made = String::from@("é");
+    if made == None { return 1; }
+    let mut owner = made.inner();
+    let old = owner.as_string();
+    let blocked = String::from@("block");
+    if blocked == None { return 2; }
+    let blocker = blocked.inner();
+    if owner.try_append@("x") { return 3; }
+    if old.len() != 2 || owner.capacity() != 2 { return 4; }
+    ~blocker;
+
+    // Existing storage grows in its issuer even when another pool is selected.
+    {
+        #allocator[refuses]
+        if !owner.try_append@(old) { return 5; }
+    }
+    if owner.len() != 4 || owner.capacity() != 4 { return 6; }
+    let bytes = owner.as_string().bytes();
+    if bytes[0] != 195 || bytes[1] != 169 || bytes[2] != 195 || bytes[3] != 169 {
+        return 7;
+    }
+    ~owner;
+
+    // The copy, growth and releases leave both slots reusable.
+    let a = String::from@("a");
+    let b = String::from@("b");
+    if a == None || b == None { return 8; }
+    if String::from@("c") != None { return 9; }
+    if String::with_capacity@(65) != None { return 10; }
+    0
+}

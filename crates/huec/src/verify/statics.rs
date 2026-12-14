@@ -333,6 +333,7 @@ pub(super) fn mentions_static(expr: &Expr) -> bool {
         | E::Len(child)
         | E::Inner(child)
         | E::Slice(child)
+        | E::StringFromBytes(child)
         | E::RawIsNull(child)
         | E::Borrow { place: child, .. }
         | E::RawToRef { pointer: child, .. } => mentions_static(child),

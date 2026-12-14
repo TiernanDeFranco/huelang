@@ -1,6 +1,22 @@
 // Placeholder declaration. Map layout and allocation are not lowered.
 export struct Map<K, V> {}
 
+/// Growable hash table with owned UTF-8 keys. Values can be compact scalars
+/// or unit enums, @String, or a boxed self-contained Copy value. Construct
+/// it with HashMap::new() and an expected HashMap<V> type.
+///
+/// Methods use a local place, mutable for writes. contains_key tests
+/// membership. get copies a Copy value or a boxed value's pointee. For
+/// @String, get returns a zero-copy string view tied to the map.
+/// remove transfers the stored value in an Option.
+///
+/// try_insert@ copies new key bytes and consumes the value on either
+/// outcome. A failed insert preserves the entries. An update of an existing
+/// key releases its old value and needs no allocation. A successful write,
+/// transfer through a call, or destruction invalidates earlier map views.
+/// Check insertion directly in a branch to keep views on the failure path.
+export struct HashMap<V> {}
+
 
 
 /// Inline, allocation-free storage for N optional values.

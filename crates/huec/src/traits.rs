@@ -113,6 +113,7 @@ pub(crate) fn is_named_concrete(name: &str) -> bool {
         "bool"
             | "char"
             | "str"
+            | "string"
             | "f32"
             | "f64"
             | "i8"
@@ -197,7 +198,7 @@ fn type_key(
 pub(crate) fn typed_type_key(ty: &crate::ir::Type) -> Option<String> {
     use crate::ir::Type as I;
     Some(match ty {
-        I::Unit | I::Bool | I::Char | I::Str | I::Int(_) => ty.to_string(),
+        I::Unit | I::Bool | I::Char | I::Str | I::String | I::Int(_) => ty.to_string(),
         I::CFloat(32) => "f32".into(),
         I::CFloat(64) => "f64".into(),
         I::Record(record) if record.tuple => {

@@ -1,0 +1,67 @@
+use std::alloc::Refuse;
+use std::collections::HashMap;
+use std::string::String;
+
+struct Point { x: i32, y: i32 }
+
+fn remove_number(map: HashMap<@i32>) -> Option<@i32> {
+    let mut map = map;
+    map.remove("number")
+}
+
+@fn main() -> i32 {
+    let mut text: HashMap<@String> = HashMap::new();
+    let first = String::from@("clé\0");
+    if first == None { return 1; }
+    let original = first.inner();
+    let key = original.as_string();
+    if !text.try_insert@(key, original) { return 2; }
+    if !text.contains_key("clé\0") || text.contains_key("clé") { return 3; }
+
+    let found = text.get("clé\0");
+    if found == None { return 4; }
+    let view = found.inner();
+    let bytes = view.bytes();
+    if bytes.len() != 5 || bytes[3] != 169 || bytes[4] != 0 { return 5; }
+
+    let rejected = String::from@("will be released");
+    if rejected == None { return 6; }
+    {
+        #allocator[Refuse]
+        if text.try_insert@("other", rejected.inner()) { return 7; }
+        if view.len() != 5 { return 8; }
+    }
+
+    let next = String::from@("新");
+    if next == None { return 9; }
+    // Read the key through the old value before destroying that value.
+    if !text.try_insert@(view, next.inner()) { return 10; }
+    let removed = text.remove("clé\0");
+    if removed == None { return 11; }
+    let owner = removed.inner();
+    if text.contains_key("clé\0") || owner.as_string().len() != 3 { return 12; }
+    ~text;
+    if owner.as_string().len() != 3 { return 13; }
+
+    let mut numbers: HashMap<@i32> = HashMap::new();
+    let number = try_alloc@(41);
+    if number == None { return 14; }
+    if !numbers.try_insert@("number", number.inner()) { return 15; }
+    let copied = numbers.get("number");
+    if copied == None || copied.inner() != 41 { return 16; }
+    let removed = remove_number(numbers);
+    if removed == None { return 17; }
+    let number = removed.inner();
+    if *number != copied.inner() { return 18; }
+
+    let mut points: HashMap<@Point> = HashMap::new();
+    let point = try_alloc@(Point { x: 7, y: 8 });
+    if point == None { return 19; }
+    if !points.try_insert@("point", point.inner()) { return 20; }
+    let copied = points.get("point");
+    if copied == None { return 21; }
+    let value = copied.inner();
+    ~points;
+    if value.x != 7 || value.y != 8 { return 22; }
+    0
+}

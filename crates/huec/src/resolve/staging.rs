@@ -14,11 +14,20 @@ use crate::{
 use super::{ExpansionRecord, Loader, MacroEntry, MacroKind, Project, Target};
 
 mod attributes;
-pub(super) use attributes::expand_record_attributes;
+pub(super) use attributes::{
+    expand_record_attributes, register_strict_simd, specialize_inline_strings,
+};
 
 const MAX_DEPTH: usize = 32;
 const MAX_INVOCATIONS: usize = 4096;
 const MAX_PROJECT_OUTPUT: usize = 2 * 1024 * 1024;
+
+fn generated_source_bytes(records: &[ExpansionRecord], sources: &Sources) -> usize {
+    records
+        .iter()
+        .map(|entry| sources.files[entry.generated_file].text.len())
+        .sum()
+}
 
 #[derive(Default)]
 pub(super) struct ExpansionCache {
@@ -52,10 +61,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
     let mut cache = loader.cache.as_mut().map(|cache| &mut cache.expansions);
     let mut scratch = ExpansionCache::default();
     let records = std::mem::take(&mut loader.project.expansions);
-    let bytes = records
-        .iter()
-        .map(|record| loader.sources.files[record.generated_file].text.len())
-        .sum();
+    let bytes = generated_source_bytes(&records, loader.sources);
     let attempts = records.len();
     let mut expander = Expander {
         project: &loader.project,
@@ -75,6 +81,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         bytes,
         parse_time: std::time::Duration::ZERO,
         record_types: None,
+        capacity_uses: Vec::new(),
     };
     for (id, entry) in loader.project.macros.iter().enumerate() {
         match &entry.kind {
@@ -154,6 +161,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         hits,
         misses,
         parse_time,
+        capacity_uses,
         ..
     } = expander;
     loader.project.expansions = records;
@@ -163,6 +171,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
     loader.project.functions = functions;
     loader.project.bound_functions = bound_functions;
     loader.project.traits = traits;
+    loader.capacity_uses.extend(capacity_uses);
 }
 
 struct Expander<'a> {
@@ -183,6 +192,7 @@ struct Expander<'a> {
     bytes: usize,
     parse_time: std::time::Duration,
     record_types: Option<crate::reflection::RecordTypes>,
+    capacity_uses: Vec<(usize, syntax::CapacityUse)>,
 }
 
 impl Expander<'_> {
@@ -651,13 +661,18 @@ impl Expander<'_> {
             generated_file: file,
         });
         let start = Instant::now();
-        let (expanded, diagnostics) =
-            syntax::parse_expression(file, &self.sources.files[file].text);
+        let (expanded, diagnostics, capacity_uses) =
+            syntax::parse_staged_expression(file, &self.sources.files[file].text);
         self.parse_time += start.elapsed();
         self.diagnostics.extend(diagnostics);
         let Some(mut expanded) = expanded else {
             return error;
         };
+        self.capacity_uses.extend(
+            capacity_uses
+                .into_iter()
+                .map(|use_site| (self.module, use_site)),
+        );
         self.active.push((macro_id, args));
         self.expression(&mut expanded);
         self.active.pop();

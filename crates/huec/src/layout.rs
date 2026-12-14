@@ -27,8 +27,11 @@ pub(crate) fn value(ty: &Type) -> Option<Layout> {
         }
         Type::CFloat(32) => (4, 4),
         Type::CFloat(64) => (8, 8),
-        Type::TraitRef(_) | Type::TraitOwner(_) => (16, 8),
+        Type::TraitRef(_) | Type::TraitOwner(_) | Type::String => (16, 8),
         Type::TraitInline(_) => (32, 16),
+        Type::OwnedString | Type::HashMap(_) => (24, 8),
+        Type::HeapArray(item) if item.growable_element() => (24, 8),
+        ty if ty.boxed_payload().is_some() || ty.optional_boxed_payload().is_some() => (8, 8),
         Type::Ptr { inner, .. } if matches!(**inner, Type::Slice(_)) => (16, 8),
         Type::Ptr { inner, mutable } if **inner == Type::CStr && !mutable => (8, 8),
         Type::Ptr { inner, .. } | Type::RawPtr { inner, .. }
@@ -36,14 +39,14 @@ pub(crate) fn value(ty: &Type) -> Option<Layout> {
         {
             (8, 8)
         }
-        Type::Inline(element, count) => {
+        Type::Inline(element, count) if !element.needs_drop() => {
             let element = value(element)?;
             (
                 element.size.checked_mul((*count).max(1) as u64)?,
                 element.align,
             )
         }
-        Type::Option(payload) if payload.is_copy() => {
+        Type::Option(payload) if payload.is_copy() || payload.needs_drop() => {
             let payload = value(payload)?;
             (payload.size.checked_add(payload.align)?, payload.align)
         }

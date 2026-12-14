@@ -1,0 +1,11 @@
+use std::string::inline::inline_string_32_from;
+
+fn stale() -> usize {
+    let first = inline_string_32_from("first");
+    let next = inline_string_32_from("next");
+    if first == None || next == None { return 0; }
+    let mut inline = first.inner();
+    let view = inline.as_string();
+    inline = next.inner();
+    view.len()
+}

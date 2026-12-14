@@ -649,7 +649,8 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         | E::Inner(value)
         | E::Shared(_, value)
         | E::Comptime(value)
-        | E::Slice(value) => visit_expression(value, exposing_address, visit),
+        | E::Slice(value)
+        | E::StringFromBytes(value) => visit_expression(value, exposing_address, visit),
         E::RawInit {
             pointer: left,
             value: right,
@@ -684,6 +685,8 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         | E::HeapArray(values)
         | E::DataArray(values)
         | E::Call(_, values, ..)
+        | E::HashMap(_, values)
+        | E::OwnedString(_, values)
         | E::Slots(_, values)
         | E::MemoryPredicate(_, values) => {
             for value in values {

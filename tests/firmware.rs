@@ -506,3 +506,27 @@ fn firmware_header_parser_uses_the_freestanding_elf_target() {
     .unwrap();
     json(&hue(&fixture, &["check", "--json"]), true);
 }
+
+#[test]
+fn firmware_uses_only_slot_backed_container_helpers() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("main.hue");
+    fs::write(
+        &path,
+        include_str!("../examples/hash_map/slot_firmware.hue"),
+    )
+    .unwrap();
+    let mut session = Session::one_shot();
+    session.set_firmware_target(Some(FirmwareTarget::X86_64Qemu));
+    let checked = session.check(&path, Settings::default());
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let source = native::emit_firmware_c(&checked, native::Optimizations::default()).unwrap();
+    assert!(source.header.contains("#define HUE_HASH_SLOTS 1"));
+    assert!(
+        source
+            .foreign_units
+            .iter()
+            .any(|unit| unit.text.contains("#define HUE_STRING_SLOTS 64"))
+    );
+    assert!(source.c_sources.is_empty() && source.links.is_empty());
+}
