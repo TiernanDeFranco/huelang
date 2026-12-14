@@ -22,6 +22,39 @@ pub(super) enum Initialization {
     Prefix,
 }
 
+// Named contracts are lowered to expressions before verification. Only
+// unconditional conjuncts qualify as input facts or output guarantees.
+fn conjuncts(clause: &Expr, check: &mut impl FnMut(&Expr) -> bool) -> bool {
+    match &clause.kind {
+        E::Binary(BinOp::And, left, right) => conjuncts(left, check) && conjuncts(right, check),
+        _ => check(clause),
+    }
+}
+
+pub(super) fn has_uninitialized_output_clause(signature: &Signature) -> bool {
+    signature.requires.iter().any(|clause| {
+        !conjuncts(clause, &mut |part| {
+            !matches!(&part.kind, E::MemoryPredicate(M::Uninitialized, args)
+                if matches!(args.first().map(|a| &a.ty), Some(Type::Ptr { inner, .. }) if matches!(**inner, Type::Slice(_))))
+        })
+    })
+}
+
+// Passing a writable slice to a read-only contract lowers to a full-view
+// coercion, not a subslice. The coercion preserves identity and extent.
+fn covers_address(expr: &Expr, parameter: usize) -> bool {
+    match &expr.kind {
+        E::Local(id) => *id == parameter,
+        E::Slice(base) => {
+            matches!((&base.ty, &expr.ty),
+                (Type::Ptr { mutable: true, inner: from }, Type::Ptr { mutable: false, inner: to })
+                    if from == to && matches!(&**from, Type::Slice(_)))
+                && matches!(base.kind, E::Local(id) if id == parameter)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn output_parameter(signature: &Signature) -> Option<usize> {
     if signature.ffi.is_some()
         || signature.foreign.is_some()
@@ -94,29 +127,42 @@ pub(super) fn output_parameter(signature: &Signature) -> Option<usize> {
         if matches!(left.kind,E::Local(usize::MAX))
             && matches!(&right.kind, E::Len(view) if matches!(view.kind, E::Local(id) if id == dest)))
     };
-    let initialized = |clause: &Expr| {
-        covers(clause, M::Initialized)
-            || matches!(&clause.kind,E::MemoryPredicate(M::Initialized,args)
-            if matches!(args.as_slice(), [p,n] if matches!(p.kind, E::Local(id) if id == dest)
-                 && matches!(n.kind, E::Local(usize::MAX))))
+    let on_returned_count = |clause: &Expr, kind| {
+        matches!(&clause.kind, E::MemoryPredicate(op, args)
+            if *op == kind && matches!(args.as_slice(), [p, n]
+                if covers_address(p, dest) &&
+                    (matches!(&n.kind, E::Len(view) if matches!(view.kind, E::Local(id) if id == dest))
+                    || signature.ret == Type::USIZE && matches!(n.kind, E::Local(usize::MAX)))))
     };
-    let publishes = match signature.ensures.as_slice() {
-        [e] if signature.ret == Type::Unit => covers(e, M::Initialized),
-        [a, b] if signature.ret == Type::USIZE => {
-            returns_length(a) && initialized(b) || returns_length(b) && initialized(a)
-        }
-        _ => false,
-    };
-    if signature
-        .requires
-        .iter()
-        .any(|e| covers(e, M::Uninitialized))
-        && signature
-            .requires
-            .iter()
-            .all(|e| covers(e, M::Uninitialized) || covers(e, M::Writable) || source_requirement(e))
-        && publishes
-    {
+    let mut initializes = false;
+    let mut proves_length = signature.ret == Type::Unit;
+    let valid_outputs = signature.ensures.iter().all(|clause| {
+        conjuncts(clause, &mut |part| {
+            if on_returned_count(part, M::Initialized) {
+                initializes = true;
+                true
+            } else if signature.ret == Type::USIZE && returns_length(part) {
+                proves_length = true;
+                true
+            } else {
+                // ReadablePrefix adds this fact to Initialized. It does not
+                // replace either the initialization or exact length proof.
+                on_returned_count(part, M::Readable)
+            }
+        })
+    });
+    let mut starts_uninitialized = false;
+    let valid_inputs = signature.requires.iter().all(|clause| {
+        conjuncts(clause, &mut |part| {
+            if covers(part, M::Uninitialized) {
+                starts_uninitialized = true;
+                true
+            } else {
+                covers(part, M::Writable) || source_requirement(part)
+            }
+        })
+    });
+    if valid_inputs && starts_uninitialized && valid_outputs && initializes && proves_length {
         Some(dest)
     } else {
         None

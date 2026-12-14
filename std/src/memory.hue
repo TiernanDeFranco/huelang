@@ -1,5 +1,8 @@
 //! Allocation-free updates to Copy values, tracked pointers and ownership helpers.
 
+use std::proof::FreshOutput;
+use std::proof::ReadablePrefix;
+
 /// Reads a live, initialized integer through a read-only reference.
 ///
 /// ```hue,check
@@ -77,6 +80,20 @@ pub fn swap_at<T: Copy>(items: &mut [T], a: usize, b: usize)
     let right = items[b];
     items[a] = right;
     items[b] = left;
+}
+
+/// Copies into a fresh destination and returns the number of initialized slots.
+/// A longer input is fine; any storage outside the destination view is untouched.
+pub fn copy_prefix_i32(src: &[i32], dst: &mut [i32]) -> usize
+    req: [dst.len() <= src.len(), Disjoint(src, src.len(), dst, dst.len()), FreshOutput(dst)]
+    ens: [result == dst.len(), ReadablePrefix(dst, result)]
+{
+    let mut i: usize = 0;
+    while i < dst.len() inv: [i <= dst.len()] {
+        dst[i] = src[i];
+        i += 1;
+    }
+    i
 }
 
 /// Consumes the owner and releases its backing storage without allocating.

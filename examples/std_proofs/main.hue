@@ -2,6 +2,7 @@ use std::proof::ReadablePrefix;
 use std::memory::CanInitialize;
 use std::memory::swap_at;
 use std::memory::take;
+use std::memory::copy_prefix_i32;
 
 fn read_at(values: &[i32], index: usize) -> i32
     req: [index < values.len()]
@@ -23,25 +24,11 @@ fn init_slot(slot: ^mut i32, value: i32)
     init(slot, value);
 }
 
-fn copy_prefix(src: &[i32], dst: &mut [i32]) -> usize
-    req: [dst.len() <= src.len()]
-    req: [Disjoint(src, src.len(), dst, dst.len())]
-    req: [Writable(dst, dst.len()), Uninitialized(dst, dst.len())]
-    ens: [result == dst.len(), Initialized(dst, result)]
-{
-    let mut i: usize = 0;
-    while i < dst.len() inv: [i <= dst.len()] {
-        dst[i] = src[i];
-        i += 1;
-    }
-    i
-}
-
 fn copy_last(src: &[i32], n: usize) -> i32
     req: [n <= src.len(), n <= 4]
 {
     let mut dst: [i32; 4];
-    let used = copy_prefix(src, dst[0..n]);
+    let used = copy_prefix_i32(src, dst[0..n]);
     let ready: &[i32] = dst[0..used];
     #assert[ReadablePrefix(ready, used)];
     if ready.len() > 0 { return ready[ready.len() - 1]; }

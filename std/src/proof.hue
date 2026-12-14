@@ -44,3 +44,8 @@ pub contract InBounds<T>(items: &[T], index: usize) {
 pub contract ReadablePrefix<T>(items: &[T], count: usize) {
     Readable(items, count) && Initialized(items, count)
 }
+
+/// Any element in this destination view can be written, but none has a value yet.
+pub contract FreshOutput<T>(items: &mut [T]) {
+    Writable(items, items.len()) && Uninitialized(items, items.len())
+}

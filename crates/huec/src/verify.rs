@@ -2024,9 +2024,7 @@ impl Checker<'_> {
         }
         let raw = raw_entry(&function.signature);
         let output = prefix::output_parameter(&function.signature);
-        let output_clause = function.signature.requires.iter().any(|expr|
-            matches!(&expr.kind, ExprKind::MemoryPredicate(MemoryPredicate::Uninitialized, args)
-                if matches!(args.first().map(|a| &a.ty), Some(Type::Ptr { inner, .. }) if matches!(**inner, Type::Slice(_)))));
+        let output_clause = prefix::has_uninitialized_output_clause(&function.signature);
         if (output.is_some() || output_clause)
             && !output.is_some_and(|dest| induction::initializes_view(function, dest))
         {
