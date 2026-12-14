@@ -1,4 +1,5 @@
 target/
+.output/
 /editors/hue/bin/
 
 # Local compiler and editor artifacts

@@ -32,7 +32,7 @@ struct Chunk {
 }
 
 /// A sixty-four byte bump arena stored inline. Reservations have sixteen-byte
-/// alignment. The allocation cursor advances in whole chunks.
+/// alignment. Track the exact byte end and round up at the next reservation.
 export struct StackArena {
     chunks: [Chunk; 4],
     next: usize,
@@ -68,7 +68,9 @@ export fn arena() -> StackArena {
 export impl Allocator for StackArena {
     fn reserve(&mut self, bytes: usize) -> Option<Reservation> {
         if bytes == 0 || bytes > 64 { return None; }
-        let start = (*self).next;
+        let cursor = (*self).next;
+        if cursor >= 64 { return None; }
+        let start = (cursor + 15) / 16;
         if start >= (*self).chunks.len() { return None; }
         let count = (bytes - 1) / 16 + 1;
         let end = start + count;
@@ -80,7 +82,7 @@ export impl Allocator for StackArena {
         #assert[for chunk in start..end {
             Disjoint(&(*self).chunks, 0, start, &(*self).chunks, chunk, 1)
         }];
-        (*self).next = end;
+        (*self).next = start * 16 + bytes;
         Reservation {
             offset: start * 16, generation: (*self).generation,
             bytes: bytes,
@@ -114,11 +116,10 @@ export fn grow(arena: &mut StackArena, region: Reservation, bytes: usize) -> Opt
     if region.generation != (*arena).generation || region.offset >= 64 ||
         region.bytes == 0 || region.bytes > 64 || bytes <= region.bytes || bytes > 64
     { return None; }
-    let start = region.offset / 16;
-    let previous_end = start + (region.bytes - 1) / 16 + 1;
-    if previous_end != (*arena).next { return None; }
-    let end = start + (bytes - 1) / 16 + 1;
-    if end > (*arena).chunks.len() || end < previous_end { return None; };
+    // A previous copy can end in the same chunk as the current reservation.
+    if region.offset + region.bytes != (*arena).next { return None; }
+    let end = region.offset + bytes;
+    if end > 64 { return None; };
     (*arena).next = end;
     Reservation { offset: region.offset, bytes: bytes, generation: region.generation }
 }
@@ -142,7 +143,7 @@ export fn read(arena: &StackArena, region: Reservation, index: usize) -> Option<
         index >= 64 || region.offset >= 64
     { return None; }
     let chunk = region.offset / 16 + index / 16;
-    if chunk >= (*arena).next || chunk >= (*arena).chunks.len() {
+    if region.offset + index >= (*arena).next || chunk >= (*arena).chunks.len() {
         return None;
     };
     (*arena).chunks[chunk].bytes[index % 16]
@@ -156,7 +157,7 @@ export fn write(arena: &mut StackArena, region: Reservation, index: usize, value
         index >= 64 || region.offset >= 64
     { return false; }
     let chunk = region.offset / 16 + index / 16;
-    if chunk >= (*arena).next || chunk >= (*arena).chunks.len() {
+    if region.offset + index >= (*arena).next || chunk >= (*arena).chunks.len() {
         return false;
     };
     (*arena).chunks[chunk].bytes[index % 16] = value;
@@ -176,8 +177,8 @@ export fn reserve_bytes(backing: &[u8], cursor: FixedBuffer, bytes: u32) -> Opti
     ens: [result == None || result.inner() <= backing.len(), result == None || result.inner() <= 4294967295]
 {
     if bytes == 0 { return None; }
-    let end = usize(cursor.used) + usize(bytes);
-    if end > backing.len() || end > 4294967295 { return None; }
-    end
+    let end = u64(cursor.used) + u64(bytes);
+    if end > u64(backing.len()) || end > 4294967295 { return None; }
+    usize(end)
 }
 

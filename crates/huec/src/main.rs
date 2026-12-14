@@ -590,8 +590,29 @@ fn run() -> Result<bool, String> {
         if all || selected_package.is_some() {
             return Err("package selection requires a hue.toml project".into());
         }
-        if building && native.output.is_none() {
-            return Err("building a source file outside a project requires --out FILE".into());
+        let default_output = building && native.output.is_none();
+        if default_output {
+            let (root, entry) = if path.is_dir() {
+                (
+                    path.as_path(),
+                    hue::resolve::conventional_entry(&path, None, false)?,
+                )
+            } else {
+                (
+                    path.parent().unwrap_or_else(|| Path::new(".")),
+                    path.clone(),
+                )
+            };
+            let mut filename = entry
+                .file_stem()
+                .ok_or("choose a source file or provide --out FILE")?
+                .to_os_string();
+            filename.push(env::consts::EXE_SUFFIX);
+            native.output = Some(
+                root.join(".output")
+                    .join(build_profile(native.release))
+                    .join(filename),
+            );
         }
         if building {
             if !selected_backend {
@@ -600,6 +621,9 @@ fn run() -> Result<bool, String> {
             native.jobs = Some(native.jobs.unwrap_or_else(available_jobs));
         }
         request.validate_build(&mut native, proof_cache.as_deref())?;
+        if default_output {
+            create_parent(native.output.as_deref().expect("default source output"))?;
+        }
         let executable = native.output.clone();
         let ok = run_target(
             &request,
@@ -671,17 +695,19 @@ fn run() -> Result<bool, String> {
             }
             if options.output.is_none() {
                 options.package_workspace = true;
-                let profile = if options.release { "release" } else { "dev" };
-                let artifact = if options.library {
-                    format!("lib{}.a", target.name)
+                let (dir, artifact) = if options.library {
+                    (project.output_dir(), format!("lib{}.a", target.name))
                 } else if options.ape {
-                    format!("{}.com", target.name)
+                    (project.output_dir(), format!("{}.com", target.name))
                 } else if options.firmware.is_some() {
-                    format!("{}.bin", target.name)
+                    (project.output_dir(), format!("{}.bin", target.name))
                 } else {
-                    format!("{}{}", target.name, env::consts::EXE_SUFFIX)
+                    (
+                        project.executable_dir(),
+                        format!("{}{}", target.name, env::consts::EXE_SUFFIX),
+                    )
                 };
-                options.output = Some(project.output_dir().join(profile).join(artifact));
+                options.output = Some(dir.join(build_profile(options.release)).join(artifact));
             }
             if !clean && cache.is_none() {
                 cache = Some(
@@ -824,6 +850,10 @@ fn run() -> Result<bool, String> {
         );
     }
     Ok(success)
+}
+
+fn build_profile(release: bool) -> &'static str {
+    if release { "release" } else { "dev" }
 }
 
 fn create_parent(path: &Path) -> Result<(), String> {

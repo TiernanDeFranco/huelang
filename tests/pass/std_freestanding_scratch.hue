@@ -1,5 +1,49 @@
 [#target: { freestanding }]
 use std::alloc::scratch;
+use std::alloc::FixedBuffer;
+use std::alloc::reserve_bytes;
+use std::alloc::arena;
+use std::alloc::reserve;
+use std::alloc::grow;
+use std::alloc::read;
+use std::alloc::write;
+use std::alloc::reset;
+use std::alloc::start;
+
+fn stack_edges() -> i32 {
+    let mut stack = arena();
+    if reserve(&mut stack, 0) != None { return 21; }
+    if reserve(&mut stack, 65) != None { return 21; }
+    let one = reserve(&mut stack, 1);
+    if one == None { return 22; }
+    let one = one.inner();
+    if start(one) != 0 { return 22; }
+    let full = grow(&mut stack, one, 16);
+    if full == None { return 23; }
+    let full = full.inner();
+    if !write(&mut stack, full, 15, 42) { return 24; }
+    // Both lengths occupy one chunk. Only the current length can grow.
+    if grow(&mut stack, one, 2) != None { return 25; }
+    if grow(&mut stack, one, 17) != None { return 26; }
+    if !write(&mut stack, one, 0, 9) { return 27; }
+    if read(&stack, one, 1) != None { return 27; }
+    let extended = grow(&mut stack, full, 17);
+    if extended == None { return 28; }
+    let extended = extended.inner();
+    if reserve(&mut stack, 33) != None { return 28; }
+    let tail = reserve(&mut stack, 32);
+    if tail == None { return 29; }
+    if start(tail.inner()) != 32 { return 29; }
+    if reserve(&mut stack, 1) != None { return 30; }
+    if grow(&mut stack, extended, 18) != None { return 30; }
+    if (read(&stack, full, 15) ?? 0) != 42 { return 31; }
+    if !reset(&mut stack) { return 32; }
+    if reserve(&mut stack, 64) == None { return 32; }
+    if grow(&mut stack, extended, 64) != None { return 33; }
+    if write(&mut stack, full, 0, 0) { return 33; }
+    if read(&stack, full, 0) != None { return 33; }
+    0
+}
 
 fn main() -> i32 {
     let mut backing: [u8; 4] = [0, 0, 0, 0];
@@ -20,13 +64,21 @@ fn main() -> i32 {
     if (scratch::read(storage, &backing, first, 1) ?? 0) != 42 { return 8; };
     if (scratch::read(storage, &backing, second, 0) ?? 0) != 19 { return 9; };
 
-    let shorter: [u8; 3] = [0, 0, 0];
+    let mut shorter: [u8; 3] = [0, 0, 0];
     if scratch::read(storage, &shorter, second, 0) != None { return 10; };
+    if scratch::write(storage, &mut shorter, second, 0, 7) { return 16; }
+    if shorter[2] != 0 { return 16; }
     if !scratch::reset(&mut storage) { return 11; };
     let fresh = scratch::reserve(&mut storage, backing.len(), 4);
     if fresh == None { return 12; };
     if scratch::read(storage, &backing, first, 1) != None { return 13; };
     if scratch::write(storage, &mut backing, second, 0, 0) { return 14; };
     if (scratch::read(storage, &backing, fresh.inner(), 1) ?? 0) != 42 { return 15; };
-    0
+    if reserve_bytes(&backing, FixedBuffer { used: 4294967295 }, 1) != None { return 17; }
+    // Exercise cursor arithmetic without allocating a large buffer.
+    let mut limit = scratch::new();
+    if scratch::reserve(&mut limit, 4294967296, 4294967295) == None { return 18; }
+    if scratch::reserve(&mut limit, 4294967296, 1) != None { return 19; }
+    if scratch::used(&limit) != 4294967295 { return 20; }
+    stack_edges()
 }

@@ -46,12 +46,14 @@ impl Memory {
         let load_addr = u64::from(word(16));
         let load_end = u64::from(word(20));
         let bss_end = u64::from(word(24));
+        let entry = u64::from(word(28));
         if magic != 0x1badb002
             || flags & 0x10000 == 0
             || magic.wrapping_add(flags).wrapping_add(word(8)) != 0
             || header_addr != IMAGE_START
             || load_addr != IMAGE_START
             || load_end.checked_sub(load_addr) != Some(image_bytes)
+            || !(load_addr + header.len() as u64..load_end).contains(&entry)
             || bss_end
                 .checked_sub(load_end)
                 .is_none_or(|bytes| bytes < STACK_BYTES)
@@ -187,12 +189,8 @@ fn build(
     write("start.S", STARTUP)?;
     write("link.ld", LINKER)?;
     write("memory.c", RUNTIME)?;
-    // Only the three C header surfaces the generated freestanding code needs.
-    // Clang supplies limits.h, stdbool.h, stddef.h, stdint.h and stdatomic.h.
-    write(
-        "stdlib.h",
-        "#include <stddef.h>\n_Noreturn void abort(void);\nvoid free(void *);\nvoid *malloc(size_t);\nvoid *realloc(void *, size_t);\n",
-    )?;
+    // memory.c supplies these primitives. The generated header declares the
+    // startup abort hook directly, without exposing hosted heap functions.
     write(
         "string.h",
         "#include <stddef.h>\nvoid *memcpy(void *,const void *,size_t);\nvoid *memmove(void *,const void *,size_t);\nvoid *memset(void *,int,size_t);\nint memcmp(const void *,const void *,size_t);\n",
@@ -277,4 +275,43 @@ fn build(
     drop(file);
     publish_file(&staged, &output)?;
     Ok(memory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiboot_entry_must_follow_the_header_and_precede_the_load_end() {
+        let magic = 0x1badb002_u32;
+        let flags = 0x10000_u32;
+        let start = IMAGE_START as u32;
+        let end = start + 128;
+        let mut header = [0_u8; 32];
+        for (i, word) in [
+            magic,
+            flags,
+            (magic + flags).wrapping_neg(),
+            start,
+            start,
+            end,
+            end + STACK_BYTES as u32,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            header[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        for (entry, valid) in [
+            (0, false),
+            (start + 31, false),
+            (start + 32, true),
+            (end - 1, true),
+            (end, false),
+            (end + 1, false),
+        ] {
+            header[28..].copy_from_slice(&entry.to_le_bytes());
+            assert_eq!(Memory::multiboot(&header, 128).is_ok(), valid, "{entry:#x}");
+        }
+    }
 }

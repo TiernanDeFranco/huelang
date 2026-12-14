@@ -5832,7 +5832,11 @@ impl Checker<'_> {
                 },
                 "proof that the storage outlives every subsequent pointer access",
                 "The caller has no verified storage lifetime for this pointer.",
-                "Return the pointed-to Copy value or take a read-only pointer scoped to the call.",
+                if matches!(&function.signature.ret, Type::Ptr { inner, .. } if matches!(**inner, Type::Slice(_))) {
+                    "Keep the backing buffer in the caller. Pass a slice into the function and return a count. Check the count against the buffer length before slicing in the caller."
+                } else {
+                    "Return the pointed-to Copy value or take a read-only pointer scoped to the call."
+                },
                 related,
             );
             return;

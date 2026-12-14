@@ -17,7 +17,7 @@ Borrowed `&Trait` descriptors, read-only descriptor slices, inline `Trait` value
 
 Local growable arrays lower to an address, initialized length and capacity. An empty array starts with all three fields zero. `try_push@` uses spare capacity or computes a checked allocation size and calls the hosted `realloc`. The new backing and length become visible only on success. Inline trait elements use 32-byte, 16-byte-aligned slots with a payload and witness. The array uses one backing allocation at a time. An array of borrowed descriptors stores 16-byte handles. An array of erased heap owners releases each owned payload before freeing the backing. [Growable shapes example](../examples/growable_shapes/README.md)
 
-Use `--locked` to check the project graph against its committed `hue.lock` before building. From a project directory, `hue build` selects the default package and writes to `target/hue/dev`, or `target/hue/release` for release builds. `hue build --all` builds the project members in dependency order. Native library targets emit `libNAME.a` with the package's `ffi export` symbols. Consumers of ordinary Hue exports compile the dependency's source with their own build. C imports resolve beside the declaring Hue module and follow the ordinary ABI and foreign trust policy. [Project settings](PACKAGES.md)
+Use `--locked` to check the project graph against its committed `hue.lock` before building. From a project directory, `hue build` selects the default package. Native executables go in `.output/dev` or `.output/release` at the project root; `hue run` builds and runs the same file. Libraries, firmware, and APE bundles retain their existing `target/hue` paths. `--out FILE` and the manifest's `target_dir` override still work. `hue build --all` builds the project members in dependency order. Native library targets emit `libNAME.a` with the package's `ffi export` symbols. Consumers of ordinary Hue exports compile the dependency's source with their own build. C imports resolve beside the declaring Hue module and follow the ordinary ABI and foreign trust policy. [Project settings](PACKAGES.md)
 
 ```powershell
 hue ir examples/native_proofs
@@ -121,7 +121,7 @@ On Windows with the bundled toolchain, opt in with `--c-cache`. The build worksp
 
 The requested output path is explicit. Build again with the same path to replace it after successful compilation and linking. Choose different paths to keep multiple exported binaries. A failed check, emission, compilation or link preserves the previous output.
 
-The requested output's parent directory must exist. It contains a marked `.hue-native` scratch directory. Small builds use one generated C translation unit. Larger builds can split generated C across up to eight units for a target. The overall job budget defaults to the available logical CPUs and also covers parallel package builds and compilation of foreign C units. Use `--jobs 1` to limit a build to one job.
+For an explicit `--out`, the output's parent directory must exist. Hue creates the default `.output` directory when needed. With no `hue.toml`, `hue build file.hue` and `hue run file.hue` put the executable in `.output/dev` or `.output/release` next to the file. For a manifest-less directory, `.output` is relative to that directory, and Hue names the executable after its entry file. It contains a marked `.hue-native` scratch directory. Small builds use one generated C translation unit. Larger builds can split generated C across up to eight units for a target. The overall job budget defaults to the available logical CPUs and also covers parallel package builds and compilation of foreign C units. Use `--jobs 1` to limit a build to one job.
 
 Each build uses a uniquely named staging directory for the header, units, objects and executable. Hue removes it when the build ends and reclaims interrupted staging directories when their output is built again. Default project outputs have individual locks, so different packages can build in the same profile directory. Explicit output paths take an exclusive workspace lock. Concurrent writers to the same output receive a busy error. Object reuse is opt-in and limited to the foreign C cache above.
 
@@ -168,6 +168,20 @@ primitives, maps the initial 2 MiB, initializes the stack and BSS, calls Hue
 main and reports its status on the serial port. No C runtime, OS, or external
 libraries are linked. Reached foreign code and native library inputs are
 rejected; an unresolved runtime dependency is a linker error.
+
+For temporary storage, use [caller-owned bytes or an inline arena](MANUAL_STORAGE.md).
+If a reached allocation reports `HUE-M013`, remove the heap request or select
+an appropriate [provider](ALLOCATOR_SELECTION.md). `Refuse` makes new requests
+fail, so handle `None` or `false`. Firmware emits no hosted heap calls for
+empty arrays or refused requests. A named fixed-slot provider still releases
+each owner to its issuing pool, including inside a `Refuse` scope.
+
+To check bounded storage from the repository root, run
+`hue build tests/pass/std_freestanding_scratch.hue --firmware x86_64-qemu --out edges.bin`.
+Use `edges.bin` as the kernel in the [QEMU command](../examples/firmware_qemu/README.md).
+Expect `HUE BOOT OK` on the serial port and exit code 1 with the debug-exit device.
+The driver checks that the entry address follows the 32-byte Multiboot header
+and lies within the file-backed part of the image before publishing it.
 
 This first target is for QEMU, not arbitrary hardware. There is no interrupt
 support, automatic stack sizing or Cranelift firmware backend. The image

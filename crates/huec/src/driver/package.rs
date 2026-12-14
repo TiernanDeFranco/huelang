@@ -334,6 +334,7 @@ struct Configuration {
     version: Option<String>,
     default: Option<String>,
     output_dir: PathBuf,
+    executable_dir: PathBuf,
     jobs: Option<usize>,
     members: BTreeMap<String, Package>,
     externals: BTreeMap<String, ExternalSpec>,
@@ -411,6 +412,7 @@ pub(super) fn build_dependencies(targets: &[Target]) -> Vec<Vec<usize>> {
 pub(super) struct Project {
     manifest: PathBuf,
     output_dir: PathBuf,
+    executable_dir: PathBuf,
     pub(super) jobs: Option<usize>,
     path: PathBuf,
     lock: Lock,
@@ -593,6 +595,7 @@ impl Project {
         Ok(Some(Self {
             manifest,
             output_dir,
+            executable_dir: configuration.executable_dir.clone(),
             jobs: configuration.jobs,
             path,
             lock,
@@ -609,6 +612,10 @@ impl Project {
 
     pub(super) fn output_dir(&self) -> &Path {
         &self.output_dir
+    }
+
+    pub(super) fn executable_dir(&self) -> &Path {
+        &self.executable_dir
     }
 
     pub(super) fn select(&self, name: Option<&str>, all: bool) -> Result<Vec<Target>, Error> {
@@ -866,10 +873,11 @@ impl Configuration {
         check_name(path, &manifest.name)?;
         check_version(path, manifest.version.as_deref())?;
         let base = path.parent().unwrap();
-        let output_dir = if let Some(dir) = &manifest.target_dir {
-            local_path(path, base, dir)?
+        let (output_dir, executable_dir) = if let Some(dir) = &manifest.target_dir {
+            let dir = local_path(path, base, dir)?;
+            (dir.clone(), dir)
         } else {
-            base.join("target/hue")
+            (base.join("target/hue"), base.join(".output"))
         };
         let mut build = BuildConfig::default();
         build.apply(manifest.build, path, base)?;
@@ -1120,6 +1128,7 @@ impl Configuration {
             version: manifest.version,
             default,
             output_dir,
+            executable_dir,
             jobs: build.jobs,
             members,
             externals: manifest.dependencies,

@@ -95,6 +95,53 @@ fn dangling() -> &u8 {
 }
 
 #[test]
+fn fixed_buffer_slice_escape_reports_the_backing_and_view_lifetimes() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("main.hue");
+    fs::write(
+        &path,
+        r#"
+        use std::alloc::FixedBuffer;
+        use std::alloc::reserve_bytes;
+        fn leak() -> &[u8] {
+            let bytes: [u8; 4] = [1, 2, 3, 4];
+            let end = reserve_bytes(&bytes, FixedBuffer { used: 0 }, 4);
+            if end != None { return bytes[0..end.inner()]; }
+            bytes[0..0]
+        }
+        fn main() {}
+        "#,
+    )
+    .unwrap();
+    let checked = Session::one_shot().check(&path, Settings::default());
+    let error = checked
+        .diagnostics
+        .iter()
+        .find(|error| {
+            error.code == "HUE-M004"
+                && error.related.iter().any(|note| {
+                    checked.sources.files[note.span.file].text[note.span.start..note.span.end]
+                        .contains("bytes[0..end.inner()]")
+                })
+        })
+        .unwrap_or_else(|| panic!("{:#?}", checked.diagnostics));
+    for context in ["originated", "created", "left its lexical scope"] {
+        assert!(
+            error
+                .related
+                .iter()
+                .any(|note| note.message.contains(context))
+        );
+    }
+    assert!(!error.required.is_empty());
+    assert!(error.help.iter().any(|help| {
+        help.contains("backing buffer in the caller") && help.contains("return a count")
+    }));
+    assert!(native::emit(&checked).is_err());
+    assert!(native::emit_cranelift(&checked, false, false).is_err());
+}
+
+#[test]
 fn pool_release_rejects_an_arena_coordinate() {
     let fixture = Fixture::new();
     let path = fixture.0.join("main.hue");
@@ -127,6 +174,22 @@ fn main() {
 #[test]
 #[ignore = "requires packaged Windows Hue or a Unix host C compiler"]
 fn arena_growth_reset_and_pool_reuse_execute_on_both_backends() {
+    execute_storage_example(example());
+}
+
+#[test]
+#[ignore = "requires packaged Windows Hue or a Unix host C compiler"]
+fn bounded_storage_edges_execute_on_both_backends() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("main.hue");
+    let body = include_str!("pass/std_freestanding_scratch.hue")
+        .strip_prefix("[#target: { freestanding }]")
+        .unwrap();
+    fs::write(&entry, body).unwrap();
+    execute_storage_example(entry);
+}
+
+fn execute_storage_example(entry: PathBuf) {
     let cli = match env::var_os("HUE_TEST_PORTABLE_CLI") {
         Some(path) => fs::canonicalize(path).unwrap(),
         None if !cfg!(windows) => PathBuf::from(env!("CARGO_BIN_EXE_hue")),
@@ -137,7 +200,7 @@ fn arena_growth_reset_and_pool_reuse_execute_on_both_backends() {
     for backend in ["c", "cranelift"] {
         for release in [false, true] {
             let mut build = Command::new(&cli);
-            build.arg("build").arg(example());
+            build.arg("build").arg(&entry);
             build.args(["--backend", backend, "--out"]).arg(&artifact);
             if release {
                 build.arg("--release");

@@ -42,6 +42,83 @@ fn firmware_emission_requires_an_explicit_freestanding_target() {
 }
 
 #[test]
+fn firmware_storage_omits_hosted_heap_calls_even_before_c_optimization() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("main.hue");
+    let empty = r#"
+        #target[freestanding]
+        fn main() {
+            let values: @[i32] = @[];
+            #assert[values.len() == 0];
+        }
+    "#;
+    let refused = r#"
+        #target[freestanding]
+        #allocator[std::alloc::Refuse]
+        @fn attempt() -> Option<@i32> { try_alloc@(42) }
+        @fn main() -> i32 {
+            let owner = attempt@();
+            let mut values: @[u64] = @[];
+            if values.try_push@(1) { return 1; }
+            if owner != None { return 2; }
+            0
+        }
+    "#;
+    let slots = concat!(
+        "#target[freestanding]\n",
+        include_str!("../examples/custom_slot_growth/main.hue")
+    );
+    for (source, uses_slots) in [
+        (empty, false),
+        (refused, false),
+        (include_str!("pass/std_freestanding_scratch.hue"), false),
+        (slots, true),
+    ] {
+        fs::write(&entry, source).unwrap();
+        let mut session = Session::one_shot();
+        session.set_firmware_target(Some(FirmwareTarget::X86_64Qemu));
+        let checked = session.check(&entry, Settings::default());
+        assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+        for storage_elision in [false, true] {
+            let emitted =
+                native::emit_firmware_c(&checked, native::Optimizations { storage_elision })
+                    .unwrap();
+            assert!(emitted.links.is_empty() && emitted.c_sources.is_empty());
+            assert_eq!(emitted.foreign_units.len(), usize::from(uses_slots));
+            let body = emitted.units.join("\n");
+            assert_eq!(body.contains("hue_c_slot_release("), uses_slots);
+            assert_eq!(body.contains("hue_c_slot_resize("), uses_slots);
+            for text in [emitted.header.as_str(), &body]
+                .into_iter()
+                .chain(emitted.foreign_units.iter().map(|unit| unit.text.as_str()))
+            {
+                for hosted in ["<stdlib.h>", "malloc(", "realloc(", "free(", "hue_fs_"] {
+                    assert!(
+                        !text.contains(hosted),
+                        "{hosted} leaked into firmware: {text}"
+                    );
+                }
+            }
+        }
+        if firmware_toolchain_available() {
+            let build = hue(
+                &fixture,
+                &[
+                    "build",
+                    "main.hue",
+                    "--firmware",
+                    "x86_64-qemu",
+                    "--out",
+                    "storage.bin",
+                    "--json",
+                ],
+            );
+            assert_eq!(json(&build, true)["firmware"], "x86_64-qemu");
+        }
+    }
+}
+
+#[test]
 fn rejects_a_reached_unprovided_allocator_before_firmware_emission() {
     let fixture = Fixture::new();
     let entry = fixture.0.join("main.hue");
@@ -193,7 +270,7 @@ fn manifest_default_build_links_a_firmware_image_and_reports_reserved_memory() {
     fs::write(fixture.0.join("hue.toml"), "name = \"app\"\n").unwrap();
     let report = json(&hue(&fixture, &["build", "--json"]), true);
     assert!(report.get("firmware").is_none());
-    let executable = format!("target/hue/dev/app{}", env::consts::EXE_SUFFIX);
+    let executable = format!(".output/dev/app{}", env::consts::EXE_SUFFIX);
     assert!(fixture.0.join(executable).is_file());
 }
 

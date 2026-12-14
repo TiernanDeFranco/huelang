@@ -4,9 +4,9 @@
 
 ## Bump arena
 
-`StackArena`, also exposed as `Arena`, is an inline 64-byte arena. Its four typed chunks are 16 bytes long and 16-byte aligned. `reserve` checks capacity and advances the cursor by whole chunks. The implementation proves the first address has typed alignment and uses a quantified disjointness assertion over the newly issued range. Each new chunk is disjoint from the previous occupied prefix. Refused reservations leave the cursor and backing bytes alone.
+`StackArena`, also exposed as `Arena`, has 64 bytes of inline backing plus a cursor and generation. Its four typed chunks are 16 bytes long and 16-byte aligned. `reserve` rounds the start up to the next chunk boundary and records the exact byte end. A one-byte request followed by a 48-byte request fills the arena. Their start offsets are 0 and 16. Zero bytes or a request that would exceed capacity returns `None` without changing the cursor or backing. The implementation proves alignment and disjointness from the occupied prefix.
 
-`grow` expands the last active reservation in place. Growth is strict. It keeps the start, generation, and allocated backing, and body analysis shows that it leaves the bytes untouched. Its postcondition preserves the cursor on refusal. Old copies still address their original subranges. `reset` advances a generation and rewinds the cursor. The operation refuses at generation exhaustion. Reads and writes check the generation before accessing any bytes. A reset does not clear the initialized backing, so later reservations can observe old byte values until overwritten.
+`grow` takes a larger total length for the last reservation. Keep the returned reservation for further growth. For example, after growing from 1 to 16 bytes, the original copy can still read and write byte 0. Passing it to `grow` again returns `None`, even though both lengths use the same chunk. Growth preserves the start, generation and backing bytes. Refusal preserves the cursor too. `reset` advances the generation and rewinds the cursor. It refuses at generation exhaustion. Reads and writes reject old generations. Later reservations can observe previous byte values until overwritten.
 
 ```hue
 use std::alloc::arena;
@@ -49,7 +49,11 @@ fn first_byte() -> Option<u8> {
 }
 ```
 
-Pass the backing slice's length to `reserve`. A zero-size or oversized request returns `None` without advancing the cursor. `reset` rewinds the cursor, rejects old regions when used with the reset state, and leaves bytes unchanged. Reads and writes also check the actual slice capacity. Keep one live cursor per backing range; copied cursors and coordinates do not attach identity to a slice or synchronize access. Reservations are byte-aligned and cannot back `@T`.
+Pass `backing.len()` to `reserve`. It sees only the supplied capacity. An overstated capacity can advance the cursor beyond the actual slice. Zero size, an end past capacity, or an end above 4,294,967,295 returns `None` without advancing it. Reads and writes require the entire region to fit the actual slice, even for index 0. A rejected write returns `false` and leaves the bytes unchanged.
+
+Keep one live cursor per backing range. `reset` rewinds the cursor and invalidates old regions against the updated state. It leaves bytes unchanged. A copied cursor retains its own generation. Neither cursors nor regions identify the backing slice. Reservations guarantee byte alignment only. Use `StackArena` for 16-byte-aligned starts. Neither API creates an `@T` owner.
+
+If `HUE-M004` reports a returned slice of local storage, follow the related notes to the backing declaration, slice creation and scope exit. Keep the buffer in the caller, pass a mutable slice to the helper and return a count. Form the slice in the caller after checking the count. For `HUE-M003` on a view used after scope exit, move the access inside the backing's lifetime. Resetting a manual arena checks coordinates at runtime, separately from these pointer diagnostics.
 
 [Freestanding regression](../tests/pass/std_freestanding_scratch.hue)
 

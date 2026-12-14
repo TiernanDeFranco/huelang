@@ -1235,7 +1235,7 @@ bridge = "bridge"
 
 #[test]
 #[ignore = "requires a packaged Windows Hue CLI or native Linux toolchain"]
-fn workspace_builds_runs_and_reuses_proofs_in_one_output_tree() {
+fn workspace_builds_runs_and_reuses_proofs_with_separate_default_locations() {
     let fixture = Fixture::new();
     let compiler = native_compiler();
     fixture.write(
@@ -1280,10 +1280,9 @@ export fn version() -> i32 ens: [result == 9] { 9 }
     assert_eq!(default["package"], "editor");
     assert_eq!(default["status"], "BUILT");
     assert_eq!(default["native"]["backend"], "cranelift");
-    let executable = fixture.0.join(format!(
-        "target/hue/release/editor{}",
-        env::consts::EXE_SUFFIX
-    ));
+    let executable = fixture
+        .0
+        .join(format!(".output/release/editor{}", env::consts::EXE_SUFFIX));
     assert_eq!(Command::new(executable).status().unwrap().code(), Some(9));
 
     let warm = json_output(fixture.command_with(&compiler, &["build", "--json"]), true);
@@ -1328,7 +1327,7 @@ export fn version() -> i32 ens: [result == 9] { 9 }
     assert_eq!(packages, ["engine", "editor", "tools", "viewer"]);
     for (package, expected) in [("tools", 11), ("viewer", 13)] {
         let output = fixture.0.join(format!(
-            "target/hue/release/{package}{}",
+            ".output/release/{package}{}",
             env::consts::EXE_SUFFIX
         ));
         assert_eq!(
@@ -1370,6 +1369,47 @@ export fn version() -> i32 ens: [result == 12] { 12 }
             .is_file()
     );
     assert!(!fixture.0.join("output/cache/editor.proof").exists());
+}
+
+#[test]
+#[ignore = "requires a packaged Windows Hue CLI or native Linux toolchain"]
+fn standalone_executable_defaults_to_source_relative_output() {
+    let fixture = Fixture::new();
+    let compiler = native_compiler();
+    fixture.write("single file/demo.hue", "fn main() -> i32 { 37 }");
+    fixture.write("manifestless/src/main.hue", "fn main() -> i32 { 41 }");
+    let file = fixture.0.join("single file/demo.hue");
+    let file = file.to_str().unwrap();
+    let run = fixture.command_with(&compiler, &["run", file]);
+    assert_eq!(run.status.code(), Some(37), "{run:?}");
+    assert!(
+        fixture
+            .0
+            .join(format!(
+                "single file/.output/dev/demo{}",
+                env::consts::EXE_SUFFIX
+            ))
+            .is_file()
+    );
+    assert!(!fixture.0.join(".output").exists());
+
+    let run = fixture.command_with(&compiler, &["run", "manifestless", "--release"]);
+    assert_eq!(run.status.code(), Some(41), "{run:?}");
+    assert!(
+        fixture
+            .0
+            .join(format!(
+                "manifestless/.output/release/main{}",
+                env::consts::EXE_SUFFIX
+            ))
+            .is_file()
+    );
+    assert!(!fixture.0.join("manifestless/src/.output").exists());
+
+    let custom = format!("custom{}", env::consts::EXE_SUFFIX);
+    let run = fixture.command_with(&compiler, &["run", file, "--out", &custom]);
+    assert_eq!(run.status.code(), Some(37), "{run:?}");
+    assert!(fixture.0.join(custom).is_file());
 }
 
 #[test]

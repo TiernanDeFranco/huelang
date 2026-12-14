@@ -622,6 +622,7 @@ fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work),
     let mut declarations = String::new();
     let mut work = Work {
         archive: program.entry.is_none() || program.check.project.ape,
+        firmware: program.check.project.firmware.is_some(),
         ..Work::default()
     };
     for function in &program.functions {
@@ -781,9 +782,14 @@ fn finish_c_units(
         || !declarations.is_empty()
         || !work.foreign.is_empty()
     {
-        String::from(
+        let runtime = if work.firmware {
+            "_Noreturn void abort(void);"
+        } else {
+            "#include <stdlib.h>"
+        };
+        format!(
             "#include <limits.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\
-         #include <stdlib.h>\n#include <string.h>\n\n\
+         {runtime}\n#include <string.h>\n\n\
          _Static_assert(INT_MAX == INT32_MAX && INT_MIN == INT32_MIN, \"Hue requires 32-bit C int\");\n\
          _Static_assert(SIZE_MAX == UINT64_MAX && sizeof(void *) == 8, \"Hue requires a 64-bit host\");\n\n",
         )
@@ -1176,6 +1182,7 @@ struct Work {
     // result type needs a void-returning wrapper, once per referenced function.
     void_callbacks: BTreeMap<usize, (Vec<Type>, Span)>,
     archive: bool,
+    firmware: bool,
 }
 
 impl Work {
@@ -1995,6 +2002,10 @@ impl Body<'_> {
     fn drop_owner(&mut self, value: &str) {
         let release = if self.slot_layout.is_some() {
             "hue_c_slot_release"
+        } else if self.work.firmware {
+            // Without a slot provider, firmware can only produce empty arrays
+            // and refused requests. Neither has backing storage to release.
+            return;
         } else {
             "free"
         };
@@ -2231,6 +2242,11 @@ impl Body<'_> {
                     format!(
                         "hue_c_slot_alloc(UINT64_C({provider}), UINT64_C({kind}), sizeof({payload}), _Alignof({payload}))"
                     )
+                } else if self.work.firmware {
+                    return Err(unsupported(
+                        expr.span,
+                        "firmware allocation requires a fixed-slot provider or Refuse",
+                    ));
                 } else {
                     format!("malloc(sizeof({payload}))")
                 };
@@ -2732,6 +2748,11 @@ impl Body<'_> {
                 format!(
                     "hue_c_slot_resize(UINT64_C({provider}), UINT64_C({kind}), {data}, {len} * sizeof({type_name}), {requested} * sizeof({type_name}), _Alignof({type_name}))"
                 )
+            } else if self.work.firmware {
+                return Err(unsupported(
+                    array.span,
+                    "firmware array growth requires a fixed-slot provider or Refuse",
+                ));
             } else {
                 format!("realloc({data}, {requested} * sizeof({type_name}))")
             };
