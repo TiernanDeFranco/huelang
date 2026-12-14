@@ -56,7 +56,7 @@ Medians in milliseconds. Seven build samples per cell after one warm-up, fifteen
 
 Scene runtime was 106.10 → 106.10 ms for C and 325.32 → 322.97 ms for Cranelift. An interleaved no-work process probe measured startup at 4.53 → 4.57 ms for C and 4.63 → 4.59 ms for Cranelift. Those startup differences were small compared with typical single-process timing variation.
 
-A separate 10,148-line modular workload used the generator in `cranelift_build.py` and alternated baseline and changed links. C went from 96,256 to 32,768 bytes, 823.50 to 798.68 ms clean, and 1,173.46 to 1,139.47 ms after editing one module. Cranelift went from 145,408 to 81,408 bytes, 1,300.04 to 1,300.45 ms clean, and 1,565.76 to 1,558.17 ms after the edit. Both planned 1,017 functions and hit 1,016 cached proofs after the edit.
+A separate 10,148-line modular workload used the generator in `hue-bench-cranelift-build` and alternated baseline and changed links. C went from 96,256 to 32,768 bytes, 823.50 to 798.68 ms clean, and 1,173.46 to 1,139.47 ms after editing one module. Cranelift went from 145,408 to 81,408 bytes, 1,300.04 to 1,300.45 ms clean, and 1,565.76 to 1,558.17 ms after the edit. Both planned 1,017 functions and hit 1,016 cached proofs after the edit.
 
 ## Linux and debugging
 
@@ -78,8 +78,8 @@ Both backends produced Windows and Linux debug companions with matching image id
 Pass each compiler executable from its own unpacked portable installation. Use different output directories to preserve both sets of binaries. For compiler snapshots that predate `hue.toml`, use the runner from the corresponding source revision.
 
 ```powershell
-python benchmarks/native_size.py D:/path/to/baseline/hue.exe target/tmp/native-size-baseline --samples 7
-python benchmarks/native_size.py D:/path/to/updated/hue.exe target/tmp/native-size-final --samples 7
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-native-size -- D:/path/to/baseline/hue.exe target/tmp/native-size-baseline --samples 7
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-native-size -- D:/path/to/updated/hue.exe target/tmp/native-size-final --samples 7
 hue size target/tmp/native-size-final/cranelift/repeated.exe --compare target/tmp/native-size-baseline/cranelift/repeated.exe
 hue build examples/variant_methods --release --backend cranelift --out example.exe --link-map example.map --debug-artifact example.debug
 hue size example.exe --map example.map

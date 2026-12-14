@@ -1,10 +1,12 @@
 # Clean FFI builds
 
-Run [ffi_interop.py](ffi_interop.py) with the portable compilers from before and after the FFI change. Both measured compilers used the same bundled Clang 23.1.7 and LLD. The host was Windows 10 Pro x64 build 19045 with an Intel Core i9-9900K and 64 GiB RAM. The compilers themselves were built with Rust 1.97.1 in release mode. The timed applications used Hue's development profile.
+Run [hue-bench-ffi-interop](../tools/src/bin/hue-bench-ffi-interop.rs) with the portable compilers from before and after the FFI change. Both measured compilers used the same bundled Clang 23.1.7 and LLD. The host was Windows 10 Pro x64 build 19045 with an Intel Core i9-9900K and 64 GiB RAM. The compilers themselves were built with Rust 1.97.1 in release mode. The timed applications used Hue's development profile.
 
 ```powershell
-python benchmarks/ffi_interop.py --before C:/toolchains/hue-before/hue.exe --after C:/toolchains/hue-after/hue.exe --runs 11
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-ffi-interop -- --before C:/toolchains/hue-before/hue.exe --after C:/toolchains/hue-after/hue.exe --runs 11
 ```
+
+If you only have the current compiler, use `--after-only --after PATH` instead of `--before PATH --after PATH`. This runs the current cases without the historical comparison.
 
 Each case warms once and then builds with `--clean` in 11 fresh CLI processes. The order rotates between iterations. Windows filesystem caches stay enabled. Wall time includes compiler launch through binary publication. Every build is followed by execution and an exit-status check outside the timed interval. Values are median / nearest-rank p95 in milliseconds. With 11 samples, p95 is the largest measured value.
 

@@ -6,7 +6,7 @@ use std::{
     process::Command,
 };
 
-const MANAGER: &str = include_str!("ape_sdk.py");
+const MANAGER: &str = include_str!("ape_sdk.sh");
 const HELP: &str = "Use --install-ape to install the portable compiler SDK, or set HUE_COSMOCC to its absolute Linux driver path.";
 
 #[derive(Clone, Default)]
@@ -121,7 +121,7 @@ pub(super) fn wsl() -> Result<Command, String> {
         }
         // Docker Desktop can be the default. Never put an SDK in its VM.
         let out = Command::new("wsl.exe").args(["--list", "--quiet"]).output()
-            .map_err(|e| format!("x86-64 WSL and Python 3 are required: {e}"))?;
+            .map_err(|e| format!("x86-64 WSL is required: {e}"))?;
         let names = if out.stdout.contains(&0) {
             String::from_utf16_lossy(&out.stdout.chunks_exact(2)
                 .map(|b| u16::from_le_bytes([b[0],b[1]])).collect::<Vec<_>>())
@@ -139,32 +139,40 @@ pub(super) fn wsl() -> Result<Command, String> {
     Ok(cmd)
 }
 
-fn manager(action: &str) -> Result<Option<String>, String> {
+fn sdk_shell() -> Result<Command, String> {
     #[cfg(windows)]
     let mut cmd = {
         let mut cmd = wsl()?;
-        cmd.args(["--cd", "/", "--exec", "/usr/bin/python3"]);
+        cmd.args(["--cd", "/", "--exec", "/bin/bash"]);
         cmd
     };
     #[cfg(not(windows))]
-    let mut cmd = Command::new("python3");
+    let mut cmd = Command::new("/bin/bash");
+    cmd.args(["--noprofile", "--norc", "-p"]);
+    Ok(cmd)
+}
+
+fn manager(action: &str) -> Result<Option<String>, String> {
+    let mut cmd = sdk_shell()?;
     let archive = if action == "install" {
         env::var_os("HUE_APE_ARCHIVE").unwrap_or_default()
     } else {
         Default::default()
     };
     let out = cmd
-        .args(["-I", "-B", "-c", MANAGER, action])
+        .arg("-c")
+        .arg(MANAGER.replace("\r\n", "\n"))
+        .args(["hue-ape-sdk", action])
         .arg(env::var_os("HUE_APE_CACHE").unwrap_or_default())
         .arg(archive)
         .output()
-        .map_err(|e| format!("running the Linux SDK manager requires Python 3.9+: {e}"))?;
+        .map_err(|e| format!("running the SDK manager requires Bash on Linux: {e}"))?;
     if out.status.code() == Some(3) && action == "probe" {
         return Ok(None);
     }
     if !out.status.success() {
         return Err(format!(
-            "portable SDK {action} failed (requires x86-64 Linux and Python 3.9+): {}",
+            "portable SDK {action} failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
@@ -196,5 +204,52 @@ mod tests {
             assert_eq!(message.matches("[y/N]").count(), 1);
             assert!(message.contains("cosmo.zip") && message.contains("442 MB"));
         }
+    }
+
+    #[test]
+    fn probe_does_not_write_and_bad_archive_is_never_published() {
+        let Ok(mut check) = sdk_shell() else {
+            eprintln!("skipping APE SDK adapter checks: no Linux shell");
+            return;
+        };
+        if !check
+            .args(["-c", "test \"$(uname -s):$(uname -m)\" = Linux:x86_64"])
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            eprintln!("skipping APE SDK adapter checks: no x86-64 Linux shell");
+            return;
+        }
+        let out = sdk_shell()
+            .unwrap()
+            .args([
+                "-c",
+                r#"
+                    set -euo pipefail
+                    base=$(mktemp -d /tmp/hue-ape-sdk-test.XXXXXXXX)
+                    trap 'rmdir -- "$base"/cache/hue/cosmocc "$base"/cache/hue "$base"/cache 2>/dev/null || :; rm -f -- "$base/stdout" "$base/stderr" "$base/bad.zip"; rmdir -- "$base"' EXIT
+                    cache=$base/cache
+                    run() { /bin/bash --noprofile --norc -p -c "$1" hue-ape-sdk "${@:2}"; }
+                    status=0
+                    run "$1" probe "$cache" >"$base/stdout" 2>"$base/stderr" || status=$?
+                    [[ $status == 3 && ! -e $cache && ! -s $base/stdout && ! -s $base/stderr ]]
+                    printf 'not a pinned archive\n' >"$base/bad.zip"
+                    status=0
+                    run "$1" install "$cache" "$base/bad.zip" >"$base/stdout" 2>"$base/stderr" || status=$?
+                    [[ $status == 1 && ! -s $base/stdout ]]
+                    grep -q 'archive SHA-256 mismatch' "$base/stderr"
+                    [[ -d $cache/hue/cosmocc && -z $(ls -A -- "$cache/hue/cosmocc") ]]
+                "#,
+                "hue-ape-sdk-test",
+            ])
+            .arg(MANAGER.replace("\r\n", "\n"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "SDK adapter failure ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

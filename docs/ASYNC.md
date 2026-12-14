@@ -79,7 +79,7 @@ A multithreaded queue would move an affine handle between workers only when its 
 
 ## Measurements
 
-Five Win64 samples of 500,000 callbacks on an Intel Core i9-9900K. All paths returned the same checksum. The timer path includes construction, scheduling and two polls. The join path schedules two children and takes three parent polls, including one where the earlier result is retained. Both use the refusal allocator and the callback proof excludes Hue heap effects. The benchmark host uses trusted C for the clock and repeated calls. [Reproduction script](../benchmarks/async_tasks.py)
+Five Win64 samples of 500,000 callbacks on an Intel Core i9-9900K. All paths returned the same checksum. The timer path includes construction, scheduling and two polls. The join path schedules two children and takes three parent polls, including one where the earlier result is retained. Both use the refusal allocator and the callback proof excludes Hue heap effects. The benchmark host uses trusted C for the clock and repeated calls. [Reproduction tool](../tools/src/bin/hue-bench-async-tasks.rs): `cargo run --manifest-path tools/Cargo.toml --bin hue-bench-async-tasks -- PATH_TO_HUE`.
 
 | Backend | Workload | Time per callback | Clean build | Native bytes |
 | --- | --- | ---: | ---: | ---: |

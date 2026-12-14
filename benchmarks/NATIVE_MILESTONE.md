@@ -20,8 +20,8 @@ Wide-record cached edits hit 96 of 97 proofs throughout. Cache handling fell fro
 Five clean development builds of the 101,417-line telemetry fixture measured 988.17/991.54 ms with Cranelift and 1,145.94/1,173.56 ms with C. In the Cranelift build, verification took 42.61 ms median, lowering 66.92 ms, machine code generation 431.53 ms, and linking 42.36 ms. The largest sampled compiler process trees used 287.1 MiB and 330.6 MiB respectively. The two executables were 742,400 and 2,017,792 bytes. These figures describe that workload and target.
 
 ```powershell
-python benchmarks/cranelift_build.py --hue PATH_TO_HUE_EXE --workloads records,10000 --profiles dev --samples 7 --run-samples 1 --rss
-python benchmarks/cranelift_build.py --hue PATH_TO_HUE_EXE --workloads 100000 --profiles dev --modes clean --samples 5 --run-samples 1 --rss
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-cranelift-build -- --hue PATH_TO_HUE_EXE --workloads records,10000 --profiles dev --samples 7 --run-samples 1 --rss
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-cranelift-build -- --hue PATH_TO_HUE_EXE --workloads 100000 --profiles dev --modes clean --samples 5 --run-samples 1 --rss
 ```
 
 ## Verification and program behavior
@@ -34,7 +34,7 @@ Windows tests cover real allocator refusal, exactly-once destruction, overlappin
 
 ## Cross-language native builds
 
-The [runner](native_matrix.py) generates a 64-step integer transform, runs it 150,000 times and checks each modified program against a Python checksum. Hue uses a trusted C harness to call the checked Hue kernel on the same thread. C and C++ use bundled Clang 23.1.7, `-O2` and `-fno-inline`; Hue uses the release profile for each backend. Both Rust comparisons use 1.97.0 nightly dated 2026-04-17 with `-C opt-level=2`, selecting LLVM or Cranelift. Zig 0.15.2 uses `ReleaseFast`, Odin `dev-2025-12` uses `-o:speed`, and Go 1.27.0 uses its standard compiler options. The kernels keep the same integer semantics. Backend optimizer settings and runtime startup differ. [Rust backend selection](https://doc.rust-lang.org/nightly/cargo/guide/build-performance.html) · [Zig releases](https://ziglang.org/download/) · [Odin release](https://github.com/odin-lang/Odin/releases/tag/dev-2025-12)
+The [runner](../tools/src/bin/hue-bench-native-matrix.rs) generates a 64-step integer transform, runs it 150,000 times and checks each modified program against an independent reference checksum. Hue uses a trusted C harness to call the checked Hue kernel on the same thread. C and C++ use bundled Clang 23.1.7, `-O2` and `-fno-inline`; Hue uses the release profile for each backend. Both Rust comparisons use 1.97.0 nightly dated 2026-04-17 with `-C opt-level=2`, selecting LLVM or Cranelift. Zig 0.15.2 uses `ReleaseFast`, Odin `dev-2025-12` uses `-o:speed`, and Go 1.27.0 uses its standard compiler options. The kernels keep the same integer semantics. Backend optimizer settings and runtime startup differ. [Rust backend selection](https://doc.rust-lang.org/nightly/cargo/guide/build-performance.html) · [Zig releases](https://ziglang.org/download/) · [Odin release](https://github.com/odin-lang/Odin/releases/tag/dev-2025-12)
 
 Each build row shows median / p95 milliseconds for seven measured trials after one warmup. Clean trials use new local directories. Edit trials reuse a directory and change one key, using Hue proof caching, Rust `-C incremental`, Zig's local artifact cache, or the regular compiler command for the other entries. Existing shared tool caches remain enabled. The run column reports median process wall time, including startup, for clean and edited outputs. It measures end-to-end delivery of 9.6 million transform steps and includes executable launch costs. Output bytes include local caches and debug files when emitted. Shared tool caches are excluded.
 
@@ -53,7 +53,7 @@ Each build row shows median / p95 milliseconds for seven measured trials after o
 This workload exercises scalar code generation and mixed linking. Layout-heavy workloads, file and codec workloads, larger dependency graphs, and parallel workloads have different costs. The Rust Cranelift time increase on edit uses a different incremental configuration, and no machine-code cause was verified for that row.
 
 ```powershell
-python benchmarks/native_matrix.py --hue PATH_TO_HUE --cc PATH_TO_CLANG --rustc rustc --rust-cranelift --zig PATH_TO_ZIG --odin PATH_TO_ODIN --go go --runs 7
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-native-matrix -- --hue PATH_TO_HUE --cc PATH_TO_CLANG --rustc rustc --rust-cranelift --zig PATH_TO_ZIG --odin PATH_TO_ODIN --go go --runs 7
 ```
 
 When Rust Cranelift is staged outside the local nightly installation, pass its version-matched DLL path after `--rust-cranelift`.

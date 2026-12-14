@@ -47,9 +47,9 @@ mutations and proposals are staged in temporary copies.
 
 ## Run the regression replay
 
-From the Hue checkout, with an installed Hue CLI on PATH:
+From the Hue checkout, with Cargo and an installed Hue CLI on PATH:
 
-    python examples/failure_types/loop.py
+    cargo run --manifest-path tools/Cargo.toml --bin failure_loop --
 
 Use --hue PATH or HUE_CLI for a different Hue executable. Use --backend c
 to check the other backend, --project NAME to limit the run, or --json for
@@ -59,10 +59,11 @@ deterministic. It does not call a model.
 
 ## Let Codex propose the repairs
 
-Use an installed, signed-in Codex CLI, for example in PowerShell:
+Use an installed, signed-in native Codex CLI, for example in PowerShell. If the CLI is not on PATH or you use a shell shim, set CODEX_CLI to the native executable:
 
-    $adapter = (Resolve-Path examples/failure_types/codex_repair.py).Path
-    python examples/failure_types/loop.py --json --repair-command python $adapter
+    cargo build --manifest-path tools/Cargo.toml --bin codex_repair
+    $adapter = (Resolve-Path tools/target/debug/codex_repair.exe).Path
+    cargo run --manifest-path tools/Cargo.toml --bin failure_loop -- --json --repair-command $adapter
 
 Keep --repair-command last. This mode sends just the staged example source,
 fixed test context and diagnostics to Codex. The local adapter runs Codex

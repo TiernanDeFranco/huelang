@@ -2,6 +2,7 @@ target/
 /editors/hue/bin/
 
 # Local compiler and editor artifacts
+*.exe
 .hue-native/
 .hue-proof-*.lock
 __pycache__/

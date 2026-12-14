@@ -30,8 +30,11 @@ interop; use the Bash entry to test Linux behavior.
 ## First build
 
 The optional SDK is not required for ordinary desktop builds or for
-`hue check`. Building a bundle needs x86-64 Linux with Python 3.9 or newer.
-On Windows it runs in WSL. Hue selects the sole non-Docker distribution
+`hue check`. Building a bundle needs x86-64 Linux. The SDK cache manager
+uses Bash and GNU core utilities. Installing the pinned archive also needs
+`unzip`, and downloading it needs `curl`. A driver supplied through
+`HUE_COSMOCC` skips the cache manager and installer. On Windows the
+compiler and cache manager run in WSL. Hue selects the sole non-Docker distribution
 automatically; set `HUE_APE_WSL_DISTRO` to choose one when needed.
 
 If a matching SDK is available Hue reuses it without a prompt or network

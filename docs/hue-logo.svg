@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 460" role="img" aria-labelledby="title">
+  <title id="title">Hue</title>
+  <defs>
+    <linearGradient id="spectrum" gradientUnits="userSpaceOnUse" x1="115" y1="302" x2="925" y2="70">
+      <stop offset="0" stop-color="#4834f5"/>
+      <stop offset=".17" stop-color="#008ef9"/>
+      <stop offset=".30" stop-color="#00bfc6"/>
+      <stop offset=".44" stop-color="#10bc76"/>
+      <stop offset=".57" stop-color="#c4d921"/>
+      <stop offset=".69" stop-color="#ffba06"/>
+      <stop offset=".81" stop-color="#ff614e"/>
+      <stop offset=".94" stop-color="#f62b79"/>
+      <stop offset="1" stop-color="#dc218c"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#spectrum)" fill-rule="evenodd" d="M96 77h86v108h110V77h86v306h-86V261H182v122H96z M415 152h79v122c0 27 15 42 37 42 24 0 41-17 41-44V152h79v231h-79v-26c-17 20-40 31-69 31-53 0-88-35-88-91z M807 147c72 0 118 51 118 123 0 9-1 17-2 24H761c8 23 26 35 51 35 25 0 44-8 64-24l39 45c-27 25-63 39-107 39-77 0-129-49-129-120 0-70 50-122 128-122z m-48 100h90c-4-24-19-39-43-39-23 0-41 15-47 39z"/>
+</svg>

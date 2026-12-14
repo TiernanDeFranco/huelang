@@ -8,7 +8,7 @@ This Rust experiment compares five representations for a trait method whose two 
 - **Grouped** uses aligned concrete vectors plus a four-byte tagged insertion-order entry per value. The tag selects one of two concrete calls.
 - **Borrowed** uses the concrete backing vectors and a contiguous `Vec<&dyn Shape>` of two-word descriptors. Its tail removal only releases the descriptor.
 
-Circle uses a four-byte size and alignment. Rectangle uses a 32-byte size and eight-byte alignment. The homogeneous workload contains only Circles. The predictable and randomized workloads have the same 71,430 Circles and 28,570 Rectangles. A fixed-seed shuffle of the type sequence produces the randomized workload. Generating the sequence is outside the timed insertion phase. Each executable's ordered checksum is checked by a Python reference. The grouped benchmark also cross-checks sums computed in insertion order and by type.
+Circle uses a four-byte size and alignment. Rectangle uses a 32-byte size and eight-byte alignment. The homogeneous workload contains only Circles. The predictable and randomized workloads have the same 71,430 Circles and 28,570 Rectangles. A fixed-seed shuffle of the type sequence produces the randomized workload. Generating the sequence is outside the timed insertion phase. Each executable's ordered checksum is checked by a independent Rust reference. The grouped benchmark also cross-checks sums computed in insertion order and by type.
 
 ## Windows results
 
@@ -30,7 +30,7 @@ Measured on Windows 10 Pro x64, Intel Core i9-9900K at 3.60 GHz, 16 logical proc
 | Randomized | Grouped | 3 | 1,599,960 | 5.03 | 0.926 / 0.998 | 8.053 / 8.969 | 0.363 / 0.368 |
 | Randomized | Borrowed | 3 | 2,799,960 | 6.18 | 0.977 / 1.268 | 8.147 / 8.724 | 0.039 / 0.052 |
 
-Allocation counts and peak requested bytes cover insertion. The global allocator probe adds atomic accounting to insert/remove and excludes startup allocations, the workload sequence, and allocator metadata. RSS is the process peak working set sampled while the executable runs and includes runtime startup. A sample can miss a short-lived process's peak. Tail removal excludes whole-container release and interior compaction.
+Allocation counts and peak requested bytes cover insertion. The global allocator probe adds atomic accounting to insert/remove and excludes startup allocations, the workload sequence, and allocator metadata. RSS includes runtime startup. The current runner reads the native peak working set on Windows, or GNU time maximum RSS when available on Linux. The historical results below sampled the working set during the run and can miss short-lived peaks. Tail removal excludes whole-container release and interior compaction.
 
 | Design | Clean compile + link ms | Compiler RSS p95 MiB | Executable bytes |
 | --- | ---: | ---: | ---: |
@@ -51,7 +51,7 @@ Grouped storage requested 43% fewer bytes than boxed storage in either mixed wor
 These measurements support keeping concrete storage for homogeneous containers and evaluating grouping where few type groups share a large owning collection. The next representation decision needs dynamic growth, interior removal, relocation costs, more type layouts and hardware cache/branch counters. See the supported Hue storage and dispatch rules in [Trait collections](../docs/TRAIT_COLLECTIONS.md).
 
 ```powershell
-python benchmarks/trait_representations.py --workload all --samples 11 --items 100000 --rounds 24
+cargo run --manifest-path tools/Cargo.toml --bin hue-bench-trait-representations -- --workload all --samples 11 --items 100000 --rounds 24
 ```
 
 ## Native forwarding evidence

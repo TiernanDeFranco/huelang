@@ -1,0 +1,18 @@
+use std::iter::range;
+use C "harness.c";
+
+trusted ffi fn run_steps(update: fn(f64, f64, f64) -> f64) -> i32
+    effects: [Call(update)];
+
+fn integrate(initial: f64, moving: f64, damping: f64) -> f64 {
+    let mut position = initial;
+    let mut velocity = moving;
+    for i in ITERATION {
+        if i % 2 == 0 { velocity = velocity * damping; }
+        position = position + velocity * 0.015625;
+    }
+    position
+}
+
+fn main() -> i32 { run_steps(integrate) }
+

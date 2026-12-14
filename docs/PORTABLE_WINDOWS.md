@@ -21,16 +21,24 @@ Uninstall Hue from Windows Settings. Uninstall removes the PATH entry added by S
 
 ## Produce a release
 
-From the repository on a Windows x64 release build machine, run the packaging script with Python and a Rust toolchain installed. Those are maintainer tools. Using the extracted ZIP requires only Windows.
+From the repository on a Windows x64 release build machine, run the packaging tools from source with a Rust toolchain installed. Those are maintainer tools. Using the extracted ZIP requires only Windows.
 
 ```powershell
-python scripts/package_windows.py
-python scripts/test_portable_windows.py target/dist/hue-windows-x64.zip
-python scripts/package_windows_installer.py --iscc C:\tools\InnoSetup\ISCC.exe
+cargo run --locked --manifest-path tools/Cargo.toml --bin package_windows --
+cargo run --locked --manifest-path tools/Cargo.toml --bin test_portable_windows -- target/dist/hue-windows-x64.zip
+cargo run --locked --manifest-path tools/Cargo.toml --bin package_windows_installer -- --iscc C:\tools\InnoSetup\ISCC.exe
 ```
 
 The packaging script builds `hue.exe` with a static CRT and verifies the pinned upstream native tool archive before copying the x64 C toolchain and its notices. The final ZIP contains the CLI, the matching Hue `std`, native build dependencies, and a small example. `--offline` uses a local vendor archive and cached Cargo inputs. `--archive` specifies the local archive path. The output is published only after the ZIP is complete. [Upstream tool archive](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202)
 
 The smoke test extracts the ZIP to a directory with spaces and checks a project outside the source tree with a Windows-only `PATH`. It builds and runs both profiles, parses a C header against the bundled includes, and checks the missing-std error. The executable import audit and smoke test were performed on Windows 10 x64. A separate clean Windows VM remains a release validation step.
 
-The installer script packages that same ZIP into `target/dist/hue-windows-x64-setup.exe`. Inno Setup is a release build tool. The installed Hue toolchain is self-contained. To test PATH changes without touching the real user environment, build a test installer using `--test-key 'Software\HueInstallerTest\<unique-id>'` and pass the resulting test EXE and that key to `scripts/test_windows_installer.py`. The test covers reinstall, uninstall, an existing PATH entry, and a missing PATH value. It also builds and runs the shipped sample using `hue` from a process test PATH. [Inno Setup environment notifications](https://jrsoftware.org/inno-setup/documentation/topic_setup_changesenvironment.htm)
+The installer tool packages that same ZIP into `target/dist/hue-windows-x64-setup.exe`. Inno Setup is a release build tool. To test installation without changing your actual user PATH, build a test installer with a unique scratch key and pass that same key to the smoke test:
+
+```powershell
+$key = 'Software\HueInstallerTest\my-unique-test-id'
+cargo run --locked --manifest-path tools/Cargo.toml --bin package_windows_installer -- --iscc C:\tools\InnoSetup\ISCC.exe --test-key $key
+cargo run --locked --manifest-path tools/Cargo.toml --bin test_windows_installer -- target/dist/hue-windows-x64-setup-test.exe $key
+```
+
+The test covers reinstall, uninstall, an existing PATH entry, and a missing PATH value. It also builds and runs the shipped sample via the process-only test PATH. [Inno Setup environment notifications](https://jrsoftware.org/inno-setup/documentation/topic_setup_changesenvironment.htm)

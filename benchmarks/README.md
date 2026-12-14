@@ -10,12 +10,12 @@ Compare clean, warm and one-edit builds of the same three-package program before
 
 ## Clean native builds
 
-Run the commands from the repository root. On Windows, point `--hue` to the release compiler in an extracted [portable package](../docs/PORTABLE_WINDOWS.md). On Unix, use a release CLI and an installed 64-bit C11 toolchain. The Python runner needs `psutil`.
+Run the commands from the repository root. On Windows, point `--hue` to the release compiler in an extracted [portable package](../docs/PORTABLE_WINDOWS.md). On Unix, use a release CLI and an installed 64-bit C11 toolchain. The source runner is built with Cargo.
 
 ```powershell
 $hue = 'C:\tools\Hue\hue.exe'
-python benchmarks/native_build.py --hue $hue --lines 10000,100000,300000,1000000 --samples 5
-python benchmarks/native_build.py --hue $hue --lines 1000 --profiles dev --modes clean --samples 3 --budget 12000 --edits 200
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-native-build -- --hue $hue --lines 10000,100000,300000,1000000 --samples 5
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-native-build -- --hue $hue --lines 1000 --profiles dev --modes clean --samples 3 --budget 12000 --edits 200
 ```
 
 The generator builds a multi-package telemetry workload with scoped generic dispatch, verified contracts, inline arrays, source std imports, and sequential raw-pointer writes. Every generated lane is called by the emitted program. Each measured build uses a new CLI process. Proof-assisted samples use an already populated snapshot. The runner checks the resulting exit status for each reported scenario and reports median and nearest-rank p95. It keeps ordinary OS file caches enabled. Toolchain activation and fixture generation are outside the timer.
@@ -73,7 +73,7 @@ All fixture writes target isolated temporary copies. Writes, setup checks, and t
 
 Use identical source, options, Rust release profiles, and sample counts for comparisons. Save a baseline run before changing the compiler, then rerun with a separate label. The CLI binary must be from the same compiler revision as the linked benchmark for a complete comparison. A 97-line application does not establish a million-line throughput claim.
 
-To format a matching table, run `python benchmarks/compare.py baseline.csv improved.csv`. Use `--metric` to compare an internal phase such as `verify_ms`.
+To format a matching table, run `cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-compare -- baseline.csv improved.csv`. Use `--metric` to compare an internal phase such as `verify_ms`.
 
 
 Run `cargo bench --bench obligations` to measure inferred bounds across a writable setter and wrapper. It reports release fresh-session, warm and edit wall and proof timings, validates verification-cache misses, and compares each cached result to a clean check. [Measured results](RESULTS.md#inferred-memory-requirements)
@@ -83,8 +83,8 @@ Run `cargo bench --bench frontend` for 25 release samples at 16, 128, 512, and 2
 Run the persistent proof benchmark from a release build:
 
 ```powershell
-python benchmarks/proof_cache.py --cli target/release/hue.exe --samples 25
-python benchmarks/proof_cache.py --cli target/release/hue.exe --project examples/valid/inferred_memory_requirements.hue
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-proof-cache -- --cli target/release/hue.exe --samples 25
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-proof-cache -- --cli target/release/hue.exe --project examples/valid/inferred_memory_requirements.hue
 ```
 
 Repeat `--cli` with different binaries to compare compiler revisions. The runner primes a separate temporary cache for each binary, reverses clean/warm run order every other sample, and requires identical status, proofs and diagnostics across samples and binaries. It passes `--assume-allocation-success` for the representative app; the inferred-requirements sample does not allocate. Wall time includes CLI startup and JSON collection. See [the recorded comparison](RESULTS.md#persisting-inferred-requirements).
@@ -92,7 +92,7 @@ Repeat `--cli` with different binaries to compare compiler revisions. The runner
 Measure cross-package coherence with a release build:
 
 ```powershell
-python -B benchmarks/coherence.py --cli target/release/hue.exe --samples 25
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-coherence -- --cli target/release/hue.exe --samples 25
 ```
 
 Repeat `--cli` to pair a baseline binary with the current build. The runner checks a valid five-package diamond, a conflict in the same fixture, and a generated project with 256 concrete implementations by default. It compares verification outcomes and measures wall time, resolution and proof checking separately. Resolution time includes the coherence pass.

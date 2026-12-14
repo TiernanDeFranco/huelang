@@ -21,7 +21,7 @@ code --install-extension hue-language-0.5.0.vsix
 
 For parsed colors, use a Hue compiler with the `highlight` command. The extension checks `hue.compilerPath`, the packaged `bin/hue.exe` or `bin/hue`, and the system PATH in that order. For a Windows x64 VSIX with the compiler included, stage `hue.exe` in `bin/` before packaging with `--target win32-x64`.
 
-Use `python tools/export-textmate.py Hue.tmLanguage` to export the XML grammar for an editor that accepts TextMate property lists.
+Use `cargo run --manifest-path ../../tools/Cargo.toml --bin export_textmate -- Hue.tmLanguage` to export the XML grammar for an editor that accepts TextMate property lists.
 
 ## Render a snippet
 

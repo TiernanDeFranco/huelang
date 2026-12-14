@@ -1,0 +1,2 @@
+# The Windows driver sends these scripts to Bash on WSL.
+*.sh text eol=lf

@@ -2,8 +2,9 @@
 
 Use a trusted **dynamic** `score.huelib` with this C ABI:
 `int32_t score(int32_t n)` returns its input. You can prepare the native files
-with `scripts/huelib_fixtures.py` and use `hue lib pack` or the script's `--hue`
-option. In a scratch directory copy `main.hue`, `bridge.c`, `hue.toml.in`
+with the [`hue-lib-fixtures` developer tool](../../docs/HUELIB.md#windowslinux-portable-executable)
+and use `hue lib pack` or its `--hue` option. In a scratch directory copy
+`main.hue`, `bridge.c`, `hue.toml.in`
 (renamed to `hue.toml`) and the resulting `dynamic.huelib` (renamed to
 `score.huelib`). Run:
 

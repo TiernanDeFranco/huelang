@@ -5,16 +5,24 @@ use hue::huelib::{
     contracts::{Cmp, Predicate, Table, Term},
 };
 use serde_json::Value;
-use std::{env, fs, path::PathBuf, process::Command, time::UNIX_EPOCH};
+use std::{
+    env, fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::UNIX_EPOCH,
+};
 
 struct Consumer(PathBuf);
 
 impl Consumer {
     fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = env::temp_dir().join(format!(
-            "hue-contract-roundtrip-{}-{}",
+            "hue-contract-roundtrip-{}-{}-{}",
             std::process::id(),
-            UNIX_EPOCH.elapsed().unwrap().as_nanos()
+            UNIX_EPOCH.elapsed().unwrap().as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
         ));
         fs::create_dir(&root).unwrap();
         Self(root)
@@ -81,7 +89,7 @@ impl Drop for Consumer {
 }
 
 #[test]
-#[ignore = "requires the three score slices produced by scripts/huelib_fixtures.py"]
+#[ignore = "requires the three score slices produced by hue-lib-fixtures"]
 fn exact_offset_through_a_linked_identity_is_conditional_on_both_backends() {
     let p = Consumer::new();
     p.install(10);
@@ -125,7 +133,7 @@ fn main() -> i32 { if checked(8) == 9 && checked(9) == -1 { 0 } else { 1 } }
 }
 
 #[test]
-#[ignore = "requires the three score slices produced by scripts/huelib_fixtures.py"]
+#[ignore = "requires the three score slices produced by hue-lib-fixtures"]
 fn same_binary_tighter_contract_invalidates_lock_editor_and_proof_cache() {
     let p = Consumer::new();
     p.install(10);

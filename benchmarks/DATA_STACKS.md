@@ -1,6 +1,6 @@
 # Bounded data-stack arrays
 
-The [benchmark](data_stacks.py) constructs two four-element `u32` arrays per step, fills growable arrays in alternating order, and sends both initialized views to one checked checksum function. It runs 1,048,576 steps and checks each executable against an independent Python checksum. Heap allocation refusal fails the run with exit code 251. The timed executions completed successfully.
+The [benchmark](../tools/src/bin/hue-bench-data-stacks.rs) constructs two four-element `u32` arrays per step, fills growable arrays in alternating order, and sends both initialized views to one checked checksum function. It runs 1,048,576 steps and checks each executable against an independent reference checksum. Heap allocation refusal fails the run with exit code 251. The timed executions completed successfully.
 
 | Storage | Backing for the two arrays | Heap requests per successful step |
 | --- | --- | ---: |
@@ -65,16 +65,16 @@ Separate dev Cranelift runs reuse one primed snapshot per case. The edit changes
 | Heap | Edited | 71.77 / 89.73 | 0.20 / 0.21 | 4.00 / 15.60 | 7 / 8 |
 
 ```powershell
-python benchmarks/data_stacks.py --hue D:/path/to/portable/hue.exe --rss
-python benchmarks/data_stacks.py --hue D:/path/to/portable/hue.exe --rss --profiles dev --backends cranelift --proof-cache
-python benchmarks/data_stacks.py --hue D:/path/to/portable/hue.exe --rss --profiles dev --backends cranelift --proof-cache --edit
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-data-stacks -- --hue D:/path/to/portable/hue.exe --rss
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-data-stacks -- --hue D:/path/to/portable/hue.exe --rss --profiles dev --backends cranelift --proof-cache
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-data-stacks -- --hue D:/path/to/portable/hue.exe --rss --profiles dev --backends cranelift --proof-cache --edit
 ```
 
 ## Matched standalone C and Rust
 
-The [comparison harness](data_stacks_baselines.py) uses the same 1,048,576-step
+The [comparison harness](../tools/src/bin/hue-bench-data-stacks-baselines.rs) uses the same 1,048,576-step
 workload, inputs, append order, two initialized slices, and optional result.
-Every launch matched the Python reference checksum of 194. The
+Every launch matched the independent reference checksum of 194. The
 [C](data_stack_baseline.c) and [Rust](data_stack_baseline.rs) data-stack
 variants reset a local length over two independent 16-byte static buffers.
 Their heap variants call the same hosted `realloc` and `free` with two requests
@@ -110,7 +110,7 @@ Standalone release fixed and bounded data-stack variants finish in about
 with Clang 23.1.7 and rustc 1.97.1. A comparable Goose run remains open.
 
 ```powershell
-python benchmarks/data_stacks_baselines.py --clang D:/path/to/portable/libexec/llvm-mingw/bin/clang.exe
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-data-stacks-baselines -- --clang D:/path/to/portable/libexec/llvm-mingw/bin/clang.exe
 ```
 
 Pass `--hue D:/path/to/portable/hue.exe` to interleave same-session Hue builds
