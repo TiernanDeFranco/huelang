@@ -12,6 +12,7 @@ const MAX_INSTANCES: usize = 256;
 
 pub(crate) struct Metadata {
     pub entries: Vec<FunctionEntry>,
+    pub records: Vec<Type>,
     pub templates: BTreeSet<usize>,
 }
 
@@ -179,7 +180,11 @@ pub(super) fn lower_instances(
             ));
         }
     }
-    Metadata { entries, templates }
+    Metadata {
+        entries,
+        templates,
+        records: Vec::new(),
+    }
 }
 
 impl Lower<'_> {

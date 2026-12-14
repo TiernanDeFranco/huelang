@@ -669,7 +669,7 @@ pub(crate) fn lower_cached(
             function
         })
         .collect();
-    let metadata = staged_generics::lower_instances(
+    let mut metadata = staged_generics::lower_instances(
         project,
         &records,
         &specializations,
@@ -700,6 +700,7 @@ pub(crate) fn lower_cached(
     } else {
         functions
     };
+    metadata.records = records;
     (signatures, functions, errors, hits, metadata)
 }
 

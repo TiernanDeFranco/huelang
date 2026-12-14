@@ -1,5 +1,6 @@
 pub mod adt_layout;
 mod call_graph;
+pub mod compiler_events;
 pub mod diag;
 pub mod ffi;
 mod generics;

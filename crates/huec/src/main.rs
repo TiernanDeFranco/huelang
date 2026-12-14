@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -42,6 +42,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue lock [project-or-hue.toml] [--json]
        hue cache <stats|prune> FILE [--json]
        hue bindgen <header.h> [--abi sysv64|win64] [--ast ast.json] [--json]
+  --events                     Stream versioned compiler events as JSON lines (check/verify)
   --json                       Emit structured JSON
   --library                    Analyze FILE.hue as for lib build (check, verify, symbols, doc, lint)
   --memory                     Report source-level storage reservations (check or verify)
@@ -184,6 +185,7 @@ fn run() -> Result<bool, String> {
     let mut cranelift_ir = false;
     let mut selected_backend = false;
     let mut timings = false;
+    let mut events = false;
     let mut memory = false;
     let mut test_docs = false;
     let mut proof_cache = None;
@@ -217,6 +219,7 @@ fn run() -> Result<bool, String> {
                 );
             }
             Some("--json") => json = true,
+            Some("--events") => events = true,
             Some("--library") => library = true,
             Some("--fix") => fix = true,
             Some("--dot") => dot = true,
@@ -412,6 +415,16 @@ fn run() -> Result<bool, String> {
     if native.firmware.is_some() && (command != "build" || native.output.is_none()) {
         return Err("--firmware requires build with an explicit --out path".into());
     }
+    if events
+        && (!matches!(command, "check" | "verify")
+            || json
+            || memory
+            || timings
+            || repeat != 1
+            || library.is_some())
+    {
+        return Err("--events requires a single check or verify without --json, --memory, --timings or --library".into());
+    }
     if command == "run" && json {
         return Err("run streams program output and does not accept --json".into());
     }
@@ -574,6 +587,7 @@ fn run() -> Result<bool, String> {
         optimized_ir,
         cranelift_ir,
         timings,
+        events,
         memory,
         test_docs,
         proof_budget,
@@ -911,6 +925,7 @@ struct TargetCommand<'a> {
     optimized_ir: bool,
     cranelift_ir: bool,
     timings: bool,
+    events: bool,
     memory: bool,
     test_docs: bool,
     proof_budget: Option<usize>,
@@ -999,6 +1014,7 @@ fn run_target(
         optimized_ir,
         cranelift_ir,
         timings,
+        events,
         memory,
         test_docs,
         proof_budget,
@@ -1069,6 +1085,28 @@ fn run_target(
         // rechecks). Supply a session override only for explicit CLI selection.
         if packages.and_then(|graph| graph.firmware) != native.firmware {
             session.set_firmware_target(native.firmware);
+        }
+        if events {
+            let write_result = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+            let error = write_result.clone();
+            session.set_compiler_events(move |event| {
+                let mut error = error.lock().unwrap();
+                if error.is_none() {
+                    let mut out = io::stdout().lock();
+                    if let Err(problem) = serde_json::to_writer(&mut out, &event.to_json())
+                        .map_err(io::Error::other)
+                        .and_then(|_| out.write_all(b"\n"))
+                        .and_then(|_| out.flush())
+                    {
+                        *error = Some(problem.to_string());
+                    }
+                }
+            });
+            let result = analyze(&mut session, None);
+            if let Some(error) = write_result.lock().unwrap().take() {
+                return Err(format!("could not write compiler events: {error}"));
+            }
+            return Ok(result.diagnostics.is_empty());
         }
         let result = analyze(&mut session, None);
         if timings {

@@ -7,6 +7,7 @@ use std::{
 
 use crate::{
     call_graph,
+    compiler_events::CompilerEvent,
     diag::{Diagnostic, Related, Sources, Span},
     inference::{self, InferredContract},
     ir::{Expr, Function, Signature},
@@ -176,6 +177,8 @@ impl Check {
     }
 }
 
+type EventSink = Box<dyn for<'a> FnMut(CompilerEvent<'a>) + Send>;
+
 #[derive(Default)]
 pub struct Session {
     source_os: crate::target::SourceOs,
@@ -193,6 +196,7 @@ pub struct Session {
     verification_jobs: Option<usize>,
     one_shot: bool,
     explain_cache: bool,
+    compiler_events: Option<EventSink>,
 }
 
 struct Cached {
@@ -209,6 +213,19 @@ struct Cached {
 }
 
 impl Session {
+    /// Observe a compilation in phase order. Callbacks are synchronous and
+    /// read-only. They see the same typed functions that the verifier receives.
+    pub fn set_compiler_events(
+        &mut self,
+        listener: impl for<'a> FnMut(CompilerEvent<'a>) + Send + 'static,
+    ) {
+        self.compiler_events = Some(Box::new(listener));
+    }
+
+    pub fn clear_compiler_events(&mut self) {
+        self.compiler_events = None;
+    }
+
     /// Select declarations for one APE projection without changing its ABI.
     pub fn set_source_os(&mut self, os: crate::target::SourceOs) {
         if self.source_os != os {
@@ -392,6 +409,9 @@ impl Session {
             self.externs.clone_from(externs);
             self.packages = packages.cloned();
         }
+        if let Some(emit) = &mut self.compiler_events {
+            emit(CompilerEvent::Started { entry: path });
+        }
         let mut sources = Sources::default();
         let (mut project, mut diagnostics) = resolve::load_cached_with_externs(
             path,
@@ -406,6 +426,14 @@ impl Session {
                 firmware: self.firmware,
             },
         );
+        if diagnostics.is_empty()
+            && let Some(emit) = &mut self.compiler_events
+        {
+            emit(CompilerEvent::Resolved {
+                project: &project,
+                sources: &sources,
+            });
+        }
         let mut timings = Timings {
             load: project.load_time,
             std_discovery: project.std_discovery_time,
@@ -432,6 +460,15 @@ impl Session {
 
             if diagnostics.is_empty() {
                 timings.types = start.elapsed();
+                if let Some(emit) = &mut self.compiler_events {
+                    emit(CompilerEvent::Typed {
+                        project: &project,
+                        sources: &sources,
+                        functions: &functions,
+                        records: &staged.records,
+                        deferred_templates: &staged.templates,
+                    });
+                }
                 let start = Instant::now();
                 verification = self.verify(
                     &functions,
@@ -586,6 +623,9 @@ impl Session {
             && let Some(diagnostic) = heap_policy::check(&check, graph.root.kind)
         {
             check.diagnostics.push(diagnostic);
+        }
+        if let Some(emit) = &mut self.compiler_events {
+            emit(CompilerEvent::Finished { check: &check });
         }
         check
     }

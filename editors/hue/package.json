@@ -2,7 +2,7 @@
   "name": "hue-language",
   "displayName": "Hue Language",
   "description": "Compiler-backed highlighting for the Hue systems language",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "publisher": "hue-language",
   "engines": {
     "vscode": "^1.75.0"

@@ -16,7 +16,7 @@ Build the compiler from the repository root with `cargo build --bin hue`. Run th
 npm ci
 npm test
 npx --yes @vscode/vsce@4.1.1 package --no-dependencies --allow-missing-repository --skip-license
-code --install-extension hue-language-0.5.2.vsix
+code --install-extension hue-language-0.5.3.vsix
 ```
 
 For parsed colors, use a Hue compiler with the `highlight` command. The extension checks `hue.compilerPath`, the packaged `bin/hue.exe` or `bin/hue`, and the system PATH in that order. For a Windows x64 VSIX with the compiler included, stage `hue.exe` in `bin/` before packaging with `--target win32-x64`.

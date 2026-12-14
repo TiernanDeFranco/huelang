@@ -28,3 +28,5 @@ generic wrapper needs a staged branch of its own to defer checking until
 concrete arguments arrive. Contracts on the signature are checked in their
 ordinary scope, not staged per type. `#match` accepts scalar/type comparisons
 with a required final wildcard, not arbitrary type destructuring.
+
+See [programmable compilation](../../docs/PROGRAMMABLE_COMPILATION.md) for the compiler event interface and build-driver roadmap.
