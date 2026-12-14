@@ -11,6 +11,7 @@ use crate::{
 };
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
@@ -26,6 +27,7 @@ mod owned_string;
 mod range;
 mod resources;
 mod staged_control;
+mod staged_generics;
 mod statics;
 mod variant_dispatch;
 mod variant_methods;
@@ -152,7 +154,7 @@ struct CachedCall {
 }
 
 pub fn lower(project: &Project) -> (Vec<Signature>, Vec<Function>, Vec<Diagnostic>) {
-    let (signatures, functions, diagnostics, _) =
+    let (signatures, functions, diagnostics, _, _) =
         lower_cached(project, &mut TypeCache::default(), false);
     (
         signatures,
@@ -182,7 +184,13 @@ pub(crate) fn lower_cached(
     project: &Project,
     cache: &mut TypeCache,
     retain: bool,
-) -> (Vec<Signature>, Vec<Arc<Function>>, Vec<Diagnostic>, usize) {
+) -> (
+    Vec<Signature>,
+    Vec<Arc<Function>>,
+    Vec<Diagnostic>,
+    usize,
+    staged_generics::Metadata,
+) {
     if cache.c_abi != project.c_abi {
         *cache = TypeCache {
             c_abi: project.c_abi,
@@ -502,15 +510,18 @@ pub(crate) fn lower_cached(
         signature.permission_frame = permission_frame;
     }
     validate_c_handles(&signatures, &mut errors);
+    let specializations = RefCell::new(staged_generics::Instances::new(project));
+    let staged_templates = specializations.borrow().templates.clone();
     let mut hits = 0;
     cache.bodies.retain(|id, _| *id < project.functions.len());
     let signatures_valid = errors.is_empty();
-    let functions: Vec<_> = project
+    let mut functions: Vec<_> = project
         .functions
         .iter()
         .enumerate()
         .map(|(id, entry)| {
             if signatures_valid
+                && !staged_templates.contains(&id)
                 && let Some(body) = cache.bodies.get(&id)
                 && body.ast == entry.function
                 && body.module_allocator == project.module_allocator_mode(entry.module)
@@ -555,7 +566,8 @@ pub(crate) fn lower_cached(
                             && records.get(*record) == Some(ty)
                     })
                 && body.callees.iter().all(|call| {
-                    call.path.lookup(project, &signatures, id) == Some(call.id)
+                    !staged_templates.contains(&call.id)
+                        && call.path.lookup(project, &signatures, id) == Some(call.id)
                         && signatures[call.id].type_params == call.type_params
                         && signatures[call.id].foreign == call.foreign
                         && signatures[call.id].ret == call.result
@@ -572,37 +584,11 @@ pub(crate) fn lower_cached(
             }
             let errors_before = errors.len();
             let mut cx = Lower::new(project, &signatures, &records, id, &mut errors);
-            if let Some(cost) = entry.function.cost.as_deref() {
-                cx.iteration_cost =
-                    resources::IterationCost::start(cost, &signatures[id].params, cx.errors);
-            }
-            let ret = signatures[id].ret.clone();
-            cx.enter();
-            if entry.function.foreign.is_some() {
+            cx.specializations = Some(&specializations);
+            if staged_templates.contains(&id) {
                 cx.end(T::Unreachable);
             } else {
-                cx.statements(&entry.function.body);
-            }
-            if cx.current.is_some() {
-                let span = entry.function.body.span;
-                let value = if let Some(tail) = &entry.function.body.tail {
-                    cx.value(tail, Some(&ret))
-                } else {
-                    if ret != Type::Unit && ret != Type::Error {
-                        cx.error(
-                            "HUE-T009",
-                            "function can finish without returning a value",
-                            span,
-                        );
-                    }
-                    ex(K::Unit, Type::Unit, span)
-                };
-                cx.return_value(value, span);
-            } else if let Some(tail) = &entry.function.body.tail {
-                cx.in_unreachable(|cx| {
-                    let value = cx.value(tail, Some(&ret));
-                    cx.emit(I::Eval(value), tail.span);
-                });
+                cx.lower_body(&entry.function);
             }
             let callees = || {
                 cx.callees
@@ -657,6 +643,9 @@ pub(crate) fn lower_cached(
                 && cx.errors.len() == errors_before
                 && !used_proof_call
                 && !cx.used_variant_dispatch
+                // Worklist IDs are local to this check, not stable cache keys.
+                && !cx.used_staged_specialization
+                && !staged_templates.contains(&id)
             {
                 cache.bodies.insert(
                     id,
@@ -680,6 +669,14 @@ pub(crate) fn lower_cached(
             function
         })
         .collect();
+    let metadata = staged_generics::lower_instances(
+        project,
+        &records,
+        &specializations,
+        &mut signatures,
+        &mut functions,
+        &mut errors,
+    );
     if has_mutable_statics
         && let Some(entry) = signatures
             .iter()
@@ -703,7 +700,7 @@ pub(crate) fn lower_cached(
     } else {
         functions
     };
-    (signatures, functions, errors, hits)
+    (signatures, functions, errors, hits, metadata)
 }
 
 pub(crate) fn record_types(project: &Project, errors: &mut Vec<Diagnostic>) -> Vec<Type> {
@@ -2332,6 +2329,7 @@ fn element(ty: &Type) -> Option<&Type> {
 #[derive(Default)]
 struct Scope {
     stage_indices: HashMap<String, u64>,
+    stage_fields: HashMap<String, staged_control::Field>,
     names: HashMap<String, usize>,
     locals: Vec<usize>,
     restore_allocator: ir::AllocatorMode,
@@ -2349,6 +2347,9 @@ struct Lower<'a> {
     record_types: &'a [Type],
     errors: &'a mut Vec<Diagnostic>,
     id: usize,
+    active_signature: Option<Signature>,
+    type_arguments: Vec<Type>,
+    specializations: Option<&'a RefCell<staged_generics::Instances>>,
     locals: Vec<Local>,
     blocks: Vec<ir::Block>,
     scopes: Vec<Scope>,
@@ -2365,6 +2366,7 @@ struct Lower<'a> {
     proof_module: Option<usize>,
     used_proof_call: bool,
     used_variant_dispatch: bool,
+    used_staged_specialization: bool,
     scoped_callees: Vec<(CallPath, usize)>,
     proof_binders: Vec<(String, usize, Type)>,
     staged_block: bool,
@@ -2442,6 +2444,9 @@ impl<'a> Lower<'a> {
             record_types,
             errors,
             id,
+            active_signature: None,
+            type_arguments: Vec::new(),
+            specializations: None,
             locals,
             blocks: Vec::new(),
             scopes: vec![Scope::default()],
@@ -2463,6 +2468,7 @@ impl<'a> Lower<'a> {
             proof_module: None,
             used_proof_call: false,
             used_variant_dispatch: false,
+            used_staged_specialization: false,
             scoped_callees: Vec::new(),
             proof_binders: Vec::new(),
             staged_block: false,
@@ -2489,6 +2495,68 @@ impl<'a> Lower<'a> {
             cx.scopes[0].locals.push(param);
         }
         cx
+    }
+
+    fn current_signature(&self) -> &Signature {
+        self.active_signature
+            .as_ref()
+            .unwrap_or(&self.signatures[self.id])
+    }
+
+    fn type_in_body(&mut self, ty: &ast::Type, module: usize) -> Type {
+        let resolved = resolved_type(
+            ty,
+            self.errors,
+            self.project,
+            module,
+            self.record_types,
+            &self.project.functions[self.id].function.generics,
+            &mut self.type_refs,
+        );
+        if self.type_arguments.is_empty() {
+            resolved
+        } else {
+            generics::substitute(&resolved, &|index| self.type_arguments.get(index).cloned())
+                .unwrap_or(Type::Error)
+        }
+    }
+
+    fn lower_body(&mut self, function: &ast::Function) {
+        if let Some(cost) = function.cost.as_deref() {
+            self.iteration_cost = resources::IterationCost::start(
+                cost,
+                &self.current_signature().params.clone(),
+                self.errors,
+            );
+        }
+        let ret = self.current_signature().ret.clone();
+        self.enter();
+        if function.foreign.is_some() {
+            self.end(T::Unreachable);
+        } else {
+            self.statements(&function.body);
+        }
+        if self.current.is_some() {
+            let span = function.body.span;
+            let value = if let Some(tail) = &function.body.tail {
+                self.value(tail, Some(&ret))
+            } else {
+                if ret != Type::Unit && ret != Type::Error {
+                    self.error(
+                        "HUE-T009",
+                        "function can finish without returning a value",
+                        span,
+                    );
+                }
+                ex(K::Unit, Type::Unit, span)
+            };
+            self.return_value(value, span);
+        } else if let Some(tail) = &function.body.tail {
+            self.in_unreachable(|cx| {
+                let value = cx.value(tail, Some(&ret));
+                cx.emit(I::Eval(value), tail.span);
+            });
+        }
     }
 
     fn error(&mut self, code: &str, message: impl Into<String>, span: Span) {
@@ -2704,17 +2772,9 @@ impl<'a> Lower<'a> {
                 unreachable!("block allocator is handled before lowering statements")
             }
             S::LetDestructure { pattern, ty, init } => {
-                let declared = ty.as_ref().map(|ty| {
-                    resolved_type(
-                        ty,
-                        self.errors,
-                        self.project,
-                        self.proof_scope_module(),
-                        self.record_types,
-                        &self.project.functions[self.id].function.generics,
-                        &mut self.type_refs,
-                    )
-                });
+                let declared = ty
+                    .as_ref()
+                    .map(|ty| self.type_in_body(ty, self.proof_scope_module()));
                 let value = self.value(init, declared.as_ref());
                 self.let_product(pattern, value, stmt.span);
             }
@@ -2725,15 +2785,7 @@ impl<'a> Lower<'a> {
                 init,
             } => {
                 let declared = ty.as_ref().map(|ty| {
-                    let resolved = resolved_type(
-                        ty,
-                        self.errors,
-                        self.project,
-                        self.project.functions[self.id].module,
-                        self.record_types,
-                        &self.project.functions[self.id].function.generics,
-                        &mut self.type_refs,
-                    );
+                    let resolved = self.type_in_body(ty, self.project.functions[self.id].module);
                     substitute_bound_receiver(resolved, self.bound_receiver())
                 });
                 if let Some(Type::DataArray(item, capacity)) = declared.as_ref() {
@@ -2813,7 +2865,7 @@ impl<'a> Lower<'a> {
                 );
             }
             S::Return(value) => {
-                let ret = self.signatures[self.id].ret.clone();
+                let ret = self.current_signature().ret.clone();
                 let value = if let Some(value) = value {
                     self.value(value, Some(&ret))
                 } else {
@@ -2833,6 +2885,7 @@ impl<'a> Lower<'a> {
                 invariants,
                 body,
             } => self.for_loop(binding, iterable, invariants, body),
+            S::ForFields { name, source, body } => self.staged_fields(name, source, body),
             S::ForRange {
                 staged: true,
                 name,
@@ -3951,13 +4004,20 @@ impl<'a> Lower<'a> {
             E::Path(path) => {
                 if let Some(value) = self.stage_index(path) {
                     ex(K::Int(u128::from(value)), Type::USIZE, e.span)
+                } else if self.stage_field(path).is_some() {
+                    self.error(
+                        "HUE-C002",
+                        "a reflected field exists only at compile time; use field.get(value)",
+                        e.span,
+                    );
+                    error_expr(e.span)
                 } else if let Some(id) = self.path_local(path) {
                     if id == usize::MAX {
                         ex(
                             K::Local(id),
                             self.result_override
                                 .as_ref()
-                                .unwrap_or(&self.signatures[self.id].ret)
+                                .unwrap_or(&self.current_signature().ret)
                                 .clone(),
                             e.span,
                         )
@@ -4168,17 +4228,15 @@ impl<'a> Lower<'a> {
 
     fn layout_query(&mut self, query: &ast::LayoutQuery, ty: &ast::Type, span: Span) -> Expr {
         let module = self.proof_scope_module();
-        let ty = resolved_type(
-            ty,
-            self.errors,
-            self.project,
-            module,
-            self.record_types,
-            &self.project.functions[self.id].function.generics,
-            &mut self.type_refs,
-        );
+        let ty = self.type_in_body(ty, module);
         if ty == Type::Error {
             return error_expr(span);
+        }
+        if matches!(query, ast::LayoutQuery::FieldCount) {
+            return match self.reflected_record(&ty, span) {
+                Some(fields) => ex(K::Int(fields.fields.len() as u128), Type::USIZE, span),
+                None => error_expr(span),
+            };
         }
         // Compiler-owned representations do not expose a source-level layout.
         let Some(layout) = crate::layout::value(&ty)
@@ -4196,6 +4254,7 @@ impl<'a> Lower<'a> {
         let value = match query {
             ast::LayoutQuery::Size => layout.size,
             ast::LayoutQuery::Align => layout.align,
+            ast::LayoutQuery::FieldCount => unreachable!("handled before native layout"),
             ast::LayoutQuery::Offset(name, field_span) => {
                 let Type::Record(record) = &ty else {
                     self.error("HUE-T044", "offset_of requires a record type", span);
@@ -4700,7 +4759,7 @@ impl<'a> Lower<'a> {
                     if id == usize::MAX {
                         self.result_override
                             .as_ref()
-                            .unwrap_or(&self.signatures[self.id].ret)
+                            .unwrap_or(&self.current_signature().ret)
                             .clone()
                     } else if id >= self.locals.len() {
                         self.proof_binder_type(id).clone()
@@ -5677,11 +5736,36 @@ impl<'a> Lower<'a> {
         };
         let result = generics::substitute(&signature.ret, &|index| types.get(index).cloned())
             .expect("checked type arguments");
-        ex(
-            K::Call(id, lowered, signature.allocation, types),
-            result,
-            span,
-        )
+        let allocation = signature.allocation;
+        if let Some(instances) = self.specializations
+            && instances.borrow().templates.contains(&id)
+        {
+            if !types
+                .iter()
+                .all(|ty| generics::substitute(ty, &|_| None).is_some())
+            {
+                self.error("HUE-C002", "a staged generic call needs concrete type arguments; a generic caller can itself use a staged branch", span);
+                return error_expr(span);
+            }
+            self.used_staged_specialization = true;
+            let target = instances.borrow_mut().request(id, types, span);
+            return match target {
+                Some(target) => ex(
+                    K::Call(target, lowered, allocation, Vec::new()),
+                    result,
+                    span,
+                ),
+                None => {
+                    self.error(
+                        "HUE-C002",
+                        "staged generic specialization exceeds the project instance limit",
+                        span,
+                    );
+                    error_expr(span)
+                }
+            };
+        }
+        ex(K::Call(id, lowered, allocation, types), result, span)
     }
 
     fn indirect_call(
@@ -5775,6 +5859,11 @@ impl<'a> Lower<'a> {
         span: Span,
         allow_temporary: bool,
     ) -> Expr {
+        if let E::Path(path) = &receiver.kind
+            && let Some(field) = self.stage_field(path).cloned()
+        {
+            return self.staged_projection(field, name, args, marker, span);
+        }
         let value = self.expression(receiver, None);
         if let Some(inner) = self.exact_option_inner(&value, name, args, marker, span) {
             return inner;

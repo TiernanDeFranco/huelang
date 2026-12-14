@@ -1520,6 +1520,8 @@ fn run_target(
                     "REJECTED"
                 } else if result.functions[id].signature.foreign.is_some() {
                     "FOREIGN DECLARATION"
+                } else if result.summaries[id].status == hue::VerificationStatus::Declared {
+                    "DEFERRED GENERIC BODY"
                 } else if result.functions[id]
                     .signature
                     .ffi

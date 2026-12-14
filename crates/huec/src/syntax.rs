@@ -1166,6 +1166,11 @@ pub enum StmtKind {
         invariants: Vec<Expr>,
         body: Block,
     },
+    ForFields {
+        name: String,
+        source: Expr,
+        body: Block,
+    },
     ForRange {
         staged: bool,
         name: String,
@@ -1223,6 +1228,7 @@ pub enum ExprKind {
     Path(Vec<String>),
     TraitMethodPath(TraitMethodPath),
     Layout(LayoutQuery, Box<Type>),
+    FieldsOf(Box<Type>),
     Unit,
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
@@ -1265,6 +1271,7 @@ pub enum ExprKind {
 pub enum LayoutQuery {
     Size,
     Align,
+    FieldCount,
     Offset(String, Span),
 }
 
@@ -1774,6 +1781,7 @@ impl Parser<'_> {
         let query = match name {
             "size_of" => LayoutQuery::Size,
             "align_of" => LayoutQuery::Align,
+            "field_count" => LayoutQuery::FieldCount,
             _ => {
                 let field = self.peek().span;
                 LayoutQuery::Offset(self.name()?, field)
@@ -4067,7 +4075,7 @@ impl Parser<'_> {
                     invariants.push(self.directive()?.argument);
                 }
                 if self.eat(For) {
-                    let kind = self.for_kind(invariants)?;
+                    let kind = self.for_kind(invariants, false)?;
                     return Ok(Stmt {
                         kind,
                         span: self.finish(start),
@@ -4131,36 +4139,7 @@ impl Parser<'_> {
         if self.at(Hash) && self.next(1) == Some(For) {
             self.bump();
             self.bump_as(HighlightKind::Keyword);
-            let kind = match self.for_kind(Vec::new())? {
-                StmtKind::ForRange {
-                    name,
-                    start,
-                    end,
-                    invariants,
-                    body,
-                    ..
-                } => {
-                    if !invariants.is_empty() {
-                        self.error(
-                            start.span,
-                            "Compile-time ranges do not take loop invariants",
-                        );
-                        return Err(());
-                    }
-                    StmtKind::ForRange {
-                        staged: true,
-                        name,
-                        start,
-                        end,
-                        invariants,
-                        body,
-                    }
-                }
-                _ => {
-                    self.error(start, "Compile-time for needs a start..end range");
-                    return Err(());
-                }
-            };
+            let kind = self.for_kind(Vec::new(), true)?;
             return Ok(Stmt {
                 kind,
                 span: self.finish(start),
@@ -4269,7 +4248,7 @@ impl Parser<'_> {
                 let body = self.block()?;
                 StmtKind::Loop { invariants, body }
             }
-            For => self.for_kind(Vec::new())?,
+            For => self.for_kind(Vec::new(), false)?,
             _ => unreachable!("only statement starters are dispatched here"),
         };
         Ok(Stmt {
@@ -4278,7 +4257,7 @@ impl Parser<'_> {
         })
     }
 
-    fn for_kind(&mut self, mut invariants: Vec<Expr>) -> Parse<StmtKind> {
+    fn for_kind(&mut self, mut invariants: Vec<Expr>, staged: bool) -> Parse<StmtKind> {
         use TokenKind::*;
         let binding_span = self.peek().span;
         let binding = if self.at(LParen)
@@ -4289,6 +4268,27 @@ impl Parser<'_> {
             ForBinding::Name(self.name_as(HighlightKind::Variable)?)
         };
         self.expect(TokenKind::In, "`in` after for binding")?;
+        if staged
+            && self.at(Ident)
+            && self.next(1) == Some(LBracket)
+            && &self.text[self.peek().span.start..self.peek().span.end] == "fields_of"
+        {
+            let ForBinding::Name(name) = binding else {
+                self.error(binding_span, "A reflected field loop binds one name");
+                return Err(());
+            };
+            let at = self.bump_as(HighlightKind::Function).span;
+            self.bump();
+            let ty = self.ty()?;
+            self.expect(RBracket, "closing bracket after reflected type")?;
+            let source = Expr {
+                span: self.finish(at),
+                kind: ExprKind::FieldsOf(Box::new(ty)),
+            };
+            let body = self.block()?;
+            self.highlight_local(&name, body.span);
+            return Ok(StmtKind::ForFields { name, source, body });
+        }
         let first = self.expr(0)?;
         let end = if self.eat(TokenKind::DotDot) {
             Some(self.expr(0)?)
@@ -4297,6 +4297,13 @@ impl Parser<'_> {
         };
         let binding_scope = self.peek().span;
         invariants.extend(self.invariants()?);
+        if staged && (end.is_none() || !invariants.is_empty()) {
+            self.error(
+                binding_span,
+                "#for needs start..end or fields_of[Type], with no loop invariant",
+            );
+            return Err(());
+        }
         let body = self.block()?;
         let scope = if end.is_some() {
             binding_scope.join(body.span)
@@ -4317,7 +4324,7 @@ impl Parser<'_> {
                 return Err(());
             };
             StmtKind::ForRange {
-                staged: false,
+                staged,
                 name,
                 start: first,
                 end,
@@ -4683,6 +4690,68 @@ impl Parser<'_> {
         })
     }
 
+    fn staged_match(&mut self) -> Parse<ExprKind> {
+        use TokenKind::*;
+        let start = self.bump_as(HighlightKind::Keyword).span;
+        let subject = self.expr(0)?;
+        self.expect(LBrace, "opening brace after #match subject")?;
+        let mut cases = Vec::new();
+        let mut fallback = Option::None;
+        while !self.at(RBrace) && !self.at(Eof) {
+            if cases.len() == 64 {
+                self.error(start, "#match supports at most 64 tested cases");
+                return Err(());
+            }
+            if self.at(Ident) && &self.text[self.peek().span.start..self.peek().span.end] == "_" {
+                self.bump();
+                self.expect(FatArrow, "arrow after the wildcard case")?;
+                fallback = Some(self.expr(0)?);
+                self.eat(Comma);
+                break;
+            }
+            let pattern = self.expr(0)?;
+            self.expect(FatArrow, "arrow after the #match case")?;
+            let value = self.expr(0)?;
+            cases.push((pattern, value));
+            self.expect(Comma, "comma between #match cases")?;
+        }
+        self.expect(RBrace, "closing brace after #match cases")?;
+        if cases.is_empty() || fallback.is_none() {
+            self.error(
+                start,
+                "#match needs at least one tested case and a final wildcard",
+            );
+            return Err(());
+        }
+        let mut otherwise = fallback.unwrap();
+        for (pattern, value) in cases.into_iter().rev() {
+            let at = pattern.span.join(value.span);
+            let condition = Box::new(Expr {
+                span: pattern.span,
+                kind: ExprKind::Binary(BinOp::Eq, Box::new(subject.clone()), Box::new(pattern)),
+            });
+            let then_block = if let ExprKind::Block(block) = value.kind {
+                block
+            } else {
+                Block {
+                    stmts: Vec::new(),
+                    span: value.span,
+                    tail: Some(Box::new(value)),
+                }
+            };
+            otherwise = Expr {
+                span: at,
+                kind: ExprKind::If {
+                    staged: true,
+                    condition,
+                    then_block,
+                    else_expr: Some(Box::new(otherwise)),
+                },
+            };
+        }
+        Ok(otherwise.kind)
+    }
+
     fn prefix(&mut self) -> Parse<Expr> {
         use TokenKind::*;
         let start = self.peek().span;
@@ -4695,6 +4764,8 @@ impl Parser<'_> {
                 self.bump();
                 if self.at(If) {
                     self.if_kind(true)?
+                } else if self.at(Match) {
+                    self.staged_match()?
                 } else if self.at(LBrace) {
                     ExprKind::ComptimeBlock(self.block()?)
                 } else if self.stage_path_starts() {
@@ -4761,7 +4832,7 @@ impl Parser<'_> {
                 // A block header never starts with a named field and a colon.
                 // Keep ordinary `if value { ... }` and `while value { ... }` unambiguous.
                 if self.eat(PathSep) {
-                    if matches!(path.as_slice(), [name] if matches!(name.as_str(), "size_of" | "align_of" | "offset_of"))
+                    if matches!(path.as_slice(), [name] if matches!(name.as_str(), "size_of" | "align_of" | "offset_of" | "field_count"))
                     {
                         self.mark(name_span, HighlightKind::Function);
                         self.layout_query(&path[0])?

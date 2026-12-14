@@ -1,0 +1,60 @@
+struct Point { x: i32, y: i32 }
+struct Flags { on: bool, hot: bool, dirty: bool }
+
+fn choose<T: Copy, B: Copy>(value: T, flag: B) -> T {
+    #if T == i32 && B == bool {
+        let same: T = value;
+        if flag { 0 } else { same }
+    } #else {
+        value
+    }
+}
+
+fn type_code<T: Copy>(value: T) -> i32 {
+    #match T {
+        i32  => 32,
+        bool => 1,
+        _    => 0,
+    }
+}
+
+fn fields_equal<T: Copy>(a: &T, b: &T) -> bool {
+    #for field in fields_of[T] {
+        if field.get(a) != field.get(b) { return false; }
+    }
+    true
+}
+
+fn write_pair<T: Copy>(value: T, dst: &mut [i32])
+    req: [dst.len() == 2]
+{
+    #assert[field_count::<T>() == 2];
+    let mut slot: usize = 0;
+    #for field in fields_of[T] {
+        dst[slot] = field.get(value);
+        slot += 1;
+    }
+}
+
+fn main() -> i32 {
+    let number: i32 = 42;
+    let other: u32 = 17;
+    let not_a_flag: i32 = 1;
+    if choose(number, true) != 0 { return 1; }
+    if choose(number, false) != 42 { return 2; }
+    if choose(other, true) != 17 { return 3; }
+    if choose(number, not_a_flag) != 42 { return 4; }
+    if type_code(number) != 32 || type_code(true) != 1 || type_code(other) != 0 { return 5; }
+
+    let first = Point { x: 13, y: 29 };
+    let different = Point { x: 13, y: 30 };
+    if !fields_equal(&first, &first) || fields_equal(&first, &different) { return 6; }
+    let lights = Flags { on: true, hot: false, dirty: true };
+    let changed = Flags { on: true, hot: false, dirty: false };
+    if !fields_equal(&lights, &lights) || fields_equal(&lights, &changed) { return 7; }
+
+    let mut output = [0, 0];
+    write_pair(first, &mut output);
+    if output[0] != 13 || output[1] != 29 { return 8; }
+    0
+}

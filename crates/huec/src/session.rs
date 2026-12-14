@@ -393,7 +393,7 @@ impl Session {
             self.packages = packages.cloned();
         }
         let mut sources = Sources::default();
-        let (project, mut diagnostics) = resolve::load_cached_with_externs(
+        let (mut project, mut diagnostics) = resolve::load_cached_with_externs(
             path,
             &mut sources,
             (!self.one_shot).then_some(&mut self.parsed),
@@ -420,19 +420,27 @@ impl Session {
         let mut type_cache = CacheStats::default();
         if diagnostics.is_empty() {
             let start = Instant::now();
-            let (signatures, lowered, errors, hits) =
+            let (signatures, lowered, errors, hits, staged) =
                 sema::lower_cached(&project, &mut self.typed, !self.one_shot);
             type_cache = CacheStats {
                 hits,
                 misses: lowered.len() - hits,
             };
             functions = lowered;
+            project.functions.extend(staged.entries);
             diagnostics.extend(errors);
 
             if diagnostics.is_empty() {
                 timings.types = start.elapsed();
                 let start = Instant::now();
-                verification = self.verify(&functions, signatures, settings, &project, &sources);
+                verification = self.verify(
+                    &functions,
+                    signatures,
+                    settings,
+                    &project,
+                    &sources,
+                    &staged.templates,
+                );
                 for (function, requirements) in functions.iter_mut().zip(&verification.requirements)
                 {
                     if !requirements.is_empty() {
@@ -589,6 +597,7 @@ impl Session {
         settings: Settings,
         project: &Project,
         sources: &Sources,
+        deferred: &BTreeSet<usize>,
     ) -> ProjectVerification {
         let setup = Instant::now();
         let heap = Arc::new(HeapConfiguration {
@@ -666,6 +675,11 @@ impl Session {
             let mut misses = Vec::new();
             let mut imported = Vec::new();
             for &id in layer.iter().flatten() {
+                if deferred.contains(&id) {
+                    reports[id] = Some(Arc::new(verify::Report::default()));
+                    self.cache.remove(&id);
+                    continue;
+                }
                 let function = &functions[id];
                 let fingerprint = fingerprint_configuration
                     .as_ref()
@@ -801,6 +815,13 @@ impl Session {
             for group in layer {
                 summaries.complete_group(group, functions, &mut reports);
                 for &id in group {
+                    if deferred.contains(&id) {
+                        summaries.completed[id]
+                            .as_mut()
+                            .expect("template summary")
+                            .status = VerificationStatus::Declared;
+                        continue;
+                    }
                     trusted_callees[id] =
                         summaries.completed[id].expect("completed summary").status
                             == VerificationStatus::Verified;

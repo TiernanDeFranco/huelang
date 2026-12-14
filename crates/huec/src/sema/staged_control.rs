@@ -36,15 +36,9 @@ impl Lower<'_> {
             return;
         };
         for index in start..end {
-            if self.expansion_budget == 0 {
-                self.error(
-                    "HUE-C002",
-                    "compile-time range expansion exceeds 1024 iterations in this function",
-                    body.span,
-                );
+            if !self.spend_stage_iteration(body.span) {
                 return;
             }
-            self.expansion_budget -= 1;
             self.enter();
             self.scopes
                 .last_mut()
@@ -81,7 +75,7 @@ impl Lower<'_> {
             return None;
         }
         for scope in self.scopes.iter().rev() {
-            if scope.names.contains_key(name) {
+            if scope.names.contains_key(name) || scope.stage_fields.contains_key(name) {
                 return None;
             }
             if let Some(index) = scope.stage_indices.get(name) {
@@ -151,6 +145,11 @@ impl Lower<'_> {
                 Int(_) => None,
             },
             E::Binary(op, a, b) => {
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && let Some(equal) = self.stage_type_comparison(a, b)
+                {
+                    return Some(Bool(if *op == BinOp::Eq { equal } else { !equal }));
+                }
                 let a = self.stage_scalar(a)?;
                 match (op, a) {
                     (BinOp::And, Bool(false)) => return Some(Bool(false)),
@@ -172,5 +171,155 @@ impl Lower<'_> {
             }
             _ => None,
         }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Field {
+    owner: Type,
+    name: String,
+}
+
+impl Lower<'_> {
+    pub(super) fn staged_fields(&mut self, binder: &str, source: &ast::Expr, body: &ast::Block) {
+        let E::FieldsOf(ty) = &source.kind else {
+            unreachable!("reflected loop source")
+        };
+        let owner = self.type_in_body(ty, self.proof_scope_module());
+        let Some(record) = self.reflected_record(&owner, source.span) else {
+            return;
+        };
+        for field in &record.fields {
+            if !self.spend_stage_iteration(body.span) {
+                return;
+            }
+            let field = Field {
+                owner: owner.clone(),
+                name: field.name.clone(),
+            };
+            self.enter();
+            self.scopes
+                .last_mut()
+                .unwrap()
+                .stage_fields
+                .insert(binder.into(), field);
+            if self.current.is_some() {
+                self.body(body);
+            } else {
+                self.in_unreachable(|cx| cx.body(body));
+            }
+            self.leave(body.span);
+        }
+    }
+
+    pub(super) fn reflected_record(
+        &mut self,
+        owner: &Type,
+        span: super::Span,
+    ) -> Option<Arc<ir::Record>> {
+        let Type::Record(record) = owner else {
+            if *owner != Type::Error {
+                self.error("HUE-C002", "fields_of needs a concrete record type", span);
+            }
+            return None;
+        };
+        if record.tuple || record.enum_variant.is_some() || record.enum_payloads.is_some() {
+            self.error(
+                "HUE-C002",
+                "fields_of currently supports named structs",
+                span,
+            );
+            return None;
+        }
+        let scope = self.proof_scope_module();
+        for field in &record.fields {
+            if !self.project.visible(scope, record.module, field.visibility) {
+                self.error(
+                    "HUE-C002",
+                    format!(
+                        "fields_of cannot enumerate inaccessible field '{}'",
+                        field.name
+                    ),
+                    span,
+                );
+                return None;
+            }
+        }
+        Some(Arc::clone(record))
+    }
+
+    pub(super) fn stage_field(&self, path: &[String]) -> Option<&Field> {
+        let [name] = path else { return None };
+        if !self.proof_frames.is_empty()
+            || self
+                .proof_binders
+                .iter()
+                .any(|(binder, _, _)| binder == name)
+        {
+            return None;
+        }
+        for scope in self.scopes.iter().rev() {
+            if scope.names.contains_key(name) || scope.stage_indices.contains_key(name) {
+                return None;
+            }
+            if let Some(field) = scope.stage_fields.get(name) {
+                return Some(field);
+            }
+        }
+        None
+    }
+
+    pub(super) fn staged_projection(
+        &mut self,
+        field: Field,
+        name: &str,
+        args: &[ast::Expr],
+        marker: ast::AllocationEffect,
+        span: super::Span,
+    ) -> super::Expr {
+        let [base] = args else {
+            self.error(
+                "HUE-C002",
+                "a reflected field needs field.get(record)",
+                span,
+            );
+            return super::error_expr(span);
+        };
+        if name != "get" || marker != ast::AllocationEffect::Free {
+            self.error(
+                "HUE-C002",
+                "use field.get(record) to project a reflected field",
+                span,
+            );
+            return super::error_expr(span);
+        }
+        let projection = self.field(base, &field.name, span, span);
+        if let K::Field(base, _) = &projection.kind
+            && base.ty != field.owner
+        {
+            self.error(
+                "HUE-C002",
+                format!(
+                    "reflected field belongs to {}, not {}",
+                    field.owner, base.ty
+                ),
+                span,
+            );
+            return super::error_expr(span);
+        }
+        projection
+    }
+
+    fn spend_stage_iteration(&mut self, span: super::Span) -> bool {
+        if self.expansion_budget == 0 {
+            self.error(
+                "HUE-C002",
+                "compile-time expansion exceeds 1024 iterations in this function",
+                span,
+            );
+            return false;
+        }
+        self.expansion_budget -= 1;
+        true
     }
 }

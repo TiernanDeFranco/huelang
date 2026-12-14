@@ -371,6 +371,12 @@ impl Expander<'_> {
                     self.block(body);
                     self.scopes.pop();
                 }
+                S::ForFields { name, source, body } => {
+                    self.expression(source);
+                    self.scopes.push(HashSet::from([name.clone()]));
+                    self.block(body);
+                    self.scopes.pop();
+                }
                 S::ForRange {
                     name,
                     start,
@@ -531,6 +537,7 @@ impl Expander<'_> {
             | E::TraitMethodPath(_)
             | E::RepeatLocal(..)
             | E::Layout(..)
+            | E::FieldsOf(..)
             | E::Unit
             | E::Error => {}
         }

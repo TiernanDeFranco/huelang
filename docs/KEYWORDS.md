@@ -65,9 +65,11 @@ Reserved words have a meaning throughout Hue. Contextual words such as `pub`, `r
 ## Compile-time control
 
 `#if condition { ... } #else { ... }` chooses a body before type checking.
-`#for index in start..end { ... }` emits one copy of the body per compile-time
-index. The resulting code is checked normally. See the
-[runnable generic example](../examples/staged_generics/) for supported inputs
+`#match value { case => expression, _ => fallback }` selects a scalar or
+type case. `#for index in start..end { ... }` emits one copy of the body per
+compile-time index. `#for field in fields_of[T]` uses a concrete struct's
+fields. The resulting code is checked normally. See the
+[runnable generic examples](../examples/typed_staging/) for supported inputs
 and the current limits.
 
 ## Proof words

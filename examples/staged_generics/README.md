@@ -21,5 +21,5 @@ half-open, has a function-wide expansion limit, and cannot use loop
 invariants. The generated code is still checked normally: asking for
 four reads from a three-element slice fails at compile time.
 
-Type comparisons such as `#if T == i32` in standalone generic functions,
-`#match`, and `#for` over reflected fields are not implemented yet.
+For standalone type specialization, `#match`, and reflected field loops,
+see the [typed staging example](../typed_staging/).

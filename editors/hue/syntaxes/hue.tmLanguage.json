@@ -244,7 +244,7 @@
           }
         },
         {
-          "match": "(#)\\s*(if|else|for)\\b",
+          "match": "(#)\\s*(if|else|for|match)\\b",
           "captures": {
             "1": {
               "name": "punctuation.definition.annotation.hue"

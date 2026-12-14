@@ -840,6 +840,10 @@ fn visit_block(block: &mut Block, visit: &mut impl FnMut(Node<'_>)) {
                 }
                 visit_block(body, visit);
             }
+            S::ForFields { source, body, .. } => {
+                visit_expr(source, visit);
+                visit_block(body, visit);
+            }
             S::ForRange {
                 start,
                 end,
@@ -870,7 +874,7 @@ fn visit_expr(expr: &mut Expr, visit: &mut impl FnMut(Node<'_>)) {
                 visit_type(arg, visit);
             }
         }
-        E::Layout(_, ty) => visit_type(ty, visit),
+        E::Layout(_, ty) | E::FieldsOf(ty) => visit_type(ty, visit),
         E::Block(block) | E::ComptimeBlock(block) => {
             visit_block(block, visit);
         }

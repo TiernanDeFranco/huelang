@@ -40,7 +40,7 @@ grammar.repository.names.patterns.find(rule => rule.name === 'support.function.p
 
 // These stage operators are not bracket directives.
 const stagedControl = {
-  match: '(#)\\s*(if|else|for)\\b',
+  match: '(#)\\s*(if|else|for|match)\\b',
   captures: {
     1: { name: 'punctuation.definition.annotation.hue' },
     2: { name: 'entity.name.type.directive.hue' },
@@ -50,8 +50,9 @@ const directives = wordPattern([...wordsIn('Compiler directives'), 'assert', 'as
 grammar.repository.directives.patterns[0].match = `(\\[)\\s*(#)\\s*(${directives})(?=\\s*:)`;
 
 grammar.repository.directives.patterns[1].match = `(#)\\s*(${directives})\\s*(\\[)`;
-const controlRule = grammar.repository.directives.patterns.findIndex(rule => rule.match === stagedControl.match);
+const controlRule = grammar.repository.directives.patterns.findIndex(rule => rule.match === stagedControl.match || rule.match === stagedControl.match.replace("|match", ""));
 if (controlRule < 0) grammar.repository.directives.patterns.push(stagedControl);
+else grammar.repository.directives.patterns[controlRule] = stagedControl;
 
 const generated = `${JSON.stringify(grammar, null, 2)}\n`;
 if (process.argv.includes('--check')) {
