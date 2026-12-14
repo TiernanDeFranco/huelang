@@ -317,7 +317,7 @@ The inferred-requirements sample now skips five more proofs on restart. Disk-cac
 | 256 distinct implementations | Baseline | 18.766 / 22.310 | 3.105 / 3.299 | 0.448 / 0.495 |
 | 256 distinct implementations | Updated | 19.121 / 20.797 | 3.383 / 3.576 | 0.447 / 0.495 |
 
-The scaled workload added 0.277 ms to median resolution and 0.355 ms to median CLI wall time. The five-package diamond added 0.010 ms to median resolution. Conflict checks finished in resolution, before proof checking. These are measurements of the full resolution phase on these workloads. Use `benchmarks/coherence.py` to reproduce them.
+The scaled workload added 0.277 ms to median resolution and 0.355 ms to median CLI wall time. The five-package diamond added 0.010 ms to median resolution. Conflict checks finished in resolution, before proof checking. These are measurements of the full resolution phase on these workloads. Use `hue-bench-coherence` to reproduce them.
 
 ## Scoped trait scaling
 

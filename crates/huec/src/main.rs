@@ -76,7 +76,10 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --optimized                  Show verified, optimized Hue IR (ir only)
   --cranelift                  Show lowered Cranelift IR (ir only)
   --no-storage-elision         Keep eligible local addresses in native IR for comparison
-  --assume-allocation-success  Verify allocation's normal path under this build assumption";
+  --assume-allocation-success  Verify allocation's normal path under this build assumption
+
+Optional developer tools are separate from the compiler. From a source checkout:
+  cargo run --manifest-path tools/Cargo.toml --bin hue-tools";
 
 fn main() -> ExitCode {
     match run() {

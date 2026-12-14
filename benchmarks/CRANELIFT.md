@@ -3,11 +3,11 @@
 The harness checks that each backend produces the expected exit status and interleaves build order. It samples a mixed Hue/C clamp project, a verified arithmetic kernel, and generated modular Hue telemetry transforms. Each transform has a checked range contract and contributes to the result. The kernel runs 1,048,576 state-dependent arithmetic updates through bounded loops. Executable wall time includes process launch.
 
 ```powershell
-python benchmarks/cranelift_build.py --hue PATH_TO_PACKAGED_HUE_EXE --samples 9 --rss
-python benchmarks/cranelift_build.py --hue PATH_TO_PACKAGED_HUE_EXE --workloads 300000,1000000 --modes clean --samples 5 --rss
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-cranelift-build -- --hue PATH_TO_PACKAGED_HUE_EXE --samples 9 --rss
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-cranelift-build -- --hue PATH_TO_PACKAGED_HUE_EXE --workloads 300000,1000000 --modes clean --samples 5 --rss
 ```
 
-`--rss` samples the compiler process tree with `psutil`. Short process peaks can fall between samples. Clean mode disables Hue proof and object caches. Edit mode changes one Hue function without changing its callable contract and enables a separate persistent proof cache for each backend. Mixed clamp has trusted foreign effects, so its edits exercise the clean verification path. `--foreign-cache` explicitly adds the Windows C object cache to mixed edits. The filesystem cache stays enabled in every mode.
+`--rss` samples the compiler process tree on Windows and Linux. Short process peaks can fall between samples; the RSS metric is omitted if nothing was sampled. Clean mode disables Hue proof and object caches. Edit mode changes one Hue function without changing its callable contract and enables a separate persistent proof cache for each backend. Mixed clamp has trusted foreign effects, so its edits exercise the clean verification path. `--foreign-cache` explicitly adds the Windows C object cache to mixed edits. The filesystem cache stays enabled in every mode.
 
 ## Packaged C baseline
 
@@ -51,8 +51,8 @@ call   get
 Used the same host and portable native tools. Both backends ran through the current optimized Rust CLI and shared Hue optimizer. Each smaller workload has nine measured builds per profile and mode. The 101,417-line workload has seven. Each series has two warmups. The backends alternate launch order. Times are median / nearest-rank p95 in milliseconds.
 
 ```powershell
-python benchmarks/cranelift_build.py --hue PATH_TO_PACKAGED_HUE_EXE --workloads clamp,kernel,100,10000 --samples 9 --run-samples 21 --rss
-python benchmarks/cranelift_build.py --hue PATH_TO_PACKAGED_HUE_EXE --workloads 100000 --samples 7 --run-samples 7 --rss
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-cranelift-build -- --hue PATH_TO_PACKAGED_HUE_EXE --workloads clamp,kernel,100,10000 --samples 9 --run-samples 21 --rss
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-cranelift-build -- --hue PATH_TO_PACKAGED_HUE_EXE --workloads 100000 --samples 7 --run-samples 7 --rss
 ```
 
 ### Clean build time

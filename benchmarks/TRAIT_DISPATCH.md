@@ -3,10 +3,10 @@
 Run from the project root with a Hue CLI staged beside the native toolchain.
 
 ```powershell
-python benchmarks/trait_dispatch.py --hue PATH_TO_HUE --rustc rustc --depth 6 --samples 7 --rss --assembly-input target/trait-dispatch-assembly
+cargo run --manifest-path tools/Cargo.toml --bin hue-bench-trait-dispatch -- --hue PATH_TO_HUE --rustc rustc --depth 6 --samples 7 --rss --assembly-input target/trait-dispatch-assembly
 ```
 
-The benchmark generates release programs for Hue C, Hue Cranelift and Rust LLVM. Each program walks eight scores in insertion order. The concrete version uses one element type in contiguous storage and a statically bound generic slice. The borrowed version alternates two concrete types and reads the same scores through trait descriptors. The concrete types place their score fields at different offsets to keep their method loads distinct. Hue and Rust process the same sequence using the same unsigned bit operations. A Python reference checks the process exit checksum for each sample and detects reversed traversal for this fixture.
+The benchmark generates release programs for Hue C, Hue Cranelift and Rust LLVM. Each program walks eight scores in insertion order. The concrete version uses one element type in contiguous storage and a statically bound generic slice. The borrowed version alternates two concrete types and reads the same scores through trait descriptors. The concrete types place their score fields at different offsets to keep their method loads distinct. Hue and Rust process the same sequence using the same unsigned bit operations. An independent Rust reference checks the process exit checksum for each sample and detects reversed traversal for this fixture.
 
 Each generated batch level makes eight calls to its predecessor. Depth six performs 262,144 walks and 2,097,152 element visits in source order. No collection grows during traversal. Both versions use stack storage for the fixture, and borrowed dispatch does not request per-element heap allocation. The benchmark compares the current borrowed and concrete native paths. Owning layout strategies require a separate benchmark.
 

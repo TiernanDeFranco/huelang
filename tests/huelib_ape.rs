@@ -1,4 +1,4 @@
-//! Run with a real three-platform fixture tree from scripts/huelib_fixtures.py.
+//! Run with a real three-platform fixture tree from the hue-lib-fixtures developer tool.
 //! HUE_COSMOCC selects the pinned SDK. Tests never install tools or download code.
 use std::{
     env, fs,

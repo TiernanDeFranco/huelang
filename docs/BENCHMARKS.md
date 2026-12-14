@@ -4,7 +4,7 @@
 
 ## Packed animation file I/O
 
-The [benchmark](../benchmarks/asset_io/run.py) generates 2,040 quantized samples, writes a 2,275-byte packed animation track and checks the same checksum from 32 fixed random-access queries. The raw DEFLATE file is 2,218 bytes, or 97.5% of the already packed track. The compressed case reads a real file and decodes directly into a caller-provided 4 KiB array. Both references use the same vendored raw DEFLATE bridge as Hue. C and Rust link an instrumented copy of that bridge to count its malloc and calloc requests.
+The [benchmark](../tools/src/bin/hue-bench-asset-io.rs) generates 2,040 quantized samples, writes a 2,275-byte packed animation track and checks the same checksum from 32 fixed random-access queries. The historical measurement used a 2,218-byte raw DEFLATE stream (97.5% of the packed track). The current Rust runner compresses the same track with flate2 and reports the actual compressed size for each run. The compressed case reads a real file and decodes directly into a caller-provided 4 KiB array. Both references use the same vendored raw DEFLATE bridge as Hue. C and Rust link an instrumented copy of that bridge to count its malloc and calloc requests.
 
 Windows 10 x64 build 19045, Intel Core i9-9900K, release native outputs and 17 measured processes per row after one warm-up. The OS page cache stays enabled. Values are medians. The random-access interval includes the full group of 32 queries. Peak measures process working-set high water, not per-codec memory. Codec allocations exclude file I/O and process startup. Hue uses inline source and destination buffers, and the recorded allocation counts refer to the instrumented C and Rust codec runs.
 
@@ -22,7 +22,7 @@ Windows 10 x64 build 19045, Intel Core i9-9900K, release native outputs and 17 m
 The harness also reports separate process wall time, which includes OS startup and showed much higher run-to-run variance. These are track-sized file and decode measurements. Large contiguous codec throughput is a separate workload.
 
 ```powershell
-python benchmarks/asset_io/run.py --hue C:/path/to/hue.exe --cc C:/path/to/clang.exe --runs 17 --deflate
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-asset-io -- --hue C:/path/to/hue.exe --cc C:/path/to/clang.exe --runs 17 --deflate
 ```
 
 ## Inline C host builds
@@ -58,8 +58,8 @@ The same comparison with automatic header binding enabled checks the C declarati
 Clean release median times were 32.99 ms for header extraction, 0.16 ms for Hue verification, 54.93 ms for native compilation, and 57.32 ms for linking. Header extraction accounts for most of the increase over the Hue baseline. After nine header edits, each cache held 11 objects, totaling 18,045 bytes for development and 12,123 bytes for release. The cache remains slower on this workload despite reusing both unchanged foreign objects or one after each edit.
 
 ```powershell
-python benchmarks/inline_c.py --hue PATH_TO_PACKAGED_HUE_EXE
-python benchmarks/inline_c.py --hue PATH_TO_PACKAGED_HUE_EXE --release
+cargo run --manifest-path tools/Cargo.toml --bin hue-bench-inline-c -- --hue PATH_TO_PACKAGED_HUE_EXE
+cargo run --manifest-path tools/Cargo.toml --bin hue-bench-inline-c -- --hue PATH_TO_PACKAGED_HUE_EXE --release
 ```
 
 ## C callback and opaque handle smoke build
@@ -139,7 +139,7 @@ Measured on Windows 10 build 19045 with an Intel Core i9-9900K, 64 GB RAM, Rust 
 
 ```powershell
 cargo build --release --offline
-python benchmarks/native_build.py --lines 10000,100000 --profiles dev,release --modes clean,proof --samples 7 --edits 12 --run-samples 12
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-native-build -- --lines 10000,100000 --profiles dev,release --modes clean,proof --samples 7 --edits 12 --run-samples 12
 ```
 
 | Lines | Build | Wall median / p95 | Verify median | Proof hits | Executable bytes |
@@ -166,7 +166,7 @@ At 100,120 lines, process launch through exit took 5.00 ms median in clean dev a
 Reran the generated project benchmark on the same i9-9900K and Windows x64 MSVC toolchain after adding `spec fn`, named proofs, and concrete trait models. Five fresh processes per build mode and seven edit cycles per project. The stock workload provides a build-throughput comparison with the prior run. The separate checked example exercises the new vocabulary directly.
 
 ```powershell
-python benchmarks/native_build.py --lines 10000,100000 --profiles dev --modes clean,proof --samples 5 --edits 7
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-native-build -- --lines 10000,100000 --profiles dev --modes clean,proof --samples 5 --edits 7
 target/release/hue.exe verify examples/valid/spec_contracts.hue --json --timings --repeat 12
 ```
 

@@ -1,6 +1,6 @@
 # Native memory elision
 
-The [harness](memory_elision.py) expands the [scalar alias example](../examples/memory_elision/main.hue) into a 120-line program with twelve functions. Each run checks that `calculate` returns 15 and calls the branching `mix` kernel 16,777,216 times. The Python reference checks the final result. The sequence settles into the same branch after its first iteration, so this measures a predictable control flow workload.
+The [harness](../tools/src/bin/hue-bench-memory-elision.rs) expands the [scalar alias example](../examples/memory_elision/main.hue) into a 120-line program with twelve functions. Each run checks that `calculate` returns 15 and calls the branching `mix` kernel 16,777,216 times. The independent Rust reference checks the final result. The sequence settles into the same branch after its first iteration, so this measures a predictable control flow workload.
 
 Both variants run mandatory verification with the same release-built Hue CLI. `--no-storage-elision` keeps the tested storage promotions from running and preserves the other native optimizations. Each profile rotates through four cases, discards one warmup and measures eleven clean builds. Runtime timings use unchanged executables with their own warmup. Operating-system file caches remain warm. Process cycles and runtime include startup. Compiler RSS samples the process tree every 2 ms and can miss short peaks.
 
@@ -52,8 +52,8 @@ The runtime gap persisted with 32-byte function alignment. The two aligned varia
 ## Reproduce the production comparison
 
 ```powershell
-python benchmarks/memory_elision.py --hue C:/path/to/portable/hue.exe --depth 8 --samples 11 --rss --artifacts target/mem-dev
-python benchmarks/memory_elision.py --hue C:/path/to/portable/hue.exe --depth 8 --samples 11 --rss --release --artifacts target/mem-release
+cargo run --manifest-path tools/Cargo.toml --bin hue-bench-memory-elision -- --hue C:/path/to/portable/hue.exe --depth 8 --samples 11 --rss --artifacts target/mem-dev
+cargo run --manifest-path tools/Cargo.toml --bin hue-bench-memory-elision -- --hue C:/path/to/portable/hue.exe --depth 8 --samples 11 --rss --release --artifacts target/mem-release
 hue check target/mem-dev/main.hue --clean --timings --json
 hue ir target/mem-dev/main.hue --cranelift --no-storage-elision
 hue ir target/mem-dev/main.hue --cranelift

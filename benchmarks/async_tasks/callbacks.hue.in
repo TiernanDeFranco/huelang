@@ -1,0 +1,10 @@
+[#allocator: { Refuse }]
+use C "harness.c";
+
+trusted ffi fn bench_steps(step: fn(u64) -> u64, count: u32) -> i32
+    effects: [Call(step)];
+
+IMPLEMENTATION
+
+fn main() -> i32 { bench_steps(step, ITERATIONS) }
+

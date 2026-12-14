@@ -338,6 +338,15 @@ an APE. For static APE code use portable Hue or C source compiled by the
 [portable build](APE.md).
 
 For repeatable native fixtures and pack/extract comparisons, see
-[`scripts/huelib_fixtures.py`](../scripts/huelib_fixtures.py). Use the
-Windows/Linux smoke tests and a separate macOS runtime check; inspecting or
-cross-linking Mach-O alone is not a macOS execution test.
+[`hue-lib-fixtures`](../tools/README.md). From Windows, with MinGW, WSL C tools,
+and LLVM tools available:
+
+```text
+cargo run --manifest-path tools/Cargo.toml --bin hue-lib-fixtures -- target/score-fixtures --distro Ubuntu-24.04
+```
+
+Use a fresh output directory. Add `--hue PATH` to test package round trips
+or `--windows-only` for a Windows C caller smoke test without WSL. With
+`--from-fixtures DIR --hue PATH`, reuse known slices in a new output directory
+without recompiling them. Inspecting or cross-linking Mach-O is not a macOS
+execution test.

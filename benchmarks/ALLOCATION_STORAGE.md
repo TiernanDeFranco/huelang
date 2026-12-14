@@ -1,6 +1,6 @@
 # Allocation and static storage benchmark
 
-The runner builds small native programs that perform the same operations in Hue, C, Rust, Zig and Odin. The batch graph repeats each leaf eight times per level. At depth seven the executable performs 2,097,152 leaf operations while Hue checks bounded individual functions. Each result is checked against a Python checksum.
+The runner builds small native programs that perform the same operations in Hue, C, Rust, Zig and Odin. The batch graph repeats each leaf eight times per level. At depth seven the executable performs 2,097,152 leaf operations while Hue checks bounded individual functions. Each result is checked against an independent Rust checksum.
 
 | Workload | One leaf |
 | --- | --- |
@@ -13,8 +13,8 @@ The inline arena fixture exercises generation-checked reservations in one arena 
 Hue's x64 layout checks report an 80-byte arena with 16-byte alignment, including 64 bytes of inline payload. A reservation is 24 bytes and `Option<Reservation>` is 32 bytes. It names an offset, length and generation. The hosted scalar allocator uses one native pointer for `Option<@u32>`, with null representing refusal. These sizes exclude host allocator overhead and stack temporaries.
 
 ```powershell
-python benchmarks/allocation_storage.py --hue PATH_TO_PACKAGED_HUE --cc PATH_TO_CLANG --rustc rustc --zig PATH_TO_ZIG --odin PATH_TO_ODIN --assembly-input target/alloc-assembly
-python benchmarks/allocation_storage.py --hue PATH_TO_PACKAGED_HUE --kind heap --explicit-heap --assembly-input target/alloc-assembly
+cargo run --manifest-path tools/Cargo.toml --bin hue-bench-allocation-storage -- --hue PATH_TO_PACKAGED_HUE --cc PATH_TO_CLANG --rustc rustc --zig PATH_TO_ZIG --odin PATH_TO_ODIN --assembly-input target/alloc-assembly
+cargo run --manifest-path tools/Cargo.toml --bin hue-bench-allocation-storage -- --hue PATH_TO_PACKAGED_HUE --kind heap --explicit-heap --assembly-input target/alloc-assembly
 ```
 
 Each case records clean compiler elapsed time, native process elapsed time including startup, peak sampled compiler process tree RSS, and linked executable size. The runner discards one warmup and checks every exit code. OS and language tool caches stay enabled. Compare the assembly inputs with `llvm-objdump -d` to inspect the kernel separately from the runtime startup code.

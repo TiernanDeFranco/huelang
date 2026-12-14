@@ -5,7 +5,7 @@ Compare a single verified Hue kernel with equivalent low-level C and Rust. All t
 Run from the repository root on Windows x64 with an extracted Hue toolchain, GNU `objdump`, and the Rust development toolchain. Point `--clang` to the Clang executable inside the Hue toolchain. The runner builds Hue's current native emitter from the repository.
 
 ```powershell
-python benchmarks/view_aliases/run.py `
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-view-aliases -- `
   --clang C:/tools/Hue/libexec/llvm-mingw/bin/clang.exe `
   --objdump C:/msys64/mingw64/bin/objdump.exe --samples 21
 ```

@@ -20,7 +20,7 @@ Instrumenting the pool's C allocator calls on POSIX counted one allocation at op
 
 ## Native Hue iteration
 
-A second harness invokes the same Hue particle update with a counted range or a `Range.take` cursor. These matched Win64 release medians use seven runtime samples per path. Every variant returned the checksum 439635.27472830273. [Reproduction script](iterators.py)
+A second harness invokes the same Hue particle update with a counted range or a `Range.take` cursor. These matched Win64 release medians use seven runtime samples per path. Every variant returned the checksum 439635.27472830273. [Reproduction tool](../tools/src/bin/hue-bench-iterators.rs): `cargo run --manifest-path tools/Cargo.toml --bin hue-bench-iterators -- PATH_TO_HUE`.
 
 | Backend | Counted range | Cursor before wrapper elision | Cursor with wrapper elision | Cursor code bytes saved |
 | --- | ---: | ---: | ---: | ---: |
@@ -31,7 +31,7 @@ Cursor code shrank within the existing PE section padding, so total executable s
 
 ## Native builds and output size
 
-Five Win64 builds per setting using the development compiler to emit release executables. The warm build reuses saved Memory Checker proofs and uses the ordinary native build path. These builds still emit and link the native program. [Reproduction script](parallel_build.py)
+Five Win64 builds per setting using the development compiler to emit release executables. The warm build reuses saved Memory Checker proofs and uses the ordinary native build path. These builds still emit and link the native program. [Reproduction script](../tools/src/bin/hue-bench-parallel-build.rs)
 
 | Program | Cranelift clean / warm | C clean / warm | Cranelift bytes | C bytes |
 | --- | ---: | ---: | ---: | ---: |

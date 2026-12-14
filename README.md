@@ -55,6 +55,12 @@ The first command checks the prefix example. The second builds and runs a small 
 - [Packages](docs/PACKAGES.md) and [editor setup](editors/hue/README.md): start a project or add syntax highlighting.
 - [Language spec](docs/SPEC.md), [examples](examples/), and [roadmap](docs/ROADMAP.md): Hue is still early, and syntax and target support can change.
 
-The compiler is written in Rust in `crates/huec/src/`. The optional developer tools are written in Rust too and are separate from the compiler build. The standard library is written in Hue in `std/src/`. Run `cargo test` if you are working on the compiler.
+The compiler is written in Rust in `crates/huec/src/`. The optional [Rust developer tools](tools/README.md) have their own Cargo package and are separate from the compiler build. To list the tools:
+
+```sh
+cargo run --manifest-path tools/Cargo.toml --bin hue-tools
+```
+
+The standard library is written in Hue in `std/src/`. Run `cargo test` if you are working on the compiler.
 
 Hue is licensed under [Apache 2.0](LICENSE). Bundled third-party code retains its own licenses and notices. See the [development history](docs/HISTORY.md) for recovered checkpoints.

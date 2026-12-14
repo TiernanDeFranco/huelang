@@ -29,5 +29,5 @@ The animation example encodes quantized values in independent blocks with a widt
 Run the benchmark with a packaged Hue executable and a C compiler. It generates a real packed track, checks the same output in Hue, C, and Rust, and measures file load, random-access lookup, process time and peak resident memory. Add `--deflate` for separate direct-to-buffer decoding measurements. The C and Rust codec baselines include a count of requests to the codec allocator. See [the benchmark](BENCHMARKS.md#packed-animation-file-io).
 
 ```powershell
-python benchmarks/asset_io/run.py --hue C:/path/to/hue.exe --cc C:/path/to/clang.exe --deflate
+cargo run --quiet --manifest-path tools/Cargo.toml --bin hue-bench-asset-io -- --hue C:/path/to/hue.exe --cc C:/path/to/clang.exe --deflate
 ```
