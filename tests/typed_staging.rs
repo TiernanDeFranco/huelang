@@ -105,3 +105,26 @@ fn errors_follow_the_selected_types_and_generated_writes_under_live_edits() {
     );
     assert!(check(&mut session, &source).diagnostics.is_empty());
 }
+
+#[test]
+fn staged_typed_match_preserves_older_compile_time_value_patterns() {
+    let source = r#"
+        fn flag() -> bool { true }
+        fn legacy_bool() -> i32 { #match true { true => 4, false => 9 } }
+        fn legacy_call() -> i32 { #match flag() { true => 4, _ => 9 } }
+        fn legacy_option() -> i32 { #match Option::Some(4) { Some(n) => n, None => 9 } }
+        fn main() -> i32 { legacy_bool() + legacy_call() + legacy_option() }
+    "#;
+    let result = check(&mut Session::one_shot(), source);
+    assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
+    assert!(native::emit(&result).is_ok());
+    // The old constant evaluator did not support user-defined enum values.
+    // Preserve its evaluator diagnostic rather than rejecting the syntax.
+    let unsupported = r#"
+        enum State { Ready, Waiting }
+        fn main() -> i32 { #match State::Ready { State::Ready => 4, _ => 9 } }
+    "#;
+    let result = check(&mut Session::one_shot(), unsupported);
+    assert_eq!(result.diagnostics.len(), 1, "{:#?}", result.diagnostics);
+    assert_eq!(result.diagnostics[0].code, "HUE-C001");
+}

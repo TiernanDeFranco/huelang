@@ -4697,39 +4697,120 @@ impl Parser<'_> {
         self.expect(LBrace, "opening brace after #match subject")?;
         let mut cases = Vec::new();
         let mut fallback = Option::None;
+        let mut value_patterns = false;
         while !self.at(RBrace) && !self.at(Eof) {
             if cases.len() == 64 {
                 self.error(start, "#match supports at most 64 tested cases");
                 return Err(());
             }
             if self.at(Ident) && &self.text[self.peek().span.start..self.peek().span.end] == "_" {
-                self.bump();
+                let at = self.bump().span;
                 self.expect(FatArrow, "arrow after the wildcard case")?;
-                fallback = Some(self.expr(0)?);
+                fallback = Some((at, self.expr(0)?));
                 self.eat(Comma);
                 break;
             }
-            let pattern = self.expr(0)?;
+            let at = self.peek().span;
+            let at_name = |name: &str| {
+                self.at(Ident) && &self.text[self.peek().span.start..self.peek().span.end] == name
+            };
+            let option_pattern = self.at(None) || at_name("Some") && self.next(1) == Some(LParen);
+            let mut path_end = 1;
+            if self.at(Ident) {
+                while self.next(path_end) == Some(PathSep) && self.next(path_end + 1) == Some(Ident)
+                {
+                    path_end += 2;
+                }
+            }
+            let qualified_pattern =
+                path_end > 1 && matches!(self.next(path_end), Some(LParen | LBrace));
+            let (test, legacy) = if option_pattern || qualified_pattern {
+                value_patterns = true;
+                (Option::None, Some(self.match_pattern()?))
+            } else {
+                let expr = self.expr(0)?;
+                let legacy = match &expr.kind {
+                    ExprKind::Bool(value) => Some(MatchPattern::Bool(*value)),
+                    ExprKind::Path(path) if path.len() >= 2 => Some(MatchPattern::Variant {
+                        path: path.clone(),
+                        payload: VariantPattern::Unit,
+                    }),
+                    _ => Option::None,
+                };
+                (Some(expr), legacy)
+            };
             self.expect(FatArrow, "arrow after the #match case")?;
             let value = self.expr(0)?;
-            cases.push((pattern, value));
+            if let Some(MatchPattern::Some(name)) = &legacy {
+                self.highlight_local(name, value.span);
+            }
+            if let Some(MatchPattern::Variant { payload, .. }) = &legacy {
+                for name in payload.bindings() {
+                    self.highlight_local(name, value.span);
+                }
+            }
+            cases.push((at, test, legacy, value));
+            if self.at(RBrace) {
+                break;
+            }
             self.expect(Comma, "comma between #match cases")?;
         }
-        self.expect(RBrace, "closing brace after #match cases")?;
-        if cases.is_empty() || fallback.is_none() {
+        let close = self
+            .expect(RBrace, "closing brace after #match cases")?
+            .span;
+
+        // Before typed staging, #match evaluated an ordinary match at
+        // compile time. Keep exhaustive Boolean and value patterns on that
+        // path; staged scalar/type dispatch adds case expressions and a
+        // fallback, it does not replace Option or enum pattern matching.
+        let legacy = cases.iter().all(|(_, _, pattern, _)| pattern.is_some());
+        if legacy
+            && (value_patterns
+                || fallback.is_none()
+                || cases.iter().any(|(_, _, pattern, _)| {
+                    matches!(pattern, Some(MatchPattern::Variant { .. }))
+                })
+                || matches!(subject.kind, ExprKind::Call(..)))
+        {
+            let mut arms = cases
+                .into_iter()
+                .map(|(span, _, pattern, value)| MatchArm {
+                    pattern: pattern.expect("all legacy patterns"),
+                    span,
+                    value,
+                })
+                .collect::<Vec<_>>();
+            if let Some((span, value)) = fallback {
+                arms.push(MatchArm {
+                    pattern: MatchPattern::Wildcard,
+                    span,
+                    value,
+                });
+            }
+            return Ok(ExprKind::Comptime(Box::new(Expr {
+                span: start.join(close),
+                kind: ExprKind::Match(Box::new(subject), arms),
+            })));
+        }
+
+        if cases.is_empty() || fallback.is_none() || value_patterns {
             self.error(
                 start,
-                "#match needs at least one tested case and a final wildcard",
+                "staged type/scalar #match needs tested cases and a final wildcard",
             );
             return Err(());
         }
-        let mut otherwise = fallback.unwrap();
-        for (pattern, value) in cases.into_iter().rev() {
-            let at = pattern.span.join(value.span);
+        let mut otherwise = fallback.unwrap().1;
+        for (at, pattern, _, value) in cases.into_iter().rev() {
             let condition = Box::new(Expr {
-                span: pattern.span,
-                kind: ExprKind::Binary(BinOp::Eq, Box::new(subject.clone()), Box::new(pattern)),
+                span: at,
+                kind: ExprKind::Binary(
+                    BinOp::Eq,
+                    Box::new(subject.clone()),
+                    Box::new(pattern.unwrap()),
+                ),
             });
+            let at = at.join(value.span);
             let then_block = if let ExprKind::Block(block) = value.kind {
                 block
             } else {
