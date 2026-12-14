@@ -35,6 +35,8 @@ fn main() -> i32 {
 
 Try adding `let third = dst[2];` after the copy. Hue refuses to compile it. Slot 2 exists, but nobody has written a value there. A bounds check alone wouldn't catch that. [See the helper and its contract](examples/memory_relationships/copy_prefix.hue).
 
+[See how to import reusable proofs from the standard library](examples/std_proofs/).
+
 The same idea applies to references. Two writable references can point at the same value if the compiler can prove the actual accesses are safe. Heap allocation is explicit with `@`. Ordinary scope cleanup is automatic, and fixed arrays and stack scratch space do not need a heap allocation. See the [memory model](docs/MEMORY_MODEL.md) and [contracts](docs/CONTRACTS.md) for what the checker can prove today.
 
 ## Try it

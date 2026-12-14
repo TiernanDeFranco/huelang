@@ -1,0 +1,68 @@
+use std::proof::ReadablePrefix;
+use std::memory::CanInitialize;
+use std::memory::swap_at;
+use std::memory::take;
+
+fn read_at(values: &[i32], index: usize) -> i32
+    req: [index < values.len()]
+{
+    values[index]
+}
+
+fn read_or_zero(values: &[i32], index: usize) -> i32 {
+    if index < values.len() {
+        return read_at(values, index);
+    }
+    0
+}
+
+fn init_slot(slot: ^mut i32, value: i32)
+    req: [CanInitialize(slot)]
+    ens: [Initialized(slot, 1)]
+{
+    init(slot, value);
+}
+
+fn copy_prefix(src: &[i32], dst: &mut [i32]) -> usize
+    req: [dst.len() <= src.len()]
+    req: [Disjoint(src, src.len(), dst, dst.len())]
+    req: [Writable(dst, dst.len()), Uninitialized(dst, dst.len())]
+    ens: [result == dst.len(), Initialized(dst, result)]
+{
+    let mut i: usize = 0;
+    while i < dst.len() inv: [i <= dst.len()] {
+        dst[i] = src[i];
+        i += 1;
+    }
+    i
+}
+
+fn copy_last(src: &[i32], n: usize) -> i32
+    req: [n <= src.len(), n <= 4]
+{
+    let mut dst: [i32; 4];
+    let used = copy_prefix(src, dst[0..n]);
+    let ready: &[i32] = dst[0..used];
+    #assert[ReadablePrefix(ready, used)];
+    if ready.len() > 0 { return ready[ready.len() - 1]; }
+    0
+}
+
+fn main() -> i32 {
+    let mut data = [11, 22, 33, 44];
+    swap_at(&mut data, 0, 3);
+    if read_or_zero(&data, 0) != 44 { return 1; }
+    if read_or_zero(&data, 4) != 0 { return 2; }
+    if copy_last(&data, 2) != 22 { return 3; }
+    if copy_last(&data, 0) != 0 { return 4; }
+    if copy_last(&data, 4) != 11 { return 9; }
+    let mut value: i32;
+    init_slot(^mut value, 17);
+    if value != 17 { return 5; }
+    let mut slot: Option<i32> = Option::Some(23);
+    let previous = take(&mut slot);
+    if slot != None { return 6; }
+    if previous == None { return 7; }
+    if previous.inner() != 23 { return 8; }
+    0
+}
