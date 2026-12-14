@@ -5300,11 +5300,11 @@ impl Checker<'_> {
         let mut arguments = Vec::with_capacity(args.len());
         for (position, argument) in args.iter().enumerate() {
             if output == Some(position) {
-                if footprint.is_none() || self.stage.is_some() || !types.is_empty() {
+                if footprint.is_none() || self.stage.is_some() {
                     self.unsupported(
                         state,
                         span,
-                        "The output slice needs a completed concrete write proof.",
+                        "The output slice needs a completed write proof.",
                     );
                     return Err(());
                 }

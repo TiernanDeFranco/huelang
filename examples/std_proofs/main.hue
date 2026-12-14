@@ -2,7 +2,7 @@ use std::proof::ReadablePrefix;
 use std::memory::CanInitialize;
 use std::memory::swap_at;
 use std::memory::take;
-use std::memory::copy_prefix_i32;
+use std::memory::copy_prefix;
 
 fn read_at(values: &[i32], index: usize) -> i32
     req: [index < values.len()]
@@ -28,14 +28,32 @@ fn copy_last(src: &[i32], n: usize) -> i32
     req: [n <= src.len(), n <= 4]
 {
     let mut dst: [i32; 4];
-    let used = copy_prefix_i32(src, dst[0..n]);
+    let used = copy_prefix(src, dst[0..n]);
     let ready: &[i32] = dst[0..used];
     #assert[ReadablePrefix(ready, used)];
     if ready.len() > 0 { return ready[ready.len() - 1]; }
     0
 }
 
+struct Sample { count: u32, active: bool }
+
+fn copy_checked<T: Copy>(src: &[T]) -> T
+    req: [src.len() >= 2]
+{
+    let mut dst: [T; 4];
+    let used = copy_prefix(src, dst[0..2]);
+    let ready: &[T] = dst[0..used];
+    ready[1]
+}
+
 fn main() -> i32 {
+    let flags = [false, true];
+    if !copy_checked(&flags) { return 10; }
+    let counts: [u64; 2] = [7, 4294967297];
+    if copy_checked(&counts) != 4294967297 { return 11; }
+    let samples = [Sample { count: 23, active: true }, Sample { count: 71, active: false }];
+    let sample = copy_checked(&samples);
+    if sample.count != 71 || sample.active { return 12; }
     let mut data = [11, 22, 33, 44];
     swap_at(&mut data, 0, 3);
     if read_or_zero(&data, 0) != 44 { return 1; }

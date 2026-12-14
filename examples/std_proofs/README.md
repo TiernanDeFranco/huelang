@@ -19,6 +19,6 @@ The integration tests exercise the accepted source and reject six edits. They
 also compare generated output after expanding `CanInitialize` and removing
 the successful `ReadablePrefix` assertion: neither adds runtime instructions.
 
-`std::memory::copy_prefix_i32` is the ready-to-use copy. Its public proof helpers, `std::proof::FreshOutput` and `std::proof::ReadablePrefix`, also work in your own output producers. Naming the facts does not replace checking the stores or proving the returned length.
+`std::memory::copy_prefix` copies any supported `T: Copy` without an allocation or a per-type branch. The example also calls it through a generic helper with booleans, 64-bit integers, and a user-defined record. Its public proof helpers, `std::proof::FreshOutput` and `std::proof::ReadablePrefix`, also work in your own output producers. Naming the facts does not replace checking the stores or proving the returned length.
 
 One current checker limit: `take` verifies `ens: [*slot == None]` in its own body, but the checker does not currently recover that tag fact at this caller, so the example checks it at runtime.

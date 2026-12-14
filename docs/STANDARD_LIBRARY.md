@@ -32,7 +32,7 @@ An application inherits these assumptions only through the std functions it call
 | `std::array` | Read-only slice length, guarded and optional element access, checked last index, bounded fixed-array traversal and allocation-free `sort_pair_i32` |
 | `std::iter` | Cursor traits and lazy range, take, skip, zip and enumerate. [Iteration](SPEC.md#iteration) |
 | `std::alloc` | Selectable hosted and refusal providers, source bump reservations, fixed buffers, and a reusable scalar pool |
-| `std::memory` | [Replace, take and swap Copy values](#memory-helpers), check initialization, read or compare integers, release an `@i32`, and use `Shared<T, Mode>` and `Watch<T, Mode>` |
+| `std::memory` | [Replace, take, swap and copy prefixes of Copy values](#memory-helpers), check initialization, read or compare integers, release an `@i32`, and use `Shared<T, Mode>` and `Watch<T, Mode>` |
 | `std::string` | Grow and own UTF-8 bytes with `@String`. Count legacy `&str` bytes with `len_bytes` |
 | `std::string::inline` | Store UTF-8 bytes in `InlineString<N>` or the existing `InlineString32` helper |
 | `std::collections::HashMap` | Own UTF-8 keys and store scalar, unit-enum, boxed or growable text values |

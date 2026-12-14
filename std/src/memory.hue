@@ -84,7 +84,7 @@ pub fn swap_at<T: Copy>(items: &mut [T], a: usize, b: usize)
 
 /// Copies into a fresh destination and returns the number of initialized slots.
 /// A longer input is fine; any storage outside the destination view is untouched.
-pub fn copy_prefix_i32(src: &[i32], dst: &mut [i32]) -> usize
+pub fn copy_prefix<T: Copy>(src: &[T], dst: &mut [T]) -> usize
     req: [dst.len() <= src.len(), Disjoint(src, src.len(), dst, dst.len()), FreshOutput(dst)]
     ens: [result == dst.len(), ReadablePrefix(dst, result)]
 {

@@ -1,5 +1,5 @@
 //! A checked write-only slice. Only direct first writes to a fresh inline
-//! integer array qualify. Never turn partially initialized storage into a
+//! Copy array qualify. Never turn partially initialized storage into a
 //! whole array value or a general purpose reference.
 use super::{
     Checked, Checker, Contents, Number, Place, Pointer, SliceWindow, State, Value, local_root,
@@ -55,11 +55,14 @@ fn covers_address(expr: &Expr, parameter: usize) -> bool {
     }
 }
 
+pub(super) fn copy_element(ty: &Type) -> bool {
+    ty.is_copy() && super::writable_scalar(ty) && super::unknown(ty).is_some()
+}
+
 pub(super) fn output_parameter(signature: &Signature) -> Option<usize> {
     if signature.ffi.is_some()
         || signature.foreign.is_some()
         || signature.declared_ensures.is_some()
-        || signature.type_params != 0
         || signature.inferred_requirement
         || signature.allocation != AllocationEffect::Free
         || !matches!(signature.ret, Type::Unit | Type::USIZE)
@@ -76,7 +79,7 @@ pub(super) fn output_parameter(signature: &Signature) -> Option<usize> {
                 inner,
             } if !param.mutable
                 && source.is_none()
-                && matches!(&**inner, Type::Slice(element) if matches!(**element, Type::Int(_))) =>
+                && matches!(&**inner, Type::Slice(element) if copy_element(element)) =>
             {
                 source = Some(id)
             }
@@ -85,7 +88,7 @@ pub(super) fn output_parameter(signature: &Signature) -> Option<usize> {
                 inner,
             } if !param.mutable
                 && dest.is_none()
-                && matches!(&**inner, Type::Slice(element) if matches!(**element, Type::Int(_))) =>
+                && matches!(&**inner, Type::Slice(element) if copy_element(element)) =>
             {
                 dest = Some(id)
             }

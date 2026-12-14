@@ -62,7 +62,8 @@ impl<'a> CountedLoop<'a> {
                 };
                 match inner.as_ref() {
                     Type::Slice(element)
-                        if matches!(**element, Type::Int(_) | Type::CFloat(32)) =>
+                        if matches!(**element, Type::Int(_) | Type::CFloat(32))
+                            || *mutable && super::prefix::copy_element(element) =>
                     {
                         (Some(local), false, *mutable)
                     }
@@ -223,7 +224,8 @@ impl<'a> CountedLoop<'a> {
                 } if !trait_slice
                     && written_array.is_none()
                     && float_accumulator.is_none()
-                    && matches!(place.ty, Type::Int(_) | Type::CFloat(32))
+                    && (matches!(place.ty, Type::Int(_) | Type::CFloat(32))
+                        || range_binder.is_none() && super::prefix::copy_element(&place.ty))
                     && is_read_only(value)
                     && expression_has_no_calls(value) =>
                 {
@@ -321,7 +323,9 @@ pub(super) fn initializes_view(function: &Function, dest: usize) -> bool {
     let body = &function.blocks[plan.body].instructions;
     let exit = &function.blocks[plan.exit];
     body.len() == 2
-        && matches!(&body[0].kind, I::Store { value, .. } if numeric(value, source, plan.counter))
+        && matches!(&body[0].kind, I::Store { value, .. } if numeric(value, source, plan.counter)
+            || source.is_some() && super::prefix::copy_element(&value.ty)
+                && element_index(value, source, plan.counter))
         && exit.instructions.iter().all(|i| match &i.kind {
             I::End(_) | I::Live(_, Some(Expr { kind: E::Unit, .. })) => true,
             I::Live(_, Some(expr)) => numeric(expr, None, plan.counter),

@@ -126,7 +126,7 @@ fn spelling_out_the_imported_contract_does_not_change_generated_code() {
 const CUSTOM: &str = r#"
 use std::proof::FreshOutput;
 
-fn copy_prefix_i32(src: &[i32], dst: &mut [i32]) -> usize
+fn copy_prefix<T: Copy>(src: &[T], dst: &mut [T]) -> usize
     req: [dst.len() <= src.len(), Disjoint(src, src.len(), dst, dst.len()), FreshOutput(dst)]
     ens: [result == dst.len(), ReadablePrefix(dst, result)]
 {
@@ -142,7 +142,7 @@ fn copy_prefix_i32(src: &[i32], dst: &mut [i32]) -> usize
 #[test]
 fn imported_output_contracts_match_their_expansion_but_do_not_grant_a_proof() {
     let mut session = Session::default();
-    let named = SOURCE.replace("use std::memory::copy_prefix_i32;", CUSTOM);
+    let named = SOURCE.replace("use std::memory::copy_prefix;", CUSTOM);
     let expanded = named
         .replace(
             "FreshOutput(dst)",
@@ -192,4 +192,32 @@ fn imported_output_contracts_match_their_expansion_but_do_not_grant_a_proof() {
         );
     }
     assert!(check(&mut session, &named).diagnostics.is_empty());
+}
+
+#[test]
+fn generic_copy_rejects_unwritten_values_and_owning_elements() {
+    let mut session = Session::default();
+    rejects(&mut session, "ready[1]", "ready[2]", "HUE-M001", "ready[2]");
+
+    let owned = SOURCE.replace(
+        "fn main() -> i32 {",
+        r#"
+@fn copy_owners(src: &[@i32])
+    req: [src.len() >= 1]
+{
+    let mut dst: [@i32; 1];
+    let used = copy_prefix(src, dst[0..1]);
+}
+
+fn main() -> i32 {"#,
+    );
+    let bad = check(&mut session, &owned);
+    assert!(
+        bad.diagnostics
+            .iter()
+            .any(|d| d.code == "HUE-T015" && d.message.contains("matching Copy type")),
+        "{:#?}",
+        bad.diagnostics
+    );
+    assert!(native::emit(&bad).is_err());
 }
