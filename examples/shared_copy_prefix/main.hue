@@ -1,0 +1,34 @@
+use std::memory::copy_prefix;
+
+struct Pair { score: u32, rank: u32 }
+struct Padded { score: u32, active: bool }
+
+fn copied_second<T: Copy>(source: &[T]) -> T
+    req: [source.len() >= 2]
+{
+    let mut dest: [T; 4];
+    let n = copy_prefix(source, dest[0..2]);
+    let ready: &[T] = dest[0..n];
+    ready[1]
+}
+
+fn empty(source: &[u8]) -> usize {
+    let mut dest: [u8; 2];
+    copy_prefix(source, dest[0..0])
+}
+
+fn main() -> i32 {
+    let bytes: [u8; 2] = [7, 250];
+    let shorts: [i16; 2] = [8, -1234];
+    let wide: [u64; 2] = [12, 4294967297];
+    let pairs = [Pair { score: 8, rank: 2 }, Pair { score: 71, rank: 3 }];
+    let padded = [Padded { score: 8, active: true }, Padded { score: 71, active: false }];
+    if copied_second(&bytes) != 250 || empty(&bytes) != 0 { return 1; }
+    if copied_second(&shorts) != -1234 { return 2; }
+    if copied_second(&wide) != 4294967297 { return 3; }
+    let pair = copied_second(&pairs);
+    if pair.score != 71 || pair.rank != 3 { return 4; }
+    let row = copied_second(&padded);
+    if row.score != 71 || row.active { return 5; }
+    0
+}

@@ -38,6 +38,7 @@ mod growable;
 mod hash_map;
 mod layout;
 mod owned_string;
+mod shared_prefix;
 #[cfg(test)]
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod tests;
@@ -60,6 +61,7 @@ fn backend_error(span: Span, error: impl std::fmt::Display) -> Diagnostic {
 struct FunctionDecl {
     id: FuncId,
     abi: Abi,
+    prefix_stride: Option<u32>,
 }
 
 pub(super) fn emit(
@@ -133,6 +135,12 @@ pub(super) fn emit(
             .map_err(|error| backend_error(span, error))?;
         statics.insert(definition.id, id);
     }
+    let prefixes = shared_prefix::candidates(program, release);
+    let shared = if prefixes.is_empty() {
+        None
+    } else {
+        Some(shared_prefix::declare(&mut module, program.root)?)
+    };
     let mut functions = HashMap::with_capacity(program.functions.len());
     for function in &program.functions {
         let external = explicit_extern(&function.signature);
@@ -152,10 +160,22 @@ pub(super) fn emit(
             Linkage::Local
         };
         let name = function_symbol(function);
-        let id = module
-            .declare_function(&name, linkage, &abi.signature)
-            .map_err(|e| backend_error(signature.declaration, e))?;
-        functions.insert(function.id, FunctionDecl { id, abi });
+        let prefix_stride = prefixes.get(&function.id).copied();
+        let id = if prefix_stride.is_some() {
+            shared.as_ref().expect("shared prefix declaration").0
+        } else {
+            module
+                .declare_function(&name, linkage, &abi.signature)
+                .map_err(|e| backend_error(signature.declaration, e))?
+        };
+        functions.insert(
+            function.id,
+            FunctionDecl {
+                id,
+                abi,
+                prefix_stride,
+            },
+        );
     }
     let mut trait_tables = HashMap::with_capacity(program.trait_tables.len());
     for (methods, &(table, span)) in &program.trait_tables {
@@ -182,8 +202,28 @@ pub(super) fn emit(
     let mut context = module.make_context();
     let mut string_literals = HashMap::new();
     let mut utf8_table = None;
+    if let Some((id, signature)) = shared {
+        let start = Instant::now();
+        shared_prefix::lower(
+            &module,
+            &mut context.func,
+            &mut builder_context,
+            id,
+            signature,
+        );
+        if let Some(dump) = &mut dump {
+            writeln!(dump, "; hue_copy_prefix_shared\n{}", context.func.display()).unwrap();
+        }
+        lower += start.elapsed();
+        let start = Instant::now();
+        module
+            .define_function(id, &mut context)
+            .map_err(|e| backend_error(program.root, e))?;
+        codegen += start.elapsed();
+        module.clear_context(&mut context);
+    }
     for function in &program.functions {
-        if explicit_extern(&function.signature) {
+        if explicit_extern(&function.signature) || prefixes.contains_key(&function.id) {
             continue;
         }
         let declaration = &functions[&function.id];
@@ -1081,6 +1121,26 @@ impl Body<'_, '_> {
                         "call has no resolved native declaration",
                     ));
                 };
+                if let Some(stride) = function.prefix_stride {
+                    let [src, dst] = args.as_slice() else {
+                        return Err(unsupported(expr.span, "shared copy requires two slices"));
+                    };
+                    let NativeValue::Pair(src, _) = self.value(src)? else {
+                        return Err(unsupported(expr.span, "shared copy source is not a slice"));
+                    };
+                    let NativeValue::Pair(dst, len) = self.value(dst)? else {
+                        return Err(unsupported(
+                            expr.span,
+                            "shared copy destination is not a slice",
+                        ));
+                    };
+                    let stride = self.builder.ins().iconst(types::I64, i64::from(stride));
+                    let callee = self
+                        .module
+                        .declare_func_in_func(function.id, self.builder.func);
+                    self.builder.ins().call(callee, &[src, dst, len, stride]);
+                    return Ok(NativeValue::Scalar(len));
+                }
                 let callee = self
                     .module
                     .declare_func_in_func(function.id, self.builder.func);
@@ -1370,7 +1430,7 @@ impl Body<'_, '_> {
                         "function reference has no resolved native declaration",
                     ));
                 };
-                if !function.abi.hue_compatible() {
+                if function.prefix_stride.is_some() || !function.abi.hue_compatible() {
                     return Err(unsupported(
                         span,
                         "indirect reference to a foreign function with a different aggregate ABI",

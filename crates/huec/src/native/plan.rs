@@ -40,6 +40,7 @@ pub(super) struct Program<'a> {
     pub(super) promoted_storage: usize,
     pub(super) shared_count_pairs_elided: usize,
     origins: HashMap<usize, usize>,
+    pub(super) address_taken: BTreeSet<usize>,
 }
 
 impl Program<'_> {
@@ -121,8 +122,12 @@ impl Program<'_> {
         })
     }
 
+    pub(super) fn origin(&self, id: usize) -> usize {
+        self.origins.get(&id).copied().unwrap_or(id)
+    }
+
     pub(super) fn module(&self, id: usize) -> usize {
-        self.check.project.functions[self.origins.get(&id).copied().unwrap_or(id)].module
+        self.check.project.functions[self.origin(id)].module
     }
 }
 
@@ -309,6 +314,7 @@ pub(super) fn prepare(
     }
     let mut external_symbols = BTreeMap::new();
     let mut origins = HashMap::new();
+    let mut address_taken = BTreeSet::new();
     let mut strings = false;
     let mut maps = false;
     let mut functions = Vec::new();
@@ -439,7 +445,10 @@ pub(super) fn prepare(
                     };
                     let (target, mut types, requested) = match &mut expr.kind {
                         E::Call(target, _, _, types) => (target, std::mem::take(types), allocator),
-                        E::FunctionRef(target) => (target, Vec::new(), ordinary_allocator),
+                        E::FunctionRef(target) => {
+                            address_taken.insert(*target);
+                            (target, Vec::new(), ordinary_allocator)
+                        }
                         E::Alloc(initializer)
                             if slot_provider.is_some() && allocator != AllocatorMode::Refuse =>
                         {
@@ -694,6 +703,7 @@ pub(super) fn prepare(
         inline_trait_payloads,
         inline,
         origins,
+        address_taken,
         promoted_storage,
         shared_count_pairs_elided,
     })
@@ -815,6 +825,7 @@ fn type_parameters(ty: &Type, erase_phantom_variant_arguments: bool, used: &mut 
 
 fn compiler_symbol(symbol: &str) -> bool {
     symbol == "main"
+        || symbol == "hue_copy_prefix_shared"
         || (cfg!(windows) && symbol.starts_with("__imp_"))
         // C calls use these names in the same scope as generated locals.
         || ["hue_f", "hue_s", "hue_t", "v", "t"].iter().any(|prefix| {

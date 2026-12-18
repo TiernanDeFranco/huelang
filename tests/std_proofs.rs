@@ -221,3 +221,67 @@ fn main() -> i32 {"#,
     );
     assert!(native::emit(&bad).is_err());
 }
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn copy_prefix_shares_plain_dev_instances_but_keeps_release_and_padding_specialized() {
+    const EXAMPLE: &str = include_str!("../examples/shared_copy_prefix/main.hue");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shared_copy_prefix/main.hue");
+    let mut session = Session::default();
+    let check = |session: &mut Session, source: &str| {
+        session.check_edited_entry(
+            &path,
+            Settings::default(),
+            &Default::default(),
+            source.to_owned(),
+        )
+    };
+    let checked = check(&mut session, EXAMPLE);
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let dev = native::emit_cranelift(&checked, false, true)
+        .unwrap()
+        .code
+        .ir
+        .unwrap();
+    let release = native::emit_cranelift(&checked, true, true)
+        .unwrap()
+        .code
+        .ir
+        .unwrap();
+    assert_eq!(
+        dev.matches("; hue_copy_prefix_shared\n").count(),
+        1,
+        "{dev}"
+    );
+    assert_eq!(dev.matches("; copy_prefix (").count(), 1, "{dev}");
+    assert_eq!(release.matches("; hue_copy_prefix_shared\n").count(), 0);
+    assert_eq!(release.matches("; copy_prefix (").count(), 5, "{release}");
+
+    let custom = EXAMPLE.replace(
+        "use std::memory::copy_prefix;",
+        &format!("use std::proof::ReadablePrefix;\n{CUSTOM}"),
+    );
+    let checked = check(&mut session, &custom);
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let custom_ir = native::emit_cranelift(&checked, false, true)
+        .unwrap()
+        .code
+        .ir
+        .unwrap();
+    assert!(!custom_ir.contains("hue_copy_prefix_shared"));
+
+    let invalid = EXAMPLE.replace(
+        "let ready: &[T] = dest[0..n];",
+        "let ready: &[T] = dest[0..4];",
+    );
+    let rejected = check(&mut session, &invalid);
+    assert!(
+        rejected
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "HUE-M001")
+    );
+    for release in [false, true] {
+        assert!(native::emit_cranelift(&rejected, release, false).is_err());
+    }
+}
