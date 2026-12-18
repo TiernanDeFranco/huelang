@@ -10,6 +10,51 @@ Hue starts with the facts it can infer from ordinary code. If it needs more, you
 
 Hue is designed for fast iteration with AI coding tools while keeping memory safety checks in the compiler.
 
+## Hue syntax
+
+```hue
+fn next_slot(index: usize) -> usize
+    req: [index < 3]
+    ens: [result < 4]
+{
+    index + 1
+}
+
+fn main() -> i32 {
+    let scores = [11, 22, 33, 42];
+    let slot = next_slot(2);
+    #assert[slot < 4];
+    if scores[slot] == 42 { 0 } else { 1 }
+}
+```
+
+`req` is what the caller has to prove. `ens` is what the function proves about its result. Here Hue uses the return bound to check the array access. The `#assert` asks the checker to show that fact explicitly; it doesn't add a runtime check. Arrays use `[T; N]`, borrowed slices use `&[T]` and `&mut [T]`, and heap allocation is explicit with `@`. See the [complete example](examples/ape_cli/main.hue) and [contracts reference](docs/CONTRACTS.md).
+
+## First-class portable bundles
+
+Run `hue bundle` in an executable project to produce one native `.com` that runs on x86-64 Windows and Linux. It isn't a ZIP of separate builds, and the recipient doesn't need Hue installed.
+
+```toml
+[build]
+target = "ape"
+```
+
+Set this in `hue.toml` to make the portable executable the output of ordinary `hue build` and have `hue check` use the same ABI. You can select platform-specific implementations in Hue without shipping separate files. Bundle builds use the optional Cosmopolitan SDK (via WSL on Windows). [Build and run a bundle](docs/APE.md) · [Choose a host implementation](examples/bundle_hosts/).
+
+## First-class embedded builds
+
+Select the embedded preset and a supported target in the same project manifest:
+
+```toml
+[build]
+preset = "embedded"
+target = "x86_64-qemu"
+```
+
+`hue build` emits a freestanding firmware image for that target. The preset disables hosted capabilities and forbids heap allocation in reached code, including dependencies. The [bootable example](examples/firmware_qemu/) uses four bytes of caller-provided scratch storage instead. `hue build --json` reports the linked RAM footprint and reserved machine stack, not peak stack usage.
+
+A workspace can build a normal desktop executable and a separate firmware image with `hue build --all`. The documented firmware target is x86-64 QEMU Multiboot, not a promise that an arbitrary board or Arm chip is supported. [Firmware toolchain and target limits](docs/NATIVE_BUILD.md#freestanding-firmware-x86_64-qemu) · [Workspace manifests](docs/PACKAGES.md).
+
 ## What Hue checks
 
 Say you're copying scores into an array with room for four. You ask `copy_prefix` to fill only the first two slots. After the call, the array looks like this:
