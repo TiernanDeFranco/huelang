@@ -274,6 +274,72 @@ build time is a single measurement. Cold verification changed direction
 with order. Both warm medians rose slightly. Concurrent machine load and
 OS caches were uncontrolled. Sampled peak memory is a lower bound.
 
+## Paired columns
+
+Compiler `ee502ea` on Windows x86-64. The [read probe](paired-read.windows-x64.json)
+compared the same fixed-array load after proving the bound, trusting the
+bound or bypassing that one bounds obligation. Those three programs had
+different audit classifications but identical Cranelift IR and identical
+PE `.text` bytes within each backend and profile. All three had zero
+conditional branches and traps in the IR. An explicit `#check` kept one
+branch and one trap. All 16 valid inputs exited zero.
+
+| Read | Dev C / Cranelift bytes | Release C / Cranelift bytes |
+| --- | ---: | ---: |
+| Proof, trust or unchecked | 3,558 / 3,494 | 3,430 / 3,478 |
+| Explicit check | 3,590 / 3,494 | 3,446 / 3,478 |
+
+These are sizes of the complete code section. The checked Cranelift
+section had different bytes even when its length happened to match.
+This is evidence about emitted code for one operation. Bypassing the
+proof saved no runtime work in that operation.
+
+### Paired store code
+
+[The extended harness](element_cost.py) puts the model, methods and
+caller in one source file per variant. The control retains both prefix
+invariants, the scalar length guarantees, the stock swap-removes and
+all runtime comparisons. The second variant also proves both write
+limits, copied values, selection remapping and caller assertions.
+
+| Variant | Median clean / warm verification ms | Dev C / Cranelift bytes | Release C / Cranelift bytes |
+| --- | ---: | ---: | ---: |
+| Scalar control | 11.16 / 0.099 | 4,822 / 4,294 | 3,910 / 4,182 |
+| Full contracts | 26.10 / 0.154 | 4,822 / 4,294 | 3,910 / 4,182 |
+
+The [recorded hashes and samples](paired-cost.windows-x64.json) show
+identical IR and code bytes within each profile and backend. Both versions
+had all ten warm hits on each measured repetition. Stronger contracts
+cost more verification time in this run. The simple read, append and two
+specialized swap-removes emitted without conditional guards or calls.
+The selection logic remains in the removal method. The harness executed
+40 binaries across all variants of element, dense and paired workloads.
+All exited zero. As before, the dense caller with full record contracts
+matched the manually folded version.
+
+Run `python benchmarks/systems/read_cost.py PATH_TO_HUE.exe` and
+`python benchmarks/systems/element_cost.py PATH_TO_HUE.exe` with the
+checkout CLI beside the matching native tools and std.
+
+### Matched compiler runs
+
+[Raw runs](paired-summary.json) used the same pinned `23d240d` std tree
+and representative input with an explicit allocation-success assumption.
+Each clean pass missed 304 proofs. Each warm pass after the initial fill
+hit all 304. The table uses 11 clean and 10 warm observations per order.
+
+| Compiler | Clean AB / BA ms | Warm AB / BA ms | Sampled checker peak MiB | Dev cold / warm build ms | Startup and run cold / warm ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `214ceea` | 76.33 / 395.34 | 0.625 / 0.535 | 36.96–38.04 | 1,651.70 / 3,173.08 | 1,359.99 / 883.15 |
+| `ee502ea` | 125.74 / 354.60 | 0.619 / 0.600 | 37.15–38.88 | 1,676.83 / 729.20 | 254.87 / 299.88 |
+
+All four Cranelift builds produced a 458-byte object and 54,784-byte
+executable. All 20 launches exited zero. Times include process startup
+for builds and launches. Build times are single observations, launch
+times are medians of five and sampled memory is a lower bound. The
+machine was busy. Cold verification changed direction across run orders.
+The timing variation precludes a claim about a speedup or regression.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation

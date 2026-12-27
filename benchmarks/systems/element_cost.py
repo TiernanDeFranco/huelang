@@ -19,11 +19,38 @@ HELPERS = {
         ("memory", "swap_at"),
     ],
     "dense": [("collections::buffer", "swap_remove")],
+    "paired": [("collections::buffer", "swap_remove")],
 }
+
+
+def paired_sources():
+    """Hold both swap-removes and all runtime comparisons fixed."""
+    folder = ROOT / "examples" / "paired_store"
+    model, ops, main = (
+        (folder / f"{name}.hue").read_text(encoding="utf-8")
+        for name in ("model", "ops", "main")
+    )
+    ops = ops.replace("use pkg::model::Store;", "")
+    main = main.replace("use model::Store;", "").replace("use ops;", "")
+    # Only the fully specified version can prove the caller's exact values.
+    # Leave the independent runtime comparison intact in both versions.
+    control, assertions = re.subn(r"    #assert\[.*?\];\n", "", main)
+    scalar, clauses = re.subn(
+        r",\n              (?:WritesOnly|Remapped)\(.*?\]\n    \{",
+        "]\n    {", ops, flags=re.S,
+    )
+    scalar, reads = re.subn(r"        ens: \[CopiedFrom\(result,.*\n", "", scalar)
+    if (assertions, clauses, reads) != (2, 2, 1) or any(
+        clause in scalar for clause in ("WritesOnly(", "CopiedFrom(", " Remapped(old(")
+    ):
+        raise ValueError("Inspect changed paired store contracts")
+    return {"bounds": model + scalar + control, "record": model + ops + main}
 
 
 def sources_for(case):
     """Inline the same stock definitions into each copy of the native test."""
+    if case == "paired":
+        return paired_sources()
     path = ROOT / f"tests/fixtures/std_stress_{case}.hue"
     original = path.read_text(encoding="utf-8")
     variants = {"bounds": original, "values": original, "writes": original}
@@ -75,6 +102,10 @@ def inspect_helpers(ir, case):
     expected = {name for _, name in HELPERS[case]}
     if case == "dense":
         expected.update(("push", "remove"))
+    if case == "paired":
+        # remove also branches to maintain the selection. Compare that
+        # entire implementation against the control below.
+        expected.update(("push", "read"))
     counts = {}
     for name, body in re.findall(rb"^; (?:impl\([^\n]+\)::)?(\w+) \([^\n]+\n(.*?)^\}", ir, re.M | re.S):
         name = name.decode("ascii")
@@ -150,7 +181,7 @@ if __name__ == "__main__":
         report = {case: measure(compiler, Path(path), case) for case in HELPERS}
     print(json.dumps({"compiler_sha256": sha256(compiler.read_bytes()).hexdigest(), **report}, indent=2))
     for case, rows in report.items():
-        for label in ("values", "writes"):
+        for label in (("record",) if case == "paired" else ("values", "writes")):
             for mode in ("dev", "release"):
                 result = rows[label][mode]
                 if not result["ir_matches_bounds"] or not all(

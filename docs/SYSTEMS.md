@@ -16,6 +16,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Untouched rows | `1a66504` | [Slice write limits](CONTRACTS.md#slice-write-limits) restrict each store, including temporary writes. [Three-way code comparison](../benchmarks/systems/REPORT.md#slice-write-limits) for the generic helpers. |
 | A/B · Buffer methods | `04fc0d3`, `214ceea` | [Record field contracts](CONTRACTS.md#initialized-record-fields) preserve old rows through generic calls. [Mixed workload](../tests/fixtures/std_stress_dense_mixed.hue) covers all 4,096 four-step removal schedules on eight slots. |
 | B · Component store | `20f7d78` | [Swap removal](../examples/component_store/) and invalid mappings for a two-entity model with one tracked sparse entry. No quantified sparse-map theorem. |
+| B · Paired columns | `ee502ea` | [Two initialized buffers](../examples/paired_store/), independent write limits, conditional last-row copies and a verified remap of one sparse coordinate. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | Storage | `b441d70` | Prove handle ranges in arena, pool and scratch storage. On the manual storage example, five release Cranelift bodies had 9 fewer conditional branches combined. Generation and occupancy checks remain. |
 | D · Hosted CLI | `85ca882` | [Manifest parsing and reporting](../examples/systems_cli/) exercised on both backends including invalid and oversize files. |
@@ -39,6 +40,39 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Paired initialized columns · 2026-12-27
+
+* `ee502ea` supports one layer of in-place buffer children with integer
+  metadata. The checker preserves each backing's identity through slices,
+  entry snapshots, aliasing writes, guarded copies and call effects.
+  The [observation rule](RECORD_INVARIANTS.md#paired-columns) keeps
+  adjacent appends together. Constructors still need field access.
+* The [separate store implementation](../examples/paired_store/ops.hue)
+  verifies 30 obligations for push, six for read and 55 for removal.
+  Removal checks the remap of one sparse coordinate and both dense
+  columns. The [audit](#audit-inventory) reports 151 independent obligations
+  across the reachable example. No assumption, unchecked read or terminating
+  check. A general sparse map, concurrent mutation and external storage
+  remain open.
+* Windows x86-64 locked Cargo run passed 1,010 with 106 ignored.
+  The nine affected suites passed 99 with one ignored after the additional
+  independent-child regression. The 23-suite opt-in run passed 251.
+  Counts overlap. All 40 native workload builds exited zero, including
+  the new store on both C and Cranelift in dev and release. Each release
+  backend also passed six controls and detected all six injected faults.
+  This includes stale coordinate 2 instead of 1 (exit 3) and the wrong
+  selection after the final case of the vector model (exit 40).
+* The store's Win64 executables measured 55,808 and 9,728 bytes for C
+  and 55,296 and 10,240 for Cranelift, dev and release respectively.
+  Zig C with `examples/inline_buffer/linux-x64.toml` produced 19,496 and
+  13,712 bytes for Linux x86-64. Both exited zero on Ubuntu 24.04 under
+  WSL. The Linux release vector model exited zero and its faulty version
+  exited 40. No Linux Cranelift or macOS runtime evidence for this demo.
+* All 16 audit replays passed. Std doc tests had 29 verified, five
+  expected failures and three conditional. Formatting and editor checks
+  passed. Clippy completed with the same 374 warnings across 155 groups.
+  The paired example has no Hue lint warnings. See the [measurements](../benchmarks/systems/REPORT.md#paired-columns).
 
 ### Record methods and independent tests · 2026-12-27
 
