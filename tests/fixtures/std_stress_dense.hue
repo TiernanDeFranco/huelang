@@ -1,0 +1,84 @@
+//! Compare dense removals with a snapshot of the input.
+//! Include a padded record so both generic calling conventions run.
+use std::collections::buffer::swap_remove;
+
+#invariant[Initialized(data, len)]
+struct Dense<T> {
+    data: [T; 8],
+    len: usize,
+}
+
+impl<T> Dense<T> {
+    fn push(&mut self, item: T)
+        req: [(*self).len < 8]
+        ens: [(*self).len == old((*self).len) + 1]
+    {
+        (*self).data[(*self).len] = item;
+        (*self).len += 1;
+    }
+
+    fn remove(&mut self, index: usize) -> T
+        req: [index < (*self).len]
+        ens: [(*self).len == old((*self).len) - 1]
+    {
+        let old_item = swap_remove((*self).data[0..(*self).len], index);
+        (*self).len -= 1;
+        old_item
+    }
+}
+
+struct Row { tag: u8, payload: u64 }
+
+fn trial(count: usize, victim: usize) -> bool
+    req: [count <= 8, victim < count]
+{
+    let source = [17, 29, 31, 43, 53, 67, 71, 89];
+    let mut dense: Dense<i32>;
+    dense.len = 0;
+    for i in 0..count {
+        if dense.len != i || dense.len >= 8 { return false; }
+        dense.push(source[i]);
+    }
+    if dense.len != count { return false; }
+    if dense.remove(victim) != source[victim] { return false; }
+    let last = count - 1;
+    if dense.len != last { return false; }
+    for i in 0..dense.len {
+        if i >= 8 { return false; }
+        let actual = dense.data[i];
+        if i == victim {
+            if actual != source[last] { return false; }
+        } else if actual != source[i] {
+            return false;
+        }
+    }
+    if dense.len >= 8 { return false; }
+    dense.push(97);
+    if dense.len != count { return false; }
+    dense.data[last] == 97
+}
+
+fn run_row(count: usize) -> bool
+    req: [count <= 8]
+{
+    for victim in 0..count {
+        if !trial(count, victim) { return false; }
+    }
+    true
+}
+
+fn main() -> i32 {
+    for count in 1..9 {
+        if !run_row(count) { return 1; }
+    }
+    let mut rows: Dense<Row>;
+    rows.len = 0;
+    rows.push(Row { tag: 2, payload: 8001 });
+    rows.push(Row { tag: 3, payload: 8002 });
+    let first = rows.remove(0);
+    if first.tag != 2 || first.payload != 8001 { return 2; }
+    let second = rows.remove(0);
+    if second.tag != 3 || second.payload != 8002 { return 3; }
+    #assert[rows.len == 0];
+    0
+}

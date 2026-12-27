@@ -1,0 +1,46 @@
+# Inline Buffer
+
+[Model](model.hue) declares a generic buffer with four physical slots,
+a configurable capacity and one initialized prefix. [Methods](ops.hue)
+prove append, read, truncate and dense removal. [Main](main.hue) exercises
+a live slice across truncation and reuse, two removals down to empty,
+and a padded record. A zero exit means the value comparisons passed.
+
+Run from the Hue repository root.
+
+```sh
+hue verify examples/inline_buffer --clean --audit --deny-trust --deny-unchecked
+hue ir examples/inline_buffer --cranelift --release
+hue run examples/inline_buffer --backend c
+hue run examples/inline_buffer --backend cranelift --release
+```
+
+The initialized range is `0..len`. Appending checks spare capacity at
+compile time. Write the new element before publishing its length.
+Truncation leaves the old bytes in place. An existing slice can see them
+change when the slot is reused. The runtime comparisons in `main` test
+values. The type proof covers access, initialization and scalar relations.
+See [record invariants](../../docs/RECORD_INVARIANTS.md#initialized-inline-prefixes).
+
+## Linux x86-64 via the C backend
+
+The [external target](linux-x64.toml) invokes `zig cc` for compilation
+and linking. Review the file and use Zig on PATH. No additional platform
+capabilities are requested. This target uses a hosted C runtime.
+
+```sh
+hue verify examples/inline_buffer --target examples/inline_buffer/linux-x64.toml --deny-trust --deny-unchecked
+hue build examples/inline_buffer --target examples/inline_buffer/linux-x64.toml --out target/inline-linux --release
+```
+
+Run the ELF executable in Linux. On Windows with Ubuntu 24.04 in WSL,
+from the repository root, run
+`wsl -d Ubuntu-24.04 --exec ./target/inline-linux`.
+The Windows C and Cranelift runs use the host target.
+
+For failures, change `words.read(1)` to `words.read(2)` or try
+`words.len += 1;` without a write. The former violates a call requirement.
+The latter would expose an uninitialized element. Run
+`cargo test --locked --test inline_prefix --test inline_prefix_cache`
+for those regressions and the [stress matrix](../../docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests)
+for differential checks of dense removal.

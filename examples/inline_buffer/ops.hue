@@ -1,4 +1,5 @@
 use pkg::model::Buffer;
+use std::collections::buffer::swap_remove;
 
 impl<T> Buffer<T> {
     pub fn push(&mut self, item: T)
@@ -13,6 +14,15 @@ impl<T> Buffer<T> {
         req: [index < (*self).len]
     {
         (*self).data[index]
+    }
+
+    pub fn remove(&mut self, index: usize) -> T
+        req: [index < (*self).len]
+        ens: [(*self).len == old((*self).len) - 1]
+    {
+        let removed = swap_remove((*self).data[0..(*self).len], index);
+        (*self).len -= 1;
+        removed
     }
 
     pub fn truncate(&mut self, len: usize)

@@ -277,6 +277,39 @@ fn whole_values_opaque_aliases_and_generic_erasure_do_not_certify_the_tail() {
         reject(&format!("{BUFFER} {bad}"), "HUE-M090");
     }
     reject(&format!("{BUFFER} fn wrap(pair:(B, i32)){{}}"), "HUE-T016");
+    for ty in ["B", "&B", "^B"] {
+        reject(
+            &format!("{BUFFER} ffi export fn inspect(b:{ty})->i32{{0}}"),
+            "HUE-F002",
+        );
+    }
+}
+
+#[test]
+fn dense_removal_requires_a_live_element_even_with_spare_capacity() {
+    let model = "#target[freestanding]
+        use std::collections::buffer::swap_remove;
+        #invariant[Initialized(data, n)] struct Rows { data:[u8;4], n:usize }";
+    for (range, index, code) in [("r.n", "1", "HUE-M009"), ("4", "0", "HUE-M001")] {
+        reject(
+            &format!(
+                "{model} fn f() {{let mut r:Rows; r.n=0;
+            r.data[0]=7; r.n+=1; swap_remove(r.data[0..{range}],{index}); }}"
+            ),
+            code,
+        );
+    }
+    reject(
+        &format!(
+            "{model} fn f() {{let mut r:Rows; r.n=0;
+        swap_remove(r.data[0..r.n],0); }}"
+        ),
+        "HUE-M009",
+    );
+    accept(&format!(
+        "{model} fn f(r:&mut Rows, i:usize) -> u8 req:[i<(*r).n] {{
+        let out=swap_remove((*r).data[0..(*r).n],i); (*r).n-=1; out }}"
+    ));
 }
 
 #[test]
@@ -285,6 +318,7 @@ fn separate_buffer_impl_has_no_guard_or_tail_clear() {
     for (from, to) in [
         ("words.read(1)", "words.read(2)"),
         ("words.truncate(1)", "words.truncate(3)"),
+        ("words.remove(0)", "words.remove(2)"),
         ("rows.capacity = 3", "rows.capacity = 0"),
     ] {
         assert!(MAIN.contains(from));
@@ -321,12 +355,18 @@ fn separate_buffer_impl_has_no_guard_or_tail_clear() {
                 <= 2,
             "{before_first_call}"
         );
-        for method in ["::read (", "::push ("] {
+        for unused in ["; try_push (", "; take (", "; get (", "; replace ("] {
+            assert!(
+                !ir.contains(unused),
+                "unused buffer operation {unused} in {ir}"
+            );
+        }
+        for (method, count) in [("::read (", 2), ("::push (", 2), ("swap_remove (", 1)] {
             let bodies: Vec<_> = ir
                 .split("\n; ")
                 .filter(|f| f.lines().next().is_some_and(|line| line.contains(method)))
                 .collect();
-            assert_eq!(bodies.len(), 2, "{ir}");
+            assert_eq!(bodies.len(), count, "{ir}");
             for body in bodies {
                 assert!(body.contains("load."), "{body}");
                 for unwanted in ["brif ", "trap", " call ", "icmp "] {

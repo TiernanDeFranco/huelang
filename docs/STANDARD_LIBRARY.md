@@ -38,7 +38,7 @@ code for a proof, a local premise and an unchecked read.
 Run `cargo test --locked --test std_stress` for verification and audit policy.
 The whole-library regression denies all unchecked reads, rejects local
 trust assumptions and flags new kinds of trust boundary for review. It also
-requires independent proofs for the three generic range helpers. Use an
+requires independent proofs for the generic range helpers and dense removal. Use an
 [audit baseline](VERIFICATION_AUDIT.md#review-a-change-in-ci) to compare
 specific foreign declarations and the callers that rely on them.
 With native tools available, run
@@ -54,13 +54,18 @@ Counts below apply to a single execution.
 | [Pool](../tests/fixtures/std_stress_pool.hue) | 3,000 reuse cycles against a separate model, 24,000 successful allocations, 6,000 refusals and 12,000 stale reads. |
 | [Generic prefix copy](../tests/fixtures/std_stress_copy.hue) | 100 source views over four integer types and a padded record, 705 copied elements checked. |
 | [Initialized ranges](../tests/fixtures/std_stress_ranges.hue) | 1,000 combinations of source, destination and count on eight bytes, three extreme inputs, disjoint integers and padded records. Compare against a pre-copy snapshot, including unchanged elements on refusal. |
+| [Dense removal](../tests/fixtures/std_stress_dense.hue) | 36 length and removal-index pairs from 1 to 8 live elements. Compare the return and each surviving row to a snapshot, refill, and repeat removal on a padded record. |
+| [Inline buffer](../examples/inline_buffer/) | Append, truncate, reuse a live view and remove to empty via a separate generic implementation. Exercise a second specialization with a padded record. |
 | [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
 
 The runner also builds a private copy of the pool with the generation
 comparison removed from `read`. Both versions meet the scalar slot bound.
 The original must exit 0. The faulty version must exit 35 on the first
 stale read on both backends. This tests a property outside the current
-scalar contract. The installed and checkout libraries remain untouched.
+scalar contract. A separate control replaces the last-row move in
+`swap_remove` with a write of the removed element. This still obeys the
+access contract. The content comparison must return 1 on both backends.
+The installed and checkout libraries remain untouched.
 
 ## Implemented source interfaces
 
@@ -80,7 +85,7 @@ scalar contract. The installed and checkout libraries remain untouched.
 | `std::proof` | Generic, source-defined `InBounds` and `ReadablePrefix` predicates. [Proof contracts](CONTRACTS.md) |
 | `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
 | `std::clone` | Allocation-aware `Clone` for `i32`, plus allocation-free `copy_at`, `copy_slice`, `copy_within` and `clone_into_i32x3` |
-| `std::collections::buffer` | Allocation-free generic `try_push`, `get`, `take` and `replace` over caller-owned optional slots |
+| `std::collections::buffer` | Allocation-free `try_push`, `get`, `take` and `replace` over optional slots. Dense `swap_remove` over an initialized slice. |
 | `std::serialize` | Allocation-free `Serialize` trait and an i32 record derive |
 | `std::io`, `std::bits` | Checked byte, endian integer, variable-length integer and bit-field operations over borrowed buffers. [Asset I/O](ASSET_IO.md) |
 | `std::parallel` | Scoped joins, reusable pools, indexed map and zip, stable filter, fixed-block reductions and proof-checked mutable elements and chunks. [Worker pools](SCOPED_THREADS.md#worker-pools) |
@@ -336,7 +341,18 @@ compare actual outputs with the original inputs.
 
 The [Hue-source buffer functions](../std/src/collections/buffer.hue) accept borrowed slices of `Option<T>` with `T: Copy`. The compiler infers `T` from the supplied storage. Callers choose the array capacity and keep the logical length. `try_push` returns the new length on success and `None` on a full buffer or occupied slot. `get` returns a copy of the payload, or `None` for an empty or out-of-range slot. `take` clears an occupied slot and returns the prior value. `replace` requires a valid index and stores a new value, returning the prior option. All four functions are allocation-free and check on freestanding targets. [Integer and record example](../examples/valid/buffer_edit.hue)
 
-The planned `std::collections::InlineBuffer<T; N>` uses `[Option<T>; N]` initialized with `[None; N]`, plus a length. Its insertion and lookup need only checked indexing and ordinary control flow. The source version needs capacity-generic bodies and repeated array initialization.
+For dense storage, declare [an initialized prefix](RECORD_INVARIANTS.md#initialized-inline-prefixes)
+over a fixed inline array. Pass just that live slice to
+`std::collections::buffer::swap_remove`. The caller proves
+`index < live.len()`. The helper returns a copy of the selected element
+and writes the final live element into its place. The caller shortens the
+logical length by one. Any existing view still spans its original storage.
+The old tail remains initialized. Removing the last element works even
+when it is the only element. This takes constant time for fixed-size
+elements, needs no allocator and can change iteration order. See
+[the generic buffer implementation](../examples/inline_buffer/ops.hue).
+Declaring a user-defined buffer for arbitrary capacity parameters still
+requires capacity-generic record bodies.
 
 ## Fixed-capacity slots
 

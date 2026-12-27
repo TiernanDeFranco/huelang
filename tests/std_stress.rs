@@ -8,9 +8,20 @@ use std::{
     time::SystemTime,
 };
 
-const WORKLOADS: [&str; 5] = ["arena", "pool", "copy", "ffi", "ranges"];
+const WORKLOADS: [&str; 7] = [
+    "arena",
+    "pool",
+    "copy",
+    "ffi",
+    "ranges",
+    "dense",
+    "inline_buffer",
+];
 
 fn source(workload: &str) -> PathBuf {
+    if workload == "inline_buffer" {
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/inline_buffer/main.hue");
+    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/std_stress_{workload}.hue"))
 }
 
@@ -50,6 +61,7 @@ fn std_keeps_unchecked_reads_and_local_assumptions_out_of_the_library() {
     for name in [
         "std::clone::copy_slice",
         "std::clone::copy_within",
+        "std::collections::buffer::swap_remove",
         "std::memory::copy_prefix",
     ] {
         let helper = audit["functions"]
@@ -166,10 +178,50 @@ fn native_std_stress_matrix() {
     let fixture = include_str!("fixtures/std_stress_pool.hue");
     let local = fixture.replace("use std::alloc::pool;", "use pool;");
     assert_ne!(fixture, local, "update the local pool import");
-    fs::write(root.0.join("main.hue"), local).unwrap();
-    for (label, module, expected) in [("control", pool, 0), ("stale", broken.as_str(), 35)] {
-        fs::write(root.0.join("pool.hue"), module).unwrap();
-        let verify = Command::new(&cli)
+    check_controls(
+        &cli,
+        &root,
+        "pool",
+        &local,
+        [("control", pool, 0), ("stale", &broken, 35)],
+    );
+
+    // Replacing the hole with the removed element is in bounds. Only the
+    // independent content model distinguishes that from moving the last row.
+    let buffer = include_str!("../std/src/collections/buffer.hue");
+    let broken = buffer.replacen(
+        "live[index] = live[live.len() - 1];",
+        "live[index] = removed;",
+        1,
+    );
+    assert_ne!(buffer, broken, "update the dense removal mutation");
+    let fixture = include_str!("fixtures/std_stress_dense.hue");
+    let local = fixture.replace(
+        "use std::collections::buffer::swap_remove;",
+        "use buffer::swap_remove;",
+    );
+    assert_ne!(fixture, local, "update the local buffer import");
+    check_controls(
+        &cli,
+        &root,
+        "buffer",
+        &local,
+        [("control", buffer, 0), ("wrong-row", &broken, 1)],
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn check_controls(
+    cli: &Path,
+    root: &Scratch,
+    name: &str,
+    source: &str,
+    cases: [(&str, &str, i32); 2],
+) {
+    fs::write(root.0.join("main.hue"), source).unwrap();
+    for (label, module, expected) in cases {
+        fs::write(root.0.join(format!("{name}.hue")), module).unwrap();
+        let verify = Command::new(cli)
             .current_dir(&root.0)
             .args([
                 "verify",
@@ -187,8 +239,8 @@ fn native_std_stress_matrix() {
             String::from_utf8_lossy(&verify.stderr)
         );
         for backend in ["c", "cranelift"] {
-            let exe = root.0.join(format!("pool-{label}-{backend}.exe"));
-            let build = Command::new(&cli)
+            let exe = root.0.join(format!("{name}-{label}-{backend}.exe"));
+            let build = Command::new(cli)
                 .current_dir(&root.0)
                 .args([
                     "build",
@@ -210,7 +262,7 @@ fn native_std_stress_matrix() {
             );
             let run = Command::new(&exe).current_dir(&root.0).status().unwrap();
             assert_eq!(run.code(), Some(expected), "{label}/{backend}: {run}");
-            eprintln!("pool-{label}-{backend} exit {expected} as expected");
+            eprintln!("{name}-{label}-{backend} exit {expected} as expected");
         }
     }
 }

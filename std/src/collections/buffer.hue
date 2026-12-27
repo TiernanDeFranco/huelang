@@ -1,5 +1,31 @@
 //! Fixed-capacity buffers backed by caller-owned inline storage.
 
+/// Removes an element from a dense, initialized prefix in constant time.
+/// The caller passes just the live slice and shortens its length by one
+/// after the call. The last element fills the hole. The final slot retains
+/// its previous value and remains initialized. Order can change.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::collections::buffer::swap_remove;
+///
+/// fn example() -> i32 {
+///     let mut rows = [7, 12, 25, 0];
+///     let mut used: usize = 3;
+///     let removed = swap_remove(rows[0..used], 1);
+///     used -= 1;
+///     #assert[used == 2];
+///     removed
+/// }
+/// ```
+pub fn swap_remove<T: Copy>(live: &mut [T], index: usize) -> T
+    req: [index < live.len()]
+{
+    let removed = live[index];
+    live[index] = live[live.len() - 1];
+    removed
+}
+
 /// Writes into the next empty slot and returns the new length.
 /// Returns None without changing storage when the index is outside the
 /// backing slice or its slot is already occupied. This function never allocates.

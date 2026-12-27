@@ -16,6 +16,10 @@ fn main() -> i32 {
     words.truncate(1);
     words.push(42);
     if view[1] != 42 { return 2; }
+    if words.remove(0) != 17 || words.read(0) != 42 { return 4; }
+    #assert[words.len == 1];
+    if words.remove(0) != 42 { return 5; }
+    #assert[words.len == 0];
 
     let mut rows: Buffer<Row>;
     rows.capacity = 3;

@@ -1,0 +1,14 @@
+format = 1
+name = "inline-linux"
+arch = "x86_64"
+abi = "sysv64"
+data_layout = "lp64-le"
+os = "linux"
+environment = "hosted"
+backend = "c"
+capabilities = []
+entry = "hue"
+
+[toolchain]
+cc = ["zig", "cc", "-target", "x86_64-linux-gnu"]
+linker = ["zig", "cc", "-target", "x86_64-linux-gnu"]
