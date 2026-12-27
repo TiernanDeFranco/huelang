@@ -5424,13 +5424,20 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Binary(op, left, right) => {
-                let Some(left) = comparison_number(state, left) else {
+                let Some(a) = comparison_number(state, left) else {
                     return true;
                 };
-                let Some(right) = comparison_number(state, right) else {
+                let Some(b) = comparison_number(state, right) else {
                     return true;
                 };
-                assume_order(state, *op, &left, &right, truth)
+                if !assume_order(state, *op, &a, &b, truth) {
+                    return false;
+                }
+                if matches!((*op, truth), (BinOp::Eq, true) | (BinOp::Ne, false)) {
+                    record_snapshot_order(state, &a, right);
+                    record_snapshot_order(state, &b, left);
+                }
+                true
             }
             _ => true,
         }
@@ -7683,6 +7690,41 @@ fn comparison_number(state: &mut State, expr: &Expr) -> Option<Number> {
         state.record_new_term(key, &mut number, expr.span);
     }
     Some(number)
+}
+
+// An arithmetic temporary used by a callee's proof cannot escape the
+// call. For a checked equality x == old(y) +/- k, keep the direct order
+// between the two evaluated values instead. Both comparisons already
+// passed comparison_number's representability check.
+fn record_snapshot_order(state: &mut State, value: &Number, expr: &Expr) {
+    let Some(symbol) = &value.symbol else { return };
+    let ExprKind::Binary(op, a, b) = &expr.kind else {
+        return;
+    };
+    let (saved, decrease) = match (op, &a.kind, &b.kind) {
+        (BinOp::Add, ExprKind::Old { .. }, ExprKind::Int(n)) if *n > 0 => (a, false),
+        (BinOp::Add, ExprKind::Int(n), ExprKind::Old { .. }) if *n > 0 => (b, false),
+        (BinOp::Sub, ExprKind::Old { .. }, ExprKind::Int(n)) if *n > 0 => (a, true),
+        _ => return,
+    };
+    let Some(Value::Int(Number {
+        symbol: Some(old), ..
+    })) = peek_value(state, saved)
+    else {
+        return;
+    };
+    let (left, right) = if decrease {
+        (symbol, old)
+    } else {
+        (old, symbol)
+    };
+    if left != right {
+        state.add_bounds([Relation {
+            left: left.clone(),
+            right: right.clone(),
+            strict: true,
+        }]);
+    }
 }
 
 fn assume_order(state: &mut State, op: BinOp, left: &Number, right: &Number, truth: bool) -> bool {

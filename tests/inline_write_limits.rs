@@ -374,6 +374,109 @@ fn separate_impl_returns_the_removed_value_and_fills_only_a_surviving_hole() {
 }
 
 #[test]
+fn forwarding_an_append_preserves_a_symbolic_row_and_establishes_the_new_slot() {
+    let source = format!(
+        r#"
+        {ROWS}
+        {APPEND}
+        fn forward<T: Copy>(r: &mut Rows<T>, value: T, keep: usize, stop: bool)
+            req: [keep < (*r).len, (*r).len < 4]
+            ens: [WritesOnly((*r).data, old((*r).len)),
+                  CopiedFrom((*r).data[keep], old((*r).data[keep])),
+                  CopiedFrom((*r).data[old((*r).len)], old(value))]
+        {{
+            if stop {{ append(r, value); return; }};
+            append(r, value);
+        }}
+        "#
+    );
+    accept(&source);
+    accept(&source.replace("old((*r).len) + 1", "1 + old((*r).len)"));
+    accept(&source.replace(
+        "(*r).len == old((*r).len) + 1",
+        "old((*r).len) + 1 == (*r).len",
+    ));
+    reject_contract(
+        &source.replace(
+            "append(r, value); return;",
+            "let prior = (*r).data[keep]; append(r, prior); return;",
+        ),
+        "CopiedFrom",
+    );
+    reject(
+        &source.replace("append(r, value); return;", "return;"),
+        "HUE-M002",
+    );
+    reject_contract(
+        &source.replace(
+            "append(r, value); return;",
+            "append(r, value); (*r).data[keep] = value; return;",
+        ),
+        "WritesOnly",
+    );
+}
+
+#[test]
+fn cross_file_push_keeps_the_read_precondition_for_an_arbitrary_previous_row() {
+    let source = r#"
+        use model::Buffer;
+        use ops;
+
+        fn insert_and_read<T: Copy>(b: &mut Buffer<T>, item: T, keep: usize) -> T
+            req: [keep < (*b).len, (*b).len < (*b).capacity]
+            ens: [CopiedFrom(result, old((*b).data[keep])),
+                  WritesOnly((*b).data, old((*b).len)),
+                  CopiedFrom((*b).data[old((*b).len)], old(item))]
+        {
+            b.push(item);
+            b.read(keep)
+        }
+    "#;
+    accept(source);
+    for wrong in ["b.read(0)", "b.read((*b).len - 1)"] {
+        reject_contract(&source.replace("b.read(keep)", wrong), "CopiedFrom(result");
+    }
+    reject(
+        &source.replace("b.read(keep)", "b.read((*b).len)"),
+        "HUE-M009",
+    );
+}
+
+#[test]
+fn checked_offsets_relate_saved_values_only_on_the_matching_equality() {
+    let source = r#"
+        fn change(n: &mut usize)
+            req: [*n > 2, *n < 20]
+            ens: [*n == old(*n) - 2]
+        { *n -= 2; }
+        fn caller(n: &mut usize)
+            req: [*n > 2, *n < 20]
+        {
+            let saved = *n;
+            change(n);
+            #assert[*n < saved];
+        }
+    "#;
+    accept(source);
+    for (clause, body) in [
+        ("*n == old(*n) - 0", "*n -= 0;"),
+        ("*n == old(*n) + 2", "*n += 2;"),
+        ("*n != old(*n) - 2", "*n += 2;"),
+        ("*n >= old(*n) - 2", "*n += 2;"),
+    ] {
+        let changed = source
+            .replace("*n == old(*n) - 2", clause)
+            .replace("*n -= 2;", body);
+        accept(&changed.replace("#assert[*n < saved];", ""));
+        reject(&changed, "HUE-M009");
+    }
+    reject(
+        &source.replace("change(n);", "change(n); *n = saved;"),
+        "HUE-M009",
+    );
+}
+
+#[test]
 fn an_append_limit_does_not_initialize_the_frontier_or_grant_access_to_it() {
     let source = format!("{ROWS}{APPEND}");
     accept(&source);

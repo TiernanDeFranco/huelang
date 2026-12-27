@@ -31,6 +31,22 @@ replacement guarantee applies only while the hole is still live.
 The independent native stress tests compare every surviving row.
 See [record invariants](../../docs/RECORD_INVARIANTS.md#initialized-inline-prefixes).
 
+An index proved live before a push stays live after it. This caller can
+use both methods with symbolic lengths. The checker also proves that the
+return value came from the selected original row.
+
+```hue
+fn insert_and_read<T: Copy>(b: &mut Buffer<T>, item: T, keep: usize) -> T
+    req: [keep < (*b).len, (*b).len < (*b).capacity]
+    ens: [CopiedFrom(result, old((*b).data[keep])),
+          WritesOnly((*b).data, old((*b).len)),
+          CopiedFrom((*b).data[old((*b).len)], old(item))]
+{
+    b.push(item);
+    b.read(keep)
+}
+```
+
 ## Linux x86-64 via the C backend
 
 The [external target](linux-x64.toml) invokes `zig cc` for compilation

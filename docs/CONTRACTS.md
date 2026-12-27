@@ -260,6 +260,14 @@ cannot prove either equality or inequality.
 * The limit constrains the array. Length and capacity keep their own write
   effects and must satisfy their own invariants. The checker follows a
   write through a slice to the underlying array field and outer index.
+* From a checked equality `new == old(x) + k` for a positive integer
+  literal, the caller can retain `old(x) < new`. Addition also works with
+  the operands reversed. For `new == old(x) - k` it retains
+  `new < old(x)`. Reversing the equality makes no difference. This
+  relates the saved values only. A later store needs its own proof.
+  For example, `keep < (*b).len` before `b.push(item)` suffices for a
+  subsequent `b.read(keep)`. The [generic caller test](../tests/inline_write_limits.rs)
+  also checks the returned value and rejects selecting the new row.
 * On removal the old last element fills the hole only if the hole is
   still live. Write `i >= (*b).len || CopiedFrom((*b).data[i], old((*b).data[(*b).len - 1]))`.
   A caller can recover that replacement when the guard uses a direct

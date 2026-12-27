@@ -75,6 +75,10 @@ each affected cell. Match the array field before the element coordinate.
 The entry and exit lengths may differ. Reapply a guarded `CopiedFrom`
 only after the exit bound is established for the captured input index.
 Keep result slots and proof-local symbols out of entry bindings.
+When a checked equality relates a new value to an entry snapshot plus
+or minus a positive literal, keep the direct order of the two visible
+values. The intermediate arithmetic identity belongs to the call and
+cannot be exported. Reuse the ordinary bounded order graph for callers.
 Follow [the transfer implementation](../crates/huec/src/verify/element_copies.rs)
 and [mutation tests](../tests/copy_snapshots.rs) when extending the model.
 Generic inference checks nominal Copy eligibility before inspecting
