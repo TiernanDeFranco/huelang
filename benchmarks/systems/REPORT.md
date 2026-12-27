@@ -43,6 +43,31 @@ including startup. This small executable cannot isolate algorithm latency.
 | after | cold | 222.50 | 15.97 | 0.80 | 63.29 |
 | after | warm | 172.15 | 15.32 | 0.03 | 93.98 |
 
+## Does skipping proof remove an instruction?
+
+Run `python benchmarks/systems/read_cost.py target/debug/hue.exe` with
+the Windows tools available. The script compiles four versions of the
+same four-element array read. Each binds the loaded value to a local and
+returns it. The caller passes the last valid index. It checks the audit
+status and executes both backend outputs in each profile. It compares
+Cranelift IR and the executable's complete PE `.text` bytes against the
+precondition version, excluding file headers and section padding.
+
+| Reader | Audit | Cranelift conditional branches / traps | Release object bytes, C / Cranelift |
+| --- | --- | ---: | ---: |
+| Caller proves `i < 4` | VERIFIED | 0 / 0 | 1,178 / 304 |
+| Body trusts `i < 4` | CONDITIONAL | 0 / 0 | 1,178 / 304 |
+| One unchecked index | UNVERIFIED | 0 / 0 | 1,178 / 304 |
+| Explicit `#check` | VERIFIED | 1 / 1 | 1,272 / 316 |
+
+On Win64 all 16 executions exited zero. The first three variants had
+byte-identical code within each backend and profile, and the same
+Cranelift IR. A preliminary dev C run had an extra stack store and reload
+in the unchecked version, which alone used a local binding. Matching the
+binding across the four inputs resolved the difference. Keep the same
+source shape in future comparisons. This is evidence about generated code
+for this operation. It supplies no timing result for different algorithms.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation
