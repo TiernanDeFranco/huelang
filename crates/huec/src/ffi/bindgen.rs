@@ -55,7 +55,7 @@ pub struct Unsupported {
     pub message: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeaderOptions {
     /// Explicit reviewed clauses for generated prototypes, keyed by C symbol.
     pub contracts: std::collections::BTreeMap<String, String>,

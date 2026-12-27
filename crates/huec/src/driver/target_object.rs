@@ -51,18 +51,50 @@ fn inspect_bytes(bytes: &[u8], abi: CAbi, image: bool) -> Result<(), String> {
     if format != BinaryFormat::Coff && !file.is_64() {
         return Err("incompatible object width: expected 64-bit".into());
     }
-    let pie = image && format == BinaryFormat::Elf && file.kind() == ObjectKind::Dynamic
-        && file.entry() != 0 && file.segments().any(|segment| {
-            use object::ObjectSegment;
-            let address = file.entry();
-            address >= segment.address() && address - segment.address() < segment.size()
-                && matches!(segment.flags(), object::SegmentFlags::Elf { p_flags, .. } if (p_flags & object::elf::PF_X) == object::elf::PF_X)
-        });
+    // Both shared libraries and position-independent executables use ET_DYN.
+    // A DSO can have a nonzero e_entry too. Require the linker's explicit
+    // DF_1_PIE marker, even when section names have been stripped.
+    let pie = if image
+        && file.kind() == ObjectKind::Dynamic
+        && let object::File::Elf64(elf) = &file
+    {
+        use object::read::elf::{Dyn, ProgramHeader};
+        let endian = elf.endian();
+        elf.elf_program_headers().iter().any(|ph| {
+            ph.dynamic(endian, bytes)
+                .ok()
+                .flatten()
+                .is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .take_while(|entry| entry.d_tag(endian) != object::elf::DT_NULL)
+                        .any(|entry| {
+                            entry.d_tag(endian) == object::elf::DT_FLAGS_1
+                                && entry.d_val(endian) & object::elf::DF_1_PIE.0 != 0
+                        })
+                })
+        })
+    } else {
+        false
+    };
     if file.kind() != kind && !pie {
         return Err(format!(
             "incompatible artifact kind: expected {kind:?}, found {:?}",
             file.kind()
         ));
+    }
+    if image && format == BinaryFormat::Elf {
+        use object::ObjectSegment;
+        let entry = file.entry();
+        let executable = file.segments().any(|segment| {
+            entry >= segment.address()
+                && entry - segment.address() < segment.size()
+                && matches!(segment.flags(), object::SegmentFlags::Elf { p_flags, .. }
+                    if p_flags & object::elf::PF_X == object::elf::PF_X)
+        });
+        if entry == 0 || !executable {
+            return Err("ELF entry point must be in an executable segment".into());
+        }
     }
     if format == BinaryFormat::Elf {
         if let object::File::Elf64(elf) = &file {
@@ -128,6 +160,43 @@ mod tests {
         let bytes = object_bytes(BinaryFormat::Elf, Architecture::Aarch64);
         let error = inspect_bytes(&bytes, CAbi::Sysv64, false).unwrap_err();
         assert!(error.contains("architecture"), "{error}");
+    }
+
+    #[test]
+    fn elf_shared_object_with_entry_is_not_a_pie() {
+        // Two program headers (an executable PT_LOAD and PT_DYNAMIC).
+        let mut bytes = [0u8; 208];
+        bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        bytes[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+        bytes[20] = 1;
+        bytes[24] = 64; // entry inside the executable segment
+        bytes[32] = 64; // program header table offset
+        bytes[52] = 64;
+        bytes[54] = 56;
+        bytes[56] = 2;
+        bytes[64] = 1; // PT_LOAD
+        bytes[68] = 5; // PF_R | PF_X
+        bytes[96] = 208;
+        bytes[104] = 208;
+        bytes[120] = 2; // PT_DYNAMIC
+        bytes[128] = 176;
+        bytes[152] = 32;
+        bytes[160] = 32;
+        bytes[176..184].copy_from_slice(&0x6ffffffbu64.to_le_bytes()); // DT_FLAGS_1
+        assert!(
+            inspect_bytes(&bytes, CAbi::Sysv64, true)
+                .unwrap_err()
+                .contains("artifact kind")
+        );
+        bytes[184..192].copy_from_slice(&object::elf::DF_1_PIE.0.to_le_bytes());
+        inspect_bytes(&bytes, CAbi::Sysv64, true).unwrap();
+        bytes[68] = 4;
+        assert!(
+            inspect_bytes(&bytes, CAbi::Sysv64, true)
+                .unwrap_err()
+                .contains("entry point")
+        );
     }
 
     #[test]

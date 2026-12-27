@@ -1827,8 +1827,72 @@ impl Types {
         Ok(name)
     }
 
+    fn interface_identifier<'a>(&self, name: &'a str, span: Span) -> Result<&'a str, Diagnostic> {
+        // Preserve ordinary C-only code generation. A dual-language header
+        // must additionally avoid C++17 keywords and alternative tokens.
+        if self.public_header
+            && matches!(
+                name,
+                "alignas"
+                    | "alignof"
+                    | "and"
+                    | "and_eq"
+                    | "asm"
+                    | "bitand"
+                    | "bitor"
+                    | "catch"
+                    | "char16_t"
+                    | "char32_t"
+                    | "class"
+                    | "compl"
+                    | "constexpr"
+                    | "const_cast"
+                    | "decltype"
+                    | "delete"
+                    | "dynamic_cast"
+                    | "explicit"
+                    | "export"
+                    | "friend"
+                    | "mutable"
+                    | "namespace"
+                    | "new"
+                    | "noexcept"
+                    | "not"
+                    | "not_eq"
+                    | "nullptr"
+                    | "operator"
+                    | "or"
+                    | "or_eq"
+                    | "private"
+                    | "protected"
+                    | "public"
+                    | "reinterpret_cast"
+                    | "static_assert"
+                    | "static_cast"
+                    | "template"
+                    | "this"
+                    | "thread_local"
+                    | "throw"
+                    | "try"
+                    | "typeid"
+                    | "typename"
+                    | "using"
+                    | "virtual"
+                    | "wchar_t"
+                    | "xor"
+                    | "xor_eq"
+            )
+        {
+            return Err(unsupported(
+                span,
+                format!("'{name}' is reserved in C++17; choose a portable interface name"),
+            ));
+        }
+        c_identifier(name, span)
+    }
+
     fn c_record(&mut self, ty: &Type, record: &Record, span: Span) -> Result<String, Diagnostic> {
-        let tag = c_identifier(c_record_tag(record), span)?;
+        let tag = self.interface_identifier(c_record_tag(record), span)?;
         if self
             .c_tags
             .insert(tag.into(), record.module)
@@ -1850,7 +1914,7 @@ impl Types {
         let mut fields = String::new();
         let mut field_types = String::new();
         for field in &record.fields {
-            let identifier = c_identifier(&field.name, span)?;
+            let identifier = self.interface_identifier(&field.name, span)?;
             let mut field_ty = &field.ty;
             let mut arrays = String::new();
             while let Type::Inline(inner, count) = field_ty {
@@ -1906,7 +1970,7 @@ impl Types {
             Type::Inline(..) if crate::ffi::type_layout(ty).is_some() => self.name(ty, span),
             Type::Ptr { mutable, inner } | Type::RawPtr { mutable, inner } => {
                 let base = if let Type::COpaque { tag, is_union, .. } = inner.as_ref() {
-                    let tag = c_identifier(tag, span)?;
+                    let tag = self.interface_identifier(tag, span)?;
                     let kind = if *is_union { "union" } else { "struct" };
                     if self.c_forwards.insert(tag.into()) {
                         writeln!(self.declarations, "{kind} {tag};").unwrap();
@@ -1969,7 +2033,7 @@ impl Types {
         symbol: &str,
         named: bool,
     ) -> Result<String, Diagnostic> {
-        let symbol = c_identifier(symbol, signature.declaration)?;
+        let symbol = self.interface_identifier(symbol, signature.declaration)?;
         let result = self.c_type(&signature.ret, signature.declaration)?;
         let mut head = format!("{result} {symbol}(");
         if signature.params.is_empty() {
@@ -1981,7 +2045,7 @@ impl Types {
             }
             if let Some(data) = self.c_slice_data(&parameter.ty, parameter.span)? {
                 if named {
-                    let identifier = c_identifier(&parameter.name, parameter.span)?;
+                    let identifier = self.interface_identifier(&parameter.name, parameter.span)?;
                     write!(
                         head,
                         "{data} const {identifier}_data, const uint64_t {identifier}_len"
@@ -1993,7 +2057,7 @@ impl Types {
             } else {
                 head.push_str(&self.c_type(&parameter.ty, parameter.span)?);
                 if named {
-                    let identifier = c_identifier(&parameter.name, parameter.span)?;
+                    let identifier = self.interface_identifier(&parameter.name, parameter.span)?;
                     write!(head, " {identifier}").unwrap();
                 }
             }
@@ -3516,6 +3580,23 @@ mod tests {
         assert!(
             header.contains("_WIN64") || header.contains("System V"),
             "{header}"
+        );
+    }
+
+    #[test]
+    fn bridge_header_rejects_cpp_keyword_as_linker_name() {
+        let checked = check(
+            r#"ffi export fn safe_name() -> i32 symbol: "class" { 1 }
+               fn main() -> i32 { 0 }"#,
+            Settings::default(),
+        );
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert!(
+            c_bridge_header(&checked)
+                .unwrap_err()
+                .reason
+                .join(" ")
+                .contains("C++17")
         );
     }
 

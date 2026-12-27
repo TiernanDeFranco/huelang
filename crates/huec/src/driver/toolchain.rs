@@ -1,4 +1,4 @@
-//! A target is an explicit local input. Only a build may run its toolchain.
+//! A target is an explicit local input. Frontend checks may run its header parser.
 //! Keep compiler-facing facts separate from paths to proprietary SDK files.
 use hue::{
     ffi::{CAbi, bindgen::ExternalParser},

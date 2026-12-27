@@ -247,19 +247,26 @@ impl Session {
         self.compiler_events = None;
     }
 
+    fn reset_frontend(&mut self) {
+        self.parsed = ParseCache::default();
+        self.typed = sema::TypeCache::default();
+        self.cache.clear();
+        self.std_snapshot = None;
+    }
+
     /// Select declarations for one APE projection without changing its ABI.
     pub fn set_source_os(&mut self, os: crate::target::SourceOs) {
         if self.source_os != os {
             self.source_os = os;
-            self.parsed = ParseCache::default();
-            self.typed = sema::TypeCache::default();
-            self.cache.clear();
-            self.std_snapshot = None;
+            self.reset_frontend();
         }
     }
 
     pub fn set_c_header_options(&mut self, options: crate::ffi::bindgen::HeaderOptions) {
-        self.c_options = options;
+        if self.c_options != options {
+            self.c_options = options;
+            self.reset_frontend();
+        }
     }
 
     /// Select the ABI of an explicit CLI firmware recipe. When unset, an
@@ -267,10 +274,7 @@ impl Session {
     pub fn set_firmware_target(&mut self, firmware: Option<FirmwareTarget>) {
         if self.firmware != firmware {
             self.firmware = firmware;
-            self.parsed = ParseCache::default();
-            self.typed = sema::TypeCache::default();
-            self.cache.clear();
-            self.std_snapshot = None;
+            self.reset_frontend();
         }
     }
 
@@ -280,20 +284,14 @@ impl Session {
     pub fn set_external_target(&mut self, target: ExternalTarget) {
         if self.external_target.as_ref() != Some(&target) {
             self.external_target = Some(target);
-            self.parsed = ParseCache::default();
-            self.typed = sema::TypeCache::default();
-            self.cache.clear();
-            self.std_snapshot = None;
+            self.reset_frontend();
         }
     }
 
     /// Remove a previously selected local external target.
     pub fn clear_external_target(&mut self) {
         if self.external_target.take().is_some() {
-            self.parsed = ParseCache::default();
-            self.typed = sema::TypeCache::default();
-            self.cache.clear();
-            self.std_snapshot = None;
+            self.reset_frontend();
         }
     }
 
@@ -554,6 +552,7 @@ impl Session {
                 diagnose_native_exports(
                     &functions,
                     &verification,
+                    !project.library_entry(),
                     contract_library.then_some(&project),
                     &mut diagnostics,
                 );
@@ -1050,6 +1049,7 @@ impl Session {
 fn diagnose_native_exports(
     functions: &[Arc<Function>],
     verification: &ProjectVerification,
+    executable: bool,
     contract_library: Option<&Project>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -1087,7 +1087,7 @@ fn diagnose_native_exports(
                 "Foreign callers can supply any ABI-valid arguments."
             }
         } else if !summary.independently_verified()
-            && !(contract_library.is_none()
+            && !(executable
                 && !trusted
                 && summary.assumes_foreign_contracts
                 && crate::FunctionSummary {
