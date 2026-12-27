@@ -1,0 +1,9 @@
+contract Fits(len: usize, capacity: usize) { len <= capacity }
+
+#invariant[Fits(len, capacity)]
+#invariant[capacity <= 4]
+pub struct Buffer<T> {
+    pkg data: [T; 4],
+    pkg len: usize,
+    pkg capacity: usize,
+}

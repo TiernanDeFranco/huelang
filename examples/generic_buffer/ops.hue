@@ -1,0 +1,29 @@
+use pkg::model::Buffer;
+
+pub fn from_array<T: Copy>(data: [T; 4], len: usize) -> Buffer<T>
+    req: [len <= 4]
+    ens: [result.len == len]
+{
+    Buffer { data: data, len: len, capacity: 4 }
+}
+
+impl<T> Buffer<T> {
+    pub fn read(&self, index: usize) -> T
+        req: [index < (*self).len]
+    {
+        (*self).data[index]
+    }
+
+    pub fn write(&mut self, index: usize, value: T)
+        req: [index < (*self).len]
+    {
+        (*self).data[index] = value;
+    }
+
+    pub fn truncate(&mut self, len: usize)
+        req: [len <= (*self).len]
+        ens: [(*self).len == len]
+    {
+        (*self).len = len;
+    }
+}

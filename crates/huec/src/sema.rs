@@ -4,7 +4,7 @@ use crate::{
     generics,
     ir::{
         self, Expr, ExprKind as K, Function, Instr, InstrKind as I, Int, Local, SharedOp,
-        SharingMode, Signature, SlotOp, Terminator as T, Type,
+        SharingMode, Signature, SlotOp, Terminator as T, Type, record_cost,
     },
     resolve::{BoundFunction, Project, StandardItem, TraitLookupError},
     syntax::{self as ast, AllocationEffect, AssignOp, BinOp, ExprKind as E, StmtKind as S, UnOp},
@@ -775,16 +775,39 @@ fn record_type(
         ));
         return Type::Error;
     }
-    if !declaration.generics.is_empty() && enum_payloads.is_none() && enum_variant.is_none()
-        || declaration.capacity_param.is_some()
-        || declaration.fields.is_empty()
-    {
+    if declaration.capacity_param.is_some() || declaration.fields.is_empty() {
         errors.push(Diagnostic::error(
             "HUE-T016",
-            "records currently require named fields and no generic parameters",
+            "records require named fields and cannot have generic capacity parameters",
             entry.span,
         ));
         return Type::Error;
+    }
+    let generic_record =
+        !declaration.generics.is_empty() && enum_payloads.is_none() && enum_variant.is_none();
+    if generic_record {
+        let mut params = BTreeSet::new();
+        if declaration.c_layout || declaration.minimum_align.is_some() {
+            errors.push(Diagnostic::error(
+                "HUE-T016",
+                "generic records require automatic private layout",
+                entry.span,
+            ));
+            return Type::Error;
+        }
+        for name in &declaration.generics {
+            if !params.insert(name)
+                || crate::traits::is_named_concrete(name)
+                || matches!(name.as_str(), "Option" | "Self")
+            {
+                errors.push(Diagnostic::error(
+                    "HUE-T016",
+                    format!("duplicate or reserved generic parameter '{name}'"),
+                    entry.span,
+                ));
+                return Type::Error;
+            }
+        }
     }
     let mut names = BTreeSet::new();
     if !crate::reflection::validate_serialization(declaration, errors) {
@@ -825,6 +848,14 @@ fn record_type(
             },
         );
         if ty == Type::Error {
+            return Type::Error;
+        }
+        if generic_record && !generics::supported_argument(&ty) {
+            errors.push(Diagnostic::error(
+                "HUE-T016",
+                "generic record fields require self-contained Copy data",
+                field.span,
+            ));
             return Type::Error;
         }
         if enum_variant.is_some() && adts::uninhabited_product(&ty) {
@@ -947,7 +978,7 @@ fn record_type(
             .is_some_and(|payloads| payloads.iter().all(Option::is_none)),
         enum_payloads,
         enum_variant,
-        enum_args: (0..declaration.generics.len())
+        type_args: (0..declaration.generics.len())
             .map(Type::TypeParam)
             .collect(),
         tuple: false,
@@ -967,22 +998,6 @@ fn enum_copy_payload(ty: &Type) -> bool {
             .all(|field| enum_copy_payload(&field.ty)),
         Type::Inline(inner, _) | Type::Option(inner) => enum_copy_payload(inner),
         ty => slot_payload(ty),
-    }
-}
-
-fn record_cost(ty: &Type) -> usize {
-    match ty {
-        Type::Record(record) => record.cost + 1,
-        Type::Inline(inner, _)
-        | Type::SlotMap(inner, _)
-        | Type::Shared(inner, _)
-        | Type::Watch(inner, _)
-        | Type::HeapArray(inner)
-        | Type::Slice(inner)
-        | Type::Owner(inner)
-        | Type::Option(inner)
-        | Type::Ptr { inner, .. } => record_cost(inner),
-        _ => 1,
     }
 }
 
@@ -1191,7 +1206,7 @@ fn named_receiver_key(receiver: &Type) -> Option<Cow<'_, str>> {
         other => other,
     };
     match receiver {
-        Type::Record(record) if !record.enum_args.is_empty() => {
+        Type::Record(record) if !record.type_args.is_empty() => {
             crate::traits::typed_type_key(receiver).map(Cow::Owned)
         }
         Type::Record(record) => Some(Cow::Borrowed(record.name.as_str())),
@@ -1854,14 +1869,15 @@ fn type_in_context(
                     opaque_c_type(&tag, &header, file, behind_pointer, ty.span, errors)
                 }
                 Some(TypeDependency::Record(Type::Record(record)))
-                    if !record.enum_args.is_empty() =>
+                    if !record.type_args.is_empty() =>
                 {
                     errors.push(Diagnostic::error(
                         "HUE-T015",
                         format!(
-                            "enum type '{}' needs {} type argument(s)",
+                            "{} type '{}' needs {} type argument(s)",
+                            record.kind_name(),
                             path.join("::"),
-                            record.enum_args.len()
+                            record.type_args.len()
                         ),
                         ty.span,
                     ));
@@ -1967,15 +1983,16 @@ fn type_in_context(
                 return hash_map::value_type(args, ty.span, abi, lookup, errors);
             }
             if let Some(TypeDependency::Record(Type::Record(record))) = &dependency
-                && !record.enum_args.is_empty()
+                && !record.type_args.is_empty()
             {
-                if args.len() != record.enum_args.len() {
+                if args.len() != record.type_args.len() {
                     errors.push(Diagnostic::error(
                         "HUE-T015",
                         format!(
-                            "enum type '{}' needs {} type argument(s)",
+                            "{} type '{}' needs {} type argument(s)",
+                            record.kind_name(),
                             path.join("::"),
-                            record.enum_args.len()
+                            record.type_args.len()
                         ),
                         ty.span,
                     ));
@@ -1988,10 +2005,18 @@ fn type_in_context(
                 if types.contains(&Type::Error) {
                     return Type::Error;
                 }
-                if !types.iter().all(enum_copy_payload) {
+                let copy_argument = if record.is_enum_type() {
+                    enum_copy_payload
+                } else {
+                    generics::supported_argument
+                };
+                if !types.iter().all(copy_argument) {
                     errors.push(Diagnostic::error(
                         "HUE-T016",
-                        "enum type arguments currently require self-contained Copy data",
+                        format!(
+                            "{} type arguments currently require self-contained Copy data",
+                            record.kind_name()
+                        ),
                         ty.span,
                     ));
                     return Type::Error;
@@ -1999,14 +2024,28 @@ fn type_in_context(
                 if types.iter().any(adts::uninhabited_product) {
                     errors.push(Diagnostic::error(
                         "HUE-T016",
-                        "enum type arguments currently need an inhabitable payload type",
+                        format!(
+                            "{} type arguments currently need an inhabitable payload type",
+                            record.kind_name()
+                        ),
                         ty.span,
                     ));
                     return Type::Error;
                 }
                 let template = Type::Record(record.clone());
-                return generics::substitute(&template, &|index| types.get(index).cloned())
-                    .expect("checked enum arity");
+                let concrete = generics::substitute(&template, &|index| types.get(index).cloned())
+                    .expect("checked type arity");
+                if let Type::Record(layout) = &concrete
+                    && layout.cost > 256
+                {
+                    errors.push(Diagnostic::error(
+                        "HUE-T016",
+                        "record layout exceeds the projected field budget",
+                        ty.span,
+                    ));
+                    return Type::Error;
+                }
+                return concrete;
             }
             if let Some(TypeDependency::Standard(
                 item @ (StandardItem::Shared | StandardItem::Watch),
@@ -4632,9 +4671,38 @@ impl<'a> Lower<'a> {
                 };
                 types
             }
-            None => Vec::new(),
+            None => {
+                let Type::Record(template) = &self.record_types[id] else {
+                    return error_expr(span);
+                };
+                if template.type_args.is_empty() {
+                    Vec::new()
+                } else {
+                    let target = match expected {
+                        Some(Type::Option(inner)) => Some(inner.as_ref()),
+                        other => other,
+                    };
+                    if let Some(Type::Record(record)) = target
+                        && record.module == template.module
+                        && record.name == template.name
+                        && record.type_args.len() == template.type_args.len()
+                    {
+                        record.type_args.clone()
+                    } else {
+                        self.error(
+                            "HUE-T015",
+                            format!(
+                                "add a type annotation to construct generic record '{}'",
+                                template.name
+                            ),
+                            span,
+                        );
+                        return error_expr(span);
+                    }
+                }
+            }
         };
-        let ty = self.enum_type(id, &types);
+        let ty = self.nominal_type(id, &types);
         let Type::Record(layout) = &ty else {
             return error_expr(span);
         };

@@ -68,12 +68,12 @@ fn infer_type(pattern: &Type, actual: &Type, types: &mut [Option<Type>]) -> bool
         (Type::Record(a), Type::Record(b))
             if a.module == b.module
                 && a.name == b.name
-                && !a.enum_args.is_empty()
-                && a.enum_args.len() == b.enum_args.len() =>
+                && !a.type_args.is_empty()
+                && a.type_args.len() == b.type_args.len() =>
         {
-            a.enum_args
+            a.type_args
                 .iter()
-                .zip(&b.enum_args)
+                .zip(&b.type_args)
                 .all(|(expected, actual)| infer_type(expected, actual, types))
         }
         (Type::Record(a), Type::Record(b))
@@ -112,9 +112,9 @@ pub(crate) fn substitute(ty: &Type, argument: &impl Fn(usize) -> Option<Type>) -
     let inner = |ty: &Type| substitute(ty, argument).map(Box::new);
     Some(match ty {
         Type::TypeParam(index) => argument(*index)?,
-        Type::Record(record) if record.tuple || !record.enum_args.is_empty() => {
+        Type::Record(record) if record.tuple || !record.type_args.is_empty() => {
             let args = record
-                .enum_args
+                .type_args
                 .iter()
                 .map(|ty| substitute(ty, argument))
                 .collect::<Option<Vec<_>>>()?;
@@ -128,7 +128,7 @@ pub(crate) fn substitute(ty: &Type, argument: &impl Fn(usize) -> Option<Type>) -
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            Type::Record(std::sync::Arc::new(record.instantiate_enum(args, fields)))
+            Type::Record(std::sync::Arc::new(record.instantiate_record(args, fields)))
         }
         Type::Inline(ty, size) => Type::Inline(inner(ty)?, *size),
         Type::SlotMap(ty, size) => Type::SlotMap(inner(ty)?, *size),

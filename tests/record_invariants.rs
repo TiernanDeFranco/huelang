@@ -44,7 +44,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for file in ["main.hue", "model.hue"] {
+        for file in ["main.hue", "model.hue", "ops.hue"] {
             let _ = fs::remove_file(self.0.join(file));
         }
         let _ = fs::remove_dir(&self.0);
@@ -52,6 +52,117 @@ impl Drop for Fixture {
 }
 
 const RANGE: &str = "#invariant[lo <= hi] struct Range { lo: usize, hi: usize }";
+
+#[test]
+fn copy_record_arguments_preserve_identity_layout_and_invariants() {
+    let f = Fixture::new();
+    let model = "struct R<T> { x: T }";
+    f.accept(&format!(
+        "{model}
+        fn wrap<T: Copy>(x: T) -> R<T> {{ R {{ x: x }} }}
+        fn nested(y: u8) -> u8 {{
+            let z: R<R<u8>> = R {{ x: wrap(y) }};
+            #assert[size_of::<R<u8>>() == 1];
+            #assert[size_of::<R<i32>>() == 4];
+            z.x.x
+        }}"
+    ));
+    for (bad, code) in [
+        ("fn f(r: R) {}", "HUE-T015"),
+        ("fn f(r: R<i32,u8>) {}", "HUE-T015"),
+        ("fn f(r: R<i32>) -> R<u8> {r}", "HUE-T004"),
+        ("fn f(r: R<^i32>) {}", "HUE-T016"),
+        ("fn f() { let r = R {x: 1}; }", "HUE-T015"),
+    ] {
+        f.reject(&format!("{model} {bad}"), code);
+    }
+    for bad in [
+        "#abi[C] struct R<T> { x:T }",
+        "#align[16] struct R<T> { x:T }",
+        "struct R<T> { x:^T }",
+        "struct R<i32> { x:i32 }",
+    ] {
+        f.reject(bad, "HUE-T016");
+    }
+    f.reject("#invariant[x <= 4] struct R<T> { x:T }", "HUE-T049");
+    let deep = format!("{}i32{}", "Pair<".repeat(8), ">".repeat(8));
+    f.reject(
+        &format!("struct Pair<T> {{a:T,b:T}} fn f(x:{deep}) {{}}"),
+        "HUE-T016",
+    );
+    let model = include_str!("../examples/generic_buffer/model.hue");
+    for bad in [
+        "fn f(b: &mut Buffer<u8>) { (*b).len = 5; }",
+        "fn f<T: Copy>(b: &mut Buffer<T>) { (*b).capacity = 0; }",
+        "fn f(data:[i32;4]) -> Buffer<i32> { Buffer {data:data, len:4, capacity:3} }",
+        "fn f<T: Copy>(data:[T;4]) -> Buffer<T> { Buffer {data:data, len:0, capacity:5} }",
+    ] {
+        f.reject(&format!("{model} {bad}"), "HUE-M024");
+    }
+    f.accept(&format!(
+        "{model}
+        #invariant[b.len == count] struct Group<T> {{ b:Buffer<T>, count:usize }}
+        fn use_group(g:Group<u8>) {{ #assert[g.count <= 4]; }}"
+    ));
+}
+
+#[test]
+fn separate_generic_buffer_methods_specialize_and_erase_bounds() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/generic_buffer");
+    let f = Fixture::new();
+    for file in ["model.hue", "ops.hue"] {
+        fs::copy(path.join(file), f.0.join(file)).unwrap();
+    }
+    let main = include_str!("../examples/generic_buffer/main.hue");
+    for (from, to) in [
+        ("a.write(1, 42)", "a.write(2, 42)"),
+        ("b.read(1)", "b.read(2)"),
+        ("from_array(words, 4)", "from_array(words, 5)"),
+    ] {
+        let invalid = main.replace(from, to);
+        assert_ne!(main, invalid);
+        f.reject(&invalid, "HUE-M009");
+    }
+    let check = Session::one_shot().check(&path, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    assert!(
+        check
+            .reports
+            .iter()
+            .all(|r| r.trusted_c.is_empty() && r.allocation_assumptions.is_empty())
+    );
+    let c = native::emit(&check).unwrap();
+    assert!(c.foreign_units.is_empty() && c.c_sources.is_empty());
+    let code = c.units.join("\n");
+    for unwanted in ["abort(", "malloc(", "assert(", "HUE-M024", "Fits("] {
+        assert!(!code.contains(unwanted), "{unwanted} in {code}");
+    }
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    for release in [false, true] {
+        let ir = native::emit_cranelift(&check, release, true)
+            .unwrap()
+            .code
+            .ir
+            .unwrap();
+        let readers = ir
+            .split("\n; ")
+            .filter(|body| {
+                body.lines()
+                    .next()
+                    .is_some_and(|line| line.contains("::read ("))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(readers.len(), 2, "{ir}");
+        for load in ["load.i8", "load.i32"] {
+            assert!(readers.iter().any(|body| body.contains(load)), "{ir}");
+        }
+        for reader in readers {
+            for unwanted in ["brif ", "trap", " call ", "icmp "] {
+                assert!(!reader.contains(unwanted), "{unwanted} in {reader}");
+            }
+        }
+    }
+}
 
 #[test]
 fn scalar_contract_control_and_independent_finite_model() {

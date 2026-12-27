@@ -794,7 +794,7 @@ fn type_parameters(ty: &Type, erase_phantom_variant_arguments: bool, used: &mut 
         Type::TypeParam(id) => used[*id] = true,
         Type::Record(record) => {
             if !erase_phantom_variant_arguments || record.enum_variant.is_none() {
-                record.enum_args.iter().for_each(&mut note);
+                record.type_args.iter().for_each(&mut note);
             }
             record.fields.iter().for_each(|field| note(&field.ty));
         }

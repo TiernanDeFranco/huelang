@@ -207,9 +207,9 @@ pub(crate) fn typed_type_key(ty: &crate::ir::Type) -> Option<String> {
             let comma = if fields.len() == 1 { "," } else { "" };
             format!("({}{comma})", fields.join(", "))
         }
-        I::Record(record) if record.enum_args.is_empty() => record.name.clone(),
+        I::Record(record) if record.type_args.is_empty() => record.name.clone(),
         I::Record(record) => {
-            let arguments = record.enum_args.iter().map(typed_type_key);
+            let arguments = record.type_args.iter().map(typed_type_key);
             let arguments = arguments.collect::<Option<Vec<_>>>()?;
             format!("{}<{}>", record.name, arguments.join(", "))
         }

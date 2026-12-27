@@ -101,7 +101,7 @@ impl Layouts<'_> {
             if !self.inspected.insert(record.clone()) {
                 return;
             }
-            if record.enum_payloads.is_some() && record.enum_args.iter().all(concrete) {
+            if record.enum_payloads.is_some() && record.type_args.iter().all(concrete) {
                 if let Some(&(_, variants)) = self.known.get(record.name.as_str()) {
                     let name = ty.to_string();
                     self.reports
@@ -109,11 +109,11 @@ impl Layouts<'_> {
                         .or_insert_with(|| report(name, variants, Some(record)));
                 }
             } else if let Some((parent, _)) = &record.enum_variant
-                && !record.enum_args.is_empty()
-                && record.enum_args.iter().all(concrete)
+                && !record.type_args.is_empty()
+                && record.type_args.iter().all(concrete)
                 && let Some(&(parent, _)) = self.known.get(parent.as_str())
                 && let Some(ty) =
-                    generics::substitute(parent, &|index| record.enum_args.get(index).cloned())
+                    generics::substitute(parent, &|index| record.type_args.get(index).cloned())
             {
                 self.visit(&ty);
             }
@@ -131,7 +131,7 @@ fn concrete(ty: &Type) -> bool {
 fn children(ty: &Type, visit: &mut impl FnMut(&Type)) {
     match ty {
         Type::Record(record) => {
-            record.enum_args.iter().for_each(&mut *visit);
+            record.type_args.iter().for_each(&mut *visit);
             for field in &record.fields {
                 visit(&field.ty);
             }

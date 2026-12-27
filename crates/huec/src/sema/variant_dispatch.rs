@@ -53,7 +53,7 @@ impl Lower<'_> {
             if !self.project.visible(module, entry.module, entry.visibility) {
                 continue;
             }
-            let variant = self.enum_type(variant, &record.enum_args);
+            let variant = self.nominal_type(variant, &record.type_args);
             match self.variant_method_case(tag, variant, parent_borrow.is_some(), name, args, span)
             {
                 Ok(Some(case)) => cases.push(case),

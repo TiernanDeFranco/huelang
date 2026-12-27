@@ -24,7 +24,7 @@ pub(super) fn value_type(
     let scalar = matches!(
         item,
         Type::Bool | Type::Char | Type::Int(_) | Type::CFloat(_)
-    ) || matches!(&item, Type::Record(record) if record.unit_enum && record.enum_args.is_empty());
+    ) || matches!(&item, Type::Record(record) if record.unit_enum && record.type_args.is_empty());
     let compact_copy = scalar && crate::layout::value(&item).is_some_and(|layout| layout.size <= 8);
     let owner = item == Type::OwnedString || item.boxed_payload().is_some_and(Type::is_copy);
     if !compact_copy && !owner {

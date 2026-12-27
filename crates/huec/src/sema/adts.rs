@@ -61,7 +61,7 @@ pub(super) fn tuple_type(types: Vec<Type>, span: Span, errors: &mut Vec<Diagnost
         unit_enum: false,
         enum_payloads: None,
         enum_variant: None,
-        enum_args: Vec::new(),
+        type_args: Vec::new(),
         tuple: true,
         scheduled_task: false,
         minimum_align: None,
@@ -146,7 +146,7 @@ impl Lower<'_> {
             matches!(&self.record_types[*id], Type::Record(candidate)
                 if candidate.name == *name && candidate.module == record.module)
         })?;
-        Some(self.enum_type(parent, &record.enum_args))
+        Some(self.nominal_type(parent, &record.type_args))
     }
 
     pub(super) fn tuple_value(
@@ -378,7 +378,7 @@ impl Lower<'_> {
         if args.is_empty() {
             return self.enum_pack(parent, tag, &types, None, span);
         }
-        let ty = self.enum_type(self.project.enum_records[&parent][tag], &types);
+        let ty = self.nominal_type(self.project.enum_records[&parent][tag], &types);
         let Type::Record(record) = &ty else {
             return error_expr(span);
         };
@@ -410,7 +410,7 @@ impl Lower<'_> {
         let Type::Record(template) = &self.record_types[parent] else {
             return None;
         };
-        if template.enum_args.is_empty() {
+        if template.type_args.is_empty() {
             return Some(Vec::new());
         }
         if let Some(Type::Record(record)) = expected
@@ -420,13 +420,13 @@ impl Lower<'_> {
                     .as_ref()
                     .is_some_and(|(name, _)| *name == template.name))
         {
-            return Some(record.enum_args.clone());
+            return Some(record.type_args.clone());
         }
         let Type::Record(variant) = &self.record_types[self.project.enum_records[&parent][tag]]
         else {
             return None;
         };
-        let mut arguments = vec![None; template.enum_args.len()];
+        let mut arguments = vec![None; template.type_args.len()];
         let inferred = payload.iter().all(|&(field, value)| {
             let Some(actual) = self.hint(value).or_else(|| match value.kind {
                 E::Int(_) => Some(Type::I32),
@@ -454,13 +454,13 @@ impl Lower<'_> {
         None
     }
 
-    pub(super) fn enum_type(&self, id: usize, args: &[Type]) -> Type {
+    pub(super) fn nominal_type(&self, id: usize, args: &[Type]) -> Type {
         let template = &self.record_types[id];
         if args.is_empty() {
             return template.clone();
         }
         generics::substitute(template, &|index| args.get(index).cloned())
-            .expect("checked enum arguments")
+            .expect("checked type arguments")
     }
 
     pub(super) fn enum_pack(
@@ -471,7 +471,7 @@ impl Lower<'_> {
         payload: Option<Expr>,
         span: Span,
     ) -> Expr {
-        let ty = self.enum_type(parent, args);
+        let ty = self.nominal_type(parent, args);
         let Type::Record(record) = &ty else {
             return error_expr(span);
         };
@@ -501,13 +501,13 @@ impl Lower<'_> {
             return value;
         }
         let args = match &value.ty {
-            Type::Record(record) => record.enum_args.clone(),
+            Type::Record(record) => record.type_args.clone(),
             _ => Vec::new(),
         };
         let Type::Record(template) = &self.record_types[parent] else {
             return error_expr(span);
         };
-        if args.len() != template.enum_args.len() {
+        if args.len() != template.type_args.len() {
             self.error(
                 "HUE-T016",
                 "variant test must name a variant of the operand enum",
@@ -515,7 +515,7 @@ impl Lower<'_> {
             );
             return error_expr(span);
         }
-        let expected = self.enum_type(parent, &args);
+        let expected = self.nominal_type(parent, &args);
         let value = self.coerce(value, &expected);
         if value.ty == Type::Error {
             return value;
@@ -531,7 +531,7 @@ impl Lower<'_> {
         if let Some((name, tag)) = &actual.enum_variant
             && target.name == *name
             && target.module == actual.module
-            && actual.enum_args == target.enum_args
+            && actual.type_args == target.type_args
             && let Some(payloads) = &target.enum_payloads
         {
             let slots = if let Some(field) = payloads[*tag] {
@@ -547,7 +547,7 @@ impl Lower<'_> {
         if let Some((name, tag)) = &target.enum_variant
             && actual.name == *name
             && actual.module == target.module
-            && actual.enum_args == target.enum_args
+            && actual.type_args == target.type_args
             && let Some(payloads) = &actual.enum_payloads
         {
             return Some(if let Some(field) = payloads[*tag] {
@@ -615,7 +615,7 @@ impl Lower<'_> {
             return error_expr(span);
         };
         let module = self.proof_scope_module();
-        let enum_args = record.enum_args.clone();
+        let type_args = record.type_args.clone();
         let refined = record.enum_variant.as_ref().map(|(_, tag)| *tag);
         let mut slots = vec![None; variants.len()];
         let mut tests = Vec::new();
@@ -760,7 +760,7 @@ impl Lower<'_> {
             if let Some((tag, fields)) = bind
                 && !fields.is_empty()
             {
-                let target = self.enum_type(self.project.enum_records[&parent][tag], &enum_args);
+                let target = self.nominal_type(self.project.enum_records[&parent][tag], &type_args);
                 let subject = self.local(input, arm.span);
                 let projected = self.coerce(subject, &target);
                 let payload =

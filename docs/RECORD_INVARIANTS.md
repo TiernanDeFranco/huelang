@@ -25,6 +25,16 @@ separate impl has exactly the usual field visibility. See the
 [cross-file reader](../examples/record_invariants/) and
 [paired dense rows](../examples/component_store/).
 
+The [generic Buffer](../examples/generic_buffer/) stores four initialized
+elements of a self-contained Copy type inline. Construction proves
+`len <= capacity <= 4`. In a separate module, `read` and `write` require
+only a live index. `truncate` proves the new length fits and publishes it
+in an explicit postcondition. The program exercises byte and signed word
+specializations. The test inspects each reader in dev and release IR.
+All four elements exist before construction. The length describes the live
+prefix of the array and says nothing about uninitialized or external data.
+Invariants over a type parameter itself require a more specific model.
+
 ## Admitted expressions
 
 Use equal-width, equal-signedness integer fields, accessible nested field

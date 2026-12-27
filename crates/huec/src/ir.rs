@@ -116,7 +116,7 @@ pub struct RecordDefinition {
     pub(crate) enum_payloads: Option<Vec<Option<usize>>>,
     /// Nominal parent and discriminant of a first-class variant.
     pub(crate) enum_variant: Option<(String, usize)>,
-    pub(crate) enum_args: Vec<Type>,
+    pub(crate) type_args: Vec<Type>,
     pub(crate) tuple: bool,
     /// A concrete async handle has one execution state even without a destructor.
     pub(crate) scheduled_task: bool,
@@ -141,6 +141,22 @@ pub(crate) enum InvariantOperand {
     Literal(i128),
 }
 
+pub(crate) fn record_cost(ty: &Type) -> usize {
+    match ty {
+        Type::Record(record) => record.cost.saturating_add(1),
+        Type::Inline(inner, _)
+        | Type::SlotMap(inner, _)
+        | Type::Shared(inner, _)
+        | Type::Watch(inner, _)
+        | Type::HeapArray(inner)
+        | Type::Slice(inner)
+        | Type::Owner(inner)
+        | Type::Option(inner)
+        | Type::Ptr { inner, .. } => record_cost(inner),
+        _ => 1,
+    }
+}
+
 impl Record {
     pub(crate) fn new(definition: RecordDefinition) -> Self {
         let mut hash = RecordHasher(Sha256::new());
@@ -155,10 +171,25 @@ impl Record {
         self.c_layout.as_ref().or(self.private_layout.as_ref())
     }
 
-    pub(crate) fn instantiate_enum(&self, args: Vec<Type>, fields: Vec<RecordField>) -> Self {
+    pub(crate) fn is_enum_type(&self) -> bool {
+        self.enum_payloads.is_some() || self.enum_variant.is_some()
+    }
+
+    pub(crate) fn kind_name(&self) -> &'static str {
+        if self.is_enum_type() {
+            "enum"
+        } else {
+            "record"
+        }
+    }
+
+    pub(crate) fn instantiate_record(&self, args: Vec<Type>, fields: Vec<RecordField>) -> Self {
         let mut definition = self.definition.clone();
-        definition.enum_args = args;
+        definition.type_args = args;
         definition.fields = fields;
+        definition.cost = definition.fields.iter().fold(0usize, |cost, field| {
+            cost.saturating_add(record_cost(&field.ty))
+        });
         definition.private_layout = if definition.enum_payloads.is_some() {
             crate::layout::sum(&definition.fields)
         } else {
@@ -382,9 +413,9 @@ impl fmt::Display for Type {
                     return f.write_str(")");
                 }
                 f.write_str(&record.display_name())?;
-                if !record.enum_args.is_empty() {
+                if !record.type_args.is_empty() {
                     f.write_str("<")?;
-                    for (index, ty) in record.enum_args.iter().enumerate() {
+                    for (index, ty) in record.type_args.iter().enumerate() {
                         if index != 0 {
                             f.write_str(", ")?;
                         }

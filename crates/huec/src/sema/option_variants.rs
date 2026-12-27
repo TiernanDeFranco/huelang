@@ -16,7 +16,7 @@ fn exact_variant(ty: &Type) -> Option<(&Type, bool)> {
         return None;
     };
     let (parent, tag) = record.enum_variant.as_ref()?;
-    let [payload] = record.enum_args.as_slice() else {
+    let [payload] = record.type_args.as_slice() else {
         return None;
     };
     (parent == OPTION_PARENT).then_some((payload, *tag != 0))
@@ -80,7 +80,7 @@ pub(super) fn option_variant_type(
             unit_enum: false,
             enum_payloads: None,
             enum_variant: Some((OPTION_PARENT.into(), usize::from(present))),
-            enum_args: vec![payload],
+            type_args: vec![payload],
             tuple: false,
             scheduled_task: false,
             cost: record_cost(&fields[0].ty),

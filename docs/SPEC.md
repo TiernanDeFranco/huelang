@@ -91,7 +91,9 @@ fn get<T: Copy>(items: &[Option<T>], index: usize) -> Option<T> {
 
 Direct calls infer type arguments from value arguments in source order. A borrowed inline array can supply a slice argument, and the backing element type participates in inference. An argument whose type still depends on an unknown type parameter needs to provide enough type information to infer it. The inferred types specialize the call's parameter types, return type, and proof obligations. The generic body is checked once. Declared allocation effects and writable call rules still apply.
 
-Generic function values, compile-time invocation of `Copy` generic functions, and explicit type arguments on ordinary function calls remain planned. Source enum declarations support concrete type arguments as described below. Source generic records and capacity parameters remain planned.
+Generic function values, compile-time invocation of `Copy` generic functions, explicit type arguments on ordinary function calls and record capacity parameters remain planned. Source enum declarations support concrete type arguments as described below.
+
+`struct R<T> { x: T }` declares a nominal record with automatic private layout. Its fields and type arguments must be self-contained Copy values in the generic function domain. Use a return type, parameter type or local annotation such as `let r: R<u8> = R { x: 7 };` to supply the literal's type arguments. Function calls can infer arguments from an existing `R<T>`. Each concrete instantiation has its own field types, size, alignment and nominal identity. Generic records reject explicit alignment, C layout, raw addresses, references and owners. A separate `impl<T> R<T>` has the usual field visibility. Scalar invariants can reference concrete integer fields independently of `T`. See [generic Buffer](../examples/generic_buffer/).
 
 ### Generic dispatch through traits
 

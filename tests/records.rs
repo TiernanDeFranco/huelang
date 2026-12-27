@@ -199,7 +199,7 @@ fn declarations_and_construction_reject_bad_fields_and_recursive_layouts() {
     };
     rejected("struct R { x: i32, x: i32 }", "duplicate");
     rejected("struct R { next: &R }", "recursive");
-    rejected("struct R<T> { x: T }", "generic");
+    rejected("struct R<T> { x: &T }", "generic");
     rejected(
         "struct R { x: i32 } fn f() { let r = R { y: 1 }; }",
         "missing initializer",
