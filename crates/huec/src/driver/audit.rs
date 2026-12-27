@@ -3,6 +3,12 @@ use super::qualified_name;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+enum Site {
+    Conditional,
+    Inactive,
+    Missing,
+}
+
 pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) {
     let function_name = |id: usize| qualified_name(result, id);
     let location = |span: hue::diag::Span| result.sources.location(span);
@@ -40,16 +46,28 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
 
     let mut sites = Vec::new();
     let mut site_ids_by_function = vec![Vec::<String>::new(); function_count];
+    let mut inactive_site_ids_by_function = vec![Vec::<String>::new(); function_count];
+    let mut missing_site_ids_by_function = vec![Vec::<String>::new(); function_count];
+    let mut conditional_site_count = 0usize;
+    let mut inactive_site_count = 0usize;
+    let mut missing_contract_count = 0usize;
     let mut first_site = None;
     let mut add_site =
-        |id: String, function: Option<usize>, span: hue::diag::Span, mut entry: Value| {
-            if first_site.is_none() {
-                first_site = Some(span);
+        |id: String, owners: &[usize], span: hue::diag::Span, kind: Site, mut entry: Value| {
+            first_site.get_or_insert(span);
+            let (counts, by_function) = match kind {
+                Site::Conditional => (&mut conditional_site_count, &mut site_ids_by_function),
+                Site::Inactive => (&mut inactive_site_count, &mut inactive_site_ids_by_function),
+                Site::Missing => (
+                    &mut missing_contract_count,
+                    &mut missing_site_ids_by_function,
+                ),
+            };
+            *counts += 1;
+            for &owner in owners {
+                by_function[owner].push(id.clone());
             }
-            entry["id"] = Value::String(id.clone());
-            if let Some(function) = function {
-                site_ids_by_function[function].push(id);
-            }
+            entry["id"] = Value::String(id);
             sites.push(entry);
         };
 
@@ -76,8 +94,9 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             let span = foreign.trust_span.unwrap_or(function.signature.declaration);
             add_site(
                 stable_id("foreign-contract", span),
-                Some(id),
+                &[id],
                 span,
+                Site::Conditional,
                 json!({
                     "kind": "foreign_contract",
                     "status": "conditional",
@@ -87,7 +106,28 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
                     "trust_location": foreign.trust_span.map(location),
                     "reason": "foreign implementation is outside Hue's proof model",
                     "premise": trust,
+                    "postconditions": function.signature.ensures.iter().filter_map(|expr| {
+                        let span = expr.span;
+                        result.sources.files.get(span.file)?.text.get(span.start..span.end)
+                    }).collect::<Vec<_>>(),
                     "guarantees": ["declared foreign contract behavior"],
+                }),
+            );
+        } else if function.signature.foreign.is_some() {
+            let span = function.signature.declaration;
+            add_site(
+                stable_id("foreign-uncontracted", span),
+                &[id],
+                span,
+                Site::Missing,
+                json!({
+                    "kind": "foreign_uncontracted",
+                    "status": "UNPROVEN",
+                    "scope": "foreign declaration and each potential caller",
+                    "function": name.clone(),
+                    "location": location(span),
+                    "reason": "the foreign ABI declaration has no trusted memory contract",
+                    "guarantees": [],
                 }),
             );
         }
@@ -100,8 +140,9 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             let span = function.signature.declaration;
             add_site(
                 stable_id("native-caller", span),
-                Some(id),
+                &[id],
                 span,
+                Site::Conditional,
                 json!({
                     "kind": "native_caller",
                     "status": "conditional",
@@ -119,15 +160,41 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
                 }),
             );
         }
+        let mut inline_spans = Vec::new();
+        super::lint::visit_inline_c(function, |_, span| inline_spans.push(span));
+        for span in inline_spans {
+            let reached = report.is_some_and(|report| report.trusted_c.contains(&span));
+            if reached {
+                continue;
+            }
+            add_site(
+                stable_id("trusted-c-inactive", span),
+                &[id],
+                span,
+                Site::Inactive,
+                json!({
+                    "kind": "trusted_c",
+                    "status": "INACTIVE",
+                    "reachable": false,
+                    "scope": "statically present trusted C expression on an unreachable path",
+                    "function": name.clone(),
+                    "location": location(span),
+                    "reason": "the verifier did not reach this trusted C expression on any checked path",
+                    "guarantees": [],
+                }),
+            );
+        }
         if let Some(report) = report {
             for span in &report.trusted_c {
                 add_site(
                     stable_id("trusted-c", *span),
-                    Some(id),
+                    &[id],
                     *span,
+                    Site::Conditional,
                     json!({
                         "kind": "trusted_c",
                         "status": "conditional",
+                        "reachable": true,
                         "scope": "the trusted C expression or reached foreign call",
                         "function": name.clone(),
                         "location": location(*span),
@@ -139,8 +206,9 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             for span in &report.allocation_assumptions {
                 add_site(
                     stable_id("allocation-success", *span),
-                    Some(id),
+                    &[id],
                     *span,
+                    Site::Conditional,
                     json!({
                         "kind": "allocation_success",
                         "status": "conditional",
@@ -157,7 +225,21 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
 
     // A linked C source, header, or library is an explicit external boundary.
     for (&module, c_module) in &result.project.c_modules {
-        if !result.is_trust_audit_root(module) {
+        let owners: Vec<_> = active
+            .iter()
+            .enumerate()
+            .filter(|(id, enabled)| {
+                **enabled
+                    && result.project.functions[*id].module == module
+                    && (result.functions[*id].signature.foreign.is_some()
+                        || result
+                            .reports
+                            .get(*id)
+                            .is_some_and(|report| !report.trusted_c.is_empty()))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if !result.is_trust_audit_root(module) && owners.is_empty() {
             continue;
         }
         let module_name = result.project.qualified_module(module);
@@ -174,14 +256,17 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             )
         {
             let loc = location(span);
+            let site_id = format!(
+                "{kind}:{module_name}:{}:{}",
+                loc["line"].as_u64().unwrap_or_default(),
+                loc["column"].as_u64().unwrap_or_default()
+            );
+            let dependencies: Vec<_> = owners.iter().map(|id| function_name(*id)).collect();
             add_site(
-                format!(
-                    "{kind}:{module_name}:{}:{}",
-                    loc["line"].as_u64().unwrap_or_default(),
-                    loc["column"].as_u64().unwrap_or_default()
-                ),
-                None,
+                site_id,
+                &owners,
                 span,
+                Site::Conditional,
                 json!({
                     "kind": kind,
                     "status": "conditional",
@@ -189,6 +274,7 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
                     "module": module_name.clone(),
                     "location": loc,
                     "reason": "external C source is outside Hue's proof model",
+                    "depends_on": dependencies,
                     "guarantees": ["conditional on the external module's declared interface"],
                 }),
             );
@@ -202,8 +288,9 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
                 loc["line"].as_u64().unwrap_or_default(),
                 loc["column"].as_u64().unwrap_or_default()
             ),
-            None,
+            &[],
             *span,
+            Site::Conditional,
             json!({
                 "kind": "linked_library",
                 "status": "conditional",
@@ -215,7 +302,6 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             }),
         );
     }
-
     let direct_conditional: Vec<bool> = site_ids_by_function
         .iter()
         .map(|sites| !sites.is_empty())
@@ -250,6 +336,8 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
         let status = if rejected {
             "REJECTED"
         } else if report.is_none() || result.summaries.get(id).is_none() {
+            "UNAVAILABLE"
+        } else if !missing_site_ids_by_function[id].is_empty() {
             "UNAVAILABLE"
         } else if conditional[id] {
             "CONDITIONAL"
@@ -298,6 +386,8 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             "status": status,
             "location": location(declaration),
             "direct_sites": site_ids_by_function[id],
+            "inactive_sites": inactive_site_ids_by_function[id],
+            "missing_sites": missing_site_ids_by_function[id],
             "transitive_sites": transitive_sites,
             "direct_dependencies": direct_dependencies,
             "direct_conditional_dependencies": direct_conditional_dependencies,
@@ -330,7 +420,7 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
         || !result.diagnostics.is_empty()
     {
         "REJECTED"
-    } else if !sites.is_empty() || conditional_functions != 0 {
+    } else if conditional_site_count != 0 || conditional_functions != 0 {
         "CONDITIONAL"
     } else {
         "VERIFIED"
@@ -345,7 +435,9 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             "rejected_functions": rejected_functions,
             "unavailable_functions": unavailable_functions,
             "proven_obligations": proven_obligations,
-            "conditional_sites": sites.len(),
+            "conditional_sites": conditional_site_count,
+            "inactive_trust_sites": inactive_site_count,
+            "missing_contracts": missing_contract_count,
             "unchecked_sites": 0,
             "unsupported_categories": ["unchecked"],
         },
@@ -362,9 +454,11 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
 
 pub(super) fn print(manifest: &Value) {
     println!(
-        "Verification audit {} | {} conditional site(s)",
+        "Verification audit {} | {} conditional site(s) | {} inactive trust site(s) | {} missing contract(s)",
         manifest["status"].as_str().unwrap_or("UNAVAILABLE"),
-        manifest["summary"]["conditional_sites"]
+        manifest["summary"]["conditional_sites"],
+        manifest["summary"]["inactive_trust_sites"],
+        manifest["summary"]["missing_contracts"],
     );
     for site in manifest["sites"].as_array().into_iter().flatten() {
         let at = if site["trust_location"].is_object() {

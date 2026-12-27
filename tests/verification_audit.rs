@@ -100,6 +100,78 @@ fn main() -> i32 { foreign() }
 }
 
 #[test]
+fn audit_does_not_call_a_bare_foreign_declaration_verified() {
+    let fixture = Fixture::new(
+        r#"
+ffi { fn foreign() -> i32; }
+fn main() -> i32 { 7 }
+"#,
+    );
+    let (ok, report) = fixture.run(&["--audit", "--json"]);
+    assert!(ok, "ordinary checking should accept the unused declaration");
+    assert_eq!(report["audit"]["status"], "REJECTED");
+    assert_eq!(report["audit"]["summary"]["missing_contracts"], 1);
+    let foreign = report["audit"]["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|function| {
+            function["function"]
+                .as_str()
+                .unwrap()
+                .ends_with("::foreign")
+        })
+        .unwrap();
+    assert_eq!(foreign["status"], "UNAVAILABLE");
+    assert_eq!(foreign["missing_sites"].as_array().unwrap().len(), 1);
+
+    let (ok, denied) = fixture.run(&["--audit", "--deny-trust", "--json"]);
+    assert!(!ok);
+    assert!(
+        denied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-V015")
+    );
+}
+
+#[test]
+fn audit_separates_inactive_inline_c_from_reached_guarantees() {
+    let fixture = Fixture::new(
+        r#"
+fn hidden(x: u32) -> u32 {
+    if false { return trusted C(x) -> u32 effects: [] { return x; }; }
+    1
+}
+fn main() -> i32 { 7 }
+"#,
+    );
+    let (ok, report) = fixture.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["audit"]["status"], "VERIFIED");
+    assert_eq!(report["audit"]["summary"]["conditional_sites"], 0);
+    assert_eq!(report["audit"]["summary"]["inactive_trust_sites"], 1);
+    assert!(
+        report["audit"]["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|site| site["status"] == "INACTIVE" && site["reachable"] == false)
+    );
+
+    let (ok, denied) = fixture.run(&["--audit", "--deny-trust", "--json"]);
+    assert!(!ok, "inactive trust must remain denyable");
+    assert!(
+        denied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-V015")
+    );
+}
+
+#[test]
 fn audit_follows_reached_std_wrappers_and_reports_transitive_dependencies() {
     let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/file_io/main.hue");
     let output = Command::new(env!("CARGO_BIN_EXE_hue"))
@@ -136,6 +208,23 @@ fn audit_follows_reached_std_wrappers_and_reports_transitive_dependencies() {
             .iter()
             .any(|site| site["function"] == "std::fs::hue_fs_open")
     );
+    assert!(
+        report["audit"]["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|site| site["kind"] == "c_source"
+                && site["location"]["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with("fs.hue")))
+    );
+    let pure_helper = report["audit"]["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|function| function["function"] == "std::fs::ok")
+        .expect("std helper in audit");
+    assert!(pure_helper["direct_sites"].as_array().unwrap().is_empty());
 }
 
 #[test]

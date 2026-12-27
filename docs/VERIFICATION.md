@@ -2,6 +2,8 @@
 
 See [Proof contracts](CONTRACTS.md) for named predicates, specification helpers, pre-state values and built-in memory queries.
 
+Use [verification audit](VERIFICATION_AUDIT.md) for a machine-readable inventory of foreign, native-caller and allocation assumptions, reached dependencies and CI policy.
+
 The [memory model](MEMORY_MODEL.md) defines what an execution may do. This document separates those obligations from how the current frontend attempts to discharge them.
 
 ## Obligations
