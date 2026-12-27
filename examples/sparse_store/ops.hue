@@ -51,10 +51,12 @@ impl<T> Store<T> {
         #assert[(*self).entities.data[index] == key];
         #assert[(*self).sparse.data[key.slot] == index];
         let last = (*self).entities.len - 1;
-        let moved = (*self).entities.data[last];
-        if moved.slot >= (*self).sparse.len { return None; }
         if index < last {
-            if moved.slot == key.slot { return None; }
+            let moved = (*self).entities.data[last];
+            if moved.slot >= (*self).sparse.len { return None; }
+            // A stale tail must not steal a live key's slot. The victim's
+            // inverse points to index < last, so this also proves separation.
+            if (*self).sparse.data[moved.slot] != last { return None; }
         }
         self.remove_at(index)
     }

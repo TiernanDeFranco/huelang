@@ -881,6 +881,23 @@ impl Lower<'_> {
         if destination && index.entry_frontier(parameter, prefix) {
             return Some(parameter);
         }
+        // A repair can move the observed value to a different row. Resolve
+        // the inverse entry at exit, never against the pre-call mapping.
+        // Both array reads still need separate bounds and live-prefix proofs.
+        if destination
+            && prefix.is_some()
+            && let K::Index(inverse, slot) = &index.kind
+            && let Some((owner, Some(_))) = self.direct_element_storage(inverse, false)
+            && owner == parameter
+            && let K::Field(key, _) = &slot.kind
+            && let K::Local(id) = key.kind
+            && params
+                .get(id)
+                .is_some_and(|p| p.ty == key.ty && p.ty.is_copy())
+            && slot.ty == Type::USIZE
+        {
+            return Some(parameter);
+        }
         match &index.kind {
             K::Int(_) => Some(parameter),
             K::Local(id) if params.get(*id)?.ty == Type::USIZE => Some(parameter),

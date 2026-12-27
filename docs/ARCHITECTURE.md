@@ -92,6 +92,17 @@ Direct indexed comparisons consume the operands already checked during
 evaluation. Accessing one field of a flat integer record still checks
 that field's permission and records its read footprint.
 
+For [key removal](CONTRACTS.md#preserving-a-key-across-removal), unequal
+current values in one nested column imply different coordinates.
+Compare flat integer keys when a successful lookup activates its sample.
+Before checking call requirements or applying write limits also compare
+observed integers. Separation does not depend on callee guarantees.
+Exclude pending lookups, old values, opaque tokens and other columns.
+Prefer the exact observation when a branch establishes that two
+previously sampled coordinates coincide. An inverse-indexed `CopiedFrom`
+destination is checked in the callee at exit. Skip it during transfer
+because its entry coordinate could name a different row.
+
 Install [slice write limits](../crates/huec/src/verify/slice_writes.rs)
 after entry requirements and checked element and parameter snapshots.
 Check each reached write against the evaluated backing coordinate,
@@ -120,6 +131,9 @@ Intersect ranges along direct reciprocal non-strict order edges, considering
 up to eight outgoing candidates. Retain up to sixteen distinct pairs of
 evaluated integer symbols per path. Drop a pair when either symbol is
 lost during compaction. Losing a fact only reduces proof precision.
+Direct reciprocal bounds allow substitution in a distinct pair.
+For a checked integer subtraction, `i < n` implies `i <= n - 1`.
+Strengthen the latter to strict only with separate evidence of inequality.
 Follow [the transfer implementation](../crates/huec/src/verify/element_copies.rs)
 and [mutation tests](../tests/copy_snapshots.rs) when extending the model.
 Generic inference checks nominal Copy eligibility before inspecting

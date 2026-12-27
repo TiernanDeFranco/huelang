@@ -462,6 +462,29 @@ of section padding. Use the code section for this comparison. Each
 recorded process time includes startup. System load varied substantially.
 No throughput conclusion follows from these times.
 
+## Removing by key
+
+The [Windows x64 run](keyed-cost.windows-x64.json) of
+[`element_cost.py`](element_cost.py) built and executed all 56 variants.
+For the [sparse store](../../examples/sparse_store/), both variants keep
+the new inverse check on the moving path. The control omits the three
+method postcondition lists and nine local assertions. It still has to
+prove the indexed removal preconditions. The original and control
+matched byte for byte in Cranelift IR and in the PE code section for
+each backend and profile.
+
+| Store profile | C bytes | Cranelift bytes |
+| --- | ---: | ---: |
+| Dev | 10,390 | 9,254 |
+| Release | 5,350 | 8,486 |
+
+Eleven verification samples per mode gave medians of 86.47 ms clean
+and 0.191 ms warm with the contracts, 28.27 and 0.148 ms for the
+control. Both had 12 warm proof hits. Other tests ran concurrently.
+Treat these as timings for this run only. The comparison isolates the
+cost of the annotations. It does not time the collision check or the
+separate observer proofs in the test suite.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation

@@ -229,6 +229,7 @@ impl State {
                 && let Some((slot, len)) = guard.take().and_then(|g| g.access)
             {
                 assume_less(self, &slot, &len, 1);
+                self.separate_observed_rows(Some(i));
             }
         }
     }

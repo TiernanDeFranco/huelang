@@ -20,6 +20,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Generational lookup | `a3a6ad3` | [Sparse store](../examples/sparse_store/) with eight sparse entries, four live rows, checked matching in both directions and swap removal. [Model and fault tests](STANDARD_LIBRARY.md#fast-paths-and-their-tests). |
 | B · Sparse removal | `0957921` | [Entry key fields](CONTRACTS.md#entry-fields-as-slot-indices) restrict sparse writes. Preserve an unrelated row, component and inverse slot across removal. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
+| C · Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
 | Storage | `b441d70` | Prove handle ranges in arena, pool and scratch storage. On the manual storage example, five release Cranelift bodies had 9 fewer conditional branches combined. Generation and occupancy checks remain. |
 | D · Hosted CLI | `85ca882` | [Manifest parsing and reporting](../examples/systems_cli/) exercised on both backends including invalid and oversize files. |
 | E · Window | `c89991b` | [Win32](../examples/window_events/) real client resizes to 320×333 and 777×333, app title feedback and targeted Escape exit on both backends. No Cocoa, Wayland or X11 execution. |
@@ -42,6 +43,27 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Removing by key — 2026-12-27
+
+* Public key removal checks the last row's inverse before moving it. A stale
+  tail cannot overwrite an unrelated live association. The [keyed proof
+  test](../tests/inline_prefix_cache.rs) checks stationary and moving-tail
+  cases against the real method body with a symbolic observer. The public
+  method still has no runtime observer parameter or universal exported theorem.
+* The [native model](../tests/fixtures/std_stress_sparse_keyed.hue) checks all
+  40 removal cases across four layouts, including refused stale keys, plus
+  a colliding-tail control. The latest completed Windows regression logs
+  record 1,046 passed, 108 ignored, and zero failures; the focused opt-in
+  rerun passed 195. The preceding focused run failed one test, which passed
+  on both subsequent runs. Counts overlap.
+* Independently re-ran the latest compiled entry-field (14/14), prefix-cache
+  (13/13), and keyed-model verification (1/1) tests on Windows. Both C and
+  Cranelift release model executables returned zero; both detected a weakened
+  inverse guard (31) and a corrupted survivor component (32). The matched
+  [code comparison](../benchmarks/systems/REPORT.md#removing-by-key) reports
+  byte-identical code with the annotations removed. No general ECS theorem
+  or additional target runtime validation is implied.
 
 ### Removing a row by index · 2026-12-27
 
@@ -420,8 +442,9 @@ a call and a module separately. Obligations inherit the function's status.
 | examples/generic_buffer | 5 | 0 | 0 | 34 | 0 |
 | examples/inline_buffer | 7 | 0 | 0 | 146 | 0 |
 | examples/paired_store | 6 | 0 | 0 | 151 | 0 |
-| examples/sparse_store | 8 | 0 | 0 | 329 | 0 |
-| std_stress_sparse_survival.hue with sparse_store modules | 10 | 0 | 0 | 342 | 0 |
+| examples/sparse_store | 8 | 0 | 0 | 331 | 0 |
+| std_stress_sparse_survival.hue with sparse_store modules | 10 | 0 | 0 | 344 | 0 |
+| std_stress_sparse_keyed.hue with sparse_store modules | 14 | 0 | 0 | 338 | 0 |
 | examples/record_invariants | 4 | 0 | 0 | 15 | 0 |
 | examples/component_store | 3 | 0 | 0 | 50 | 0 |
 | examples/manual_storage | 21 | 0 | 0 | 173 | 0 |
@@ -437,7 +460,7 @@ a call and a module separately. Obligations inherit the function's status.
 | tests/fixtures/std_stress_ffi.hue | 7 | 8 | 5 | 20 | 105 |
 | benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
-All nineteen audits passed `--deny-unchecked` and baseline replay, with
+All twenty audits passed `--deny-unchecked` and baseline replay, with
 zero inactive trust sites, unchecked reads, missing contracts and explicit
 terminating checks. The std sites comprise 74 foreign contracts, 16 C sources
 and 11 trusted C sites. Ordinary error branches are outside that count. None
@@ -450,10 +473,10 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Extend the [sparse store](../examples/sparse_store/) from local
-   lookup and repair proofs to a checked relationship for every live
-   row. Prove fresh generation issuance and prevent stale handle reuse
-   after each insertion and removal. Preserve independent array
+2. Export the [sparse store](../examples/sparse_store/) preservation
+   proof to callers without an observer argument at runtime. Check the
+   relation on insertion too. Prove fresh generation issuance and
+   prevent stale handle reuse after each insertion and removal. Preserve independent array
    coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
    Current induction forgets element facts for the entire backing array.

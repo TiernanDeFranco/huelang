@@ -704,16 +704,37 @@ impl State {
     }
 
     fn strictly_less(&self, left: &Number, right: &Number) -> bool {
-        left.max < right.min || self.ordered_symbols(left, right, true)
+        left.max < right.min
+            || self.ordered_symbols(left, right, true)
+            || (!self.distinct.is_empty()
+                && self.less_or_equal(left, right)
+                && self.known_distinct(left, right))
+    }
+
+    // Equivalent integer identities require both non-strict directions.
+    // One-sided bounds and overlapping intervals are insufficient.
+    fn same_symbol(&self, x: &Symbol, y: &Symbol) -> bool {
+        x == y
+            || (self
+                .upper_bounds
+                .iter()
+                .any(|r| &r.left == x && &r.right == y && !r.strict)
+                && self
+                    .upper_bounds
+                    .iter()
+                    .any(|r| &r.left == y && &r.right == x && !r.strict))
     }
 
     fn known_distinct(&self, left: &Number, right: &Number) -> bool {
         let (Some(left), Some(right)) = (&left.symbol, &right.symbol) else {
             return false;
         };
-        self.distinct
-            .iter()
-            .any(|(a, b)| (left == a && right == b) || (left == b && right == a))
+        !self.distinct.is_empty()
+            && !self.same_symbol(left, right)
+            && self.distinct.iter().any(|(a, b)| {
+                (self.same_symbol(left, a) && self.same_symbol(right, b))
+                    || (self.same_symbol(left, b) && self.same_symbol(right, a))
+            })
     }
 
     fn less_or_equal(&self, left: &Number, right: &Number) -> bool {
@@ -4951,6 +4972,24 @@ impl Checker<'_> {
                     strict,
                 }]);
             }
+            // Dual rule for a checked integer predecessor, x < n implies
+            // x <= n - 1. Preserve only bounds on the exact old operand.
+            if op == BinOp::Sub
+                && right.singleton() == Some(1)
+                && let (Some(bound), Some(previous)) = (&left.symbol, &result.symbol)
+            {
+                let prior: Vec<_> = state
+                    .upper_bounds
+                    .iter()
+                    .filter(|edge| edge.strict && &edge.right == bound && &edge.left != previous)
+                    .map(|edge| Relation {
+                        left: edge.left.clone(),
+                        right: previous.clone(),
+                        strict: false,
+                    })
+                    .collect();
+                state.add_bounds(prior);
+            }
             // For integers, x < bound implies x + 1 <= bound. Relate
             // evaluated values only, after ruling out wrapping arithmetic.
             if op == BinOp::Add
@@ -5931,6 +5970,11 @@ impl Checker<'_> {
                     ExprKind::MemoryPredicate(MemoryPredicate::WritesOnly, _)
                 )
             });
+        // Separation follows from the caller's current observations.
+        // Prove requirements independently of any callee guarantees.
+        if !signature.requires.is_empty() || has_limits {
+            state.separate_observed_rows(None);
+        }
         if !signature.requires.is_empty() || use_postconditions || has_limits {
             let lookups: Vec<_> = if use_postconditions
                 && !writes
@@ -7967,11 +8011,11 @@ fn assume_order(state: &mut State, op: BinOp, left: &Number, right: &Number, tru
             true
         }
         BinOp::Ne => {
-            // Keep the false edge of an equality for these exact evaluated
-            // integers. No transitive inference, ordering or storage identity.
+            // Keep the false edge for these evaluated integers. Inequality
+            // alone implies neither ordering nor storage identity.
             if state.distinct.len() < 16
                 && let (Some(a), Some(b)) = (&left.symbol, &right.symbol)
-                && a != b
+                && !state.same_symbol(a, b)
                 && !state.known_distinct(left, right)
             {
                 state.distinct.push((a.clone(), b.clone()));

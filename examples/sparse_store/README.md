@@ -26,8 +26,12 @@ A [present result](../../docs/CONTRACTS.md#successful-lookups) lets
 `read` index the matching component without a second bounds guard.
 The `#assert` statements check the two directions at compile time.
 
-`remove` validates the moved slot before any mutation and calls
-`remove_at`. Call the latter directly with a proven dense index, two
+`remove` checks that a tail being moved has an in-range slot pointing
+back to the tail. A different generation at that slot could otherwise
+hide an unrelated live key. On mismatch it returns `None` before any
+write. The victim already points to an earlier row, so the inverse
+check proves the two slots differ. Removing the last row skips this
+check. Call `remove_at` directly with a proven dense index, two
 in-range slots and distinct slots if moving. It calls `swap_remove` on
 both live columns. Both shrink by one. The contracts describe the
 returned value, the cleared slot, the replacement key and component,
@@ -51,3 +55,12 @@ The [survival driver](../../tests/fixtures/std_stress_sparse_survival.hue)
 proves that a previously found, separate row and its inverse entry survive
 `remove_at`. It also reads every original key after each trial. Hiding a
 different live key on the final trial must produce exit 23.
+
+Run `cargo test --locked --test inline_prefix_cache removing_by_key`
+for the [preservation proof](../../docs/CONTRACTS.md#preserving-a-key-across-removal).
+The test verifies this generic method body with an arbitrary other live
+key, once below the tail and once at the tail. The key, generation and
+component survive even when the row moves. The public ABI is unchanged.
+The [runtime model](../../tests/fixtures/std_stress_sparse_keyed.hue)
+checks all surviving rows after 40 removals. Reinstating the weaker
+slot comparison gives exit 31. Corrupting a surviving component gives 32.

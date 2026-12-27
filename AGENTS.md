@@ -41,6 +41,11 @@ an absolute std directory only when intentionally selecting a snapshot.
    use the entry key to name each allowed sparse write. Prove the moved
    row only when it survives. Run `--test entry_fields` and test a
    different live key through the public read API after removal.
+   For [removal by key](docs/CONTRACTS.md#preserving-a-key-across-removal),
+   check the tail's inverse before moving it. Prove both a stationary
+   key and a moving tail on the same method body. Run `cargo test --locked
+   --test inline_prefix_cache removing_by_key`. Keep refusal paths and
+   stale-cache edits in the test. Check exits 31 and 32 in std stress.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

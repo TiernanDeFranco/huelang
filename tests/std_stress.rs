@@ -345,6 +345,32 @@ fn native_std_stress_matrix() {
             ("hidden-key", &damaged, ops, 23),
         ],
     );
+
+    let keyed = include_str!("fixtures/std_stress_sparse_keyed.hue");
+    // Restore the weaker guard. This still meets remove_at's requirements
+    // but accepts a tail sharing a third key's slot.
+    let stale_tail = ops.replace(
+        "if (*self).sparse.data[moved.slot] != last { return None; }",
+        "if moved.slot == key.slot { return None; }",
+    );
+    assert_ne!(stale_tail, ops);
+    let clobbered = keyed.replace(
+        "// Check all surviving keys.",
+        "if layout == 3 && count == 4 && victim == 3 && store.components.len > 1 {
+            store.components.data[1] = 77;
+        }",
+    );
+    assert_ne!(clobbered, keyed);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("by-key", keyed, ops, 0),
+            ("collision", keyed, &stale_tail, 31),
+            ("wrong-component", &clobbered, ops, 32),
+        ],
+    );
 }
 
 // Keep the expected sparse coordinate independent of the implementation.
@@ -418,6 +444,19 @@ fn verify_every_paired_removal_against_the_vector_model() {
 }
 
 #[test]
+fn verify_key_removal_against_all_surviving_rows() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sparse_store/main.hue");
+    let checked = hue::Session::one_shot().check_edited_entry(
+        &path,
+        hue::Settings::default(),
+        &Default::default(),
+        include_str!("fixtures/std_stress_sparse_keyed.hue").to_owned(),
+    );
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    assert!(checked.summaries.iter().all(|s| s.independently_verified()));
+}
+
+#[test]
 fn verify_all_four_step_generation_schedules_against_the_slot_model() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sparse_store/main.hue");
     let checked = hue::Session::one_shot().check_edited_entry(
@@ -431,7 +470,12 @@ fn verify_all_four_step_generation_schedules_against_the_slot_model() {
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-fn check_controls(cli: &Path, root: &Scratch, name: &str, cases: [(&str, &str, &str, i32); 2]) {
+fn check_controls<const N: usize>(
+    cli: &Path,
+    root: &Scratch,
+    name: &str,
+    cases: [(&str, &str, &str, i32); N],
+) {
     for (label, source, module, expected) in cases {
         fs::write(root.0.join("main.hue"), source).unwrap();
         fs::write(root.0.join(format!("{name}.hue")), module).unwrap();

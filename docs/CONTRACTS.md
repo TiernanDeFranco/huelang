@@ -330,6 +330,40 @@ proof. [Negative tests](../tests/entry_fields.rs) remove one fact at a
 time, substitute the wrong value or change the backing. A successful
 pointwise proof makes no claim about keys that have never been observed.
 
+### Preserving a key across removal
+
+Start with an arbitrary live association. The dense key at `watch` must
+match both fields of `keep`, and the sparse entry for `keep.slot` must
+equal `watch`. The requested slot differs from `keep.slot`. No ordering
+between the victim and the observed row is required.
+
+The [generic proof test](../tests/inline_prefix_cache.rs) adds those
+inputs and requirements to the [actual method](../examples/sparse_store/ops.hue)
+in a temporary project. It retains the body and length guarantees. It
+proves these additional exit conditions even when removal returns `None`.
+
+```hue
+(*self).sparse.data[keep.slot] < (*self).entities.len,
+(*self).entities.data[(*self).sparse.data[keep.slot]] == keep,
+CopiedFrom((*self).components.data[(*self).sparse.data[keep.slot]],
+           old((*self).components.data[watch]))
+```
+
+The two proofs cover every possible live `watch`. A row below the old
+last row keeps its index. A key in the last row moves to an earlier
+row on success and stays put on refusal. The indexed method separately
+proves the repair at the victim's index. A stale tail that points to
+another live association would invalidate the first case. Check the
+tail's inverse before moving it. A last-row deletion needs no such move.
+
+The destination of `CopiedFrom` can use an inverse lookup through
+another initialized array of the same reference parameter. Use a
+`usize` field of a Copy input as the slot. Both reads must be in the
+live prefixes **at exit**. The caller cannot import this copy using
+the old sparse entry. These proof inputs exist only in the test.
+The public method takes no observer arguments and its normal summary
+does not export a universally quantified map invariant.
+
 ### Successful lookups
 
 An `Option<usize>` can convey a row and the value found there. In

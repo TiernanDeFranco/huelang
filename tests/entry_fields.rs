@@ -331,3 +331,223 @@ fn caller_preserves_the_replacement_slot_but_forgets_the_original_slot() {
         "",
     );
 }
+
+#[test]
+fn an_inverse_copy_uses_the_checked_exit_coordinate_only() {
+    let src = format!(
+        r#"{KEY}{TABLE}
+        fn redirect(p: &mut Table, key: Key, i: usize)
+            req: [key.slot < (*p).sparse.len, i < (*p).entities.len, (*p).entities.len > 1]
+            ens: [CopiedFrom((*p).entities.data[(*p).sparse.data[key.slot]], old((*p).entities.data[i]))]
+        {{
+            let value = (*p).entities.data[i];
+            (*p).entities.data[1] = value;
+            (*p).sparse.data[key.slot] = 1;
+        }}"#
+    );
+    accept(&src);
+    reject(
+        &src.replace("slot] = 1", "slot] = 0"),
+        "HUE-M009",
+        "CopiedFrom",
+    );
+    reject(
+        &src.replace("slot] = 1", "slot] = 3"),
+        "HUE-M002",
+        "initialized count",
+    );
+    reject(
+        &src.replace("p: &mut Table,", "p: &mut Table, q: &Table,")
+            .replace("[(*p).sparse.data", "[(*q).sparse.data"),
+        "HUE-T012",
+        "",
+    );
+
+    // On entry key.slot maps to row 0. Only row 1 receives row 2's
+    // value. Importing the copy through the entry map would prove a lie.
+    let caller = format!(
+        r#"{src}
+        fn main() -> i32 {{
+            let mut p: Table;
+            p.entities.len = 0; p.other.len = 0; p.sparse.len = 0;
+            p.entities.data[0] = Key {{ generation: 0, slot: 0 }}; p.entities.len += 1;
+            p.entities.data[1] = Key {{ generation: 1, slot: 1 }}; p.entities.len += 1;
+            p.entities.data[2] = Key {{ generation: 2, slot: 2 }}; p.entities.len += 1;
+            p.sparse.data[0] = 0; p.sparse.len += 1;
+            redirect(&mut p, Key {{ generation: 2, slot: 0 }}, 2);
+            if p.entities.len > 0 {{ #assert[p.entities.data[0].generation == 2]; }}
+            0
+        }}"#
+    );
+    accept(&caller.replace("#assert[p.entities.data[0].generation == 2];", ""));
+    reject(&caller, "HUE-M009", "declared condition");
+}
+
+#[test]
+fn checked_predecessor_includes_the_last_row_until_inequality_excludes_it() {
+    let src = r#"
+        fn bound(i: usize, n: usize)
+            req: [n >= 2, i < n]
+        {
+            let last = n - 1;
+            #assert[i <= last];
+        }"#;
+    accept(src);
+    accept(&src.replace("n >= 2, ", ""));
+    // Keep subtraction representable in each near miss.
+    for wrong in [
+        src.replace("i <= last", "i < last"),
+        src.replace("n - 1", "n - 2"),
+        src.replace("i < n", "i <= n"),
+    ] {
+        reject(&wrong, "HUE-M009", "");
+    }
+    let strict = r#"
+        fn strict(i: usize, n: usize, bound: usize)
+            req: [n >= 2, i < n, bound == n - 1, i != bound]
+        {
+            let last = n - 1;
+            #assert[i < last];
+        }"#;
+    accept(strict);
+    for one_way in ["bound <= n", "bound >= n"] {
+        reject(&strict.replace("bound == n", one_way), "HUE-M009", "");
+    }
+}
+
+const INTEGER_VIEWS: &str = r#"
+#invariant[Initialized(data, len)]
+struct Column<T> { len: usize, data: [T; 4] }
+struct Pair { x: Column<usize>, y: Column<usize> }
+fn clear(a: &mut [usize], j: usize)
+    req: [j < a.len()]
+    ens: [WritesOnly(a, j)]
+{ a[j] = 0; }
+"#;
+
+#[test]
+fn unequal_current_cells_protect_a_row_across_a_limited_write() {
+    let src = format!(
+        r#"{INTEGER_VIEWS}
+        fn test(p: &mut Pair, i: usize, j: usize)
+            req: [i < (*p).x.len, j < (*p).x.len, j < (*p).y.len]
+        {{
+            let first = (*p).x.data[i];
+            let second = (*p).x.data[j];
+            if first == second {{ return; }}
+            clear((*p).x.data[0..(*p).x.len], j);
+            #assert[i != j];
+            #assert[(*p).x.data[i] == first];
+        }}"#
+    );
+    accept(&src);
+    accept(&src.replace("first == second", "first >= second"));
+    // Isolate the coordinate proof from any later failed value proof.
+    let src = src.replace("#assert[(*p).x.data[i] == first];", "");
+    // A caller can establish separation even if the callee publishes
+    // no guaranteed effects and no row value survives the call.
+    let precondition_only = src
+        .replace(
+            "a: &mut [usize], j: usize",
+            "a: &mut [usize], j: usize, other: usize",
+        )
+        .replace("j < a.len()]", "j < a.len(), j != other]")
+        .replace("ens: [WritesOnly(a, j)]", "")
+        .replace("(*p).x.len], j);", "(*p).x.len], j, i);");
+    assert!(precondition_only.contains("j != other"));
+    accept(&precondition_only);
+    reject(
+        &precondition_only.replace("second = (*p).x", "second = (*p).y"),
+        "HUE-M009",
+        "j != other for the supplied arguments",
+    );
+    for wrong in [
+        src.replace("second = (*p).x", "second = (*p).y"),
+        src.replace("first == second", "first > second"),
+        src.replace("let second", "(*p).x.data[j] = 0; let second"),
+    ] {
+        reject(&wrong, "HUE-M009", "");
+    }
+}
+
+#[test]
+fn equal_coordinates_retain_both_original_observations() {
+    let src = format!(
+        r#"{INTEGER_VIEWS}
+        fn observe(p: &Pair, i: usize, j: usize)
+            req: [i < (*p).x.len, j < (*p).x.len]
+        {{
+            let first = (*p).x.data[i];
+            let second = (*p).x.data[j];
+            if i != j {{ return; }}
+            #assert[(*p).x.data[i] == first];
+            #assert[(*p).x.data[j] == second];
+        }}"#
+    );
+    accept(&src);
+    let unrelated = src
+        .replace("if i != j { return; }", "")
+        .replace("data[i] == first", "data[i] == second");
+    reject(&unrelated, "HUE-M009", "");
+}
+
+#[test]
+fn pending_and_absent_lookup_cells_cannot_separate_write_positions() {
+    let src = format!(
+        r#"{INTEGER_VIEWS}
+        fn find(rows: &[usize], slot: usize) -> Option<usize>
+            req: [slot < rows.len()]
+            ens: [result == None || result.inner() == 3,
+                  result == None || rows[slot] == result.inner()]
+        {{
+            if rows[slot] != 3 {{ return None; }}
+            3
+        }}
+        fn test(p: &mut Pair, i: usize, j: usize)
+            req: [i < (*p).x.len, j < (*p).x.len]
+        {{
+            let first = (*p).x.data[i];
+            if first != 2 {{ return; }}
+            let found = find((*p).x.data[0..(*p).x.len], j);
+            if found == None {{ return; }}
+            clear((*p).x.data[0..(*p).x.len], j);
+            #assert[i != j];
+            #assert[(*p).x.data[i] == first];
+        }}"#
+    );
+    accept(&src);
+    // A pending match promises 3 only on the present path. If absent,
+    // the original value 2 at position i could also occupy position j.
+    let src = src.replace("#assert[(*p).x.data[i] == first];", "");
+    for wrong in [
+        src.replace("if found == None { return; }", ""),
+        src.replace("found == None", "found != None"),
+        src.replace("first != 2", "first != 3"),
+    ] {
+        reject(&wrong, "HUE-M009", "");
+    }
+}
+
+#[test]
+fn distinct_keys_identify_distinct_rows_only_within_one_dense_column() {
+    let src = r#"
+        use std::collections::sparse::{Key, lookup};
+        #invariant[Initialized(data, len)]
+        struct Column<T> { len: usize, data: [T; 4] }
+        struct Map { left: Column<Key>, right: Column<Key>, sparse: Column<usize> }
+        fn test(p: &Map, a: Key, b: Key) req: [a.slot != b.slot] {
+            let rows: &[usize] = (*p).sparse.data[0..(*p).sparse.len];
+            let one = lookup(rows, (*p).left.data[0..(*p).left.len], a);
+            let two = lookup(rows, (*p).left.data[0..(*p).left.len], b);
+            if one == None { return; }
+            if two == None { return; }
+            #assert[one.inner() != two.inner()];
+        }"#;
+    accept(src);
+    reject(&src.replace("req: [a.slot != b.slot]", ""), "HUE-M009", "");
+    let sibling = src.replace(
+        "left.data[0..(*p).left.len], b",
+        "right.data[0..(*p).right.len], b",
+    );
+    reject(&sibling, "HUE-M009", "");
+}

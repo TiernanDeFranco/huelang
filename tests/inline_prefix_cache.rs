@@ -664,7 +664,10 @@ fn sparse_store_rejects_wrong_insert_and_remap_even_after_a_cache_hit() {
             "data[removed_key.slot] = 4;",
             "data[removed_key.slot] = index;",
         ),
-        ("if moved.slot == key.slot { return None; }", ""),
+        (
+            "if (*self).sparse.data[moved.slot] != last { return None; }",
+            "",
+        ),
     ] {
         fixture.write("ops.hue", ops);
         let baseline = fixture.verify(&[]);
@@ -692,6 +695,140 @@ fn sparse_store_rejects_wrong_insert_and_remap_even_after_a_cache_hit() {
             bad["diagnostics"]
         );
         equivalent(&bad, &fixture.verify(&["--clean"]));
+    }
+}
+
+// Specialize the proof, never the executable. The extra inputs name an
+// arbitrary live association. The generic body, original guarantees and
+// separate modules come straight from the example. Every live watch is
+// either before the last row or exactly that row.
+fn removal_with_observer(tail: bool) -> String {
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    let header = "pub fn remove(&mut self, key: Key) -> Option<T>\n        ens: [";
+    assert_eq!(ops.matches(header).count(), 1);
+    let (relation, position) = if tail {
+        (
+            "==",
+            "result != None || (*self).sparse.data[keep.slot] == watch,
+              result == None || (*self).sparse.data[keep.slot] < watch",
+        )
+    } else {
+        ("<", "(*self).sparse.data[keep.slot] == watch")
+    };
+    let observed = format!(
+        "pub fn remove(&mut self, key: Key, keep: Key, watch: usize) -> Option<T>
+        req: [watch < (*self).entities.len, keep.slot < (*self).sparse.len,
+              (*self).entities.data[watch].slot == keep.slot,
+              (*self).entities.data[watch].generation == keep.generation,
+              (*self).sparse.data[keep.slot] == watch, keep.slot != key.slot,
+              watch {relation} (*self).entities.len - 1]
+        ens: [(*self).sparse.data[keep.slot] < (*self).entities.len,
+              {position},
+              (*self).entities.data[(*self).sparse.data[keep.slot]] == keep,
+              CopiedFrom((*self).components.data[(*self).sparse.data[keep.slot]], old((*self).components.data[watch])),
+              "
+    );
+    ops.replacen(header, &observed, 1)
+}
+
+#[test]
+fn removing_by_key_preserves_every_other_live_association() {
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    const INVERSE: &str = "(*self).sparse.data[keep.slot] < (*self).entities.len";
+    const KEY: &str = "(*self).entities.data[(*self).sparse.data[keep.slot]] == keep";
+    const COPY: &str = "CopiedFrom((*self).components.data[(*self).sparse.data[keep.slot]]";
+    let fixture = Fixture::new();
+    fixture.write("main.hue", "use model; use ops; fn main() -> i32 { 0 }");
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let verify = |clean: bool| {
+        let mut flags = vec!["--audit", "--deny-trust", "--deny-unchecked"];
+        if clean {
+            flags.push("--clean");
+        }
+        fixture.verify(&flags)
+    };
+    for tail in [false, true] {
+        let ops = removal_with_observer(tail);
+        let reject = |from: &str, to: &str, failed_clause: &str| {
+            fixture.write("ops.hue", &ops);
+            let good = verify(false);
+            assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+            assert_eq!(verification_status(&good, REMOVE), "VERIFIED");
+            let warm = verify(false);
+            equivalent(&warm, &good);
+            assert_eq!(cache_decision(&warm, REMOVE), "persistent_hit");
+
+            let (before, method) = ops.split_once("pub fn remove(").unwrap();
+            assert_eq!(method.matches(from).count(), 1, "{from}");
+            let changed = format!("{before}pub fn remove({}", method.replace(from, to));
+            fixture.write("ops.hue", &changed);
+            let bad = verify(false);
+            assert_eq!(bad["status"], "REJECTED", "tail={tail}, {from}");
+            assert_ne!(cache_decision(&bad, REMOVE), "persistent_hit");
+            assert_eq!(verification_status(&bad, REMOVE), "REJECTED");
+            assert!(
+                bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+                    d["code"] == "HUE-M009"
+                        && d["location"]["source_line"]
+                            .as_str()
+                            .is_some_and(|line| line.contains(failed_clause))
+                }),
+                "tail={tail}, {from}: {}",
+                bad["diagnostics"]
+            );
+            equivalent(&bad, &verify(true));
+        };
+        reject(", keep.slot != key.slot", "", INVERSE);
+        reject(
+            "(*self).sparse.data[keep.slot] == watch, keep.slot",
+            "keep.slot",
+            INVERSE,
+        );
+        reject(
+            "(*self).entities.data[watch].generation == keep.generation,",
+            "",
+            KEY,
+        );
+        reject(
+            "if row == None { return None; };",
+            "if row == None { (*self).sparse.data[keep.slot] = 4; return None; };",
+            INVERSE,
+        );
+        if tail {
+            reject(
+                "result == None || (*self).sparse.data[keep.slot] < watch",
+                "result == None || (*self).sparse.data[keep.slot] == watch",
+                "== watch",
+            );
+        } else {
+            reject(
+                "if (*self).sparse.data[moved.slot] != last { return None; }",
+                "if moved.slot == key.slot { return None; }",
+                INVERSE,
+            );
+        }
+        let row = if tail { "index" } else { "watch" };
+        for (column, wrong, clause) in [("components", "removed", COPY), ("entities", "key", KEY)] {
+            reject(
+                "        self.remove_at(index)",
+                &format!(
+                    "        let removed = self.remove_at(index);
+        if {row} < (*self).{column}.len {{ (*self).{column}.data[{row}] = {wrong}; }};
+        removed"
+                ),
+                clause,
+            );
+        }
+        reject(
+            "        self.remove_at(index)",
+            "        let removed = self.remove_at(index);
+        (*self).sparse.data[keep.slot] = 4;
+        removed",
+            INVERSE,
+        );
     }
 }
 

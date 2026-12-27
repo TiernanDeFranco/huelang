@@ -167,6 +167,91 @@ impl ReadIndex {
 }
 
 impl State {
+    // Two distinct observed values cannot occupy the same current cell.
+    // At lookup activation we also know the element is an integer or a
+    // flat integer key. At a call boundary compare integers only. Never
+    // compare inactive variants, pending samples or old values.
+    pub(super) fn separate_observed_rows(&mut self, activated: Option<usize>) {
+        if self.reads.len() < 2 || self.distinct.len() >= 16 {
+            return;
+        }
+        for (i, a) in self.reads.iter().enumerate() {
+            if activated.is_some_and(|id| id != i)
+                || a.pending_presence.is_some()
+                || a.index.column.is_none()
+                || !self.roots[a.array].track_elements
+            {
+                continue;
+            }
+            let ReadPosition::Symbol(x) = &a.index.position else {
+                continue;
+            };
+            let Contents::Live(left) = &self.roots[a.value].contents else {
+                continue;
+            };
+            if activated.is_none() && !matches!(left, Value::Int(_)) {
+                continue;
+            }
+            // For all integer pairs the comparison is symmetric. For one
+            // activated lookup the other sample can be on either side.
+            let peers = if activated.is_some() {
+                &self.reads[..]
+            } else {
+                &self.reads[..i]
+            };
+            for b in peers {
+                if b.array != a.array
+                    || b.index.column != a.index.column
+                    || b.pending_presence.is_some()
+                {
+                    continue;
+                }
+                let ReadPosition::Symbol(y) = &b.index.position else {
+                    continue;
+                };
+                let Contents::Live(right) = &self.roots[b.value].contents else {
+                    continue;
+                };
+                if self.same_symbol(x, y) {
+                    continue;
+                }
+                let differs = match (left, right) {
+                    (Value::Int(u), Value::Int(v)) => self.observed_unequal(u, v),
+                    (Value::Record(u), Value::Record(v)) if activated.is_some() => {
+                        u.iter().zip(v).any(|(p, q)| match (p, q) {
+                            (Value::Int(m), Value::Int(n)) => self.observed_unequal(m, n),
+                            _ => false,
+                        })
+                    }
+                    _ => false,
+                };
+                if differs && !self.known_distinct(&a.index.coordinate(), &b.index.coordinate()) {
+                    // The symbols identify the evaluated positions, not
+                    // the backing. Ordinary CFG compaction retires them.
+                    self.distinct.push((x.clone(), y.clone()));
+                    if self.distinct.len() >= 16 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn observed_unequal(&self, a: &Number, b: &Number) -> bool {
+        if compare_numbers(self, BinOp::Eq, self.narrowed(a), self.narrowed(b)) == Some(Some(false))
+        {
+            return true;
+        }
+        let (Some(a), Some(b)) = (&a.symbol, &b.symbol) else {
+            return false;
+        };
+        self.upper_bounds.iter().any(|r| {
+            r.strict
+                && ((self.same_symbol(a, &r.left) && self.same_symbol(b, &r.right))
+                    || (self.same_symbol(b, &r.left) && self.same_symbol(a, &r.right)))
+        })
+    }
+
     fn separate_index(&self, read: &ReadIndex, written: &Number) -> bool {
         let saved = read.coordinate();
         compare_numbers(
@@ -206,17 +291,21 @@ impl State {
         // The entry length at a second append can be a snapshot whose
         // range was refined by the first call. A literal subscript can
         // recover that sample only with a proof of equal coordinates.
-        let sample = self.reads.iter().rev().find(|s| {
-            s.pending_presence.is_none()
-                && s.array == array
-                && s.index.column == index.column
-                && (&s.index == index
-                    || compare_numbers(
-                        self,
-                        BinOp::Eq,
-                        self.narrowed(&s.index.coordinate()),
-                        self.narrowed(&index.coordinate()),
-                    ) == Some(Some(true)))
+        // Several independent samples can become provably equal after a
+        // branch. Prefer the exact coordinate so an old-value identity
+        // is not accidentally replaced by a less precise alias.
+        let mut samples = self.reads.iter().rev().filter(|s| {
+            s.pending_presence.is_none() && s.array == array && s.index.column == index.column
+        });
+        let sample = samples.clone().find(|s| &s.index == index).or_else(|| {
+            samples.find(|s| {
+                compare_numbers(
+                    self,
+                    BinOp::Eq,
+                    self.narrowed(&s.index.coordinate()),
+                    self.narrowed(&index.coordinate()),
+                ) == Some(Some(true))
+            })
         })?;
         match &self.roots[sample.value].contents {
             Contents::Live(value) => Some(value),
@@ -576,8 +665,8 @@ impl Transfer {
         let destination = if matches!(dest.kind, E::Local(usize::MAX)) {
             None
         } else {
-            // A destination expressed via a mutable record's length
-            // denotes its exit index. Never substitute the entry length.
+            // Mutable lengths and inverse lookups denote exit coordinates.
+            // Never capture their pre-call values as copy destinations.
             if let E::Index(base, index) = &dest.kind
                 && inline_prefix::data(base).is_some()
                 && !matches!(index.kind, E::Local(_) | E::Int(_) | E::Old { .. })
