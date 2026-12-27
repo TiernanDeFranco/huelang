@@ -99,10 +99,39 @@ impl Checker<'_> {
             }
             fields[*index] = self.eval(state, value)?;
         }
-        if fields.iter().any(|v| matches!(v, Value::Unit))
-            || !matches!(&fields[p.len],Value::Int(n) if state.narrowed(n).singleton()==Some(0))
-        {
-            self.prefix_error(state,span,p,"A fresh buffer needs adjacent, distinct assignments to every metadata field and an empty prefix.");
+        if fields.iter().any(|v| matches!(v, Value::Unit)) {
+            self.prefix_error(
+                state,
+                span,
+                p,
+                "A fresh buffer needs adjacent, distinct assignments to every metadata field.",
+            );
+            return Err(());
+        }
+        let Value::Int(length) = &fields[p.len] else {
+            unreachable!("prefix length is a typed integer");
+        };
+        let length = state.narrowed(length);
+        if length.singleton() != Some(0) {
+            let name = &record.fields[p.len].name;
+            self.fail(
+                state,
+                "HUE-M002",
+                span,
+                &format!(
+                    "New '{}' storage needs an empty initialized prefix",
+                    record.name
+                ),
+                length.min > 0,
+                describe_number(name, length),
+                &format!("{name} == 0"),
+                "No element has been initialized at construction.",
+                "Start at zero and append complete elements.",
+                vec![Related {
+                    span: p.span,
+                    message: "Initialized prefix declared here".into(),
+                }],
+            );
             return Err(());
         }
         self.check_invariants(state, record, &fields, span)?;

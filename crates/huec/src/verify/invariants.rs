@@ -101,7 +101,10 @@ impl Checker<'_> {
             if !pending.is_empty() && !repair(instruction) {
                 self.restore(state, &mut pending)?;
             }
-            if let InstrKind::Live(id, None) = instruction.kind
+            // Staged calls own a separate scalar frame. Their local IDs
+            // never index the runtime checker's table.
+            if self.stage.is_none()
+                && let InstrKind::Live(id, None) = instruction.kind
                 && let Type::Record(record) = &self.locals[id].ty
                 && record.prefix.is_some()
             {

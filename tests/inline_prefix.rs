@@ -90,6 +90,10 @@ fn only_a_direct_inline_array_and_unsigned_length_define_a_prefix() {
 
 #[test]
 fn construction_requires_an_empty_prefix_and_uninterrupted_metadata() {
+    reject(
+        &format!("{BUFFER} fn f() {{#{{let mut b:B; b.len=0;}}}}"),
+        "HUE-T049",
+    );
     let model = include_str!("../examples/inline_buffer/model.hue");
     for (body, code) in [
         ("", "HUE-M002"),
@@ -120,6 +124,8 @@ fn construction_requires_an_empty_prefix_and_uninterrupted_metadata() {
 #[test]
 fn definite_growth_and_an_unknown_frontier_have_distinct_diagnostics() {
     for (body, status) in [
+        ("fn f(){let mut b:B; b.len=1;}", "VIOLATION"),
+        ("fn f(n:usize){let mut b:B; b.len=n;}", "UNPROVEN"),
         ("fn f() {let mut b:B; b.len=0; b.len+=1;}", "VIOLATION"),
         ("fn f(b:&mut B, next:usize) {(*b).len=next;}", "UNPROVEN"),
         (
@@ -190,7 +196,59 @@ fn appending_requires_the_next_complete_slot_on_the_same_live_root() {
 }
 
 #[test]
+fn finite_model_checks_publication_aliases_and_every_next_slot() {
+    // Judge the generated programs from integer lengths and backing
+    // identities alone. Even a physically valid store can publish a gap.
+    for length in 0..=4 {
+        let mut source = format!("{BUFFER} fn run(){{ let mut a:B; a.len=0; let mut b:B; b.len=0;");
+        for n in 0..length {
+            source.push_str(&format!("a.data[{n}]=7; a.len+=1;"));
+        }
+        source.push_str("let alias=&mut a;");
+        for index in 0..=4 {
+            for (target, same) in [("a", true), ("(*alias)", true), ("b", false)] {
+                let body = format!("{source} a.data[{index}]=9; {target}.len+=1; }}");
+                let c = check(&body);
+                let valid = same && index == length && length < 4;
+                assert_eq!(
+                    c.diagnostics.is_empty(),
+                    valid,
+                    "{body}\n{:#?}",
+                    c.diagnostics
+                );
+                if !valid {
+                    assert!(
+                        c.diagnostics
+                            .iter()
+                            .any(|d| matches!(d.code.as_str(), "HUE-M001" | "HUE-M002")),
+                        "{body}\n{:#?}",
+                        c.diagnostics
+                    );
+                }
+            }
+        }
+        for index in 0..=4 {
+            let body = format!("{source} let item=(*alias).data[{index}]; }}");
+            if index < length {
+                accept(&body);
+            } else {
+                reject(&body, "HUE-M002");
+            }
+        }
+    }
+}
+
+#[test]
 fn whole_values_opaque_aliases_and_generic_erasure_do_not_certify_the_tail() {
+    reject(
+        &format!(
+            r#"{BUFFER} fn read(i:usize) {{
+        let mut b:B; b.len=0;
+        #unchecked[bounds, reason="External lane"] let lane=b.data[i];
+    }}"#
+        ),
+        "HUE-T012",
+    );
     for (body, code) in [
         ("let c=b;", "HUE-T049"),
         ("let arr=b.data;", "HUE-M090"),
@@ -200,6 +258,11 @@ fn whole_values_opaque_aliases_and_generic_erasure_do_not_certify_the_tail() {
         ("let r=&mut b.len; *r=4;", "HUE-M090"),
         ("let p=^mut b.len;", "HUE-M090"),
         ("#assert[Initialized(&b,1)];", "HUE-M009"),
+        ("#assert[Readable(&b,1)];", "HUE-M009"),
+        (
+            "b.data[0]=1; b.len+=1; let p=&b.data[0]; #assert[Initialized(p,2)];",
+            "HUE-M009",
+        ),
         ("let copy=identity(b);", "HUE-T015"),
         ("b.data=[1,2,3,4];", "HUE-M090"),
     ] {
