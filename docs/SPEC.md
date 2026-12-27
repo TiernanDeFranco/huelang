@@ -418,6 +418,22 @@ Adjacent proof directives form lists of obligations. Prefer `req` and `ens` on f
 
 `#check[condition];` requests a local runtime guard. The condition is an ordinary Boolean expression evaluated once, under the same safety and effect rules as an `if` condition. Failure terminates execution like `req: [condition] else panic`. There is no recovery or unwinding. Only paths that continue past this statement can use its successful result. Proof bodies and staged blocks cannot introduce a runtime check. The optimizer can erase a pure, independently proven guard. To handle failure explicitly use ordinary control flow or a [recoverable entry requirement](../examples/runtime_requirements/).
 
+`#trust[slot < 4, reason = "Device reports a two-bit slot"];` introduces a
+local scalar premise. Directly compare integer locals or integer literals
+using `<`, `<=`, `>`, `>=`, `==` or `!=`. The reason must be nonblank.
+A known contradiction is an error (`HUE-M101`). An unresolved premise is
+the programmer's responsibility. The verifier applies ordinary comparison
+refinement to the current values on paths through the statement.
+Reassignment does not transfer the assumption to the new value.
+
+Reaching a false premise violates the program's contract. Execution from
+that point has no language guarantee and may perform an invalid memory
+access. Normal builds emit no guard. Use `--instrument-trust` in a test
+build to trap on failure. A reached premise makes the function and its
+reached callers conditional even when the comparison could have been proved.
+Proof bodies, staged evaluation and independent proof reuse cannot introduce
+these premises. See [verification audit](VERIFICATION_AUDIT.md).
+
 ## Proof and compile-time forms
 
 | Form | Role |

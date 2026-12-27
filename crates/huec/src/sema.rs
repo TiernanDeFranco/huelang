@@ -2899,6 +2899,42 @@ impl<'a> Lower<'a> {
                     self.emit(I::AssertProof(proof), stmt.span);
                 }
             }
+            S::Trust(predicate, reason) => {
+                if self.staged_block
+                    || self.proof_depth != 0
+                    || self.project.functions[self.id].function.kind != ast::FunctionKind::Runtime
+                    || reason.trim().is_empty()
+                {
+                    self.error(
+                        "HUE-T012",
+                        "a local trust premise needs a reason and an executable function body",
+                        stmt.span,
+                    );
+                    return;
+                }
+                // Keep this fragment total and directly instrumentable. No
+                // dereferences, calls, implicit temporaries or arithmetic.
+                let comparison = self.predicate(predicate);
+                let operand = |source: &ast::Expr, expr: &Expr| {
+                    matches!(expr.ty, Type::Int(_))
+                        && matches!(
+                            (&source.kind, &expr.kind),
+                            (E::Int(_), K::Int(_)) | (E::Path(_), K::Local(_))
+                        )
+                };
+                if !matches!((&predicate.kind, &comparison.kind),
+                    (E::Binary(_, a, b), K::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, left, right))
+                    if operand(a, left) && operand(b, right))
+                {
+                    self.error(
+                        "HUE-T012",
+                        "local trust requires one comparison of integer locals or literals",
+                        predicate.span,
+                    );
+                    return;
+                }
+                self.emit(I::Trust(comparison, reason.clone()), stmt.span);
+            }
             S::Check(predicate) => {
                 if self.staged_block
                     || self.proof_depth != 0

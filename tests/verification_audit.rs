@@ -55,6 +55,157 @@ const TRUST: &str = "trusted ffi fn pick() -> u32
 fn indirect() -> u32 { pick() }
 fn main() -> i32 { 0 }";
 
+const LOCAL_TRUST: &str = r#"
+fn slot(i: usize) -> usize ens: [result < 4] {
+    #trust[i < 4, reason = "Device queue uses two slot bits"];
+    #assert[i < 4];
+    i
+}
+fn next(i: usize) -> usize ens: [result < 4] { slot(i) }
+fn other() -> usize { 1 }
+fn main() -> i32 {
+    let a: [i32; 4] = [10, 0, 30, 40];
+    a[next(other())]
+}
+"#;
+
+#[test]
+fn scalar_trust_has_a_reason_and_transitive_guarantees_stay_conditional() {
+    let fixture = Fixture::new(LOCAL_TRUST);
+    let (ok, report) = fixture.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["status"], "CONDITIONAL");
+    assert_eq!(report["assumes_foreign_contracts"], false);
+    assert_eq!(report["assumes_local_trust"], true);
+    let audit = &report["audit"];
+    assert_eq!(audit["status"], "CONDITIONAL");
+    assert_eq!(audit["summary"]["conditional_sites"], 1);
+    assert_eq!(audit["summary"]["conditional_functions"], 3);
+    assert!(
+        audit["summary"]["conditional_obligations"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let site = &audit["sites"][0];
+    assert_eq!(site["kind"], "local_trust");
+    assert_eq!(site["reason"], "Device queue uses two slot bits");
+    assert_eq!(site["premise"], "i < 4");
+    assert_eq!(site["location"]["line"], 3);
+    for function in report["verification"].as_array().unwrap() {
+        let name = function["function"].as_str().unwrap();
+        let conditional = name != "pkg::main::other";
+        assert_eq!(function["summary"]["assumes_local_trust"], conditional);
+        if name.ends_with("::next") || name.ends_with("::slot") {
+            assert_eq!(function["verified_ensures"], serde_json::json!([]));
+            assert!(
+                !function["conditional_ensures"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let node = audit["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["function"] == name)
+            .unwrap();
+        assert_eq!(
+            node["transitive_sites"]
+                .as_array()
+                .unwrap()
+                .contains(&site["id"]),
+            conditional
+        );
+        if conditional {
+            assert_eq!(node["proven_obligations"], 0);
+        } else {
+            assert_eq!(node["conditional_obligations"], 0);
+        }
+    }
+    let (ok, denied) = fixture.run(&["--deny-trust", "--json"]);
+    assert!(!ok);
+    assert_eq!(denied["audit"]["policy"]["diagnostic"], "HUE-V015");
+    let baseline = fixture.root.join("approved.json");
+    fs::write(&baseline, audit.to_string()).unwrap();
+    for changed in [
+        LOCAL_TRUST.replace("two slot bits", "a newer format"),
+        LOCAL_TRUST.replace("#trust[i < 4", "#trust[i < 3"),
+    ] {
+        fs::write(&fixture.entry, changed).unwrap();
+        let (ok, denied) = fixture.run(&["--audit-baseline", baseline.to_str().unwrap(), "--json"]);
+        assert!(!ok);
+        assert_eq!(
+            denied["audit"]["policy"]["changes"][0]["kind"], "changed_site",
+            "{denied:#}"
+        );
+        assert_eq!(denied["diagnostics"][0]["location"]["line"], 3);
+    }
+}
+
+#[test]
+fn trust_cannot_silence_false_unrelated_or_unsafe_claims_or_supply_staged_proof() {
+    for (body, code) in [
+        ("#trust[i < 0, reason = \"impossible\"];", "HUE-M101"),
+        (
+            "#trust[i < 4, reason = \"two bits\"]; #assert[j < 4];",
+            "HUE-M009",
+        ),
+        (
+            "#trust[i < 4, reason = \"two bits\"]; #assert[i < 3];",
+            "HUE-M009",
+        ),
+        (
+            "if j > 0 { #trust[i < 4, reason = \"two bits\"]; } #assert[i < 4];",
+            "HUE-M009",
+        ),
+        (
+            "let mut x = i; #trust[x < 4, reason = \"two bits\"]; x = j; #assert[x < 4];",
+            "HUE-M009",
+        ),
+        (
+            "let a: [usize; 1] = [i]; #trust[a[j] < 4, reason = \"payload\"];",
+            "HUE-T012",
+        ),
+        ("#trust[i + 1 < 4, reason = \"calculation\"];", "HUE-T012"),
+    ] {
+        let fixture = Fixture::new(&format!("fn test(i: usize, j: usize) {{ {body} }}"));
+        let (ok, report) = fixture.run(&["--audit", "--json"]);
+        assert!(!ok, "{body}");
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == code),
+            "{body}: {}",
+            report["diagnostics"]
+        );
+    }
+    for source in [
+        r#"contract Bad(i: usize) ens: [i < 4] { #trust[i < 4, reason = "fake"]; }"#,
+        r#"fn foo(i: usize) -> usize { #trust[i < 4, reason = "device"]; i }
+            fn main() { let x = #foo(1); }"#,
+        r#"fn main() { let i = #{ #trust[1 < 4, reason = "stage"]; 1 }; }"#,
+    ] {
+        let fixture = Fixture::new(source);
+        let (ok, report) = fixture.run(&["--audit", "--json"]);
+        assert!(!ok, "{source}: {report:#}");
+    }
+}
+
+#[test]
+fn dead_local_trust_is_visible_to_policy_and_contributes_no_fact() {
+    let fixture = Fixture::new(r#"fn main() { if false { #trust[0 > 1, reason = "dead"]; } }"#);
+    let (ok, report) = fixture.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["status"], "VERIFIED");
+    assert_eq!(report["audit"]["summary"]["inactive_trust_sites"], 1);
+    assert_eq!(report["audit"]["summary"]["conditional_sites"], 0);
+    assert!(!fixture.run(&["--deny-trust", "--json"]).0);
+}
+
 #[test]
 fn audit_baseline_tracks_premises_and_new_callers_even_without_new_sites() {
     let fixture = Fixture::new(TRUST);

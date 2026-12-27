@@ -123,6 +123,7 @@ pub(super) fn optimize(
                     }
                 }
                 I::Eval(value) | I::Destroy(value) => fold(value, &environment),
+                I::Trust(condition, _) => fold(condition, &environment),
                 I::End(local) => {
                     assign(*local, None, &mut environment, &mut copy_users);
                 }
@@ -503,7 +504,9 @@ fn eliminate_dead_locals(function: &mut Function, promotable: &[bool]) {
     for block in &mut function.blocks {
         for instr in &mut block.instructions {
             match &mut instr.kind {
-                I::Live(_, Some(expr)) | I::Eval(expr) | I::Destroy(expr) => note(expr),
+                I::Live(_, Some(expr)) | I::Eval(expr) | I::Destroy(expr) | I::Trust(expr, _) => {
+                    note(expr)
+                }
                 I::Store { place, value, op } => {
                     if *op != AssignOp::Set || !matches!(place.kind, E::Local(_)) {
                         note(place);

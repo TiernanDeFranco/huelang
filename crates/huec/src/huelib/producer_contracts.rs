@@ -3,7 +3,7 @@
 //! copied from source. The C header independently fixes export names and types.
 use super::contracts::{Cmp, Predicate, Table, Term};
 use crate::{
-    Check, VerificationStatus,
+    Check,
     ir::{Effects, Expr, ExprKind as E, Signature, Type},
     syntax::{BinOp, FfiAbi},
 };
@@ -158,9 +158,7 @@ pub fn export_table(check: &Check, header: &str) -> Result<Option<Table>, String
         }
         let summary = &check.summaries[f.id];
         let report = &check.reports[f.id];
-        if summary.status != VerificationStatus::Verified
-            || summary.assumes_foreign_contracts
-            || summary.assumes_allocation_success
+        if !summary.independently_verified()
             || summary.effects != Effects::default()
             || report.unknown_static_effects()
             || report.static_writes().next().is_some()

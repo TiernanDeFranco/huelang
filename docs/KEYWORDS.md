@@ -154,7 +154,7 @@ Use `#name[arguments]` for compile-time directives and staged calls. A block pay
 | `c_library_path` | Adds a native library search path. Write `#c_library_path["vendor/lib"]`. |
 | `c_define` | Defines a C preprocessor name. Write `#c_define["FEATURE=1"]`. |
 | `check` | Requests an explicit local runtime guard. Write `#check[i < values.len()];`. Failure terminates execution. |
-| `trust` | Declares an audited contract for an FFI import. For example, `#trust[read_noalloc(data, count)]` describes a bounded read with no allocation. |
+| `trust` | Declares an audited contract. On an FFI import, `#trust[read_noalloc(data, count)]` records its trusted premise. In a function body, `#trust[condition, reason = "..."];` records a scoped premise and its required nonblank reason. |
 
 ## Compiler-provided names
 

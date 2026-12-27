@@ -6,7 +6,7 @@ use crate::{
     inference::{self, Requirement, RequirementGap, ReturnFacts, ScalarFacts},
     ir::{Expr, ExprKind as E, Function, ReadFootprint, Signature, Type, WriteFootprint},
     resolve::Project,
-    summaries::{FunctionSummary, VerificationStatus},
+    summaries::FunctionSummary,
     verify::{Proven, ProvenBranch, ReachedCall, Report},
 };
 use serde::{Deserialize, Serialize};
@@ -495,15 +495,14 @@ impl CacheLock {
 }
 
 pub(super) fn trusted(summary: FunctionSummary) -> bool {
-    summary.status == VerificationStatus::Verified
-        && !summary.assumes_allocation_success
-        && !summary.assumes_foreign_contracts
+    summary.independently_verified()
 }
 
 pub(super) fn eligible(report: &Report) -> bool {
     report.diagnostics.is_empty()
         && report.text_return.is_none()
         && report.allocation_assumptions.is_empty()
+        && report.local_trust.is_empty()
         && !report.assumes_foreign_contracts
         && report.requirement_gaps.is_empty()
         && report
@@ -523,7 +522,14 @@ pub(super) fn fingerprint(
     scratch: &mut FingerprintBytes,
     can_infer: bool,
 ) -> Option<String> {
-    if function.signature.foreign.is_some() {
+    if function.signature.foreign.is_some()
+        || function.blocks.iter().any(|block| {
+            block
+                .instructions
+                .iter()
+                .any(|instruction| matches!(instruction.kind, crate::ir::InstrKind::Trust(..)))
+        })
+    {
         return None;
     }
     scratch.0.clear();

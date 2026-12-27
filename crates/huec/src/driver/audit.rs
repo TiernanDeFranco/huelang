@@ -45,7 +45,13 @@ enum Site {
     Missing,
 }
 
-pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) {
+#[derive(Default)]
+pub(super) struct Locations {
+    pub first: Option<hue::diag::Span>,
+    pub sites: std::collections::BTreeMap<String, hue::diag::Span>,
+}
+
+pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
     let function_name = |id: usize| qualified_name(result, id);
     let location = |span: hue::diag::Span| result.sources.location(span);
     let function_count = result.functions.len();
@@ -87,10 +93,11 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
     let mut conditional_site_count = 0usize;
     let mut inactive_site_count = 0usize;
     let mut missing_contract_count = 0usize;
-    let mut first_site = None;
+    let mut locations = Locations::default();
     let mut add_site =
         |id: String, owners: &[usize], span: hue::diag::Span, kind: Site, mut entry: Value| {
-            first_site.get_or_insert(span);
+            locations.first.get_or_insert(span);
+            locations.sites.insert(id.clone(), span);
             let (counts, by_function) = match kind {
                 Site::Conditional => (&mut conditional_site_count, &mut site_ids_by_function),
                 Site::Inactive => (&mut inactive_site_count, &mut inactive_site_ids_by_function),
@@ -210,6 +217,40 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             );
         }
         let mut inline_spans = Vec::new();
+        for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+            let hue::ir::InstrKind::Trust(condition, reason) = &instruction.kind else {
+                continue;
+            };
+            let span = instruction.span;
+            let reached = report.is_some_and(|r| r.local_trust.contains(&span));
+            let premise = result
+                .sources
+                .files
+                .get(condition.span.file)
+                .and_then(|f| f.text.get(condition.span.start..condition.span.end))
+                .map(|text| text.replace("\r\n", "\n"));
+            add_site(
+                stable_id("local-trust", span),
+                &[id],
+                span,
+                if reached {
+                    Site::Conditional
+                } else {
+                    Site::Inactive
+                },
+                json!({
+                    "kind": "local_trust",
+                    "status": if reached { "conditional" } else { "INACTIVE" },
+                    "reachable": reached,
+                    "scope": "this comparison at the statement on each path reaching it",
+                    "function": name.clone(),
+                    "location": location(span),
+                    "reason": reason,
+                    "premise": premise,
+                    "guarantees": if reached { vec!["conditional on the scalar comparison"] } else { vec![] },
+                }),
+            );
+        }
         super::lint::visit_inline_c(function, |_, span| inline_spans.push(span));
         for span in inline_spans {
             let reached = report.is_some_and(|report| report.trusted_c.contains(&span));
@@ -468,7 +509,8 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             "direct_dependencies": direct_dependencies,
             "direct_conditional_dependencies": direct_conditional_dependencies,
             "transitive_conditional_dependencies": transitive_dependencies,
-            "proven_obligations": report.map_or(0, |report| report.proven),
+            "proven_obligations": if status == "VERIFIED" { report.map_or(0, |r| r.proven) } else { 0 },
+            "conditional_obligations": if status == "CONDITIONAL" { report.map_or(0, |r| r.proven) } else { 0 },
             "diagnostics": report.map_or(0, |report| report.diagnostics.len()),
         }));
     }
@@ -485,12 +527,12 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
         .iter()
         .filter(|entry| entry["status"] == "CONDITIONAL")
         .count();
-    let proven_obligations: usize = result
-        .reports
-        .iter()
-        .zip(&active)
-        .filter_map(|(r, included)| included.then_some(r.proven))
-        .sum();
+    let count = |key: &str| {
+        function_entries
+            .iter()
+            .filter_map(|f| f[key].as_u64())
+            .sum::<u64>()
+    };
     let status = if rejected_functions != 0 || !result.diagnostics.is_empty() {
         "REJECTED"
     } else if unavailable_functions != 0 {
@@ -519,7 +561,8 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             "conditional_functions": conditional_functions,
             "rejected_functions": rejected_functions,
             "unavailable_functions": unavailable_functions,
-            "proven_obligations": proven_obligations,
+            "proven_obligations": count("proven_obligations"),
+            "conditional_obligations": count("conditional_obligations"),
             "conditional_sites": conditional_site_count,
             "inactive_trust_sites": inactive_site_count,
             "missing_contracts": missing_contract_count,
@@ -536,7 +579,7 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             "runtime_instrumentation": "not emitted by verify",
         },
     });
-    (manifest, first_site)
+    (manifest, locations)
 }
 
 pub(super) fn print(manifest: &Value) {

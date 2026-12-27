@@ -137,7 +137,13 @@ fn compare(current: &Value, path: &Path) -> Result<Vec<Value>, String> {
     Ok(changes)
 }
 
-pub(super) fn enforce(check: &Check, audit: &mut Value, path: &Path) -> Option<Diagnostic> {
+pub(super) fn enforce(
+    check: &Check,
+    audit: &mut Value,
+    locations: &super::audit::Locations,
+    path: &Path,
+) -> Option<Diagnostic> {
+    audit["policy"]["baseline_file"] = json!(path);
     let (code, message) = match compare(audit, path) {
         Ok(changes) => {
             let first = changes
@@ -162,21 +168,19 @@ pub(super) fn enforce(check: &Check, audit: &mut Value, path: &Path) -> Option<D
     audit["policy"]["denied"] = json!(true);
     audit["policy"]["diagnostic"] = json!(code);
     let first = &audit["policy"]["changes"][0];
-    let function = first["function"].as_str().or_else(|| {
-        audit["sites"]
-            .as_array()?
-            .iter()
-            .find(|site| site["id"] == first["id"])?["function"]
-            .as_str()
-    });
-    let span = function
-        .and_then(|name| {
+    // Baseline input failures refer to the policy file, never to a made-up
+    // location in a Hue source file.
+    let span = first["id"]
+        .as_str()
+        .and_then(|id| locations.sites.get(id).copied())
+        .or_else(|| {
+            let name = first["function"].as_str()?;
             check
                 .functions
                 .iter()
                 .find(|f| super::qualified_name(check, f.id) == name)
+                .map(|f| f.signature.declaration)
         })
-        .map(|f| f.signature.declaration)
         .unwrap_or_default();
     let mut diagnostic = Diagnostic::error(code, message, span);
     diagnostic.help.push("Review audit.policy.changes and the current source. Use a reviewed baseline from a successful verify --audit --json on this target.".into());

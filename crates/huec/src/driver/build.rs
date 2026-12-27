@@ -383,6 +383,10 @@ pub(super) fn run(
                 "storage_elision": options.optimizations.storage_elision,
                 "instrument_trust": options.optimizations.instrument_trust,
                 "instrumented_postconditions": generated.instrumented_postconditions.iter().map(|span| sources.location(*span)).collect::<Vec<_>>(),
+                "instrumented_local_trust": generated.instrumented_local_trust.iter().map(|site| json!({
+                    "location": sources.location(site.span),
+                    "reason": site.reason,
+                })).collect::<Vec<_>>(),
                 "promoted_storage": generated.promoted_storage,
                 "shared_count_pairs_elided": generated.shared_count_pairs_elided,
                 "lower_ms": lower_ms,
@@ -463,8 +467,11 @@ pub(super) fn run(
             println!("Built {}", output.display());
             if options.optimizations.instrument_trust {
                 println!(
-                    "Instrumented {} foreign result postcondition(s).",
+                    "Instrumented {} foreign result postcondition(s) and {} local trust premise(s).",
                     phases["instrumented_postconditions"]
+                        .as_array()
+                        .map_or(0, Vec::len),
+                    phases["instrumented_local_trust"]
                         .as_array()
                         .map_or(0, Vec::len)
                 );

@@ -738,6 +738,8 @@ pub enum InstrKind {
     Eval(Expr),
     Assert(Expr),
     AssertProof(Expr),
+    /// A scalar premise and its review reason. Erased outside audit builds.
+    Trust(Expr, String),
     AssertMethodCoverage(String),
     ApplyContract {
         callee: usize,
@@ -1096,6 +1098,7 @@ impl Function {
                     InstrKind::Live(_, Some(expr))
                     | InstrKind::Assert(expr)
                     | InstrKind::AssertProof(expr)
+                    | InstrKind::Trust(expr, _)
                     | InstrKind::Destroy(expr) => {
                         summarize_expr(expr, &mut effects, &mut calls, &mut staging);
                     }

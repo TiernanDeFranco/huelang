@@ -153,6 +153,16 @@ impl Check {
         self.project.std_root == Some(0) || !self.project.is_std_module(module)
     }
 
+    /// Reached scalar premises in the application and its dependencies.
+    pub fn assumes_local_trust(&self) -> bool {
+        self.summaries
+            .iter()
+            .zip(&self.project.functions)
+            .any(|(summary, function)| {
+                summary.assumes_local_trust && self.is_trust_audit_root(function.module)
+            })
+    }
+
     /// Foreign trust in the checked program, including transitive library calls.
     pub fn assumes_foreign_contracts(&self) -> bool {
         self.functions.iter().any(|function| {
@@ -881,6 +891,7 @@ impl Session {
                         }
                         if persistent::trusted(summary)
                             || (summary.assumes_foreign_contracts
+                                && !summary.assumes_local_trust
                                 && !summary.assumes_allocation_success
                                 && !report.read_footprint.unknown
                                 && !report.write_footprint.unknown)
@@ -1034,10 +1045,7 @@ fn diagnose_native_exports(
             } else {
                 "Foreign callers can supply any ABI-valid arguments."
             }
-        } else if summary.status != VerificationStatus::Verified
-            || summary.assumes_foreign_contracts
-            || summary.assumes_allocation_success
-        {
+        } else if !summary.independently_verified() {
             "The exported body and its reached calls need independent verification."
         } else if signature.allocation != crate::syntax::AllocationEffect::Free
             || summary.effects.may_deallocate

@@ -25,6 +25,8 @@ use super::{
 
 pub(super) struct Program<'a> {
     pub(super) trust_checks: BTreeMap<usize, Vec<TrustCheck>>,
+    pub(super) instrumented_trust: Vec<super::InstrumentedTrust>,
+    pub(super) instrument_trust: bool,
     pub(super) check: &'a Check,
     pub(super) entry: Option<usize>,
     pub(super) root: Span,
@@ -81,6 +83,26 @@ fn result_checks(signature: &Signature) -> Result<Vec<TrustCheck>, Span> {
             Err(predicate.span)
         })
         .collect()
+}
+
+fn validate_local_trust(condition: &Expr) -> Result<(), Span> {
+    let operand = |expr: &Expr| {
+        matches!(expr.ty, Type::Int(_)) && matches!(expr.kind, E::Int(_) | E::Local(_))
+    };
+    if condition.ty == Type::Bool
+        && matches!(
+            &condition.kind,
+            E::Binary(
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
+                left,
+                right,
+            ) if operand(left) && operand(right)
+        )
+    {
+        Ok(())
+    } else {
+        Err(condition.span)
+    }
 }
 
 impl Program<'_> {
@@ -220,11 +242,7 @@ struct Instance {
 /// lengths do not get guessed. Only the guarded original can be referenced.
 fn entry_guard_proved(check: &Check, target: usize, args: &[Expr]) -> bool {
     let function = &check.functions[target];
-    if function.signature.ffi.is_some()
-        || check.summaries[target].status != super::VerificationStatus::Verified
-        || check.summaries[target].assumes_foreign_contracts
-        || check.summaries[target].assumes_allocation_success
-    {
+    if function.signature.ffi.is_some() || !check.summaries[target].independently_verified() {
         return false;
     }
     let Some(span) = check.project.functions[target].function.runtime_requirement else {
@@ -371,6 +389,7 @@ pub(super) fn prepare(
     let mut promoted_storage = 0;
     let mut shared_count_pairs_elided = 0;
     let mut trust_checks = BTreeMap::new();
+    let mut instrumented_trust = Vec::new();
     let mut index = 0;
     while index < pending.len() {
         let (id, instance) = pending[index].clone();
@@ -433,10 +452,27 @@ pub(super) fn prepare(
             origins.insert(id, instance.template);
         }
         devirtualize_locals(check, &mut function, &mut forwarders)?;
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                if let I::Trust(condition, _) = &instruction.kind {
+                    validate_local_trust(condition).map_err(|span| {
+                        unsupported(
+                            span,
+                            "native local trust requires an integer-local or literal comparison",
+                        )
+                    })?;
+                }
+            }
+        }
+        if !optimizations.instrument_trust {
+            for block in &mut function.blocks {
+                block
+                    .instructions
+                    .retain(|instruction| !matches!(&instruction.kind, I::Trust(..)));
+            }
+        }
         let summary = &check.summaries[instance.template];
-        let strict = summary.status == super::VerificationStatus::Verified
-            && !summary.assumes_allocation_success
-            && !summary.assumes_foreign_contracts;
+        let strict = summary.independently_verified();
         if strict {
             shared_count_pairs_elided += shared::legalize_shared(&mut function);
         }
@@ -451,6 +487,21 @@ pub(super) fn prepare(
             check.proven_branches(instance.template),
             strict && optimizations.storage_elision,
         );
+        if optimizations.instrument_trust {
+            for (block, reachable) in function.blocks.iter().zip(reach(&function.blocks)) {
+                if !reachable {
+                    continue;
+                }
+                for instruction in &block.instructions {
+                    if let I::Trust(_, reason) = &instruction.kind {
+                        instrumented_trust.push(super::InstrumentedTrust {
+                            span: instruction.span,
+                            reason: reason.clone(),
+                        });
+                    }
+                }
+            }
+        }
         // Reachable owner types need their definition and cleanup even if no
         // constructor is reached, including owners nested in records and options.
         for ty in function
@@ -744,6 +795,8 @@ pub(super) fn prepare(
     }
     Ok(Program {
         trust_checks,
+        instrumented_trust,
+        instrument_trust: optimizations.instrument_trust,
         check,
         entry,
         root,
@@ -994,11 +1047,11 @@ fn validate_witness(
             return Err(unsupported(span, "trait witness has no native method"));
         };
         let sig = &function.signature;
-        if !check.summaries.get(target).is_some_and(|summary| {
-            summary.status == super::VerificationStatus::Verified
-                && !summary.assumes_foreign_contracts
-                && !summary.assumes_allocation_success
-        }) || sig.foreign.is_some()
+        if !check
+            .summaries
+            .get(target)
+            .is_some_and(|summary| summary.independently_verified())
+            || sig.foreign.is_some()
             || sig.type_params != 0
             || sig.allocation != AllocationEffect::Free
             || sig
@@ -1061,9 +1114,7 @@ fn transparent_body(check: &Check, id: usize) -> Option<(&Signature, &Expr)> {
         || signature.foreign.is_some()
         || signature.allocation != AllocationEffect::Free
         || check.project.functions[id].function.kind != crate::syntax::FunctionKind::Runtime
-        || summary.status != super::VerificationStatus::Verified
-        || summary.assumes_foreign_contracts
-        || summary.assumes_allocation_success
+        || !summary.independently_verified()
     {
         return None;
     }
@@ -1512,7 +1563,9 @@ fn visit_instruction_roots<T>(
     visit: &mut impl FnMut(&mut Expr) -> Result<(), T>,
 ) -> Result<(), T> {
     match &mut instruction.kind {
-        I::Live(_, Some(value)) | I::Eval(value) | I::Destroy(value) => visit(value)?,
+        I::Live(_, Some(value)) | I::Eval(value) | I::Destroy(value) | I::Trust(value, _) => {
+            visit(value)?
+        }
         I::Store { place, value, .. } => {
             visit(place)?;
             visit(value)?;

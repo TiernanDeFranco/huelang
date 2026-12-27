@@ -26,6 +26,8 @@ an absolute std directory only when intentionally selecting a snapshot.
    a terminating guard where the input is unknown.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
+   Reserve `#trust[condition, reason = "..."];` for a reviewed external
+   scalar premise. Check it at the boundary in an instrumented test build.
    For a reviewed foreign implementation document its reason, exact effects,
    failure cases and caller requirements. Follow conditional dependencies
    through the [audit](docs/VERIFICATION_AUDIT.md). Test supported scalar

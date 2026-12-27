@@ -75,6 +75,34 @@ fn equivalent(actual: &Value, clean: &Value) {
 }
 
 #[test]
+fn trusted_scalar_and_its_callers_do_not_round_trip_as_independent_proofs() {
+    let project = Fixture::new();
+    let source = r#"fn slot(i: usize) -> usize ens: [result < 4] {
+        #trust[i < 4, reason = "device field"];
+        i
+    }
+    fn main() { let i = slot(2); #assert[i < 4]; }
+    fn unrelated() -> usize { 9 }"#;
+    project.write("main.hue", source);
+    let cold = project.verify(&["--audit"]);
+    assert_eq!(cold["status"], "CONDITIONAL", "{cold:#}");
+    let warm = project.verify(&["--audit"]);
+    equivalent(&warm, &cold);
+    assert_eq!(decision(&warm, "pkg::main::unrelated"), "persistent_hit");
+    for name in ["pkg::main::slot", "pkg::main::main"] {
+        assert_ne!(decision(&warm, name), "persistent_hit");
+    }
+    project.write("main.hue", &source.replace("device field", "edited input"));
+    let edited = project.verify(&["--audit"]);
+    assert_eq!(edited["audit"]["sites"][0]["reason"], "edited input");
+    assert_eq!(decision(&edited, "pkg::main::unrelated"), "persistent_hit");
+    project.write("main.hue", &source.replace("#trust[i < 4", "#trust[i < 5"));
+    let bad = project.verify(&["--audit"]);
+    assert_eq!(bad["ok"], false, "{bad:#}");
+    equivalent(&bad, &project.verify(&["--clean"]));
+}
+
+#[test]
 fn changing_only_the_predicate_body_invalidates_record_obligations() {
     let project = Fixture::new();
     project.write(

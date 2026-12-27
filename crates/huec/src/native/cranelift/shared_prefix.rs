@@ -5,7 +5,6 @@ use super::{
     ObjectModule, backend_error, ir, layout, types,
 };
 use crate::{
-    VerificationStatus,
     diag::{Diagnostic, Span},
     ir::{Function, Type},
     resolve::TargetKind,
@@ -50,7 +49,7 @@ fn stride(
         || original.type_params != 1
         || !project.is_std_module(module)
         || project.modules[module].name != "memory"
-        || program.check.summaries[origin].status != VerificationStatus::Verified
+        || !program.check.summaries[origin].independently_verified()
         || program.address_taken.contains(&function.id)
         || program
             .trait_tables

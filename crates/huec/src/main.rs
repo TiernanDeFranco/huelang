@@ -1319,19 +1319,19 @@ fn run_target(
             Err(diagnostic) => result.diagnostics.push(diagnostic),
         }
     }
-    let (mut audit_output, first_audit_site) = if audit || deny_trust {
-        let (manifest, first_site) = audit::manifest(&result);
-        (Some(manifest), first_site)
+    let (mut audit_output, audit_locations) = if audit {
+        let (manifest, locations) = audit::manifest(&result);
+        (Some(manifest), locations)
     } else {
-        (None, None)
+        (None, audit::Locations::default())
     };
     if let (Some(path), Some(manifest)) = (audit_baseline, audit_output.as_mut())
         && result.diagnostics.is_empty()
-        && let Some(diagnostic) = audit_policy::enforce(&result, manifest, path)
+        && let Some(diagnostic) = audit_policy::enforce(&result, manifest, &audit_locations, path)
     {
         result.diagnostics.push(diagnostic);
     }
-    if deny_trust && let Some(span) = first_audit_site {
+    if deny_trust && let Some(span) = audit_locations.first {
         result.diagnostics.push(hue::diag::Diagnostic::error(
             "HUE-V015",
             "verification audit found conditional trust or external-code assumptions; --deny-trust rejects this build",
@@ -1350,9 +1350,10 @@ fn run_target(
         .iter()
         .any(|summary| summary.assumes_allocation_success);
     let uses_foreign_trust = result.assumes_foreign_contracts();
+    let uses_local_trust = result.assumes_local_trust();
     let status = if !ok {
         "REJECTED"
-    } else if relies_on_allocation || uses_foreign_trust {
+    } else if relies_on_allocation || uses_foreign_trust || uses_local_trust {
         "CONDITIONAL"
     } else {
         "VERIFIED"
@@ -1361,6 +1362,7 @@ fn run_target(
         let mut entry = json!({"function": qualified_name(&result, id),  "proven":report.proven,"states":report.states,
             "errors": report.diagnostics.len(), "summary": result.summaries[id],"direct_effects":result.functions[id].effects,"callees":result.functions[id].callees.iter().map(|&callee| qualified_name(&result, callee)).collect::<Vec<_>>()});
         entry["trusted_c"] = json!(report.trusted_c.iter().map(|&span| result.sources.location(span)).collect::<Vec<_>>());
+        entry["local_trust"] = json!(report.local_trust.iter().map(|&span| result.sources.location(span)).collect::<Vec<_>>());
         if command == "verify" {
             entry["proof_only"] = json!(result.project.functions[id].function.kind == hue::syntax::FunctionKind::Lemma);
             entry["proven_sites"] = json!(report.proven_sites);
@@ -1411,12 +1413,12 @@ fn run_target(
             entry["inferred_requires"] = json!(result.inferred_requirements[id].as_slice());
             entry["inferred_ensures"] = json!(result.inferred_contracts[id].as_slice());
             let summary = result.summaries[id];
-            entry["verified_ensures"] = if summary.status == hue::VerificationStatus::Verified && !summary.assumes_foreign_contracts {
+            entry["verified_ensures"] = if summary.independently_verified() {
                 json!(predicates(&signature.ensures))
             } else {
                 Value::Array(Vec::new())
             };
-            entry["conditional_ensures"] = if summary.status == hue::VerificationStatus::Verified && summary.assumes_foreign_contracts {
+            entry["conditional_ensures"] = if summary.status == hue::VerificationStatus::Verified && summary.has_assumptions() {
                 json!(predicates(&signature.ensures))
             } else { json!([]) };
         }
@@ -1473,6 +1475,7 @@ fn run_target(
             response["memory"] = memory_report(&result);
         }
         response["assumes_foreign_contracts"] = json!(uses_foreign_trust);
+        response["assumes_local_trust"] = json!(uses_local_trust);
         response["c_modules"] = json!(result.project.c_modules.iter().map(|(&id, module)| json!({
             "module": result.project.qualified_module(id),
             "sources": module.sources.iter().map(|(path, span)| json!({"path": path, "location":result.sources.location(*span)})).collect::<Vec<_>>(),
@@ -1623,6 +1626,11 @@ fn run_target(
             if relies_on_allocation {
                 println!("Assumption: the hosted allocator succeeds at reached allocation sites.");
             }
+            if uses_local_trust {
+                println!(
+                    "Assumption: reached local #trust premises hold. Use --audit for scope and reasons."
+                );
+            }
             if uses_foreign_trust {
                 println!(
                     "Assumption: foreign implementations and native callers honor their declared contracts."
@@ -1643,6 +1651,8 @@ fn run_target(
                     .is_some_and(|ffi| ffi.trusted_caller)
                 {
                     "NATIVE CALLER CONTRACT"
+                } else if result.summaries[id].assumes_local_trust {
+                    "LOCAL TRUST ASSUMPTION"
                 } else if result.summaries[id].assumes_foreign_contracts {
                     "FOREIGN CONTRACT ASSUMPTION"
                 } else if result.summaries[id].assumes_allocation_success {
@@ -2193,6 +2203,7 @@ fn memory_report(result: &Check) -> Value {
         "recursive_call_components": recursive_components,
         "may_allocate_heap": entry_summary.map(|summary| summary.effects.may_allocate),
         "entry_assumes_foreign_contracts": entry_summary.map(|summary| summary.assumes_foreign_contracts),
+        "entry_assumes_local_trust": entry_summary.map(|summary| summary.assumes_local_trust),
         "verification_passed": result.diagnostics.is_empty(),
     })
 }

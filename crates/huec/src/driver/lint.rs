@@ -1,5 +1,5 @@
 use hue::{
-    Check, VerificationStatus,
+    Check,
     diag::{Diagnostic, Related, Span},
     ir::{Expr, ExprKind as E, Function, InstrKind as I, MemoryPredicate, Terminator, Type},
     syntax::{AssignOp, BinOp, TokenKind, TypeKind, lex},
@@ -111,11 +111,7 @@ fn collect(check: &Check) -> Vec<Warning> {
     let mut warnings = Vec::new();
     for (function, summary) in check.functions.iter().zip(&check.summaries) {
         let entry = &check.project.functions[function.id];
-        if !check.project.is_entry_package(entry.module)
-            || summary.status != VerificationStatus::Verified
-            || summary.assumes_allocation_success
-            || summary.assumes_foreign_contracts
-        {
+        if !check.project.is_entry_package(entry.module) || !summary.independently_verified() {
             continue;
         }
         let report = &check.reports[function.id];
@@ -532,10 +528,7 @@ fn reference_parameters(check: &Check, warnings: &mut Vec<Warning>) {
 }
 
 fn strictly_verified(check: &Check, id: usize) -> bool {
-    let summary = &check.summaries[id];
-    summary.status == VerificationStatus::Verified
-        && !summary.assumes_allocation_success
-        && !summary.assumes_foreign_contracts
+    check.summaries[id].independently_verified()
 }
 
 fn reference_edit(check: &Check, local: &AddressLocal) -> Option<Edit> {
@@ -599,6 +592,7 @@ fn visit_body_expressions(function: &Function, visit: &mut impl FnMut(&Expr, Use
                 | I::Eval(expr)
                 | I::Assert(expr)
                 | I::AssertProof(expr)
+                | I::Trust(expr, _)
                 | I::Destroy(expr) => walk(expr),
                 I::Store { place, value, .. } => {
                     walk(place);

@@ -1,5 +1,5 @@
 use crate::{
-    Check, VerificationStatus,
+    Check,
     diag::Span,
     ir::{Function, Terminator},
 };
@@ -47,11 +47,11 @@ impl Check {
     /// Branches proved without an external premise or failed analysis.
     /// Use the completed summary to exclude transitive assumptions.
     pub fn proven_branches(&self, function: usize) -> &[ProvenBranch] {
-        if self.summaries.get(function).is_some_and(|summary| {
-            summary.status == VerificationStatus::Verified
-                && !summary.assumes_allocation_success
-                && !summary.assumes_foreign_contracts
-        }) && let Some(report) = self.reports.get(function)
+        if self
+            .summaries
+            .get(function)
+            .is_some_and(|summary| summary.independently_verified())
+            && let Some(report) = self.reports.get(function)
         {
             &report.proven_branches
         } else {

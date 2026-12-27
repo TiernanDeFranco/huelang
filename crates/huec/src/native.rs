@@ -44,6 +44,14 @@ pub struct NativeSource {
     pub shared_count_pairs_elided: usize,
     /// Declared foreign result predicates guarded at direct native call sites.
     pub instrumented_postconditions: Vec<Span>,
+    /// Local trust premises guarded in an instrumented native build.
+    pub instrumented_local_trust: Vec<InstrumentedTrust>,
+}
+
+#[derive(Clone)]
+pub struct InstrumentedTrust {
+    pub span: Span,
+    pub reason: String,
 }
 
 pub struct NativeLibrary {
@@ -632,6 +640,7 @@ fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work),
     let mut declarations = String::new();
     let mut work = Work {
         trust_checks: program.trust_checks.clone(),
+        instrument_trust: program.instrument_trust,
         archive: program.entry.is_none() || program.check.project.ape,
         firmware: program.check.project.firmware.is_some(),
         ..Work::default()
@@ -934,6 +943,7 @@ fn finish_c_units(
             .flatten()
             .map(|guard| guard.span)
             .collect(),
+        instrumented_local_trust: program.instrumented_trust.clone(),
     })
 }
 
@@ -1058,9 +1068,7 @@ pub(crate) fn verify_slot_selector(
         && signature.ffi.is_none()
         && signature.foreign.is_none()
         && signature.allocation == crate::syntax::AllocationEffect::Free
-        && summary.status == VerificationStatus::Verified
-        && !summary.assumes_allocation_success
-        && !summary.assumes_foreign_contracts
+        && summary.independently_verified()
         && !function.blocks.is_empty();
     if !shape {
         return Some(Diagnostic::error(
@@ -1266,6 +1274,7 @@ fn unsupported(span: Span, reason: impl Into<String>) -> Diagnostic {
 #[derive(Default)]
 struct Work {
     trust_checks: BTreeMap<usize, Vec<plan::TrustCheck>>,
+    instrument_trust: bool,
     externs: HashMap<usize, String>,
     ffi_definitions: HashMap<usize, String>,
     foreign: BTreeMap<usize, ModuleC>,
@@ -2134,6 +2143,11 @@ impl Body<'_> {
             | I::AssertProof(_)
             | I::AssertMethodCoverage(_)
             | I::ApplyContract { .. } => {}
+            I::Trust(condition, _) if self.work.instrument_trust => {
+                let condition = self.value(condition)?;
+                writeln!(self.out, "    if (!({condition})) __builtin_trap();").unwrap();
+            }
+            I::Trust(_, _) => {}
             I::Destroy(value) => {
                 let owned = self.value(value)?;
                 self.drop_owned_value(&owned, &value.ty);

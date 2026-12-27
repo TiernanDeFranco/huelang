@@ -68,6 +68,7 @@ pub(crate) fn fold_staged(
                         | InstrKind::Eval(value)
                         | InstrKind::Assert(value)
                         | InstrKind::AssertProof(value)
+                        | InstrKind::Trust(value, _)
                         | InstrKind::Destroy(value) => pass.fold(value),
                         InstrKind::Store { place, value, .. } => {
                             pass.fold(place);

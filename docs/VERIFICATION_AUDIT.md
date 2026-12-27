@@ -15,7 +15,7 @@ actual reached-call dependency lists.
 `conditional_sites` counts boundaries in the active graph. Every application
 function is a root. A declaration, its C source and a call can produce three
 separate entries. `inactive_trust_sites` counts
-trusted C expressions present in the typed source that the checker did not
+local trust statements and trusted C expressions in typed source that the checker did not
 reach on a checked path. Those sites do not add conditional guarantees to their
 function, but they remain visible in `sites` and `--deny-trust` rejects them.
 `missing_contracts` counts bare foreign declarations without a trust contract.
@@ -23,7 +23,7 @@ Their function status is `UNAVAILABLE`. An unused declaration yields an
 `INCOMPLETE` audit without a compiler error. Calling one fails verification.
 Use `--deny-trust` to reject even unused declarations in CI.
 
-The current audit inventory covers trusted foreign declarations and calls,
+The current audit inventory covers scalar `#trust` statements, trusted foreign declarations and calls,
 trusted native-caller boundaries, inline trusted C, external C sources and
 headers, linked native libraries, and allocation-success assumptions. The
 `unchecked_sites` count is deliberately zero with `unchecked` listed under
@@ -42,6 +42,13 @@ but one or more listed premises remain outside independent Hue proof. `REJECTED`
 means ordinary checking failed, or an audit policy rejected the program. A
 conditional result is useful evidence and is not a claim that the external
 premise is true.
+
+`proven_obligations` counts obligations in independently verified functions.
+`conditional_obligations` separately counts successful obligations in
+conditional functions. This conservative attribution can include independent
+steps in a function that uses trust elsewhere. Inspect the function's
+`transitive_sites` to review its full premise set. Rejected and unavailable
+functions contribute to neither total.
 
 CI can reject any conditional trust with
 `hue verify path/to/project --audit --deny-trust --json`. This emits the same
@@ -89,6 +96,22 @@ and entry requirements with a panic fallback. `proven_true` and
 unknown or conditional outcomes. Inspect emitted IR to see which checks
 remain after specialization. Recoverable branches and user-written error
 paths are ordinary control flow outside this count.
+
+## Test a scalar premise
+
+Prefer `#assert[slot < 4];` when the bound follows from the code. Handle
+bad input explicitly or use `#check[slot < 4];` for deliberate termination.
+For a documented external guarantee that is absent from the interface,
+`#trust[slot < 4, reason = "Device reports a two-bit slot"];` records the
+premise, its reason and its source. The [spec](SPEC.md) limits it to one
+integer comparison. The checker still checks operand validity.
+
+`hue build PROJECT --instrument-trust --json` reports local guards in
+`native.instrumented_local_trust`. Test the last valid input and the
+first invalid input in separate processes. Check the failure mode and
+inspect normal output for erasure. The [native regression](../tests/trust_instrumentation.rs)
+uses slot 3 and slot 4 against limit 4, with a scalar-only fault path.
+Neither success nor instrumentation promotes conditional evidence to proof.
 
 ## Test a scalar foreign guarantee
 

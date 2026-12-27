@@ -45,6 +45,7 @@ const MAX_ARITHMETIC_TERMS: usize = 16;
 pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     pub allocation_assumptions: Vec<Span>,
+    pub local_trust: Vec<Span>,
     pub allocation_origin: Option<Span>,
     pub reached_allocating_call: bool,
     pub assumes_foreign_contracts: bool,
@@ -1664,6 +1665,11 @@ fn verify_project_body(
     let assumptions = &mut checker.report.allocation_assumptions;
     assumptions.sort_unstable_by_key(|span| (span.file, span.start, span.end));
     assumptions.dedup();
+    checker
+        .report
+        .local_trust
+        .sort_unstable_by_key(|span| (span.file, span.start, span.end));
+    checker.report.local_trust.dedup();
     checker.report.reached_calls = checker
         .reached_calls
         .into_iter()
@@ -2284,6 +2290,7 @@ impl Checker<'_> {
         }
         if self.report.diagnostics.is_empty()
             && self.report.allocation_assumptions.is_empty()
+            && self.report.local_trust.is_empty()
             && !self.report.assumes_foreign_contracts
         {
             self.report.proven_branches = branches
@@ -3309,6 +3316,37 @@ impl Checker<'_> {
                     vec![],
                 );
                 return Err(());
+            }
+            InstrKind::Trust(condition, _) => {
+                if self.stage.is_some() {
+                    self.stage_error(
+                        "HUE-C002",
+                        "compile-time evaluation cannot introduce a trust premise",
+                        span,
+                    );
+                    return Err(());
+                }
+                self.report.local_trust.push(span);
+                // Check every operand against the incoming state. A premise
+                // never discharges the safety of evaluating itself.
+                let Value::Bool(known) = self.eval_proof(state, condition)? else {
+                    unreachable!("trust conditions are comparisons")
+                };
+                if known == Some(false) || !self.assume(state, condition, true) {
+                    self.fail(
+                        state,
+                        "HUE-M101",
+                        span,
+                        "Trusted premise contradicts the current path",
+                        true,
+                        "the premise cannot hold on this path".into(),
+                        &expression_name(condition, self.locals),
+                        "The established scalar facts contradict this assumption.",
+                        "Correct the premise or handle the failing case before this statement.",
+                        vec![],
+                    );
+                    return Err(());
+                }
             }
             InstrKind::Assert(condition) | InstrKind::AssertProof(condition) => {
                 let message = if matches!(instruction.kind, InstrKind::AssertProof(_)) {

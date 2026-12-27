@@ -1152,6 +1152,7 @@ pub enum StmtKind {
     Expr(Expr),
     Assert(Expr),
     Check(Expr),
+    Trust(Expr, String),
     Return(Option<Expr>),
     RequirementFailed,
     Break,
@@ -1859,6 +1860,7 @@ impl Parser<'_> {
                 && (matches!(self.next(1), Some(Requires | Ensures | Invariant))
                     || self.next_name_is(1, Word::Allocator)
                     || self.next_name_is(1, Word::Check)
+                    || self.next_name_is(1, Word::Trust)
                     || self.next_name_is(1, Word::Target)
                     || self.next_name_is(1, Word::Asset)))
     }
@@ -4214,8 +4216,43 @@ impl Parser<'_> {
         })
     }
 
+    fn trust_stmt(&mut self) -> Parse<Stmt> {
+        use TokenKind::*;
+        let start = self.peek().span;
+        self.expect(Hash, "`#` before trust directive")?;
+        let trust = self.expect(Ident, "`trust` after `#`")?;
+        if &self.text[trust.span.start..trust.span.end] != Word::Trust.spelling() {
+            self.error(trust.span, "Expected `trust` after `#`");
+            return Err(());
+        }
+        self.mark(trust.span, HighlightKind::Keyword);
+        self.expect(LBracket, "`[` after trust directive")?;
+        let condition = self.expr(0)?;
+        self.expect(Comma, "comma before trust reason")?;
+        let reason_token = self.expect(Ident, "`reason` in trust directive")?;
+        if &self.text[reason_token.span.start..reason_token.span.end] != "reason" {
+            self.error(reason_token.span, "Expected `reason` in trust directive");
+            return Err(());
+        }
+        self.expect(Eq, "`=` after trust reason")?;
+        let reason = self.ffi_text("a trust reason string")?;
+        if reason.trim().is_empty() {
+            self.error(self.previous, "Trust reason must be nonblank");
+            return Err(());
+        }
+        self.expect(RBracket, "`]` after trust directive")?;
+        self.expect(Semi, "`;` after trust directive")?;
+        Ok(Stmt {
+            kind: StmtKind::Trust(condition, reason),
+            span: self.finish(start),
+        })
+    }
+
     fn stmt(&mut self) -> Parse<Stmt> {
         use TokenKind::*;
+        if self.at(Hash) && self.next_name_is(1, Word::Trust) && self.next(2) == Some(LBracket) {
+            return self.trust_stmt();
+        }
         if self.directive_start() {
             return self.directive_stmt();
         }
@@ -6324,6 +6361,39 @@ mod tests {
         );
         assert!(matches!(primitive.body.stmts[1].kind, StmtKind::Assert(_)));
         assert!(matches!(&module.items[1].kind, ItemKind::Function(f) if f.name == "g"));
+    }
+
+    #[test]
+    fn parser_handles_scoped_trust_with_reason() {
+        let source = r#"fn f(n: usize) {
+            #trust[n < 4, reason = "reviewed reason"];
+            n;
+        }"#;
+        let (module, diagnostics) = parse(0, source);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let ItemKind::Function(function) = &module.items[0].kind else {
+            panic!("expected function")
+        };
+        let StmtKind::Trust(condition, reason) = &function.body.stmts[0].kind else {
+            panic!("expected scoped trust statement")
+        };
+        assert!(matches!(&condition.kind, ExprKind::Binary(BinOp::Lt, ..)));
+        assert_eq!(reason, "reviewed reason");
+    }
+
+    #[test]
+    fn parser_rejects_invalid_scoped_trust_reason_or_terminator() {
+        for source in [
+            r#"fn f(n: usize) { #trust[n < 4, reason = ""]; }"#,
+            r#"fn f(n: usize) { #trust[n < 4, reason = "   "]; }"#,
+            r#"fn f(n: usize) { #trust[n < 4, reason = "reviewed reason"] }"#,
+            r#"fn f(n: usize) { #trust[n < 4]; }"#,
+            r#"fn f(n: usize) { #trust[n < 4, note = "reviewed reason"]; }"#,
+            r#"fn f(n: usize) { #trust[n < 4, reason = 1]; }"#,
+        ] {
+            let (_, diagnostics) = parse(0, source);
+            assert!(!diagnostics.is_empty(), "accepted invalid trust: {source}");
+        }
     }
 
     #[test]

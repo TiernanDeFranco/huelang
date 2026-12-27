@@ -21,6 +21,130 @@ fn options() -> Optimizations {
     }
 }
 
+const SCALAR: &str = r#"
+fn read(a: &[i32; 4], slot: usize) -> i32 {
+    #trust[slot < 4, reason = "Hardware reports a two-bit slot"];
+    (*a)[slot]
+}
+fn main() -> i32 {
+    let a: [i32; 4] = [3, 2, 1, 0];
+    read(&a, 3)
+}
+"#;
+
+#[test]
+fn scalar_trust_is_erased_by_default_and_checked_before_access_on_request() {
+    let path = example().join("main.hue");
+    let check = Session::one_shot().check_edited_entry(
+        &path,
+        Settings::default(),
+        &Default::default(),
+        SCALAR.into(),
+    );
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    assert!(check.runtime_entry_summary().unwrap().assumes_local_trust);
+    for instrument in [false, true] {
+        let opts = Optimizations {
+            instrument_trust: instrument,
+            ..Default::default()
+        };
+        let c = native::emit_c(&check, 1, opts).unwrap();
+        let source = c.units.join("\n");
+        assert_eq!(c.instrumented_local_trust.len(), usize::from(instrument));
+        assert_eq!(source.contains("__builtin_trap()"), instrument, "{source}");
+        assert!(!source.contains("Hardware reports"), "{source}");
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        for release in [false, true] {
+            let output = native::emit_cranelift_with_options(&check, release, true, opts).unwrap();
+            let ir = output.code.ir.unwrap();
+            assert_eq!(ir.contains("trapz "), instrument, "{ir}");
+            if instrument {
+                let (prefix, suffix) = ir.split_once("trapz ").unwrap();
+                assert!(prefix.contains("icmp"), "{ir}");
+                assert!(suffix.contains("load.i32"), "{ir}");
+            } else {
+                assert!(!ir.contains("brif") && !ir.contains("trap"), "{ir}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native tools and traps on a deliberately false local premise"]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn instrumented_scalar_premise_fails_before_use_on_both_backends() {
+    let cli = env::var_os("HUE_TEST_PORTABLE_CLI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let root = env::temp_dir().join(format!(
+        "hue-scalar-trust-{}-{}",
+        std::process::id(),
+        SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let file = root.join("main.hue");
+    for backend in ["c", "cranelift"] {
+        for (instrument, bad) in [(false, false), (true, false), (true, true)] {
+            let exe = root.join(format!("probe-{backend}-{instrument}-{bad}.exe"));
+            // Fault injection uses an ordinary scalar return. Even a missing
+            // guard in a buggy backend cannot cause an out-of-bounds read.
+            let input = if bad { 4 } else { 3 };
+            let source = format!(
+                r#"
+                fn inspect(slot: usize, limit: usize) -> i32 {{
+                    #trust[slot < limit, reason = "two-bit slot"];
+                    0
+                }}
+                fn main() -> i32 {{ inspect({input}, 4) }}
+            "#
+            );
+            fs::write(&file, source).unwrap();
+            let mut command = Command::new(&cli);
+            command
+                .arg("build")
+                .arg(&file)
+                .args(["--release", "--backend", backend, "--json", "--out"])
+                .arg(&exe);
+            if instrument {
+                command.arg("--instrument-trust");
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{backend}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let guards = report["native"]["instrumented_local_trust"]
+                .as_array()
+                .unwrap();
+            assert_eq!(guards.len(), usize::from(instrument));
+            if instrument {
+                assert_eq!(guards[0]["reason"], "two-bit slot");
+                assert_eq!(guards[0]["location"]["line"], 3);
+            }
+            let status = Command::new(&exe).current_dir(&root).status().unwrap();
+            if bad {
+                #[cfg(windows)]
+                assert_eq!(
+                    status.code().map(|v| v as u32),
+                    Some(0xc000001d),
+                    "{backend} {status}"
+                );
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    assert_eq!(status.signal(), Some(4), "{backend} {status}");
+                }
+            } else {
+                assert_eq!(status.code(), Some(0), "{backend}");
+            }
+        }
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn trust_is_conditional_even_when_the_test_guard_exists() {
     let entry = example();

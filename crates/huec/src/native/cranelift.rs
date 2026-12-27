@@ -250,6 +250,7 @@ pub(super) fn emit(
             data_regions: HashMap::new(),
             allocator: crate::ir::AllocatorMode::Heap,
             slot_layout: program.slot_layout(),
+            instrument_trust: program.instrument_trust,
         };
         if let Some(simd) = program
             .strict_simd_add(function)
@@ -448,6 +449,7 @@ struct Body<'a, 'f> {
     data_regions: HashMap<usize, DataId>,
     allocator: crate::ir::AllocatorMode,
     slot_layout: Option<super::plan::SlotLayout<'a>>,
+    instrument_trust: bool,
 }
 
 impl Body<'_, '_> {
@@ -660,6 +662,13 @@ impl Body<'_, '_> {
             | I::AssertProof(_)
             | I::AssertMethodCoverage(_)
             | I::ApplyContract { .. } => {}
+            I::Trust(condition, _) if self.instrument_trust => {
+                let condition = self.scalar_value(condition)?;
+                self.builder
+                    .ins()
+                    .trapz(condition, TrapCode::unwrap_user(3));
+            }
+            I::Trust(_, _) => {}
             I::Destroy(expr) => {
                 let value = self.value(expr)?;
                 self.drop_owned_value(value, &expr.ty, span)?;
