@@ -1,0 +1,1 @@
+pub fn platform_id() -> i32 ens: [result >= 1, result <= 2] { 2 }

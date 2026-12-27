@@ -1,0 +1,22 @@
+format = 1
+name = "mock-linux-vendor"
+arch = "x86_64"
+abi = "sysv64"
+data_layout = "lp64-le"
+os = "linux"
+environment = "hosted"
+backend = "c"
+capabilities = ["heap"]
+entry = "vendor"
+entry_symbol = "game_main"
+
+[modules]
+platform = "simulator.hue"
+
+[toolchain]
+cc = "gcc"
+cxx = "g++"
+linker = "g++"
+header_clang = "clang"
+header_target = "x86_64-unknown-linux-gnu"
+sources = ["vendor_sdk.cpp", "vendor_startup.cpp"]

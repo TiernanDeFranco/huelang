@@ -1,0 +1,22 @@
+format = 1
+name = "mock-windows-vendor"
+arch = "x86_64"
+abi = "win64"
+data_layout = "llp64-le"
+os = "windows"
+environment = "hosted"
+backend = "c"
+capabilities = ["heap"]
+entry = "vendor"
+entry_symbol = "game_main"
+
+[modules]
+platform = "simulator.hue"
+
+[toolchain]
+cc = "gcc"
+cxx = "g++"
+linker = "g++"
+header_clang = "clang"
+header_target = "x86_64-w64-windows-gnu"
+sources = ["vendor_sdk.cpp", "vendor_startup.cpp"]
