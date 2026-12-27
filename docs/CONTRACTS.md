@@ -173,6 +173,57 @@ The verifier checks named proofs in callee-first order. A failed or conditional 
 
 `old(x)` in `ens` captures a scalar input at entry. `old(*view)` captures the scalar pointee of a verified reference parameter. Write `old((*view).position.x)` to capture one scalar field through a verified reference. The verifier copies only the scalar projections used by the postcondition. Their values survive subsequent writes to the same fields. With a known write footprint for checked references, the verifier applies supported postcondition facts to the post-call state. It snapshots explicit `old` expressions before writes. Opaque writes and raw entries retain more limited postcondition reasoning.
 
+### Slice element snapshots
+
+Use `old(items[i])` in an ordinary Hue postcondition to name one initialized
+value at function entry. For an integer return, `result == old(items[i])`
+can express the relation directly. For generic Copy values, use
+`CopiedFrom` without requiring runtime equality.
+
+```hue
+fn exchange<T: Copy>(items: &mut [T], a: usize, b: usize)
+    req: [a < items.len(), b < items.len()]
+    ens: [CopiedFrom(items[a], old(items[b])),
+          CopiedFrom(items[b], old(items[a]))]
+{
+    let left = items[a];
+    let right = items[b];
+    items[a] = right;
+    items[b] = left;
+}
+```
+
+Both sources are captured before either store. If the indices coincide,
+the entry values coincide too. No special branch is needed. Replacing the
+second store with `items[b] = items[a];` loses the first value. The
+checker rejects that implementation with `HUE-M009`. Distinct symbolic
+indices alone prove neither equality nor inequality of their values.
+
+* Use a direct `&[T]` or `&mut [T]` parameter and a supported Copy payload.
+  Index with a `usize` parameter, a literal or the same view's length
+  minus a positive literal. Entry requirements must establish every
+  snapshot's arithmetic, bounds and initialization, even inside a
+  short-circuited clause. A fresh output has no entry elements.
+* Name `result` or a direct slice element of the same type as the first
+  operand. Ordinary access and alias rules apply, including full-range
+  disjointness for two independent views when one is mutable.
+  The relation concerns the typed value. It implies no byte comparison,
+  padding guarantee, allocation identity or lifetime extension.
+* A direct, independently verified clause can restore that specific cell
+  or result after the call's inferred writes. A caller needs a known
+  source and destination to recover a precise value. A disjunction or a
+  conditional guarantee supplies no unconditional copy. Subsequent
+  writes can invalidate live cells while saved entry values survive.
+  Functions with unknown effects, raw entry points and foreign declarations
+  cannot provide this transfer.
+* The verifier tracks at most 64 current samples for this rule. Unknown
+  offsets, unsupported value comparisons or exhausted tracking can leave
+  the relation unproven. The rule does not establish preservation of
+  every other element. Use a separate content test for that claim.
+
+The snapshots and `CopiedFrom` have no native representation. See the
+[generic helpers and fault controls](STANDARD_LIBRARY.md#fast-paths-and-their-tests).
+
 ## Trait models
 
 A trait can declare a pure model method with `spec fn` and a shared predicate with `contract`. The supported model methods take only `&self`. An empty trait contract block, such as `contract Valid(&self) {}`, delegates the predicate to each implementation. A Boolean tail in the trait body defines a sealed default. The checker substitutes the selected model into call requirements and verifies inherited guarantees on the implementation. The stack example proves the exact subtraction in its return guarantee. Hue can reuse the identity of matching checked integer expressions with unchanged operands within a block and across supported cursor guards. General algebraic equivalence, abstract generic dispatch over model contracts and trait-associated named proofs remain unsupported. See the [stack model example](../examples/valid/trait_models.hue).
@@ -207,6 +258,7 @@ Use a block expression in clause lists, such as `ens: [{ let before = old((*view
 | `Uninitialized(p, n)` | The prefix lies in live, uninitialized storage. Raw `init` initializes a whole object. A [checked output slice](SYMBOLIC_LOOPS.md#initializing-a-fresh-prefix) can also initialize a runtime-sized prefix. |
 | `SamePlace(p, q)` | Safe references to the same live, sized, typed place with the same exact projection |
 | `SameInstance(p, q)` | Same place and both references still identify the current object there |
+| `CopiedFrom(value, old(items[i]))` | Same typed Copy value as one [entry element](#slice-element-snapshots) |
 | `Disjoint(p, n, q, m)` | The two typed prefixes do not overlap |
 | `Disjoint(p, i, n, q, j, m)` | The two element ranges starting at `i` and `j` do not overlap |
 

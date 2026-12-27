@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use super::{Checked, Checker, Contents, State, Value, local_root, peek_pointee};
 use crate::ir::{Expr, ExprKind as E, Local, Signature, Type};
 
@@ -8,21 +6,38 @@ pub(super) struct OldSnapshot {
     parameter: usize,
     deref: bool,
     fields: Vec<usize>,
+    element: Option<Box<Expr>>,
     pub(super) value: Value,
 }
 
-pub(super) fn snapshot_parameters(state: &State, signature: &Signature) -> Vec<OldSnapshot> {
-    let mut requests = BTreeSet::new();
+pub(super) fn requests(signature: &Signature) -> Vec<&Expr> {
+    let mut requests = Vec::new();
     for ensures in &signature.ensures {
         collect_old(ensures, &mut requests);
     }
     requests
+}
+
+pub(super) fn snapshot_parameters(state: &State, signature: &Signature) -> Vec<OldSnapshot> {
+    requests(signature)
         .into_iter()
-        .filter_map(|(parameter, deref, fields)| {
-            let Contents::Live(value) = &state.roots[local_root(state, parameter)?].contents else {
+        .filter_map(|expr| {
+            let E::Old {
+                parameter,
+                deref,
+                fields,
+                element,
+            } = &expr.kind
+            else {
+                unreachable!()
+            };
+            let Contents::Live(value) = &state.roots[local_root(state, *parameter)?].contents
+            else {
                 return None;
             };
-            let mut value = if deref {
+            let mut value = if let Some(item) = element {
+                super::element_copies::peek(state, item)?
+            } else if *deref {
                 peek_pointee(state, value)?
             } else {
                 value
@@ -34,25 +49,20 @@ pub(super) fn snapshot_parameters(state: &State, signature: &Signature) -> Vec<O
                 value = parts.get(index)?;
             }
             Some(OldSnapshot {
-                parameter,
-                deref,
+                parameter: *parameter,
+                deref: *deref,
                 fields: fields.to_vec(),
+                element: element.clone(),
                 value: state.with_range(value.clone()),
             })
         })
         .collect()
 }
 
-fn collect_old<'a>(expr: &'a Expr, requests: &mut BTreeSet<(usize, bool, &'a [usize])>) {
+fn collect_old<'a>(expr: &'a Expr, requests: &mut Vec<&'a Expr>) {
     let mut add = |value| collect_old(value, requests);
     match &expr.kind {
-        E::Old {
-            parameter,
-            deref,
-            fields,
-        } => {
-            requests.insert((*parameter, *deref, fields));
-        }
+        E::Old { .. } => requests.push(expr),
         E::Some(value)
         | E::Not(value)
         | E::Neg(value)
@@ -111,9 +121,13 @@ pub(super) fn peek_old<'a>(
     parameter: usize,
     deref: bool,
     fields: &[usize],
+    element: Option<&Expr>,
 ) -> Option<&'a Value> {
     state.old_parameters.iter().find_map(|snapshot| {
-        (snapshot.parameter == parameter && snapshot.deref == deref && snapshot.fields == fields)
+        (snapshot.parameter == parameter
+            && snapshot.deref == deref
+            && snapshot.fields == fields
+            && snapshot.element.as_deref() == element)
             .then_some(&snapshot.value)
     })
 }

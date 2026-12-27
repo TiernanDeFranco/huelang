@@ -596,6 +596,9 @@ pub enum MemoryPredicate {
     SamePlace,
     /// Two safe references designate the same live instance location.
     SameInstance,
+    /// The first value is copied from the old value of the second storage
+    /// element. This is restricted to direct, typed slice accesses.
+    CopiedFrom,
 }
 
 impl MemoryPredicate {
@@ -610,6 +613,7 @@ impl MemoryPredicate {
             Self::Disjoint => "Disjoint",
             Self::SamePlace => "SamePlace",
             Self::SameInstance => "SameInstance",
+            Self::CopiedFrom => "CopiedFrom",
         }
     }
 }
@@ -641,6 +645,9 @@ pub enum ExprKind {
         parameter: usize,
         deref: bool,
         fields: Vec<usize>,
+        /// A typed slice element captured by an old slice access.
+        /// Scalar field snapshots leave this absent.
+        element: Option<Box<Expr>>,
     },
     Array(Vec<Expr>),
     Record(Vec<(usize, Expr)>),

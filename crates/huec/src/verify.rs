@@ -14,6 +14,7 @@ use std::{
 mod branches;
 mod ctfe;
 mod data_stack;
+mod element_copies;
 mod existential;
 mod frames;
 mod ghost;
@@ -142,7 +143,8 @@ enum Value {
     Int(Number),
     Bool(Option<bool>),
     Char(Option<char>),
-    OpaqueCopy,
+    // A generic Copy value with an optional verifier-only identity.
+    OpaqueCopy(Option<usize>),
     RawPointer(Option<Pointer>),
     ForeignHandle(usize),
     ForeignFloat,
@@ -326,6 +328,7 @@ struct Storage {
     text_entry: bool,
     may_be_literal: bool,
     stable_reads: bool,
+    track_elements: bool,
     shared: Option<Box<SharedCounts>>,
     handle: Option<Box<ForeignHandle>>,
 }
@@ -413,6 +416,8 @@ struct State {
     variant_facts: variant_facts::VariantFacts,
     feasible: bool,
     reads: Vec<SliceRead>,
+    // Immutable coordinates for pre-state copies, separate from current reads.
+    entry_reads: Vec<SliceRead>,
     arithmetic_guard: Option<Box<ArithmeticGuard>>,
     arithmetic_terms: Option<Vec<ArithmeticTerm>>,
 }
@@ -533,6 +538,7 @@ impl State {
             variant_facts: variant_facts::VariantFacts::default(),
             feasible: true,
             reads: Vec::new(),
+            entry_reads: Vec::new(),
             arithmetic_guard: None,
             arithmetic_terms: None,
         }
@@ -553,6 +559,7 @@ impl State {
             text_entry: false,
             may_be_literal: false,
             stable_reads: false,
+            track_elements: false,
             shared: None,
             handle: None,
         });
@@ -918,7 +925,7 @@ impl State {
                 || storage.heap && matches!(storage.contents, Contents::Live(_)))
             .then_some(id)
         }));
-        for sample in &self.reads {
+        for sample in self.reads.iter().chain(&self.entry_reads) {
             pending.extend([sample.array, sample.value]);
             if let ReadIndex::Symbol(Symbol::Length(root) | Symbol::Snapshot(root)) = sample.index {
                 pending.push(root);
@@ -985,7 +992,7 @@ impl State {
         for snapshot in &mut self.old_parameters {
             remap_value(&mut snapshot.value, &remap);
         }
-        for sample in &mut self.reads {
+        for sample in self.reads.iter_mut().chain(&mut self.entry_reads) {
             sample.array = remap[sample.array].unwrap();
             sample.value = remap[sample.value].unwrap();
             if let ReadIndex::Symbol(symbol) = &mut sample.index {
@@ -1047,6 +1054,7 @@ impl State {
 
 fn referenced_roots(value: &Value, output: &mut Vec<usize>) {
     match value {
+        Value::OpaqueCopy(Some(id)) => output.push(*id),
         Value::Owned(id) | Value::Shared(id) | Value::Watch(id) | Value::ForeignHandle(id) => {
             output.push(*id)
         }
@@ -1100,6 +1108,7 @@ fn remap_symbol(symbol: &mut Symbol, remap: &[Option<usize>]) -> bool {
 
 fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
     match value {
+        Value::OpaqueCopy(Some(id)) => *id = remap[*id].unwrap(),
         Value::Owned(id) | Value::Shared(id) | Value::Watch(id) | Value::ForeignHandle(id) => {
             *id = remap[*id].unwrap()
         }
@@ -1413,7 +1422,7 @@ fn unknown(ty: &Type) -> Option<Value> {
         Type::Char => Some(Value::Char(None)),
         Type::RawPtr { .. } => Some(Value::RawPointer(None)),
         Type::CFloat(_) => Some(Value::ForeignFloat),
-        Type::TypeParam(_) => Some(Value::OpaqueCopy),
+        Type::TypeParam(_) => Some(Value::OpaqueCopy(None)),
         Type::Str | Type::CStr => Some(Value::Text(None)),
         Type::Unit | Type::TraitInline(_) => Some(Value::Unit),
         Type::SlotMap(..) => Some(Value::Slots(None)),
@@ -2188,6 +2197,12 @@ impl Checker<'_> {
             pair.install(&mut initial);
         }
         if !function.signature.ensures.is_empty() {
+            if self
+                .snapshot_entry_elements(&mut initial, &function.signature)
+                .is_err()
+            {
+                return;
+            }
             initial.snapshot_parameters(&function.signature);
             let count = function.signature.params.len();
             let snapshots = initial.locals[..count]
@@ -3257,7 +3272,15 @@ impl Checker<'_> {
                     self.unsupported(state,span,"Update initialized elements or append one slot. A whole replacement could overwrite storage behind a live prefix view.");
                     return Err(());
                 }
-                let place = self.place(state, target, true)?;
+                // Capture the evaluated backing index before the RHS. It may
+                // have a different value by the time we commit the write.
+                let (place, element) = if let ExprKind::Index(base, index) = &target.kind {
+                    let (place, index) = self.index_place(state, target, base, index, true)?;
+                    let key = element_copies::key(state, &place, &index);
+                    (place, key)
+                } else {
+                    (self.place(state, target, true)?, None)
+                };
                 // Do not turn this into replacement or an implicit drop. Check
                 // before evaluating the move, including a self-assignment.
                 if target.owner_refill(*op, value) {
@@ -3300,7 +3323,15 @@ impl Checker<'_> {
                 }
                 self.check_length_store(state, &place, target, &result)?;
                 invariants::record_write(pending, &place, target, span);
-                self.store(state, place, target, result, span)?;
+                if let Some(key) = element {
+                    let array = place.root;
+                    let preserved = state.preserved_elements(array, &key, &result, &target.ty);
+                    self.store(state, place, target, result.clone(), span)?;
+                    state.reads.extend(preserved);
+                    state.remember_element(array, key, result, span);
+                } else {
+                    self.store(state, place, target, result, span)?;
+                }
             }
             InstrKind::Destroy(expr) => {
                 let ExprKind::Local(_) = expr.kind else {
@@ -3611,15 +3642,21 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
         ExprKind::Int(value) => value.to_string(),
         ExprKind::Bool(value) => value.to_string(),
         ExprKind::None => "None".into(),
+        ExprKind::Local(usize::MAX) => "result".into(),
         ExprKind::Local(id) => locals
             .get(*id)
             .map_or_else(|| "binding".into(), |local| local.name.clone()),
         ExprKind::Static(definition) => definition.name.clone(),
         ExprKind::OldStatic(definition) => format!("old({})", definition.name),
         ExprKind::Old {
+            element: Some(item),
+            ..
+        } => format!("old({})", expression_name(item, locals)),
+        ExprKind::Old {
             parameter,
             deref,
             fields,
+            ..
         } => ghost::old_name(locals, *parameter, *deref, fields),
         ExprKind::MemoryPredicate(op, operands) => {
             let names: Vec<_> = operands
@@ -3808,8 +3845,11 @@ impl Checker<'_> {
                 parameter,
                 deref,
                 fields,
+                element,
             } => {
-                if let Some(value) = ghost::peek_old(state, *parameter, *deref, fields) {
+                if let Some(value) =
+                    ghost::peek_old(state, *parameter, *deref, fields, element.as_deref())
+                {
                     return Ok(state.with_range(value.clone()));
                 }
                 self.unsupported(
@@ -3877,10 +3917,16 @@ impl Checker<'_> {
             },
             ExprKind::Subslice { base, start, end } => self.subslice(state, expr, base, start, end),
             ExprKind::Index(base, index)
-                if matches!(expr.ty, Type::Int(_) | Type::Bool | Type::Unit) =>
+                if matches!(
+                    expr.ty,
+                    Type::Int(_) | Type::Bool | Type::Unit | Type::TypeParam(_)
+                ) || matches!(&expr.ty, Type::Record(_) if expr.ty.is_copy()) =>
             {
                 let (place, index) = self.index_place(state, expr, base, index, false)?;
                 let mut value = self.take(state, &place, &expr.ty, at)?;
+                if let Some(key) = element_copies::key(state, &place, &index) {
+                    return Ok(state.sample_element(place.root, key, value, at));
+                }
                 if let Value::Int(number) = &mut value
                     && place.selectors.len() == 1
                     && matches!(&state.roots[place.root].contents, Contents::Live(Value::AbstractArray(Number { symbol: Some(Symbol::Length(root)), .. })) if *root == place.root)
@@ -4898,7 +4944,14 @@ impl Checker<'_> {
                     }
                     related.extend(observations);
                     required = expression_name(condition, self.locals);
-                    "Keep a live pointer derived from typed storage, establish the element bounds, and check the required initialization or write permission. For disjointness, use distinct backing storage or provably separate ranges."
+                    if matches!(
+                        condition.kind,
+                        ExprKind::MemoryPredicate(MemoryPredicate::CopiedFrom, _)
+                    ) {
+                        "Save the selected entry value before an overlapping write. Check the return and the source and destination indices."
+                    } else {
+                        "Keep a live pointer derived from typed storage, establish the element bounds, and check the required initialization or write permission. For disjointness, use distinct backing storage or provably separate ranges."
+                    }
                 } else if known == Some(false) {
                     "Correct the computation that falsifies the predicate. If the predicate expresses the wrong property, correct it and recheck dependent code."
                 } else {
@@ -5693,15 +5746,26 @@ impl Checker<'_> {
         let mut result = unknown(&signature.ret);
         let post_write_ensures =
             writes && raw.is_none() && footprint.is_some_and(|effects| !effects.is_empty());
+        let copies = declared.is_none()
+            && raw.is_none()
+            && footprint.is_some()
+            && ensures.iter().any(|clause| {
+                matches!(
+                    clause.kind,
+                    ExprKind::MemoryPredicate(MemoryPredicate::CopiedFrom, _)
+                )
+            });
         let use_postconditions = self.verified_callees.get(id) == Some(&true)
             && !ensures.is_empty()
             && !ensures.iter().any(statics::mentions_static)
             && (matches!(
                 result,
                 Some(Value::Int(_) | Value::Bool(_) | Value::Maybe(_) | Value::Record(_))
-            ) || post_write_ensures && matches!(result, Some(Value::Unit)))
+            ) || post_write_ensures && matches!(result, Some(Value::Unit))
+                || copies)
             && (!writes || raw.is_none() && footprint.is_some());
         let mut post_parameters = None;
+        let mut transfers = Vec::new();
         if !signature.requires.is_empty() || use_postconditions {
             let mut call_state = state.clone();
             call_state.locals = vec![None; arguments.len()];
@@ -5822,6 +5886,11 @@ impl Checker<'_> {
             }
             if use_postconditions {
                 call_state.snapshot_parameters(signature);
+                if copies {
+                    transfers.extend(ensures.iter().filter_map(|clause| {
+                        element_copies::Transfer::capture(&call_state, clause, state.roots.len())
+                    }));
+                }
                 if let Some(arguments) = post_arguments {
                     post_parameters = Some((arguments, call_state.old_parameters));
                 } else {
@@ -5991,6 +6060,9 @@ impl Checker<'_> {
                 span,
                 CallFacts::AfterWrite,
             );
+        }
+        for transfer in transfers {
+            transfer.apply(state, &mut value, span);
         }
         if self.verified_callees.get(id) == Some(&true) {
             invariants::result(state, &signature.ret, &mut value, span);
@@ -7116,6 +7188,9 @@ fn rehome_call_value_with_visible_roots(
     let mut result = call.with_range(value);
     let mut bounds = Vec::new();
     match &mut result {
+        Value::OpaqueCopy(Some(root)) if *root >= visible_roots => {
+            result = Value::OpaqueCopy(None);
+        }
         Value::Some(payload) => {
             let (inner, inner_bounds) = rehome_call_value_with_visible_roots(
                 caller,
@@ -7193,7 +7268,8 @@ fn peek_value<'a>(state: &'a State, expr: &Expr) -> Option<&'a Value> {
             parameter,
             deref,
             fields,
-        } => ghost::peek_old(state, *parameter, *deref, fields),
+            element,
+        } => ghost::peek_old(state, *parameter, *deref, fields, element.as_deref()),
         ExprKind::Local(id) => match &state.roots[local_root(state, *id)?].contents {
             Contents::Live(value) => Some(value),
             _ => None,

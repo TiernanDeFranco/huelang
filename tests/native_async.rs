@@ -459,6 +459,34 @@ fn timer_expressions_cannot_access_external_storage() {
 }
 
 #[test]
+fn generic_copy_accepts_cold_recipes_but_rejects_scheduled_handles() {
+    let source = r#"
+        use std::task::sleep;
+        use std::array::get;
+        async fn read(value: u64) -> u64 { await sleep(1); value }
+        fn duplicate<T: Copy>(value: &T) -> T { *value }
+        fn main() -> i32 {
+            let recipe = read(2);
+            let copy = duplicate(&recipe);
+            let mut job = copy.schedule();
+            job.poll(0);
+            0
+        }
+    "#;
+    let good = Fixture::new(source).check();
+    assert!(good.diagnostics.is_empty(), "{:#?}", good.diagnostics);
+    for misuse in [
+        "let mut other = duplicate(&job); other.poll(0); job.poll(1);",
+        "let jobs = [job]; let mut other = get(&jobs, 0); other.poll(0);",
+        "let jobs = [job]; let copies = duplicate(&jobs);",
+    ] {
+        let check = Fixture::new(&source.replace("job.poll(0);", misuse)).check();
+        diagnostic(&check, "HUE-T015", "matching Copy type");
+        assert!(hue::native::emit(&check).is_err());
+    }
+}
+
+#[test]
 fn a_scheduled_handle_cannot_be_used_after_a_move() {
     let check = Fixture::new(
         r#"

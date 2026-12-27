@@ -35,6 +35,22 @@ Compare generated code before weakening a guarantee. The
 [fixed-array measurement](../benchmarks/systems/REPORT.md) found identical
 code for a proof, a local premise and an unchecked read.
 
+Use [entry element snapshots](CONTRACTS.md#slice-element-snapshots) to
+specify which values survive a change. The following generic helpers
+carry these guarantees without requiring an equality operator.
+
+| Helper | Proven value relation |
+| --- | --- |
+| `array::get` | Return the selected entry value. |
+| `clone::copy_at` | Keep the source and copy it into the destination, including self-copy. |
+| `memory::swap_at` | Put each entry value in the opposite position, including equal indices. |
+| `collections::buffer::swap_remove` | Return the selected entry, fill its slot from the last and preserve the last. |
+
+Run `cargo test --locked --test copy_snapshots --test inline_prefix_cache`
+for invalid copies, alias writes, proof reuse and the two-store reference
+model. [Compare native code](../benchmarks/systems/REPORT.md#element-contracts)
+before replacing a proof with an unchecked operation.
+
 Run `cargo test --locked --test std_stress` for verification and audit policy.
 The whole-library regression denies all unchecked reads, rejects local
 trust assumptions and flags new kinds of trust boundary for review. It also
@@ -54,6 +70,7 @@ Counts below apply to a single execution.
 | [Pool](../tests/fixtures/std_stress_pool.hue) | 3,000 reuse cycles against a separate model, 24,000 successful allocations, 6,000 refusals and 12,000 stale reads. |
 | [Generic prefix copy](../tests/fixtures/std_stress_copy.hue) | 100 source views over four integer types and a padded record, 705 copied elements checked. |
 | [Initialized ranges](../tests/fixtures/std_stress_ranges.hue) | 1,000 combinations of source, destination and count on eight bytes, three extreme inputs, disjoint integers and padded records. Compare against a pre-copy snapshot, including unchanged elements on refusal. |
+| [Element copies](../tests/fixtures/std_stress_elements.hue) | 64 ordered index pairs on an eight-element window, each with get plus copy or swap on signed integers and padded records. Check all ten cells including the two sentinels in each of 256 cases. |
 | [Dense removal](../tests/fixtures/std_stress_dense.hue) | 36 length and removal-index pairs from 1 to 8 live elements. Compare the return and each surviving row to a snapshot, refill, and repeat removal on a padded record. |
 | [Inline buffer](../examples/inline_buffer/) | Append, truncate, reuse a live view and remove to empty via a separate generic implementation. Exercise a second specialization with a padded record. |
 | [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
@@ -62,9 +79,12 @@ The runner also builds a private copy of the pool with the generation
 comparison removed from `read`. Both versions meet the scalar slot bound.
 The original must exit 0. The faulty version must exit 35 on the first
 stale read on both backends. This tests a property outside the current
-scalar contract. A separate control replaces the last-row move in
-`swap_remove` with a write of the removed element. This still obeys the
-access contract. The content comparison must return 1 on both backends.
+scalar contract. The original dense removal fault wrote the removed
+element back into the hole. Its indices were valid. The new value
+postcondition rejects that implementation before emission. A second
+control also writes the last element to row zero. All three specified
+values still hold, but a surviving unrelated row can change.
+The content comparison must return 1 on both backends.
 The installed and checkout libraries remain untouched.
 
 ## Implemented source interfaces
@@ -347,7 +367,7 @@ over a fixed inline array. Pass just that live slice to
 `index < live.len()`. The helper returns a copy of the selected element
 and writes the final live element into its place. The caller shortens the
 logical length by one. Any existing view still spans its original storage.
-The old tail remains initialized. Removing the last element works even
+The old tail remains initialized with its previous value. Removing the last element works even
 when it is the only element. This takes constant time for fixed-size
 elements, needs no allocator and can change iteration order. See
 [the generic buffer implementation](../examples/inline_buffer/ops.hue).

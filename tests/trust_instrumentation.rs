@@ -85,11 +85,9 @@ fn instrumented_scalar_premise_fails_before_use_on_both_backends() {
     let file = root.join("main.hue");
     for backend in ["c", "cranelift"] {
         for (instrument, bad) in [(false, false), (true, false), (true, true)] {
-            let exe = root.join(format!("probe-{backend}-{instrument}-{bad}.exe"));
-            // Fault injection uses an ordinary scalar return. Even a missing
-            // guard in a buggy backend cannot cause an out-of-bounds read.
+            // Both fixtures stay in bounds even if a backend misses the trap.
             let input = if bad { 4 } else { 3 };
-            let source = format!(
+            let scalar = format!(
                 r#"
                 fn inspect(slot: usize, limit: usize) -> i32 {{
                     #trust[slot < limit, reason = "two-bit slot"];
@@ -98,47 +96,55 @@ fn instrumented_scalar_premise_fails_before_use_on_both_backends() {
                 fn main() -> i32 {{ inspect({input}, 4) }}
             "#
             );
-            fs::write(&file, source).unwrap();
-            let mut command = Command::new(&cli);
-            command
-                .arg("build")
-                .arg(&file)
-                .args(["--release", "--backend", backend, "--json", "--out"])
-                .arg(&exe);
-            if instrument {
-                command.arg("--instrument-trust");
-            }
-            let output = command.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{backend}: {} {}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            let guards = report["native"]["instrumented_local_trust"]
-                .as_array()
-                .unwrap();
-            assert_eq!(guards.len(), usize::from(instrument));
-            if instrument {
-                assert_eq!(guards[0]["reason"], "two-bit slot");
-                assert_eq!(guards[0]["location"]["line"], 3);
-            }
-            let status = Command::new(&exe).current_dir(&root).status().unwrap();
-            if bad {
-                #[cfg(windows)]
-                assert_eq!(
-                    status.code().map(|v| v as u32),
-                    Some(0xc000001d),
-                    "{backend} {status}"
-                );
-                #[cfg(target_os = "linux")]
-                {
-                    use std::os::unix::process::ExitStatusExt;
-                    assert_eq!(status.signal(), Some(4), "{backend} {status}");
+            let generic = include_str!("fixtures/conditional_copy.hue")
+                .replace("1, 2, 99", &format!("1, 2, {input}"));
+            for (case, source, reason, line, expected) in [
+                ("scalar", scalar, "two-bit slot", 3, 0),
+                ("copy", generic, "Two-bit device code", 5, 4),
+            ] {
+                let exe = root.join(format!("{case}-{backend}-{instrument}-{bad}.exe"));
+                fs::write(&file, source).unwrap();
+                let mut command = Command::new(&cli);
+                command
+                    .arg("build")
+                    .arg(&file)
+                    .args(["--release", "--backend", backend, "--json", "--out"])
+                    .arg(&exe);
+                if instrument {
+                    command.arg("--instrument-trust");
                 }
-            } else {
-                assert_eq!(status.code(), Some(0), "{backend}");
+                let output = command.output().unwrap();
+                assert!(
+                    output.status.success(),
+                    "{backend}: {} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+                let guards = report["native"]["instrumented_local_trust"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(guards.len(), usize::from(instrument));
+                if instrument {
+                    assert_eq!(guards[0]["reason"], reason);
+                    assert_eq!(guards[0]["location"]["line"], line);
+                }
+                let status = Command::new(&exe).current_dir(&root).status().unwrap();
+                if bad {
+                    #[cfg(windows)]
+                    assert_eq!(
+                        status.code().map(|v| v as u32),
+                        Some(0xc000001d),
+                        "{backend} {status}"
+                    );
+                    #[cfg(target_os = "linux")]
+                    {
+                        use std::os::unix::process::ExitStatusExt;
+                        assert_eq!(status.signal(), Some(4), "{backend} {status}");
+                    }
+                } else {
+                    assert_eq!(status.code(), Some(expected), "{case}/{backend}");
+                }
             }
         }
     }

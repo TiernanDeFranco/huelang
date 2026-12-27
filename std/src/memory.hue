@@ -73,8 +73,23 @@ pub fn take<T: Copy>(slot: &mut Option<T>) -> Option<T>
 
 /// Exchanges two initialized elements of one slice. Both indices must be
 /// in bounds. Equal indices preserve the value.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::memory::swap_at;
+///
+/// fn example() {
+///     let mut rows = [3, 7, 11];
+///     swap_at(&mut rows, 0, 2);
+///     #assert[rows[0] == 11 && rows[2] == 3];
+///     swap_at(&mut rows, 2, 2);
+///     #assert[rows[2] == 3];
+/// }
+/// ```
 pub fn swap_at<T: Copy>(items: &mut [T], a: usize, b: usize)
     req: [a < items.len(), b < items.len()]
+    ens: [CopiedFrom(items[a], old(items[b])),
+          CopiedFrom(items[b], old(items[a]))]
 {
     let left = items[a];
     let right = items[b];

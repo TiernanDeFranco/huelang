@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 // Pin the reviewed implementation across compiler rebuilds too. A modified
 // library, even one preserving the signature and proof status, uses its own
 // body until its semantics have been reviewed and tested again.
-const CLONE_SHA256: &str = "9e30efa5034ee497d603bde3038e9fa5f034707f02e77f08d9cfcf4555d4a31b";
+const CLONE_SHA256: &str = "0281bad0f09b90813bdca7d3ee6130ba7a5b79551d7c6f14d31ce75842a6d3a9";
 
 fn reviewed(source: &str) -> bool {
     let digest = Sha256::digest(source.replace("\r\n", "\n").as_bytes());

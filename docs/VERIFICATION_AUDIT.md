@@ -118,7 +118,12 @@ integer comparison. The checker still checks operand validity.
 `native.instrumented_local_trust`. Test the last valid input and the
 first invalid input in separate processes. Check the failure mode and
 inspect normal output for erasure. The [native regression](../tests/trust_instrumentation.rs)
-uses slot 3 and slot 4 against limit 4, with a scalar-only fault path.
+uses slot 3 and slot 4 against limit 4. It also checks a
+[generic copy](../tests/fixtures/conditional_copy.hue) whose two possible
+reads are both in bounds. The wrong device code can select a different
+value. Its `CopiedFrom` clause stays in `conditional_ensures`, the caller
+inherits the trust site and a caller assertion cannot reuse the clause
+as an independent fact. Run bad inputs only with instrumentation.
 Neither success nor instrumentation promotes conditional evidence to proof.
 
 ## Test a scalar foreign guarantee

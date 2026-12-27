@@ -3,6 +3,12 @@ use crate::ir::{Expr, ExprKind as E, Signature, Type};
 // This domain has one common memory shape: pure values with no provenance
 // or destruction obligation. Each generic body is verified for that domain.
 pub(crate) fn supported_argument(ty: &Type) -> bool {
+    // A scheduled frame is affine even when every field is a plain scalar.
+    // Preserve nominal Copy restrictions before checking the payload shape.
+    ty.is_copy() && supported_payload(ty)
+}
+
+fn supported_payload(ty: &Type) -> bool {
     match ty {
         Type::Int(_)
         | Type::CFloat(_)
@@ -10,14 +16,11 @@ pub(crate) fn supported_argument(ty: &Type) -> bool {
         | Type::Char
         | Type::Unit
         | Type::TypeParam(_) => true,
-        Type::Option(inner) | Type::Inline(inner, _) => supported_argument(inner),
-        Type::Record(record) => {
-            record.prefix.is_none()
-                && record
-                    .fields
-                    .iter()
-                    .all(|field| supported_argument(&field.ty))
-        }
+        Type::Option(inner) | Type::Inline(inner, _) => supported_payload(inner),
+        Type::Record(record) => record
+            .fields
+            .iter()
+            .all(|field| supported_payload(&field.ty)),
         _ => false,
     }
 }
@@ -233,14 +236,12 @@ fn substitute_expression(expr: &mut Expr, substitute: &impl Fn(&Type) -> Type) {
         }
         // Contract lowering permits these leaves. Calls and other effects do
         // not occur in stored predicates, even after requirement inference.
-        E::Int(_)
-        | E::Bool(_)
-        | E::Char(_)
-        | E::Local(_)
-        | E::Old { .. }
-        | E::None
-        | E::Unit
-        | E::Error => {}
+        E::Int(_) | E::Bool(_) | E::Char(_) | E::Local(_) | E::None | E::Unit | E::Error => {}
+        E::Old { element, .. } => {
+            if let Some(element) = element {
+                substitute_expression(element, substitute);
+            }
+        }
         _ => unreachable!("unsupported expression in a lowered contract"),
     }
 }

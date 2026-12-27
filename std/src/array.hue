@@ -2,8 +2,20 @@
 
 /// Copies an element at a caller-proven index. The same slice interface
 /// accepts fixed arrays, data-stack buffers, and heap-backed arrays.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::array::get;
+///
+/// fn example() {
+///     let rows = [3, 7, 11];
+///     let selected = get(rows[1..3], 0);
+///     #assert[selected == 7];
+/// }
+/// ```
 pub fn get<T: Copy>(items: &[T], index: usize) -> T
     req: [index < items.len()]
+    ens: [CopiedFrom(result, old(items[index]))]
 {
     items[index]
 }

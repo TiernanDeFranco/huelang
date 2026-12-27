@@ -554,7 +554,14 @@ Predicates use pure expressions supported by the verifier. Calls with unverified
 
 A function with an `ensures` clause must use a different name for any parameter named `result`.
 
-`old(expression)` in a postcondition denotes an entry-time observation under the preconditions. Supported observations include scalar parameters, checked scalar dereferences and selected scalar field projections. Lifetime and initialization obligations apply at the observation point. [Pre-state expressions](CONTRACTS.md#pre-state)
+`old(expression)` in a postcondition denotes an entry-time observation under the preconditions. Supported observations include scalar parameters, checked scalar dereferences, selected scalar field projections and initialized elements of direct slice parameters. Lifetime and initialization obligations apply at the observation point. [Pre-state expressions](CONTRACTS.md#pre-state)
+
+`CopiedFrom(result, old(items[i]))` and `CopiedFrom(dst[j], old(items[i]))`
+specify equality of typed Copy values without a runtime equality operator.
+The compiler checks each entry read before the body and each guarantee on
+every return path. This operation is reserved for proofs. It grants no
+access rights and generates no runtime snapshot or check.
+[Supported indices and call rules](CONTRACTS.md#slice-element-snapshots)
 
 A loop invariant can describe storage or scalar state that must hold before every iteration.
 

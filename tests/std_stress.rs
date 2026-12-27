@@ -8,13 +8,14 @@ use std::{
     time::SystemTime,
 };
 
-const WORKLOADS: [&str; 7] = [
+const WORKLOADS: [&str; 8] = [
     "arena",
     "pool",
     "copy",
     "ffi",
     "ranges",
     "dense",
+    "elements",
     "inline_buffer",
 ];
 
@@ -59,10 +60,13 @@ fn std_keeps_unchecked_reads_and_local_assumptions_out_of_the_library() {
         );
     }
     for name in [
+        "std::array::get",
+        "std::clone::copy_at",
         "std::clone::copy_slice",
         "std::clone::copy_within",
         "std::collections::buffer::swap_remove",
         "std::memory::copy_prefix",
+        "std::memory::swap_at",
     ] {
         let helper = audit["functions"]
             .as_array()
@@ -186,12 +190,13 @@ fn native_std_stress_matrix() {
         [("control", pool, 0), ("stale", &broken, 35)],
     );
 
-    // Replacing the hole with the removed element is in bounds. Only the
-    // independent content model distinguishes that from moving the last row.
+    // The original wrong-row mutation is in bounds but violates CopiedFrom.
+    // This second fault preserves all declared values and corrupts a
+    // different row. The independent runtime model still has work to do.
     let buffer = include_str!("../std/src/collections/buffer.hue");
     let broken = buffer.replacen(
         "live[index] = live[live.len() - 1];",
-        "live[index] = removed;",
+        "let last = live[live.len() - 1]; live[0] = last; live[index] = last;",
         1,
     );
     assert_ne!(buffer, broken, "update the dense removal mutation");
@@ -206,7 +211,7 @@ fn native_std_stress_matrix() {
         &root,
         "buffer",
         &local,
-        [("control", buffer, 0), ("wrong-row", &broken, 1)],
+        [("control", buffer, 0), ("clobber", &broken, 1)],
     );
 }
 

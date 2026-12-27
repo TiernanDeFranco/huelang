@@ -20,6 +20,10 @@ compile time. Write the new element before publishing its length.
 Truncation leaves the old bytes in place. An existing slice can see them
 change when the slot is reused. The runtime comparisons in `main` test
 values. The type proof covers access, initialization and scalar relations.
+The std helper independently proves the return, replacement and retained
+tail with [entry snapshots](../../docs/CONTRACTS.md#slice-element-snapshots).
+The wrapper's length guarantee does not extend those value claims to
+the full record. Tests still compare every surviving row.
 See [record invariants](../../docs/RECORD_INVARIANTS.md#initialized-inline-prefixes).
 
 ## Linux x86-64 via the C backend
@@ -37,6 +41,13 @@ Run the ELF executable in Linux. On Windows with Ubuntu 24.04 in WSL,
 from the repository root, run
 `wsl -d Ubuntu-24.04 --exec ./target/inline-linux`.
 The Windows C and Cranelift runs use the host target.
+
+To repeat the Linux differential tests, create a temporary directory,
+write a `hue.toml` with `name = "element_trials"` and copy
+[`std_stress_elements.hue`](../../tests/fixtures/std_stress_elements.hue)
+into it as `main.hue`. Pass that directory as the project to the same
+commands above. Repeat with [the dense workload](../../tests/fixtures/std_stress_dense.hue).
+The external target driver needs a manifest even for a single source file.
 
 For failures, change `words.read(1)` to `words.read(2)` or try
 `words.len += 1;` without a write. The former violates a call requirement.

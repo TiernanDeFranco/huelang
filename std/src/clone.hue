@@ -64,11 +64,16 @@ pub fn clone_into_i32x3(source: [i32; 3], destination: &mut [i32]) -> bool
 /// fn example() {
 ///     let mut values = [Reading { level: 3, valid: true }, Reading { level: 0, valid: false }];
 ///     copy_at(&mut values, 0, 1);
+///     #assert[values[0].level == 3];
+///     #assert[values[1].level == 3];
 ///     copy_at(&mut values, 1, 1);
+///     #assert[values[1].level == 3];
 /// }
 /// ```
 pub fn copy_at<T: Copy>(items: &mut [T], from: usize, to: usize)
     req: [from < items.len(), to < items.len()]
+    ens: [CopiedFrom(items[to], old(items[from])),
+          CopiedFrom(items[from], old(items[from]))]
 {
     let value = items[from];
     items[to] = value;

@@ -37,6 +37,9 @@ impl Checker<'_> {
             )
         };
         let result = match predicate {
+            Predicate::CopiedFrom => {
+                super::element_copies::same_value(state, &operands[0].ty, &values[0], &values[1])
+            }
             Predicate::Allocated | Predicate::Aligned => pointer(&values[0]).map(|pointer| {
                 // Typed local/borrowed provenance supplies alignment. The
                 // assertion also requires storage to be live at this point.
@@ -147,6 +150,9 @@ pub(super) fn describe(
     };
     let mut facts = Vec::new();
     match predicate {
+        Predicate::CopiedFrom => {
+            return Some(("the destination must carry the value of the selected element at function entry".into(), vec![]));
+        }
         Predicate::SameInstance => facts.push("both references must name the same current object. Replacing it or an enclosing value requires a fresh reference".into()),
         Predicate::SamePlace => facts.push("both references must name the same live storage and exact projection".into()),
         _ => {}

@@ -1952,6 +1952,7 @@ impl Loader<'_> {
                 | "Disjoint"
                 | "SamePlace"
                 | "SameInstance"
+                | "CopiedFrom"
         ) {
             self.diagnostics.push(Diagnostic::error(
                 "HUE-R009",

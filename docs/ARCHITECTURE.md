@@ -54,6 +54,21 @@ Root asset declarations load bounded, project-relative byte snapshots before exp
 
 ## Verifier
 
+[Slice copies](CONTRACTS.md#slice-element-snapshots) use the ordinary
+typed index evaluator at entry after requirements. The checker retains
+immutable entry samples alongside invalidatable current samples. A key
+includes the backing root and an exact or symbolic index after applying
+the view offset. Both tables participate in root compaction. A Copy
+token records an observed generic value independently of the storage's
+current instance. It never establishes inequality or access permission.
+
+At a verified call, capture visible source values before invalidating
+the inferred writes. Restore only the direct `CopiedFrom` guarantees for
+the original argument bindings. Follow [the transfer implementation](../crates/huec/src/verify/element_copies.rs)
+and [mutation tests](../tests/copy_snapshots.rs) when extending the model.
+Generic inference checks nominal Copy eligibility before inspecting
+payload shape, including for synthesized scheduled frames.
+
 Specification declarations share lexical resolution and type checking with executable functions. A predicate contributes its braced body's Boolean tail to obligations. A `spec fn` contributes a typed model expression. A named `contract` with guarantees contributes a checked proof body. At a proof-use site the verifier establishes the requirements before importing verified facts. The native backend erases proof operations and retains ordinary guards that still have both possible outcomes. Staged evaluation runs with concrete inputs and cannot substitute for symbolic verification of a function's obligations.
 
 Verified references and raw addresses have separate typed forms. A known raw address carries the same abstract place and permission as a reference. Opaque raw values have no place. Stack scope, ownership and relocation update backing storage identities, and both handle forms check that state at dereference. These facts are compiler state only.

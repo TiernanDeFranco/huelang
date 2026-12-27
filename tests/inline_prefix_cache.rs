@@ -71,6 +71,21 @@ pub fn run() -> i32 {
 }
 "#;
 
+const STD_BUFFER: &str = include_str!("../std/src/collections/buffer.hue");
+
+const STD_SWAP_REMOVE_CALLER: &str = r#"fn main() -> i32 {
+    let mut rows = [7, 12, 25, 0];
+    let mut used: usize = 3;
+    let removed = model::swap_remove(rows[0..used], 1);
+    #assert[removed == 12];
+    #assert[rows[1] == 25];
+    #assert[rows[2] == 25];
+    used -= 1;
+    #assert[used == 2];
+    removed
+}
+"#;
+
 fn cache_decision<'a>(result: &'a Value, function: &str) -> &'a str {
     result["verification_cache"]["decisions"]
         .as_array()
@@ -78,6 +93,18 @@ fn cache_decision<'a>(result: &'a Value, function: &str) -> &'a str {
         .iter()
         .find(|entry| entry["function"] == function)
         .unwrap_or_else(|| panic!("missing cache decision for {function}: {result:#}"))["decision"]
+        .as_str()
+        .unwrap()
+}
+
+fn verification_status<'a>(result: &'a Value, function: &str) -> &'a str {
+    result["verification"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["function"] == function)
+        .unwrap_or_else(|| panic!("missing verification for {function}: {result:#}"))["summary"]
+        ["status"]
         .as_str()
         .unwrap()
 }
@@ -149,4 +176,94 @@ fn imported_inline_prefix_cannot_be_constructed_through_private_storage() {
             .any(|diagnostic| diagnostic["code"] == "HUE-T016"),
         "private inline-prefix fields became externally constructible: {rejected:#}"
     );
+}
+
+#[test]
+fn std_swap_remove_contract_edits_invalidate_callers_and_restore_cleanly() {
+    let fixture = Fixture::new();
+    fixture.write("model.hue", STD_BUFFER);
+    fixture.write("main.hue", STD_SWAP_REMOVE_CALLER);
+
+    let cold = fixture.verify(&[]);
+    assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+    let warm = fixture.verify(&[]);
+    assert_eq!(warm["status"], "VERIFIED", "{warm:#}");
+    assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+    assert_eq!(verification_status(&warm, "pkg::main::main"), "VERIFIED");
+    equivalent(&warm, &cold);
+
+    // Remove only the replacement guarantee. The implementation stays byte
+    // for byte identical, so the caller's #assert[rows[1] == 25] must be
+    // rechecked and rejected instead of replaying the old caller proof.
+    let replacement_clause = "          CopiedFrom(live[index], old(live[live.len() - 1])),";
+    assert_eq!(STD_BUFFER.matches(replacement_clause).count(), 1);
+    let without_replacement = STD_BUFFER.replace(replacement_clause, "");
+    assert!(without_replacement.contains("live[index] = live[live.len() - 1];"));
+    assert!(
+        without_replacement.contains("CopiedFrom(live[live.len() - 1], old(live[live.len() - 1]))")
+    );
+    fixture.write("model.hue", &without_replacement);
+    let changed = fixture.verify(&[]);
+    assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+    assert!(
+        changed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-M009"),
+        "{changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&changed, "pkg::main::main"),
+        "persistent_hit",
+        "caller replayed a stale replacement proof: {changed:#}"
+    );
+    let changed_clean = fixture.verify(&["--clean"]);
+    assert_eq!(changed_clean["status"], "REJECTED", "{changed_clean:#}");
+    equivalent(&changed, &changed_clean);
+    let changed_warm = fixture.verify(&[]);
+    assert_eq!(changed_warm["status"], "REJECTED", "{changed_warm:#}");
+    assert_ne!(
+        cache_decision(&changed_warm, "pkg::main::main"),
+        "persistent_hit",
+        "warm rejection replayed a stale caller proof: {changed_warm:#}"
+    );
+    equivalent(&changed_warm, &changed_clean);
+
+    fixture.write("model.hue", STD_BUFFER);
+    let restored = fixture.verify(&[]);
+    assert_eq!(restored["status"], "VERIFIED", "{restored:#}");
+    let restored_warm = fixture.verify(&[]);
+    assert_eq!(restored_warm["status"], "VERIFIED", "{restored_warm:#}");
+    assert_eq!(
+        cache_decision(&restored_warm, "pkg::main::main"),
+        "persistent_hit",
+        "restored caller proof did not persist: {restored_warm:#}"
+    );
+
+    // Writing the removed element back in place of the last row must reject
+    // the callee and discard all dependent facts.
+    let wrong_body = STD_BUFFER.replace(
+        "    live[index] = live[live.len() - 1];",
+        "    live[index] = removed;",
+    );
+    fixture.write("model.hue", &wrong_body);
+    let wrong = fixture.verify(&[]);
+    assert_eq!(wrong["status"], "REJECTED", "{wrong:#}");
+    assert_eq!(
+        verification_status(&wrong, "pkg::model::swap_remove"),
+        "REJECTED",
+        "changed callee was accepted: {wrong:#}"
+    );
+    assert_ne!(
+        cache_decision(&wrong, "pkg::model::swap_remove"),
+        "persistent_hit",
+        "changed callee replayed its old proof: {wrong:#}"
+    );
+    assert_ne!(
+        cache_decision(&wrong, "pkg::main::main"),
+        "persistent_hit",
+        "caller replayed a proof from the rejected callee: {wrong:#}"
+    );
+    equivalent(&wrong, &fixture.verify(&["--clean"]));
 }

@@ -437,6 +437,7 @@ impl Lower<'_> {
                 "Disjoint" => Some(Predicate::Disjoint),
                 "SamePlace" => Some(Predicate::SamePlace),
                 "SameInstance" => Some(Predicate::SameInstance),
+                "CopiedFrom" => Some(Predicate::CopiedFrom),
                 _ => None,
             };
             if let Some(primitive) = primitive {
@@ -620,6 +621,53 @@ impl Lower<'_> {
         span: Span,
     ) -> Expr {
         use ir::MemoryPredicate as P;
+        if predicate == P::CopiedFrom {
+            if args.len() != 2 {
+                self.error(
+                    "HUE-T008",
+                    "CopiedFrom expects a result or slice element and old(slice element)",
+                    span,
+                );
+                return error_expr(span);
+            }
+            let values: Vec<_> = args.iter().map(|arg| self.expression(arg, None)).collect();
+            if values.iter().any(|value| value.ty == Type::Error) {
+                return error_expr(span);
+            }
+            if !matches!(
+                values[1].kind,
+                K::Old {
+                    element: Some(_),
+                    ..
+                }
+            ) {
+                self.error(
+                    "HUE-T012",
+                    "CopiedFrom requires old(items[index]) as its second operand",
+                    args[1].span,
+                );
+                return error_expr(span);
+            }
+            if !matches!(values[0].kind, K::Local(usize::MAX))
+                && self.direct_slice_access(&values[0]).is_none()
+            {
+                self.error(
+                    "HUE-T012",
+                    "CopiedFrom needs the result or a direct slice element as its first operand",
+                    args[0].span,
+                );
+                return error_expr(span);
+            }
+            if values[0].ty != values[1].ty {
+                self.error(
+                    "HUE-T004",
+                    "CopiedFrom operands must have the same Copy element type",
+                    span,
+                );
+                return error_expr(span);
+            }
+            return ex(K::MemoryPredicate(predicate, values), Type::Bool, span);
+        }
         let pointer_positions: &[usize] = match (predicate, args.len()) {
             (P::Allocated | P::Aligned, 1)
             | (P::Readable | P::Writable | P::Initialized | P::Uninitialized, 2) => &[0],
@@ -679,6 +727,39 @@ impl Lower<'_> {
         ex(K::MemoryPredicate(predicate, values), Type::Bool, span)
     }
 
+    // Use only original parameter bindings for both entry and exit
+    // indices. The verifier checks representability and bounds at each use.
+    fn direct_slice_access(&self, value: &Expr) -> Option<usize> {
+        let K::Index(base, index) = &value.kind else {
+            return None;
+        };
+        let K::Local(parameter) = base.kind else {
+            return None;
+        };
+        let params = &self.signatures.get(self.id)?.params;
+        let ty = &params.get(parameter)?.ty;
+        let Type::Ptr { inner, .. } = ty else {
+            return None;
+        };
+        let Type::Slice(element) = inner.as_ref() else {
+            return None;
+        };
+        if &base.ty != ty || index.ty != Type::USIZE || !generics::supported_argument(element) {
+            return None;
+        }
+        match &index.kind {
+            K::Int(_) => Some(parameter),
+            K::Local(id) if params.get(*id)?.ty == Type::USIZE => Some(parameter),
+            K::Binary(BinOp::Sub, left, right)
+                if matches!(&left.kind, K::Len(array) if matches!(array.kind, K::Local(id) if id == parameter))
+                    && matches!(right.kind, K::Int(amount) if amount > 0) =>
+            {
+                Some(parameter)
+            }
+            _ => None,
+        }
+    }
+
     fn old_value(&mut self, args: &[ast::Expr], span: Span) -> Expr {
         let candidate = (|| {
             if (!self.result_visible && self.result_override.is_none())
@@ -690,6 +771,22 @@ impl Lower<'_> {
             let value = self.expression(argument, None);
             if value.ty == Type::Error {
                 return Some(error_expr(span));
+            }
+            if self.result_override.is_none()
+                && self.project.functions[self.id].function.foreign.is_none()
+                && let Some(parameter) = self.direct_slice_access(&value)
+            {
+                let ty = value.ty.clone();
+                return Some(ex(
+                    K::Old {
+                        parameter,
+                        deref: false,
+                        fields: Vec::new(),
+                        element: Some(Box::new(value)),
+                    },
+                    ty,
+                    span,
+                ));
             }
             if let K::Static(storage) = value.kind {
                 if storage.mutable
@@ -739,13 +836,14 @@ impl Lower<'_> {
                     parameter,
                     deref,
                     fields,
+                    element: None,
                 },
                 value.ty,
                 span,
             ))
         })();
         candidate.unwrap_or_else(|| {
-            self.error("HUE-T012", "old(...) is available in postconditions for a scalar parameter, a static, a verified scalar referent, or a scalar field of either input", span);
+            self.error("HUE-T012", "old(...) needs a postcondition and a scalar input, static, scalar referent or field, or a direct slice parameter indexed by a usize parameter, literal, or its length minus a positive literal", span);
             error_expr(span)
         })
     }

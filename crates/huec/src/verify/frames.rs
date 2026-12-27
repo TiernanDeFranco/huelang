@@ -53,6 +53,9 @@ impl Checker<'_> {
         callee: Option<Span>,
     ) -> Checked<()> {
         state.invalidate_opaque_text(span);
+        state
+            .reads
+            .retain(|read| !state.roots[read.array].track_elements);
         self.report.write_footprint.unknown = true;
         self.report.write_footprint.writes.clear();
         self.opaque_permission(state, span, reason, callee)

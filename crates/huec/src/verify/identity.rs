@@ -215,6 +215,7 @@ impl State {
     // Replacing a parent replaces its descendants. Updating a field leaves
     // the enclosing instance intact. Unknown indices may hit any covered slot.
     pub(super) fn forget_instances(&mut self, written: &Place) {
+        self.forget_elements(written.root);
         self.instances.retain(|(_, p)| {
             written.root != p.root
                 || written.selectors.len() > p.selectors.len()

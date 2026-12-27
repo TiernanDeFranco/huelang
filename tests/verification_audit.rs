@@ -70,6 +70,54 @@ fn main() -> i32 {
 "#;
 
 #[test]
+fn a_false_premise_cannot_export_an_independent_copy_guarantee() {
+    // Both branches stay in bounds. The bad device code selects a different
+    // value, so treating this conditional postcondition as a fact is unsound.
+    let source = include_str!("fixtures/conditional_copy.hue").replace("\r\n", "\n");
+    let fixture = Fixture::new(&source);
+    let (ok, report) = fixture.run(&["--clean", "--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["status"], "CONDITIONAL");
+    let audit = &report["audit"];
+    assert_eq!(audit["summary"]["conditional_sites"], 1);
+    assert_eq!(audit["summary"]["conditional_functions"], 2);
+    let site = &audit["sites"][0];
+    assert_eq!(site["reason"], "Two-bit device code");
+    for function in audit["functions"].as_array().unwrap() {
+        assert_eq!(
+            function["transitive_sites"],
+            serde_json::json!([site["id"]])
+        );
+        assert_eq!(function["proven_obligations"], 0);
+    }
+    let select = report["verification"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["function"] == "pkg::main::select")
+        .unwrap();
+    assert_eq!(select["verified_ensures"], serde_json::json!([]));
+    assert_eq!(
+        select["conditional_ensures"],
+        serde_json::json!(["CopiedFrom(result, old(items[i]))"])
+    );
+    let (ok, denied) = fixture.run(&["--deny-trust", "--json"]);
+    assert!(!ok);
+    assert_eq!(denied["audit"]["policy"]["diagnostic"], "HUE-V015");
+    fs::write(
+        &fixture.entry,
+        source.replace(
+            "    selected\n",
+            "    #assert[selected == 4];\n    selected\n",
+        ),
+    )
+    .unwrap();
+    let (ok, rejected) = fixture.run(&["--json"]);
+    assert!(!ok);
+    assert_eq!(rejected["diagnostics"][0]["code"], "HUE-M009");
+}
+
+#[test]
 fn scalar_trust_has_a_reason_and_transitive_guarantees_stay_conditional() {
     let fixture = Fixture::new(LOCAL_TRUST);
     let (ok, report) = fixture.run(&["--audit", "--json"]);
