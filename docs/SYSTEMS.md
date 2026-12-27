@@ -18,7 +18,13 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | F · Core | `aca67a3` | [Firmware evidence](FREESTANDING_EVIDENCE.md). C via Clang and LLD, linked 407 bytes for x86_64-qemu. No boot test. |
 | G · Policy | `63c2244`, `bca05f3`, `bdd7c47` | Explicit terminating checks, trust rejection and reviewed dependency comparison. Audit includes inactive sites and unavailable foreign contracts. |
 | G · Local premises | `650ff11` | Require a nonblank reason. Reject known contradictions, preserve conditional status across callers, and trap on injected bad input only with test instrumentation. |
+| A · Optional records | `e464bfd` | Prove both possible payloads in a tracked record fallback. Keep only the common nominal invariant. |
+| G · Unchecked reads | `942107c` | [One fixed-array bounds opt-out](SPEC.md#one-unchecked-fixed-array-read). No new proof fact. Callers become unverified. CI can deny even inactive sites or reject widening. |
 | H · Costs | `50dab58` | [Matched measurements](../benchmarks/systems/REPORT.md) and replayable script, using identical std inputs for both compilers. |
+| H · Erasure | `c989b67` | Matched proof, local trust and unchecked array reads had byte-identical PE code within each backend and profile. Explicit check retained a branch and trap in Cranelift. |
+| G · Stress and fault tests | `26d7ed3`, `1b236e2`, `3ae23a8` | [Runtime models and negative controls](STANDARD_LIBRARY.md#fast-paths-and-their-tests), concurrent fixture isolation and whole-library policy. |
+| Storage · Range copies | `e3f9568` | [Forward and reverse induction](SYMBOLIC_LOOPS.md#moving-initialized-ranges) for checked windows. Generic disjoint and overlapping copies in std. |
+| H · Native moves | `b90864e`, `6a4f78d` | [C differential and timings](../benchmarks/systems/REPORT.md#overlapping-byte-moves). Use host memmove for the verified stock byte implementation in Cranelift release. |
 
 The matched `bca05f3` runs had 304/304 warm proof hits, median cold
 verification 56.79–59.85 ms and warm verification 0.51–0.54 ms. The
@@ -28,7 +34,39 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
-### Validation through local scalar trust
+### Validation through range copies · 2026-12-27
+
+* Windows x64 only. `cargo test --locked --no-fail-fast -j 4` passed
+  907 with 98 ignored. The focused matrix with opt-in native tests passed
+  157/157 including C, Cranelift, storage, trust instrumentation, CLI,
+  Win32, target, cache and policy cases. Counts overlap. An earlier full
+  run had one temp-directory collision under concurrent contract tests.
+  After adding a process-local counter, 26 consecutive invocations of
+  that suite passed, including 25 with eight test threads.
+* All five std workloads ran on both backends in both profiles, 20/20.
+  The pool control returned 0 twice. Deleting only the generation check
+  on read in a private copy still passed scalar verification but returned
+  35 on both backends, exactly the expected stale-handle failure.
+  Each range run covered 1,000 byte triples and three extreme inputs.
+  The DEFLATE test compared all 512 bytes and refused all 102 truncated
+  inputs. Its C dependency remains conditional.
+* Win64 release Cranelift median time per overlapping move in a 256-byte
+  buffer fell from 12.68 to 7.02 ns for 8 bytes, 51.08 to 10.26 ns for
+  64 bytes and 218.18 to 16.54 ns for 240 bytes. The C control alongside
+  the latter measured 15.82 ns. The benchmark checked 4,096 triples against
+  C per run and used four explicit external boundary sites. The stock std
+  code has no local trust premise or unchecked read. Its verified proof
+  covers the source. The backend and host routine remain trusted.
+* The four one-read variants ran successfully in all 16 builds. Erasing
+  a proved condition cost no runtime branch in this comparison. This
+  supplies no evidence that adding unchecked sites improves throughput.
+* Formatting, Clippy, editor and std doc tests passed. Clippy still emits
+  the same 368 warnings with 152 distinct signatures as intake. The editor
+  checked 678 occurrences in 46 std files. Documentation tests had 26
+  verified, 5 expected failures, 3 conditional and no rejected or
+  unverified examples.
+
+### Earlier validation through local scalar trust
 
 * `cargo test --locked --no-fail-fast -j 4` passed 891 with 97 ignored.
   The subsequent review changed the shared-prefix lowering, lint and library
@@ -64,11 +102,14 @@ a call and a module separately. Obligations inherit the function's status.
 | examples/foreign_index | 1 | 2 | 3 | 3 | 8 |
 | examples/systems_cli | 12 | 9 | 14 | 140 | 58 |
 | examples/window_events | 3 | 5 | 11 | 0 | 9 |
-| std/src/lib.hue | 223 | 80 | 101 | 953 | 130 |
+| std/src/lib.hue | 225 | 80 | 101 | 996 | 130 |
+| tests/fixtures/std_stress_ffi.hue | 7 | 6 | 5 | 20 | 70 |
+| benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
-At this checkpoint unchecked operations were unsupported. All nine had
-zero inactive trust sites, missing contracts and explicit
-terminating checks. Ordinary error branches are outside that count. None
+All eleven audits passed `--deny-unchecked` and baseline replay, with
+zero inactive trust sites, unchecked reads, missing contracts and explicit
+terminating checks. The std sites comprise 74 foreign contracts, 16 C sources
+and 11 trusted C sites. Ordinary error branches are outside that count. None
 of the examples uses a local trust directive. The documented C contracts
 and allocation decisions remain subject to review. Test-only scalar
 premises and failing checks live in regression fixtures.
@@ -78,16 +119,19 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Extend initialized-prefix proofs to generic storage without conflating
-   capacity and initialized length. Establish arena identity and generation
-   across handles. Grow the dense/sparse example beyond the fixed pair.
+2. Extend the existing generic fresh-output prefix proof to partially
+   initialized inline Buffer storage without conflating capacity and
+   initialized length. Relate range-copy contents to an entry snapshot.
+   Current induction forgets element facts for the entire backing array.
+   Establish arena identity and lease generations across handles. Grow
+   the dense/sparse example beyond the fixed pair.
 3. Recheck reachability and costs as services expand. Add platform services
    in usable slices, including text, networking, concurrency, graphics
    surfaces, input and DPI. Validate other hosts on their own hardware.
 4. Measure incremental edits to real application dependencies, runtime
    workloads and peak memory. Retain paired source and artifact evidence.
-   The benchmark above measures clean and no-change builds and process
-   startup. It does not model engine throughput.
+   Current measurements cover clean and no-change builds, process startup
+   and a narrow in-cache byte move. They do not model engine throughput.
 
 ## Starting point
 
