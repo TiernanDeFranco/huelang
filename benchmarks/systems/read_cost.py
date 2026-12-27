@@ -1,4 +1,5 @@
 """Compare one identical array read on Windows x64. Pass a checkout-built hue.exe."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import struct
@@ -53,12 +54,14 @@ fn main() -> i32 {{
             encoding="utf-8",
         )
         run = subprocess.check_output
-        report = json.loads(run([cli, "verify", src, "--audit", "--json"]))
+        report = json.loads(run([cli, "verify", src, "--audit", "--clean", "--json"]))
         if report["status"] != expected or report["audit"]["status"] != expected:
             raise ValueError(f"unexpected verification status for {name}")
         ir = run([cli, "ir", src, "--cranelift", *flags])
         row = results[name] = {
             "status": expected,
+            "source_sha256": sha256(src.read_bytes()).hexdigest(),
+            "ir_sha256": sha256(ir).hexdigest(),
             "ir_matches_proof": ir == reference.setdefault("ir", ir),
             "branches": ir.count(b"brif "),
             "traps": ir.count(b"trap"),
@@ -66,7 +69,7 @@ fn main() -> i32 {{
         for backend in ["c", "cranelift"]:
             exe = folder / f"{backend}-{profile}.exe"
             build = json.loads(run([
-                cli, "build", src, "--backend", backend, "--json", "--out", exe, *flags
+                cli, "build", src, "--backend", backend, "--clean", "--json", "--out", exe, *flags
             ]))
             subprocess.run([exe], check=True, cwd=folder, timeout=10)
             code = pe_text(exe)
@@ -74,6 +77,7 @@ fn main() -> i32 {{
                 "exit": 0,
                 "object_bytes": build["native"]["object_bytes"],
                 "text_bytes": len(code),
+                "text_sha256": sha256(code).hexdigest(),
                 "text_matches_proof": code == reference.setdefault(backend, code),
             }
     return results
@@ -82,6 +86,13 @@ fn main() -> i32 {{
 if __name__ == "__main__":
     compiler = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="hue-read-cost-") as path:
-        print(json.dumps({
-            mode: measure(compiler, Path(path), mode) for mode in ["dev", "release"]
-        }, indent=2))
+        report = {mode: measure(compiler, Path(path), mode) for mode in ["dev", "release"]}
+    print(json.dumps({"compiler_sha256": sha256(compiler.read_bytes()).hexdigest(), **report}, indent=2))
+    for mode, rows in report.items():
+        for label in ("proof", "trust", "unchecked"):
+            row = rows[label]
+            if (row["branches"] or row["traps"] or not row["ir_matches_proof"] or
+                    not all(row[b]["text_matches_proof"] for b in ("c", "cranelift"))):
+                raise SystemExit(f"Inspect changed read code for {mode}/{label}")
+        if not rows["check"]["branches"] or not rows["check"]["traps"]:
+            raise SystemExit(f"Missing explicit read guard in {mode}")

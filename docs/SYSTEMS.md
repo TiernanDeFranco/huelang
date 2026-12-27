@@ -14,6 +14,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Dense rows | `7532331` | [Generic swap removal](../examples/inline_buffer/) and a [snapshot comparison](../tests/fixtures/std_stress_dense.hue). Test all 36 valid index and length pairs for eight slots. |
 | B · Element values | `005ae3f` | [Prove entry-value relationships](CONTRACTS.md#slice-element-snapshots) for get, copy, swap and dense removal. [Matched executable comparisons](../benchmarks/systems/REPORT.md#element-contracts) across both backends. |
 | B · Untouched rows | `1a66504` | [Slice write limits](CONTRACTS.md#slice-write-limits) restrict each store, including temporary writes. [Three-way code comparison](../benchmarks/systems/REPORT.md#slice-write-limits) for the generic helpers. |
+| A/B · Buffer methods | `04fc0d3`, `214ceea` | [Record field contracts](CONTRACTS.md#initialized-record-fields) preserve old rows through generic calls. [Mixed workload](../tests/fixtures/std_stress_dense_mixed.hue) covers all 4,096 four-step removal schedules on eight slots. |
 | B · Component store | `20f7d78` | [Swap removal](../examples/component_store/) and invalid mappings for a two-entity model with one tracked sparse entry. No quantified sparse-map theorem. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | Storage | `b441d70` | Prove handle ranges in arena, pool and scratch storage. On the manual storage example, five release Cranelift bodies had 9 fewer conditional branches combined. Generation and occupancy checks remain. |
@@ -38,6 +39,57 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Record methods and independent tests · 2026-12-27
+
+* `04fc0d3` verifies value and write guarantees through a direct
+  initialized array field. The [separate impl](../examples/inline_buffer/ops.hue)
+  proves 17 obligations for push, six for read, 27 for removal and six
+  for truncation. The caller proves the values for insert, refill through
+  an existing view, removal to empty and padded record reads. No trust,
+  unchecked operations or explicit terminating checks in the example.
+* `214ceea` retains strict order from checked entry-value equalities.
+  A [generic caller](../tests/inline_write_limits.rs) can append and read
+  a previously live row chosen at runtime. Reading the new row as the old
+  one fails. Preserve the regressions for result-dependent guards, changed
+  lengths, writes through aliases and wrong inputs. The persistent cache
+  recognizes proven `HUE-M002` initialization checks. Editing a value
+  source, widening a limit or adding an extra store invalidates affected
+  warm reports and matches clean verification.
+* `1f352fa` separates the demo's native value comparisons from the
+  facts available to the optimizer in the caller. Passing the pre-refill
+  value to that test must return 2. Keep the [independent model](../tests/fixtures/std_stress_dense_mixed.hue)
+  for all 16,384 removal and refill transitions across the four-step
+  schedules. It compares eight slots per transition, including duplicates.
+  A fault on the final transition returns 1.
+* Windows x86-64 locked Cargo suite through the compiler change passed
+  998 with 106 ignored. The 22-suite opt-in run at `04fc0d3` passed
+  235 and 16 opt-in suites on the updated compiler passed 202. After
+  separating the test comparison, all 75 tests across seven affected
+  suites passed including the native matrix. Counts overlap. The 36
+  workload builds all exited zero. Each release backend also ran four
+  passing controls and four faulty programs. The stale pool read returned
+  35, both row corruptions returned 1 and the stale value returned 2.
+* On Linux x86-64 via Zig C and Ubuntu 24.04 under WSL, the final inline
+  buffer exited zero in dev and release (17,872 and 14,104 bytes) and
+  the stale release build returned 2. The dense and mixed release models
+  returned zero and their faulty copies returned 1. No Linux Cranelift,
+  macOS or freestanding execution in this checkpoint.
+* [Matched measurements](../benchmarks/systems/REPORT.md#record-contracts)
+  show the two padded-row comparisons folded in the dense caller, with
+  release code smaller by 48 bytes on C and 176 on Cranelift. The
+  fixed-array read kept identical code across proof, trust and unchecked
+  forms. The representative checker retained 304/304 warm hits. Cold
+  timings varied by run order. No general throughput claim.
+* The [audit inventory](#audit-inventory) covers 15 clean verifications
+  and baseline replays. Formatting passed. Clippy completed with the same
+  374 warnings in 155 groups. Editor grammar, tokens and 684 std keyword
+  occurrences passed. Std docs gave 29 verified, five expected failures,
+  three conditional and zero unexpected failures. Hue lint reported no
+  warnings on the inline demo or element model. The dense and mixed
+  stress fixtures retain eight and three one-outcome branch warnings.
+  The comparison script checks the exact changes against a hand-folded
+  control. The proof does not cover arbitrary memory or a full sparse map.
 
 ### Slice write limits · 2026-12-27
 
@@ -257,7 +309,7 @@ a call and a module separately. Obligations inherit the function's status.
 | Entry | Independent functions | Conditional functions | Active trust sites | Independent obligations | Conditional obligations |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | examples/generic_buffer | 5 | 0 | 0 | 34 | 0 |
-| examples/inline_buffer | 6 | 0 | 0 | 146 | 0 |
+| examples/inline_buffer | 7 | 0 | 0 | 146 | 0 |
 | examples/record_invariants | 4 | 0 | 0 | 15 | 0 |
 | examples/component_store | 3 | 0 | 0 | 50 | 0 |
 | examples/manual_storage | 21 | 0 | 0 | 173 | 0 |

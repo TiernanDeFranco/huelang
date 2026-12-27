@@ -1,4 +1,4 @@
-"""Compare stock element helpers with bounds, values and write limits on Win64."""
+"""Compare bounds, values and write limits through generic Win64 helpers and methods."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -27,6 +27,18 @@ def sources_for(case):
     path = ROOT / f"tests/fixtures/std_stress_{case}.hue"
     original = path.read_text(encoding="utf-8")
     variants = {"bounds": original, "values": original, "writes": original}
+    if case == "dense":
+        # Keep all historical control inputs identical. Only the fourth
+        # variant also declares value and frame guarantees on the methods.
+        control, count = re.subn(
+            r"(ens: \[\(\*self\)\.len == old\(\(\*self\)\.len\) [+-] 1),\n"
+            r"              WritesOnly\(.*?\]\n    \{",
+            r"\1]\n    {", original, flags=re.S,
+        )
+        if count != 2 or "CopiedFrom" in control or "WritesOnly" in control:
+            raise ValueError("Unexpected dense wrapper contracts")
+        variants = dict.fromkeys(variants, control)
+        variants["record"] = original
     for module, name in HELPERS[case]:
         path = ROOT / "std/src" / (module.replace("::", "/") + ".hue")
         module_source = path.read_text(encoding="utf-8")
@@ -44,17 +56,34 @@ def sources_for(case):
             raise ValueError(f"Unexpected write contract for {name}")
         variants["values"] = variants["values"].replace(line, helper[:ens] + values + helper[body:])
         variants["writes"] = variants["writes"].replace(line, helper)
+        if "record" in variants:
+            variants["record"] = variants["record"].replace(line, helper)
+    if case == "dense":
+        # Compare with exactly the two redundant caller decisions folded
+        # by hand. Keep the remove calls and all runtime loop checks.
+        manual = variants["writes"]
+        for test in ("first.tag != 2 || first.payload != 8001",
+                     "second.tag != 3 || second.payload != 8002"):
+            if manual.count(test) != 1:
+                raise ValueError(f"Missing padded-row test: {test}")
+            manual = manual.replace(test, "false")
+        variants["folded"] = manual
     return variants
 
 
 def inspect_helpers(ir, case):
     expected = {name for _, name in HELPERS[case]}
+    if case == "dense":
+        expected.update(("push", "remove"))
     counts = {}
-    for name, body in re.findall(rb"^; (\w+) \([^\n]+\n(.*?)^\}", ir, re.M | re.S):
+    for name, body in re.findall(rb"^; (?:impl\([^\n]+\)::)?(\w+) \([^\n]+\n(.*?)^\}", ir, re.M | re.S):
         name = name.decode("ascii")
         if name in expected:
             counts[name] = counts.get(name, 0) + 1
-            if re.search(rb"\b(brif|trap\w*|call|call_indirect|malloc|memset)\b", body):
+            # Each remove invokes the stock swap_remove once.
+            if re.search(rb"\b(brif|trap\w*|call_indirect|malloc|memset)\b", body) or (
+                len(re.findall(rb"\bcall\b", body)) != int(name == "remove")
+            ):
                 raise ValueError(f"Inspect additional runtime work in {name}")
     if set(counts) != expected:
         raise ValueError(f"Cannot find every helper for {case}")
@@ -97,6 +126,7 @@ def measure(cli, root, case):
             matches = ir == reference.setdefault(mode, ir)
             profile = row[mode] = {
                 "helper_bodies": inspect_helpers(ir, case),
+                "conditional_branches": len(re.findall(rb"\bbrif\b", ir)),
                 "ir_matches_bounds": matches,
                 "ir_sha256": sha256(ir).hexdigest(),
             }
@@ -127,3 +157,14 @@ if __name__ == "__main__":
                     result[backend]["text_matches_bounds"] for backend in ("c", "cranelift")
                 ):
                     raise SystemExit(f"Inspect changed code for {case}/{label}/{mode}")
+    for mode in ("dev", "release"):
+        rows = report["dense"]
+        record = rows["record"][mode]
+        folded = rows["folded"][mode]
+        baseline = rows["writes"][mode]
+        if (record["ir_sha256"] != folded["ir_sha256"] or
+                record["conditional_branches"] >= baseline["conditional_branches"]):
+            raise SystemExit(f"Check dense caller branch elimination in {mode}")
+        for backend in ("c", "cranelift"):
+            if record[backend]["text_sha256"] != folded[backend]["text_sha256"]:
+                raise SystemExit(f"Inspect dense wrapper code for {backend}/{mode}")

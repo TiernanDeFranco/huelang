@@ -215,6 +215,65 @@ now rejects a portable installation pointing to a different std before
 starting. Stage compiler copies beside the same `libexec` in a directory
 without `hue-portable.json` to compare against a separate snapshot.
 
+## Record contracts
+
+Windows x86-64, 2026-12-27, compiler through `214ceea`.
+Run [element_cost.py](element_cost.py) with the staged CLI. The
+[capture](record-cost.windows-x64.json) includes all 32 executions,
+source hashes, Cranelift IR hashes and PE code hashes. All six prior
+variants have the same source hashes as the [write-limit comparison](write_cost.windows-x64.json).
+Every run denied trust and unchecked reads. All 32 exited zero.
+
+The first three dense variants use the same length-only method contracts
+and vary the slice helper's guarantees. The fourth adds entry value and
+write guarantees to the methods. The fifth is a manual control. Starting
+from the third version, replace only the two comparisons of the removed
+padded records with `false`. Keep the calls and integer model checks.
+
+| Dense variant | Clean / warm verify ms | Cranelift `brif` | Dev C / Cranelift bytes | Release C / Cranelift bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Bounds | 107.0374 / 0.0516 | 14 | 5542 / 5078 | 4278 / 5062 |
+| Values | 120.3573 / 0.0685 | 14 | 5542 / 5078 | 4278 / 5062 |
+| Values and writes | 108.2501 / 0.0648 | 14 | 5542 / 5078 | 4278 / 5062 |
+| Record guarantees | 124.3543 / 0.0613 | 10 | 5382 / 4918 | 4230 / 4886 |
+| Hand-folded control | 110.0066 / 0.0600 | 10 | 5382 / 4918 | 4230 / 4886 |
+
+The first three variants matched each other byte for byte. The fourth
+matched the manual control, both IR and full PE `.text` per backend and
+profile. The four eliminated conditional branches came from short-circuit
+comparisons in the caller. The two specializations each of push, remove
+and swap removal had no conditional branch, trap or indirect call. Only
+remove had a direct call to the slice helper. The unrelated get, copy and
+swap workload retained the same emitted code across all three variants.
+Each verification median uses eleven runs after excluding the initial
+warm cache fill. The dense workload hit all six entries and the element
+workload all twelve. The extra method proofs cost about 16 ms of clean
+verification in this sample. We did not time the dense operations.
+
+The [read recheck](record-read.windows-x64.json) uses [read_cost.py](read_cost.py).
+The proof, trust and unchecked variants kept their distinct audit outcomes
+and gave byte-identical PE code and identical Cranelift IR within each
+profile. Only the explicit check retained a Cranelift branch and trap.
+All 16 executions exited zero. Both scripts fail on unexpected code changes.
+
+### Compiler comparison for record contracts
+
+[Paired runs](record-summary.json) use the same `23d240d` std snapshot
+and a representative project assuming successful allocation. Each clean
+pass missed 304 proofs. Warm passes hit all 304 after the initial fill.
+Verification medians use 11 clean and 10 warm observations per order.
+
+| Compiler | Clean AB / BA ms | Warm AB / BA ms | Sampled checker peak MiB | Dev cold / warm build ms | Startup and run cold / warm ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `1a66504` | 59.07 / 126.69 | 0.636 / 0.569 | 37.40–38.39 | 591.54 / 307.98 | 165.51 / 187.43 |
+| `214ceea` | 80.37 / 90.21 | 0.649 / 0.680 | 37.56–38.67 | 536.99 / 393.81 | 226.47 / 99.52 |
+
+Each native build produced a 458-byte object and a 54,784-byte executable.
+All 20 launches exited zero. Launch medians include process startup. Each
+build time is a single measurement. Cold verification changed direction
+with order. Both warm medians rose slightly. Concurrent machine load and
+OS caches were uncontrolled. Sampled peak memory is a lower bound.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation
