@@ -32,6 +32,11 @@ an absolute std directory only when intentionally selecting a snapshot.
    inputs before the adjacent appends. Test each array's write limit and
    reject a helper, proof or early return between halves. Run the same
    audit on `examples/paired_store` and include `--test nested_prefix`.
+   For [sparse lookup](docs/CONTRACTS.md#successful-lookups), prove both
+   directions for the same present result. Recheck after any write that
+   might alias the table. Run `--test lookup_witness`, the cache tests
+   and both deny flags on `examples/sparse_store`. Test reuse with an old
+   key and check a fault on the last model step.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

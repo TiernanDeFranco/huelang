@@ -24,6 +24,7 @@ mod identity;
 mod induction;
 mod inline_prefix;
 mod invariants;
+mod lookup;
 mod memory_predicates;
 mod owned_string;
 mod permissions;
@@ -406,6 +407,9 @@ struct SliceRead {
     array: usize,
     index: ReadIndex,
     value: usize,
+    // A conditional postcondition waits for this exact returned Option.
+    // Keep the sample with ordinary reads so every write can invalidate it.
+    pending_presence: Option<Box<lookup::Guard>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -482,6 +486,7 @@ impl ArithmeticKey {
             {
                 Some((base, *n))
             }
+            (Value(base), Constant(n)) if self.op == BinOp::Sub && *n > 0 => Some((base, -*n)),
             _ => None,
         }
     }
@@ -883,7 +888,9 @@ impl State {
             return Some(term.result.clone());
         }
         // Independent calls keep distinct snapshots. Only a direct equality
-        // in this state lets us substitute the base of the same checked +N.
+        // in this state lets us substitute the base of the same checked
+        // offset. The sign distinguishes x - N from x + N. N - x has no
+        // such base, even when both operands are known to fit.
         let (base, offset) = key.base_and_offset()?;
         let le = |a: &Symbol, b: &Symbol| {
             self.upper_bounds
@@ -1038,6 +1045,9 @@ impl State {
         for sample in self.reads.iter_mut().chain(&mut self.entry_reads) {
             sample.array = remap[sample.array].unwrap();
             sample.value = remap[sample.value].unwrap();
+            if let Some(guard) = &mut sample.pending_presence {
+                guard.remap(&remap);
+            }
             if let ReadPosition::Symbol(symbol) = &mut sample.index.position {
                 assert!(remap_symbol(symbol, &remap));
             }
@@ -2172,6 +2182,11 @@ impl Checker<'_> {
                     {
                         initial.roots[target].initialization =
                             inline_prefix::initialization(record);
+                        initial.roots[target].track_elements = true;
+                    } else if !*mutable
+                        && matches!(inner.as_ref(), Type::Slice(element)
+                        if matches!(element.as_ref(), Type::Record(_)) && lookup::key_type(element))
+                    {
                         initial.roots[target].track_elements = true;
                     }
                     initial.roots[target].stable_reads = !*mutable;
@@ -3800,14 +3815,22 @@ impl Checker<'_> {
         expr: &Expr,
         comparison: &mut Option<(BinOp, Number, Number)>,
     ) -> Checked<Value> {
+        // Indexed operands have already been evaluated against a particular
+        // backing. A second lookup through peek_value can lose their identity.
+        let indexed = |e: &Expr| {
+            matches!(&e.kind, ExprKind::Index(..))
+                || matches!(&e.kind, ExprKind::Field(base, _) if matches!(base.kind, ExprKind::Index(..)))
+        };
         if self.stage.is_none()
             && let ExprKind::Binary(
-                op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
                 left,
                 right,
             ) = &expr.kind
             && matches!(left.ty, Type::Int(_))
-            && !expression_has_no_calls(expr)
+            && (indexed(left)
+                || indexed(right)
+                || !matches!(op, BinOp::Eq | BinOp::Ne) && !expression_has_no_calls(expr))
         {
             let Value::Int(left) = self.eval(state, left)? else {
                 unreachable!()
@@ -4017,6 +4040,7 @@ impl Checker<'_> {
                                 array: place.root,
                                 index: key,
                                 value: id,
+                                pending_presence: None,
                             });
                             id
                         };
@@ -4041,6 +4065,28 @@ impl Checker<'_> {
                 } else {
                     self.take(state, &place, &expr.ty, at)
                 }
+            }
+            ExprKind::Field(row, field)
+                if matches!(row.kind, ExprKind::Index(..)) && lookup::key_type(&row.ty) =>
+            {
+                let ExprKind::Index(base, index) = &row.kind else {
+                    unreachable!()
+                };
+                let (place, coordinate) = self.index_place(state, row, base, index, false)?;
+                let mut selected = place.clone();
+                selected.selectors.push(Selector::at(*field));
+                // Keep the actual field's read permission and footprint. A
+                // sample never substitutes for checking the current access.
+                let observed = self.take(state, &selected, &expr.ty, at)?;
+                let Some(key) = element_copies::key(state, &place, &coordinate) else {
+                    return Ok(observed);
+                };
+                let record = self.inspect_place(state, &place, &row.ty, at)?;
+                let Value::Record(fields) = state.sample_element(place.root, key, record, at)
+                else {
+                    unreachable!("sampled integer record")
+                };
+                Ok(state.with_range(fields.into_iter().nth(*field).expect("valid key field")))
             }
             ExprKind::Field(base, field) if matches!(&base.ty, Type::Record(record) if record.enum_payloads.is_some() || builtin_option_variant_record(record) || record.enum_variant.is_some() && record.fields[0].name == "<discriminant>") =>
             {
@@ -5533,6 +5579,7 @@ impl Checker<'_> {
                     match payload.map(|payload| *payload) {
                         Some(PresentPayload { mut value, bounds }) => {
                             state.add_bounds(bounds);
+                            state.activate_lookup(&value);
                             invariants::result(state, inner, &mut value, option.span);
                             Value::Some(Box::new(value))
                         }
@@ -5846,6 +5893,26 @@ impl Checker<'_> {
             );
         }
         if !signature.requires.is_empty() || use_postconditions {
+            let lookups: Vec<_> = if use_postconditions
+                && !writes
+                && raw.is_none()
+                && declared.is_none()
+                && allocation == AllocationEffect::Free
+                && footprint.is_some_and(WriteFootprint::is_empty)
+                && signature
+                    .static_effects
+                    .as_ref()
+                    .map_or(!signature.mutable_statics, |effects| effects.is_empty())
+                && matches!(&signature.ret, Type::Option(inner) if **inner == Type::USIZE)
+            {
+                ensures
+                    .iter()
+                    .filter_map(|clause| lookup::Sample::capture(state, clause, &arguments))
+                    .take(8)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let mut call_state = state.clone();
             call_state.locals = vec![None; arguments.len()];
             let post_arguments =
@@ -5984,6 +6051,11 @@ impl Checker<'_> {
                             CallFacts::Result(term),
                         )
                     });
+                    if let Some(value) = &mut result {
+                        for sample in lookups {
+                            sample.apply(state, value, span);
+                        }
+                    }
                 }
             }
         }

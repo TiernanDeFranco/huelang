@@ -454,6 +454,11 @@ impl Checker<'_> {
         self.store_element(state, dest, slot, element, first.span, Some(&i))?;
         self.record_read(state, &next, length.span, None)?;
         let delta = self.eval(state, one)?;
+        // Equal lengths in different child buffers are distinct snapshots.
+        // Retain the checked increments even without a scalar postcondition.
+        if !owner.selectors.is_empty() {
+            state.arithmetic_terms.get_or_insert_with(Vec::new);
+        }
         let result = self.binary(
             state,
             BinOp::Add,

@@ -44,6 +44,7 @@ and a selection. Its expected coordinate comes from looking up the
 original selected ID after removal. A deliberately stale selection
 must be detected even though it remains in bounds.
 
-This is one sparse entry in a sequential, fixed-capacity store. Arbitrary
-entity uniqueness, a full sparse index, concurrent publication and external
+This is one sparse entry in a sequential, fixed-capacity store. See the
+[sparse store](../sparse_store/) for a table with generation-checked
+lookups. Arbitrary entity uniqueness, concurrent publication and external
 memory lifetimes have separate proof obligations.

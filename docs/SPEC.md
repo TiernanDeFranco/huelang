@@ -524,6 +524,14 @@ fn read_first(items: &[i32]) -> Option<i32> {
 
 The implication short circuit protects `.inner()` on an absent result. Its right-associative `implies` operator binds less tightly than `||` and more tightly than `??`. The caller's presence guard then activates the conditional bounds fact, tied to the original slice backing. A checked subtraction by a positive value can establish a strict bound on its result. For example, a length greater than zero proves that `items.len() - 1` fits `usize` and is below that length. See the [composition examples](../examples/valid/verification_composition.hue).
 
+A read-only Hue lookup can also establish which **value** occupies a
+returned row. For example, `result != None implies dense[result.inner()] == wanted`
+relates a present index to the original key. A second clause can relate
+the key's slot to the same row. These [lookup guarantees](CONTRACTS.md#successful-lookups)
+refer to the evaluated arguments. They require an independently checked
+read in the postcondition and a proof of presence at the caller.
+A write through an alias can invalidate a match before extraction.
+
 ### Inferred call requirements
 
 The checker uses local facts first. A guarded indexed read or write needs no caller bound if the branch establishes it. For an unresolved access, Hue can infer `i < items.len()` when `items` is an immutable entry parameter of read-only or writable scalar slice type and `i` is an immutable entry `usize` parameter or a supported constant. A computed exact `usize` index can also supply the constant on an established path. A wrapper can pass a computed constant as a call argument when the same analysis establishes it. The checker rechecks every operation with the resulting candidate. It can also infer `value != None` for extraction from an immutable supported `Option` input. A caller can prove the condition from a guard, literal values and fixed lengths, or a contract. Direct argument substitution can propagate a requirement through wrappers.

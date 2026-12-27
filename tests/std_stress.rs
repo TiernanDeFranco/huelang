@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-const WORKLOADS: [&str; 10] = [
+const WORKLOADS: [&str; 12] = [
     "arena",
     "pool",
     "copy",
@@ -19,10 +19,12 @@ const WORKLOADS: [&str; 10] = [
     "elements",
     "inline_buffer",
     "paired_store",
+    "sparse",
+    "sparse_store",
 ];
 
 fn source(workload: &str) -> PathBuf {
-    if matches!(workload, "inline_buffer" | "paired_store") {
+    if matches!(workload, "inline_buffer" | "paired_store" | "sparse_store") {
         return Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("examples/{workload}/main.hue"));
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/std_stress_{workload}.hue"))
@@ -67,6 +69,7 @@ fn std_keeps_unchecked_reads_and_local_assumptions_out_of_the_library() {
         "std::clone::copy_slice",
         "std::clone::copy_within",
         "std::collections::buffer::swap_remove",
+        "std::collections::sparse::lookup",
         "std::memory::copy_prefix",
         "std::memory::swap_at",
     ] {
@@ -285,6 +288,45 @@ fn native_std_stress_matrix() {
         "ops",
         [("all-rows", &model, ops, 0), ("last-row", &stale, ops, 40)],
     );
+
+    // A stale-generation lookup can still be memory-safe. Change only
+    // the caller's request, leaving the independent expected input alone.
+    let sparse = include_str!("../std/src/collections/sparse.hue");
+    let local = include_str!("fixtures/std_stress_sparse.hue")
+        .replace("use std::collections::sparse::", "use sparse::");
+    let stale = local.replacen(
+        "slot: slot, generation: generation",
+        "slot: slot, generation: 0",
+        1,
+    );
+    assert_ne!(local, stale);
+    check_controls(
+        &cli,
+        &root,
+        "sparse",
+        [("keys", &local, sparse, 0), ("stale", &stale, sparse, 21)],
+    );
+
+    // Corrupt just the final inverse entry in the caller. Every access
+    // is still in bounds. The independently keyed model must notice.
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    fs::write(
+        root.0.join("model.hue"),
+        include_str!("../examples/sparse_store/model.hue"),
+    )
+    .unwrap();
+    let model = include_str!("fixtures/std_stress_sparse_store.hue");
+    let broken = model.replace(
+        "expected[victim] = value;",
+        "expected[victim] = value; if schedule == 255 && step == 3 { store.sparse.data[slot] = 4; }",
+    );
+    assert_ne!(model, broken);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [("reuse", model, ops, 0), ("stale-index", &broken, ops, 22)],
+    );
 }
 
 // Keep the expected sparse coordinate independent of the implementation.
@@ -352,6 +394,19 @@ fn verify_every_paired_removal_against_the_vector_model() {
         hue::Settings::default(),
         &Default::default(),
         paired_cases(),
+    );
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    assert!(checked.summaries.iter().all(|s| s.independently_verified()));
+}
+
+#[test]
+fn verify_all_four_step_generation_schedules_against_the_slot_model() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sparse_store/main.hue");
+    let checked = hue::Session::one_shot().check_edited_entry(
+        &path,
+        hue::Settings::default(),
+        &Default::default(),
+        include_str!("fixtures/std_stress_sparse_store.hue").to_owned(),
     );
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
     assert!(checked.summaries.iter().all(|s| s.independently_verified()));

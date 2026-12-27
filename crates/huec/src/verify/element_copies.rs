@@ -146,7 +146,7 @@ impl Checker<'_> {
         state.entry_reads = state
             .reads
             .iter()
-            .filter(|s| state.roots[s.array].track_elements)
+            .filter(|s| s.pending_presence.is_none() && state.roots[s.array].track_elements)
             .cloned()
             .collect();
         Ok(())
@@ -193,7 +193,8 @@ impl State {
         self.reads
             .iter()
             .filter(|s| {
-                s.array == place.root
+                s.pending_presence.is_none()
+                    && s.array == place.root
                     && s.index.column == column
                     && self.separate_index(&s.index, written)
             })
@@ -205,8 +206,9 @@ impl State {
         // The entry length at a second append can be a snapshot whose
         // range was refined by the first call. A literal subscript can
         // recover that sample only with a proof of equal coordinates.
-        let sample = self.reads.iter().find(|s| {
-            s.array == array
+        let sample = self.reads.iter().rev().find(|s| {
+            s.pending_presence.is_none()
+                && s.array == array
                 && s.index.column == index.column
                 && (&s.index == index
                     || compare_numbers(
@@ -256,6 +258,7 @@ impl State {
             array,
             index,
             value: root,
+            pending_presence: None,
         });
         value
     }
@@ -284,7 +287,11 @@ impl State {
         self.reads
             .iter()
             .filter(|s| {
-                if s.array != array || s.index.column != index.column || &s.index == index {
+                if s.pending_presence.is_some()
+                    || s.array != array
+                    || s.index.column != index.column
+                    || &s.index == index
+                {
                     return false;
                 }
                 let Contents::Live(current) = &self.roots[s.value].contents else {

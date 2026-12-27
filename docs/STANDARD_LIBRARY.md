@@ -45,6 +45,7 @@ that may change. Neither needs a runtime equality operator.
 | `clone::copy_at` | Preserve the source and copy it into the destination, including self-copy. | Destination only |
 | `memory::swap_at` | Put each entry value in the opposite position, including equal indices. | The two selected positions |
 | `collections::buffer::swap_remove` | Return the selected entry, fill its slot from the last and preserve the last. | Removal index only |
+| `collections::sparse::lookup` | A returned row contains the requested slot and generation. Its sparse entry points back to that row. | None |
 
 Run `cargo test --locked --test copy_snapshots --test slice_writes --test inline_write_limits --test inline_prefix_cache`
 for invalid copies, alias writes, proof reuse and the two-store reference
@@ -60,7 +61,8 @@ before replacing a proof with an unchecked operation.
 Run `cargo test --locked --test std_stress` for verification and audit policy.
 The whole-library regression denies all unchecked reads, rejects local
 trust assumptions and flags new kinds of trust boundary for review. It also
-requires independent proofs for the generic range helpers and dense removal. Use an
+requires independent proofs for the generic range helpers, dense removal
+and sparse lookup. Use an
 [audit baseline](VERIFICATION_AUDIT.md#review-a-change-in-ci) to compare
 specific foreign declarations and the callers that rely on them.
 With native tools available, run
@@ -81,6 +83,8 @@ Counts below apply to a single execution.
 | [Mixed removals](../tests/fixtures/std_stress_dense_mixed.hue) | All 4,096 ordered four-step schedules over eight slots with duplicate values. Check the removed value, refill, and compare all eight cells to a separate model after each step. Exercise a padded record too. |
 | [Inline buffer](../examples/inline_buffer/) | Append, truncate, reuse a live view and remove to empty via a separate generic implementation. Exercise a second specialization with a padded record. |
 | [Paired store](../examples/paired_store/) | Keep entity and component columns aligned through two standard swap-removals. Check the one-based selection against a separate vector model for all 40 length, victim and selection combinations. |
+| [Sparse lookup](../tests/fixtures/std_stress_sparse.hue) | Check 8,400 combinations of dense length, sparse width, row, slot and generation. Include empty views, wrong rows and maximum integer inputs. |
+| [Sparse store](../examples/sparse_store/) | Remove and reinsert keys with a fresh generation. A [separate model](../tests/fixtures/std_stress_sparse_store.hue) checks the removed value, stale handles and every live value in 256 four-step schedules. |
 | [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
 
 The runner also builds a private copy of the pool with the generation
@@ -105,6 +109,9 @@ beside the caller's proven assertion can disappear during code generation.
 The paired store passes a wrong but live sparse coordinate in a private
 control. Expect exit 3. The independent model also changes the final
 observation after removing the selected last row. Expect exit 40.
+The sparse lookup control forces generation zero in the request only.
+Expect exit 21. The store control clears the final insertion's sparse
+entry in the caller after 1,023 correct updates. Expect exit 22.
 The installed and checkout libraries remain untouched.
 
 ## Implemented source interfaces
@@ -126,6 +133,7 @@ The installed and checkout libraries remain untouched.
 | `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
 | `std::clone` | Allocation-aware `Clone` for `i32`, plus allocation-free `copy_at`, `copy_slice`, `copy_within` and `clone_into_i32x3` |
 | `std::collections::buffer` | Allocation-free `try_push`, `get`, `take` and `replace` over optional slots. Dense `swap_remove` over an initialized slice. |
+| `std::collections::sparse` | Allocation-free [lookup](CONTRACTS.md#successful-lookups) of a generational `Key` in a zero-based sparse table and a live dense prefix. Returns `None` for a stale or invalid candidate. The caller issues generations and retires slots before wrap. |
 | `std::serialize` | Allocation-free `Serialize` trait and an i32 record derive |
 | `std::io`, `std::bits` | Checked byte, endian integer, variable-length integer and bit-field operations over borrowed buffers. [Asset I/O](ASSET_IO.md) |
 | `std::parallel` | Scoped joins, reusable pools, indexed map and zip, stable filter, fixed-block reductions and proof-checked mutable elements and chunks. [Worker pools](SCOPED_THREADS.md#worker-pools) |

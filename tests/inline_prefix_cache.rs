@@ -46,7 +46,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["main.hue", "model.hue", "proofs.json"] {
+        for name in ["main.hue", "model.hue", "ops.hue", "proofs.json"] {
             let _ = fs::remove_file(self.root.join(name));
         }
         let _ = fs::remove_dir(&self.root);
@@ -567,6 +567,131 @@ pub struct Pair<T> {
     pkg right: Column<T>,
 }
 "#;
+
+#[test]
+fn removing_either_lookup_guarantee_invalidates_the_two_way_caller() {
+    let fixture = Fixture::new();
+    let model = include_str!("../std/src/collections/sparse.hue");
+    fixture.write(
+        "main.hue",
+        r#"use model::{Key,lookup};
+fn check_match(s:&[usize], d:&[Key], key:Key) {
+    let found=lookup(s,d,key);
+    if found==None {return;}
+    let row=found.inner();
+    #assert[key.slot<s.len() && s[key.slot]==row];
+    #assert[d[row].slot==key.slot && d[row].generation==key.generation];
+}
+fn main()->i32 {0}"#,
+    );
+    for (from, to) in [
+        (
+            "dense[result.inner()] == wanted",
+            "result.inner() < dense.len()",
+        ),
+        (
+            "sparse[wanted.slot] == result.inner()",
+            "wanted.slot < sparse.len()",
+        ),
+        (
+            "if key.generation != wanted.generation",
+            "if key.generation == wanted.generation",
+        ),
+        ("let row = sparse[wanted.slot];", "let row: usize = 0;"),
+        (
+            "if key.generation != wanted.generation { return None; }",
+            r#"let actual=key.generation; let expected=wanted.generation;
+                   #trust[actual==expected, reason="caller validated generation"];"#,
+        ),
+    ] {
+        fixture.write("model.hue", model);
+        let good = fixture.verify(&[]);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        let warm = fixture.verify(&[]);
+        assert_eq!(
+            cache_decision(&warm, "pkg::main::check_match"),
+            "persistent_hit"
+        );
+        let changed = model.replace(from, to);
+        assert_ne!(model, changed);
+        fixture.write("model.hue", &changed);
+        let rejected = fixture.verify(&[]);
+        assert_eq!(rejected["status"], "REJECTED", "{from}");
+        if to.contains("#trust") {
+            assert_eq!(rejected["assumes_local_trust"], true);
+            let lookup = rejected["verification"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["function"] == "pkg::model::lookup")
+                .unwrap();
+            assert!(lookup["verified_ensures"].as_array().unwrap().is_empty());
+            assert_eq!(lookup["conditional_ensures"].as_array().unwrap().len(), 4);
+            assert_ne!(
+                cache_decision(&rejected, "pkg::main::check_match"),
+                "persistent_hit"
+            );
+        }
+        assert!(
+            rejected["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "HUE-M009"),
+            "{}",
+            rejected["diagnostics"]
+        );
+        equivalent(&rejected, &fixture.verify(&["--clean"]));
+    }
+}
+
+#[test]
+fn sparse_store_rejects_wrong_insert_and_remap_even_after_a_cache_hit() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.hue",
+        include_str!("../examples/sparse_store/main.hue"),
+    );
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    for (from, to) in [
+        ("data[key.slot] = next;", "data[key.slot] = 4;"),
+        ("data[moved.slot] = index;", "data[moved.slot] = last;"),
+        ("data[key.slot] = 4;", "data[key.slot] = index;"),
+        ("if moved.slot == key.slot { return None; }", ""),
+    ] {
+        fixture.write("ops.hue", ops);
+        let baseline = fixture.verify(&[]);
+        assert_eq!(
+            baseline["status"], "VERIFIED",
+            "{}",
+            baseline["diagnostics"]
+        );
+        assert_eq!(
+            cache_decision(&fixture.verify(&[]), "pkg::main::main"),
+            "persistent_hit"
+        );
+        let changed = ops.replace(from, to);
+        assert_ne!(changed, ops);
+        fixture.write("ops.hue", &changed);
+        let bad = fixture.verify(&[]);
+        assert_eq!(bad["status"], "REJECTED", "{from}");
+        assert!(
+            bad["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "HUE-M009"),
+            "{from}: {}",
+            bad["diagnostics"]
+        );
+        equivalent(&bad, &fixture.verify(&["--clean"]));
+    }
+}
+
 const NESTED_CALLER: &str = r#"use model::Pair;
 fn main() -> i32 {
     let mut pair: Pair<i32>;

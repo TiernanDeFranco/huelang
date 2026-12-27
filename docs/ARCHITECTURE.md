@@ -64,6 +64,17 @@ not merge columns. Both tables participate in root compaction. A Copy
 token records an observed generic value independently of the storage's
 current instance. It never establishes inequality or access permission.
 
+[`verify/lookup.rs`](../crates/huec/src/verify/lookup.rs) recognizes
+[guarded cell equalities](CONTRACTS.md#successful-lookups) in checked
+read-only calls. A pending sample shares the result payload's snapshot
+and captures the input view's extent. Only the matching present branch
+activates it. Pending cells cannot answer a read, become entry samples
+or survive via preservation of a different coordinate. Alias invalidation
+and root compaction use the same tables as ordinary cell observations.
+Direct indexed comparisons consume the operands already checked during
+evaluation. Accessing one field of a flat integer record still checks
+that field's permission and records its read footprint.
+
 Install [slice write limits](../crates/huec/src/verify/slice_writes.rs)
 after entry requirements. Check each reached write against the evaluated
 backing coordinate, including writes forwarded through calls. Store only

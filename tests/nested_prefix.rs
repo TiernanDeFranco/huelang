@@ -97,6 +97,53 @@ fn main() -> i32 {
 }
 
 #[test]
+fn paired_updates_without_a_scalar_postcondition_reuse_equal_checked_successors() {
+    let src = format!(
+        r#"{PAIR}
+        fn try_push(p:&mut Pair<i32>, x:i32, y:i32) -> bool {{
+            if (*p).left.len >= 4 {{return false;}};
+            (*p).left.data[(*p).left.len]=x;
+            (*p).left.len+=1;
+            (*p).right.data[(*p).right.len]=y;
+            (*p).right.len+=1;
+            true
+        }}"#
+    );
+    accept(&src);
+    reject(&src.replace("left.len >= 4", "left.len > 4"), "HUE-M001");
+    reject(
+        &src.replace("(*p).right.len+=1;", "(*p).left.len+=1;"),
+        "HUE-M024",
+    );
+}
+
+#[test]
+fn checked_decrements_substitute_equal_column_lengths_only_in_the_base() {
+    let src = format!(
+        r#"{PAIR}
+        fn try_pop(p:&mut Pair<i32>) -> Option<i32>
+            ens:[result == None || ((*p).left.len == old((*p).left.len) - 1 &&
+                                    (*p).right.len == old((*p).right.len) - 1)]
+        {{
+            if (*p).left.len == 0 {{return None;}};
+            let next=(*p).left.len-1;
+            let value=(*p).right.data[next];
+            (*p).left.len=next;
+            (*p).right.len=next;
+            value
+        }}"#
+    );
+    accept(&src);
+    for wrong in ["old((*p).right.len) + 1", "4 - old((*p).right.len)"] {
+        reject(&src.replace("old((*p).right.len) - 1", wrong), "HUE-M009");
+    }
+    reject(
+        &src.replace("old((*p).right.len) - 1", "old((*p).right.len) - 2"),
+        "HUE-M007",
+    );
+}
+
+#[test]
 fn paired_inline_children_construct_append_shrink_and_reuse_independently() {
     let checked = accept(&format!("{PAIR}{}", valid_pair_body()));
     let artifact = native::emit(&checked).expect("nested prefix source should emit");

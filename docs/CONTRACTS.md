@@ -292,6 +292,47 @@ evaluated integer values differ. This fact gives no ordering. After a
 write, a fresh value needs its own proof. See the four cases in
 `Remapped` for how to specify the effect of removing a selected row.
 
+### Successful lookups
+
+An `Option<usize>` can convey a row and the value found there. In
+[`std::collections::sparse::lookup`](../std/src/collections/sparse.hue)
+the two directions of a successful match are separate guarantees.
+
+```hue
+ens: [result == None || result.inner() < dense.len(),
+      result == None || dense[result.inner()] == wanted,
+      result == None || wanted.slot < sparse.len(),
+      result == None || sparse[wanted.slot] == result.inner()]
+```
+
+The callee proves each bound and equality on every present return.
+An absent return promises nothing about the contents or the existence
+of a matching key elsewhere. The example checks exactly one candidate.
+A caller can use these facts after ruling out `None`, including through
+a copy of the option. The equivalent `result != None implies ...`
+form also works. An extra disjunct such as `skip` weakens the contract
+and prevents this transfer.
+
+* Use a direct, read-only Hue call with no allocation, static effects or
+  writes. Supply a zero-based slice over ordinary array storage or an
+  initialized inline prefix. The checker can also identify the backing
+  of a direct inline array field through a read-only parameter.
+* Match the selected element against a direct integer or flat Copy
+  record input with integer fields. For the inverse relation use a
+  direct `usize` input or its field on a key record. Use the indexed
+  expression on the left of the equality. The checker retains up to
+  eight such clauses within its shared budget of 64 sampled cells.
+* The key, slot and extent come from the call. Changing a local key
+  cannot change a past match. An intervening write to the backing,
+  including via a helper or alias, can discard the pending fact.
+  A new read always needs current permission, bounds and initialization.
+  Nonzero views do not export a relative index as a physical coordinate.
+
+See [positive and negative cases](../tests/lookup_witness.rs) and the
+[sparse store](../examples/sparse_store/). These guarantees concern one
+lookup. A total inverse map, uniqueness and lifetime across generation
+wrap require separate arguments.
+
 ### Slice write limits
 
 `WritesOnly(items, i)` allows zero or more writes to position `i`.
