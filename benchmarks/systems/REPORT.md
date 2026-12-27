@@ -68,6 +68,44 @@ binding across the four inputs resolved the difference. Keep the same
 source shape in future comparisons. This is evidence about generated code
 for this operation. It supplies no timing result for different algorithms.
 
+## Overlapping byte moves
+
+Windows x64, 2026-12-27. [Raw capture](range_copy/windows-x64.json).
+Compare Cranelift release at `e3f9568` with the same sources plus the
+[new lowering](../../docs/NATIVE_BUILD.md#overlapping-byte-moves).
+Both use the same std and LLVM-MinGW package. For each run the
+[C driver](range_copy/driver.c) first compares success and all 256 bytes
+of a block for 4,096 triples of starts and counts, including zero, the
+exact extent and `SIZE_MAX`.
+
+Time the [Hue export](range_copy/main.hue) and a C wrapper with equivalent
+bounds checks around `memmove`. Alternate one-byte right and left shifts.
+Each sample uses QueryPerformanceCounter for 200,000 indirect calls.
+Compare final buffers outside the timer. Each process runs one warm-up
+and 12 timed samples per size, alternating wrapper order. Run processes
+in before/after/after/before order. Medians below use 24 samples per
+column in ns per call, including the wrapper and its checks.
+
+| Bytes | Hue before | Hue after | C alongside before | C alongside after |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 12.68 | 7.02 | 5.30 | 4.97 |
+| 64 | 51.08 | 10.26 | 5.48 | 8.02 |
+| 240 | 218.18 | 16.54 | 14.62 | 15.82 |
+
+Build-reported object bytes fell from 5,570 to 5,546. Both executables
+were 11,776 bytes. C timings varied. Scope this result to these in-cache
+moves on this host. The driver has four audit sites for the native caller,
+foreign contract, trusted call and C source. The std function retained
+31 independent obligations. No new trust or unchecked sites in std.
+
+Stage both compilers beside the same std and native tools. The
+[script](range_copy/compare.py) rejects the wrong IR path, a changed
+conditional site count or a failed comparison.
+
+```powershell
+python benchmarks/systems/range_copy/compare.py OLD_HUE.exe NEW_HUE.exe > moves.json
+```
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation
