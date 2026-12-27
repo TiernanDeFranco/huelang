@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-const WORKLOADS: [&str; 4] = ["arena", "pool", "copy", "ffi"];
+const WORKLOADS: [&str; 5] = ["arena", "pool", "copy", "ffi", "ranges"];
 
 fn source(workload: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/std_stress_{workload}.hue"))

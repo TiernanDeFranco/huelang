@@ -73,3 +73,62 @@ pub fn copy_at<T: Copy>(items: &mut [T], from: usize, to: usize)
     let value = items[from];
     items[to] = value;
 }
+
+/// Copies equal-length, disjoint initialized views. Use memory::copy_prefix
+/// for fresh storage and copy_within when the views might overlap.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::clone::copy_slice;
+///
+/// fn example() {
+///     let source = [11, 12];
+///     let mut target = [1, 2];
+///     copy_slice(&source, &mut target);
+/// }
+/// ```
+pub fn copy_slice<T: Copy>(src: &[T], dst: &mut [T])
+    req: [dst.len() == src.len(), Disjoint(src, src.len(), dst, dst.len())]
+{
+    let mut i: usize = 0;
+    while i < dst.len() inv: [i <= dst.len()] {
+        dst[i] = src[i];
+        i += 1;
+    }
+}
+
+/// Copies count elements inside one initialized slice, including overlap.
+/// Reject either invalid range before the first write. A zero-length copy
+/// accepts either endpoint through items.len(). No allocation or clone call.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::clone::copy_within;
+///
+/// fn shift(items: &mut [u8]) -> bool {
+///     copy_within(items, 0, 1, 3)
+/// }
+/// ```
+pub fn copy_within<T: Copy>(items: &mut [T], from: usize, to: usize, count: usize) -> bool {
+    if from > items.len() || to > items.len() { return false; }
+    let src: &[T] = items[from..items.len()];
+    let dst: &mut [T] = items[to..items.len()];
+    if count > src.len() || count > dst.len() { return false; }
+    if from == to || count == 0 { return true; }
+    let left: &[T] = src[0..count];
+    let right: &mut [T] = dst[0..count];
+    if to > from {
+        let mut i = right.len();
+        while i > 0 inv: [i <= right.len()] {
+            i -= 1;
+            right[i] = left[i];
+        }
+    } else {
+        let mut i: usize = 0;
+        while i < right.len() inv: [i <= right.len()] {
+            right[i] = left[i];
+            i += 1;
+        }
+    }
+    true
+}

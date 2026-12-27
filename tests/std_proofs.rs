@@ -47,6 +47,49 @@ fn ordinary_code_can_import_and_use_std_proofs() {
 }
 
 #[test]
+fn initialized_range_copies_require_valid_storage_and_separation() {
+    let source = r"
+#target[freestanding]
+use std::clone::{copy_slice, copy_within};
+fn run() {
+    let mut data = [1, 2, 3, 4];
+    copy_slice(data[0..2], data[2..4]);
+    copy_within(&mut data, 2, 1, 2);
+}
+";
+    let mut session = Session::default();
+    let valid = check(&mut session, source);
+    assert!(valid.diagnostics.is_empty(), "{:#?}", valid.diagnostics);
+    assert!(valid.summaries.iter().all(|s| s.independently_verified()));
+    let call = "copy_slice(data[0..2], data[2..4]);";
+    for (substitute, expected) in [
+        ("copy_slice(data[0..2], data[1..3]);", "HUE-M009"),
+        ("copy_slice(data[0..2], data[2..3]);", "HUE-M009"),
+        (
+            "let mut fresh: [i32; 4]; copy_slice(&data, &mut fresh);",
+            "HUE-M002",
+        ),
+        (
+            "let mut fresh: [i32; 4]; copy_within(&mut fresh, 0, 1, 3);",
+            "HUE-M002",
+        ),
+    ] {
+        let invalid = source.replace(call, substitute);
+        let checked = check(&mut session, &invalid);
+        assert_eq!(
+            checked.diagnostics,
+            check(&mut Session::one_shot(), &invalid).diagnostics
+        );
+        assert!(
+            checked.diagnostics.iter().any(|d| d.code == expected),
+            "{:#?}",
+            checked.diagnostics
+        );
+        assert!(native::emit(&checked).is_err());
+    }
+}
+
+#[test]
 fn rejects_bad_inputs_and_proves_only_the_initialized_prefix() {
     let mut session = Session::default();
     assert!(check(&mut session, SOURCE).diagnostics.is_empty());

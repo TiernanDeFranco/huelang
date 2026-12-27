@@ -48,6 +48,7 @@ Counts below apply to a single execution.
 | [Arena](../tests/fixtures/std_stress_arena.hue) | All 4,356 request pairs in 0–65, 4,224 growth trials, alignment, byte preservation, refusal and reset invalidation. |
 | [Pool](../tests/fixtures/std_stress_pool.hue) | 3,000 reuse cycles against a separate model, 24,000 successful allocations, 6,000 refusals and 12,000 stale reads. |
 | [Generic prefix copy](../tests/fixtures/std_stress_copy.hue) | 100 source views over four integer types and a padded record, 705 copied elements checked. |
+| [Initialized ranges](../tests/fixtures/std_stress_ranges.hue) | 1,000 combinations of source, destination and count on eight bytes, three extreme inputs, disjoint integers and padded records. Compare against a pre-copy snapshot, including unchanged elements on refusal. |
 | [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
 
 The runner also builds a private copy of the pool with the generation
@@ -73,7 +74,7 @@ scalar contract. The installed and checkout libraries remain untouched.
 | `std::ffi` | Profile-aware C scalar names, C strings, and the source-defined `CRepr` trait for C-boundary conversions. [C interoperability](FFI.md) |
 | `std::proof` | Generic, source-defined `InBounds` and `ReadablePrefix` predicates. [Proof contracts](CONTRACTS.md) |
 | `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
-| `std::clone` | Allocation-aware `Clone` with a concrete `i32` implementation, plus allocation-free `copy_at<T: Copy>` and `clone_into_i32x3` |
+| `std::clone` | Allocation-aware `Clone` for `i32`, plus allocation-free `copy_at`, `copy_slice`, `copy_within` and `clone_into_i32x3` |
 | `std::collections::buffer` | Allocation-free generic `try_push`, `get`, `take` and `replace` over caller-owned optional slots |
 | `std::serialize` | Allocation-free `Serialize` trait and an i32 record derive |
 | `std::io`, `std::bits` | Checked byte, endian integer, variable-length integer and bit-field operations over borrowed buffers. [Asset I/O](ASSET_IO.md) |
@@ -287,11 +288,40 @@ The single-slice interface fits the verifier's current call rules. A general `sw
 - **Ownership.** Moving a named owner transfers cleanup once. Use [checked vacant slots](MEMORY_MODEL.md#refilling-an-owner-slot) for owner moves. `std::alloc` provides allocation policies and bounded reservations. A reservation or aligned address alone cannot establish a live typed value.
 - **Bytes.** Use `std::io` for explicit little- or big-endian `u16`, `u32` and `u64` fields and `std::bits` for bit fields. At C boundaries, [`std::ffi::CRepr`](FFI.md) accepts only 0 and 1 for a boolean. Tagged values require a recognized tag and a valid active payload. The outer `Option` reports decoding success.
 
+### Copying initialized elements
+
+Use [`std::clone`](../std/src/clone.hue) for generic typed copies. All
+three helpers use `T: Copy`, with no allocation or user-defined clone call.
+
+* `copy_at(items, from, to)` requires both indices in bounds.
+* `copy_slice(src, dst)` requires equal lengths and disjoint initialized
+  views. Even two windows of one array qualify when the caller proves
+  separation. For a fresh destination use `std::memory::copy_prefix`.
+* `copy_within(items, from, to, count)` returns false before any write
+  if either range is invalid. Starts may equal the slice length only for
+  an empty copy. It checks starts before forming suffixes and compares
+  count with each suffix length, avoiding overflowing endpoint sums.
+  Equal positions and empty copies succeed immediately. A move to a higher
+  index runs backwards to preserve overlapping input.
+
+```hue
+use std::clone::{copy_slice, copy_within};
+
+fn shift() -> bool {
+    let mut items = [1, 2, 3, 4];
+    copy_slice(items[0..2], items[2..4]);
+    copy_within(&mut items, 0, 1, 3)
+}
+```
+
+The [loop proofs](SYMBOLIC_LOOPS.md#moving-initialized-ranges) cover access
+bounds and arithmetic. The [native tests](#fast-paths-and-their-tests)
+compare actual outputs with the original inputs.
+
 ### Proposed extensions
 
-1. **Checked ranges in Hue.** Extend [single-element copying](../std/src/clone.hue) with a disjoint, equal-length slice copy and an overlap-safe `copy_within` over one slice. Validate both ranges before writing. Copy backwards when the destination starts inside the source at a higher index. These operations duplicate Copy values. [Fresh output prefixes](../examples/memory_relationships/copy_prefix.hue) and moves that leave vacant owner slots require separate proofs.
-2. **Typed zero in Hue.** Construct a known valid zero, as `std::primitive::Zero` does for `i32`. Add typed fills only where that value is defined. A Copy bound alone cannot justify clearing an arbitrary representation.
-3. **Scalar bits in the compiler.** Hue source has no `f32` ↔ `u32` bit cast. Dedicated value intrinsics would need exact 32-bit round trips on both backends, including signed zero, subnormals, infinities and NaN payloads. Keep byte order in the I/O layer. Exclude pointers, owners, padding and types with invalid bit patterns. No generic safe size-based transmute or new raw escape hatch is provided. Foreign representation assumptions remain explicit [trusted contracts](FFI.md).
+1. **Typed zero in Hue.** Construct a known valid zero, as `std::primitive::Zero` does for `i32`. Add typed fills only where that value is defined. A Copy bound alone cannot justify clearing an arbitrary representation.
+2. **Scalar bits in the compiler.** Hue source has no `f32` ↔ `u32` bit cast. Dedicated value intrinsics would need exact 32-bit round trips on both backends, including signed zero, subnormals, infinities and NaN payloads. Keep byte order in the I/O layer. Exclude pointers, owners, padding and types with invalid bit patterns. No generic safe size-based transmute or new raw escape hatch is provided. Foreign representation assumptions remain explicit [trusted contracts](FFI.md).
 
 ## Array storage and shared slice APIs
 

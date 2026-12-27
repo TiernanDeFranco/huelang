@@ -30,6 +30,99 @@ struct CountedLoop<'a> {
 }
 
 impl<'a> CountedLoop<'a> {
+    // The guard supplies the lower bound. Require the upper bound explicitly
+    // and check it on entry and on the back edge. The decrement must precede
+    // the only array operation, with no other exits, calls or side effects.
+    fn reverse_copy(function: &'a Function, head: usize) -> Option<Self> {
+        let header = &function.blocks[head];
+        let T::Branch {
+            condition,
+            yes: body,
+            no: exit,
+        } = &header.end
+        else {
+            return None;
+        };
+        let E::Binary(BinOp::Gt, index, zero) = &condition.kind else {
+            return None;
+        };
+        let E::Local(counter) = index.kind else {
+            return None;
+        };
+        if index.ty != Type::USIZE
+            || !function.locals.get(counter)?.mutable
+            || !matches!(zero.kind, E::Int(0))
+            || head == *body
+            || head == *exit
+            || *body == *exit
+        {
+            return None;
+        }
+        let [invariant] = header.instructions.as_slice() else {
+            return None;
+        };
+        let I::Assert(Expr {
+            kind: E::Binary(BinOp::Le, lhs, bound),
+            ..
+        }) = &invariant.kind
+        else {
+            return None;
+        };
+        let E::Len(view) = &bound.kind else {
+            return None;
+        };
+        let E::Local(dest) = view.kind else {
+            return None;
+        };
+        if !matches!(lhs.kind, E::Local(id) if id == counter)
+            || !matches!(&view.ty, Type::Ptr { mutable: true, inner }
+                if matches!(inner.as_ref(), Type::Slice(ty) if super::prefix::copy_element(ty)))
+        {
+            return None;
+        }
+        let block = &function.blocks[*body];
+        let [decrement, copy] = block.instructions.as_slice() else {
+            return None;
+        };
+        if block.end != T::Goto(head)
+            || !matches!(&decrement.kind, I::Store { place, value, op: AssignOp::Sub }
+                if matches!(place.kind, E::Local(id) if id == counter)
+                    && matches!(value.kind, E::Int(1)))
+        {
+            return None;
+        }
+        let I::Store {
+            place,
+            value,
+            op: AssignOp::Set,
+        } = &copy.kind
+        else {
+            return None;
+        };
+        let E::Index(src, _) = &value.kind else {
+            return None;
+        };
+        let E::Local(source) = src.kind else {
+            return None;
+        };
+        if !element_index(place, Some(dest), counter)
+            || !element_index(value, Some(source), counter)
+        {
+            return None;
+        }
+        Some(Self {
+            counter,
+            index,
+            bound,
+            condition,
+            body: *body,
+            step: None,
+            exit: *exit,
+            written_array: Some(dest),
+            float_accumulator: None,
+        })
+    }
+
     fn recognize(function: &'a Function, head: usize) -> Option<Self> {
         let header = &function.blocks[head];
         let T::Branch {
@@ -372,9 +465,12 @@ pub(super) fn summarize(
     if checker.stage.is_some() || checker.report.states >= MAX_FUNCTION_STATES {
         return None;
     }
-    let plan = CountedLoop::recognize(function, head)?;
+    let (plan, reverse) = match CountedLoop::recognize(function, head) {
+        Some(forward) => (forward, false),
+        None => (CountedLoop::reverse_copy(function, head)?, true),
+    };
     let original = peek_number(state, plan.index)?;
-    let start = original.singleton()?;
+    let start = if reverse { 0 } else { original.singleton()? };
     let limit = peek_number(state, plan.bound)?;
     // Keep the existing point-by-point proof for short loops. Its exact
     // values and branches can be more useful to callers and optimization.
@@ -397,9 +493,9 @@ pub(super) fn summarize(
         let Contents::Live(Value::Pointer(view)) = &header.roots[root].contents else {
             return None;
         };
-        // Whole initialized scalar slice roots preserve the same shape under
-        // writes. Projected and relocated storage require a wider model.
-        if view.place.window.is_some() || !view.place.selectors.is_empty() {
+        // A checked window has a stable extent. Its writes can affect any
+        // alias into the backing array, even through a different window.
+        if !view.place.selectors.is_empty() {
             return None;
         }
         let array = view.place.root;
@@ -412,12 +508,13 @@ pub(super) fn summarize(
         // A lowered range binds a stable endpoint, but it need not cover every
         // slot. Only the exact zero-to-length while shape may publish fresh
         // output as fully initialized; range stores need ordinary storage.
-        if plan.step.is_some()
+        if (plan.step.is_some() || reverse || view.place.window.is_some())
             && header.roots[array].initialization != super::prefix::Initialization::Ordinary
         {
             return None;
         }
         header.forget_instances(&super::Place::root(array));
+        header.invalidate_written_text(&super::Place::root(array), plan.condition.span);
         header.roots[array].stable_reads = false;
         header.reads.retain(|read| read.array != array);
     }
@@ -452,9 +549,25 @@ pub(super) fn summarize(
     let mut iteration = header.clone();
     if checker.assume(&mut iteration, plan.condition, true) {
         checker.report.states += 1;
-        if function.blocks[plan.body]
-            .instructions
-            .iter()
+        let mut body = function.blocks[plan.body].instructions.iter();
+        if reverse {
+            let decrement = body.next().expect("recognized reverse step");
+            if checker.instruction(&mut iteration, decrement).is_err() {
+                return Some(Transition::Stop);
+            }
+            // 0 < i <= bound, so the checked i -= 1 gives i < bound.
+            // Verify the source extent separately, including for aliases.
+            let next = peek_number(&iteration, plan.index).expect("checked decrement");
+            if !assume_less(&mut iteration, &next, &limit, 1) {
+                checker.unsupported(
+                    &iteration,
+                    decrement.span,
+                    "The reverse step must stay below the destination length.",
+                );
+                return Some(Transition::Stop);
+            }
+        }
+        if body
             .chain(
                 plan.step
                     .into_iter()
@@ -465,10 +578,9 @@ pub(super) fn summarize(
             return Some(Transition::Stop);
         }
         let successor = peek_number(&iteration, plan.index).expect("checked scalar update");
-        // The final operation was the checked integer increment by one.
-        // The old index was strictly less than the stable limit, hence its
-        // successor is at most the limit. The store cannot change that limit.
-        if !assume_less(&mut iteration, &successor, &limit, 0) {
+        // A forward cursor advanced once from below the stable bound.
+        // A reverse cursor already has its strictly smaller bound.
+        if !reverse && !assume_less(&mut iteration, &successor, &limit, 0) {
             checker.unsupported(
                 &iteration,
                 plan.condition.span,

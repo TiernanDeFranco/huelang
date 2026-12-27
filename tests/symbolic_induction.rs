@@ -103,6 +103,98 @@ fn proves_a_symbolic_fill_with_constant_verification_work() {
 }
 
 #[test]
+fn reverse_copy_checks_each_bound_before_summarizing_the_store() {
+    let source = r"
+fn backward(src: &[i32], dst: &mut [i32], count: usize) -> usize
+    req: [count <= dst.len(), dst.len() <= src.len(), Disjoint(src, src.len(), dst, dst.len())]
+    ens: [result == 0]
+{
+    let mut i = count;
+    while i > 0 inv: [i <= dst.len()] {
+        i -= 1;
+        dst[i] = src[i];
+    }
+    i
+}
+";
+    let project = Project::new(source);
+    let mut session = Session::default();
+    let result = project.check(&mut session);
+    assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
+    assert!(result.reports[0].states <= 8);
+    assert!(result.proven_branches(0).is_empty());
+    for (from, to, expected) in [
+        ("dst.len() <= src.len(), ", "", "HUE-M001"),
+        ("count <= dst.len(), ", "", "HUE-M009"),
+        (
+            "i -= 1;\n        dst[i] = src[i];",
+            "dst[i] = src[i]; i -= 1;",
+            "HUE-M001",
+        ),
+        ("src[i]", "src[i + 1]", "HUE-M001"),
+        ("i -= 1", "i -= 2", "HUE-M007"),
+        ("i > 0", "i >= 0", "HUE-M007"),
+        ("result == 0", "result == count", "HUE-M009"),
+    ] {
+        assert!(source.contains(from));
+        project.write(&source.replace(from, to));
+        let edited = project.check(&mut session);
+        assert_eq!(
+            edited.diagnostics,
+            project.check(&mut Session::default()).diagnostics
+        );
+        assert!(
+            edited.diagnostics.iter().any(|d| d.code == expected),
+            "{from}: {:#?}",
+            edited.diagnostics
+        );
+        assert!(native::emit(&edited).is_err());
+    }
+}
+
+#[test]
+fn window_copies_forget_incoming_reads_and_check_the_actual_source_extent() {
+    let source = r"
+fn move_items(items: &mut [i32], count: usize)
+    req: [count > 1, count < items.len()]
+{
+    let old = items[0];
+    let src: &[i32] = items[1..items.len()];
+    if count > src.len() { return; }
+    let input: &[i32] = src[0..count];
+    let dst: &mut [i32] = items[0..count];
+    BODY
+}
+";
+    for body in [
+        "let mut i = count; while i > 0 inv: [i <= dst.len()] { i -= 1; dst[i] = input[i]; }",
+        "let mut i: usize = 0; while i < dst.len() inv: [i <= dst.len()] { dst[i] = input[i]; i += 1; }",
+    ] {
+        let program = source.replace("BODY", body);
+        let project = Project::new(&program);
+        let mut session = Session::default();
+        let checked = project.check(&mut session);
+        assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+        assert!(checked.reports[0].states < 16);
+        for (change, expected) in [
+            (
+                source.replace("BODY", &format!("{body} #assert[old == items[0]];")),
+                "HUE-M009",
+            ),
+            (program.replace("src[0..count]", "src[0..0]"), "HUE-M001"),
+        ] {
+            project.write(&change);
+            let edited = project.check(&mut session);
+            assert!(
+                edited.diagnostics.iter().any(|d| d.code == expected),
+                "{:#?}",
+                edited.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
 fn proves_symbolic_quantified_reads_for_every_member() {
     let project = Project::new(
         r"
