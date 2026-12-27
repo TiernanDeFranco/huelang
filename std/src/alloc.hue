@@ -11,6 +11,8 @@ pub struct Refuse { marker: u8, }
 /// A byte range measured in sixteen-byte chunks of an initialized arena.
 /// A reservation carries a reset generation, which access checks compare
 /// against the supplied arena before using its coordinates.
+#invariant[offset < 64]
+#invariant[bytes > 0 && bytes <= 64]
 pub struct Reservation {
     offset: usize,
     bytes: usize,
@@ -113,8 +115,7 @@ pub fn start(region: Reservation) -> usize {
 pub fn grow(arena: &mut StackArena, region: Reservation, bytes: usize) -> Option<Reservation>
     ens: [result != None || (*arena).next == old((*arena).next)]
 {
-    if region.generation != (*arena).generation || region.offset >= 64 ||
-        region.bytes == 0 || region.bytes > 64 || bytes <= region.bytes || bytes > 64
+    if region.generation != (*arena).generation || bytes <= region.bytes || bytes > 64
     { return None; }
     // A previous copy can end in the same chunk as the current reservation.
     if region.offset + region.bytes != (*arena).next { return None; }
@@ -139,8 +140,7 @@ pub fn reset(arena: &mut StackArena) -> bool
 /// access or an inactive generation before reading any backing bytes.
 pub fn read(arena: &StackArena, region: Reservation, index: usize) -> Option<u8>
 {
-    if region.generation != (*arena).generation || index >= region.bytes ||
-        index >= 64 || region.offset >= 64
+    if region.generation != (*arena).generation || index >= region.bytes
     { return None; }
     let chunk = region.offset / 16 + index / 16;
     if region.offset + index >= (*arena).next || chunk >= (*arena).chunks.len() {
@@ -153,8 +153,7 @@ pub fn read(arena: &StackArena, region: Reservation, index: usize) -> Option<u8>
 /// access or an inactive generation, leaving the arena unchanged.
 pub fn write(arena: &mut StackArena, region: Reservation, index: usize, value: u8) -> bool
 {
-    if region.generation != (*arena).generation || index >= region.bytes ||
-        index >= 64 || region.offset >= 64
+    if region.generation != (*arena).generation || index >= region.bytes
     { return false; }
     let chunk = region.offset / 16 + index / 16;
     if region.offset + index >= (*arena).next || chunk >= (*arena).chunks.len() {

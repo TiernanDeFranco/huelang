@@ -35,6 +35,21 @@ All four elements exist before construction. The length describes the live
 prefix of the array and says nothing about uninitialized or external data.
 Invariants over a type parameter itself require a more specific model.
 
+## Standard library storage
+
+`std::alloc::Reservation` establishes offset below 64 and length in 1..=64.
+`scratch::Region` has a positive size. A `pool::Lease` names a slot below
+four. Use the existing pure coordinate getters in assertions. The verifier
+checks allocation and growth constructors before a handle can escape.
+The library still tests the generation, occupied state, active end and
+caller-supplied index as required. Handles remain relative to their original
+pool or backing storage. A scalar proof cannot distinguish two different
+arenas with the same coordinates and generation.
+
+Run `cargo test --test manual_storage` to exercise invalid constructors
+and access proofs. With a packaged native toolchain, add
+`-- --include-ignored` for reset, refusal, growth, reuse and stale handles.
+
 ## Admitted expressions
 
 Use equal-width, equal-signedness integer fields, accessible nested field
