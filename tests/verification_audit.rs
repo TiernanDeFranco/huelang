@@ -109,7 +109,7 @@ fn main() -> i32 { 7 }
     );
     let (ok, report) = fixture.run(&["--audit", "--json"]);
     assert!(ok, "ordinary checking should accept the unused declaration");
-    assert_eq!(report["audit"]["status"], "REJECTED");
+    assert_eq!(report["audit"]["status"], "INCOMPLETE");
     assert_eq!(report["audit"]["summary"]["missing_contracts"], 1);
     let foreign = report["audit"]["functions"]
         .as_array()

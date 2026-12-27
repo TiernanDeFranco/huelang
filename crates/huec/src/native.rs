@@ -42,6 +42,8 @@ pub struct NativeSource {
     pub optimization_ms: f64,
     pub promoted_storage: usize,
     pub shared_count_pairs_elided: usize,
+    /// Declared foreign result predicates guarded at direct native call sites.
+    pub instrumented_postconditions: Vec<Span>,
 }
 
 pub struct NativeLibrary {
@@ -55,12 +57,15 @@ pub struct NativeLibrary {
 pub struct Optimizations {
     /// Promote local storage whose address is unobservable.
     pub storage_elision: bool,
+    /// Opt-in audit build. Never changes the verifier's assumptions.
+    pub instrument_trust: bool,
 }
 
 impl Default for Optimizations {
     fn default() -> Self {
         Self {
             storage_elision: true,
+            instrument_trust: false,
         }
     }
 }
@@ -626,6 +631,7 @@ fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work),
     };
     let mut declarations = String::new();
     let mut work = Work {
+        trust_checks: program.trust_checks.clone(),
         archive: program.entry.is_none() || program.check.project.ape,
         firmware: program.check.project.firmware.is_some(),
         ..Work::default()
@@ -922,6 +928,12 @@ fn finish_c_units(
         optimization_ms: 0.0,
         promoted_storage: program.promoted_storage,
         shared_count_pairs_elided: program.shared_count_pairs_elided,
+        instrumented_postconditions: program
+            .trust_checks
+            .values()
+            .flatten()
+            .map(|guard| guard.span)
+            .collect(),
     })
 }
 
@@ -1253,6 +1265,7 @@ fn unsupported(span: Span, reason: impl Into<String>) -> Diagnostic {
 
 #[derive(Default)]
 struct Work {
+    trust_checks: BTreeMap<usize, Vec<plan::TrustCheck>>,
     externs: HashMap<usize, String>,
     ffi_definitions: HashMap<usize, String>,
     foreign: BTreeMap<usize, ModuleC>,
@@ -2525,7 +2538,28 @@ impl Body<'_> {
                     .cloned();
                 let native = symbol.is_some();
                 let symbol = symbol.unwrap_or_else(|| format!("hue_f{id}"));
-                return self.call(expr, &symbol, args, native);
+                let result = self.call(expr, &symbol, args, native)?;
+                if let Some(checks) = self.work.trust_checks.get(id) {
+                    // call() snapshots scalar results, so no effect is repeated.
+                    for guard in checks {
+                        let op = match guard.op {
+                            BinOp::Eq => "==",
+                            BinOp::Ne => "!=",
+                            BinOp::Lt => "<",
+                            BinOp::Le => "<=",
+                            BinOp::Gt => ">",
+                            BinOp::Ge => ">=",
+                            _ => unreachable!("validated trust comparison"),
+                        };
+                        writeln!(
+                            self.out,
+                            "    if (!((uint64_t)({result}) {op} UINT64_C({}))) __builtin_trap();",
+                            guard.bound
+                        )
+                        .unwrap();
+                    }
+                }
+                return Ok(result);
             }
             E::PackTraitRef { reference, methods }
             | E::PackTraitOwner {

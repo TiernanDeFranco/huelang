@@ -1,0 +1,198 @@
+use hue::{
+    Session, Settings,
+    native::{self, Optimizations},
+};
+use serde_json::Value;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::SystemTime,
+};
+
+fn example() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/foreign_index")
+}
+
+fn options() -> Optimizations {
+    Optimizations {
+        instrument_trust: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn trust_is_conditional_even_when_the_test_guard_exists() {
+    let entry = example();
+    let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+        .arg("verify")
+        .arg(&entry)
+        .args(["--audit", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let audit = &report["audit"];
+    assert_eq!(audit["status"], "CONDITIONAL");
+    let sites = audit["sites"].as_array().unwrap();
+    let premise = sites
+        .iter()
+        .find(|s| s["kind"] == "foreign_contract")
+        .unwrap();
+    assert_eq!(premise["postconditions"][0], "result < 4");
+    let functions = audit["functions"].as_array().unwrap();
+    let entry = functions
+        .iter()
+        .find(|f| f["function"] == "pkg::main::main")
+        .unwrap();
+    assert_eq!(entry["status"], "CONDITIONAL");
+    assert!(
+        entry["transitive_sites"]
+            .as_array()
+            .unwrap()
+            .contains(&premise["id"])
+    );
+    assert!(
+        functions
+            .iter()
+            .any(|f| f["function"] == "pkg::main::next_index" && f["status"] == "VERIFIED")
+    );
+
+    let check = Session::one_shot().check(&example(), Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    for instrument in [false, true] {
+        let opts = if instrument {
+            options()
+        } else {
+            Optimizations::default()
+        };
+        let c = native::emit_c(&check, 1, opts).unwrap();
+        assert_eq!(c.instrumented_postconditions.len(), usize::from(instrument));
+        let source = c.units.join("\n");
+        assert_eq!(source.matches("hue_find_index(").count(), 1, "{source}");
+        assert_eq!(source.contains("__builtin_trap()"), instrument, "{source}");
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        for release in [false, true] {
+            let output = native::emit_cranelift_with_options(&check, release, true, opts).unwrap();
+            let ir = output.code.ir.unwrap();
+            assert_eq!(ir.contains("trapz "), instrument, "{ir}");
+            if instrument {
+                let (first, rest) = ir.split_once("trapz ").unwrap();
+                assert!(
+                    first.contains("call ") && first.contains("icmp ult"),
+                    "{ir}"
+                );
+                assert!(rest.contains("load.i8"), "{ir}");
+            }
+        }
+    }
+}
+
+#[test]
+fn instrumentation_rejects_unmodeled_result_predicates_and_contradictions() {
+    let path = example().join("main.hue");
+    let source = include_str!("../examples/foreign_index/main.hue");
+    for (condition, code) in [
+        ("result < 4, result <= result", "HUE-N003"),
+        ("result < 0", "HUE-F008"),
+    ] {
+        let edit = source.replace("result < 4", condition);
+        let check = Session::one_shot().check_edited_entry(
+            &path,
+            Settings::default(),
+            &Default::default(),
+            edit,
+        );
+        if code == "HUE-N003" {
+            assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+            assert!(native::emit(&check).is_ok());
+            let err = native::emit_c(&check, 1, options()).err().unwrap();
+            assert_eq!(err.code, code);
+            assert!(err.reason.iter().any(|s| s.contains("--instrument-trust")));
+        } else {
+            assert!(
+                check.diagnostics.iter().any(|d| d.code == code),
+                "{:#?}",
+                check.diagnostics
+            );
+            assert!(native::emit(&check).is_err());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires native C and Cranelift tools, exercises an intentional trap in each child"]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn native_ffi_checks_stop_a_bad_index_before_the_load() {
+    let cli = env::var_os("HUE_TEST_PORTABLE_CLI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let root = env::temp_dir().join(format!(
+        "hue-trust-{}-{}",
+        std::process::id(),
+        SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    for backend in ["c", "cranelift"] {
+        for (instrument, bad) in [(false, false), (true, false), (true, true)] {
+            let exe = root.join(format!("probe-{backend}-{instrument}-{bad}.exe"));
+            let mut build = Command::new(&cli);
+            build
+                .arg("build")
+                .arg(example())
+                .args([
+                    "--json",
+                    "--release",
+                    "--clean",
+                    "--backend",
+                    backend,
+                    "--out",
+                ])
+                .arg(&exe);
+            if instrument {
+                build.arg("--instrument-trust");
+            }
+            if bad {
+                build.args(["--c-define", "HUE_BAD_INDEX=1"]);
+            }
+            let output = build.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{backend}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["native"]["instrument_trust"], instrument);
+            let guards = report["native"]["instrumented_postconditions"]
+                .as_array()
+                .unwrap();
+            assert_eq!(guards.len(), usize::from(instrument));
+            if instrument {
+                assert!(
+                    guards[0]["source_line"]
+                        .as_str()
+                        .unwrap()
+                        .contains("result < 4")
+                );
+            }
+            let status = Command::new(&exe).current_dir(&root).status().unwrap();
+            if bad {
+                #[cfg(windows)]
+                assert_eq!(
+                    status.code().map(|v| v as u32),
+                    Some(0xc000001d),
+                    "{backend} {status}"
+                );
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    assert_eq!(status.signal(), Some(4), "{backend} {status}");
+                }
+            } else {
+                assert_eq!(status.code(), Some(0), "{backend}");
+            }
+        }
+    }
+    fs::remove_dir_all(&root).unwrap();
+}

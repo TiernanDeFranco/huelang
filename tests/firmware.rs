@@ -80,9 +80,14 @@ fn firmware_storage_omits_hosted_heap_calls_even_before_c_optimization() {
         let checked = session.check(&entry, Settings::default());
         assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
         for storage_elision in [false, true] {
-            let emitted =
-                native::emit_firmware_c(&checked, native::Optimizations { storage_elision })
-                    .unwrap();
+            let emitted = native::emit_firmware_c(
+                &checked,
+                native::Optimizations {
+                    storage_elision,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             assert!(emitted.links.is_empty() && emitted.c_sources.is_empty());
             assert_eq!(emitted.foreign_units.len(), usize::from(uses_slots));
             let body = emitted.units.join("\n");

@@ -335,9 +335,10 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
                 .is_some_and(|s| s.status == hue::VerificationStatus::Rejected);
         let status = if rejected {
             "REJECTED"
-        } else if report.is_none() || result.summaries.get(id).is_none() {
-            "UNAVAILABLE"
-        } else if !missing_site_ids_by_function[id].is_empty() {
+        } else if report.is_none()
+            || result.summaries.get(id).is_none()
+            || !missing_site_ids_by_function[id].is_empty()
+        {
             "UNAVAILABLE"
         } else if conditional[id] {
             "CONDITIONAL"
@@ -415,11 +416,10 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
         .zip(&active)
         .filter_map(|(r, included)| included.then_some(r.proven))
         .sum();
-    let status = if rejected_functions != 0
-        || unavailable_functions != 0
-        || !result.diagnostics.is_empty()
-    {
+    let status = if rejected_functions != 0 || !result.diagnostics.is_empty() {
         "REJECTED"
+    } else if unavailable_functions != 0 {
+        "INCOMPLETE"
     } else if conditional_site_count != 0 || conditional_functions != 0 {
         "CONDITIONAL"
     } else {

@@ -59,6 +59,7 @@ fn backend_error(span: Span, error: impl std::fmt::Display) -> Diagnostic {
 }
 
 struct FunctionDecl {
+    trust_checks: Vec<super::plan::TrustCheck>,
     id: FuncId,
     abi: Abi,
     prefix_stride: Option<u32>,
@@ -171,6 +172,11 @@ pub(super) fn emit(
         functions.insert(
             function.id,
             FunctionDecl {
+                trust_checks: program
+                    .trust_checks
+                    .get(&function.id)
+                    .cloned()
+                    .unwrap_or_default(),
                 id,
                 abi,
                 prefix_stride,
@@ -1144,13 +1150,21 @@ impl Body<'_, '_> {
                 let callee = self
                     .module
                     .declare_func_in_func(function.id, self.builder.func);
-                self.call(
+                let result = self.call(
                     CallTarget::Direct(callee),
                     &function.abi,
                     None,
                     args,
                     expr.span,
-                )
+                )?;
+                for guard in &function.trust_checks {
+                    let returned = result.scalar(guard.span)?;
+                    let ty = self.builder.func.dfg.value_type(returned);
+                    let bound = self.builder.ins().iconst(ty, guard.bound as i64);
+                    let ok = self.scalar_binary(guard.op, returned, bound, &expr.ty, guard.span)?;
+                    self.builder.ins().trapz(ok, TrapCode::unwrap_user(2));
+                }
+                Ok(result)
             }
             _ => self.value_other(expr),
         }

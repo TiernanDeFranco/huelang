@@ -12,12 +12,16 @@ particular scalar premise. The `functions` array gives each audited function
 a stable qualified ID, its direct and transitive conditional site IDs, and its
 actual reached-call dependency lists.
 
-`conditional_sites` counts reached trust sites. `inactive_trust_sites` lists
+`conditional_sites` counts boundaries in the active graph. Every application
+function is a root. A declaration, its C source and a call can produce three
+separate entries. `inactive_trust_sites` counts
 trusted C expressions present in the typed source that the checker did not
 reach on a checked path. Those sites do not add conditional guarantees to their
 function, but they remain visible in `sites` and `--deny-trust` rejects them.
 `missing_contracts` counts bare foreign declarations without a trust contract.
-Their function status is `UNAVAILABLE`, and the audit status is `REJECTED`.
+Their function status is `UNAVAILABLE`. An unused declaration yields an
+`INCOMPLETE` audit without a compiler error. Calling one fails verification.
+Use `--deny-trust` to reject even unused declarations in CI.
 
 The current audit inventory covers trusted foreign declarations and calls,
 trusted native-caller boundaries, inline trusted C, external C sources and
@@ -32,8 +36,8 @@ locations. Those locations list the reached foreign or trusted-C functions that
 depend on the module. Pure helpers in the same module are left out of that
 dependency list.
 
-The top-level status has three meanings. `VERIFIED` means no rejected function
-or conditional site was found. `CONDITIONAL` means the Hue obligations passed,
+Within `audit`, `VERIFIED` means all active functions were available and
+no rejected function or conditional site was found. `CONDITIONAL` means the Hue obligations passed,
 but one or more listed premises remain outside independent Hue proof. `REJECTED`
 means ordinary checking failed, or an audit policy rejected the program. A
 conditional result is useful evidence and is not a claim that the external
@@ -52,3 +56,25 @@ Audit output has no runtime instrumentation. Trusted foreign code is not
 dereferenced or executed to test a premise. Runtime checks requested by Hue
 source contracts retain their ordinary semantics and are separate from this
 inventory.
+
+## Test a scalar foreign guarantee
+
+`hue build examples/foreign_index --instrument-trust --json` instruments
+direct calls to reviewed FFI imports. Each supported `ens` compares the
+unsigned integer result with an integer literal using `<`, `<=`, `==`,
+`!=`, `>=` or `>`. Up to 64 bits are supported. The emitted code
+compares the captured result before Hue can use it. Failure traps immediately
+without unwinding. Both C and Cranelift use the same list of comparisons.
+Unsupported foreign postconditions and taking the address of an instrumented
+import fail the instrumented build. The checker and its proof cache are
+unchanged. The build JSON lists declaration spans in
+`native.instrumented_postconditions`. These describe emitted guards.
+Only an executed test demonstrates that a guard fired.
+
+No additional load through a foreign pointer is performed. These guards do
+not check pointer retention, memory effects, allocation success, callbacks
+or the absence of races. The guarantee remains conditional even when a test
+passes. A false declaration invalidates all results relying on it and can
+cause invalid memory access in a normal build. Keep instrumentation explicit
+and test the smallest possible interface. See [the fault injection
+test](../tests/trust_instrumentation.rs) and [example](../examples/foreign_index/).

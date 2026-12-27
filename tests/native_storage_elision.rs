@@ -120,6 +120,7 @@ fn checked_scalar_reference_elides_to_a_literal() {
         &check,
         Optimizations {
             storage_elision: false,
+            ..Default::default()
         },
     )
     .unwrap();

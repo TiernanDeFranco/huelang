@@ -381,6 +381,8 @@ pub(super) fn run(
                 "emit_ms": emit_ms,
                 "optimize_ms": optimize_ms,
                 "storage_elision": options.optimizations.storage_elision,
+                "instrument_trust": options.optimizations.instrument_trust,
+                "instrumented_postconditions": generated.instrumented_postconditions.iter().map(|span| sources.location(*span)).collect::<Vec<_>>(),
                 "promoted_storage": generated.promoted_storage,
                 "shared_count_pairs_elided": generated.shared_count_pairs_elided,
                 "lower_ms": lower_ms,
@@ -459,6 +461,14 @@ pub(super) fn run(
         }
         if ok {
             println!("Built {}", output.display());
+            if options.optimizations.instrument_trust {
+                println!(
+                    "Instrumented {} foreign result postcondition(s).",
+                    phases["instrumented_postconditions"]
+                        .as_array()
+                        .map_or(0, Vec::len)
+                );
+            }
             if !trusted_sites.is_empty() {
                 eprintln!(
                     "Build includes {} trusted foreign site(s).",

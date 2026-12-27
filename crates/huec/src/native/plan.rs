@@ -15,7 +15,7 @@ use crate::{
         Static, Terminator, TraitObjectMethod, Type,
     },
     resolve::SimdAdd,
-    syntax::AllocationEffect,
+    syntax::{AllocationEffect, BinOp},
 };
 
 use super::{
@@ -24,6 +24,7 @@ use super::{
 };
 
 pub(super) struct Program<'a> {
+    pub(super) trust_checks: BTreeMap<usize, Vec<TrustCheck>>,
     pub(super) check: &'a Check,
     pub(super) entry: Option<usize>,
     pub(super) root: Span,
@@ -41,6 +42,33 @@ pub(super) struct Program<'a> {
     pub(super) shared_count_pairs_elided: usize,
     origins: HashMap<usize, usize>,
     pub(super) address_taken: BTreeSet<usize>,
+}
+
+/// Audit only the returned scalar. Reviewing memory effects remains necessary.
+/// Never turn a proof expression into an arbitrary runtime load or call.
+#[derive(Clone, Copy)]
+pub(super) struct TrustCheck {
+    pub(super) op: BinOp,
+    pub(super) bound: u64,
+    pub(super) span: Span,
+}
+
+fn result_checks(signature: &Signature) -> Result<Vec<TrustCheck>, Diagnostic> {
+    signature.ensures.iter().map(|predicate| {
+        if let E::Binary(op, left, right) = &predicate.kind
+            && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+            && matches!(left.kind, E::Local(usize::MAX))
+            && let Type::Int(int) = signature.ret
+            && !int.signed && int.bits <= 64
+            && left.ty == signature.ret && right.ty == signature.ret
+            && let E::Int(n) = right.kind
+            && let Ok(bound) = u64::try_from(n)
+        {
+            return Ok(TrustCheck { op: *op, bound, span: predicate.span });
+        }
+        Err(unsupported(predicate.span,
+            "--instrument-trust supports only unsigned integer foreign postconditions comparing result to a literal"))
+    }).collect()
 }
 
 impl Program<'_> {
@@ -330,6 +358,7 @@ pub(super) fn prepare(
     let mut value_wrappers = HashMap::new();
     let mut promoted_storage = 0;
     let mut shared_count_pairs_elided = 0;
+    let mut trust_checks = BTreeMap::new();
     let mut index = 0;
     while index < pending.len() {
         let (id, instance) = pending[index].clone();
@@ -360,6 +389,9 @@ pub(super) fn prepare(
             }
         }
         if import {
+            if optimizations.instrument_trust && !original.signature.ensures.is_empty() {
+                trust_checks.insert(id, result_checks(&original.signature)?);
+            }
             let mut declaration = (**original).clone();
             optimizer::erase_signature(&mut declaration.signature);
             functions.push(Arc::new(declaration));
@@ -688,7 +720,14 @@ pub(super) fn prepare(
         let function = Arc::get_mut(&mut functions[index]).expect("unshared native function");
         devirtualize_single_witness(check, function, &trait_witnesses);
     }
+    if let Some(id) = trust_checks.keys().find(|id| address_taken.contains(id)) {
+        return Err(unsupported(
+            check.functions[*id].signature.declaration,
+            "--instrument-trust requires a direct call to a foreign function with postconditions",
+        ));
+    }
     Ok(Program {
+        trust_checks,
         check,
         entry,
         root,

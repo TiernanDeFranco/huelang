@@ -62,6 +62,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --debug-artifact FILE        Save an unstripped copy of the release image
   --link-map FILE              Save the native link map
   --deny-trusted-c              Deny trusted C at build time
+  --instrument-trust            Trap on false unsigned FFI result comparisons (build or ir --cranelift)
   --allow-trusted-c MODULE      Permit this exact Hue module under a deny-by-default build policy
   --allow-c-interface NAME    Restrict explicit trusted C declarations to listed Hue names
   --extern NAME=FILE           Load a separate Hue package (repeatable)
@@ -318,6 +319,7 @@ fn run() -> Result<bool, String> {
             }
             Some("--c-cache") => native.c_cache = true,
             Some("--deny-trusted-c") => native.deny_trusted_c = true,
+            Some("--instrument-trust") => native.optimizations.instrument_trust = true,
             Some("--allow-trusted-c") => {
                 let module = args
                     .next()
@@ -482,6 +484,9 @@ fn run() -> Result<bool, String> {
     }
     if (optimized_ir || cranelift_ir) && (command != "ir" || dot || optimized_ir && cranelift_ir) {
         return Err("choose one of --dot, --optimized or --cranelift with ir".into());
+    }
+    if native.optimizations.instrument_trust && !(building || command == "ir" && cranelift_ir) {
+        return Err("--instrument-trust requires build, run or ir --cranelift".into());
     }
     if !native.optimizations.storage_elision
         && !building
