@@ -10,6 +10,8 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | --- | --- | --- |
 | Baseline | `dd81cad` | Isolated source snapshot and CRLF-independent negative tests |
 | A · Buffer | `20f7d78`, `683359d` | [Record invariants](RECORD_INVARIANTS.md), symbolic predicates, separate impls, concrete Copy specializations. The generated readers elide bounds checks in dev and release. |
+| A · Uninitialized tail | `b2d1e8b`, `8594380` | [Inline prefixes](RECORD_INVARIANTS.md#initialized-inline-prefixes) track physical and live lengths separately. Keep construction out of staged scalar frames. |
+| B · Dense rows | `7532331` | [Generic swap removal](../examples/inline_buffer/) and a [snapshot comparison](../tests/fixtures/std_stress_dense.hue). Test all 36 valid index and length pairs for eight slots. |
 | B · Component store | `20f7d78` | [Swap removal](../examples/component_store/) and invalid mappings for a two-entity model with one tracked sparse entry. No quantified sparse-map theorem. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | Storage | `b441d70` | Prove handle ranges in arena, pool and scratch storage. On the manual storage example, five release Cranelift bodies had 9 fewer conditional branches combined. Generation and occupancy checks remain. |
@@ -34,6 +36,52 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Inline storage and dense removal · 2026-12-27
+
+* Tested the merged SDK and prefix work through `7532331`. Windows x64
+  `cargo test --locked --no-fail-fast -j 4` passed 942 with 106 ignored.
+  The 18-suite opt-in run passed 169/169 including both native backends,
+  Win32 events, proof caches, policy, storage and CLI. Counts overlap.
+  The first full run caught a staged evaluator indexing the runtime
+  local table. The original raw-operation regression and the new
+  staged-construction rejection both pass after `8594380`.
+* The independent finite model checks 75 store and publication cases
+  plus 25 reads across lengths and indices 0 through 4. Tests include
+  alias identity, a different owner, a stale cache after switching length
+  fields and refusal of C exports. The example has no local trust,
+  unchecked access or terminating proof check. In both Cranelift profiles
+  the specialized push, read and std swap removal have no conditional
+  branch, trap or call. The other four buffer helpers are absent. No
+  generated clearing of the four spare elements was observed.
+* All seven [stress workloads](STANDARD_LIBRARY.md#fast-paths-and-their-tests)
+  passed in Windows dev and release on C and Cranelift, 28/28. The dense
+  removal control exited 0 on both release backends. Writing the removed
+  element back into its own slot still passed the existing access proof
+  and failed the independent row comparison with exit 1 on both.
+  The stale lease control still failed at exit 35 as intended.
+* [Inline buffer](../examples/inline_buffer/) binaries exited 0. Windows
+  C and Cranelift dev executables were each 55,296 bytes. Release C was
+  9,728 bytes and Cranelift 10,240. With the example's hosted Linux
+  x86-64 target, Zig 0.13.0 compiled and linked the C output. Both ELF
+  executables ran under Ubuntu 24.04 in WSL, dev 17,248 bytes and release
+  13,280. A temporary Linux project using the dense fixture and the same
+  target returned 0 with std, 0 with the local control and 1 with the
+  wrong-row edit. No Linux Cranelift or macOS run in this matrix.
+* On the Windows debug compiler the median verification phase for
+  `examples/inline_buffer` was 4.9982 ms clean and 0.0678 ms warm.
+  For `tests/fixtures/std_stress_dense.hue` it was 116.4185 and 0.0776 ms.
+  Use `verify PATH --timings --json --clean --repeat 11` and compare
+  with `--proof-cache FRESH_FILE --repeat 12` without `--clean`, excluding
+  the warm-up. Both warm runs ended with 10 hits and no misses. Six
+  functions are reachable in each audit. Host load varied during the
+  suite. These timings describe proof reuse only.
+* Formatting, example lint, editor tests (680 keywords in 46 std files)
+  and std doc tests passed. The latter had 27 verified, 5 expected
+  failures and 3 conditional. Clippy completed with 374 warning messages
+  in 155 distinct signatures compared with intake's 368 in 152. The
+  differences are large diagnostic error results in the concurrently
+  merged C bridge and driver paths. Strict lint remains outstanding.
 
 ### Native SDK boundary · 2026-12-27
 
@@ -114,6 +162,7 @@ a call and a module separately. Obligations inherit the function's status.
 | Entry | Independent functions | Conditional functions | Active trust sites | Independent obligations | Conditional obligations |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | examples/generic_buffer | 5 | 0 | 0 | 34 | 0 |
+| examples/inline_buffer | 6 | 0 | 0 | 96 | 0 |
 | examples/record_invariants | 4 | 0 | 0 | 15 | 0 |
 | examples/component_store | 3 | 0 | 0 | 50 | 0 |
 | examples/manual_storage | 21 | 0 | 0 | 173 | 0 |
@@ -121,11 +170,12 @@ a call and a module separately. Obligations inherit the function's status.
 | examples/foreign_index | 1 | 2 | 3 | 3 | 8 |
 | examples/systems_cli | 12 | 9 | 14 | 140 | 58 |
 | examples/window_events | 3 | 5 | 11 | 0 | 9 |
-| std/src/lib.hue | 225 | 80 | 101 | 996 | 130 |
+| std/src/lib.hue | 226 | 80 | 101 | 1005 | 130 |
+| tests/fixtures/std_stress_dense.hue | 6 | 0 | 0 | 77 | 0 |
 | tests/fixtures/std_stress_ffi.hue | 7 | 6 | 5 | 20 | 70 |
 | benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
-All eleven audits passed `--deny-unchecked` and baseline replay, with
+All thirteen audits passed `--deny-unchecked` and baseline replay, with
 zero inactive trust sites, unchecked reads, missing contracts and explicit
 terminating checks. The std sites comprise 74 foreign contracts, 16 C sources
 and 11 trusted C sites. Ordinary error branches are outside that count. None
@@ -138,9 +188,10 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Extend the existing generic fresh-output prefix proof to partially
-   initialized inline Buffer storage without conflating capacity and
-   initialized length. Relate range-copy contents to an entry snapshot.
+2. Allow nested inline buffers only after tracking each field's backing
+   and observing aliases across a paired mutation. The current rule
+   admits one direct prefix per in-place record. Relate dense removal
+   and range-copy contents to an entry snapshot.
    Current induction forgets element facts for the entire backing array.
    Establish arena identity and lease generations across handles. Grow
    the dense/sparse example beyond the fixed pair.

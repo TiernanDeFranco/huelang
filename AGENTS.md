@@ -53,6 +53,10 @@ with its native tools available, and run the relevant suite with
 For std storage, generics and native boundaries, run
 `cargo test --locked --test std_stress -- --include-ignored --nocapture`.
 See [workloads and fault injection](docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests).
+When changing dense storage, check all four native builds and the
+wrong-row control. A successful bounds proof alone cannot detect swapping
+in the wrong element. For the Linux C path, follow the [inline buffer
+target instructions](examples/inline_buffer/README.md).
 Keep the [byte-move lowering](docs/NATIVE_BUILD.md#overlapping-byte-moves)
 in sync with the reviewed std source. Check changed implementations against
 the snapshot and C reference tests before updating the pinned digest.
