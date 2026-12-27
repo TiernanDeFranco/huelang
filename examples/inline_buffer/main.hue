@@ -13,21 +13,18 @@ fn main() -> i32 {
     let left = words.read(0);
     let right = words.read(1);
     #assert[left == 17 && right == 29];
-    if left != 17 || right != 29 { return 1; }
     let view: &[i32] = words.data[0..words.len];
     #assert[Initialized(view, 2)];
     words.truncate(1);
     words.push(42);
     #assert[view[1] == 42];
-    if view[1] != 42 { return 2; }
+    let reused = view[1];
     let removed = words.remove(0);
     let survivor = words.read(0);
     #assert[removed == 17 && survivor == 42];
-    if removed != 17 || survivor != 42 { return 4; }
     #assert[words.len == 1];
     let last = words.remove(0);
     #assert[last == 42];
-    if last != 42 { return 5; }
     #assert[words.len == 0];
 
     let mut rows: Buffer<Row>;
@@ -36,6 +33,19 @@ fn main() -> i32 {
     rows.push(Row { key: 7, value: -11 });
     let first = rows.read(0);
     #assert[first.key == 7 && first.value == -11];
+    compare_values(left, right, reused, removed, survivor, last, first)
+}
+
+// Test the emitted values independently. In main the verifier already
+// knows the answers and can fold away all five comparisons.
+fn compare_values(
+    left: i32, right: i32, reused: i32, removed: i32,
+    survivor: i32, last: i32, first: Row
+) -> i32 {
+    if left != 17 || right != 29 { return 1; }
+    if reused != 42 { return 2; }
+    if removed != 17 || survivor != 42 { return 4; }
+    if last != 42 { return 5; }
     if first.key != 7 || first.value != -11 { return 3; }
     0
 }

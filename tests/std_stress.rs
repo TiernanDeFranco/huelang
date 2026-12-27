@@ -236,6 +236,28 @@ fn native_std_stress_matrix() {
         "buffer",
         [("mixed", &local, buffer, 0), ("late", &broken, buffer, 1)],
     );
+
+    // The method proofs allow constant-folding all comparisons in main.
+    // Keep the native oracle separate and prove it sees a stale result
+    // when the caller supplies the previous occupant of the reused slot.
+    let example = include_str!("../examples/inline_buffer/main.hue");
+    let ops = include_str!("../examples/inline_buffer/ops.hue");
+    fs::write(
+        root.0.join("model.hue"),
+        include_str!("../examples/inline_buffer/model.hue"),
+    )
+    .unwrap();
+    let stale = example.replace(
+        "compare_values(left, right, reused,",
+        "compare_values(left, right, right,",
+    );
+    assert_ne!(example, stale);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [("values", example, ops, 0), ("previous", &stale, ops, 2)],
+    );
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]

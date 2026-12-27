@@ -21,6 +21,10 @@ Truncation leaves the old bytes in place. An existing slice can see them
 change when the slot is reused. The erased assertions in `main` prove the
 inserted and removed values, the surviving row, the old slice's updated
 element and both fields of the padded row.
+The separate `compare_values` test function takes ordinary inputs so
+the verifier cannot fold its decisions using facts from `main`. The
+native regression passes it a stale value in a private copy and expects
+exit 2. The buffer methods themselves contain no test instrumentation.
 The std helper independently proves the return, replacement and retained
 tail with [entry snapshots](../../docs/CONTRACTS.md#slice-element-snapshots).
 Its [write limit](../../docs/CONTRACTS.md#slice-write-limits) also confines

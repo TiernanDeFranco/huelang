@@ -97,6 +97,10 @@ corrupt a row in the caller after removal or after the final refill of
 schedule 4,095 (counting from zero). The model must detect both faults
 with exit 1 on both release backends. This last control exercises the
 end of the test, beyond the first 16,383 successful transitions.
+The inline buffer passes its results to a separate test function. Its
+private negative control sends the pre-refill value to that function
+and must exit 2. Keep the test comparison out of the method. A check
+beside the caller's proven assertion can disappear during code generation.
 The installed and checkout libraries remain untouched.
 
 ## Implemented source interfaces
