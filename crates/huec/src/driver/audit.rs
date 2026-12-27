@@ -54,10 +54,226 @@ pub(super) struct Locations {
     pub sites: std::collections::BTreeMap<String, hue::diag::Span>,
 }
 
-pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
+/// Describe one native edge in a form that can be reviewed without trusting
+/// the declaration itself.  This deliberately records unknown ownership and
+/// lifetime as obligations.  A C declaration is never proof that the callee
+/// obeys them.
+fn foreign_boundary(result: &hue::Check, id: usize, name: &str) -> Option<Value> {
+    let function = &result.functions[id];
+    let signature = &function.signature;
+    let foreign = signature.foreign;
+    let interface = signature.ffi.as_deref();
+    if foreign.is_none() && interface.is_none() {
+        return None;
+    }
+
+    let c_abi = foreign.map_or(result.project.c_abi, |foreign| foreign.abi);
+    let calling_convention = interface.map_or("C", |ffi| match ffi.abi {
+        hue::syntax::FfiAbi::C => "C",
+        hue::syntax::FfiAbi::System => "System",
+    });
+    let symbol = interface
+        .map(|ffi| ffi.symbol.as_str())
+        .unwrap_or(&signature.name);
+    let direction = match (foreign.is_some(), interface.is_some_and(|ffi| ffi.export)) {
+        (true, true) => "bidirectional",
+        (true, false) => "hue_to_native",
+        (false, true) => "native_to_hue",
+        (false, false) => return None,
+    };
+
+    let type_shape = |ty: &hue::ir::Type| {
+        let (kind, mutable, inner) = match ty {
+            hue::ir::Type::RawPtr { mutable, inner } | hue::ir::Type::Ptr { mutable, inner } => (
+                if matches!(
+                    inner.as_ref(),
+                    hue::ir::Type::COpaque { .. } | hue::ir::Type::Unit
+                ) {
+                    "opaque_handle"
+                } else {
+                    "pointer"
+                },
+                Some(*mutable),
+                Some(inner.as_ref()),
+            ),
+            hue::ir::Type::Function { .. } => ("callback", None, None),
+            _ => ("value", None, None),
+        };
+        let mut value = json!({
+            "hue_type": ty.to_string(),
+            "kind": kind,
+            "ownership": match kind {
+                "opaque_handle" => "borrowed_or_owned_by_explicit_effects",
+                "pointer" => "borrowed_for_call_only",
+                "callback" => "borrowed_for_call_only",
+                _ => "copied_by_value",
+            },
+            "lifetime": match kind {
+                "opaque_handle" => "until_explicit_release_effect",
+                "pointer" => "call_only_unless_contract_says_otherwise",
+                "callback" => "call_only_unless_spawned_callback_contract",
+                _ => "value_lifetime",
+            },
+        });
+        if let Some(mutable) = mutable {
+            value["mutable"] = json!(mutable);
+        }
+        if let Some(inner) = inner {
+            value["pointee"] = json!(inner.to_string());
+        }
+        value
+    };
+    let parameters: Vec<_> = signature
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            let mut value = type_shape(&parameter.ty);
+            value["index"] = json!(index);
+            value["name"] = json!(parameter.name);
+            value
+        })
+        .collect();
+    let callbacks: Vec<_> = signature
+        .params
+        .iter()
+        .enumerate()
+        .filter_map(|(index, parameter)| {
+            let hue::ir::Type::Function {
+                params,
+                ret,
+                allocation,
+            } = &parameter.ty
+            else {
+                return None;
+            };
+            Some(json!({
+                "parameter": index,
+                "name": parameter.name,
+                "signature": format!("{}", parameter.ty),
+                "parameters": params.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "return": ret.to_string(),
+                "may_allocate": *allocation == hue::syntax::AllocationEffect::MayAllocate,
+                "ownership": "callback pointer; lifetime must be covered by the call or spawn contract",
+            }))
+        })
+        .collect();
+    let mut effects = json!(signature.permission_frame);
+    if let Some(frame) = signature.permission_frame.as_deref() {
+        effects["clauses"] = result
+            .sources
+            .files
+            .get(frame.span.file)
+            .and_then(|file| file.text.get(frame.span.start..frame.span.end))
+            .map_or(Value::Null, |text| json!(text.replace("\r\n", "\n")));
+        effects.as_object_mut().unwrap().remove("span");
+    }
+    let requirements: Vec<_> = signature
+        .requires
+        .iter()
+        .filter_map(|expr| {
+            result
+                .sources
+                .files
+                .get(expr.span.file)
+                .and_then(|file| file.text.get(expr.span.start..expr.span.end))
+                .map(|text| text.replace("\r\n", "\n"))
+        })
+        .collect();
+    let guarantees: Vec<_> = signature
+        .ensures
+        .iter()
+        .filter_map(|expr| {
+            result
+                .sources
+                .files
+                .get(expr.span.file)
+                .and_then(|file| file.text.get(expr.span.start..expr.span.end))
+                .map(|text| text.replace("\r\n", "\n"))
+        })
+        .collect();
+    let conditional = result
+        .summaries
+        .get(id)
+        .is_some_and(|summary| summary.has_assumptions())
+        || foreign.is_some_and(|foreign| foreign.trust.is_some())
+        || interface.is_some_and(|ffi| ffi.trusted_caller);
+    let status = if conditional {
+        "conditional"
+    } else if foreign.is_none()
+        && result
+            .summaries
+            .get(id)
+            .is_some_and(|s| s.independently_verified())
+    {
+        "verified"
+    } else {
+        "unproven"
+    };
+    let trust = json!({
+        "status": status,
+        "foreign_contract": foreign.and_then(|foreign| foreign.trust.map(|trust| json!(trust))),
+        "trusted_native_caller": interface.is_some_and(|ffi| ffi.trusted_caller),
+        "requires_review": true,
+        "reason": "native code is outside Hue's proof model",
+    });
+    Some(json!({
+        "id": format!("boundary:{name}"),
+        "function": name,
+        "direction": direction,
+        "abi": {
+            "data_model": c_abi.name(),
+            "calling_convention": calling_convention,
+            "target": result.project.source_os.name(),
+        },
+        "symbol": symbol,
+        "library": interface.and_then(|ffi| ffi.library.as_ref()).map(|library| json!({
+            "source": library.source,
+            "link_name": library.link_name,
+            "kind": library.kind,
+        })),
+        "signature": {
+            "parameters": parameters,
+            "return": type_shape(&signature.ret),
+        },
+        "callbacks": callbacks,
+        "ownership": {
+            "contract": "explicit effects and adapter documentation required",
+            "parameters": signature.params.iter().map(|parameter| type_shape(&parameter.ty)).collect::<Vec<_>>(),
+            "return": type_shape(&signature.ret),
+        },
+        "lifetime": {
+            "retention": "unknown unless explicitly covered by a reviewed contract",
+            "borrowed_views": "call-only unless the contract says otherwise",
+            "opaque_handles": "caller must use the declared acquire, borrow and release effects",
+        },
+        "trust": trust,
+        "effects": effects,
+        "raw_caller_assumptions": {
+            "requires": requirements,
+            "ensures": guarantees,
+            "alignment_and_layout": "caller and callee must use the generated ABI layout",
+            "validity": "pointers and handles must be live, aligned and valid for the declared extent",
+        },
+        "unwinding": {
+            "no_unwind": true,
+            "crosses_boundary": false,
+            "rule": "catch exceptions, panics, longjmp and other incompatible unwinding before crossing the C ABI",
+        },
+        "conditional": conditional,
+    }))
+}
+
+pub(super) fn manifest(
+    result: &hue::Check,
+    external: Option<&crate::toolchain::Target>,
+) -> (Value, Locations) {
     let function_name = |id: usize| qualified_name(result, id);
     let location = |span: hue::diag::Span| result.sources.location(span);
     let function_count = result.functions.len();
+    let foreign_boundaries: Vec<_> = (0..function_count)
+        .filter_map(|id| foreign_boundary(result, id, &function_name(id)))
+        .collect();
     let actual_callees: Vec<Vec<usize>> = (0..function_count)
         .map(|id| {
             result
@@ -467,6 +683,23 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
             }),
         );
     }
+    if let Some(target) = external
+        && target.has_native_inputs()
+    {
+        add_site(
+            format!("external-target:{}", target.name),
+            &[],
+            hue::diag::Span::default(),
+            Site::Conditional,
+            json!({
+                "kind":"external_target", "status":"conditional", "scope":"native startup, adapters and libraries",
+                "name":target.name, "location":location(hue::diag::Span::default()),
+                "reason":"native objects and source are outside Hue's proof model",
+                "guarantees":["honor the declared ABI and memory effects", "no unwinding or unapproved reentry"],
+                "inputs":target.input_inventory(),
+            }),
+        );
+    }
     let mut conditional: Vec<bool> = site_ids_by_function
         .iter()
         .map(|sites| !sites.is_empty())
@@ -672,6 +905,7 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
         "status": status,
         "summary": {
             "functions": function_entries.len(),
+            "foreign_boundaries": foreign_boundaries.len(),
             "fully_proven_functions": function_entries.iter().filter(|entry| entry["status"] == "VERIFIED").count(),
             "conditional_functions": conditional_functions,
             "unverified_functions": unverified_functions,
@@ -690,6 +924,7 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
             "supported_unchecked_categories": ["bounds"],
         },
         "functions": function_entries,
+        "foreign_boundaries": foreign_boundaries,
         "terminating_checks": runtime_checks,
         "sites": sites,
         "policy": {

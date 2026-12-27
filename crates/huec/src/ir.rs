@@ -35,9 +35,10 @@ pub enum Type {
     /// Validated, read-only UTF-8 view (pointer and byte count).
     String,
     CStr,
-    /// An incomplete C struct tag, with no known value layout.
+    /// An opaque C struct or union tag, with no known value layout.
     COpaque {
         tag: String,
+        is_union: bool,
         header: std::sync::Arc<std::path::PathBuf>,
         file: usize,
     },

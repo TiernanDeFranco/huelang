@@ -162,6 +162,8 @@ struct BuildSpec {
     c_library_paths: Vec<PathBuf>,
     #[serde(default)]
     c_defines: Vec<String>,
+    #[serde(default)]
+    c_contracts: BTreeMap<String, String>,
     c_cache: Option<bool>,
 }
 
@@ -178,6 +180,7 @@ pub(super) struct BuildConfig {
     pub(super) c_includes: Vec<PathBuf>,
     pub(super) c_library_paths: Vec<PathBuf>,
     pub(super) c_defines: Vec<OsString>,
+    pub(super) c_contracts: BTreeMap<String, String>,
     pub(super) c_cache: Option<bool>,
 }
 
@@ -278,6 +281,7 @@ impl BuildConfig {
             }
             self.c_defines.push(define.into());
         }
+        self.c_contracts.extend(spec.c_contracts);
         self.c_cache = spec.c_cache.or(self.c_cache);
         Ok(())
     }

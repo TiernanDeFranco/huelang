@@ -1,0 +1,230 @@
+//! GNU-style compiler drivers. All paths/arguments are passed without a shell.
+//! Reuse the ordinary verified C emitter, staging area and publication checks.
+use super::*;
+use crate::toolchain::{Driver, Target};
+use hue::ffi::CAbi;
+#[path = "target_object.rs"]
+mod target_object;
+
+pub(super) const BRIDGE: &str = "hue_bridge.h";
+pub(super) const ABI: &str = "hue_abi.h";
+
+pub(super) fn output_dir(output: &Path) -> PathBuf {
+    let mut name = output.as_os_str().to_owned();
+    name.push(".hue");
+    name.into()
+}
+
+pub(super) fn publish_sources(dir: &Path, output: &Path, files: &[String]) -> Result<(), String> {
+    let root = output_dir(output);
+    // Never adopt an arbitrary existing directory, follow a reparse point,
+    // or truncate an existing hard link in place.
+    let _lock = workspace_lock(&root, false).map_err(|e| format!("{}: {e}", root.display()))?;
+    for name in files {
+        let dest = build_file(&root.join(name))?;
+        publish_file(&dir.join(name), &dest)?;
+    }
+    Ok(())
+}
+
+fn command(target: &Target, driver: &Driver, dir: &Path) -> Command {
+    let mut cmd = Command::new(&driver.program);
+    cmd.args(&driver.args);
+    cmd.current_dir(tool_path(dir).as_ref());
+    if let Some(root) = &target.tools.sysroot {
+        cmd.arg(format!("--sysroot={root}"));
+    }
+    cmd.args(&target.tools.flags);
+    cmd
+}
+
+fn abi_guard(abi: CAbi) -> String {
+    let (os, long) = match abi {
+        CAbi::Win64 => ("!defined(_WIN64)", 4),
+        CAbi::Sysv64 => ("defined(_WIN32)", 8),
+    };
+    format!(
+        r#"#pragma once
+#include <limits.h>
+#include <stddef.h>
+#include <stdint.h>
+#if (!defined(__x86_64__) && !defined(_M_X64)) || {os}
+#error Wrong architecture or operating system for selected Hue ABI
+#endif
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error Hue requires little endian
+#endif
+#ifdef __cplusplus
+#define HUE_ASSERT static_assert
+#define HUE_ALIGN alignof
+#else
+#define HUE_ASSERT _Static_assert
+#define HUE_ALIGN _Alignof
+#endif
+HUE_ASSERT(CHAR_BIT == 8 && CHAR_MIN < 0 && sizeof(short) == 2 &&
+           sizeof(int) == 4 && sizeof(long) == {long} && sizeof(long long) == 8 &&
+           sizeof(size_t) == 8 && sizeof(void *) == 8 && HUE_ALIGN(void *) == 8 &&
+           sizeof(float) == 4 && sizeof(double) == 8 && HUE_ALIGN(double) == 8 &&
+           HUE_ALIGN(uint64_t) == 8 && HUE_ALIGN(uint32_t) == 4, "Hue target scalar layout");
+#undef HUE_ASSERT
+#undef HUE_ALIGN
+"#
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compile(
+    target: &Target,
+    options: &Options,
+    output: &Path,
+    sources: &Sources,
+    source: &native::NativeSource,
+    workspace: &Workspace,
+    flags: &ForeignFlags,
+    mut units: Vec<Unit>,
+    mut source_bytes: u64,
+) -> Result<Built, BuildFailure> {
+    let tools = &target.tools;
+    let dir = &workspace.dir;
+    let begin = Instant::now();
+    let abi = target.frontend.abi;
+    let mut generated = vec![BRIDGE.to_owned(), HEADER.to_owned(), ABI.to_owned()];
+    generated.extend((0..source.units.len() + source.foreign_units.len()).map(c_name));
+    let guard = abi_guard(abi);
+    fs::write(dir.join(ABI), &guard).map_err(|e| e.to_string())?;
+    source_bytes += guard.len() as u64;
+    if target.generate_main {
+        let symbol = target.vendor_entry.as_deref().expect("validated startup");
+        let startup = format!(
+            "#include \"{BRIDGE}\"\n_Static_assert(_Generic(&{symbol}, int32_t (*)(void): 1, default: 0), \"Hue c-main requires fn() -> i32\");\nint main(void) {{ return {symbol}(); }}\n"
+        );
+        let name = c_name(units.len());
+        fs::write(dir.join(&name), &startup).map_err(|e| e.to_string())?;
+        source_bytes += startup.len() as u64;
+        units.push(Unit {
+            path: PathBuf::from(&name),
+            foreign: None,
+        });
+        generated.push(name);
+    }
+    let adapter_start = units.len();
+    let mut seen: BTreeSet<_> = source
+        .c_sources
+        .iter()
+        .filter_map(|(p, _)| fs::canonicalize(p).ok())
+        .collect();
+    for input in &tools.sources {
+        let path = fs::canonicalize(input).map_err(|e| format!("adapter {input}: {e}"))?;
+        if !seen.insert(path.clone()) {
+            return Err(format!("adapter already included: {input}").into());
+        }
+        source_bytes += fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        units.push(Unit {
+            path: tool_path(&path).into_owned(),
+            foreign: None,
+        });
+    }
+    let mut object_bytes = 0;
+    let mut objects = Vec::new();
+    for startup in &tools.startup {
+        target_object::inspect(Path::new(startup), abi, false)?;
+    }
+    for (index, unit) in units.iter().enumerate() {
+        let adapter = index >= adapter_start;
+        let cpp = adapter && unit.path.extension().is_some_and(|ext| ext != "c");
+        let compiler = if cpp { &tools.cxx } else { &tools.cc };
+        let mut cmd = command(target, compiler, dir);
+        cmd.args(if cpp { &tools.cxxflags } else { &tools.cflags });
+        cmd.args(if cpp {
+            ["-x", "c++", "-std=c++17"]
+        } else {
+            ["-x", "c", "-std=c11"]
+        });
+        configure_profile(&mut cmd, options.release);
+        configure_c_flags(
+            &mut cmd,
+            dir,
+            sources,
+            unit.foreign.unwrap_or_default(),
+            options,
+            flags,
+        );
+        cmd.args(["-fsigned-char", "-include", ABI]);
+        if adapter {
+            // A wrong C signature, missing C linkage or incompatible exception
+            // specification must be diagnosed in the defining translation unit.
+            cmd.args(["-include", BRIDGE]);
+        }
+        let name = object_name(index);
+        cmd.arg("-c").arg(&unit.path).arg("-o").arg(&name);
+        invoke(
+            cmd,
+            &compiler.program,
+            &format!("compiling {}", unit.path.display()),
+        )
+        .map_err(|message| BuildFailure {
+            message,
+            origin: unit.foreign,
+        })?;
+        let object = dir.join(&name);
+        target_object::inspect(&object, abi, false)?;
+        object_bytes += fs::metadata(object).map_err(|e| e.to_string())?.len();
+        objects.push(name);
+    }
+    let c_compile_ms = super::super::ms(begin.elapsed());
+    let link = Instant::now();
+    let mut cmd = command(target, &tools.linker, dir);
+    cmd.args(&tools.ldflags).args(&tools.startup).args(&objects);
+    for path in &flags.library_dirs {
+        cmd.arg("-L").arg(tool_path(path).as_ref());
+    }
+    // Do not use the host's DLL search, startup objects, or default libraries.
+    for lib in &source.links {
+        let mode = match lib.kind {
+            LinkKind::Static => "-Wl,-Bstatic",
+            LinkKind::Dynamic => "-Wl,-Bdynamic",
+        };
+        cmd.arg(mode).arg(format!("-l{}", lib.name));
+    }
+    if !source.links.is_empty() {
+        cmd.arg("-Wl,-Bdynamic");
+    }
+    for lib in &tools.libraries {
+        cmd.arg(format!("-l{lib}"));
+    }
+    cmd.args(["-o", BINARY]);
+    invoke(cmd, &tools.linker.program, "linking external target")?;
+    let binary = dir.join(BINARY);
+    target_object::inspect(&binary, abi, true)?;
+    let link_ms = super::super::ms(link.elapsed());
+    let publish = Instant::now();
+    let output_bytes = fs::metadata(&binary).map_err(|e| e.to_string())?.len();
+    publish_sources(dir, output, &generated)?;
+    publish_file(&binary, output)?;
+    for (selected, steps, phase) in [
+        (options.package_target, &target.package, "packaging"),
+        (options.deploy, &target.deploy, "deployment"),
+    ] {
+        if selected {
+            for step in steps {
+                let cmd = target.step_command(step, tool_path(output).as_ref())?;
+                invoke(cmd, &step.program, phase)?;
+            }
+        }
+    }
+    Ok(Built {
+        c_compile_ms,
+        c_compile_invocations: units.len(),
+        object_write_ms: 0.0,
+        link_ms,
+        publish_ms: super::super::ms(publish.elapsed()),
+        output_bytes,
+        debug_artifact_bytes: 0,
+        link_map_bytes: 0,
+        object_bytes,
+        source_bytes,
+        toolchain: "external",
+        linker: tools.linker.program.clone(),
+        c_cache_hits: 0,
+    })
+}

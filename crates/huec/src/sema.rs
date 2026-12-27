@@ -1049,9 +1049,15 @@ fn lookup_type(
             ));
             return Some(TypeDependency::CAlias(Type::Error));
         }
-        let ty = if let ast::TypeKind::COpaque { tag, header } = &target.kind {
+        let ty = if let ast::TypeKind::COpaque {
+            tag,
+            header,
+            is_union,
+        } = &target.kind
+        {
             Type::COpaque {
                 tag: tag.clone(),
+                is_union: *is_union,
                 header: header.clone(),
                 file: target.span.file,
             }
@@ -1837,9 +1843,19 @@ fn type_in_context(
             adts::tuple_type(fields, ty.span, errors)
         }
         A::Error => Type::Error,
-        A::COpaque { tag, header } => {
-            opaque_c_type(tag, header, ty.span.file, behind_pointer, ty.span, errors)
-        }
+        A::COpaque {
+            tag,
+            header,
+            is_union,
+        } => opaque_c_type(
+            tag,
+            *is_union,
+            header,
+            ty.span.file,
+            behind_pointer,
+            ty.span,
+            errors,
+        ),
         A::Named(path) => {
             if let [name] = path.as_slice() {
                 let builtin = crate::traits::canonical_name(name);
@@ -1865,9 +1881,20 @@ fn type_in_context(
                 }
             }
             match lookup(path, errors) {
-                Some(TypeDependency::CAlias(Type::COpaque { tag, header, file })) => {
-                    opaque_c_type(&tag, &header, file, behind_pointer, ty.span, errors)
-                }
+                Some(TypeDependency::CAlias(Type::COpaque {
+                    tag,
+                    header,
+                    file,
+                    is_union,
+                })) => opaque_c_type(
+                    &tag,
+                    is_union,
+                    &header,
+                    file,
+                    behind_pointer,
+                    ty.span,
+                    errors,
+                ),
                 Some(TypeDependency::Record(Type::Record(record)))
                     if !record.type_args.is_empty() =>
                 {
@@ -2283,6 +2310,7 @@ fn type_in_context(
 
 fn opaque_c_type(
     tag: &str,
+    is_union: bool,
     header: &std::sync::Arc<std::path::PathBuf>,
     file: usize,
     behind_pointer: bool,
@@ -2292,6 +2320,7 @@ fn opaque_c_type(
     if behind_pointer {
         Type::COpaque {
             tag: tag.into(),
+            is_union,
             header: header.clone(),
             file,
         }
@@ -3981,11 +4010,14 @@ impl<'a> Lower<'a> {
         if let (Type::RawPtr { inner: a, .. }, Type::RawPtr { inner: b, .. }) =
             (&value.ty, expected)
             && let (
-                Type::COpaque { tag, header, file },
+                Type::COpaque {
+                    tag, header, file, ..
+                },
                 Type::COpaque {
                     tag: other,
                     header: expected_header,
                     file: expected_file,
+                    ..
                 },
             ) = (a.as_ref(), b.as_ref())
             && tag == other

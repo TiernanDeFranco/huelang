@@ -35,6 +35,9 @@ mod c_cache;
 #[path = "firmware.rs"]
 mod firmware;
 
+#[path = "external.rs"]
+mod external;
+
 #[cfg(windows)]
 #[path = "windows_link.rs"]
 mod windows_link;
@@ -59,6 +62,11 @@ impl Backend {
 pub(super) struct Options {
     pub huelibs: huelib_consumer::Dependencies,
     pub backend: Backend,
+    pub external: Option<super::toolchain::Target>,
+    pub package_target: bool,
+    pub deploy: bool,
+    pub emit_header: bool,
+    bridge: Option<String>,
     pub firmware: Option<FirmwareTarget>,
     pub ape: bool,
     pub install_ape: bool,
@@ -163,7 +171,12 @@ fn audit_trust(check: &mut Check, options: &Options) -> (Vec<(String, Span)>, Ve
         }
         interfaces.push(json!({"name": name, "location": check.sources.location(function.span)}));
     }
-    let trusted_sites = trusted_sites(check, &active, options.deny_trusted_c);
+    let mut trusted_sites = trusted_sites(check, &active, options.deny_trusted_c);
+    if let Some(ext) = &options.external
+        && ext.has_native_inputs()
+    {
+        trusted_sites.push((format!("target::{}", ext.name), Span::default()));
+    }
     if options.deny_trusted_c {
         for (module, span) in &trusted_sites {
             if !options.allow_trusted_c.contains(module) {
@@ -264,6 +277,12 @@ pub(super) fn run(
                 .collect::<Vec<_>>()
         });
         let (mut trusted_sites, mut interfaces) = audit_trust(&mut check, &options);
+        if options.emit_header && check.diagnostics.is_empty() {
+            match native::c_bridge_header(&check) {
+                Ok(header) => options.bridge = Some(header),
+                Err(error) => check.diagnostics.push(error),
+            }
+        }
         let alternate = alternate.map(|other| {
             for (module, span) in other.sites {
                 if !trusted_sites.iter().any(|(existing, location)| {
@@ -295,41 +314,57 @@ pub(super) fn run(
             .flat_map(|module| module.headers.iter().cloned())
             .collect();
         let start = Instant::now();
-        let generated =
-            check
-                .diagnostics
-                .is_empty()
-                .then(|| match (options.backend, options.library) {
-                    (Backend::C, false) if options.ape => emit_ape(&check, &options)
-                        .and_then(|source| {
-                            ape::combine(source, alternate, check.project.source_os, entry)
+        let generated = check.diagnostics.is_empty().then(|| {
+            match (options.backend, options.library) {
+                (Backend::C, false) if options.external.is_some() => {
+                    let target = options.external.as_ref().unwrap();
+                    if let Some(symbol) = &target.vendor_entry {
+                        native::emit_c_archive(&check, options.optimizations).and_then(|source| {
+                            if source.exports.contains(symbol) {
+                                Ok(Generated::C(source))
+                            } else {
+                                Err(Diagnostic::error(
+                                    "HUE-N001",
+                                    format!(
+                                        "vendor entry '{symbol}' must name a Hue ffi export fn"
+                                    ),
+                                    entry,
+                                ))
+                            }
                         })
-                        .map(Generated::C),
-                    (Backend::C, false) => native::emit_c(
-                        &check,
-                        options.jobs.unwrap_or_else(|| {
-                            thread::available_parallelism().map_or(1, usize::from)
-                        }),
-                        options.optimizations,
-                    )
-                    .map(Generated::C),
-                    (Backend::Cranelift, false) => native::emit_cranelift_with_options(
-                        &check,
-                        options.release,
-                        false,
-                        options.optimizations,
-                    )
-                    .map(Generated::Cranelift),
-                    (Backend::C, true) => {
-                        native::emit_c_archive(&check, options.optimizations).map(Generated::C)
+                    } else {
+                        native::emit_c(&check, 1, options.optimizations).map(Generated::C)
                     }
-                    (Backend::Cranelift, true) => native::emit_cranelift_archive(
-                        &check,
-                        options.release,
-                        options.optimizations,
-                    )
-                    .map(Generated::Cranelift),
-                });
+                }
+                (Backend::C, false) if options.ape => emit_ape(&check, &options)
+                    .and_then(|source| {
+                        ape::combine(source, alternate, check.project.source_os, entry)
+                    })
+                    .map(Generated::C),
+                (Backend::C, false) => native::emit_c(
+                    &check,
+                    options
+                        .jobs
+                        .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from)),
+                    options.optimizations,
+                )
+                .map(Generated::C),
+                (Backend::Cranelift, false) => native::emit_cranelift_with_options(
+                    &check,
+                    options.release,
+                    false,
+                    options.optimizations,
+                )
+                .map(Generated::Cranelift),
+                (Backend::C, true) => {
+                    native::emit_c_archive(&check, options.optimizations).map(Generated::C)
+                }
+                (Backend::Cranelift, true) => {
+                    native::emit_cranelift_archive(&check, options.release, options.optimizations)
+                        .map(Generated::Cranelift)
+                }
+            }
+        });
         (
             entry,
             check.sources,
@@ -415,6 +450,18 @@ pub(super) fn run(
                 "c_cache_hits": built.c_cache_hits,
                 "profile": if options.release { "release" } else { "development" },
             });
+            if options.emit_header {
+                phases["header"] = json!(external::output_dir(output).join(external::BRIDGE));
+            }
+            if let Some(ext) = &options.external {
+                phases["target"] = ext.summary();
+                phases["link_driver"] = json!("external");
+                phases["adapters"] = json!(ext.tools.sources.len());
+                phases["checked_objects"] = json!(built.c_compile_invocations + ext.tools.startup.len());
+                phases["generated_dir"] = json!(external::output_dir(output));
+                phases["packaged"] = json!(options.package_target);
+                phases["deployed"] = json!(options.deploy);
+            }
             if options.ape {
                 phases["target"] = json!("ape");
                 phases["hosts"] = json!(["windows", "linux"]);
@@ -465,6 +512,14 @@ pub(super) fn run(
         }
         if ok {
             println!("Built {}", output.display());
+            if options.emit_header {
+                println!(
+                    "Header {}",
+                    external::output_dir(output)
+                        .join(external::BRIDGE)
+                        .display()
+                );
+            }
             if options.optimizations.instrument_trust {
                 println!(
                     "Instrumented {} foreign result postcondition(s) and {} local trust premise(s).",
@@ -991,6 +1046,8 @@ fn clear_run(dir: &Path) -> io::Result<()> {
             "program.com",
             "program.com.dbg",
             "opaque.h",
+            external::BRIDGE,
+            external::ABI,
             "hue_libraries.c",
             "hue_libraries.h",
         ]
@@ -1176,7 +1233,7 @@ fn compile(
     let c_count = source.units.len() + source.foreign_units.len() + source.c_sources.len();
     let object = object.filter(|_| !options.library || source.functions != 0);
     let empty_archive = options.library && c_count == 0 && object.is_none();
-    let toolchain = (!empty_archive)
+    let toolchain = (!empty_archive && options.external.is_none())
         .then(|| Toolchain::select(options, c_count != 0 || object.is_none()))
         .transpose()?;
     if let Some(Linker::Override(path)) = toolchain.as_ref().and_then(|tools| tools.linker.as_ref())
@@ -1252,6 +1309,24 @@ fn compile(
         });
     }
     let mut flags = ForeignFlags::resolve(options)?;
+    if let Some(header) = &options.bridge {
+        fs::write(workspace.dir.join(external::BRIDGE), header)
+            .map_err(|error| error.to_string())?;
+        source_bytes += header.len() as u64;
+    }
+    if let Some(ext) = &options.external {
+        return external::compile(
+            ext,
+            options,
+            &output,
+            sources,
+            source,
+            &workspace,
+            &flags,
+            units,
+            source_bytes,
+        );
+    }
     if !options.library {
         flags.binaries = huelib_consumer::LinkInputs::prepare(
             &options.huelibs,
@@ -1407,6 +1482,9 @@ fn compile(
     }
     if let Some(path) = link_map {
         publish_file(&staging_map, &path)?;
+    }
+    if options.emit_header {
+        external::publish_sources(&workspace.dir, &output, &[external::BRIDGE.into()])?;
     }
     flags.binaries.publish()?;
     publish_file(&binary, &output)?;

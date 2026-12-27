@@ -1094,6 +1094,7 @@ pub enum TypeKind {
     /// Internal type from a C header, not a spelling in Hue source.
     COpaque {
         tag: String,
+        is_union: bool,
         header: std::sync::Arc<std::path::PathBuf>,
     },
     Generic(Vec<String>, Vec<Type>),

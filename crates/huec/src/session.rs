@@ -14,7 +14,7 @@ use crate::{
     resolve::{self, AllocatorSelection, ParseCache, Project, TargetKind},
     sema,
     summaries::{FunctionSummary, Summaries, VerificationStatus},
-    target::FirmwareTarget,
+    target::{ExternalTarget, FirmwareTarget},
     verify,
 };
 
@@ -206,6 +206,7 @@ pub struct Session {
     externs: BTreeMap<String, PathBuf>,
     packages: Option<resolve::PackageGraph>,
     firmware: Option<FirmwareTarget>,
+    external_target: Option<ExternalTarget>,
     c_options: crate::ffi::bindgen::HeaderOptions,
     cache: HashMap<usize, Cached>,
     parsed: ParseCache,
@@ -266,6 +267,29 @@ impl Session {
     pub fn set_firmware_target(&mut self, firmware: Option<FirmwareTarget>) {
         if self.firmware != firmware {
             self.firmware = firmware;
+            self.parsed = ParseCache::default();
+            self.typed = sema::TypeCache::default();
+            self.cache.clear();
+            self.std_snapshot = None;
+        }
+    }
+
+    /// Select a local external toolchain target. The target is part of source
+    /// resolution, ABI checking and cache identity, so changing it clears all
+    /// reusable frontend state before the next check.
+    pub fn set_external_target(&mut self, target: ExternalTarget) {
+        if self.external_target.as_ref() != Some(&target) {
+            self.external_target = Some(target);
+            self.parsed = ParseCache::default();
+            self.typed = sema::TypeCache::default();
+            self.cache.clear();
+            self.std_snapshot = None;
+        }
+    }
+
+    /// Remove a previously selected local external target.
+    pub fn clear_external_target(&mut self) {
+        if self.external_target.take().is_some() {
             self.parsed = ParseCache::default();
             self.typed = sema::TypeCache::default();
             self.cache.clear();
@@ -444,6 +468,7 @@ impl Session {
                 os: self.source_os,
                 c_headers: Some(&self.c_options),
                 firmware: self.firmware,
+                external_target: self.external_target.as_ref(),
             },
         );
         if diagnostics.is_empty()
@@ -1061,8 +1086,19 @@ fn diagnose_native_exports(
             } else {
                 "Foreign callers can supply any ABI-valid arguments."
             }
-        } else if !summary.independently_verified() {
-            "The exported body and its reached calls need independent verification."
+        } else if !summary.independently_verified()
+            && !(contract_library.is_none()
+                && !trusted
+                && summary.assumes_foreign_contracts
+                && crate::FunctionSummary {
+                    assumes_foreign_contracts: false,
+                    ..*summary
+                }
+                .independently_verified())
+        {
+            // Executable adapters may call reviewed native code. This only
+            // relaxes admission, never the summary consumed by other proofs.
+            "The exported body must verify. Only ordinary executable exports may depend on reviewed foreign contracts."
         } else if signature.allocation != crate::syntax::AllocationEffect::Free
             || summary.effects.may_deallocate
         {
@@ -1097,7 +1133,7 @@ fn diagnose_native_exports(
             signature.declaration,
         );
         error.reason.push(reason.into());
-        error.help.push("Handle invalid inputs inside the export and keep its reachable work independent of mutable global storage, foreign trust, and allocator state.".into());
+        error.help.push("Handle invalid inputs inside the export and keep its reachable work independent of mutable global storage and allocator state.".into());
         if contract_library.is_none()
             && !signature.requires.is_empty()
             && crate::huelib::producer_contracts::allows_preconditions(signature)

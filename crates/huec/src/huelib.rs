@@ -500,6 +500,7 @@ fn public_functions(header: &str) -> Result<BTreeSet<&str>, String> {
         if line.starts_with(['#', '/'])
             || line.starts_with("_Static_assert")
             || line.starts_with("static_assert")
+            || line.starts_with("HUE_STATIC_ASSERT(")
             || !line.ends_with(");")
         {
             continue;

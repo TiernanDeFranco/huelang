@@ -273,6 +273,9 @@ impl Project {
         path: &[String],
     ) -> Result<(usize, usize), String> {
         let head = path.first().ok_or_else(|| "empty module path".to_owned())?;
+        if let Some(&root) = self.custom_roots.get(head) {
+            return Ok((root, 1));
+        }
         match ModuleRoot::from_name(head) {
             Some(ModuleRoot::PkgRoot) => Ok((self.root_namespace(from), 1)),
             Some(ModuleRoot::SelfRoot) => Ok((from, 1)),
@@ -711,6 +714,51 @@ impl Loader<'_> {
         ));
     }
 
+    fn unavailable_standard_capability(
+        &self,
+        from: usize,
+        current: usize,
+        name: &str,
+    ) -> Option<String> {
+        // Standard-library source may load its own helper modules. Enforce
+        // the target capability contract at the application boundary so lazy
+        // discovery does not reject unrelated declarations.
+        if self.project.is_std_module(from) {
+            return None;
+        }
+        let root = self.project.std_root?;
+        if self.project.namespaces.get(&root).copied() != Some(current) {
+            return None;
+        }
+        let capability = match name {
+            "io" | "fs" | "os" | "parallel" | "thread" | "compress" | "window" | "dylib" => {
+                format!("std::{name}")
+            }
+            _ => return None,
+        };
+        let target = self.external_target.as_ref()?;
+        (!target.capabilities.contains(&capability) && !target.capabilities.contains(name))
+            .then_some(capability)
+    }
+
+    fn report_unavailable_standard_capability(
+        &mut self,
+        from: usize,
+        current: usize,
+        name: &str,
+        span: Span,
+    ) -> bool {
+        let Some(capability) = self.unavailable_standard_capability(from, current, name) else {
+            return false;
+        };
+        self.diagnostics.push(Diagnostic::error(
+            "HUE-R008",
+            format!("'{capability}' is unavailable on the selected external target"),
+            span,
+        ));
+        true
+    }
+
     pub(super) fn discover_paths(&mut self) {
         let mut index = self.discovered_paths;
         loop {
@@ -785,6 +833,25 @@ impl Loader<'_> {
         span: Span,
         imports: &mut Vec<usize>,
     ) -> Option<Target> {
+        if let Some(target) = &self.external_target
+            && !self.project.is_std_module(from)
+            && path.first().is_some_and(|name| name == "std")
+            && let Some(capability) = path.get(1).and_then(|name| match name.as_str() {
+                "io" | "fs" | "os" | "parallel" | "thread" | "compress" | "window" | "dylib" => {
+                    Some(format!("std::{name}"))
+                }
+                _ => None,
+            })
+            && !target.capabilities.contains(&capability)
+            && !target.capabilities.contains(path[1].as_str())
+        {
+            self.diagnostics.push(Diagnostic::error(
+                "HUE-R008",
+                format!("'{capability}' is unavailable on the selected external target"),
+                span,
+            ));
+            return None;
+        }
         // A path can enter this routine recursively through module aliases.
         if imports.len() >= 128 {
             return None;
@@ -800,6 +867,9 @@ impl Loader<'_> {
         let mut target = Target::Module(current);
         for (step, name) in path[offset..].iter().enumerate() {
             let first = step == 0 && offset == 0;
+            if self.report_unavailable_standard_capability(from, current, name, span) {
+                return None;
+            }
             let skip = imports.last().copied();
             let binding = self.project.path_binding(current, name, first, skip);
             if !first

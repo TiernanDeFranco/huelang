@@ -1,4 +1,31 @@
 use crate::ffi::CAbi;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+
+/// A local, declarative target supplied by an application or an SDK adapter.
+///
+/// `modules` maps source-level root names such as `platform` to absolute Hue
+/// entry files. The compiler never writes these paths into generated source or
+/// distributes them. `capabilities` is an allow-list for known optional
+/// standard modules. An empty set therefore exposes no optional capabilities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalTarget {
+    pub abi: CAbi,
+    pub capabilities: BTreeSet<String>,
+    pub modules: BTreeMap<String, PathBuf>,
+}
+
+impl ExternalTarget {
+    pub fn new(abi: CAbi) -> Self {
+        Self {
+            abi,
+            capabilities: BTreeSet::new(),
+            modules: BTreeMap::new(),
+        }
+    }
+}
 
 /// A cross-linked firmware recipe. This is independent of the hosted or
 /// freestanding source environment and the build's allocator policy.

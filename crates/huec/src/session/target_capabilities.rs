@@ -16,6 +16,7 @@ use super::Check;
 pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     let ape = result.project.ape;
     let freestanding = result.project.target == TargetKind::Freestanding;
+    let external_target = result.project.external_target.as_ref();
     // Portable packages can mention the interface, even with no native
     // provider on this target. Only an edge to the actual service needs it.
     let window = if ape || freestanding || result.project.source_os != SourceOs::Windows {
@@ -32,6 +33,7 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     };
     if result.functions.len() != result.reports.len()
         || (!ape
+            && external_target.is_none()
             && window.is_none()
             && (!freestanding || !(0..result.project.modules.len()).any(&hosted)))
     {
@@ -64,6 +66,15 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     while let Some(id) = pending.pop_front() {
         let function = &result.functions[id];
         let entry = &result.project.functions[id];
+        if let Some(capability) = unavailable_external_capability(result, entry.module) {
+            return Some(diagnose(
+                result,
+                &parents,
+                id,
+                function.signature.declaration,
+                format!("'{capability}' is unavailable on the selected external target"),
+            ));
+        }
         if Some(entry.module) == window && function.signature.foreign.is_some() {
             let mut diagnostic = diagnose(
                 result,
@@ -186,6 +197,21 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
         span,
         format!("Cannot prove hosted filesystem or dynamic loader code is unreachable: {reason}"),
     ))
+}
+
+fn unavailable_external_capability(result: &Check, module: usize) -> Option<String> {
+    let target = result.project.external_target.as_ref()?;
+    let name = result.project.qualified_module(module);
+    let capability = match name.as_str() {
+        "std::io" | "std::fs" | "std::os" | "std::parallel" | "std::thread" | "std::compress"
+        | "std::window" | "std::dylib" => name,
+        _ => return None,
+    };
+    let short = capability
+        .strip_prefix("std::")
+        .unwrap_or(capability.as_str());
+    (!target.capabilities.contains(&capability) && !target.capabilities.contains(short))
+        .then_some(capability.to_owned())
 }
 
 pub(super) fn ape_project_c_import(result: &Check, id: usize) -> bool {

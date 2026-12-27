@@ -30,6 +30,8 @@ mod package;
 mod schedule;
 #[path = "driver/size.rs"]
 mod size;
+#[path = "driver/toolchain.rs"]
+mod toolchain;
 
 const USAGE: &str = "Hue compiler
 Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
@@ -72,6 +74,10 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --package NAME               Select a package from an explicit or current project
   --all                        Build every package in dependency order
   --backend c|cranelift        Override the backend (Cranelift on x64 Windows/Linux, C for ape and firmware)
+  --emit-header                Generate a C/C++ bridge header with a host build
+  --target FILE                Select an external C toolchain TOML for one project executable
+  --package-target             Run the selected target's packaging steps after linking
+  --deploy                     Run the selected target's deployment steps after linking
   --install-ape                Allow a missing portable compiler SDK to be downloaded and installed
   --firmware x86_64-qemu      Link a freestanding Multiboot image (C backend; explicit --out)
   --release                    Build with the release profile
@@ -204,6 +210,7 @@ fn run() -> Result<bool, String> {
     let mut proof_cache = None;
     let mut proof_budget = None;
     let mut native = build::Options::default();
+    let mut external_path = None;
     let mut c_clang = None;
     let mut explain_cache = false;
     let mut clean = false;
@@ -219,6 +226,17 @@ fn run() -> Result<bool, String> {
                 break;
             }
             Some("--all") => all = true,
+            Some("--target") => {
+                if external_path.is_some() {
+                    return Err("select one --target FILE".into());
+                }
+                external_path = Some(PathBuf::from(
+                    args.next().ok_or("--target needs a TOML file")?,
+                ));
+            }
+            Some("--emit-header") => native.emit_header = true,
+            Some("--package-target") => native.package_target = true,
+            Some("--deploy") => native.deploy = true,
             Some("--install-ape") => native.install_ape = true,
             Some("--package") => {
                 if selected_package.is_some() {
@@ -393,6 +411,72 @@ fn run() -> Result<bool, String> {
             Some(name) if command == "query" && query.is_none() => query = Some(name.to_owned()),
             _ => return Err("expected one entry file or project directory".into()),
         }
+    }
+    if native.emit_header && (!building || bundle || native.firmware.is_some()) {
+        return Err("--emit-header requires a hosted build".into());
+    }
+    if (native.package_target || native.deploy) && (command != "build" || external_path.is_none()) {
+        return Err("--package-target and --deploy require build --target FILE".into());
+    }
+    if let Some(file) = external_path {
+        if all
+            || bundle
+            || library
+            || native.firmware.is_some()
+            || native.install_ape
+            || matches!(command, "lex" | "parse")
+            || cranelift_ir
+            || selected_backend && native.backend != build::Backend::C
+            || native.cc.is_some()
+            || native.linker.is_some()
+            || native.c_cache
+            || native.debug_artifact.is_some()
+            || native.link_map.is_some()
+            || c_clang.is_some()
+        {
+            return Err("--target requires one C project executable; configure tools in the target, without other backend, cache, debug or linker options".into());
+        }
+        let external = match toolchain::Target::load(&file) {
+            Ok(t) => t,
+            Err(message) => {
+                if json {
+                    println!(
+                        "{}",
+                        json!({"ok":false,"status":"REJECTED","diagnostics":[{"code":"HUE-TARGET001","path":file,"message":message}]})
+                    );
+                } else {
+                    eprintln!("error[HUE-TARGET001]: {}: {message}", file.display());
+                }
+                return Ok(false);
+            }
+        };
+        if command == "run"
+            && (external.os != hue::target::SourceOs::default()
+                || external.os == hue::target::SourceOs::Other
+                || !cfg!(target_arch = "x86_64"))
+        {
+            return Err("cannot run this external target on the build host; use build".into());
+        }
+        if native.package_target && external.package.is_empty()
+            || native.deploy && external.deploy.is_empty()
+        {
+            return Err(
+                "the selected target has no steps for the requested packaging or deployment action"
+                    .into(),
+            );
+        }
+        native
+            .c_includes
+            .extend(external.tools.includes.iter().map(PathBuf::from));
+        if building {
+            native
+                .c_library_paths
+                .extend(external.tools.library_paths.iter().map(PathBuf::from));
+        }
+        c_clang = external.tools.header_clang.as_ref().map(PathBuf::from);
+        native.external = Some(external);
+        native.emit_header = true;
+        selected_backend = building;
     }
     let library = if library {
         if !matches!(command, "check" | "verify" | "symbols" | "doc" | "lint") {
@@ -615,7 +699,8 @@ fn run() -> Result<bool, String> {
         (Some(path), None) => path,
         (None, None) => return Err("no hue.toml found in this directory or its parents".into()),
     };
-    let project = match package::Project::load(&path, locked) {
+    let source_os = native.external.as_ref().map(|t| t.os).unwrap_or_default();
+    let project = match package::Project::load_for(&path, locked, source_os) {
         Ok(project) => project,
         Err(error) => return Ok(error.report(json)),
     };
@@ -647,6 +732,9 @@ fn run() -> Result<bool, String> {
 
     let available_jobs = || std::thread::available_parallelism().map_or(1, usize::from);
     let Some(project) = project else {
+        if native.external.is_some() {
+            return Err("--target requires a hue.toml project".into());
+        }
         if bundle || native.install_ape {
             return Err("bundle and --install-ape require a hue.toml executable project".into());
         }
@@ -706,6 +794,20 @@ fn run() -> Result<bool, String> {
         Ok(targets) => targets,
         Err(error) => return Ok(error.report(json)),
     };
+    if let Some(ext) = &native.external {
+        let target = &mut targets[0];
+        if target.kind != hue::resolve::PackageKind::Exe
+            || target.build.firmware.is_some()
+            || target.build.ape
+            || target.build.environment == Some(hue::resolve::TargetKind::Freestanding)
+            || !target.build.huelibs.is_empty()
+        {
+            return Err("external targets require a hosted executable without prebuilt host .huelib dependencies".into());
+        }
+        target.packages.target = Some(hue::resolve::TargetKind::Hosted);
+        target.packages.forbid_heap |= !ext.frontend.capabilities.contains("heap");
+        target.build.c_cache = Some(false);
+    }
     if bundle {
         targets[0].select_bundle()?;
     }
@@ -758,15 +860,34 @@ fn run() -> Result<bool, String> {
             }
             if options.output.is_none() {
                 options.package_workspace = true;
-                let (dir, artifact) = if options.library {
-                    (project.output_dir(), format!("lib{}.a", target.name))
+                let (dir, artifact) = if let Some(ext) = &options.external {
+                    let suffix = if ext.frontend.abi == hue::ffi::CAbi::Win64 {
+                        ".exe"
+                    } else {
+                        ""
+                    };
+                    (
+                        project.executable_dir().join(&ext.name),
+                        format!("{}{suffix}", target.name),
+                    )
+                } else if options.library {
+                    (
+                        project.output_dir().to_owned(),
+                        format!("lib{}.a", target.name),
+                    )
                 } else if options.ape {
-                    (project.output_dir(), format!("{}.com", target.name))
+                    (
+                        project.output_dir().to_owned(),
+                        format!("{}.com", target.name),
+                    )
                 } else if options.firmware.is_some() {
-                    (project.output_dir(), format!("{}.bin", target.name))
+                    (
+                        project.output_dir().to_owned(),
+                        format!("{}.bin", target.name),
+                    )
                 } else {
                     (
-                        project.executable_dir(),
+                        project.executable_dir().to_owned(),
                         format!("{}{}", target.name, env::consts::EXE_SUFFIX),
                     )
                 };
@@ -792,6 +913,9 @@ fn run() -> Result<bool, String> {
                 && let Err(error) = other.protect(output)
             {
                 return Ok(error.report(json));
+            }
+            if let Some(ext) = &options.external {
+                ext.protect(output)?;
             }
             if let Err(error) = project.protect(output) {
                 return Ok(error.report(json));
@@ -993,6 +1117,14 @@ impl TargetCommand<'_> {
         options: &mut build::Options,
         cache: Option<&Path>,
     ) -> Result<(), String> {
+        if options.emit_header
+            && (options.ape || options.firmware.is_some() || options.library || options.c_cache)
+        {
+            return Err(
+                "--emit-header requires a hosted executable without the foreign object cache"
+                    .into(),
+            );
+        }
         if options.ape {
             options.validate_ape()?;
             if self.c_clang.is_some() {
@@ -1084,6 +1216,10 @@ fn run_target(
     // Library analysis validates the in-memory header and contract table without
     // invoking a native compiler or publishing any of the producer's artifacts.
     let analyze = |session: &mut Session, edit: Option<String>| {
+        if let Some(ext) = &native.external {
+            session.set_source_os(ext.os);
+            session.set_external_target(ext.frontend.clone());
+        }
         if let Some(graph) = library {
             let mut checked = session.check_native_library_source(graph, edit);
             if checked.diagnostics.is_empty()
@@ -1120,10 +1256,14 @@ fn run_target(
     }
     let mut measurements = Vec::new();
     let c_options = hue::ffi::bindgen::HeaderOptions {
+        contracts: target
+            .map(|t| t.build.c_contracts.clone())
+            .unwrap_or_default(),
         include_dirs: native.c_includes.clone(),
         defines: native.c_defines.clone(),
         release: native.release,
         clang: c_clang.clone(),
+        external: native.external.as_ref().map(toolchain::Target::parser),
     };
     let mut last = None;
     for pass in 1..=repeat {
@@ -1329,7 +1469,10 @@ fn run_target(
         }
     }
     let (mut audit_output, audit_locations) = if audit {
-        let (manifest, locations) = audit::manifest(&result);
+        let (mut manifest, locations) = audit::manifest(&result, native.external.as_ref());
+        if let Some(ext) = &native.external {
+            manifest["target"]["external"] = ext.summary();
+        }
         (Some(manifest), locations)
     } else {
         (None, audit::Locations::default())
@@ -1371,7 +1514,11 @@ fn run_target(
         .summaries
         .iter()
         .any(|summary| summary.assumes_allocation_success);
-    let uses_foreign_trust = result.assumes_foreign_contracts();
+    let uses_foreign_trust = result.assumes_foreign_contracts()
+        || native
+            .external
+            .as_ref()
+            .is_some_and(toolchain::Target::has_native_inputs);
     let uses_local_trust = result.assumes_local_trust();
     let has_unchecked = result.has_unchecked_operations();
     let status = if !ok {
@@ -1485,6 +1632,9 @@ fn run_target(
         response["configuration"] = json!({"target":target,"allocator":allocator,"c_abi":result.project.c_abi,"c_build":result.project.c_build,"links":links,"assets":assets});
         if library.is_some() {
             response["configuration"]["native_library"] = json!(true);
+        }
+        if let Some(ext) = &native.external {
+            response["configuration"]["build_target"] = ext.summary();
         }
         if result.project.ape {
             response["configuration"]["build_target"] = json!("ape");

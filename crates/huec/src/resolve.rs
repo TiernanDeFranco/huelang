@@ -12,7 +12,7 @@ use crate::syntax::{
     self, Attribute, Directive, ExprKind, Function, FunctionKind, ImplDecl, InherentImplDecl, Item,
     ItemKind, MacroDecl, Module, ProceduralMacro, TraitDecl, Visibility,
 };
-use crate::target::SourceOs;
+use crate::target::{ExternalTarget, SourceOs};
 use crate::traits;
 
 mod adt_impls;
@@ -185,6 +185,8 @@ pub struct Project {
     pub expansions: Vec<ExpansionRecord>,
     pub target: TargetKind,
     pub c_abi: CAbi,
+    /// Local external target selected by the embedding build driver.
+    pub external_target: Option<ExternalTarget>,
     /// APE uses the Cosmopolitan x86-64 SysV data model even on Windows.
     pub ape: bool,
     pub(crate) firmware: Option<crate::target::FirmwareTarget>,
@@ -205,6 +207,8 @@ pub struct Project {
     pub(crate) module_allocators: BTreeMap<usize, AllocatorSelection>,
     pub assets: BTreeMap<String, Asset>,
     pub std_root: Option<usize>,
+    /// Source roots supplied by an external target, keyed by source-level name.
+    pub(crate) custom_roots: BTreeMap<String, usize>,
     extern_packages: BTreeMap<String, usize>,
     namespaces: BTreeMap<usize, usize>,
     package_names: BTreeMap<usize, String>,
@@ -1198,6 +1202,7 @@ pub(crate) struct LoadOptions<'a> {
     pub os: SourceOs,
     pub c_headers: Option<&'a HeaderOptions>,
     pub firmware: Option<crate::target::FirmwareTarget>,
+    pub external_target: Option<&'a ExternalTarget>,
 }
 
 pub(crate) fn load_cached_with_externs(
@@ -1221,6 +1226,10 @@ pub(crate) fn load_cached_with_externs(
             .or(ape.then_some(TargetKind::Hosted))
     });
     let mut loader = Loader {
+        header_dirs: options
+            .c_headers
+            .map(|h| h.include_dirs.clone())
+            .unwrap_or_default(),
         project: Project {
             source_os: if firmware.is_some() || manifest_target == Some(TargetKind::Freestanding) {
                 SourceOs::Other
@@ -1231,9 +1240,12 @@ pub(crate) fn load_cached_with_externs(
             target: manifest_target.unwrap_or_default(),
             c_abi: if ape {
                 CAbi::Sysv64
+            } else if let Some(target) = options.external_target {
+                target.abi
             } else {
                 firmware.map_or_else(CAbi::default, |target| target.c_abi())
             },
+            external_target: options.external_target.cloned(),
             ape,
             firmware,
             ..Project::default()
@@ -1242,6 +1254,7 @@ pub(crate) fn load_cached_with_externs(
         files: HashMap::new(),
         sources,
         cache,
+        external_target: options.external_target.cloned(),
         target_directive: None,
         manifest_target,
         impls: Vec::new(),
@@ -1262,6 +1275,31 @@ pub(crate) fn load_cached_with_externs(
         package_dirs: packages.map(|graph| &graph.package_dirs),
         disk_collisions: std::collections::BTreeSet::new(),
     };
+    if let Some(target) = options.external_target
+        && let Some(firmware) = firmware
+        && target.abi != firmware.c_abi()
+    {
+        loader.diagnostics.push(Diagnostic::error(
+            "HUE-R008",
+            format!(
+                "external target requires {}, but firmware target '{}' requires {}",
+                target.abi.name(),
+                firmware.name(),
+                firmware.c_abi().name(),
+            ),
+            Span::default(),
+        ));
+    }
+    if let Some(target) = options.external_target
+        && ape
+        && target.abi != CAbi::Sysv64
+    {
+        loader.diagnostics.push(Diagnostic::error(
+            "HUE-R008",
+            "external target requires a non-SysV ABI incompatible with target 'ape'",
+            Span::default(),
+        ));
+    }
     let entry_start = Instant::now();
     let entry = entry_path(path);
     loader.project.load_time += entry_start.elapsed();
@@ -1276,6 +1314,7 @@ pub(crate) fn load_cached_with_externs(
             });
             let module = loader.mount_package("pkg".into(), path, source_root);
             loader.read_module(module, None);
+            loader.mount_external_targets(options.external_target, module);
             if ape && (firmware.is_some() || manifest_target != Some(TargetKind::Hosted)) {
                 loader.diagnostics.push(Diagnostic::error(
                     "HUE-R008",
@@ -1293,7 +1332,11 @@ pub(crate) fn load_cached_with_externs(
                 loader.load_external_packages(externs);
             }
             loader.discover_paths();
-            if !ape && loader.diagnostics.is_empty() && !loader.project.c_modules.is_empty() {
+            if !ape
+                && loader.diagnostics.is_empty()
+                && (!loader.project.c_modules.is_empty()
+                    || options.c_headers.is_some_and(|h| !h.contracts.is_empty()))
+            {
                 let headers = Instant::now();
                 headers::load(
                     &mut loader,
@@ -1475,11 +1518,13 @@ fn standard_override_entry(path: &Path) -> Result<PathBuf, String> {
 }
 
 struct Loader<'a> {
+    header_dirs: Vec<PathBuf>,
     project: Project,
     diagnostics: Vec<Diagnostic>,
     files: HashMap<FileIdentity, usize>,
     sources: &'a mut Sources,
     cache: Option<&'a mut ParseCache>,
+    external_target: Option<ExternalTarget>,
     target_directive: Option<Span>,
     manifest_target: Option<TargetKind>,
     impls: Vec<(usize, Span, Visibility, ImplDecl)>,
@@ -1500,6 +1545,54 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
+    fn mount_external_targets(&mut self, target: Option<&ExternalTarget>, _root: usize) {
+        let Some(target) = target else { return };
+        for (name, path) in &target.modules {
+            let (tokens, errors) = syntax::lex(0, name);
+            let valid_identifier = tokens.len() == 2
+                && tokens[0].kind == syntax::TokenKind::Ident
+                && tokens[0].span == Span::new(0, 0, name.len())
+                && errors.is_empty();
+            if !valid_identifier
+                || matches!(name.as_str(), "pkg" | "self" | "super" | "std" | "dep")
+                || self.project.custom_roots.contains_key(name)
+            {
+                let span = self.empty_file_span(path);
+                self.diagnostics.push(Diagnostic::error(
+                    "HUE-R008",
+                    format!("external target root '{name}' is not a valid or unique source name"),
+                    span,
+                ));
+                continue;
+            }
+            if !path.is_absolute() || path.extension().is_none_or(|ext| ext != "hue") {
+                let span = self.empty_file_span(path);
+                self.diagnostics.push(Diagnostic::error(
+                    "HUE-R008",
+                    format!("external target module '{name}' must be an absolute .hue entry file"),
+                    span,
+                ));
+                continue;
+            }
+            if !path.is_file() {
+                let span = self.empty_file_span(path);
+                self.diagnostics.push(Diagnostic::error(
+                    "HUE-R008",
+                    format!(
+                        "external target module '{name}' does not exist: {}",
+                        path.display()
+                    ),
+                    span,
+                ));
+                continue;
+            }
+            let directory = path.parent().unwrap_or_else(|| Path::new("."));
+            let root = self.mount_package(name.clone(), path.clone(), directory);
+            self.project.custom_roots.insert(name.clone(), root);
+            self.read_module(root, None);
+        }
+    }
+
     fn load_external_packages(&mut self, externs: &BTreeMap<String, PathBuf>) {
         for (name, path) in externs {
             let (tokens, errors) = syntax::lex(0, name);
@@ -2397,7 +2490,18 @@ impl Loader<'_> {
             .path
             .parent()
             .unwrap_or(Path::new("."));
-        let path = directory.join(requested);
+        let mut path = directory.join(requested);
+        if extension == Some("h")
+            && requested.is_relative()
+            && !path.is_file()
+            && let Some(found) = self
+                .header_dirs
+                .iter()
+                .map(|dir| dir.join(requested))
+                .find(|file| file.is_file())
+        {
+            path = found;
+        }
         let canonical = match path.canonicalize() {
             Ok(canonical) if canonical.is_file() => canonical,
             _ => {
@@ -2550,6 +2654,20 @@ impl Loader<'_> {
                     }
                 };
                 self.project.c_abi_selection = Some(span);
+                if let Some(target) = &self.external_target
+                    && abi != target.abi
+                {
+                    self.diagnostics.push(Diagnostic::error(
+                        "HUE-R008",
+                        format!(
+                            "'#c_abi' selects {}, but external target requires {}",
+                            abi.name(),
+                            target.abi.name(),
+                        ),
+                        argument.span,
+                    ));
+                    return;
+                }
                 if self.project.ape && abi != CAbi::Sysv64 {
                     self.diagnostics.push(Diagnostic::error(
                         "HUE-R008",
@@ -3391,6 +3509,7 @@ mod tests {
                 "bridge.hue",
                 "bridge/main.hue",
                 "engine/lib.hue",
+                "platform_impl.hue",
             ] {
                 let _ = fs::remove_file(self.0.join(file));
             }
@@ -3822,6 +3941,69 @@ mod tests {
         assert_eq!(
             project.lookup_standard(child, &["Path".into()]),
             Some(StandardItem::Opaque)
+        );
+    }
+
+    #[test]
+    fn external_target_mounts_platform_root_and_selects_its_abi() {
+        let fixture = Fixture::new();
+        fixture.write(
+            "main.hue",
+            "use platform::value; fn main() -> i32 { value() }",
+        );
+        fixture.write("platform_impl.hue", "pub fn value() -> i32 { 7 }");
+        let mut target = crate::target::ExternalTarget::new(CAbi::Sysv64);
+        target
+            .modules
+            .insert("platform".into(), fixture.0.join("platform_impl.hue"));
+        let mut session = crate::Session::default();
+        session.set_external_target(target);
+        let checked = session.check(&fixture.0.join("main.hue"), Default::default());
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        assert_eq!(checked.project.c_abi, CAbi::Sysv64);
+        assert!(checked.project.custom_roots.contains_key("platform"));
+        assert!(
+            checked
+                .project
+                .functions
+                .iter()
+                .any(|function| function.function.name == "value")
+        );
+    }
+
+    #[test]
+    fn external_target_rejects_unlisted_optional_standard_capability() {
+        let fixture = Fixture::new();
+        fixture.write("main.hue", "use std::io::read_u8;");
+        let target = crate::target::ExternalTarget::new(CAbi::default());
+        let mut session = crate::Session::default();
+        session.set_external_target(target);
+        let checked = session.check(&fixture.0.join("main.hue"), Default::default());
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|error| { error.code == "HUE-R008" && error.message.contains("std::io") }),
+            "{:?}",
+            checked.diagnostics
+        );
+    }
+
+    #[test]
+    fn external_target_rejects_missing_capability_through_std_alias() {
+        let fixture = Fixture::new();
+        fixture.write("main.hue", "use std as sdk; use sdk::io::read_u8;");
+        let target = crate::target::ExternalTarget::new(CAbi::default());
+        let mut session = crate::Session::default();
+        session.set_external_target(target);
+        let checked = session.check(&fixture.0.join("main.hue"), Default::default());
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|error| { error.code == "HUE-R008" && error.message.contains("std::io") }),
+            "{:?}",
+            checked.diagnostics
         );
     }
 

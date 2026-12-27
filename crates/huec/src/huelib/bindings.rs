@@ -64,6 +64,13 @@ pub(super) fn parse_header(header: &str) -> Result<Vec<Function>, String> {
         .strip_prefix(PREAMBLE)
         .ok_or("expected a Hue-generated C11 interface")?;
     let body = super::contracts::skip_annotations(body);
+    let body = if let Some(wrapped) = body.strip_prefix(crate::native::CXX_OPEN) {
+        wrapped
+            .strip_suffix(crate::native::CXX_CLOSE)
+            .ok_or("incomplete C++ linkage guard in .huelib header")?
+    } else {
+        body
+    };
     if names.len() > MAX_FUNCTIONS {
         return Err("too many exported functions".into());
     }
