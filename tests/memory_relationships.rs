@@ -6,6 +6,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
     time::UNIX_EPOCH,
 };
 
@@ -54,9 +55,16 @@ const ARENA: &str = include_str!("../examples/memory_relationships/arena.hue");
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let nonce = UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let path =
-            env::temp_dir().join(format!("hue-relationships-{}-{nonce}", std::process::id()));
+        Self::at(UNIX_EPOCH.elapsed().unwrap().as_nanos())
+    }
+
+    fn at(nonce: u128) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!(
+            "hue-relationships-{}-{nonce}-{id}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -65,6 +73,16 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn fixtures_created_in_one_clock_tick_are_independent() {
+    let tick = UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let first = Scratch::at(tick);
+    let second = Scratch::at(tick);
+    assert_ne!(first.0, second.0);
+    drop(first);
+    assert!(second.0.is_dir());
 }
 
 fn example(name: &str) -> PathBuf {
