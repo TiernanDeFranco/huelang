@@ -17,6 +17,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | A/B · Buffer methods | `04fc0d3`, `214ceea` | [Record field contracts](CONTRACTS.md#initialized-record-fields) preserve old rows through generic calls. [Mixed workload](../tests/fixtures/std_stress_dense_mixed.hue) covers all 4,096 four-step removal schedules on eight slots. |
 | B · Component store | `20f7d78` | [Swap removal](../examples/component_store/) and invalid mappings for a two-entity model with one tracked sparse entry. No quantified sparse-map theorem. |
 | B · Paired columns | `ee502ea` | [Two initialized buffers](../examples/paired_store/), independent write limits, conditional last-row copies and a verified remap of one sparse coordinate. |
+| B · Generational lookup | `a3a6ad3` | [Sparse store](../examples/sparse_store/) with eight sparse entries, four live rows, checked matching in both directions and swap removal. [Model and fault tests](STANDARD_LIBRARY.md#fast-paths-and-their-tests). |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | Storage | `b441d70` | Prove handle ranges in arena, pool and scratch storage. On the manual storage example, five release Cranelift bodies had 9 fewer conditional branches combined. Generation and occupancy checks remain. |
 | D · Hosted CLI | `85ca882` | [Manifest parsing and reporting](../examples/systems_cli/) exercised on both backends including invalid and oversize files. |
@@ -40,6 +41,52 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Generational sparse storage · 2026-12-27
+
+* `a3a6ad3` adds allocation-free [lookup](../std/src/collections/sparse.hue).
+  Its 19 independent obligations cover a successful row and inverse
+  coordinate. The [caller rule](CONTRACTS.md#successful-lookups) applies
+  only after proving presence. Changed keys, sibling columns, offset
+  slices, copied options, truncation, refills and alias writes have
+  separate [regressions](../tests/lookup_witness.rs). Replacing the
+  generation guard with a trusted comparison makes all four guarantees
+  conditional and invalidates the previously verified caller.
+* The [generic implementation](../examples/sparse_store/ops.hue)
+  proves 29 obligations for insert, 17 for read and 56 for removal.
+  Keep the checked append syntax and compute the old row before the
+  pair. Equal entry lengths support the same checked addition or
+  subtraction on each column. The proof distinguishes opposite signs
+  and operand order. In the moving case, reject a duplicate last slot
+  before writing. Establish the moved key, repaired sparse entry and
+  cleared victim. The issuer is responsible for fresh generations.
+  This proves local relationships, without a global completeness or
+  uniqueness theorem for arbitrary stores.
+* Windows x86-64 default locked suite passed 1,027 with 106 ignored.
+  All 267 tests in 24 suites passed with their opt-in cases enabled.
+  Counts overlap. The [matrix](../tests/std_stress.rs) ran 48 dev and release builds
+  across C and Cranelift. All exited zero. Each release backend also ran
+  eight passing controls and detected eight faults. The new models
+  cover 8,400 lookup inputs and 1,024 removal and reuse transitions
+  per run. Forcing generation zero gave exit 21. Clearing the last
+  inverse entry on the last transition gave exit 22.
+* Windows C produced 61,440 and 11,264 byte store executables in dev and
+  release. Cranelift produced 60,416 and 14,336 bytes. Linux x86-64
+  via Zig C, the [target file](../examples/inline_buffer/linux-x64.toml)
+  and Ubuntu 24.04 under WSL executed both store builds (40,128 and
+  22,408 bytes) and both profiles of both models. All exited zero.
+  The two Linux release faults also returned 21 and 22. No Linux
+  Cranelift or macOS execution for these examples. The freestanding
+  documentation example was checked only.
+* All 18 [audit replays](#audit-inventory) passed. Std documentation
+  tests gave 30 verified, five expected failures and three conditional.
+  Rust formatting and Hue lint checks passed. Clippy completed with
+  the same 374 warnings across 155 groups. Editor grammar, token and
+  color checks passed, including 689 keyword occurrences in 47 std files.
+  The [native measurements](../benchmarks/systems/REPORT.md#sparse-lookup-and-removal)
+  show identical code with and without the four lookup guarantees.
+  Erasing the two method contracts and ten assertions in the store
+  control also left the generated code unchanged.
 
 ### Paired initialized columns · 2026-12-27
 
@@ -345,6 +392,7 @@ a call and a module separately. Obligations inherit the function's status.
 | examples/generic_buffer | 5 | 0 | 0 | 34 | 0 |
 | examples/inline_buffer | 7 | 0 | 0 | 146 | 0 |
 | examples/paired_store | 6 | 0 | 0 | 151 | 0 |
+| examples/sparse_store | 7 | 0 | 0 | 238 | 0 |
 | examples/record_invariants | 4 | 0 | 0 | 15 | 0 |
 | examples/component_store | 3 | 0 | 0 | 50 | 0 |
 | examples/manual_storage | 21 | 0 | 0 | 173 | 0 |
@@ -352,14 +400,15 @@ a call and a module separately. Obligations inherit the function's status.
 | examples/foreign_index | 1 | 2 | 3 | 3 | 8 |
 | examples/systems_cli | 12 | 9 | 14 | 140 | 58 |
 | examples/window_events | 3 | 5 | 11 | 0 | 9 |
-| std/src/lib.hue | 226 | 80 | 101 | 1054 | 130 |
+| std/src/lib.hue | 227 | 80 | 101 | 1073 | 130 |
+| tests/fixtures/std_stress_sparse.hue | 8 | 0 | 0 | 39 | 0 |
 | tests/fixtures/std_stress_dense.hue | 6 | 0 | 0 | 116 | 0 |
 | tests/fixtures/std_stress_dense_mixed.hue | 5 | 0 | 0 | 100 | 0 |
 | tests/fixtures/std_stress_elements.hue | 12 | 0 | 0 | 169 | 0 |
 | tests/fixtures/std_stress_ffi.hue | 7 | 6 | 5 | 20 | 70 |
 | benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
-All sixteen audits passed `--deny-unchecked` and baseline replay, with
+All eighteen audits passed `--deny-unchecked` and baseline replay, with
 zero inactive trust sites, unchecked reads, missing contracts and explicit
 terminating checks. The std sites comprise 74 foreign contracts, 16 C sources
 and 11 trusted C sites. Ordinary error branches are outside that count. None
@@ -372,9 +421,10 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Extend the [paired store](../examples/paired_store/) beyond one
-   sparse entry. Prove identity for a full sparse map, including moved
-   entities, duplicates and generation checks. Preserve independent array
+2. Extend the [sparse store](../examples/sparse_store/) from local
+   lookup and repair proofs to a checked relationship for every live
+   row. Prove an unrelated key survives removal and that flagged slots
+   cannot be reused with a stale generation. Preserve independent array
    coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
    Current induction forgets element facts for the entire backing array.

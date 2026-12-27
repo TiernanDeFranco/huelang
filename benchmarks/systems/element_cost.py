@@ -20,6 +20,11 @@ HELPERS = {
     ],
     "dense": [("collections::buffer", "swap_remove")],
     "paired": [("collections::buffer", "swap_remove")],
+    "sparse": [("collections::sparse", "lookup")],
+    "sparse_store": [
+        ("collections::sparse", "lookup"),
+        ("collections::buffer", "swap_remove"),
+    ],
 }
 
 
@@ -47,12 +52,42 @@ def paired_sources():
     return {"bounds": model + scalar + control, "record": model + ops + main}
 
 
+def sparse_store_sources():
+    """Keep all dynamic decisions, standard contracts and comparisons fixed."""
+    folder = ROOT / "examples" / "sparse_store"
+    original = "use std::collections::buffer::swap_remove;\nuse std::collections::sparse::{Key, lookup};\n"
+    for name in ("model", "ops", "main"):
+        module = (folder / f"{name}.hue").read_text(encoding="utf-8")
+        original += re.sub(r"^use [^\n]*\n", "", module, flags=re.M)
+    control, assertions = re.subn(r"^ +#assert\[.*\];\n", "", original, flags=re.M)
+    control, clauses = re.subn(r"\n        ens: \[.*?\]\n    \{", "\n    {", control, flags=re.S)
+    if (assertions, clauses) != (10, 2) or "#assert" in control or "ens:" in control:
+        raise ValueError("Inspect sparse store control")
+    return {"bounds": control, "record": original}
+
+
 def sources_for(case):
     """Inline the same stock definitions into each copy of the native test."""
     if case == "paired":
         return paired_sources()
+    if case == "sparse_store":
+        return sparse_store_sources()
     path = ROOT / f"tests/fixtures/std_stress_{case}.hue"
     original = path.read_text(encoding="utf-8")
+    if case == "sparse":
+        # Keep both input guards and both key comparisons in the control.
+        # Strip only the four guarantees available to a successful caller.
+        helper = (ROOT / "std/src/collections/sparse.hue").read_text(encoding="utf-8")
+        helper = re.sub(r"^//[^\n]*\n", "", helper, flags=re.M)
+        ens = helper.index("\n    ens: [")
+        body = helper.index("\n{", ens)
+        line = "use std::collections::sparse::{Key, lookup};"
+        if original.count(line) != 1 or helper[ens:body].count("result == None ||") != 4:
+            raise ValueError("Inspect sparse lookup control")
+        return {
+            "bounds": original.replace(line, helper[:ens] + helper[body:]),
+            "record": original.replace(line, helper),
+        }
     variants = {"bounds": original, "values": original, "writes": original}
     if case == "dense":
         # Keep all historical control inputs identical. Only the fourth
@@ -100,6 +135,13 @@ def sources_for(case):
 
 def inspect_helpers(ir, case):
     expected = {name for _, name in HELPERS[case]}
+    branches = {"lookup"}
+    calls = {"remove": 1}
+    if case == "sparse_store":
+        expected.update(("insert", "read", "remove"))
+        branches.update(("insert", "read", "remove"))
+        # One lookup per read or remove, plus two swap-removes for the latter.
+        calls.update(read=1, remove=3)
     if case == "dense":
         expected.update(("push", "remove"))
     if case == "paired":
@@ -111,9 +153,10 @@ def inspect_helpers(ir, case):
         name = name.decode("ascii")
         if name in expected:
             counts[name] = counts.get(name, 0) + 1
-            # Each remove invokes the stock swap_remove once.
-            if re.search(rb"\b(brif|trap\w*|call_indirect|malloc|memset)\b", body) or (
-                len(re.findall(rb"\bcall\b", body)) != int(name == "remove")
+            if (
+                (name not in branches and re.search(rb"\bbrif\b", body))
+                or re.search(rb"\b(trap\w*|call_indirect|malloc|memset)\b", body)
+                or len(re.findall(rb"\bcall\b", body)) != calls.get(name, 0)
             ):
                 raise ValueError(f"Inspect additional runtime work in {name}")
     if set(counts) != expected:
@@ -181,7 +224,7 @@ if __name__ == "__main__":
         report = {case: measure(compiler, Path(path), case) for case in HELPERS}
     print(json.dumps({"compiler_sha256": sha256(compiler.read_bytes()).hexdigest(), **report}, indent=2))
     for case, rows in report.items():
-        for label in (("record",) if case == "paired" else ("values", "writes")):
+        for label in (("record",) if case in ("paired", "sparse", "sparse_store") else ("values", "writes")):
             for mode in ("dev", "release"):
                 result = rows[label][mode]
                 if not result["ir_matches_bounds"] or not all(

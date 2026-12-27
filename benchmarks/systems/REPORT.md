@@ -340,6 +340,67 @@ times are medians of five and sampled memory is a lower bound. The
 machine was busy. Cold verification changed direction across run orders.
 The timing variation precludes a claim about a speedup or regression.
 
+## Sparse lookup and removal
+
+Windows x86-64 at `a3a6ad3`, 2026-12-27. Run [element_cost.py](element_cost.py)
+with a checkout-built CLI and its matching std. [Raw results](sparse-cost.windows-x64.json)
+include source, IR and executable code hashes, all 11 cold and 11 warm
+verification samples per input and every execution status. The checker
+runs with trust and unchecked operations denied. Times are medians in ms.
+Other work on the machine overlapped the tests. Compare code directly
+and treat checking times as observations under load.
+
+* The lookup control inlines the stock source in the 8,400-case test.
+  Remove just its four `ens` clauses. Both versions validate both
+  coordinates and both key fields at run time.
+* The store control combines the three example modules in one file.
+  Keep the stock lookup and swap removal contracts, every ordinary
+  branch and the independent result comparison. Remove the insert and
+  removal postconditions and all ten proof-only assertions across
+  caller and methods.
+
+| Workload | Control clean / warm | With guarantees clean / warm | Warm hits | Dev C / Cranelift code bytes | Release C / Cranelift code bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sparse lookup | 5.785 / 0.046 | 5.885 / 0.061 | 8/8 | 6,774 / 5,878 | 4,710 / 5,798 |
+| Sparse store | 15.150 / 0.104 | 25.593 / 0.165 | 11/11 | 10,294 / 9,238 | 5,302 / 8,454 |
+
+Both pairs had identical Cranelift IR and identical PE `.text` bytes
+within each backend and profile. All 56 builds across the five cases
+in the script exited zero. The dense case still matched the manually
+folded caller. In the separate three-file example, Cranelift IR showed
+four branches in lookup and one option branch in read. Each swap
+removal was branch-free. The lookup, read and removal bodies had no
+traps, indirect calls or allocator calls in either profile. Use
+`hue ir examples/sparse_store --cranelift --release` to inspect.
+
+Replaying [read_cost.py](read_cost.py) on the same compiler produced
+[these 16 executions](sparse-read.windows-x64.json). All exited zero.
+The proven, trusted and unchecked fixed-array loads had different
+audit classifications and identical code within each backend and
+profile. The explicit terminating check added one Cranelift branch
+and one trap. Code identity answers the cost question for these
+specific operations. It gives no throughput estimate for other APIs.
+
+### Compiler comparison for sparse storage
+
+The [matched runs](sparse-summary.json) use the same `23d240d` std
+snapshot and representative project on each compiler. Allocation
+success is an explicit assumption in this workload. Each cold pass
+missed all 304 entries. Each measured warm pass hit all 304. Report
+the median of 11 cold and 10 warm observations per order.
+
+| Compiler | Clean AB / BA ms | Warm AB / BA ms | Sampled checker peak MiB | Dev cold / warm build ms | Startup and run cold / warm ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `ee502ea` | 44.82 / 134.16 | 0.535 / 0.593 | 37.43–38.20 | 1,400.02 / 898.91 | 326.81 / 242.05 |
+| `a3a6ad3` | 60.38 / 65.42 | 0.564 / 0.617 | 37.52–38.48 | 385.91 / 368.87 | 102.39 / 268.70 |
+
+All four Cranelift builds of `examples/native_proofs` emitted a 458-byte
+object and a 54,784-byte executable. Both warm builds reused three proofs.
+All 20 launches exited zero. Build times are single observations. Each
+runtime median includes process startup for five launches. Sampled memory
+is a lower bound. Cold verification changed direction across run orders.
+The variation prevents a conclusion about general compiler speed.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation
