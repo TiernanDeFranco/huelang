@@ -43,6 +43,29 @@ Direct native output supports checked integer and Boolean operations, basic cont
 
 Native timing JSON includes `optimize_ms`, `lower_ms`, `machine_codegen_ms`, `object_ms`, `c_compile_ms`, and `link_ms`. `emit_ms` covers the remaining emitter work, including C source generation when the build uses it. `c_compile_invocations` counts C compile and preprocess launches. The C backend's existing `codegen_ms` field includes its staged compilation work. [Measured phase timings](../benchmarks/CRANELIFT.md)
 
+## Overlapping byte moves
+
+Hosted Cranelift release builds can lower independently verified
+`std::clone::copy_within<u8>` to the platform's `memmove`. Check the larger
+start against the length, and the count against the shorter suffix.
+Reject bad ranges before computing pointers, even when the count is zero.
+Skip empty and identity moves. No alias-separation premise is required.
+
+This is a backend dependency like the compiler's existing memory-copy
+intrinsics. The proof applies to the Hue function. The lowering, ABI and
+platform routine remain part of the trusted implementation. Inspect
+`hue ir PROJECT --cranelift --release` for `%Memmove` inside this specific
+body. Other functions can independently need the same runtime routine.
+
+The [matcher](../crates/huec/src/native/cranelift/range_copy.rs) checks
+the module, specialization, signature and proof status. A pinned digest
+of the reviewed clone module, normalized for CRLF, also prevents a changed
+implementation from silently receiving the old lowering across compiler
+rebuilds. Review any source change before updating that digest. A mismatch,
+other element type, dev profile or same-named user function retains typed
+code. The C backend uses ordinary C optimization. See
+[measurements](../benchmarks/systems/REPORT.md#overlapping-byte-moves).
+
 ## Bounded native backing
 
 C and Cranelift reserve independent aligned data-stack storage for reachable function-local `[T]` bindings. Use `hue check PROJECT --memory --json` to inspect source reservations, including in a freestanding check. [Lifetime, reentry and native rules](DATA_STACKS.md)

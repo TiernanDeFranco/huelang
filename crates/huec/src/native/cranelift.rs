@@ -38,6 +38,7 @@ mod growable;
 mod hash_map;
 mod layout;
 mod owned_string;
+mod range_copy;
 mod shared_prefix;
 #[cfg(test)]
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
@@ -257,6 +258,8 @@ pub(super) fn emit(
             .map_err(|diagnostic| *diagnostic)?
         {
             lower_strict_simd_add(&mut builder, simd, span).map_err(|diagnostic| *diagnostic)?;
+        } else if release && range_copy::eligible(program, function) {
+            range_copy::lower(&mut builder, &module);
         } else {
             body.function(function, &declaration.abi)?;
         }

@@ -267,6 +267,49 @@ fn main() -> i32 {"#,
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 #[test]
+fn native_move_only_replaces_the_stock_release_byte_body() {
+    let mut session = Session::default();
+    let source = include_str!("fixtures/std_stress_ranges.hue");
+    let checked = check(&mut session, source);
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let bodies = |check: &Check, release| {
+        let ir = native::emit_cranelift(check, release, true)
+            .unwrap()
+            .code
+            .ir
+            .unwrap();
+        ir.split("; copy_within (")
+            .skip(1)
+            .map(|rest| rest.split_once("\n}").unwrap().0.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let dev = bodies(&checked, false);
+    let release = bodies(&checked, true);
+    // Both the byte and padded record cases are reachable. The padded
+    // record's typed copy must remain, even in release.
+    assert_eq!((dev.len(), release.len()), (2, 2));
+    assert!(!dev.iter().any(|body| body.contains("%Memmove")));
+    assert_eq!(
+        release
+            .iter()
+            .filter(|body| body.contains("%Memmove"))
+            .count(),
+        1
+    );
+    assert!(release.iter().all(|body| !body.contains("trap")));
+    let user = source.replace(
+        "use std::clone::{copy_slice, copy_within};",
+        "use std::clone::copy_slice; fn copy_within<T: Copy>(items: &mut [T], from: usize, to: usize, count: usize) -> bool { count == 0 }",
+    );
+    let custom = check(&mut session, &user);
+    assert!(custom.diagnostics.is_empty(), "{:#?}", custom.diagnostics);
+    let emitted = bodies(&custom, true);
+    assert!(!emitted.is_empty());
+    assert!(!emitted.iter().any(|body| body.contains("%Memmove")));
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
 fn copy_prefix_shares_plain_dev_instances_but_keeps_release_and_padding_specialized() {
     const EXAMPLE: &str = include_str!("../examples/shared_copy_prefix/main.hue");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shared_copy_prefix/main.hue");
