@@ -13,6 +13,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | A · Uninitialized tail | `b2d1e8b`, `8594380` | [Inline prefixes](RECORD_INVARIANTS.md#initialized-inline-prefixes) track physical and live lengths separately. Keep construction out of staged scalar frames. |
 | B · Dense rows | `7532331` | [Generic swap removal](../examples/inline_buffer/) and a [snapshot comparison](../tests/fixtures/std_stress_dense.hue). Test all 36 valid index and length pairs for eight slots. |
 | B · Element values | `005ae3f` | [Prove entry-value relationships](CONTRACTS.md#slice-element-snapshots) for get, copy, swap and dense removal. [Matched executable comparisons](../benchmarks/systems/REPORT.md#element-contracts) across both backends. |
+| B · Untouched rows | `1a66504` | [Slice write limits](CONTRACTS.md#slice-write-limits) restrict each store, including temporary writes. [Three-way code comparison](../benchmarks/systems/REPORT.md#slice-write-limits) for the generic helpers. |
 | B · Component store | `20f7d78` | [Swap removal](../examples/component_store/) and invalid mappings for a two-entity model with one tracked sparse entry. No quantified sparse-map theorem. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | Storage | `b441d70` | Prove handle ranges in arena, pool and scratch storage. On the manual storage example, five release Cranelift bodies had 9 fewer conditional branches combined. Generation and occupancy checks remain. |
@@ -37,6 +38,48 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Slice write limits · 2026-12-27
+
+* Through `1a66504`, `copy_at`, `swap_at` and `swap_remove` prove 18,
+  23 and 30 obligations respectively. Each helper limits writes to
+  one or two entry positions on a direct initialized mutable Copy slice.
+  `array::get` still proves six obligations. No trust, unchecked operations
+  or explicit runtime checks in these helpers. The current whole-library
+  totals are in the [audit inventory](#audit-inventory).
+* [Static controls](../tests/slice_writes.rs) cover aliases, offset views,
+  early exits, helper effects, disjoint slices and restored writes. For all
+  nonempty windows of a four-cell backing, every ordered pair of writes
+  and observer index gave 120 preserved cells and 80 rejected stale claims.
+  A generic caller can preserve a symbolic row through all three helpers
+  when the row precedes both destinations. Weakening that condition fails.
+  [Warm cache tests](../tests/inline_prefix_cache.rs) reject a wider clause,
+  an extra store and a substitution of trust for an independent proof.
+* On Windows x86-64 the full locked Cargo suite passed 977 with 106
+  ignored. The 21-suite opt-in run passed 215/215. Rerunning the six
+  affected suites including later regression additions passed 55/55.
+  Counts overlap. All 32 native stress builds exited zero. Both release
+  backends caught the stale pool handle with exit 35. A wrong replacement
+  and an extra store in the std helper now both fail verification. The
+  runtime fault moved into its caller and produced exit 1 on both backends.
+* Linux x86-64 C via Zig in Ubuntu 24.04 under WSL ran the inline and
+  element workloads in dev and release. All four returned zero. Dense
+  release std and local control returned zero and the faulty caller
+  returned 1. No Linux Cranelift or macOS execution in this checkpoint.
+* [Native and compiler measurements](../benchmarks/systems/REPORT.md#slice-write-limits)
+  include 24 executions with matched PE code and Cranelift IR across
+  the three guarantee levels, plus the 4,096-case byte-move comparison.
+  The separate pinned-std compiler workload retained 304/304 warm hits.
+  Both cold verification medians rose in that noisy comparison.
+* Formatting, editor grammar, tokens and all 684 std keyword occurrences
+  passed. Documentation tests gave 29 verified, five expected failures,
+  three conditional and zero unexpected rejections. Clippy
+  completed with the same 374 warnings in 155 groups as before.
+  Hue lint retained six one-outcome branch warnings on the dense runtime
+  comparison and none on the element workload or inline buffer.
+* The limit cannot describe an arbitrary range or a nested record's live
+  prefix. Keep the independent runtime model for the full buffer method.
+  A C contract remains a conditional dependency regardless of test count.
 
 ### Generic element values · 2026-12-27
 
@@ -86,10 +129,8 @@ claim follows from these noisy runs.
   Hue lint had no warnings on the element fixture or inline buffer.
   The dense differential test retains six one-outcome branch warnings
   on explicit length and index comparisons.
-* Limit the guarantee to the named cells. Tracking currently requires
-  direct initialized slice parameters, precise indices and known effects.
-  Keep the runtime comparison of every row until preservation outside
-  the written cell is independently established.
+* At this revision, the guarantee covered only the named cells.
+  See the later write limits for preservation of other rows.
 
 ### Inline storage and dense removal · 2026-12-27
 
@@ -216,7 +257,7 @@ a call and a module separately. Obligations inherit the function's status.
 | Entry | Independent functions | Conditional functions | Active trust sites | Independent obligations | Conditional obligations |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | examples/generic_buffer | 5 | 0 | 0 | 34 | 0 |
-| examples/inline_buffer | 6 | 0 | 0 | 115 | 0 |
+| examples/inline_buffer | 6 | 0 | 0 | 117 | 0 |
 | examples/record_invariants | 4 | 0 | 0 | 15 | 0 |
 | examples/component_store | 3 | 0 | 0 | 50 | 0 |
 | examples/manual_storage | 21 | 0 | 0 | 173 | 0 |
@@ -224,9 +265,9 @@ a call and a module separately. Obligations inherit the function's status.
 | examples/foreign_index | 1 | 2 | 3 | 3 | 8 |
 | examples/systems_cli | 12 | 9 | 14 | 140 | 58 |
 | examples/window_events | 3 | 5 | 11 | 0 | 9 |
-| std/src/lib.hue | 226 | 80 | 101 | 1047 | 130 |
-| tests/fixtures/std_stress_dense.hue | 6 | 0 | 0 | 96 | 0 |
-| tests/fixtures/std_stress_elements.hue | 12 | 0 | 0 | 164 | 0 |
+| std/src/lib.hue | 226 | 80 | 101 | 1054 | 130 |
+| tests/fixtures/std_stress_dense.hue | 6 | 0 | 0 | 98 | 0 |
+| tests/fixtures/std_stress_elements.hue | 12 | 0 | 0 | 169 | 0 |
 | tests/fixtures/std_stress_ffi.hue | 7 | 6 | 5 | 20 | 70 |
 | benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
@@ -245,9 +286,9 @@ premises and failing checks live in regression fixtures.
    traceable to the premises they use. The current graph is per function.
 2. Allow nested inline buffers only after tracking each field's backing
    and observing aliases across a paired mutation. The current rule
-   admits one direct prefix per in-place record. Extend the individual
-   element proofs to unchanged rows outside a write, and relate range-copy
-   contents to an entry snapshot across loop iterations.
+   admits one direct prefix per in-place record. Extend direct slice
+   guarantees to methods acting on their record's initialized prefix.
+   Relate range-copy contents to an entry snapshot across loop iterations.
    Current induction forgets element facts for the entire backing array.
    Establish arena identity and lease generations across handles. Grow
    the dense/sparse example beyond the fixed pair.

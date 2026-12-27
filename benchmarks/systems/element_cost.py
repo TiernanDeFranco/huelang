@@ -1,4 +1,4 @@
-"""Compare stock element helpers with and without their value guarantees on Win64."""
+"""Compare stock element helpers with bounds, values and write limits on Win64."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -23,10 +23,10 @@ HELPERS = {
 
 
 def sources_for(case):
-    """Inline the same stock definitions into both copies of the native test."""
+    """Inline the same stock definitions into each copy of the native test."""
     path = ROOT / f"tests/fixtures/std_stress_{case}.hue"
     original = path.read_text(encoding="utf-8")
-    variants = {"bounds": original, "copies": original}
+    variants = {"bounds": original, "values": original, "writes": original}
     for module, name in HELPERS[case]:
         path = ROOT / "std/src" / (module.replace("::", "/") + ".hue")
         module_source = path.read_text(encoding="utf-8")
@@ -39,7 +39,11 @@ def sources_for(case):
         if original.count(line) != 1:
             raise ValueError(f"Unexpected import for {name}")
         variants["bounds"] = variants["bounds"].replace(line, helper[:ens] + helper[body:])
-        variants["copies"] = variants["copies"].replace(line, helper)
+        values, count = re.subn(r",\s+WritesOnly\([^)]+\)(?=\]$)", "", helper[ens:body])
+        if count != int(name != "get") or "WritesOnly" in values:
+            raise ValueError(f"Unexpected write contract for {name}")
+        variants["values"] = variants["values"].replace(line, helper[:ens] + values + helper[body:])
+        variants["writes"] = variants["writes"].replace(line, helper)
     return variants
 
 
@@ -116,9 +120,10 @@ if __name__ == "__main__":
         report = {case: measure(compiler, Path(path), case) for case in HELPERS}
     print(json.dumps({"compiler_sha256": sha256(compiler.read_bytes()).hexdigest(), **report}, indent=2))
     for case, rows in report.items():
-        for mode in ("dev", "release"):
-            result = rows["copies"][mode]
-            if not result["ir_matches_bounds"] or not all(
-                result[backend]["text_matches_bounds"] for backend in ("c", "cranelift")
-            ):
-                raise SystemExit(f"Inspect changed code for {case}/{mode}")
+        for label in ("values", "writes"):
+            for mode in ("dev", "release"):
+                result = rows[label][mode]
+                if not result["ir_matches_bounds"] or not all(
+                    result[backend]["text_matches_bounds"] for backend in ("c", "cranelift")
+                ):
+                    raise SystemExit(f"Inspect changed code for {case}/{label}/{mode}")

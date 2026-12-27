@@ -19,6 +19,15 @@ if (-not $StdPath) { $StdPath = Join-Path $root 'target/mandate/source-23d240d/s
 $BeforeCompiler = (Resolve-Path -LiteralPath $BeforeCompiler).Path
 $AfterCompiler = (Resolve-Path -LiteralPath $AfterCompiler).Path
 $StdPath = (Resolve-Path -LiteralPath $StdPath).Path
+# Portable discovery precedes HUE_STD_PATH. A matching function count
+# would still let different library contents pass the timing checks.
+foreach ($compiler in @($BeforeCompiler, $AfterCompiler)) {
+    $directory = Split-Path -Parent $compiler
+    if ((Test-Path -LiteralPath (Join-Path $directory 'hue-portable.json') -PathType Leaf) -and
+        ([IO.Path]::GetFullPath((Join-Path $directory 'std')) -ne $StdPath)) {
+        throw "Portable compiler $compiler ignores the selected std. Stage a copy beside libexec in a directory without hue-portable.json."
+    }
+}
 if ($SummaryPath) { $SummaryPath = [IO.Path]::GetFullPath($SummaryPath) }
 $oldHue = $BeforeCompiler
 $newHue = $AfterCompiler

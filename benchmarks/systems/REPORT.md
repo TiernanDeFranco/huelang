@@ -150,6 +150,71 @@ Median Hue/C ns over 12 paired samples were 5.21/3.82 at 8 bytes,
 6.88/5.25 at 64 bytes and 12.29/11.00 at 240 bytes. This separate
 workload checks the existing lowering after updating the reviewed digest.
 
+## Slice write limits
+
+Windows x86-64, 2026-12-27, checkout compiler through `1a66504`.
+[Three-way capture](write_cost.windows-x64.json). The current
+[element script](element_cost.py) keeps the same helper bodies and
+preconditions for three versions of each workload. The first omits
+the postconditions, the second adds `CopiedFrom`, and the third uses
+the full stock clauses including `WritesOnly`. Each version passed
+`--deny-trust --deny-unchecked`. The first two source hashes for each
+case match the earlier [element comparison](element_cost.windows-x64.json).
+
+| Workload | Clauses | Median clean ms | Median warm ms | Warm hits |
+| --- | --- | ---: | ---: | ---: |
+| Get, copy, swap | Bounds | 35.6363 | 0.0777 | 12/12 |
+| Get, copy, swap | Bounds + values | 35.7407 | 0.0753 | 12/12 |
+| Get, copy, swap | Bounds + values + writes | 29.1763 | 0.0747 | 12/12 |
+| Dense removal | Bounds | 207.7032 | 0.0445 | 6/6 |
+| Dense removal | Bounds + values | 237.4715 | 0.0578 | 6/6 |
+| Dense removal | Bounds + values + writes | 253.3357 | 0.0408 | 6/6 |
+
+Eleven samples per median after excluding the warm cache fill. The
+executable comparison used C and Cranelift in dev and release. All 24
+executables returned zero. Each of the eight workload, backend and
+profile combinations had identical PE `.text` across the three versions.
+Sizes match the preceding table. Cranelift IR matched in all four
+workload and profile combinations. The helpers for both integer and
+padded record payloads contained no conditional branches, traps, calls
+or allocations. This demonstrates erasure for these operations.
+
+The [separate byte-move recheck](range_copy/recheck-1a66504.json)
+passed the C driver for all 4,096 cases and retained the reviewed
+`%Memmove` path, 5,546-byte object, 11,776-byte executable and four
+conditional sites. Hue/C medians in ns across 12 paired samples were
+7.74/5.73 for 8 bytes, 10.27/8.08 for 64 and 18.76/17.59 for 240.
+
+### Matched compiler runs
+
+[Same workload and pinned std](writes-summary.json). Use the repeat
+command below with compilers from `005ae3f` and `1a66504` and the std
+from `23d240d`. The earlier compiler hash matches the archived element
+capture. These runs isolate compiler changes on source both revisions
+accept. The representative program assumes successful allocation.
+Both compilers saw 304 cold misses and 304 warm hits. The verification
+medians use 11 clean and 10 warm observations per order.
+
+| Compiler | Clean AB / BA ms | Warm AB / BA ms | Sampled checker peak MiB | Dev cold / warm build ms |
+| --- | ---: | ---: | ---: | ---: |
+| `005ae3f` | 38.53 / 54.90 | 0.510 / 0.497 | 37.63–38.30 | 212.15 / 269.82 |
+| `1a66504` | 45.05 / 63.40 | 0.503 / 0.469 | 37.58–38.54 | 181.98 / 180.30 |
+
+Both cold medians increased. The change between runs of one compiler
+was larger than the difference between compilers within each order.
+Remeasure on a quiet host before attributing the difference. Peak working
+set samples are lower bounds. Each build of `examples/native_proofs`
+produced a 458-byte object and a 54,784-byte executable. Cold builds
+had three misses, warm builds three hits. All 20 launches returned zero.
+Build times include process startup and linking, with one sample per
+compiler and cache state.
+
+An earlier attempted comparison loaded the live bundled std despite
+`HUE_STD_PATH`. The old compiler rejected the new clauses. The script
+now rejects a portable installation pointing to a different std before
+starting. Stage compiler copies beside the same `libexec` in a directory
+without `hue-portable.json` to compare against a separate snapshot.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation

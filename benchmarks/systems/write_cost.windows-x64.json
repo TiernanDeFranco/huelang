@@ -1,0 +1,439 @@
+{
+  "compiler_sha256": "b553b426c26b5067e8610318a7c55de670ebd63d086bb098b429d7c0ed2c803c",
+  "elements": {
+    "bounds": {
+      "source_sha256": "a1e9072a9f773a7d7e592d12a91a9397f2309d4525ab0cf0b6354d07fa476a0a",
+      "clean_verify_ms": 35.636300000000006,
+      "warm_verify_ms": 0.0777,
+      "clean_samples_ms": [
+        35.5018,
+        35.636300000000006,
+        34.91,
+        36.0011,
+        32.0568,
+        47.2253,
+        36.480199999999996,
+        33.8343,
+        36.5169,
+        32.0111,
+        47.8245
+      ],
+      "warm_samples_ms": [
+        0.0701,
+        0.0607,
+        0.1272,
+        0.0769,
+        0.2495,
+        0.0649,
+        0.09069999999999999,
+        0.06830000000000001,
+        0.0777,
+        0.1282,
+        0.08
+      ],
+      "warm_hits": 12,
+      "dev": {
+        "helper_bodies": {
+          "get": 2,
+          "copy_at": 2,
+          "swap_at": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "1096ccc47f8bb8d57398820a72904a80dca610c10d6d9173a7419894a9be6c12",
+        "c": {
+          "exit": 0,
+          "text_bytes": 8198,
+          "text_sha256": "1fe318bc132d4404aaf797cf4ad7bf1ed484779a410b3373b8acd630ac4e0710",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 6854,
+          "text_sha256": "f199c475a568d2e95ccb3d2934eb8a6eb109fdba4ddbd1262bb0509908bf0c1a",
+          "text_matches_bounds": true
+        }
+      },
+      "release": {
+        "helper_bodies": {
+          "get": 2,
+          "copy_at": 2,
+          "swap_at": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "1096ccc47f8bb8d57398820a72904a80dca610c10d6d9173a7419894a9be6c12",
+        "c": {
+          "exit": 0,
+          "text_bytes": 6070,
+          "text_sha256": "5ad2801959e5f0a61b0b192009afe2bc2898041cc27482d6cdc0f2a237ce6870",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 6662,
+          "text_sha256": "b5816a2f8365c0ea4a1318922593727dd9f4503ff0242ce15f3e662c90d8b050",
+          "text_matches_bounds": true
+        }
+      }
+    },
+    "values": {
+      "source_sha256": "12ff2a828cf17e6c434ecb33021ee11cbb95e0160c956398d06dac8d1e1415f9",
+      "clean_verify_ms": 35.7407,
+      "warm_verify_ms": 0.0753,
+      "clean_samples_ms": [
+        37.7727,
+        32.448499999999996,
+        33.7723,
+        36.6375,
+        31.0387,
+        37.4466,
+        36.483799999999995,
+        44.5835,
+        35.7407,
+        32.4547,
+        32.4184
+      ],
+      "warm_samples_ms": [
+        0.0639,
+        0.0753,
+        0.059500000000000004,
+        0.078,
+        0.0673,
+        0.0856,
+        0.0875,
+        0.0693,
+        0.0789,
+        0.0953,
+        0.0669
+      ],
+      "warm_hits": 12,
+      "dev": {
+        "helper_bodies": {
+          "get": 2,
+          "copy_at": 2,
+          "swap_at": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "1096ccc47f8bb8d57398820a72904a80dca610c10d6d9173a7419894a9be6c12",
+        "c": {
+          "exit": 0,
+          "text_bytes": 8198,
+          "text_sha256": "1fe318bc132d4404aaf797cf4ad7bf1ed484779a410b3373b8acd630ac4e0710",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 6854,
+          "text_sha256": "f199c475a568d2e95ccb3d2934eb8a6eb109fdba4ddbd1262bb0509908bf0c1a",
+          "text_matches_bounds": true
+        }
+      },
+      "release": {
+        "helper_bodies": {
+          "get": 2,
+          "copy_at": 2,
+          "swap_at": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "1096ccc47f8bb8d57398820a72904a80dca610c10d6d9173a7419894a9be6c12",
+        "c": {
+          "exit": 0,
+          "text_bytes": 6070,
+          "text_sha256": "5ad2801959e5f0a61b0b192009afe2bc2898041cc27482d6cdc0f2a237ce6870",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 6662,
+          "text_sha256": "b5816a2f8365c0ea4a1318922593727dd9f4503ff0242ce15f3e662c90d8b050",
+          "text_matches_bounds": true
+        }
+      }
+    },
+    "writes": {
+      "source_sha256": "2e729c1e8f42d82dc155953109d0d4230a18a4f4b6cb436b9a142629f0bde856",
+      "clean_verify_ms": 29.176299999999998,
+      "warm_verify_ms": 0.0747,
+      "clean_samples_ms": [
+        27.732,
+        32.0471,
+        26.2455,
+        53.0541,
+        30.3445,
+        23.8231,
+        27.8424,
+        50.726800000000004,
+        101.0701,
+        29.176299999999998,
+        27.3381
+      ],
+      "warm_samples_ms": [
+        0.0838,
+        0.0832,
+        0.0829,
+        0.06849999999999999,
+        0.0848,
+        0.0632,
+        0.0628,
+        0.062,
+        0.12029999999999999,
+        0.0747,
+        0.0745
+      ],
+      "warm_hits": 12,
+      "dev": {
+        "helper_bodies": {
+          "get": 2,
+          "copy_at": 2,
+          "swap_at": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "1096ccc47f8bb8d57398820a72904a80dca610c10d6d9173a7419894a9be6c12",
+        "c": {
+          "exit": 0,
+          "text_bytes": 8198,
+          "text_sha256": "1fe318bc132d4404aaf797cf4ad7bf1ed484779a410b3373b8acd630ac4e0710",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 6854,
+          "text_sha256": "f199c475a568d2e95ccb3d2934eb8a6eb109fdba4ddbd1262bb0509908bf0c1a",
+          "text_matches_bounds": true
+        }
+      },
+      "release": {
+        "helper_bodies": {
+          "get": 2,
+          "copy_at": 2,
+          "swap_at": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "1096ccc47f8bb8d57398820a72904a80dca610c10d6d9173a7419894a9be6c12",
+        "c": {
+          "exit": 0,
+          "text_bytes": 6070,
+          "text_sha256": "5ad2801959e5f0a61b0b192009afe2bc2898041cc27482d6cdc0f2a237ce6870",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 6662,
+          "text_sha256": "b5816a2f8365c0ea4a1318922593727dd9f4503ff0242ce15f3e662c90d8b050",
+          "text_matches_bounds": true
+        }
+      }
+    }
+  },
+  "dense": {
+    "bounds": {
+      "source_sha256": "e9c4fb9081c8d24b65fe86d919c8b21569f7d04e588af4a9ffedaee823566e34",
+      "clean_verify_ms": 207.7032,
+      "warm_verify_ms": 0.0445,
+      "clean_samples_ms": [
+        121.4582,
+        138.1669,
+        207.7032,
+        191.9103,
+        158.163,
+        182.32000000000002,
+        229.9698,
+        245.16160000000002,
+        275.428,
+        366.302,
+        257.6328
+      ],
+      "warm_samples_ms": [
+        0.0404,
+        0.0427,
+        0.0477,
+        0.0576,
+        0.0562,
+        0.0582,
+        0.0404,
+        0.0405,
+        0.0392,
+        0.0445,
+        0.4199
+      ],
+      "warm_hits": 6,
+      "dev": {
+        "helper_bodies": {
+          "swap_remove": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "328aea3619b78309ea3ad38d19a1fbe0644f1e30136ff4ef38d01190f94d475b",
+        "c": {
+          "exit": 0,
+          "text_bytes": 5542,
+          "text_sha256": "e377fb932b26948f1f289e0006d4511101888a3a930532b546ce95019acef7de",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 5078,
+          "text_sha256": "b222928e57a7bceb968be98696ea2a44c93a852948bdc618ca5cdf0d62bd9813",
+          "text_matches_bounds": true
+        }
+      },
+      "release": {
+        "helper_bodies": {
+          "swap_remove": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "328aea3619b78309ea3ad38d19a1fbe0644f1e30136ff4ef38d01190f94d475b",
+        "c": {
+          "exit": 0,
+          "text_bytes": 4278,
+          "text_sha256": "e666729986206fedc775e19855c75b32f6d9f785679c378f7cd7d1b45ef3bd33",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 5062,
+          "text_sha256": "282e1f686c0974458238cc1690e51577cbccff0de34802d909e9788e393f89a6",
+          "text_matches_bounds": true
+        }
+      }
+    },
+    "values": {
+      "source_sha256": "dfb9678eba12e9f85b220a24a39be910cfbd45a4035baf1bf0a20a14297f567c",
+      "clean_verify_ms": 237.4715,
+      "warm_verify_ms": 0.057800000000000004,
+      "clean_samples_ms": [
+        282.60999999999996,
+        237.4715,
+        185.1433,
+        222.1283,
+        225.0651,
+        279.812,
+        269.4074,
+        226.96839999999997,
+        189.0017,
+        249.8679,
+        334.5515
+      ],
+      "warm_samples_ms": [
+        0.0579,
+        0.057800000000000004,
+        0.050300000000000004,
+        0.0472,
+        0.0768,
+        0.0575,
+        0.0478,
+        0.055,
+        0.0586,
+        0.0596,
+        0.07339999999999999
+      ],
+      "warm_hits": 6,
+      "dev": {
+        "helper_bodies": {
+          "swap_remove": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "328aea3619b78309ea3ad38d19a1fbe0644f1e30136ff4ef38d01190f94d475b",
+        "c": {
+          "exit": 0,
+          "text_bytes": 5542,
+          "text_sha256": "e377fb932b26948f1f289e0006d4511101888a3a930532b546ce95019acef7de",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 5078,
+          "text_sha256": "b222928e57a7bceb968be98696ea2a44c93a852948bdc618ca5cdf0d62bd9813",
+          "text_matches_bounds": true
+        }
+      },
+      "release": {
+        "helper_bodies": {
+          "swap_remove": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "328aea3619b78309ea3ad38d19a1fbe0644f1e30136ff4ef38d01190f94d475b",
+        "c": {
+          "exit": 0,
+          "text_bytes": 4278,
+          "text_sha256": "e666729986206fedc775e19855c75b32f6d9f785679c378f7cd7d1b45ef3bd33",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 5062,
+          "text_sha256": "282e1f686c0974458238cc1690e51577cbccff0de34802d909e9788e393f89a6",
+          "text_matches_bounds": true
+        }
+      }
+    },
+    "writes": {
+      "source_sha256": "73923ba65fc33f2ae016f2638dbc6239f3a74a78572f20fc6af65c343bf4db9a",
+      "clean_verify_ms": 253.3357,
+      "warm_verify_ms": 0.0408,
+      "clean_samples_ms": [
+        229.95340000000002,
+        306.4959,
+        227.47990000000001,
+        208.998,
+        242.9103,
+        270.53470000000004,
+        255.4094,
+        253.3357,
+        257.8742,
+        247.2865,
+        271.32050000000004
+      ],
+      "warm_samples_ms": [
+        0.0429,
+        0.0365,
+        0.0382,
+        0.041,
+        0.0405,
+        0.26899999999999996,
+        0.0521,
+        0.0408,
+        0.0714,
+        0.039700000000000006,
+        0.0382
+      ],
+      "warm_hits": 6,
+      "dev": {
+        "helper_bodies": {
+          "swap_remove": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "328aea3619b78309ea3ad38d19a1fbe0644f1e30136ff4ef38d01190f94d475b",
+        "c": {
+          "exit": 0,
+          "text_bytes": 5542,
+          "text_sha256": "e377fb932b26948f1f289e0006d4511101888a3a930532b546ce95019acef7de",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 5078,
+          "text_sha256": "b222928e57a7bceb968be98696ea2a44c93a852948bdc618ca5cdf0d62bd9813",
+          "text_matches_bounds": true
+        }
+      },
+      "release": {
+        "helper_bodies": {
+          "swap_remove": 2
+        },
+        "ir_matches_bounds": true,
+        "ir_sha256": "328aea3619b78309ea3ad38d19a1fbe0644f1e30136ff4ef38d01190f94d475b",
+        "c": {
+          "exit": 0,
+          "text_bytes": 4278,
+          "text_sha256": "e666729986206fedc775e19855c75b32f6d9f785679c378f7cd7d1b45ef3bd33",
+          "text_matches_bounds": true
+        },
+        "cranelift": {
+          "exit": 0,
+          "text_bytes": 5062,
+          "text_sha256": "282e1f686c0974458238cc1690e51577cbccff0de34802d909e9788e393f89a6",
+          "text_matches_bounds": true
+        }
+      }
+    }
+  }
+}
