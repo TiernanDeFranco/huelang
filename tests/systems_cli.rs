@@ -78,7 +78,8 @@ fn systems_cli_runs_inputs_on_both_native_backends() {
     let cli = fs::canonicalize(cli).unwrap();
     let fixture = Fixture::new();
     let oversized = format!("version=1\n{}", "x".repeat(200));
-    let cases: [(&str, &[u8], i32, Option<&[u8]>); 7] = [
+    type Case<'a> = (&'a str, &'a [u8], i32, Option<&'a [u8]>);
+    let cases: [Case<'_>; 7] = [
         (
             "zero",
             b"version=0\nname=hue\n",

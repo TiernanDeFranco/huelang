@@ -53,22 +53,34 @@ pub(super) struct TrustCheck {
     pub(super) span: Span,
 }
 
-fn result_checks(signature: &Signature) -> Result<Vec<TrustCheck>, Diagnostic> {
-    signature.ensures.iter().map(|predicate| {
-        if let E::Binary(op, left, right) = &predicate.kind
-            && matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
-            && matches!(left.kind, E::Local(usize::MAX))
-            && let Type::Int(int) = signature.ret
-            && !int.signed && int.bits <= 64
-            && left.ty == signature.ret && right.ty == signature.ret
-            && let E::Int(n) = right.kind
-            && let Ok(bound) = u64::try_from(n)
-        {
-            return Ok(TrustCheck { op: *op, bound, span: predicate.span });
-        }
-        Err(unsupported(predicate.span,
-            "--instrument-trust supports only unsigned integer foreign postconditions comparing result to a literal"))
-    }).collect()
+fn result_checks(signature: &Signature) -> Result<Vec<TrustCheck>, Span> {
+    signature
+        .ensures
+        .iter()
+        .map(|predicate| {
+            if let E::Binary(op, left, right) = &predicate.kind
+                && matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                )
+                && matches!(left.kind, E::Local(usize::MAX))
+                && let Type::Int(int) = signature.ret
+                && !int.signed
+                && int.bits <= 64
+                && left.ty == signature.ret
+                && right.ty == signature.ret
+                && let E::Int(n) = right.kind
+                && let Ok(bound) = u64::try_from(n)
+            {
+                return Ok(TrustCheck {
+                    op: *op,
+                    bound,
+                    span: predicate.span,
+                });
+            }
+            Err(predicate.span)
+        })
+        .collect()
 }
 
 impl Program<'_> {
@@ -390,7 +402,11 @@ pub(super) fn prepare(
         }
         if import {
             if optimizations.instrument_trust && !original.signature.ensures.is_empty() {
-                trust_checks.insert(id, result_checks(&original.signature)?);
+                let checks = result_checks(&original.signature).map_err(|span| unsupported(
+                    span,
+                    "--instrument-trust supports only unsigned integer foreign postconditions comparing result to a literal",
+                ))?;
+                trust_checks.insert(id, checks);
             }
             let mut declaration = (**original).clone();
             optimizer::erase_signature(&mut declaration.signature);
