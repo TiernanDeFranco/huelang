@@ -554,3 +554,118 @@ fn main() -> i32 {
         equivalent(&changed, &fixture.verify(&["--clean"]));
     }
 }
+
+const NESTED_MODEL: &str = r#"#invariant[Initialized(data, len)]
+pub struct Column<T> {
+    pkg len: usize,
+    pkg data: [T; 4],
+}
+
+#invariant[left.len == right.len]
+pub struct Pair<T> {
+    pkg left: Column<T>,
+    pkg right: Column<T>,
+}
+"#;
+const NESTED_CALLER: &str = r#"use model::Pair;
+fn main() -> i32 {
+    let mut pair: Pair<i32>;
+    pair.left.len = 0;
+    pair.right.len = 0;
+
+    pair.left.data[pair.left.len] = 11;
+    pair.left.len += 1;
+    pair.right.data[pair.right.len] = 101;
+    pair.right.len += 1;
+
+    #assert[pair.left.len == pair.right.len];
+    0
+}
+"#;
+#[test]
+fn nested_child_and_outer_invariant_edits_invalidate_callers() {
+    let model = NESTED_MODEL;
+    let caller = NESTED_CALLER;
+    let fixture = Fixture::new();
+    fixture.write("main.hue", caller);
+
+    for (label, changed) in [
+        (
+            "child invariant",
+            model.replace(
+                "#invariant[Initialized(data, len)]",
+                "#invariant[Initialized(data, len)]\n#invariant[len <= 4]",
+            ),
+        ),
+        (
+            "outer invariant",
+            model.replace(
+                "#invariant[left.len == right.len]",
+                "#invariant[left.len <= right.len]",
+            ),
+        ),
+    ] {
+        fixture.write("model.hue", model);
+        let cold = fixture.verify(&[]);
+        assert_eq!(cold["status"], "VERIFIED", "{label} baseline: {cold:#}");
+        let warm = fixture.verify(&[]);
+        assert_eq!(
+            warm["status"], "VERIFIED",
+            "{label} warm baseline: {warm:#}"
+        );
+        assert_eq!(
+            cache_decision(&warm, "pkg::main::main"),
+            "persistent_hit",
+            "{label} baseline did not persist: {warm:#}"
+        );
+
+        fixture.write("model.hue", &changed);
+        let changed_result = fixture.verify(&[]);
+        assert_eq!(
+            changed_result["status"], "VERIFIED",
+            "{label} edit should remain valid: {changed_result:#}"
+        );
+        assert_ne!(
+            cache_decision(&changed_result, "pkg::main::main"),
+            "persistent_hit",
+            "{label} edit replayed the old caller proof: {changed_result:#}"
+        );
+        equivalent(&changed_result, &fixture.verify(&["--clean"]));
+    }
+}
+
+#[test]
+fn changing_nested_invariants_or_hiding_unwritten_storage_invalidates_a_warm_construction() {
+    let fixture = Fixture::new();
+    fixture.write("main.hue", NESTED_CALLER);
+    for (from, to, code) in [
+        ("pkg data:", "data:", "HUE-T016"),
+        ("pkg len:", "len:", "HUE-T016"),
+        ("pkg left:", "left:", "HUE-T016"),
+        ("left.len == right.len", "left.len < right.len", "HUE-M024"),
+        (
+            "pub struct Column",
+            "#invariant[len <= 0]\npub struct Column",
+            "HUE-M024",
+        ),
+    ] {
+        fixture.write("model.hue", NESTED_MODEL);
+        assert_eq!(fixture.verify(&[])["status"], "VERIFIED");
+        let warm = fixture.verify(&[]);
+        assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+        let changed = NESTED_MODEL.replace(from, to);
+        assert_ne!(changed, NESTED_MODEL);
+        fixture.write("model.hue", &changed);
+        let rejected = fixture.verify(&[]);
+        assert_eq!(rejected["status"], "REJECTED", "{to}: {rejected:#}");
+        assert!(
+            rejected["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == code),
+            "{to}: {rejected:#}"
+        );
+        equivalent(&rejected, &fixture.verify(&["--clean"]));
+    }
+}

@@ -3,19 +3,33 @@
 use super::*;
 use crate::ir::ExprKind as E;
 
-// There is one sampled array per tracked root, either the direct slice
-// backing or the designated prefix field. A metadata selector and a field
-// inside an element must never double as an element coordinate.
-fn cell(state: &State, place: &Place) -> Option<Selector> {
+// A partial record can hold several arrays at the same numeric index.
+// Only whole elements qualify. A field of a row has another selector.
+struct Cell {
+    column: Option<(usize, usize)>,
+    selector: Selector,
+}
+
+fn cell(state: &State, place: &Place) -> Option<Cell> {
     let root = &state.roots[place.root];
     if !root.track_elements {
         return None;
     }
     match (root.initialization, place.selectors.as_slice()) {
         (prefix::Initialization::Inline(data), [field, index]) if field.exact() == Some(data) => {
-            Some(*index)
+            Some(Cell {
+                column: None,
+                selector: *index,
+            })
         }
-        (prefix::Initialization::Ordinary, [index]) => Some(*index),
+        (prefix::Initialization::Nested, [child, data, index]) => Some(Cell {
+            column: Some((child.exact()?, data.exact()?)),
+            selector: *index,
+        }),
+        (prefix::Initialization::Ordinary, [index]) => Some(Cell {
+            column: None,
+            selector: *index,
+        }),
         _ => None,
     }
 }
@@ -23,14 +37,15 @@ fn cell(state: &State, place: &Place) -> Option<Selector> {
 // Coordinates are relative to the backing, not an offset subslice.
 // Never use an interval as an identity.
 pub(super) fn key(state: &State, place: &Place, index: &Number) -> Option<ReadIndex> {
-    cell(state, place)?;
+    let column = cell(state, place)?.column;
     // A branch can narrow a parameter to one possible value. Keep the
     // identity obtained before the branch so old and current cells agree.
-    index
+    let position = index
         .symbol
         .clone()
-        .map(ReadIndex::Symbol)
-        .or_else(|| index.singleton().map(ReadIndex::Exact))
+        .map(ReadPosition::Symbol)
+        .or_else(|| index.singleton().map(ReadPosition::Exact))?;
+    Some(ReadIndex { column, position })
 }
 
 impl Checker<'_> {
@@ -115,7 +130,9 @@ impl Checker<'_> {
             let backing = view.place.root;
             if !matches!(
                 state.roots[backing].initialization,
-                prefix::Initialization::Ordinary | prefix::Initialization::Inline(_)
+                prefix::Initialization::Ordinary
+                    | prefix::Initialization::Inline(_)
+                    | prefix::Initialization::Nested
             ) {
                 self.unsupported(
                     state,
@@ -138,9 +155,9 @@ impl Checker<'_> {
 
 impl ReadIndex {
     fn coordinate(&self) -> Number {
-        match self {
-            Self::Exact(n) => Number::exact(*n),
-            Self::Symbol(s) => Number {
+        match &self.position {
+            ReadPosition::Exact(n) => Number::exact(*n),
+            ReadPosition::Symbol(s) => Number {
                 min: 0,
                 max: u64::MAX as i128,
                 symbol: Some(s.clone()),
@@ -164,7 +181,7 @@ impl State {
     // projected call effect provably misses. Never infer inequality from
     // different symbols, even when both parameters have known bounds.
     pub(super) fn unaffected_cells(&self, place: &Place, index: Option<&Number>) -> Vec<SliceRead> {
-        let Some(selector) = cell(self, place) else {
+        let Some(Cell { column, selector }) = cell(self, place) else {
             return Vec::new();
         };
         let projected = Number {
@@ -175,7 +192,11 @@ impl State {
         let written = index.unwrap_or(&projected);
         self.reads
             .iter()
-            .filter(|s| s.array == place.root && self.separate_index(&s.index, written))
+            .filter(|s| {
+                s.array == place.root
+                    && s.index.column == column
+                    && self.separate_index(&s.index, written)
+            })
             .cloned()
             .collect()
     }
@@ -186,6 +207,7 @@ impl State {
         // recover that sample only with a proof of equal coordinates.
         let sample = self.reads.iter().find(|s| {
             s.array == array
+                && s.index.column == index.column
                 && (&s.index == index
                     || compare_numbers(
                         self,
@@ -262,7 +284,7 @@ impl State {
         self.reads
             .iter()
             .filter(|s| {
-                if s.array != array || &s.index == index {
+                if s.array != array || s.index.column != index.column || &s.index == index {
                     return false;
                 }
                 let Contents::Live(current) = &self.roots[s.value].contents else {
@@ -288,38 +310,41 @@ impl State {
         self.reads.retain(|read| {
             !self.roots[read.array].track_elements
                 || (!external && read.array != written)
-                || metadata && read.array == written
+                || read.array == written
+                    && (metadata
+                        || read.index.column.is_some_and(|(child, data)| {
+                            place
+                                .selectors
+                                .iter()
+                                .zip([child, data])
+                                .any(|(s, expected)| {
+                                    s.exact().is_some_and(|field| field != expected)
+                                })
+                        }))
         });
     }
 }
 
 // These shapes are produced by the contract type checker. A record field
 // has a fixed physical extent and a distinct, mutable live extent.
-pub(super) fn backing(expr: &Expr) -> Option<(&Expr, Option<crate::ir::InlinePrefix>)> {
+pub(super) fn backing(expr: &Expr) -> Option<(&Expr, Option<crate::ir::PrefixPath>)> {
     if matches!(expr.kind, E::Local(_)) {
         return Some((expr, None));
     }
-    let prefix = inline_prefix::data(expr)?;
-    let E::Field(owner, _) = &expr.kind else {
-        return None;
-    };
-    let E::Deref(pointer) = &owner.kind else {
-        return None;
-    };
+    let (pointer, prefix) = expr.prefix_data()?;
     Some((pointer, Some(prefix)))
 }
 
 pub(super) fn view_place(
     state: &State,
     pointer: &Pointer,
-    prefix: Option<crate::ir::InlinePrefix>,
+    prefix: Option<crate::ir::PrefixPath>,
 ) -> Option<Place> {
     let mut place = pointer.place.clone();
-    if let Some(p) = prefix {
-        if !place.selectors.is_empty()
-            || place.window.is_some()
-            || state.roots[place.root].initialization != prefix::Initialization::Inline(p.data)
-        {
+    if let Some(path) = prefix {
+        let p = path.prefix;
+        place.selectors.extend(path.child.map(Selector::at));
+        if !inline_prefix::matches_backing(state, &place, p) {
             return None;
         }
         let Value::Record(fields) = peek_place(state, &place)? else {
@@ -357,7 +382,7 @@ fn coordinate(state: &State, expr: &Expr, destination: bool) -> Option<(Place, N
         && destination
         && index.entry_frontier(owner, prefix)
     {
-        Number::exact(p.capacity as i128)
+        Number::exact(p.prefix.capacity as i128)
     } else {
         place.array_len(state)?
     };
@@ -418,13 +443,11 @@ impl ExitBound {
         let E::Field(record, field) = &len.kind else {
             return None;
         };
-        let prefix = inline_prefix::record(&record.ty)?;
+        let (parameter, path) = record.prefix_owner()?;
+        let prefix = path.prefix;
         if *field != prefix.len {
             return None;
         }
-        let E::Deref(parameter) = &record.kind else {
-            return None;
-        };
         if !entry(parameter) {
             return None;
         }
@@ -432,12 +455,8 @@ impl ExitBound {
             return None;
         };
         let mut length = view.place.clone();
-        if length.root >= visible
-            || !length.selectors.is_empty()
-            || length.window.is_some()
-            || state.roots[length.root].initialization
-                != prefix::Initialization::Inline(prefix.data)
-        {
+        length.selectors.extend(path.child.map(Selector::at));
+        if length.root >= visible || !inline_prefix::matches_backing(state, &length, prefix) {
             return None;
         }
         length.selectors.push(Selector::at(*field));
@@ -527,7 +546,8 @@ impl Transfer {
                 return None;
             }
             let sample = key(state, &place, &index);
-            if matches!(&sample, Some(ReadIndex::Symbol(s)) if !symbol_is_visible(s, visible)) {
+            if matches!(&sample, Some(ReadIndex { position: ReadPosition::Symbol(s), .. }) if !symbol_is_visible(s, visible))
+            {
                 return None;
             }
             Some((place, sample))

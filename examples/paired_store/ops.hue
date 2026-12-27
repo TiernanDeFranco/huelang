@@ -1,0 +1,63 @@
+use pkg::model::Store;
+use std::collections::buffer::swap_remove;
+
+// The last row fills the hole. A sparse entry is one-based, or zero if absent.
+contract Remapped(previous: usize, victim: usize, remaining: usize, current: usize) {
+    (previous > remaining || previous != victim || current == 0) &&
+    (previous > remaining || previous == victim || current == previous) &&
+    (previous <= remaining || victim > remaining || current == victim) &&
+    (previous <= remaining || victim <= remaining || current == 0)
+}
+
+impl<T> Store<T> {
+    pub fn push(&mut self, entity: u32, value: T)
+        req: [(*self).entities.len < 4]
+        ens: [(*self).entities.len == old((*self).entities.len) + 1,
+              (*self).selected == old((*self).selected),
+              WritesOnly((*self).entities.data, old((*self).entities.len)),
+              WritesOnly((*self).components.data, old((*self).components.len)),
+              CopiedFrom((*self).entities.data[old((*self).entities.len)], old(entity)),
+              CopiedFrom((*self).components.data[old((*self).components.len)], old(value))]
+    {
+        (*self).entities.data[(*self).entities.len] = entity;
+        (*self).entities.len += 1;
+        (*self).components.data[(*self).components.len] = value;
+        (*self).components.len += 1;
+    }
+
+    pub fn read(&self, index: usize) -> T
+        req: [index < (*self).entities.len]
+        ens: [CopiedFrom(result, old((*self).components.data[index]))]
+    {
+        (*self).components.data[index]
+    }
+
+    pub fn remove(&mut self, index: usize) -> T
+        req: [index < (*self).entities.len]
+        ens: [(*self).entities.len == old((*self).entities.len) - 1,
+              Remapped(old((*self).selected), index + 1, (*self).entities.len, (*self).selected),
+              WritesOnly((*self).entities.data, index),
+              WritesOnly((*self).components.data, index),
+              CopiedFrom(result, old((*self).components.data[index])),
+              index >= (*self).entities.len ||
+                  CopiedFrom((*self).entities.data[index], old((*self).entities.data[(*self).entities.len - 1])),
+              index >= (*self).components.len ||
+                  CopiedFrom((*self).components.data[index], old((*self).components.data[(*self).components.len - 1]))]
+    {
+        let discarded = swap_remove((*self).entities.data[0..(*self).entities.len], index);
+        let removed = swap_remove((*self).components.data[0..(*self).components.len], index);
+        let next = (*self).entities.len - 1;
+        let victim = index + 1;
+        let selected: usize = if (*self).selected > next {
+            if victim <= next { victim } else { 0 }
+        } else if (*self).selected == victim {
+            0
+        } else {
+            (*self).selected
+        };
+        (*self).selected = selected;
+        (*self).entities.len = next;
+        (*self).components.len = next;
+        removed
+    }
+}

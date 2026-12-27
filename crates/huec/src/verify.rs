@@ -390,9 +390,15 @@ struct Relation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ReadIndex {
+enum ReadPosition {
     Exact(i128),
     Symbol(Symbol),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReadIndex {
+    column: Option<(usize, usize)>,
+    position: ReadPosition,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,6 +419,7 @@ struct State {
     write_alias: Option<Box<identity::Pair>>,
     instances: Vec<(usize, Place)>,
     upper_bounds: Vec<Relation>,
+    distinct: Vec<(Symbol, Symbol)>,
     ranges: Vec<(Symbol, Number)>,
     variant_facts: variant_facts::VariantFacts,
     feasible: bool,
@@ -535,6 +542,7 @@ impl State {
             write_alias: None,
             instances: Vec::new(),
             upper_bounds: Vec::new(),
+            distinct: Vec::new(),
             ranges: Vec::new(),
             variant_facts: variant_facts::VariantFacts::default(),
             feasible: true,
@@ -610,24 +618,47 @@ impl State {
     }
 
     fn narrow(&mut self, number: &Number, min: i128, max: i128) -> bool {
+        let number = self.narrowed(number);
         let min = number.min.max(min);
         let max = number.max.min(max);
         if min > max {
             return false;
         }
-        if let Some(symbol) = &number.symbol {
-            let Some((min, max)) = self.variant_facts.restrict_bounds(symbol, min, max) else {
+        if let Some(symbol) = number.symbol.clone() {
+            let Some((min, max)) = self.variant_facts.restrict_bounds(&symbol, min, max) else {
                 return false;
             };
+            // Equal entry snapshots can be refined by a later requirement
+            // on either one. Intersect only direct, reciprocal <= edges
+            // between evaluated values. Never look up a field by its name.
+            for edge in self
+                .upper_bounds
+                .iter()
+                .filter(|edge| !edge.strict && edge.left == symbol)
+                .take(8)
+            {
+                if let Some((_, range)) = self.ranges.iter_mut().find(|(key, _)| key == &edge.right)
+                    && (range.min < min || range.max > max)
+                    && self.upper_bounds.iter().any(|other| {
+                        !other.strict && other.left == edge.right && other.right == symbol
+                    })
+                {
+                    if range.min > max || range.max < min {
+                        return false;
+                    }
+                    range.min = range.min.max(min);
+                    range.max = range.max.min(max);
+                }
+            }
             let narrowed = Number {
                 min,
                 max,
                 symbol: Some(symbol.clone()),
             };
-            if let Some((_, old)) = self.ranges.iter_mut().find(|(key, _)| key == symbol) {
+            if let Some((_, old)) = self.ranges.iter_mut().find(|(key, _)| *key == symbol) {
                 *old = narrowed;
             } else {
-                self.ranges.push((symbol.clone(), narrowed));
+                self.ranges.push((symbol, narrowed));
             }
         }
         true
@@ -669,6 +700,15 @@ impl State {
 
     fn strictly_less(&self, left: &Number, right: &Number) -> bool {
         left.max < right.min || self.ordered_symbols(left, right, true)
+    }
+
+    fn known_distinct(&self, left: &Number, right: &Number) -> bool {
+        let (Some(left), Some(right)) = (&left.symbol, &right.symbol) else {
+            return false;
+        };
+        self.distinct
+            .iter()
+            .any(|(a, b)| (left == a && right == b) || (left == b && right == a))
     }
 
     fn less_or_equal(&self, left: &Number, right: &Number) -> bool {
@@ -928,7 +968,9 @@ impl State {
         }));
         for sample in self.reads.iter().chain(&self.entry_reads) {
             pending.extend([sample.array, sample.value]);
-            if let ReadIndex::Symbol(Symbol::Length(root) | Symbol::Snapshot(root)) = sample.index {
+            if let ReadPosition::Symbol(Symbol::Length(root) | Symbol::Snapshot(root)) =
+                sample.index.position
+            {
                 pending.push(root);
             }
         }
@@ -996,7 +1038,7 @@ impl State {
         for sample in self.reads.iter_mut().chain(&mut self.entry_reads) {
             sample.array = remap[sample.array].unwrap();
             sample.value = remap[sample.value].unwrap();
-            if let ReadIndex::Symbol(symbol) = &mut sample.index {
+            if let ReadPosition::Symbol(symbol) = &mut sample.index.position {
                 assert!(remap_symbol(symbol, &remap));
             }
         }
@@ -1023,6 +1065,8 @@ impl State {
         self.upper_bounds.retain_mut(|relation| {
             remap_symbol(&mut relation.left, &remap) && remap_symbol(&mut relation.right, &remap)
         });
+        self.distinct
+            .retain_mut(|(a, b)| remap_symbol(a, &remap) && remap_symbol(b, &remap));
         self.instances.retain_mut(|(token, place)| {
             let (Some(next), Some(root)) = (remap[*token], remap[place.root]) else {
                 return false;
@@ -2123,9 +2167,11 @@ impl Checker<'_> {
                     let target = initial.allocate(parameter.span, Contents::Live(contents));
                     if output == Some(id) {
                         initial.roots[target].initialization = prefix::Initialization::Output;
-                    } else if let Some(p) = inline_prefix::record(inner) {
+                    } else if let Type::Record(record) = inner.as_ref()
+                        && record.in_place()
+                    {
                         initial.roots[target].initialization =
-                            prefix::Initialization::Inline(p.data);
+                            inline_prefix::initialization(record);
                         initial.roots[target].track_elements = true;
                     }
                     initial.roots[target].stable_reads = !*mutable;
@@ -2531,11 +2577,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Checked<Value> {
         let mut value = self.live_storage(state, place, span, None)?;
-        if matches!(
-            state.roots[place.root].initialization,
-            prefix::Initialization::Inline(_)
-        ) && place.selectors.is_empty()
-        {
+        if inline_prefix::in_place(ty) {
             self.unsupported(
                 state,
                 span,
@@ -3294,9 +3336,7 @@ impl Checker<'_> {
                 value,
                 op,
             } => {
-                if inline_prefix::data(target).is_some()
-                    || inline_prefix::record(&target.ty).is_some()
-                {
+                if inline_prefix::data(target).is_some() || inline_prefix::in_place(&target.ty) {
                     self.unsupported(state,span,"Update initialized elements or append one slot. A whole replacement could overwrite storage behind a live prefix view.");
                     return Err(());
                 }
@@ -3784,7 +3824,7 @@ impl Checker<'_> {
 
     fn eval(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
         let at = expr.span;
-        if inline_prefix::record(&expr.ty).is_some() || inline_prefix::data(expr).is_some() {
+        if inline_prefix::in_place(&expr.ty) || inline_prefix::data(expr).is_some() {
             self.unsupported(state, at, "The uninitialized tail of an inline buffer cannot be copied. Borrow the record or use a proven prefix view.");
             return Err(());
         }
@@ -3958,8 +3998,12 @@ impl Checker<'_> {
                 {
                     let key = index
                         .singleton()
-                        .map(ReadIndex::Exact)
-                        .or_else(|| index.symbol.map(ReadIndex::Symbol));
+                        .map(ReadPosition::Exact)
+                        .or_else(|| index.symbol.map(ReadPosition::Symbol))
+                        .map(|position| ReadIndex {
+                            column: None,
+                            position,
+                        });
                     if let Some(key) = key {
                         let sample = state
                             .reads
@@ -4132,7 +4176,7 @@ impl Checker<'_> {
                 place,
             } => {
                 if inline_prefix::data(place).is_some()
-                    || *raw && inline_prefix::record(&place.ty).is_some()
+                    || *raw && inline_prefix::in_place(&place.ty)
                 {
                     self.unsupported(
                         state,
@@ -5165,6 +5209,7 @@ fn compare_numbers(
             } else if state.strictly_less(left, right)
                 || state.strictly_less(right, left)
                 || state.variant_facts.disjoint(left, right)
+                || state.known_distinct(left, right)
             {
                 Some(false)
             } else if state.less_or_equal(left, right) && state.less_or_equal(right, left) {
@@ -7771,6 +7816,15 @@ fn assume_order(state: &mut State, op: BinOp, left: &Number, right: &Number, tru
             true
         }
         BinOp::Ne => {
+            // Keep the false edge of an equality for these exact evaluated
+            // integers. No transitive inference, ordering or storage identity.
+            if state.distinct.len() < 16
+                && let (Some(a), Some(b)) = (&left.symbol, &right.symbol)
+                && a != b
+                && !state.known_distinct(left, right)
+            {
+                state.distinct.push((a.clone(), b.clone()));
+            }
             if let Some(value) = right.singleton() {
                 if left.min == value {
                     return state.narrow(left, value + 1, left.max);

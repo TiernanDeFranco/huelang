@@ -80,6 +80,7 @@ Counts below apply to a single execution.
 | [Dense removal](../tests/fixtures/std_stress_dense.hue) | 36 length and removal-index pairs from 1 to 8 live elements. Compare the return and each surviving row to a snapshot, refill, and repeat removal on a padded record. |
 | [Mixed removals](../tests/fixtures/std_stress_dense_mixed.hue) | All 4,096 ordered four-step schedules over eight slots with duplicate values. Check the removed value, refill, and compare all eight cells to a separate model after each step. Exercise a padded record too. |
 | [Inline buffer](../examples/inline_buffer/) | Append, truncate, reuse a live view and remove to empty via a separate generic implementation. Exercise a second specialization with a padded record. |
+| [Paired store](../examples/paired_store/) | Keep entity and component columns aligned through two standard swap-removals. Check the one-based selection against a separate vector model for all 40 length, victim and selection combinations. |
 | [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
 
 The runner also builds a private copy of the pool with the generation
@@ -101,6 +102,9 @@ The inline buffer passes its results to a separate test function. Its
 private negative control sends the pre-refill value to that function
 and must exit 2. Keep the test comparison out of the method. A check
 beside the caller's proven assertion can disappear during code generation.
+The paired store passes a wrong but live sparse coordinate in a private
+control. Expect exit 3. The independent model also changes the final
+observation after removing the selected last row. Expect exit 40.
 The installed and checkout libraries remain untouched.
 
 ## Implemented source interfaces

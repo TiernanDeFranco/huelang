@@ -84,7 +84,7 @@ predicate. A whole-record borrow does not certify the suffix.
   slice. No truncation or append clears the tail.
 * Pass the record directly by `&` or `&mut` to a verified Hue function.
   This first rule excludes by-value copies, whole-array borrows and
-  replacements, raw record addresses, nested storage, field aliases that
+  replacements, raw record addresses, field aliases that
   could alter the length, and foreign interfaces. Generic element
   specialization is supported. An instance with a partial array cannot
   itself serve as a Copy element. Raw memory, heap ownership, padding
@@ -98,6 +98,52 @@ identities participate in proof reuse. Run
 `cargo test --locked --test inline_prefix --test inline_write_limits --test inline_prefix_cache`
 to exercise invalid construction, early observations, aliasing, a changed
 frontier under warm verification and erasure on the native paths.
+
+### Paired columns
+
+An in-place parent may contain direct children with initialized prefixes
+and integer metadata. See the [paired store](../examples/paired_store/).
+Each child has its own live length and physical capacity. A scalar
+relationship can connect them.
+
+```hue
+#invariant[Initialized(data, len)]
+struct Column<T> { data: [T; 4], len: usize }
+
+#invariant[entities.len == components.len]
+struct Pair<T> { entities: Column<u32>, components: Column<T> }
+
+fn append(p: &mut Pair<i32>, entity: u32, value: i32)
+    req: [(*p).entities.len < 4]
+{
+    (*p).entities.data[(*p).entities.len] = entity;
+    (*p).entities.len += 1;
+    (*p).components.data[(*p).components.len] = value;
+    (*p).components.len += 1;
+}
+```
+
+* On construction, assign every metadata field across the parent and
+  children in one uninterrupted sequence. Each length starts at zero.
+  Visibility applies to all fields, including arrays with no initial store.
+* Each append independently proves its index, write, increment and child
+  clauses. The parent can stay open for the next adjacent append on the
+  same evaluated parent. Use a direct local or dereferenced local, the
+  child's own length or a proven literal or local index, and a literal
+  or precomputed local value. Equality of lengths alone never publishes a slot.
+* Between appends no call, borrow, field payload read, assertion, branch
+  or return can observe an open parent. Adjacent direct scalar repairs
+  still work. For paired shrink, calculate the new length once and assign
+  that local to both lengths. Do the data moves while both rows are live.
+* Use a shared child borrow for a verified reader. Mutating through a
+  projected child whose fields affect a parent clause is rejected.
+  Pass the whole parent to the mutator. These rules model sequential
+  observation. They provide no hardware atomicity or synchronization.
+* Keep in-place parents out of other aggregates, by-value interfaces,
+  erased storage, scheduled tasks and C layouts. General nested partial
+  initialization and arbitrary heap regions remain outside this model.
+
+Run `cargo test --locked --test nested_prefix --test inline_prefix_cache`.
 
 ## Standard library storage
 

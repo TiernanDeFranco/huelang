@@ -850,15 +850,16 @@ fn record_type(
         if ty == Type::Error {
             return Type::Error;
         }
-        if ty.contains_inline_prefix() {
+        let direct_prefix_child = matches!(&ty, Type::Record(record) if record.prefix.is_some());
+        if ty.contains_inline_prefix() && !direct_prefix_child {
             errors.push(Diagnostic::error(
                 "HUE-T049",
-                "a record with an initialized prefix cannot be stored inside another record",
+                "only a direct initialized-prefix record field may be stored in an in-place aggregate",
                 field.span,
             ));
             return Type::Error;
         }
-        if generic_record && !generics::supported_argument(&ty) {
+        if generic_record && !direct_prefix_child && !generics::supported_argument(&ty) {
             errors.push(Diagnostic::error(
                 "HUE-T016",
                 "generic record fields require self-contained Copy data",
@@ -903,6 +904,31 @@ fn record_type(
             ty,
             visibility: field.visibility,
         });
+    }
+    let in_place_aggregate = fields
+        .iter()
+        .any(|field| matches!(&field.ty, Type::Record(record) if record.prefix.is_some()));
+    if in_place_aggregate
+        && (declaration.c_layout
+            || enum_payloads.is_some()
+            || enum_variant.is_some()
+            || declaration
+                .name
+                .starts_with(crate::resolve::SCHEDULED_TASK_PREFIX)
+            || fields.iter().any(|field| {
+                matches!(&field.ty, Type::Record(record) if record.prefix.is_some() && record.scheduled_task)
+            })
+            || fields.iter().any(|field| {
+                !matches!(&field.ty, Type::Record(record) if record.prefix.is_some())
+                    && !matches!(field.ty, Type::Int(_))
+            }))
+    {
+        errors.push(Diagnostic::error(
+            "HUE-T049",
+            "an in-place aggregate needs direct initialized-prefix fields and integer metadata",
+            entry.span,
+        ));
+        return Type::Error;
     }
     let c_layout = if declaration.c_layout {
         match ffi::record_layout(&fields) {
@@ -953,6 +979,8 @@ fn record_type(
     } else if fields.iter().all(|field| {
         field.ty.is_copy()
             || field.ty.needs_drop()
+            || in_place_aggregate
+                && matches!(&field.ty, Type::Record(record) if record.prefix.is_some())
             || scheduled_task && matches!(&field.ty, Type::Record(child) if child.scheduled_task)
     }) {
         crate::layout::record(&fields, u64::from(declaration.minimum_align.unwrap_or(1)))
@@ -2771,6 +2799,28 @@ impl<'a> Lower<'a> {
         }
     }
 
+    fn check_in_place_visibility(&mut self, layout: &ir::Record, span: Span) {
+        let scope = self.proof_scope_module();
+        for field in &layout.fields {
+            if !field.visibility.is_exported() {
+                self.restricted_fields
+                    .insert((scope, layout.module, field.visibility));
+                if !self.project.visible(scope, layout.module, field.visibility) {
+                    self.error(
+                        "HUE-T016",
+                        format!("field '{}' {}", field.name, field.visibility.denial()),
+                        span,
+                    );
+                }
+            }
+            if let Type::Record(child) = &field.ty
+                && child.prefix.is_some()
+            {
+                self.check_in_place_visibility(child, span);
+            }
+        }
+    }
+
     fn select_allocator(&mut self, directive: &ast::Directive) {
         let module = self
             .project
@@ -2933,7 +2983,7 @@ impl<'a> Lower<'a> {
                     );
                 }
                 if let Type::Record(layout) = &ty
-                    && layout.prefix.is_some()
+                    && layout.in_place()
                 {
                     if init.is_some()
                         || self.staged_block
@@ -2945,20 +2995,7 @@ impl<'a> Lower<'a> {
                     }
                     // In-place construction requires the same access as a literal,
                     // including the array field that receives no initial store.
-                    let scope = self.proof_scope_module();
-                    for field in &layout.fields {
-                        if !field.visibility.is_exported() {
-                            self.restricted_fields
-                                .insert((scope, layout.module, field.visibility));
-                            if !self.project.visible(scope, layout.module, field.visibility) {
-                                self.error(
-                                    "HUE-T016",
-                                    format!("field '{}' {}", field.name, field.visibility.denial()),
-                                    stmt.span,
-                                );
-                            }
-                        }
-                    }
+                    self.check_in_place_visibility(layout, stmt.span);
                 }
                 self.bind(name, ty, *mutable, init, stmt.span);
             }
@@ -4893,7 +4930,7 @@ impl<'a> Lower<'a> {
         let Type::Record(layout) = &ty else {
             return error_expr(span);
         };
-        if layout.prefix.is_some() {
+        if layout.in_place() {
             self.error("HUE-T049", "construct a record with an initialized prefix in place with let mut and zero length", span);
             return error_expr(span);
         }

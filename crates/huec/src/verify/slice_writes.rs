@@ -5,7 +5,7 @@ use crate::ir::ExprKind as E;
 
 pub(super) struct Limit {
     parameter: usize,
-    field: Option<usize>,
+    fields: Vec<usize>,
     indices: Vec<Position>,
     span: Span,
     required: String,
@@ -15,14 +15,14 @@ enum Position {
     Entry(Number),
     // The snapshot may move during state compaction. Look it up in
     // the current proof state rather than retaining a stale root ID.
-    Frontier(usize),
+    Frontier(Vec<usize>),
 }
 
 impl Position {
     fn number<'a>(&'a self, state: &'a State, owner: usize) -> Option<&'a Number> {
         match self {
             Self::Entry(n) => Some(n),
-            Self::Frontier(field) => match ghost::peek_old(state, owner, true, &[*field], None)? {
+            Self::Frontier(fields) => match ghost::peek_old(state, owner, true, fields, None)? {
                 Value::Int(n) => Some(n),
                 _ => None,
             },
@@ -71,15 +71,12 @@ impl Checker<'_> {
             }
             let required = expression_name(clause, self.locals);
             let bound = if let Some(p) = prefix {
-                let Type::Ptr { inner, .. } = &reference.ty else {
-                    unreachable!()
-                };
-                let Type::Record(record) = inner.as_ref() else {
-                    unreachable!()
-                };
-                format!(
-                    "(*{}).{}",
-                    self.locals[parameter].name, record.fields[p.len].name
+                frames::describe(
+                    &crate::ir::WritePath {
+                        parameter,
+                        projections: p.fields(p.prefix.len),
+                    },
+                    self.locals,
                 )
             } else {
                 format!("{}.len()", expression_name(&args[0], self.locals))
@@ -89,7 +86,7 @@ impl Checker<'_> {
                 if let Some(p) = prefix
                     && arg.entry_frontier(parameter, prefix)
                 {
-                    let capacity = Number::exact(p.capacity as i128);
+                    let capacity = Number::exact(p.prefix.capacity as i128);
                     if !state.strictly_less(&length, &capacity) {
                         self.fail(
                             state,
@@ -98,7 +95,7 @@ impl Checker<'_> {
                             "The entry length must identify a physical slot",
                             state.less_or_equal(&capacity, &length),
                             describe_number(&bound, &length),
-                            &format!("{bound} < {}", p.capacity),
+                            &format!("{bound} < {}", p.prefix.capacity),
                             "A full prefix has no next slot.",
                             "Require spare capacity before declaring an append position.",
                             vec![Related {
@@ -109,7 +106,7 @@ impl Checker<'_> {
                         return Err(());
                     }
                     self.prove("HUE-M001", arg.span);
-                    indices.push(Position::Frontier(p.len));
+                    indices.push(Position::Frontier(p.fields(p.prefix.len)));
                     continue;
                 }
                 let Some(index) = peek_number(state, arg) else {
@@ -166,7 +163,7 @@ impl Checker<'_> {
             }
             self.write_limits.push(Limit {
                 parameter,
-                field: prefix.map(|p| p.data),
+                fields: prefix.map(|p| p.fields(p.prefix.data)).unwrap_or_default(),
                 indices,
                 span: clause.span,
                 required,
@@ -205,11 +202,13 @@ impl Checker<'_> {
             }
             // A sibling metadata write has its own invariant obligations.
             // Unknown or whole-record writes may overlap the array.
-            if let Some(data) = limit.field
-                && target == Some(limit.parameter)
-                && place
-                    .and_then(|p| p.selectors.first()?.exact())
-                    .is_some_and(|id| id != data)
+            if target == Some(limit.parameter)
+                && place.is_some_and(|p| {
+                    p.selectors
+                        .iter()
+                        .zip(&limit.fields)
+                        .any(|(s, expected)| s.exact().is_some_and(|field| field != *expected))
+                })
             {
                 continue;
             }
@@ -217,14 +216,15 @@ impl Checker<'_> {
             let index = place
                 .filter(|_| target == Some(limit.parameter))
                 .and_then(|p| {
-                    let path = if let Some(data) = limit.field {
-                        if p.selectors.first()?.exact()? != data {
-                            return None;
-                        }
-                        &p.selectors[1..]
-                    } else {
-                        &p.selectors[..]
-                    };
+                    if !p
+                        .selectors
+                        .iter()
+                        .zip(&limit.fields)
+                        .all(|(s, expected)| s.exact() == Some(*expected))
+                    {
+                        return None;
+                    }
+                    let path = p.selectors.get(limit.fields.len()..)?;
                     if path.len() == 1
                         && let Some(index) = backing_index
                     {
@@ -287,13 +287,13 @@ impl Checker<'_> {
 
 pub(super) struct Captured {
     parameter: usize,
-    field: Option<usize>,
+    fields: Vec<usize>,
     pub(super) indices: Vec<Number>,
 }
 
 impl Captured {
     pub(super) fn covers(&self, path: &crate::ir::WritePath) -> bool {
-        self.parameter == path.parameter && path.projections.as_slice() == self.field.as_slice()
+        self.parameter == path.parameter && path.projections == self.fields
     }
 }
 
@@ -317,7 +317,7 @@ pub(super) fn capture(state: &State, clause: &Expr, arguments: &[Value]) -> Opti
         if let Some(p) = prefix
             && index.entry_frontier(parameter, prefix)
         {
-            if !state.strictly_less(&len, &Number::exact(p.capacity as i128)) {
+            if !state.strictly_less(&len, &Number::exact(p.prefix.capacity as i128)) {
                 return None;
             }
             cells.push(len.clone());
@@ -350,7 +350,7 @@ pub(super) fn capture(state: &State, clause: &Expr, arguments: &[Value]) -> Opti
     }
     Some(Captured {
         parameter,
-        field: prefix.map(|p| p.data),
+        fields: prefix.map(|p| p.fields(p.prefix.data)).unwrap_or_default(),
         indices: cells,
     })
 }

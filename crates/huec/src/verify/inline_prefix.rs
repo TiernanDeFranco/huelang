@@ -1,8 +1,33 @@
-//! In-place records with one initialized prefix. A live root owes exactly
-//! the prefix named by its current length field. The backing array's abstract
+//! In-place records with one initialized prefix per buffer. A buffer can
+//! live at the root or in a direct child field. The backing array's abstract
 //! extent remains its physical capacity. A checked view has its own extent.
 use super::*;
 use crate::ir::{ExprKind as E, InlinePrefix, InstrKind as I, Record};
+
+pub(super) fn in_place(ty: &Type) -> bool {
+    matches!(ty, Type::Record(record) if record.in_place())
+}
+
+pub(super) fn initialization(record: &Record) -> prefix::Initialization {
+    match record.prefix {
+        Some(p) => prefix::Initialization::Inline(p.data),
+        None => prefix::Initialization::Nested,
+    }
+}
+
+pub(super) fn matches_backing(state: &State, owner: &Place, p: InlinePrefix) -> bool {
+    if owner.window.is_some() {
+        return false;
+    }
+    match (
+        state.roots[owner.root].initialization,
+        owner.selectors.as_slice(),
+    ) {
+        (prefix::Initialization::Inline(data), []) => data == p.data,
+        (prefix::Initialization::Nested, [child]) => child.exact().is_some(),
+        _ => false,
+    }
+}
 
 pub(super) fn record(ty: &Type) -> Option<InlinePrefix> {
     if let Type::Record(r) = ty {
@@ -25,7 +50,7 @@ pub(super) fn data(expr: &Expr) -> Option<InlinePrefix> {
 pub(super) fn valid_positions(function: &Function) -> bool {
     let sig = &function.signature;
     let permitted = |ty: &Type| {
-        matches!(ty, Type::Ptr{inner,..} if record(inner).is_some()
+        matches!(ty, Type::Ptr{inner,..} if in_place(inner)
             && sig.foreign.is_none() && sig.ffi.is_none())
             || !ty.contains_inline_prefix()
     };
@@ -35,7 +60,7 @@ pub(super) fn valid_positions(function: &Function) -> bool {
             .locals
             .iter()
             .skip(sig.params.len())
-            .all(|local| record(&local.ty).is_some() || permitted(&local.ty))
+            .all(|local| in_place(&local.ty) || permitted(&local.ty))
 }
 
 fn metadata(expr: &Expr) -> Option<InlinePrefix> {
@@ -46,14 +71,87 @@ fn metadata(expr: &Expr) -> Option<InlinePrefix> {
 }
 
 fn direct(base: &Expr) -> bool {
+    let base = match &base.kind {
+        E::Field(parent, _) => parent.as_ref(),
+        _ => base,
+    };
     matches!(base.kind, E::Local(_))
         || matches!(&base.kind, E::Deref(ptr) if matches!(ptr.kind, E::Local(_)))
 }
 
-fn field(root: usize, id: usize) -> Place {
-    let mut place = Place::root(root);
+fn field(owner: &Place, id: usize) -> Place {
+    let mut place = owner.clone();
     place.selectors.push(Selector::at(id));
     place
+}
+
+// A second append may repair a temporarily inconsistent parent. Only
+// the next child's own frontier can be read while the parent is open.
+// Do not evaluate a call, an alias expression or a payload field here.
+pub(super) fn continuation(state: &State, parent: &Place, first: &Instr, second: &Instr) -> bool {
+    let I::Store {
+        place: slot,
+        value,
+        op: AssignOp::Set,
+    } = &first.kind
+    else {
+        return false;
+    };
+    let I::Store {
+        place: length,
+        value: one,
+        op: AssignOp::Add,
+    } = &second.kind
+    else {
+        return false;
+    };
+    let E::Index(base, index) = &slot.kind else {
+        return false;
+    };
+    let E::Field(owner, _) = &base.kind else {
+        return false;
+    };
+    let Some(p) = data(base) else { return false };
+    let selector = |expr: &Expr| {
+        let E::Field(root, child) = &expr.kind else {
+            return None;
+        };
+        match &root.kind {
+            E::Local(id) => Some((*id, false, *child)),
+            E::Deref(reference) => {
+                let E::Local(id) = reference.kind else {
+                    return None;
+                };
+                Some((id, true, *child))
+            }
+            _ => None,
+        }
+    };
+    let Some((id, deref, child)) = selector(owner) else {
+        return false;
+    };
+    let same_length = |expr: &Expr| {
+        matches!(&expr.kind, E::Field(buffer, field)
+        if *field == p.len && selector(buffer) == Some((id, deref, child)))
+    };
+    if !same_length(length)
+        || !matches!(one.kind, E::Int(1))
+        || !(same_length(index) || matches!(index.kind, E::Local(_) | E::Int(_)))
+        || !matches!(
+            value.kind,
+            E::Local(_) | E::Int(_) | E::Bool(_) | E::Char(_)
+        )
+    {
+        return false;
+    }
+    let Some(root) = local_root(state, id) else {
+        return false;
+    };
+    if deref {
+        matches!(&state.roots[root].contents, Contents::Live(Value::Pointer(ptr)) if &ptr.place == parent)
+    } else {
+        Place::root(root) == *parent
+    }
 }
 
 impl Checker<'_> {
@@ -75,10 +173,32 @@ impl Checker<'_> {
         rest: &[Instr],
         span: Span,
     ) -> Checked<usize> {
-        let p = record.prefix.unwrap();
         let mut fields = vec![Value::Unit; record.fields.len()];
-        fields[p.data] = Value::AbstractArray(Number::exact(p.capacity as i128));
-        let count = fields.len() - 1;
+        let mut buffers = Vec::new();
+        let mut count = 0;
+        let empty = |layout: &Record, p: InlinePrefix| {
+            let mut values = vec![Value::Unit; layout.fields.len()];
+            values[p.data] = Value::AbstractArray(Number::exact(p.capacity as i128));
+            values
+        };
+        if let Some(p) = record.prefix {
+            fields = empty(record, p);
+            count = fields.len() - 1;
+            buffers.push((None, record, p));
+        } else {
+            for (i, field) in record.fields.iter().enumerate() {
+                if let Type::Record(child) = &field.ty
+                    && let Some(p) = child.prefix
+                {
+                    fields[i] = Value::Record(empty(child, p));
+                    count += child.fields.len() - 1;
+                    buffers.push((Some(i), child.as_ref(), p));
+                } else {
+                    count += 1;
+                }
+            }
+        }
+        let mut initialized = 0;
         for instruction in rest.iter().take(count) {
             let I::Store {
                 place,
@@ -91,53 +211,74 @@ impl Checker<'_> {
             let E::Field(owner, index) = &place.kind else {
                 break;
             };
-            if !matches!(owner.kind, E::Local(i) if i == id)
-                || !matches!(fields[*index], Value::Unit)
-                || !matches!(value.kind, E::Int(_) | E::Local(_))
-            {
+            let slot = match &owner.kind {
+                E::Local(i) if *i == id => &mut fields[*index],
+                E::Field(base, child) if matches!(base.kind, E::Local(i) if i == id) => {
+                    let Value::Record(values) = &mut fields[*child] else {
+                        break;
+                    };
+                    &mut values[*index]
+                }
+                _ => break,
+            };
+            if !matches!(slot, Value::Unit) || !matches!(value.kind, E::Int(_) | E::Local(_)) {
                 break;
             }
-            fields[*index] = self.eval(state, value)?;
+            *slot = self.eval(state, value)?;
+            initialized += 1;
         }
-        if fields.iter().any(|v| matches!(v, Value::Unit)) {
+        if initialized != count {
             self.prefix_error(
                 state,
                 span,
-                p,
+                buffers[0].2,
                 "A fresh buffer needs adjacent, distinct assignments to every metadata field.",
             );
             return Err(());
         }
-        let Value::Int(length) = &fields[p.len] else {
-            unreachable!("prefix length is a typed integer");
-        };
-        let length = state.narrowed(length);
-        if length.singleton() != Some(0) {
-            let name = &record.fields[p.len].name;
-            self.fail(
-                state,
-                "HUE-M002",
-                span,
-                &format!(
-                    "New '{}' storage needs an empty initialized prefix",
-                    record.name
-                ),
-                length.min > 0,
-                describe_number(name, length),
-                &format!("{name} == 0"),
-                "No element has been initialized at construction.",
-                "Start at zero and append complete elements.",
-                vec![Related {
-                    span: p.span,
-                    message: "Initialized prefix declared here".into(),
-                }],
-            );
-            return Err(());
+        for (child, layout, p) in buffers {
+            let values = if let Some(i) = child {
+                let Value::Record(values) = &fields[i] else {
+                    unreachable!()
+                };
+                values
+            } else {
+                &fields
+            };
+            let Value::Int(length) = &values[p.len] else {
+                unreachable!("prefix length is a typed integer");
+            };
+            let length = state.narrowed(length);
+            if length.singleton() != Some(0) {
+                let name = &layout.fields[p.len].name;
+                self.fail(
+                    state,
+                    "HUE-M002",
+                    span,
+                    &format!(
+                        "New '{}' storage needs an empty initialized prefix",
+                        layout.name
+                    ),
+                    length.min > 0,
+                    describe_number(name, length),
+                    &format!("{name} == 0"),
+                    "No element has been initialized at construction.",
+                    "Start at zero and append complete elements.",
+                    vec![Related {
+                        span: p.span,
+                        message: "Initialized prefix declared here".into(),
+                    }],
+                );
+                return Err(());
+            }
+            if child.is_some() {
+                self.check_invariants(state, layout, values, span)?;
+            }
         }
         self.check_invariants(state, record, &fields, span)?;
         state.bind(id, span, Contents::Live(Value::Record(fields)));
         let root = local_root(state, id).unwrap();
-        state.roots[root].initialization = prefix::Initialization::Inline(p.data);
+        state.roots[root].initialization = initialization(record);
         state.roots[root].track_elements = true;
         self.prove("HUE-M002", span);
         Ok(count)
@@ -157,11 +298,7 @@ impl Checker<'_> {
         };
         let place = self.place(state, owner, writing)?;
         self.live_storage(state, &place, base.span, None)?;
-        let root = place.root;
-        if !place.selectors.is_empty()
-            || place.window.is_some()
-            || state.roots[root].initialization != prefix::Initialization::Inline(p.data)
-        {
+        if !matches_backing(state, &place, p) {
             self.prefix_error(
                 state,
                 base.span,
@@ -170,7 +307,7 @@ impl Checker<'_> {
             );
             return Err(());
         }
-        let Some(Value::Int(len)) = peek_place(state, &field(root, p.len)) else {
+        let Some(Value::Int(len)) = peek_place(state, &field(&place, p.len)) else {
             self.prefix_error(
                 state,
                 base.span,
@@ -180,7 +317,7 @@ impl Checker<'_> {
             return Err(());
         };
         let len = state.narrowed(len).clone();
-        let mut array = field(root, p.data);
+        let mut array = field(&place, p.data);
         array.window = Some(Box::new(SliceWindow {
             start: Number::exact(0),
             len: len.clone(),
@@ -228,6 +365,7 @@ impl Checker<'_> {
         state: &mut State,
         first: &Instr,
         second: &Instr,
+        pending: &mut Vec<invariants::Pending>,
     ) -> Checked<bool> {
         let I::Store {
             place: slot,
@@ -276,7 +414,10 @@ impl Checker<'_> {
             unreachable!()
         };
         let next = self.place(state, length, true)?;
-        if next != field(array.root, p.len)
+        let mut owner = array.clone();
+        owner.window = None;
+        owner.selectors.pop();
+        if next != field(&owner, p.len)
             || !state.less_or_equal(&i, &len)
             || !state.less_or_equal(&len, &i)
         {
@@ -308,7 +449,7 @@ impl Checker<'_> {
         }
         self.prove("HUE-M001", slot.span);
         let element = self.eval(state, value)?;
-        let mut dest = field(array.root, p.data);
+        let mut dest = field(&owner, p.data);
         dest.selectors.push(Selector::from_number(&i));
         self.store_element(state, dest, slot, element, first.span, Some(&i))?;
         self.record_read(state, &next, length.span, None)?;
@@ -326,10 +467,11 @@ impl Checker<'_> {
         let Type::Record(r) = &storage.ty else {
             unreachable!()
         };
-        let Contents::Live(Value::Record(fields)) = &state.roots[array.root].contents else {
+        let Some(Value::Record(fields)) = peek_place(state, &owner) else {
             unreachable!()
         };
         self.check_invariants(state, r, fields, second.span)?;
+        invariants::record_write(pending, &owner, storage, second.span);
         self.prove("HUE-M002", second.span);
         Ok(true)
     }

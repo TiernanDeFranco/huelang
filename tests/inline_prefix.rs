@@ -75,11 +75,14 @@ fn only_a_direct_inline_array_and_unsigned_length_define_a_prefix() {
         BUFFER.replace("[i32; 4]", "i32"),
         BUFFER.replace("len: usize", "len: usize, tag: bool"),
         format!("#abi[C] {BUFFER}"),
-        format!("{BUFFER} struct Outer {{ b:B }}"),
+        format!("{BUFFER} struct Outer {{ b:B }} struct Deeper {{ outer: Outer }}"),
         format!("{BUFFER} struct Outer {{ b:[B;2] }}"),
     ] {
         reject(&bad, "HUE-T049");
     }
+    accept(&format!(
+        "{BUFFER} struct Outer {{ b:B }} fn init() {{ let mut outer:Outer; outer.b.len=0; }}"
+    ));
     accept(
         "#invariant[Initialized(items, used)] struct Stack<T> { used:usize, items:[T;9] }
         fn read(s:&Stack<u8>, i:usize) -> u8 req:[i<(*s).used] {

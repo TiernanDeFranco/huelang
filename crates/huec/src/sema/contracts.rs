@@ -796,7 +796,7 @@ impl Lower<'_> {
     fn direct_writable_storage(
         &mut self,
         argument: &ast::Expr,
-    ) -> Option<(Expr, usize, Option<ir::InlinePrefix>)> {
+    ) -> Option<(Expr, usize, Option<ir::PrefixPath>)> {
         if !matches!(argument.kind, E::Path(_) | E::Field(..)) {
             return None;
         }
@@ -831,14 +831,12 @@ impl Lower<'_> {
         &self,
         base: &Expr,
         writing: bool,
-    ) -> Option<(usize, Option<ir::InlinePrefix>)> {
-        let (reference, field) = match &base.kind {
+    ) -> Option<(usize, Option<ir::PrefixPath>)> {
+        let (reference, path) = match &base.kind {
             K::Local(_) => (base, None),
-            K::Field(owner, field) => {
-                let K::Deref(pointer) = &owner.kind else {
-                    return None;
-                };
-                (pointer.as_ref(), Some(*field))
+            K::Field(..) => {
+                let (pointer, path) = base.prefix_data()?;
+                (pointer, Some(path))
             }
             _ => return None,
         };
@@ -852,12 +850,11 @@ impl Lower<'_> {
         if &reference.ty != ty || writing && !*mutable {
             return None;
         }
-        match (inner.as_ref(), field) {
+        match (inner.as_ref(), path) {
             (Type::Slice(element), None) if generics::supported_argument(element) => {
                 Some((parameter, None))
             }
-            (Type::Record(record), Some(field)) => {
-                let prefix = record.prefix.filter(|p| p.data == field)?;
+            (Type::Record(_), Some(prefix)) => {
                 let Type::Inline(element, _) = &base.ty else {
                     return None;
                 };
@@ -888,9 +885,9 @@ impl Lower<'_> {
             {
                 let live_length = match (&left.kind, prefix) {
                     (K::Len(array), None) => matches!(array.kind, K::Local(id) if id == parameter),
-                    (K::Field(owner, field), Some(p)) if *field == p.len => {
-                        matches!(&owner.kind, K::Deref(pointer)
-                            if matches!(pointer.kind, K::Local(id) if id == parameter))
+                    (K::Field(owner, field), Some(p)) if *field == p.prefix.len => {
+                        matches!(owner.prefix_owner(), Some((pointer, path))
+                            if path == p && matches!(pointer.kind, K::Local(id) if id == parameter))
                     }
                     _ => false,
                 };

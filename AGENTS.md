@@ -28,6 +28,10 @@ an absolute std directory only when intentionally selecting a snapshot.
    start at zero length. Write the next complete slot immediately before
    incrementing the length. Slice only the initialized range. Verify
    `examples/inline_buffer` with both deny flags.
+   For [paired columns](docs/RECORD_INVARIANTS.md#paired-columns), compute
+   inputs before the adjacent appends. Test each array's write limit and
+   reject a helper, proof or early return between halves. Run the same
+   audit on `examples/paired_store` and include `--test nested_prefix`.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

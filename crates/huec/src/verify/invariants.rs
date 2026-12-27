@@ -94,27 +94,37 @@ impl Checker<'_> {
         state: &mut State,
         instructions: &[Instr],
     ) -> Checked<()> {
-        let mut pending = Vec::new();
+        let mut pending: Vec<Pending> = Vec::new();
+        let mut previous_append = false;
         let mut remaining = instructions;
         while let Some((instruction, rest)) = remaining.split_first() {
             remaining = rest;
-            if !pending.is_empty() && !repair(instruction) {
+            if !pending.is_empty()
+                && !repair(instruction)
+                && !(previous_append
+                    && pending.len() == 1
+                    && rest.first().is_some_and(|next| {
+                        inline_prefix::continuation(state, &pending[0].place, instruction, next)
+                    }))
+            {
                 self.restore(state, &mut pending)?;
             }
+            previous_append = false;
             // Staged calls own a separate scalar frame. Their local IDs
             // never index the runtime checker's table.
             if self.stage.is_none()
                 && let InstrKind::Live(id, None) = instruction.kind
                 && let Type::Record(record) = &self.locals[id].ty
-                && record.prefix.is_some()
+                && record.in_place()
             {
                 let consumed = self.start_prefix(state, id, record, rest, instruction.span)?;
                 remaining = &rest[consumed..];
                 continue;
             }
             if let Some((next, tail)) = rest.split_first()
-                && self.append_prefix(state, instruction, next)?
+                && self.append_prefix(state, instruction, next, &mut pending)?
             {
+                previous_append = true;
                 remaining = tail;
                 continue;
             }
@@ -160,11 +170,16 @@ impl Checker<'_> {
                 // Keep lifetime and initialization errors distinct from a missing
                 // scalar proof. An abstract array selection has no exact fields.
                 self.live_storage(state, &ptr.place, at, Some(ptr.created))?;
-                if let Some(p) = r.prefix
-                    && (!ptr.place.selectors.is_empty()
-                        || ptr.place.window.is_some()
-                        || state.roots[ptr.place.root].initialization
-                            != prefix::Initialization::Inline(p.data))
+                if r.in_place()
+                    && !match r.prefix {
+                        Some(p) => inline_prefix::matches_backing(state, &ptr.place, p),
+                        None => {
+                            ptr.place.selectors.is_empty()
+                                && ptr.place.window.is_none()
+                                && state.roots[ptr.place.root].initialization
+                                    == prefix::Initialization::Nested
+                        }
+                    }
                 {
                     self.unsupported(
                         state,

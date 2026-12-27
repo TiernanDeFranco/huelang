@@ -61,12 +61,7 @@ impl Checker<'_> {
                 // A pre-existing raw address of the whole array is not a
                 // certificate for its tail. Keep an undecidable predicate
                 // unknown (including its negation) rather than granting it.
-                if let Some(p) = pointer(&values[0])
-                    && p.place.selectors.is_empty()
-                    && matches!(
-                        state.roots[p.place.root].initialization,
-                        super::prefix::Initialization::Inline(_)
-                    )
+                if matches!(&operands[0].ty, Type::Ptr {inner, ..} | Type::RawPtr {inner, ..} if super::inline_prefix::in_place(inner))
                 {
                     return Ok(Value::Bool(None));
                 }

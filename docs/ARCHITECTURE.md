@@ -57,8 +57,10 @@ Root asset declarations load bounded, project-relative byte snapshots before exp
 [Slice copies](CONTRACTS.md#slice-element-snapshots) use the ordinary
 typed index evaluator at entry after requirements. The checker retains
 immutable entry samples alongside invalidatable current samples. A key
-includes the backing root and an exact or symbolic index after applying
-the view offset. Both tables participate in root compaction. A Copy
+includes the backing root, the child and array field identities for
+[paired storage](RECORD_INVARIANTS.md#paired-columns), and an exact or
+symbolic index after applying the view offset. Equal numeric indices do
+not merge columns. Both tables participate in root compaction. A Copy
 token records an observed generic value independently of the storage's
 current instance. It never establishes inequality or access permission.
 
@@ -66,7 +68,7 @@ Install [slice write limits](../crates/huec/src/verify/slice_writes.rs)
 after entry requirements. Check each reached write against the evaluated
 backing coordinate, including writes forwarded through calls. Store only
 literal and parameter identities in a limit. For an inline append, store
-the length field index and look up its entry snapshot after CFG compaction.
+the full length field path and look up its entry snapshot after CFG compaction.
 At a verified call, capture visible source values and instantiate limits
 from evaluated arguments before invalidating the inferred writes.
 Keep exact projections. Narrow broad slice effects only when the complete
@@ -79,6 +81,10 @@ When a checked equality relates a new value to an entry snapshot plus
 or minus a positive literal, keep the direct order of the two visible
 values. The intermediate arithmetic identity belongs to the call and
 cannot be exported. Reuse the ordinary bounded order graph for callers.
+Intersect ranges along direct reciprocal non-strict order edges, considering
+up to eight outgoing candidates. Retain up to sixteen distinct pairs of
+evaluated integer symbols per path. Drop a pair when either symbol is
+lost during compaction. Losing a fact only reduces proof precision.
 Follow [the transfer implementation](../crates/huec/src/verify/element_copies.rs)
 and [mutation tests](../tests/copy_snapshots.rs) when extending the model.
 Generic inference checks nominal Copy eligibility before inspecting

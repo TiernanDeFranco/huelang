@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-const WORKLOADS: [&str; 9] = [
+const WORKLOADS: [&str; 10] = [
     "arena",
     "pool",
     "copy",
@@ -18,11 +18,12 @@ const WORKLOADS: [&str; 9] = [
     "dense_mixed",
     "elements",
     "inline_buffer",
+    "paired_store",
 ];
 
 fn source(workload: &str) -> PathBuf {
-    if workload == "inline_buffer" {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/inline_buffer/main.hue");
+    if matches!(workload, "inline_buffer" | "paired_store") {
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("examples/{workload}/main.hue"));
     }
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/std_stress_{workload}.hue"))
 }
@@ -258,6 +259,102 @@ fn native_std_stress_matrix() {
         "ops",
         [("values", example, ops, 0), ("previous", &stale, ops, 2)],
     );
+
+    // Both supplied coordinates are in range. The old occupant is wrong.
+    let example = include_str!("../examples/paired_store/main.hue");
+    let ops = include_str!("../examples/paired_store/ops.hue");
+    fs::write(
+        root.0.join("model.hue"),
+        include_str!("../examples/paired_store/model.hue"),
+    )
+    .unwrap();
+    let stale = example.replace("stayed, store.selected)", "stayed, 2)");
+    assert_ne!(example, stale);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [("paired", example, ops, 0), ("stale-row", &stale, ops, 3)],
+    );
+    let model = paired_cases();
+    let stale = model.replace("compare_39(store.selected,", "compare_39(1,");
+    assert_ne!(model, stale);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [("all-rows", &model, ops, 0), ("last-row", &stale, ops, 40)],
+    );
+}
+
+// Keep the expected sparse coordinate independent of the implementation.
+// Search for the selected entity by identity in a Rust vector after removal.
+fn paired_cases() -> String {
+    use std::fmt::Write;
+    let mut source = String::from("use model::Store;\nuse ops;\n");
+    let mut main = String::from("fn main() -> i32 {\n");
+    let mut case = 0;
+    for len in 1usize..=4 {
+        for victim in 0..len {
+            for selected in 0..=len {
+                let mut rows: Vec<_> = (1..=len).map(|i| (11 * i, 100 * i + 3)).collect();
+                let key = selected.checked_sub(1).map(|i| rows[i].0);
+                writeln!(
+                    source,
+                    "fn run_{case}() -> bool {{
+                    let mut store: Store<i32>;
+                    store.components.len=0; store.selected=0; store.entities.len=0;"
+                )
+                .unwrap();
+                for (id, value) in &rows {
+                    writeln!(source, "store.push({id},{value});").unwrap();
+                }
+                let removed = rows.swap_remove(victim).1;
+                let expected = rows
+                    .iter()
+                    .position(|r| Some(r.0) == key)
+                    .map_or(0, |i| i + 1);
+                writeln!(
+                    source,
+                    "store.selected={selected}; let taken=store.remove({victim});"
+                )
+                .unwrap();
+                let mut arguments = String::new();
+                let mut parameters = String::new();
+                let mut comparisons = String::new();
+                for (i, (id, value)) in rows.iter().enumerate() {
+                    write!(arguments, ",store.entities.data[{i}],store.read({i})").unwrap();
+                    write!(parameters, ",e{i}:u32,c{i}:i32").unwrap();
+                    write!(comparisons, " && e{i}=={id} && c{i}=={value}").unwrap();
+                }
+                writeln!(
+                    source,
+                    "compare_{case}(store.selected, taken, store.components.len{arguments}) }}
+                    fn compare_{case}(actual:usize, removed:i32, count:usize{parameters}) -> bool {{
+                    actual=={expected} && removed=={removed} && count=={}{comparisons} }}",
+                    rows.len()
+                )
+                .unwrap();
+                writeln!(main, "if !run_{case}() {{ return {}; }}", case + 1).unwrap();
+                case += 1;
+            }
+        }
+    }
+    assert_eq!(case, 40);
+    source + &main + "0 }\n"
+}
+
+#[test]
+fn verify_every_paired_removal_against_the_vector_model() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/paired_store/main.hue");
+    let checked = hue::Session::one_shot().check_edited_entry(
+        &path,
+        hue::Settings::default(),
+        &Default::default(),
+        paired_cases(),
+    );
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    assert!(checked.summaries.iter().all(|s| s.independently_verified()));
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]

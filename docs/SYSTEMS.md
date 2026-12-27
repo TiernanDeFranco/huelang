@@ -310,6 +310,7 @@ a call and a module separately. Obligations inherit the function's status.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | examples/generic_buffer | 5 | 0 | 0 | 34 | 0 |
 | examples/inline_buffer | 7 | 0 | 0 | 146 | 0 |
+| examples/paired_store | 6 | 0 | 0 | 151 | 0 |
 | examples/record_invariants | 4 | 0 | 0 | 15 | 0 |
 | examples/component_store | 3 | 0 | 0 | 50 | 0 |
 | examples/manual_storage | 21 | 0 | 0 | 173 | 0 |
@@ -324,7 +325,7 @@ a call and a module separately. Obligations inherit the function's status.
 | tests/fixtures/std_stress_ffi.hue | 7 | 6 | 5 | 20 | 70 |
 | benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
-All fifteen audits passed `--deny-unchecked` and baseline replay, with
+All sixteen audits passed `--deny-unchecked` and baseline replay, with
 zero inactive trust sites, unchecked reads, missing contracts and explicit
 terminating checks. The std sites comprise 74 foreign contracts, 16 C sources
 and 11 trusted C sites. Ordinary error branches are outside that count. None
@@ -337,14 +338,13 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Allow nested inline buffers only after tracking each field's backing
-   and observing aliases across a paired mutation. The current rule
-   admits one direct prefix per in-place record. Extend the method
-   guarantees to multiple backings only with separate coordinate proofs.
+2. Extend the [paired store](../examples/paired_store/) beyond one
+   sparse entry. Prove identity for a full sparse map, including moved
+   entities, duplicates and generation checks. Preserve independent array
+   coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
    Current induction forgets element facts for the entire backing array.
-   Establish arena identity and lease generations across handles. Grow
-   the dense/sparse example beyond the fixed pair.
+   Establish arena identity and lease generations across handles.
 3. Recheck reachability and costs as services expand. Add platform services
    in usable slices, including text, networking, concurrency, graphics
    surfaces, input and DPI. Validate other hosts on their own hardware.

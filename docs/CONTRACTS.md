@@ -277,6 +277,21 @@ cannot prove either equality or inequality.
   Arbitrary disjunctions and destinations computed from a changed length
   do not provide this transfer.
 
+The [paired store](../examples/paired_store/ops.hue) uses both
+`WritesOnly((*self).entities.data, index)` and
+`WritesOnly((*self).components.data, index)`. A limit describes one
+specific column. The append coordinate for the second column must use
+`old((*self).components.len)`, even when the type proves both lengths
+equal. A retained slice still uses the backing column and physical index.
+An exit proof can use a different column's length when it has independently
+established the required order. Keep each copy's old source explicit.
+
+Scalar tests can refine directly equal integer snapshots in either
+direction. A false equality branch can also establish that its two
+evaluated integer values differ. This fact gives no ordering. After a
+write, a fresh value needs its own proof. See the four cases in
+`Remapped` for how to specify the effect of removing a selected row.
+
 ### Slice write limits
 
 `WritesOnly(items, i)` allows zero or more writes to position `i`.

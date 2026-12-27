@@ -38,6 +38,9 @@ limit onto just the declared array field. A write to the length remains a
 separate effect. Removing a row can preserve a different row even when
 the length changes. An append may overwrite an element visible in a view
 retained across truncation. Use the original physical position when
-checking such a view.
+checking such a view. With [paired columns](RECORD_INVARIANTS.md#paired-columns),
+both the child field and its array field must match. A store to the
+other child at the same row has its own limit. A whole or unknown write
+cannot qualify as a disjoint sibling.
 
 See the [authority and migration audit](PERMISSIONS.md).

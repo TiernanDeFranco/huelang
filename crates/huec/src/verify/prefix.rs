@@ -23,6 +23,9 @@ pub(super) enum Initialization {
     // One direct inline field. Its adjacent length field is the proven
     // frontier. The record must stay in place and cannot be read as a value.
     Inline(usize),
+    // An in-place aggregate. Each direct child has its own checked
+    // prefix. The only remaining fields are integer metadata.
+    Nested,
 }
 
 // Named contracts are lowered to expressions before verification. Only

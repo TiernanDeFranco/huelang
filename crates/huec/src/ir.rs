@@ -104,6 +104,7 @@ pub struct TraitObjectMethod {
 pub struct Record {
     definition: RecordDefinition,
     fingerprint: [u8; 32],
+    contains_prefix: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -137,6 +138,20 @@ pub(crate) struct InlinePrefix {
     pub len: usize,
     pub capacity: usize,
     pub span: Span,
+}
+
+/// Projection from a direct reference parameter to a prefix-bearing
+/// record. Field numbers are relative to the corresponding record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PrefixPath {
+    pub child: Option<usize>,
+    pub prefix: InlinePrefix,
+}
+
+impl PrefixPath {
+    pub fn fields(self, leaf: usize) -> Vec<usize> {
+        self.child.into_iter().chain([leaf]).collect()
+    }
 }
 
 /// Canonical proof data. Included in the record fingerprint, never its layout.
@@ -175,9 +190,26 @@ impl Record {
         let mut hash = RecordHasher(Sha256::new());
         definition.hash(&mut hash);
         Self {
+            contains_prefix: definition.prefix.is_some()
+                || definition
+                    .fields
+                    .iter()
+                    .any(|f| f.ty.contains_inline_prefix()),
             definition,
             fingerprint: hash.0.finalize().into(),
         }
+    }
+
+    pub(crate) fn in_place(&self) -> bool {
+        self.contains_prefix
+            && !self.tuple
+            && !self.is_enum_type()
+            && !self.scheduled_task
+            && (self.prefix.is_some()
+                || self.fields.iter().all(|field| {
+                    matches!(field.ty, Type::Int(_))
+                        || matches!(&field.ty, Type::Record(child) if child.prefix.is_some())
+                }))
     }
 
     pub(crate) fn native_layout(&self) -> Option<&crate::ffi::CLayout> {
@@ -285,7 +317,7 @@ impl Type {
     // Record fields are checked separately while building each layout.
     pub(crate) fn contains_inline_prefix(&self) -> bool {
         match self {
-            Self::Record(record) => record.prefix.is_some(),
+            Self::Record(record) => record.contains_prefix,
             Self::Function { params, ret, .. } => {
                 params.iter().any(Self::contains_inline_prefix) || ret.contains_inline_prefix()
             }
@@ -521,12 +553,38 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// Identify the field owner in an entry or exit expression. The
+    /// caller checks that the pointer is an actual parameter.
+    pub(crate) fn prefix_owner(&self) -> Option<(&Self, PrefixPath)> {
+        let Type::Record(record) = &self.ty else {
+            return None;
+        };
+        let prefix = record.prefix?;
+        let (owner, child) = match &self.kind {
+            ExprKind::Field(parent, child) => (parent.as_ref(), Some(*child)),
+            _ => (self, None),
+        };
+        let ExprKind::Deref(pointer) = &owner.kind else {
+            return None;
+        };
+        Some((pointer, PrefixPath { child, prefix }))
+    }
+
+    pub(crate) fn prefix_data(&self) -> Option<(&Self, PrefixPath)> {
+        let ExprKind::Field(owner, field) = &self.kind else {
+            return None;
+        };
+        let (reference, path) = owner.prefix_owner()?;
+        (*field == path.prefix.data).then_some((reference, path))
+    }
+
     /// Only the entry length of this particular record identifies the
     /// next physical slot. This is a coordinate, never access permission.
-    pub(crate) fn entry_frontier(&self, owner: usize, prefix: Option<InlinePrefix>) -> bool {
+    pub(crate) fn entry_frontier(&self, owner: usize, prefix: Option<PrefixPath>) -> bool {
         matches!((&self.kind, prefix), (ExprKind::Old {
             parameter, deref: true, fields, element: None
-        }, Some(p)) if *parameter == owner && fields.as_slice() == [p.len])
+        }, Some(p)) if *parameter == owner &&
+            fields.iter().copied().eq(p.child.into_iter().chain([p.prefix.len])))
     }
 
     /// Stable owner place, without indexing, indirect access or temporaries.
