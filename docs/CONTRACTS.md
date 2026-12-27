@@ -225,6 +225,50 @@ indices alone prove neither equality nor inequality of their values.
 The snapshots and `CopiedFrom` have no native representation. See the
 [generic helpers and fault controls](STANDARD_LIBRARY.md#fast-paths-and-their-tests).
 
+### Initialized record fields
+
+For a record with `#invariant[Initialized(data, len)]`, name the field
+through a direct reference parameter. Normal field visibility applies,
+including in a separate impl. An entry read uses the entry length, even
+when the body later shrinks the record. A destination is read at exit.
+The [generic buffer methods](../examples/inline_buffer/ops.hue) use this
+append contract.
+
+```hue
+fn push<T: Copy>(b: &mut Buffer<T>, value: T)
+    req: [(*b).len < (*b).capacity]
+    ens: [(*b).len == old((*b).len) + 1,
+          WritesOnly((*b).data, old((*b).len)),
+          CopiedFrom((*b).data[old((*b).len)], old(value))]
+{
+    (*b).data[(*b).len] = value;
+    (*b).len += 1;
+}
+```
+
+Here `old(value)` saves a direct Copy input. A generic value can be
+recognized by its identity even without a runtime equality operator.
+Two different inputs might have equal values. Their identities alone
+cannot prove either equality or inequality.
+
+* An ordinary write index must lie in the live entry range. The special
+  coordinate `old((*b).len)` in a write limit or copy destination names
+  the next slot of that same record. In a limit it requires spare physical
+  space on entry, even if there are no writes. Changing the length never
+  moves the limit. Only the [append pair](RECORD_INVARIANTS.md#initialized-inline-prefixes)
+  can initialize that position. Reading it on entry still fails.
+* The limit constrains the array. Length and capacity keep their own write
+  effects and must satisfy their own invariants. The checker follows a
+  write through a slice to the underlying array field and outer index.
+* On removal the old last element fills the hole only if the hole is
+  still live. Write `i >= (*b).len || CopiedFrom((*b).data[i], old((*b).data[(*b).len - 1]))`.
+  A caller can recover that replacement when the guard uses a direct
+  `usize` input or literal and the **exit** length proves the index live.
+  On last-element removal no replacement is promised. An existing slice
+  retains its own extent, so it can still observe a subsequent refill.
+  Arbitrary disjunctions and destinations computed from a changed length
+  do not provide this transfer.
+
 ### Slice write limits
 
 `WritesOnly(items, i)` allows zero or more writes to position `i`.
@@ -255,7 +299,8 @@ no claim about the value at a listed position. Add a separate value
 guarantee when a caller needs one.
 
 * Use a standalone `ens` clause on an ordinary Hue function with a direct
-  initialized `&mut [T]` parameter and a supported Copy element. Index
+  initialized `&mut [T]` parameter or [initialized record field](#initialized-record-fields)
+  and a supported Copy element. For slices, index
   with one or two `usize` parameters or nonnegative literals. The checker
   proves every index in bounds at entry even for an empty body. Reassigning
   a parameter leaves the limit at its entry value.

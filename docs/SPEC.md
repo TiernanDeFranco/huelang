@@ -571,6 +571,14 @@ literals proven in bounds on entry. A temporary write counts even when
 restored before return. Zero writes satisfy the limit. The clause emits
 no executable instructions. [Restrictions and examples](CONTRACTS.md#slice-write-limits)
 
+These clauses also apply to a direct reference parameter's
+`Initialized(data, len)` array. An ordinary position must be live on
+entry. In a write limit, `old((*b).len)` names the next physical slot
+of that record and requires spare space. The same position can be a copy
+destination once initialized. A direct Copy input may supply `old(value)`.
+The limits concern the array only. They confer no permission to observe
+an uninitialized slot. [Append and removal rules](CONTRACTS.md#initialized-record-fields)
+
 A loop invariant can describe storage or scalar state that must hold before every iteration.
 
 ```hue

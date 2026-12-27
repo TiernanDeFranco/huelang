@@ -10,15 +10,24 @@ fn main() -> i32 {
     words.push(17);
     words.push(29);
     #assert[words.len == 2];
-    if words.read(0) != 17 || words.read(1) != 29 { return 1; }
+    let left = words.read(0);
+    let right = words.read(1);
+    #assert[left == 17 && right == 29];
+    if left != 17 || right != 29 { return 1; }
     let view: &[i32] = words.data[0..words.len];
     #assert[Initialized(view, 2)];
     words.truncate(1);
     words.push(42);
+    #assert[view[1] == 42];
     if view[1] != 42 { return 2; }
-    if words.remove(0) != 17 || words.read(0) != 42 { return 4; }
+    let removed = words.remove(0);
+    let survivor = words.read(0);
+    #assert[removed == 17 && survivor == 42];
+    if removed != 17 || survivor != 42 { return 4; }
     #assert[words.len == 1];
-    if words.remove(0) != 42 { return 5; }
+    let last = words.remove(0);
+    #assert[last == 42];
+    if last != 42 { return 5; }
     #assert[words.len == 0];
 
     let mut rows: Buffer<Row>;
@@ -26,6 +35,7 @@ fn main() -> i32 {
     rows.len = 0;
     rows.push(Row { key: 7, value: -11 });
     let first = rows.read(0);
+    #assert[first.key == 7 && first.value == -11];
     if first.key != 7 || first.value != -11 { return 3; }
     0
 }

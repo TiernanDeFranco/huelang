@@ -3,13 +3,27 @@
 use super::*;
 use crate::ir::ExprKind as E;
 
-// Only direct slice parameters own symbolic samples. Coordinates below are
-// relative to the backing, not a possibly offset subslice. Never use an
-// interval as an identity: unrelated indices can have the same bounds.
-pub(super) fn key(state: &State, place: &Place, index: &Number) -> Option<ReadIndex> {
-    if !state.roots[place.root].track_elements || place.selectors.len() != 1 {
+// There is one sampled array per tracked root, either the direct slice
+// backing or the designated prefix field. A metadata selector and a field
+// inside an element must never double as an element coordinate.
+fn cell(state: &State, place: &Place) -> Option<Selector> {
+    let root = &state.roots[place.root];
+    if !root.track_elements {
         return None;
     }
+    match (root.initialization, place.selectors.as_slice()) {
+        (prefix::Initialization::Inline(data), [field, index]) if field.exact() == Some(data) => {
+            Some(*index)
+        }
+        (prefix::Initialization::Ordinary, [index]) => Some(*index),
+        _ => None,
+    }
+}
+
+// Coordinates are relative to the backing, not an offset subslice.
+// Never use an interval as an identity.
+pub(super) fn key(state: &State, place: &Place, index: &Number) -> Option<ReadIndex> {
+    cell(state, place)?;
     // A branch can narrow a parameter to one possible value. Keep the
     // identity obtained before the branch so old and current cells agree.
     index
@@ -20,6 +34,28 @@ pub(super) fn key(state: &State, place: &Place, index: &Number) -> Option<ReadIn
 }
 
 impl Checker<'_> {
+    // Ordinary indexed stores and checked append pairs share one sample
+    // update. The caller must already have checked the appropriate bound.
+    pub(super) fn store_element(
+        &mut self,
+        state: &mut State,
+        place: Place,
+        target: &Expr,
+        result: Value,
+        span: Span,
+        coordinate: Option<&Number>,
+    ) -> Checked<()> {
+        let Some(key) = coordinate.and_then(|index| key(state, &place, index)) else {
+            return self.store_at(state, place, target, result, span, coordinate);
+        };
+        let array = place.root;
+        let preserved = state.preserved_elements(array, &key, &result, &target.ty);
+        self.store_at(state, place, target, result.clone(), span, coordinate)?;
+        state.reads.extend(preserved);
+        state.remember_element(array, key, result, span);
+        Ok(())
+    }
+
     pub(super) fn snapshot_entry_elements(
         &mut self,
         state: &mut State,
@@ -77,7 +113,10 @@ impl Checker<'_> {
                 return Err(());
             };
             let backing = view.place.root;
-            if state.roots[backing].initialization != prefix::Initialization::Ordinary {
+            if !matches!(
+                state.roots[backing].initialization,
+                prefix::Initialization::Ordinary | prefix::Initialization::Inline(_)
+            ) {
                 self.unsupported(
                     state,
                     item.span,
@@ -125,12 +164,9 @@ impl State {
     // projected call effect provably misses. Never infer inequality from
     // different symbols, even when both parameters have known bounds.
     pub(super) fn unaffected_cells(&self, place: &Place, index: Option<&Number>) -> Vec<SliceRead> {
-        let [selector] = place.selectors.as_slice() else {
+        let Some(selector) = cell(self, place) else {
             return Vec::new();
         };
-        if !self.roots[place.root].track_elements {
-            return Vec::new();
-        }
         let projected = Number {
             min: selector.first as i128,
             max: selector.last as i128,
@@ -145,10 +181,19 @@ impl State {
     }
 
     fn known_element(&self, array: usize, index: &ReadIndex) -> Option<&Value> {
-        let sample = self
-            .reads
-            .iter()
-            .find(|s| s.array == array && &s.index == index)?;
+        // The entry length at a second append can be a snapshot whose
+        // range was refined by the first call. A literal subscript can
+        // recover that sample only with a proof of equal coordinates.
+        let sample = self.reads.iter().find(|s| {
+            s.array == array
+                && (&s.index == index
+                    || compare_numbers(
+                        self,
+                        BinOp::Eq,
+                        self.narrowed(&s.index.coordinate()),
+                        self.narrowed(&index.coordinate()),
+                    ) == Some(Some(true)))
+        })?;
         match &self.roots[sample.value].contents {
             Contents::Live(value) => Some(value),
             _ => None,
@@ -231,29 +276,93 @@ impl State {
             .collect()
     }
 
-    pub(super) fn forget_elements(&mut self, written: usize) {
+    pub(super) fn forget_elements(&mut self, place: &Place) {
         // A mutable entry reference can denote externally visible storage.
         // Do not rely on the distinct roots assigned to incoming references.
+        let written = place.root;
         let external =
             self.roots[written].may_alias_external || self.statics.definition(written).is_some();
+        let metadata = matches!(self.roots[written].initialization,
+            prefix::Initialization::Inline(data) if place.selectors.first()
+                .and_then(|s| s.exact()).is_some_and(|field| field != data));
         self.reads.retain(|read| {
-            !self.roots[read.array].track_elements || (!external && read.array != written)
+            !self.roots[read.array].track_elements
+                || (!external && read.array != written)
+                || metadata && read.array == written
         });
     }
 }
 
+// These shapes are produced by the contract type checker. A record field
+// has a fixed physical extent and a distinct, mutable live extent.
+pub(super) fn backing(expr: &Expr) -> Option<(&Expr, Option<crate::ir::InlinePrefix>)> {
+    if matches!(expr.kind, E::Local(_)) {
+        return Some((expr, None));
+    }
+    let prefix = inline_prefix::data(expr)?;
+    let E::Field(owner, _) = &expr.kind else {
+        return None;
+    };
+    let E::Deref(pointer) = &owner.kind else {
+        return None;
+    };
+    Some((pointer, Some(prefix)))
+}
+
+pub(super) fn view_place(
+    state: &State,
+    pointer: &Pointer,
+    prefix: Option<crate::ir::InlinePrefix>,
+) -> Option<Place> {
+    let mut place = pointer.place.clone();
+    if let Some(p) = prefix {
+        if !place.selectors.is_empty()
+            || place.window.is_some()
+            || state.roots[place.root].initialization != prefix::Initialization::Inline(p.data)
+        {
+            return None;
+        }
+        let Value::Record(fields) = peek_place(state, &place)? else {
+            return None;
+        };
+        let Value::Int(len) = fields.get(p.len)? else {
+            return None;
+        };
+        place.selectors.push(Selector::at(p.data));
+        place.window = Some(Box::new(SliceWindow {
+            start: Number::exact(0),
+            len: state.narrowed(len).clone(),
+        }));
+    }
+    Some(place)
+}
+
 // Reconstruct only an already evaluated, effect-free contract subscript.
 // At a call this uses the original argument bindings, before any havoc.
-fn coordinate(state: &State, expr: &Expr) -> Option<(Place, Number)> {
+fn coordinate(state: &State, expr: &Expr, destination: bool) -> Option<(Place, Number)> {
     let E::Index(base, index) = &expr.kind else {
         return None;
     };
-    let Value::Pointer(view) = peek_value(state, base)? else {
+    let (parameter, prefix) = backing(base)?;
+    let Value::Pointer(view) = peek_value(state, parameter)? else {
         return None;
     };
-    let mut place = view.place.clone();
+    let mut place = view_place(state, view, prefix)?;
+    let E::Local(owner) = parameter.kind else {
+        return None;
+    };
+    // Only this postcondition destination can designate a slot outside
+    // the entry prefix. The callee must prove the ordinary exit read.
+    let bound = if let Some(p) = prefix
+        && destination
+        && index.entry_frontier(owner, prefix)
+    {
+        Number::exact(p.capacity as i128)
+    } else {
+        place.array_len(state)?
+    };
     let index = peek_number(state, index)?;
-    if index.min < 0 || !state.strictly_less(&index, &place.array_len(state)?) {
+    if index.min < 0 || !state.strictly_less(&index, &bound) {
         return None;
     }
     let index = match place.window.take() {
@@ -265,7 +374,7 @@ fn coordinate(state: &State, expr: &Expr) -> Option<(Place, Number)> {
 }
 
 pub(super) fn peek<'a>(state: &'a State, item: &Expr) -> Option<&'a Value> {
-    let (place, index) = coordinate(state, item)?;
+    let (place, index) = coordinate(state, item, false)?;
     if let Some(key) = key(state, &place, &index) {
         return state.known_element(place.root, &key);
     }
@@ -286,29 +395,117 @@ pub(super) fn same_value(
     }
 }
 
-// Capture unconditional direct guarantees at verified call sites. Reapply
-// only the cells they name, leaving every other inferred write unknown.
+// For a shrinking record, the guarantee about the replacement is only
+// useful when the selection is still live after the call. Capture the
+// argument value, never the pre-call length, for this disjunction.
+struct ExitBound {
+    index: Number,
+    length: Place,
+}
+
+impl ExitBound {
+    fn capture(state: &State, expr: &Expr, visible: usize) -> Option<Self> {
+        let E::Binary(BinOp::Ge, index, len) = &expr.kind else {
+            return None;
+        };
+        // Before the result slot is bound, local_root(usize::MAX) would
+        // select the final argument. Never treat a result or proof local
+        // as an entry parameter when capturing the guard.
+        let entry = |e: &Expr| matches!(e.kind, E::Local(id) if id < state.locals.len());
+        if (!entry(index) && !matches!(index.kind, E::Int(_))) || index.ty != Type::USIZE {
+            return None;
+        }
+        let E::Field(record, field) = &len.kind else {
+            return None;
+        };
+        let prefix = inline_prefix::record(&record.ty)?;
+        if *field != prefix.len {
+            return None;
+        }
+        let E::Deref(parameter) = &record.kind else {
+            return None;
+        };
+        if !entry(parameter) {
+            return None;
+        }
+        let Value::Pointer(view) = peek_value(state, parameter)? else {
+            return None;
+        };
+        let mut length = view.place.clone();
+        if length.root >= visible
+            || !length.selectors.is_empty()
+            || length.window.is_some()
+            || state.roots[length.root].initialization
+                != prefix::Initialization::Inline(prefix.data)
+        {
+            return None;
+        }
+        length.selectors.push(Selector::at(*field));
+        let index = peek_number(state, index)?;
+        if index
+            .symbol
+            .as_ref()
+            .is_some_and(|s| !symbol_is_visible(s, visible))
+        {
+            return None;
+        }
+        Some(Self { index, length })
+    }
+
+    fn established(&self, state: &State) -> bool {
+        matches!(peek_place(state, &self.length), Some(Value::Int(len))
+            if state.strictly_less(state.narrowed(&self.index), state.narrowed(len)))
+    }
+}
+
+pub(super) fn copy_clause(expr: &Expr) -> bool {
+    let candidate = match &expr.kind {
+        E::Binary(BinOp::Or, _, right) => right.as_ref(),
+        _ => expr,
+    };
+    matches!(
+        candidate.kind,
+        E::MemoryPredicate(MemoryPredicate::CopiedFrom, _)
+    )
+}
+
+// Reapply only the cells named by a verified clause whose guard, if
+// present, has been discharged in the caller's post-state.
 pub(super) struct Transfer {
     destination: Option<(Place, Option<ReadIndex>)>,
+    guard: Option<ExitBound>,
     value: Value,
 }
 
 impl Transfer {
     pub(super) fn capture(state: &State, clause: &Expr, visible: usize) -> Option<Self> {
+        let (clause, guard) = match &clause.kind {
+            E::Binary(BinOp::Or, guard, right) => (
+                right.as_ref(),
+                Some(ExitBound::capture(state, guard, visible)?),
+            ),
+            _ => (clause, None),
+        };
         let E::MemoryPredicate(MemoryPredicate::CopiedFrom, args) = &clause.kind else {
             return None;
         };
         let [dest, old] = args.as_slice() else {
             return None;
         };
-        let E::Old {
-            element: Some(item),
-            ..
-        } = &old.kind
-        else {
-            return None;
-        };
-        let value = peek(state, item)?.clone();
+        let value = match &old.kind {
+            E::Old {
+                element: Some(item),
+                ..
+            } => peek(state, item)?,
+            E::Old {
+                deref: false,
+                fields,
+                element: None,
+                ..
+            } if fields.is_empty() => peek_value(state, old)?,
+            _ => return None,
+        }
+        .clone();
         let mut roots = Vec::new();
         referenced_roots(&value, &mut roots);
         if roots.iter().any(|&root| root >= visible) {
@@ -317,7 +514,15 @@ impl Transfer {
         let destination = if matches!(dest.kind, E::Local(usize::MAX)) {
             None
         } else {
-            let (place, index) = coordinate(state, dest)?;
+            // A destination expressed via a mutable record's length
+            // denotes its exit index. Never substitute the entry length.
+            if let E::Index(base, index) = &dest.kind
+                && inline_prefix::data(base).is_some()
+                && !matches!(index.kind, E::Local(_) | E::Int(_) | E::Old { .. })
+            {
+                return None;
+            }
+            let (place, index) = coordinate(state, dest, true)?;
             if place.root >= visible {
                 return None;
             }
@@ -327,17 +532,21 @@ impl Transfer {
             }
             Some((place, sample))
         };
-        Some(Self { destination, value })
+        Some(Self {
+            destination,
+            guard,
+            value,
+        })
     }
 
     pub(super) fn apply(self, state: &mut State, result: &mut Value, span: Span) {
+        if self.guard.is_some_and(|g| !g.established(state)) {
+            return;
+        }
         match self.destination {
             None => *result = self.value,
             Some((place, Some(key))) => {
-                if matches!(
-                    state.roots[place.root].contents,
-                    Contents::Live(Value::AbstractArray(_))
-                ) {
+                if cell(state, &place).is_some() {
                     state
                         .reads
                         .retain(|r| r.array != place.root || r.index != key);

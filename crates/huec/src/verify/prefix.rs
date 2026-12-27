@@ -22,7 +22,7 @@ pub(super) enum Initialization {
     Prefix,
     // One direct inline field. Its adjacent length field is the proven
     // frontier. The record must stay in place and cannot be read as a value.
-    Inline,
+    Inline(usize),
 }
 
 // Named contracts are lowered to expressions before verification. Only

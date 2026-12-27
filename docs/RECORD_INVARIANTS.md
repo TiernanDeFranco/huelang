@@ -92,8 +92,10 @@ predicate. A whole-record borrow does not certify the suffix.
 
 A failed length or element proof reports `HUE-M002`. Check `HUE-M001`
 for physical append or slice bounds and `HUE-M024` for scalar clauses.
-The layout fingerprint includes the selected fields. Run
-`cargo test --locked --test inline_prefix --test inline_prefix_cache`
+The [element contracts](CONTRACTS.md#initialized-record-fields) extend
+these checks through separate generic impls. The length and array field
+identities participate in proof reuse. Run
+`cargo test --locked --test inline_prefix --test inline_write_limits --test inline_prefix_cache`
 to exercise invalid construction, early observations, aliasing, a changed
 frontier under warm verification and erasure on the native paths.
 

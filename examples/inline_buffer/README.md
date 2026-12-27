@@ -18,14 +18,17 @@ hue run examples/inline_buffer --backend cranelift --release
 The initialized range is `0..len`. Appending checks spare capacity at
 compile time. Write the new element before publishing its length.
 Truncation leaves the old bytes in place. An existing slice can see them
-change when the slot is reused. The runtime comparisons in `main` test
-values. The type proof covers access, initialization and scalar relations.
+change when the slot is reused. The erased assertions in `main` prove the
+inserted and removed values, the surviving row, the old slice's updated
+element and both fields of the padded row.
 The std helper independently proves the return, replacement and retained
 tail with [entry snapshots](../../docs/CONTRACTS.md#slice-element-snapshots).
 Its [write limit](../../docs/CONTRACTS.md#slice-write-limits) also confines
 all stores to the removal index, even on a view into a larger array.
-The wrapper's length guarantee does not extend those value claims to
-the full record. Tests still compare every surviving row.
+The [method contracts](../../docs/CONTRACTS.md#initialized-record-fields)
+limit append to the entry length and removal to its input index. The
+replacement guarantee applies only while the hole is still live.
+The independent native stress tests compare every surviving row.
 See [record invariants](../../docs/RECORD_INVARIANTS.md#initialized-inline-prefixes).
 
 ## Linux x86-64 via the C backend
@@ -54,6 +57,6 @@ The external target driver needs a manifest even for a single source file.
 For failures, change `words.read(1)` to `words.read(2)` or try
 `words.len += 1;` without a write. The former violates a call requirement.
 The latter would expose an uninitialized element. Run
-`cargo test --locked --test inline_prefix --test inline_prefix_cache --test slice_writes`
+`cargo test --locked --test inline_prefix --test inline_write_limits --test inline_prefix_cache --test slice_writes`
 for those regressions and the [stress matrix](../../docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests)
 for differential checks of dense removal.

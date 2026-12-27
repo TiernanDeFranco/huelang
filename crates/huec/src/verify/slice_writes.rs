@@ -5,9 +5,29 @@ use crate::ir::ExprKind as E;
 
 pub(super) struct Limit {
     parameter: usize,
-    indices: Vec<Number>,
+    field: Option<usize>,
+    indices: Vec<Position>,
     span: Span,
     required: String,
+}
+
+enum Position {
+    Entry(Number),
+    // The snapshot may move during state compaction. Look it up in
+    // the current proof state rather than retaining a stale root ID.
+    Frontier(usize),
+}
+
+impl Position {
+    fn number<'a>(&'a self, state: &'a State, owner: usize) -> Option<&'a Number> {
+        match self {
+            Self::Entry(n) => Some(n),
+            Self::Frontier(field) => match ghost::peek_old(state, owner, true, &[*field], None)? {
+                Value::Int(n) => Some(n),
+                _ => None,
+            },
+        }
+    }
 }
 
 impl Checker<'_> {
@@ -16,19 +36,28 @@ impl Checker<'_> {
             let E::MemoryPredicate(MemoryPredicate::WritesOnly, args) = &clause.kind else {
                 continue;
             };
-            let E::Local(parameter) = args[0].kind else {
-                unreachable!("typed entry slice")
+            let Some((reference, prefix)) = element_copies::backing(&args[0]) else {
+                unreachable!("typed entry storage")
             };
-            let Some(Value::Pointer(view)) = peek_value(state, &args[0]) else {
-                self.unsupported(state, clause.span, "WritesOnly needs a direct entry slice.");
+            let E::Local(parameter) = reference.kind else {
+                unreachable!("typed parameter")
+            };
+            let Some(Value::Pointer(view)) = peek_value(state, reference) else {
+                self.unsupported(state, clause.span, "WritesOnly needs direct entry storage.");
                 return Err(());
             };
-            let Some(length) = view.place.array_len(state) else {
-                self.unsupported(state, clause.span, "The entry slice extent must be known.");
+            let Some(length) = element_copies::view_place(state, view, prefix)
+                .and_then(|place| place.array_len(state))
+            else {
+                self.unsupported(
+                    state,
+                    clause.span,
+                    "The initialized entry extent must be known.",
+                );
                 return Err(());
             };
             let storage = &state.roots[view.place.root];
-            if storage.initialization != prefix::Initialization::Ordinary
+            if (prefix.is_none() && storage.initialization != prefix::Initialization::Ordinary)
                 || storage.entry_parameter.map(|id| id.get() - 1) != Some(parameter)
                 || !view.place.selectors.is_empty()
                 || view.place.window.is_some()
@@ -41,8 +70,48 @@ impl Checker<'_> {
                 return Err(());
             }
             let required = expression_name(clause, self.locals);
+            let bound = if let Some(p) = prefix {
+                let Type::Ptr { inner, .. } = &reference.ty else {
+                    unreachable!()
+                };
+                let Type::Record(record) = inner.as_ref() else {
+                    unreachable!()
+                };
+                format!(
+                    "(*{}).{}",
+                    self.locals[parameter].name, record.fields[p.len].name
+                )
+            } else {
+                format!("{}.len()", expression_name(&args[0], self.locals))
+            };
             let mut indices = Vec::new();
             for arg in &args[1..] {
+                if let Some(p) = prefix
+                    && arg.entry_frontier(parameter, prefix)
+                {
+                    let capacity = Number::exact(p.capacity as i128);
+                    if !state.strictly_less(&length, &capacity) {
+                        self.fail(
+                            state,
+                            "HUE-M001",
+                            arg.span,
+                            "The entry length must identify a physical slot",
+                            state.less_or_equal(&capacity, &length),
+                            describe_number(&bound, &length),
+                            &format!("{bound} < {}", p.capacity),
+                            "A full prefix has no next slot.",
+                            "Require spare capacity before declaring an append position.",
+                            vec![Related {
+                                span: clause.span,
+                                message: required.clone(),
+                            }],
+                        );
+                        return Err(());
+                    }
+                    self.prove("HUE-M001", arg.span);
+                    indices.push(Position::Frontier(p.len));
+                    continue;
+                }
                 let Some(index) = peek_number(state, arg) else {
                     self.unsupported(
                         state,
@@ -66,16 +135,16 @@ impl Checker<'_> {
                 if index.min < 0 || !state.strictly_less(&index, &length) {
                     self.fail(
                         state,
-                        "HUE-M001",
+                        if prefix.is_some() {
+                            "HUE-M002"
+                        } else {
+                            "HUE-M001"
+                        },
                         arg.span,
-                        "Write index is not proven in bounds at entry",
+                        "Write index is not proven inside the initialized entry extent",
                         state.less_or_equal(&length, &index),
                         describe_number(&expression_name(arg, self.locals), &index),
-                        &format!(
-                            "{} < {}.len()",
-                            expression_name(arg, self.locals),
-                            expression_name(&args[0], self.locals)
-                        ),
+                        &format!("{} < {bound}", expression_name(arg, self.locals)),
                         "Every permitted position must be within the entry view.",
                         "Require an in-bounds index before declaring the write limit.",
                         vec![Related {
@@ -85,11 +154,19 @@ impl Checker<'_> {
                     );
                     return Err(());
                 }
-                self.prove("HUE-M001", arg.span);
-                indices.push(index);
+                self.prove(
+                    if prefix.is_some() {
+                        "HUE-M002"
+                    } else {
+                        "HUE-M001"
+                    },
+                    arg.span,
+                );
+                indices.push(Position::Entry(index));
             }
             self.write_limits.push(Limit {
                 parameter,
+                field: prefix.map(|p| p.data),
                 indices,
                 span: clause.span,
                 required,
@@ -126,20 +203,37 @@ impl Checker<'_> {
             {
                 continue;
             }
-            // A scalar/field store through an alias can still identify its
-            // containing element by the first exact projection. The explicit
-            // index is usable only when this projection is the indexed cell.
+            // A sibling metadata write has its own invariant obligations.
+            // Unknown or whole-record writes may overlap the array.
+            if let Some(data) = limit.field
+                && target == Some(limit.parameter)
+                && place
+                    .and_then(|p| p.selectors.first()?.exact())
+                    .is_some_and(|id| id != data)
+            {
+                continue;
+            }
+            // Retain the outer coordinate for nested field/element stores.
             let index = place
                 .filter(|_| target == Some(limit.parameter))
                 .and_then(|p| {
-                    if p.selectors.len() == 1
+                    let path = if let Some(data) = limit.field {
+                        if p.selectors.first()?.exact()? != data {
+                            return None;
+                        }
+                        &p.selectors[1..]
+                    } else {
+                        &p.selectors[..]
+                    };
+                    if path.len() == 1
                         && let Some(index) = backing_index
                     {
                         return Some(index.clone());
                     }
-                    Some(Number::exact(p.selectors.first()?.exact()? as i128))
+                    Some(Number::exact(path.first()?.exact()? as i128))
                 });
-            let agrees = |index: &Number, expected: &Number| {
+            let agrees = |index: &Number, position: &Position| {
+                let expected = position.number(state, limit.parameter)?;
                 compare_numbers(
                     state,
                     BinOp::Eq,
@@ -191,25 +285,44 @@ impl Checker<'_> {
     }
 }
 
+pub(super) struct Captured {
+    parameter: usize,
+    field: Option<usize>,
+    pub(super) indices: Vec<Number>,
+}
+
+impl Captured {
+    pub(super) fn covers(&self, path: &crate::ir::WritePath) -> bool {
+        self.parameter == path.parameter && path.projections.as_slice() == self.field.as_slice()
+    }
+}
+
 // Instantiate using evaluated argument values, before any call effects. A
 // missing coordinate discards the entire refinement, never just one index.
-pub(super) fn capture(
-    state: &State,
-    clause: &Expr,
-    arguments: &[Value],
-) -> Option<(usize, Vec<Number>)> {
+pub(super) fn capture(state: &State, clause: &Expr, arguments: &[Value]) -> Option<Captured> {
     let E::MemoryPredicate(MemoryPredicate::WritesOnly, args) = &clause.kind else {
         return None;
     };
-    let E::Local(parameter) = args[0].kind else {
+    let (reference, prefix) = element_copies::backing(&args[0])?;
+    let E::Local(parameter) = reference.kind else {
         return None;
     };
     let Value::Pointer(view) = arguments.get(parameter)? else {
         return None;
     };
-    let len = view.place.array_len(state)?;
+    let place = element_copies::view_place(state, view, prefix)?;
+    let len = place.array_len(state)?;
     let mut cells = Vec::new();
     for index in &args[1..] {
+        if let Some(p) = prefix
+            && index.entry_frontier(parameter, prefix)
+        {
+            if !state.strictly_less(&len, &Number::exact(p.capacity as i128)) {
+                return None;
+            }
+            cells.push(len.clone());
+            continue;
+        }
         let relative = match index.kind {
             E::Local(id) => {
                 let Value::Int(number) = arguments.get(id)? else {
@@ -229,11 +342,15 @@ pub(super) fn capture(
             max: relative.max.min(len.max - 1),
             ..relative
         };
-        let absolute = match &view.place.window {
+        let absolute = match &place.window {
             Some(window) => add_offsets(state.narrowed(&window.start), &relative),
             None => relative,
         };
         cells.push(absolute);
     }
-    Some((parameter, cells))
+    Some(Captured {
+        parameter,
+        field: prefix.map(|p| p.data),
+        indices: cells,
+    })
 }

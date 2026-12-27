@@ -46,7 +46,7 @@ that may change. Neither needs a runtime equality operator.
 | `memory::swap_at` | Put each entry value in the opposite position, including equal indices. | The two selected positions |
 | `collections::buffer::swap_remove` | Return the selected entry, fill its slot from the last and preserve the last. | Removal index only |
 
-Run `cargo test --locked --test copy_snapshots --test slice_writes --test inline_prefix_cache`
+Run `cargo test --locked --test copy_snapshots --test slice_writes --test inline_write_limits --test inline_prefix_cache`
 for invalid copies, alias writes, proof reuse and the two-store reference
 model. The [write tests](../tests/slice_writes.rs) also cover all 200
 combinations of a nonempty window within four elements, two ordered
@@ -78,6 +78,7 @@ Counts below apply to a single execution.
 | [Initialized ranges](../tests/fixtures/std_stress_ranges.hue) | 1,000 combinations of source, destination and count on eight bytes, three extreme inputs, disjoint integers and padded records. Compare against a pre-copy snapshot, including unchanged elements on refusal. |
 | [Element copies](../tests/fixtures/std_stress_elements.hue) | 64 ordered index pairs on an eight-element window, each with get plus copy or swap on signed integers and padded records. Check all ten cells including the two sentinels in each of 256 cases. |
 | [Dense removal](../tests/fixtures/std_stress_dense.hue) | 36 length and removal-index pairs from 1 to 8 live elements. Compare the return and each surviving row to a snapshot, refill, and repeat removal on a padded record. |
+| [Mixed removals](../tests/fixtures/std_stress_dense_mixed.hue) | All 4,096 ordered four-step schedules over eight slots with duplicate values. Check the removed value, refill, and compare all eight cells to a separate model after each step. Exercise a padded record too. |
 | [Inline buffer](../examples/inline_buffer/) | Append, truncate, reuse a live view and remove to empty via a separate generic implementation. Exercise a second specialization with a padded record. |
 | [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
 
@@ -90,9 +91,12 @@ element back into the hole. Its indices were valid. The new value
 postcondition rejects that implementation before emission. An extra store
 of the last element to row zero could still satisfy all three value clauses.
 `WritesOnly` rejects the store, even if the helper restores the row.
-The runtime control instead corrupts a row in the buffer method **after**
-the std call. Its length guarantee still holds. The content comparison
-must return 1 on both release backends.
+The method also proves a [write limit on its record field](CONTRACTS.md#initialized-record-fields).
+A stray write in the method fails verification. The runtime controls
+corrupt a row in the caller after removal or after the final refill of
+schedule 4,095 (counting from zero). The model must detect both faults
+with exit 1 on both release backends. This last control exercises the
+end of the test, beyond the first 16,383 successful transitions.
 The installed and checkout libraries remain untouched.
 
 ## Implemented source interfaces
@@ -379,6 +383,9 @@ The old tail remains initialized with its previous value. Removing the last elem
 when it is the only element. This takes constant time for fixed-size
 elements, needs no allocator and can change iteration order. See
 [the generic buffer implementation](../examples/inline_buffer/ops.hue).
+Its append publishes a supplied Copy value at the entry length. Its
+removal publishes the returned entry value and the old last value at
+the selected index if that index survives the shrink.
 Declaring a user-defined buffer for arbitrary capacity parameters still
 requires capacity-generic record bodies.
 

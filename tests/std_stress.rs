@@ -8,13 +8,14 @@ use std::{
     time::SystemTime,
 };
 
-const WORKLOADS: [&str; 8] = [
+const WORKLOADS: [&str; 9] = [
     "arena",
     "pool",
     "copy",
     "ffi",
     "ranges",
     "dense",
+    "dense_mixed",
     "elements",
     "inline_buffer",
 ];
@@ -189,9 +190,9 @@ fn native_std_stress_matrix() {
         [("control", &local, pool, 0), ("stale", &local, &broken, 35)],
     );
 
-    // WritesOnly rejects the extra store inside the helper. Inject a
-    // faulty caller after the verified removal instead. This still meets
-    // the wrapper's length guarantee and must fail the full-row comparison.
+    // The helper and wrapper both rule out an extra store. Inject a
+    // fault into the caller after the complete removal. This must fail
+    // the independent full-row comparison on both backends.
     let buffer = include_str!("../std/src/collections/buffer.hue");
     let fixture = include_str!("fixtures/std_stress_dense.hue");
     let local = fixture.replace(
@@ -200,8 +201,8 @@ fn native_std_stress_matrix() {
     );
     assert_ne!(fixture, local, "update the local buffer import");
     let broken = local.replacen(
-        "(*self).len -= 1;",
-        "(*self).data[0] = (*self).data[index]; (*self).len -= 1;",
+        "let last = count - 1;",
+        "if dense.len > 0 { dense.data[0] = 97; } let last = count - 1;",
         1,
     );
     assert_ne!(local, broken, "update the dense removal mutation");
@@ -213,6 +214,27 @@ fn native_std_stress_matrix() {
             ("control", &local, buffer, 0),
             ("clobber", &broken, buffer, 1),
         ],
+    );
+
+    // A late fault forces the runner to actually reach the final step
+    // of the last schedule and compare a cell outside the replaced slot.
+    let mixed = include_str!("fixtures/std_stress_dense_mixed.hue");
+    let local = mixed.replace(
+        "use std::collections::buffer::swap_remove;",
+        "use buffer::swap_remove;",
+    );
+    assert_ne!(mixed, local);
+    let broken = local.replacen(
+        "model[count - 1] = value;",
+        "model[count - 1] = value; if schedule == 4095 && step == 3 { dense.data[0] = 99; }",
+        1,
+    );
+    assert_ne!(local, broken);
+    check_controls(
+        &cli,
+        &root,
+        "buffer",
+        [("mixed", &local, buffer, 0), ("late", &broken, buffer, 1)],
     );
 }
 

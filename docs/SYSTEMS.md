@@ -257,7 +257,7 @@ a call and a module separately. Obligations inherit the function's status.
 | Entry | Independent functions | Conditional functions | Active trust sites | Independent obligations | Conditional obligations |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | examples/generic_buffer | 5 | 0 | 0 | 34 | 0 |
-| examples/inline_buffer | 6 | 0 | 0 | 117 | 0 |
+| examples/inline_buffer | 6 | 0 | 0 | 146 | 0 |
 | examples/record_invariants | 4 | 0 | 0 | 15 | 0 |
 | examples/component_store | 3 | 0 | 0 | 50 | 0 |
 | examples/manual_storage | 21 | 0 | 0 | 173 | 0 |
@@ -266,12 +266,13 @@ a call and a module separately. Obligations inherit the function's status.
 | examples/systems_cli | 12 | 9 | 14 | 140 | 58 |
 | examples/window_events | 3 | 5 | 11 | 0 | 9 |
 | std/src/lib.hue | 226 | 80 | 101 | 1054 | 130 |
-| tests/fixtures/std_stress_dense.hue | 6 | 0 | 0 | 98 | 0 |
+| tests/fixtures/std_stress_dense.hue | 6 | 0 | 0 | 116 | 0 |
+| tests/fixtures/std_stress_dense_mixed.hue | 5 | 0 | 0 | 100 | 0 |
 | tests/fixtures/std_stress_elements.hue | 12 | 0 | 0 | 169 | 0 |
 | tests/fixtures/std_stress_ffi.hue | 7 | 6 | 5 | 20 | 70 |
 | benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
-All fourteen audits passed `--deny-unchecked` and baseline replay, with
+All fifteen audits passed `--deny-unchecked` and baseline replay, with
 zero inactive trust sites, unchecked reads, missing contracts and explicit
 terminating checks. The std sites comprise 74 foreign contracts, 16 C sources
 and 11 trusted C sites. Ordinary error branches are outside that count. None
@@ -286,8 +287,8 @@ premises and failing checks live in regression fixtures.
    traceable to the premises they use. The current graph is per function.
 2. Allow nested inline buffers only after tracking each field's backing
    and observing aliases across a paired mutation. The current rule
-   admits one direct prefix per in-place record. Extend direct slice
-   guarantees to methods acting on their record's initialized prefix.
+   admits one direct prefix per in-place record. Extend the method
+   guarantees to multiple backings only with separate coordinate proofs.
    Relate range-copy contents to an entry snapshot across loop iterations.
    Current induction forgets element facts for the entire backing array.
    Establish arena identity and lease generations across handles. Grow

@@ -65,13 +65,17 @@ current instance. It never establishes inequality or access permission.
 Install [slice write limits](../crates/huec/src/verify/slice_writes.rs)
 after entry requirements. Check each reached write against the evaluated
 backing coordinate, including writes forwarded through calls. Store only
-literal and parameter identities in a limit so CFG compaction is safe.
+literal and parameter identities in a limit. For an inline append, store
+the length field index and look up its entry snapshot after CFG compaction.
 At a verified call, capture visible source values and instantiate limits
 from evaluated arguments before invalidating the inferred writes.
 Keep exact projections. Narrow broad slice effects only when the complete
 set of allowed cells can be mapped. Retain samples proven disjoint from
-each affected cell. Restore only the direct `CopiedFrom` guarantees for
-the original argument bindings. Follow [the transfer implementation](../crates/huec/src/verify/element_copies.rs)
+each affected cell. Match the array field before the element coordinate.
+The entry and exit lengths may differ. Reapply a guarded `CopiedFrom`
+only after the exit bound is established for the captured input index.
+Keep result slots and proof-local symbols out of entry bindings.
+Follow [the transfer implementation](../crates/huec/src/verify/element_copies.rs)
 and [mutation tests](../tests/copy_snapshots.rs) when extending the model.
 Generic inference checks nominal Copy eligibility before inspecting
 payload shape, including for synthesized scheduled frames.

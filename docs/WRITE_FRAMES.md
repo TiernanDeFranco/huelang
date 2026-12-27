@@ -33,4 +33,11 @@ Read `verified_ensures` alongside it. A limit in `conditional_ensures`
 does not justify preserving those cells. Widening the clause invalidates
 callers that relied on it.
 
+For [inline prefixes](CONTRACTS.md#initialized-record-fields), project the
+limit onto just the declared array field. A write to the length remains a
+separate effect. Removing a row can preserve a different row even when
+the length changes. An append may overwrite an element visible in a view
+retained across truncation. Use the original physical position when
+checking such a view.
+
 See the [authority and migration audit](PERMISSIONS.md).

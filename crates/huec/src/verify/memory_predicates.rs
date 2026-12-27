@@ -19,6 +19,11 @@ impl Checker<'_> {
             self.unsupported(state, at, "Memory predicates require a proof context.");
             return Err(());
         }
+        // An effect clause names entry storage. Evaluating a whole inline
+        // field here would attempt to read its uninitialized tail.
+        if predicate == Predicate::WritesOnly {
+            return Ok(Value::Bool(self.checked_write_limit(at).then_some(true)));
+        }
         let values: Vec<_> = operands
             .iter()
             .map(|operand| self.eval(state, operand))
@@ -37,9 +42,7 @@ impl Checker<'_> {
             )
         };
         let result = match predicate {
-            // Installed only for a standalone clause. Every reached store
-            // and call has passed the writer check on this path.
-            Predicate::WritesOnly => self.checked_write_limit(at).then_some(true),
+            Predicate::WritesOnly => unreachable!("checked before operand evaluation"),
             Predicate::CopiedFrom => {
                 super::element_copies::same_value(state, &operands[0].ty, &values[0], &values[1])
             }
@@ -60,8 +63,10 @@ impl Checker<'_> {
                 // unknown (including its negation) rather than granting it.
                 if let Some(p) = pointer(&values[0])
                     && p.place.selectors.is_empty()
-                    && state.roots[p.place.root].initialization
-                        == super::prefix::Initialization::Inline
+                    && matches!(
+                        state.roots[p.place.root].initialization,
+                        super::prefix::Initialization::Inline(_)
+                    )
                 {
                     return Ok(Value::Bool(None));
                 }

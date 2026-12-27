@@ -424,3 +424,133 @@ fn replacing_a_proof_with_a_premise_drops_warm_slice_preservation() {
     assert_eq!(changed["diagnostics"][0]["code"], "HUE-M009");
     equivalent(&changed, &fixture.verify(&["--clean"]));
 }
+
+#[test]
+fn append_snapshot_edits_invalidate_the_warm_caller() {
+    let model = r#"#invariant[Initialized(data, len)]
+pub struct Rows<T> { pkg data: [T; 4], pkg len: usize }
+pub fn push<T: Copy>(r: &mut Rows<T>, value: T, other: T)
+    req: [(*r).len < 4]
+    ens: [(*r).len == old((*r).len) + 1,
+          WritesOnly((*r).data, old((*r).len)),
+          CopiedFrom((*r).data[old((*r).len)], old(value))]
+{
+    (*r).data[(*r).len] = value;
+    (*r).len += 1;
+}
+"#;
+    let caller = r#"use model::Rows;
+fn main() -> i32 {
+    let mut b: Rows<i32>;
+    b.len = 0;
+    model::push(&mut b, 7, 8);
+    model::push(&mut b, 9, 10);
+    #assert[b.data[0] == 7 && b.data[1] == 9];
+    0
+}
+"#;
+    let fixture = Fixture::new();
+    fixture.write("main.hue", caller);
+    fixture.write("model.hue", model);
+    let cold = fixture.verify(&[]);
+    assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+    let warm = fixture.verify(&[]);
+    equivalent(&warm, &cold);
+    for name in ["pkg::main::main", "pkg::model::push"] {
+        assert_eq!(cache_decision(&warm, name), "persistent_hit");
+    }
+    let changed = model
+        .replace("old(value)", "old(other)")
+        .replace("= value;", "= other;");
+    fixture.write("model.hue", &changed);
+    let next = fixture.verify(&[]);
+    assert_eq!(next["status"], "REJECTED", "{next:#}");
+    assert_eq!(verification_status(&next, "pkg::model::push"), "VERIFIED");
+    assert_eq!(next["diagnostics"][0]["code"], "HUE-M009");
+    assert_ne!(cache_decision(&next, "pkg::main::main"), "persistent_hit");
+    equivalent(&next, &fixture.verify(&["--clean"]));
+}
+
+#[test]
+fn inline_record_callers_recheck_each_element_guarantee_and_store() {
+    // Keep the data field at projection 1 and write row 0 through a
+    // symbolic index. Confusing the field and row loses the other row.
+    let model = r#"#invariant[Initialized(data, len)]
+pub struct Rows<T> { pkg len: usize, pkg data: [T; 4] }
+
+pub fn replace<T: Copy>(r: &mut Rows<T>, i: usize, j: usize, v: T) -> T
+    req: [i < (*r).len, j < (*r).len]
+    ens: [WritesOnly((*r).data, i), CopiedFrom(result, old((*r).data[i]))]
+{
+    let previous = (*r).data[i];
+    (*r).data[i] = v;
+    previous
+}
+"#;
+    let caller = r#"use model::Rows;
+fn main() -> i32 {
+    let mut b: Rows<i32>;
+    b.len = 0;
+    b.data[0] = 7;
+    b.len += 1;
+    b.data[1] = 8;
+    b.len += 1;
+    let old_value = model::replace(&mut b, 0, 1, 17);
+    #assert[old_value == 7];
+    #assert[b.data[1] == 8];
+    old_value
+}
+"#;
+    let fixture = Fixture::new();
+    fixture.write("main.hue", caller);
+    for (from, to, failed_line, callee_status) in [
+        (
+            "WritesOnly((*r).data, i)",
+            "WritesOnly((*r).data, i, j)",
+            "#assert[b.data[1] == 8]",
+            "VERIFIED",
+        ),
+        (
+            ", CopiedFrom(result, old((*r).data[i]))",
+            "",
+            "#assert[old_value == 7]",
+            "VERIFIED",
+        ),
+        (
+            "(*r).data[i] = v;",
+            "(*r).data[i] = v;\n    (*r).data[j] = v;",
+            "(*r).data[j] = v;",
+            "REJECTED",
+        ),
+    ] {
+        fixture.write("model.hue", model);
+        let cold = fixture.verify(&[]);
+        assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+        let warm = fixture.verify(&[]);
+        equivalent(&warm, &cold);
+        assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+
+        assert_eq!(model.matches(from).count(), 1);
+        fixture.write("model.hue", &model.replace(from, to));
+        let changed = fixture.verify(&[]);
+        assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+        assert_eq!(
+            verification_status(&changed, "pkg::model::replace"),
+            callee_status
+        );
+        assert_ne!(
+            cache_decision(&changed, "pkg::main::main"),
+            "persistent_hit"
+        );
+        assert!(
+            changed["diagnostics"].as_array().unwrap().iter().any(|d| {
+                d["code"] == "HUE-M009"
+                    && d["location"]["source_line"]
+                        .as_str()
+                        .is_some_and(|line| line.contains(failed_line))
+            }),
+            "expected failure on {failed_line}: {changed:#}"
+        );
+        equivalent(&changed, &fixture.verify(&["--clean"]));
+    }
+}

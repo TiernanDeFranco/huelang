@@ -58,7 +58,9 @@ wrong-row and extra-store rejections. Keep the runtime fault in the caller.
 Use [CopiedFrom](docs/CONTRACTS.md#slice-element-snapshots) for a generic
 Copy result or changed cell and [WritesOnly](docs/CONTRACTS.md#slice-write-limits)
 for a promise about untouched rows. Test aliases, offset views, restored
-stores and warm callers. Run `cargo test --locked --test slice_writes --test copy_snapshots
+stores and warm callers. For [record methods](docs/CONTRACTS.md#initialized-record-fields),
+check the entry and exit lengths separately. Test a retained slice across
+truncate and refill. Run `cargo test --locked --test inline_write_limits --test slice_writes --test copy_snapshots
 --test inline_prefix_cache` and `python benchmarks/systems/element_cost.py
 PATH_TO_HUE.exe` for the Windows code comparison. For the Linux C path, follow the [inline buffer
 target instructions](examples/inline_buffer/README.md).

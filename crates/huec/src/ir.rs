@@ -521,6 +521,14 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// Only the entry length of this particular record identifies the
+    /// next physical slot. This is a coordinate, never access permission.
+    pub(crate) fn entry_frontier(&self, owner: usize, prefix: Option<InlinePrefix>) -> bool {
+        matches!((&self.kind, prefix), (ExprKind::Old {
+            parameter, deref: true, fields, element: None
+        }, Some(p)) if *parameter == owner && fields.as_slice() == [p.len])
+    }
+
     /// Stable owner place, without indexing, indirect access or temporaries.
     pub(crate) fn local_field_path(&self) -> bool {
         match &self.kind {

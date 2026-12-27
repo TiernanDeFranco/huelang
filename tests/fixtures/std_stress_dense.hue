@@ -11,7 +11,9 @@ struct Dense<T> {
 impl<T> Dense<T> {
     fn push(&mut self, item: T)
         req: [(*self).len < 8]
-        ens: [(*self).len == old((*self).len) + 1]
+        ens: [(*self).len == old((*self).len) + 1,
+              WritesOnly((*self).data, old((*self).len)),
+              CopiedFrom((*self).data[old((*self).len)], old(item))]
     {
         (*self).data[(*self).len] = item;
         (*self).len += 1;
@@ -19,7 +21,11 @@ impl<T> Dense<T> {
 
     fn remove(&mut self, index: usize) -> T
         req: [index < (*self).len]
-        ens: [(*self).len == old((*self).len) - 1]
+        ens: [(*self).len == old((*self).len) - 1,
+              WritesOnly((*self).data, index),
+              CopiedFrom(result, old((*self).data[index])),
+              index >= (*self).len ||
+                  CopiedFrom((*self).data[index], old((*self).data[(*self).len - 1]))]
     {
         let old_item = swap_remove((*self).data[0..(*self).len], index);
         (*self).len -= 1;

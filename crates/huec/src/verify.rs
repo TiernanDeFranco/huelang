@@ -2123,8 +2123,10 @@ impl Checker<'_> {
                     let target = initial.allocate(parameter.span, Contents::Live(contents));
                     if output == Some(id) {
                         initial.roots[target].initialization = prefix::Initialization::Output;
-                    } else if inline_prefix::record(inner).is_some() {
-                        initial.roots[target].initialization = prefix::Initialization::Inline;
+                    } else if let Some(p) = inline_prefix::record(inner) {
+                        initial.roots[target].initialization =
+                            prefix::Initialization::Inline(p.data);
+                        initial.roots[target].track_elements = true;
                     }
                     initial.roots[target].stable_reads = !*mutable;
                     initial.roots[target].may_alias_external = true;
@@ -2141,6 +2143,9 @@ impl Checker<'_> {
                         number.symbol = Some(Symbol::Parameter(id));
                         Value::Int(number)
                     }
+                    Some(Value::OpaqueCopy(None)) => Value::OpaqueCopy(Some(
+                        initial.allocate(parameter.span, Contents::Live(Value::Unit)),
+                    )),
                     Some(value) if can_transfer_owner(ty) => {
                         let mut owned = Vec::new();
                         owned_roots(&initial, &value, &mut owned);
@@ -2526,8 +2531,10 @@ impl Checker<'_> {
         span: Span,
     ) -> Checked<Value> {
         let mut value = self.live_storage(state, place, span, None)?;
-        if state.roots[place.root].initialization == prefix::Initialization::Inline
-            && place.selectors.is_empty()
+        if matches!(
+            state.roots[place.root].initialization,
+            prefix::Initialization::Inline(_)
+        ) && place.selectors.is_empty()
         {
             self.unsupported(
                 state,
@@ -3343,25 +3350,7 @@ impl Checker<'_> {
                 }
                 self.check_length_store(state, &place, target, &result)?;
                 invariants::record_write(pending, &place, target, span);
-                if let Some(key) = coordinate
-                    .as_ref()
-                    .and_then(|index| element_copies::key(state, &place, index))
-                {
-                    let array = place.root;
-                    let preserved = state.preserved_elements(array, &key, &result, &target.ty);
-                    self.store_at(
-                        state,
-                        place,
-                        target,
-                        result.clone(),
-                        span,
-                        coordinate.as_ref(),
-                    )?;
-                    state.reads.extend(preserved);
-                    state.remember_element(array, key, result, span);
-                } else {
-                    self.store_at(state, place, target, result, span, coordinate.as_ref())?;
-                }
+                self.store_element(state, place, target, result, span, coordinate.as_ref())?;
             }
             InstrKind::Destroy(expr) => {
                 let ExprKind::Local(_) = expr.kind else {
@@ -3391,6 +3380,11 @@ impl Checker<'_> {
                         Contents::Live(_) | Contents::Uninitialized(_)
                     )
                 {
+                    // A dead local buffer cannot be read through a retained
+                    // view. Release its samples before CFG compaction.
+                    if state.roots[root].track_elements {
+                        state.reads.retain(|read| read.array != root);
+                    }
                     let prior = std::mem::replace(
                         &mut state.roots[root].contents,
                         Contents::Invalid(span, "Binding left its lexical scope here"),
@@ -5779,12 +5773,7 @@ impl Checker<'_> {
         let copies = declared.is_none()
             && raw.is_none()
             && footprint.is_some()
-            && ensures.iter().any(|clause| {
-                matches!(
-                    clause.kind,
-                    ExprKind::MemoryPredicate(MemoryPredicate::CopiedFrom, _)
-                )
-            });
+            && ensures.iter().any(element_copies::copy_clause);
         let use_postconditions = self.verified_callees.get(id) == Some(&true)
             && !ensures.is_empty()
             && !ensures.iter().any(statics::mentions_static)
@@ -6013,39 +6002,30 @@ impl Checker<'_> {
         }
         for (parameter, place, ty) in writable_targets.into_iter().flatten() {
             let selected = footprint.map(|summary| {
-                // Narrow only a broad, verified slice effect. Keep exact
-                // inferred paths and the absence of writes when available.
-                if let Type::Slice(element) = ty
-                    && summary
-                        .writes
-                        .iter()
-                        .any(|p| p.parameter == parameter && p.projections.is_empty())
-                    && let Some((_, indices)) = write_limits.iter().find(|(id, _)| *id == parameter)
-                {
-                    return indices
-                        .iter()
-                        .map(|index| {
-                            let mut cell = place.clone();
+                // Refine just the covered array. Preserve writes to length
+                // and sibling metadata, and keep precise inferred paths.
+                let mut places = Vec::new();
+                for write in summary.writes.iter().filter(|w| w.parameter == parameter) {
+                    let Some(projected) = frames::project(state, &place, &write.projections) else {
+                        continue;
+                    };
+                    let selected_type = write
+                        .type_in(&signature.params)
+                        .expect("verified footprint matches the parameter type");
+                    if let Type::Slice(element) | Type::Inline(element, _) = selected_type
+                        && let Some(limit) = write_limits.iter().find(|limit| limit.covers(write))
+                    {
+                        for index in &limit.indices {
+                            let mut cell = projected.clone();
                             cell.window = None;
                             cell.selectors.push(Selector::from_number(index));
-                            (cell, element.as_ref(), Some(index))
-                        })
-                        .collect::<Vec<_>>();
+                            places.push((cell, element.as_ref(), Some(index)));
+                        }
+                    } else {
+                        places.push((projected, selected_type, None));
+                    }
                 }
-                summary
-                    .writes
-                    .iter()
-                    .filter(|write| write.parameter == parameter)
-                    .filter_map(|write| {
-                        Some((
-                            frames::project(state, &place, &write.projections)?,
-                            write
-                                .type_in(&signature.params)
-                                .expect("verified footprint matches the parameter type"),
-                            None,
-                        ))
-                    })
-                    .collect::<Vec<_>>()
+                places
             });
             if let Some(places) = &selected {
                 for (selected_place, _, index) in places {
@@ -6693,7 +6673,11 @@ impl Checker<'_> {
         }
         state.roots[place.root].last_write = Some(span);
         state.roots[place.root].stable_reads = false;
-        state.reads.retain(|read| read.array != place.root);
+        // forget_instances already invalidated tracked cells, except for
+        // metadata writes disjoint from a record's inline data field.
+        if !state.roots[place.root].track_elements {
+            state.reads.retain(|read| read.array != place.root);
+        }
         Ok(())
     }
 

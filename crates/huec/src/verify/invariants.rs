@@ -160,11 +160,11 @@ impl Checker<'_> {
                 // Keep lifetime and initialization errors distinct from a missing
                 // scalar proof. An abstract array selection has no exact fields.
                 self.live_storage(state, &ptr.place, at, Some(ptr.created))?;
-                if r.prefix.is_some()
+                if let Some(p) = r.prefix
                     && (!ptr.place.selectors.is_empty()
                         || ptr.place.window.is_some()
                         || state.roots[ptr.place.root].initialization
-                            != prefix::Initialization::Inline)
+                            != prefix::Initialization::Inline(p.data))
                 {
                     self.unsupported(
                         state,

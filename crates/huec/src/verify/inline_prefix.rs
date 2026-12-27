@@ -137,7 +137,8 @@ impl Checker<'_> {
         self.check_invariants(state, record, &fields, span)?;
         state.bind(id, span, Contents::Live(Value::Record(fields)));
         let root = local_root(state, id).unwrap();
-        state.roots[root].initialization = prefix::Initialization::Inline;
+        state.roots[root].initialization = prefix::Initialization::Inline(p.data);
+        state.roots[root].track_elements = true;
         self.prove("HUE-M002", span);
         Ok(count)
     }
@@ -159,7 +160,7 @@ impl Checker<'_> {
         let root = place.root;
         if !place.selectors.is_empty()
             || place.window.is_some()
-            || state.roots[root].initialization != prefix::Initialization::Inline
+            || state.roots[root].initialization != prefix::Initialization::Inline(p.data)
         {
             self.prefix_error(
                 state,
@@ -309,7 +310,7 @@ impl Checker<'_> {
         let element = self.eval(state, value)?;
         let mut dest = field(array.root, p.data);
         dest.selectors.push(Selector::from_number(&i));
-        self.store(state, dest, slot, element, first.span)?;
+        self.store_element(state, dest, slot, element, first.span, Some(&i))?;
         self.record_read(state, &next, length.span, None)?;
         let delta = self.eval(state, one)?;
         let result = self.binary(

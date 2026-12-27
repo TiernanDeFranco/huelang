@@ -626,7 +626,7 @@ impl Lower<'_> {
             if args.len() != 2 && args.len() != 3 {
                 self.error(
                     "HUE-T008",
-                    "WritesOnly expects a writable slice and one or two indices",
+                    "WritesOnly expects a writable slice or initialized prefix and one or two indices",
                     span,
                 );
                 return error_expr(span);
@@ -648,21 +648,25 @@ impl Lower<'_> {
                 );
                 return error_expr(span);
             }
-            let Some(slice) = self.direct_writable_slice_parameter(&args[0]) else {
+            let Some((storage, owner, prefix)) = self.direct_writable_storage(&args[0]) else {
                 self.error(
                     "HUE-T012",
-                    "WritesOnly needs a direct writable slice parameter with a supported Copy element",
+                    "WritesOnly needs a writable slice parameter or the initialized array field of a mutable record reference parameter",
                     args[0].span,
                 );
                 return error_expr(span);
             };
             let mut values = Vec::with_capacity(args.len());
-            values.push(slice);
+            values.push(storage);
             for arg in &args[1..] {
-                let Some(index) = self.direct_writes_only_index(arg) else {
+                let Some(index) = self.direct_writes_only_index(arg).or_else(|| {
+                    prefix?;
+                    let candidate = self.expression(arg, Some(&Type::USIZE));
+                    candidate.entry_frontier(owner, prefix).then_some(candidate)
+                }) else {
                     self.error(
                         "HUE-T012",
-                        "WritesOnly indices must be usize parameters or non-negative integer literals",
+                        "WritesOnly needs a usize parameter, non-negative literal or the same prefix's old length",
                         arg.span,
                     );
                     return error_expr(span);
@@ -675,7 +679,7 @@ impl Lower<'_> {
             if args.len() != 2 {
                 self.error(
                     "HUE-T008",
-                    "CopiedFrom expects a result or slice element and old(slice element)",
+                    "CopiedFrom expects a result or element and an entry snapshot",
                     span,
                 );
                 return error_expr(span);
@@ -684,26 +688,38 @@ impl Lower<'_> {
             if values.iter().any(|value| value.ty == Type::Error) {
                 return error_expr(span);
             }
-            if !matches!(
-                values[1].kind,
+            let source = &values[1];
+            let valid_source = match &source.kind {
                 K::Old {
-                    element: Some(_),
+                    element: Some(_), ..
+                } => true,
+                K::Old {
+                    deref: false,
+                    fields,
+                    element: None,
                     ..
+                } => {
+                    fields.is_empty()
+                        && generics::supported_argument(&source.ty)
+                        && self.result_override.is_none()
+                        && self.project.functions[self.id].function.foreign.is_none()
                 }
-            ) {
+                _ => false,
+            };
+            if !valid_source {
                 self.error(
                     "HUE-T012",
-                    "CopiedFrom requires old(items[index]) as its second operand",
+                    "CopiedFrom requires old(items[index]) or old(value) for a Copy parameter",
                     args[1].span,
                 );
                 return error_expr(span);
             }
             if !matches!(values[0].kind, K::Local(usize::MAX))
-                && self.direct_slice_access(&values[0]).is_none()
+                && self.direct_element_access(&values[0], true).is_none()
             {
                 self.error(
                     "HUE-T012",
-                    "CopiedFrom needs the result or a direct slice element as its first operand",
+                    "CopiedFrom needs the result, a direct slice element or an initialized prefix element as its first operand",
                     args[0].span,
                 );
                 return error_expr(span);
@@ -777,31 +793,18 @@ impl Lower<'_> {
         ex(K::MemoryPredicate(predicate, values), Type::Bool, span)
     }
 
-    fn direct_writable_slice_parameter(&self, argument: &ast::Expr) -> Option<Expr> {
-        let E::Path(path) = &argument.kind else {
-            return None;
-        };
-        let parameter = self.path_local(path)?;
-        if parameter == usize::MAX {
-            return None;
-        }
-        let signature = self.signatures.get(self.id)?;
-        let local = signature.params.get(parameter)?;
-        let Type::Ptr {
-            mutable: true,
-            inner,
-        } = &local.ty
-        else {
-            return None;
-        };
-        let Type::Slice(element) = inner.as_ref() else {
-            return None;
-        };
-        if !generics::supported_argument(element) {
+    fn direct_writable_storage(
+        &mut self,
+        argument: &ast::Expr,
+    ) -> Option<(Expr, usize, Option<ir::InlinePrefix>)> {
+        if !matches!(argument.kind, E::Path(_) | E::Field(..)) {
             return None;
         }
-        let typed = self.locals.get(parameter)?;
-        (typed.ty == local.ty).then(|| ex(K::Local(parameter), typed.ty.clone(), argument.span))
+        // Lower the real field access so visibility and its cache dependencies
+        // apply in a contract exactly as they do in the function body.
+        let storage = self.expression(argument, None);
+        let (owner, prefix) = self.direct_element_storage(&storage, true)?;
+        Some((storage, owner, prefix))
     }
 
     fn direct_writes_only_index(&mut self, argument: &ast::Expr) -> Option<Expr> {
@@ -822,34 +825,76 @@ impl Lower<'_> {
         }
     }
 
+    // A slice is its own view. An inline array is admissible only through
+    // the record's declared prefix, whose live length is a sibling field.
+    fn direct_element_storage(
+        &self,
+        base: &Expr,
+        writing: bool,
+    ) -> Option<(usize, Option<ir::InlinePrefix>)> {
+        let (reference, field) = match &base.kind {
+            K::Local(_) => (base, None),
+            K::Field(owner, field) => {
+                let K::Deref(pointer) = &owner.kind else {
+                    return None;
+                };
+                (pointer.as_ref(), Some(*field))
+            }
+            _ => return None,
+        };
+        let K::Local(parameter) = reference.kind else {
+            return None;
+        };
+        let ty = &self.signatures.get(self.id)?.params.get(parameter)?.ty;
+        let Type::Ptr { mutable, inner } = ty else {
+            return None;
+        };
+        if &reference.ty != ty || writing && !*mutable {
+            return None;
+        }
+        match (inner.as_ref(), field) {
+            (Type::Slice(element), None) if generics::supported_argument(element) => {
+                Some((parameter, None))
+            }
+            (Type::Record(record), Some(field)) => {
+                let prefix = record.prefix.filter(|p| p.data == field)?;
+                let Type::Inline(element, _) = &base.ty else {
+                    return None;
+                };
+                generics::supported_argument(element).then_some((parameter, Some(prefix)))
+            }
+            _ => None,
+        }
+    }
+
     // Use only original parameter bindings for both entry and exit
     // indices. The verifier checks representability and bounds at each use.
-    fn direct_slice_access(&self, value: &Expr) -> Option<usize> {
+    fn direct_element_access(&self, value: &Expr, destination: bool) -> Option<usize> {
         let K::Index(base, index) = &value.kind else {
             return None;
         };
-        let K::Local(parameter) = base.kind else {
+        if index.ty != Type::USIZE {
             return None;
-        };
+        }
+        let (parameter, prefix) = self.direct_element_storage(base, false)?;
         let params = &self.signatures.get(self.id)?.params;
-        let ty = &params.get(parameter)?.ty;
-        let Type::Ptr { inner, .. } = ty else {
-            return None;
-        };
-        let Type::Slice(element) = inner.as_ref() else {
-            return None;
-        };
-        if &base.ty != ty || index.ty != Type::USIZE || !generics::supported_argument(element) {
-            return None;
+        if destination && index.entry_frontier(parameter, prefix) {
+            return Some(parameter);
         }
         match &index.kind {
             K::Int(_) => Some(parameter),
             K::Local(id) if params.get(*id)?.ty == Type::USIZE => Some(parameter),
-            K::Binary(BinOp::Sub, left, right)
-                if matches!(&left.kind, K::Len(array) if matches!(array.kind, K::Local(id) if id == parameter))
-                    && matches!(right.kind, K::Int(amount) if amount > 0) =>
+            K::Binary(BinOp::Sub, left, right) if matches!(right.kind, K::Int(amount) if amount > 0) =>
             {
-                Some(parameter)
+                let live_length = match (&left.kind, prefix) {
+                    (K::Len(array), None) => matches!(array.kind, K::Local(id) if id == parameter),
+                    (K::Field(owner, field), Some(p)) if *field == p.len => {
+                        matches!(&owner.kind, K::Deref(pointer)
+                            if matches!(pointer.kind, K::Local(id) if id == parameter))
+                    }
+                    _ => false,
+                };
+                live_length.then_some(parameter)
             }
             _ => None,
         }
@@ -869,7 +914,7 @@ impl Lower<'_> {
             }
             if self.result_override.is_none()
                 && self.project.functions[self.id].function.foreign.is_none()
-                && let Some(parameter) = self.direct_slice_access(&value)
+                && let Some(parameter) = self.direct_element_access(&value, false)
             {
                 let ty = value.ty.clone();
                 return Some(ex(
@@ -899,10 +944,16 @@ impl Lower<'_> {
                 }
                 return Some(ex(K::OldStatic(storage), value.ty, span));
             }
-            if !matches!(
-                value.ty,
-                Type::Int(_) | Type::Bool | Type::Char | Type::Unit
-            ) {
+            let copy_parameter = self.result_override.is_none()
+                && self.project.functions[self.id].function.foreign.is_none()
+                && matches!(value.kind, K::Local(_))
+                && generics::supported_argument(&value.ty);
+            if !copy_parameter
+                && !matches!(
+                    value.ty,
+                    Type::Int(_) | Type::Bool | Type::Char | Type::Unit
+                )
+            {
                 return None;
             }
             let mut fields = Vec::new();
@@ -938,7 +989,7 @@ impl Lower<'_> {
             ))
         })();
         candidate.unwrap_or_else(|| {
-            self.error("HUE-T012", "old(...) needs a postcondition and a scalar input, static, scalar referent or field, or a direct slice parameter indexed by a usize parameter, literal, or its length minus a positive literal", span);
+            self.error("HUE-T012", "old(...) needs a postcondition and a scalar input, static, scalar referent or field, or a direct slice or initialized prefix indexed by a usize parameter, literal, or its live length minus a positive literal", span);
             error_expr(span)
         })
     }

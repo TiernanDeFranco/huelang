@@ -1,0 +1,87 @@
+//! Exhaust all 8^4 ordered choices of four successive removal indices.
+//! Each cycle removes one row through the real std helper, reinserts a
+//! duplicate-prone value, and compares all eight physical slots with a model.
+use std::collections::buffer::swap_remove;
+
+#invariant[Initialized(data, len)]
+struct Dense<T> {
+    data: [T; 8],
+    len: usize,
+}
+
+impl<T> Dense<T> {
+    fn push(&mut self, item: T)
+        req: [(*self).len < 8]
+        ens: [(*self).len == old((*self).len) + 1]
+    {
+        (*self).data[(*self).len] = item;
+        (*self).len += 1;
+    }
+}
+
+fn check(schedule: usize) -> bool
+    req: [schedule < 4096]
+{
+    let mut model = [0, 0, 0, 0, 0, 0, 0, 0];
+    let mut dense: Dense<i32>;
+    dense.len = 0;
+    for slot in 0..8 {
+        if dense.len != slot || dense.len >= 8 { return false; }
+        let value = if slot % 2 == 0 { 7 } else { -3 };
+        dense.push(value);
+        model[slot] = value;
+    }
+
+    let mut choices = schedule;
+    for step in 0..4 {
+        let count = dense.len;
+        if count != 8 { return false; }
+        let index = choices % 8;
+        choices = choices / 8;
+        if index >= count { return false; }
+        let expected_removed = model[index];
+        let expected_tail = model[count - 1];
+        let removed = swap_remove(dense.data[0..dense.len], index);
+        if removed != expected_removed { return false; }
+        if index < count - 1 {
+            model[index] = expected_tail;
+        }
+        dense.len -= 1;
+
+        let value = if step % 2 == 0 { 11 } else { -3 };
+        dense.push(value);
+        model[count - 1] = value;
+
+        for slot in 0..8 {
+            if dense.data[slot] != model[slot] { return false; }
+        }
+    }
+    true
+}
+
+fn batch(high: usize) -> bool
+    req: [high < 64]
+{
+    for low in 0..64 {
+        if !check(high * 64 + low) { return false; }
+    }
+    true
+}
+
+fn main() -> i32 {
+    for high in 0..64 {
+        if !batch(high) { return 1; }
+    }
+
+    let mut rows: Dense<Row>;
+    rows.len = 0;
+    rows.push(Row { key: 2, payload: 8001 });
+    rows.push(Row { key: 3, payload: 8002 });
+    let removed = swap_remove(rows.data[0..rows.len], 0);
+    rows.len -= 1;
+    if removed.key != 2 || removed.payload != 8001 { return 2; }
+    if rows.data[0].key != 3 || rows.data[0].payload != 8002 { return 3; }
+    0
+}
+
+struct Row { key: u8, payload: i32 }
