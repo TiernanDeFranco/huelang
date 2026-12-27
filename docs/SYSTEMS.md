@@ -44,6 +44,29 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Hosted monotonic clock — 2026-12-27
+
+* `std::os::monotonic_nanos()` returns an optional u64 timestamp from an
+  unspecified monotonic origin. It allocates nothing. The Windows backend
+  converts QueryPerformanceCounter ticks with checked integer arithmetic;
+  the POSIX implementation uses CLOCK_MONOTONIC. Neither claims nanosecond
+  accuracy or wall-clock time. Native behavior remains a conditional trust
+  boundary, not a proof of host behavior.
+* The [clock example](../examples/os_clock/) samples 64 times and runs on
+  Windows x86-64 with C and Cranelift release builds. The C conversion
+  fixture checks the maximum representable timestamp, overflow, fractional
+  range and successful conversion. Compile-time capability tests check
+  that an explicit freestanding, heap-allowed program cannot import the
+  clock, and the existing portable core emits no clock C source.
+* A clean whole-std audit with the added module reported 227 independent
+  and 82 conditional functions, 104 conditional sites, and zero unchecked
+  reads. The clock example is conditional, with no unchecked operations.
+  POSIX and macOS runtime validation is pending.
+* Windows full locked regression: 1,047 passed, 0 failed, 110 ignored.
+  The focused opt-in clock, standard library and target capability suites
+  passed all 21 tests, including the independently compiled C boundary harness.
+  Rust formatting and diff checks passed.
+
 ### Removing by key — 2026-12-27
 
 * Public key removal checks the last row's inverse before moving it. A stale

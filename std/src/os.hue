@@ -1,1 +1,14 @@
-// Reserved for hosted capabilities. No OS service bodies are exposed yet.
+//! Hosted monotonic time. Timestamps have an arbitrary origin and may only
+//! be compared within the same running host's monotonic clock domain.
+use C "os/native.c";
+
+trusted ffi fn hue_os_monotonic_nanos(out: &mut u64) -> u8
+    effects: [Write(out)];
+
+/// Read monotonic time in nanoseconds, or None if the host cannot supply it.
+/// Conversion does not allocate and reports overflow instead of wrapping.
+pub fn monotonic_nanos() -> Option<u64> {
+    let mut value: u64 = 0;
+    if hue_os_monotonic_nanos(&mut value) == 0 { return None; }
+    Option::Some(value)
+}

@@ -162,6 +162,7 @@ establish arbitrary C memory safety.
 | `std::parallel` | Scoped joins, reusable pools, indexed map and zip, stable filter, fixed-block reductions and proof-checked mutable elements and chunks. [Worker pools](SCOPED_THREADS.md#worker-pools) |
 | `std::thread` | Owned scalar threads and a bounded scalar request/result channel. [Standalone workers and channels](SCOPED_THREADS.md#standalone-workers-and-channels) |
 | `std::task` | Native inline task states, scoped child composition, elapsed tick timers, and a monotonic manual clock. [Native async tasks](ASYNC.md) |
+| `std::os` | Fallible, allocation-free monotonic nanosecond samples from the host clock. [Example](../examples/os_clock/) |
 | `std::fs::async_io` | Bounded worker-backed reads with nonblocking polling and join-before-release cancellation. [Hosted file reads](ASYNC.md#hosted-file-reads) |
 | `std::fs` | Hosted files, bounded bulk transfers, metadata and directory iteration. [Asset I/O](ASSET_IO.md) |
 | `std::window` | [Win32 windows and events](WINDOWS_WINDOW.md) with explicit close, polling, blocking wait, key input and resize notifications |

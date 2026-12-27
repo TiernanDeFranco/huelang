@@ -1,0 +1,15 @@
+use std::os::monotonic_nanos;
+
+fn main() -> i32 {
+    let first = monotonic_nanos();
+    if first == None { return 1; }
+    let mut previous = first.inner();
+    for _ in 0..64 {
+        let now = monotonic_nanos();
+        if now == None { return 2; }
+        let value = now.inner();
+        if value < previous { return 3; }
+        previous = value;
+    }
+    0
+}
