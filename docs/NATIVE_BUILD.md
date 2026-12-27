@@ -4,6 +4,15 @@
 
 The entry file's `main` function must take no arguments and have no caller preconditions. A return of `()` maps to host status zero. An `i32` result becomes the host exit status according to the platform's process rules. Windows x64 uses the tools distributed inside the [portable package](PORTABLE_WINDOWS.md). On Unix, the default host C compiler and link driver is `cc`; `--cc` or `HUE_CC` can select another C11 toolchain.
 
+## C and C++ SDK projects
+
+Use [external toolchain targets](EXTERNAL_TARGETS.md) for hosted x86-64
+projects with their own compiler, C++ adapters, platform modules, startup
+objects or linker. Run `hue build examples/vendor_sdk --target examples/vendor_sdk/windows-hue.toml`
+for the [mock project](../examples/vendor_sdk/). The external C pipeline writes
+`<output>.hue/hue_bridge.h` automatically. On supported native C or Cranelift
+executable builds, request the same interface with `--emit-header`.
+
 ## One executable for Windows and Linux
 
 Run [`hue bundle`](APE.md) in a supported x86-64 command-line project to

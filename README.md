@@ -48,4 +48,6 @@ That's the x86-64 QEMU target. You can build a desktop tool and a separate firmw
 
 [Boot the example](examples/firmware_qemu/) · [Build targets and toolchain requirements](docs/NATIVE_BUILD.md#freestanding-firmware-x86_64-qemu)
 
+[Import C headers and build C++ adapters](docs/EXTERNAL_TARGETS.md) · [Mock vendor SDK](examples/vendor_sdk/)
+
 [Get Hue running](docs/NATIVE_BUILD.md) · [Windows package](docs/PORTABLE_WINDOWS.md) · [Examples](examples/) · [Benchmarks](benchmarks/RESULTS.md) · [License](LICENSE)

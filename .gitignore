@@ -10,3 +10,8 @@ __pycache__/
 *.pyc
 node_modules/
 *.vsix
+
+# Local external toolchain definitions, SDKs and generated executable sidecars
+*.local.toml
+.hue-sdk/
+*.exe.hue/

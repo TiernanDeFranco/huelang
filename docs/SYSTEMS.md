@@ -25,6 +25,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | G · Stress and fault tests | `26d7ed3`, `1b236e2`, `3ae23a8` | [Runtime models and negative controls](STANDARD_LIBRARY.md#fast-paths-and-their-tests), concurrent fixture isolation and whole-library policy. |
 | Storage · Range copies | `e3f9568` | [Forward and reverse induction](SYMBOLIC_LOOPS.md#moving-initialized-ranges) for checked windows. Generic disjoint and overlapping copies in std. |
 | H · Native moves | `b90864e`, `6a4f78d` | [C differential and timings](../benchmarks/systems/REPORT.md#overlapping-byte-moves). Use host memmove for the verified stock byte implementation in Cranelift release. |
+| I · Native SDKs | `7512888`, `3754709`, `346d77d` | [External toolchains](EXTERNAL_TARGETS.md), generated C and C++ declarations and [mock SDK](../examples/vendor_sdk/). Win64 PE and Linux SysV ELF64 executables. |
 
 The matched `bca05f3` runs had 304/304 warm proof hits, median cold
 verification 56.79–59.85 ms and warm verification 0.51–0.54 ms. The
@@ -33,6 +34,24 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Native SDK boundary · 2026-12-27
+
+* Keep `use C`, Clang AST imports, checked FFI effects, explicit native exports,
+  existing C layout and Cranelift lowering, and archive contract validation.
+  The [external target driver](../crates/huec/src/driver/external.rs) adds
+  target-selected C emission, adapters, startup and artifact inspection to
+  the normal build. Host-native C and Cranelift both support `--emit-header`.
+* Ran the [mock project](../examples/vendor_sdk/) on Windows x86-64 with
+  GCC/G++, in Hue, native and generated-main modes. Checked PE64 symbols,
+  callback 12, C++ round trip 33, exception status -901 and packet 34.
+  Cross-built both explicit lifecycle variants with Zig 0.13.0 and ran the
+  Linux x86-64 ELF files under Ubuntu 24.04 on WSL. Both returned zero.
+  Verified the conditional audit and negative ABI, capability and trust cases.
+* Tested warm builds after changing an SDK constant and a Hue export, including
+  stale prototype rejection and recovery on the same output path. Exercised
+  a local static library, startup object and opt-in local file packaging and
+  deployment simulations. No console SDK, device or proprietary files involved.
 
 ### Validation through range copies · 2026-12-27
 
@@ -132,6 +151,10 @@ premises and failing checks live in regression fixtures.
    workloads and peak memory. Retain paired source and artifact evidence.
    Current measurements cover clean and no-change builds, process startup
    and a narrow in-cache byte move. They do not model engine throughput.
+5. Extend external targets only with matched frontend layout, verifier,
+   compiler, runtime and object tests for the new ABI. Require authorized
+   SDK and hardware validation before claiming device support. Keep C++
+   object models and vendor lifecycles behind narrow C adapters.
 
 ## Starting point
 

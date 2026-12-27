@@ -142,3 +142,18 @@ passes. A false declaration invalidates all results relying on it and can
 cause invalid memory access in a normal build. Keep instrumentation explicit
 and test the smallest possible interface. See [the fault injection
 test](../tests/trust_instrumentation.rs) and [example](../examples/foreign_index/).
+
+## Native interfaces and external targets
+
+Inspect `audit.foreign_boundaries` in `hue verify --audit --json`. Each
+entry describes the symbol, call direction, target convention, parameter and
+return shapes, callback signatures, effects, ownership, lifetime and no-unwind
+obligations. A declaration alone is unproven. A reviewed import or a Hue
+export relying on it is conditional. An independently verified export still
+requires the native caller to supply ABI-valid data.
+
+An [external target](EXTERNAL_TARGETS.md) with native inputs adds a conditional
+site for its adapters, startup objects and linked libraries. Review the locally
+resolved SDK and toolchain as well as the manifest digest. The build trust policy
+uses `target::<name>` for this site. Use `--deny-trust` on verification to
+reject external assumptions and `--instrument-trust` on deliberate test builds.
