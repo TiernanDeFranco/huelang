@@ -76,10 +76,17 @@ evaluation. Accessing one field of a flat integer record still checks
 that field's permission and records its read footprint.
 
 Install [slice write limits](../crates/huec/src/verify/slice_writes.rs)
-after entry requirements. Check each reached write against the evaluated
-backing coordinate, including writes forwarded through calls. Store only
-literal and parameter identities in a limit. For an inline append, store
-the full length field path and look up its entry snapshot after CFG compaction.
+after entry requirements and checked element and parameter snapshots.
+Check each reached write against the evaluated backing coordinate,
+including writes forwarded through calls. A limit can retain a literal
+or parameter identity directly. For an inline append or a projected
+[entry key](CONTRACTS.md#entry-fields-as-slot-indices), keep the length
+path or typed observation and resolve it against the compacted snapshots.
+For a guarded integer inequality in a requirement the checker can split
+once at entry. It retains both alternatives, including the path where
+the positions might coincide. An equality with a checked entry length
+plus or minus a constant can preserve up to eight incident order facts
+on the new length before compaction. Losing a fact reduces precision.
 At a verified call, capture visible source values and instantiate limits
 from evaluated arguments before invalidating the inferred writes.
 Keep exact projections. Narrow broad slice effects only when the complete

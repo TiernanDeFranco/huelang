@@ -327,6 +327,24 @@ fn native_std_stress_matrix() {
         "ops",
         [("reuse", model, ops, 0), ("stale-index", &broken, ops, 22)],
     );
+
+    // All accesses still fit. An extra caller write hides an unrelated
+    // key on the last successful case of the survivor test.
+    let rows = include_str!("fixtures/std_stress_sparse_survival.hue");
+    let damaged = rows.replace(
+        "// Check every original key",
+        "if count == 4 && victim == 3 && watch == 2 && split { store.sparse.data[5] = 4; } // Check every original key",
+    );
+    assert_ne!(rows, damaged);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("survival", rows, ops, 0),
+            ("hidden-key", &damaged, ops, 23),
+        ],
+    );
 }
 
 // Keep the expected sparse coordinate independent of the implementation.

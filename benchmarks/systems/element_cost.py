@@ -61,7 +61,7 @@ def sparse_store_sources():
         original += re.sub(r"^use [^\n]*\n", "", module, flags=re.M)
     control, assertions = re.subn(r"^ +#assert\[.*\];\n", "", original, flags=re.M)
     control, clauses = re.subn(r"\n        ens: \[.*?\]\n    \{", "\n    {", control, flags=re.S)
-    if (assertions, clauses) != (10, 2) or "#assert" in control or "ens:" in control:
+    if (assertions, clauses) != (9, 3) or "#assert" in control or "ens:" in control:
         raise ValueError("Inspect sparse store control")
     return {"bounds": control, "record": original}
 
@@ -138,10 +138,11 @@ def inspect_helpers(ir, case):
     branches = {"lookup"}
     calls = {"remove": 1}
     if case == "sparse_store":
-        expected.update(("insert", "read", "remove"))
-        branches.update(("insert", "read", "remove"))
-        # One lookup per read or remove, plus two swap-removes for the latter.
-        calls.update(read=1, remove=3)
+        expected.update(("insert", "read", "remove", "remove_at"))
+        branches.update(("insert", "read", "remove", "remove_at"))
+        # One lookup per read or remove. The indexed operation is also
+        # callable directly and invokes the two swap-removes.
+        calls.update(read=1, remove=2, remove_at=2)
     if case == "dense":
         expected.update(("push", "remove"))
     if case == "paired":

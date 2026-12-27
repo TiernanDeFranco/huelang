@@ -571,6 +571,13 @@ every return path. This operation is reserved for proofs. It grants no
 access rights and generates no runtime snapshot or check.
 [Supported indices and call rules](CONTRACTS.md#slice-element-snapshots)
 
+`old(items[i].slot)` selects one field of a flat Copy record of integers
+at entry. The whole selection must be accessible, initialized and in
+bounds at entry. A `usize` field of an initialized inline row can name a
+write position in another initialized array of the same owner. Prove
+both bounds separately. Replacing the row leaves the selected entry
+value unchanged. [Entry fields](CONTRACTS.md#entry-fields-as-slot-indices)
+
 An ordinary function may declare `WritesOnly(items, i)` or
 `WritesOnly(items, i, j)` directly in `ens`. Each write to the initialized
 mutable Copy slice must be confined to those entry indices, including

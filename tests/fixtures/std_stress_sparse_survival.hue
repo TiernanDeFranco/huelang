@@ -1,0 +1,106 @@
+use model::Store;
+use ops;
+use std::collections::sparse::{Key, lookup};
+
+// An arbitrary successful lookup outside the victim and last rows.
+// Reaching the call is conditional on these keys occupying distinct slots.
+fn preserve(p: &mut Store<usize>, index: usize, keep: Key, split: bool) -> bool {
+    let found = lookup(
+        (*p).sparse.data[0..(*p).sparse.len],
+        (*p).entities.data[0..(*p).entities.len],
+        keep
+    );
+    if found == None { return false; }
+    let row = found.inner();
+    let last = (*p).entities.len - 1;
+    if index >= (*p).entities.len { return false; }
+    if row >= last { return false; }
+    if row == index { return false; }
+    let victim = (*p).entities.data[index];
+    let moved = (*p).entities.data[last];
+    if victim.slot >= (*p).sparse.len { return false; }
+    if moved.slot >= (*p).sparse.len { return false; }
+    if index < last {
+        if victim.slot == moved.slot { return false; }
+    }
+    if keep.slot == victim.slot { return false; }
+    if keep.slot == moved.slot { return false; }
+    let previous = (*p).components.data[row];
+    let tail = (*p).components.data[last];
+    let picked = (*p).components.data[index];
+    let removed = p.remove_at(index);
+    if split { let scratch = 1; };
+
+    #assert[removed == picked];
+    #assert[(*p).sparse.data[victim.slot] == 4];
+    #assert[row < (*p).entities.len];
+    #assert[(*p).entities.data[row] == keep];
+    #assert[(*p).components.data[row] == previous];
+    #assert[(*p).sparse.data[keep.slot] == row];
+    if index < last {
+        #assert[(*p).entities.data[index] == moved];
+        #assert[(*p).components.data[index] == tail];
+        #assert[(*p).sparse.data[moved.slot] == index];
+    }
+    true
+}
+
+fn trial(count: usize, victim: usize, watch: usize, split: bool) -> bool
+    req: [count > 0, count <= 4, victim < count, watch < count]
+{
+    let mut store: Store<usize>;
+    store.entities.len = 0;
+    store.components.len = 0;
+    store.sparse.len = 0;
+    for i in 0..8 {
+        if store.sparse.len != i { return false; };
+        store.sparse.data[store.sparse.len] = 4;
+        store.sparse.len += 1;
+    }
+    for i in 0..4 {
+        if i < count {
+            if !store.insert(Key { slot: 2*i+1, generation: 7 }, i+20) { return false; }
+        }
+    }
+    let key = Key { slot: 2*watch+1, generation: 7 };
+    let changed = preserve(&mut store, victim, key, split);
+    let expected = watch != victim && watch < count-1;
+    if changed != expected { return false; }
+    let remaining = if expected { count-1 } else { count };
+    if store.entities.len != remaining { return false; }
+    // Check every original key independently of the proof inside preserve.
+    for i in 0..4 {
+        if i < count {
+            let got = store.read(Key { slot: 2*i+1, generation: 7 });
+            if expected && victim == i {
+                if got != None { return false; }
+            } else {
+                if got == None || got.inner() != i+20 { return false; }
+            }
+        }
+    }
+    true
+}
+
+fn for_victim(count: usize, victim: usize) -> bool
+    req: [count > 0, count <= 4, victim < count]
+{
+    for watch in 0..4 {
+        if watch < count {
+            if !trial(count, victim, watch, false) { return false; }
+            if !trial(count, victim, watch, true) { return false; }
+        }
+    }
+    true
+}
+
+fn main() -> i32 {
+    for count in 1..5 {
+        for victim in 0..4 {
+            if victim < count {
+                if !for_victim(count, victim) { return 23; }
+            }
+        }
+    }
+    0
+}

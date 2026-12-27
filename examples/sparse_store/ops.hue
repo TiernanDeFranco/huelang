@@ -56,15 +56,43 @@ impl<T> Store<T> {
         if index < last {
             if moved.slot == key.slot { return None; }
         }
+        self.remove_at(index)
+    }
+
+    // For callers that already have a verified dense coordinate. The
+    // affected sparse slots come from the entry keys. Removing the last
+    // row needs only one sparse slot.
+    pub fn remove_at(&mut self, index: usize) -> T
+        req: [index < (*self).entities.len,
+              (*self).entities.data[index].slot < (*self).sparse.len,
+              (*self).entities.data[(*self).entities.len - 1].slot < (*self).sparse.len,
+              index >= (*self).entities.len - 1 ||
+                  (*self).entities.data[(*self).entities.len - 1].slot != (*self).entities.data[index].slot]
+        ens: [(*self).entities.len == old((*self).entities.len) - 1,
+              (*self).components.len == old((*self).components.len) - 1,
+              WritesOnly((*self).entities.data, index),
+              WritesOnly((*self).components.data, index),
+              WritesOnly((*self).sparse.data, old((*self).entities.data[index].slot),
+                         old((*self).entities.data[(*self).entities.len - 1].slot)),
+              (*self).sparse.data[old((*self).entities.data[index].slot)] == 4,
+              index >= (*self).entities.len ||
+                  (*self).sparse.data[old((*self).entities.data[(*self).entities.len - 1].slot)] == index,
+              CopiedFrom(result, old((*self).components.data[index])),
+              index >= (*self).entities.len ||
+                  CopiedFrom((*self).entities.data[index], old((*self).entities.data[(*self).entities.len - 1])),
+              index >= (*self).components.len ||
+                  CopiedFrom((*self).components.data[index], old((*self).components.data[(*self).components.len - 1]))]
+    {
+        let last = (*self).entities.len - 1;
+        let moved = (*self).entities.data[last];
         let removed_key = swap_remove((*self).entities.data[0..(*self).entities.len], index);
         let removed = swap_remove((*self).components.data[0..(*self).components.len], index);
-        #assert[removed_key == key];
-        (*self).sparse.data[key.slot] = 4;
+        (*self).sparse.data[removed_key.slot] = 4;
         if index < last {
             (*self).sparse.data[moved.slot] = index;
             #assert[(*self).entities.data[index] == moved];
             #assert[(*self).sparse.data[moved.slot] == index];
-            #assert[(*self).sparse.data[key.slot] == 4];
+            #assert[(*self).sparse.data[removed_key.slot] == 4];
         };
         (*self).entities.len = last;
         (*self).components.len = last;

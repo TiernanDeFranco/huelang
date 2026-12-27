@@ -292,6 +292,44 @@ evaluated integer values differ. This fact gives no ordering. After a
 write, a fresh value needs its own proof. See the four cases in
 `Remapped` for how to specify the effect of removing a selected row.
 
+### Entry fields as slot indices
+
+Use `old(rows[i].slot)` for a single visible field of a flat Copy record
+of integers. Put the projection inside `old`. For example,
+`CopiedFrom(result, old(rows[i].slot))` can describe the slot returned by
+a function that replaces the row. The entry read uses the usual bounds
+and initialization rules, including the offset of a slice view.
+
+For an initialized inline array a write limit can use a `usize` field
+from another initialized row under the same reference parameter. In
+[remove_at](../examples/sparse_store/ops.hue) the permitted writes are
+
+```hue
+WritesOnly((*self).sparse.data, old((*self).entities.data[index].slot),
+           old((*self).entities.data[(*self).entities.len - 1].slot))
+```
+
+Prove that both rows are live and both slots are within the sparse
+length at entry. Replacing a key or shrinking a column cannot change the
+allowed positions. A read of the replacement key, another owner, a
+return value or an arbitrary computed row cannot supply that snapshot.
+
+When removing the last row the two positions coincide. Otherwise the
+caller must establish that the slots differ. The method clears the old
+victim slot and promises a repair only if the selected row remains live.
+The caller can recover a direct equality of the form
+`(*p).sparse.data[old((*p).entities.data[i].slot)] == 4` with a `usize`
+literal or input on the right. For a clause guarded by
+`i >= (*p).entities.len || ...` it must first prove the strict opposite
+using the exit length. The guard cannot be skipped on last-row removal.
+
+The [caller test](../tests/fixtures/std_stress_sparse_survival.hue)
+starts from a successful lookup and protects an unrelated row, its
+component and its inverse slot. Each coordinate needs its own separation
+proof. [Negative tests](../tests/entry_fields.rs) remove one fact at a
+time, substitute the wrong value or change the backing. A successful
+pointwise proof makes no claim about keys that have never been observed.
+
 ### Successful lookups
 
 An `Option<usize>` can convey a row and the value found there. In

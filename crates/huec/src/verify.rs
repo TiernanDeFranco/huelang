@@ -2267,18 +2267,18 @@ impl Checker<'_> {
         }
         if !function.signature.ensures.is_empty() {
             if self
-                .install_write_limits(&initial, &function.signature)
-                .is_err()
-            {
-                return;
-            }
-            if self
                 .snapshot_entry_elements(&mut initial, &function.signature)
                 .is_err()
             {
                 return;
             }
             initial.snapshot_parameters(&function.signature);
+            if self
+                .install_write_limits(&initial, &function.signature)
+                .is_err()
+            {
+                return;
+            }
             let count = function.signature.params.len();
             let snapshots = initial.locals[..count]
                 .iter()
@@ -2301,7 +2301,36 @@ impl Checker<'_> {
             }
             return;
         }
-        let mut queue = VecDeque::from([(0, initial)]);
+        // A guarded separation requirement can authorize a second store
+        // only on one control-flow edge. Split once, while all operands
+        // still denote their checked entry values. Keep *both* paths,
+        // including the one on which the slots may coincide. No predicate
+        // is re-evaluated against mutated storage. Bound the cost to two
+        // initial states regardless of the number of declarations.
+        let mut queue = VecDeque::new();
+        for clause in &function.signature.requires {
+            let ExprKind::Binary(BinOp::Or, guard, distinct) = &clause.kind else {
+                continue;
+            };
+            if !matches!(&distinct.kind, ExprKind::Binary(BinOp::Ne, a, _) if matches!(a.ty, Type::Int(_)))
+                || peek_bool(&initial, guard).is_some()
+                || peek_bool(&initial, distinct).is_some()
+            {
+                continue;
+            }
+            let mut bypass = initial.clone();
+            let mut active = initial.clone();
+            if self.assume(&mut bypass, guard, true)
+                && self.assume(&mut active, guard, false)
+                && self.assume(&mut active, distinct, true)
+                && active.distinct.len() > initial.distinct.len()
+            {
+                queue.push_back((0, bypass));
+                initial = active;
+                break;
+            }
+        }
+        queue.push_back((0, initial));
         let mut visited = vec![Vec::<State>::new(); function.blocks.len()];
         let mut branches = vec![branches::Observation::default(); function.blocks.len()];
         while let Some((id, mut state)) = queue.pop_front() {
@@ -3729,8 +3758,16 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
         ExprKind::OldStatic(definition) => format!("old({})", definition.name),
         ExprKind::Old {
             element: Some(item),
+            fields,
             ..
-        } => format!("old({})", expression_name(item, locals)),
+        } => {
+            let mut name = expression_name(item, locals);
+            if let ([field], Type::Record(row)) = (fields.as_slice(), &item.ty) {
+                name.push('.');
+                name.push_str(&row.fields[*field].name);
+            }
+            format!("old({name})")
+        }
         ExprKind::Old {
             parameter,
             deref,
@@ -5525,8 +5562,8 @@ impl Checker<'_> {
                     return false;
                 }
                 if matches!((*op, truth), (BinOp::Eq, true) | (BinOp::Ne, false)) {
-                    record_snapshot_order(state, &a, right);
-                    record_snapshot_order(state, &b, left);
+                    record_snapshot_order(state, &a, right, &b);
+                    record_snapshot_order(state, &b, left, &a);
                 }
                 true
             }
@@ -5885,14 +5922,16 @@ impl Checker<'_> {
         let mut post_parameters = None;
         let mut transfers = Vec::new();
         let mut write_limits = Vec::new();
-        if raw.is_none() && footprint.is_some_and(|effects| !effects.is_empty()) {
-            write_limits.extend(
-                ensures
-                    .iter()
-                    .filter_map(|clause| slice_writes::capture(state, clause, &arguments)),
-            );
-        }
-        if !signature.requires.is_empty() || use_postconditions {
+        // A verified footprint can restrict the writes of a callee even
+        // when its return type has no supported scalar refinement.
+        let has_limits = post_write_ensures
+            && ensures.iter().any(|clause| {
+                matches!(
+                    clause.kind,
+                    ExprKind::MemoryPredicate(MemoryPredicate::WritesOnly, _)
+                )
+            });
+        if !signature.requires.is_empty() || use_postconditions || has_limits {
             let lookups: Vec<_> = if use_postconditions
                 && !writes
                 && raw.is_none()
@@ -6030,8 +6069,15 @@ impl Checker<'_> {
                     self.assume(&mut call_state, requirement, true);
                 }
             }
-            if use_postconditions {
+            if use_postconditions || has_limits {
                 call_state.snapshot_parameters(signature);
+            }
+            if has_limits {
+                write_limits.extend(ensures.iter().filter_map(|clause| {
+                    slice_writes::capture(&call_state, clause, state.roots.len())
+                }));
+            }
+            if use_postconditions {
                 if copies {
                     transfers.extend(ensures.iter().filter_map(|clause| {
                         element_copies::Transfer::capture(&call_state, clause, state.roots.len())
@@ -7482,6 +7528,11 @@ fn peek_value<'a>(state: &'a State, expr: &Expr) -> Option<&'a Value> {
             values.get(*field)
         }
         ExprKind::Index(base, index) => {
+            // A direct checked element can be a symbolic row of an
+            // initialized prefix. Reuse its current sample for predicates.
+            if let Some(value) = element_copies::peek(state, expr) {
+                return Some(value);
+            }
             let mut index = peek_number(state, index)?;
             let (Value::Array(items), window) = peek_array_backing(state, base)? else {
                 return None;
@@ -7813,7 +7864,7 @@ fn comparison_number(state: &mut State, expr: &Expr) -> Option<Number> {
 // call. For a checked equality x == old(y) +/- k, keep the direct order
 // between the two evaluated values instead. Both comparisons already
 // passed comparison_number's representability check.
-fn record_snapshot_order(state: &mut State, value: &Number, expr: &Expr) {
+fn record_snapshot_order(state: &mut State, value: &Number, expr: &Expr, evaluated: &Number) {
     let Some(symbol) = &value.symbol else { return };
     let ExprKind::Binary(op, a, b) = &expr.kind else {
         return;
@@ -7841,6 +7892,34 @@ fn record_snapshot_order(state: &mut State, value: &Number, expr: &Expr) {
             right: right.clone(),
             strict: true,
         }]);
+    }
+    // A guard may have established keep < len - 1 before the call.
+    // After len is overwritten, compaction can retire both the old base
+    // and the arithmetic temporary. Project only facts incident to that
+    // exact checked result onto its proven equal, preserving strictness.
+    if let Some(term) = &evaluated.symbol
+        && term != symbol
+    {
+        let prior: Vec<_> = state
+            .upper_bounds
+            .iter()
+            .filter_map(|edge| {
+                let (left, right) = if &edge.left == term && &edge.right != symbol {
+                    (symbol, &edge.right)
+                } else if &edge.right == term && &edge.left != symbol {
+                    (&edge.left, symbol)
+                } else {
+                    return None;
+                };
+                Some(Relation {
+                    left: left.clone(),
+                    right: right.clone(),
+                    strict: edge.strict,
+                })
+            })
+            .take(8)
+            .collect();
+        state.add_bounds(prior);
     }
 }
 

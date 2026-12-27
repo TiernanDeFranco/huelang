@@ -484,6 +484,33 @@ impl ExitBound {
     }
 }
 
+// A scalar repair at a captured entry coordinate is also a copy. Limit
+// this rule to the same record, an initialized inline array and a direct
+// input or literal. In particular, a result must never be interpreted as
+// the last argument while the return slot is still unbound.
+fn scalar_repair(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let E::Binary(BinOp::Eq, destination, source) = &expr.kind else {
+        return None;
+    };
+    let E::Index(base, index) = &destination.kind else {
+        return None;
+    };
+    let (owner, _) = base.prefix_data()?;
+    let E::Local(id) = owner.kind else {
+        return None;
+    };
+    if destination.ty != Type::USIZE
+        || source.ty != Type::USIZE
+        || !matches!(&index.kind, E::Old {parameter, fields, element:Some(_), ..}
+            if *parameter == id && fields.len()==1)
+        || !matches!(source.kind, E::Int(_) | E::Local(_))
+        || matches!(source.kind, E::Local(usize::MAX))
+    {
+        return None;
+    }
+    Some((destination, source))
+}
+
 pub(super) fn copy_clause(expr: &Expr) -> bool {
     let candidate = match &expr.kind {
         E::Binary(BinOp::Or, _, right) => right.as_ref(),
@@ -492,7 +519,7 @@ pub(super) fn copy_clause(expr: &Expr) -> bool {
     matches!(
         candidate.kind,
         E::MemoryPredicate(MemoryPredicate::CopiedFrom, _)
-    )
+    ) || scalar_repair(candidate).is_some()
 }
 
 // Reapply only the cells named by a verified clause whose guard, if
@@ -512,26 +539,35 @@ impl Transfer {
             ),
             _ => (clause, None),
         };
-        let E::MemoryPredicate(MemoryPredicate::CopiedFrom, args) = &clause.kind else {
-            return None;
+        let (dest, value) = if let Some((dest, source)) = scalar_repair(clause) {
+            if matches!(source.kind, E::Local(id) if id >= state.locals.len()) {
+                return None;
+            }
+            (dest, Value::Int(peek_number(state, source)?))
+        } else {
+            let E::MemoryPredicate(MemoryPredicate::CopiedFrom, args) = &clause.kind else {
+                return None;
+            };
+            let [dest, old] = args.as_slice() else {
+                return None;
+            };
+            let value = match &old.kind {
+                // The captured old value can be a scalar projection of a
+                // record row. Only its declared projection can be transferred.
+                E::Old {
+                    element: Some(_), ..
+                } => peek_value(state, old)?,
+                E::Old {
+                    deref: false,
+                    fields,
+                    element: None,
+                    ..
+                } if fields.is_empty() => peek_value(state, old)?,
+                _ => return None,
+            }
+            .clone();
+            (dest, value)
         };
-        let [dest, old] = args.as_slice() else {
-            return None;
-        };
-        let value = match &old.kind {
-            E::Old {
-                element: Some(item),
-                ..
-            } => peek(state, item)?,
-            E::Old {
-                deref: false,
-                fields,
-                element: None,
-                ..
-            } if fields.is_empty() => peek_value(state, old)?,
-            _ => return None,
-        }
-        .clone();
         let mut roots = Vec::new();
         referenced_roots(&value, &mut roots);
         if roots.iter().any(|&root| root >= visible) {

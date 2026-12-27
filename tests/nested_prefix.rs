@@ -144,6 +144,41 @@ fn checked_decrements_substitute_equal_column_lengths_only_in_the_base() {
 }
 
 #[test]
+fn checked_shrink_preserves_strict_live_bounds_after_the_old_length_dies() {
+    let source = format!(
+        r#"{PAIR}
+        fn pop(p:&mut Pair<i32>)
+            req:[(*p).left.len>0]
+            ens:[(*p).left.len==old((*p).left.len)-1]
+        {{
+            let next=(*p).left.len-1;
+            (*p).left.len=next;
+            (*p).right.len=next;
+        }}
+        fn keep(p:&mut Pair<i32>, i:usize, split:bool)
+            req:[(*p).left.len>0, i<(*p).left.len-1]
+        {{
+            pop(p);
+            if split {{ let scratch=1; }};
+            #assert[i<(*p).left.len];
+            #assert[i<(*p).right.len];
+        }}"#
+    );
+    accept(&source);
+    accept(&source.replace(
+        "(*p).left.len==old((*p).left.len)-1",
+        "old((*p).left.len)-1==(*p).left.len",
+    ));
+    for guard in ["i<=(*p).left.len-1", "i<(*p).left.len"] {
+        reject(&source.replace("i<(*p).left.len-1", guard), "HUE-M009");
+    }
+    reject(
+        &source.replace("pop(p);", "pop(p); (*p).left.len=0; (*p).right.len=0;"),
+        "HUE-M009",
+    );
+}
+
+#[test]
 fn paired_inline_children_construct_append_shrink_and_reuse_independently() {
     let checked = accept(&format!("{PAIR}{}", valid_pair_body()));
     let artifact = native::emit(&checked).expect("nested prefix source should emit");

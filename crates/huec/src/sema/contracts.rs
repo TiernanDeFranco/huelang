@@ -662,11 +662,14 @@ impl Lower<'_> {
                 let Some(index) = self.direct_writes_only_index(arg).or_else(|| {
                     prefix?;
                     let candidate = self.expression(arg, Some(&Type::USIZE));
-                    candidate.entry_frontier(owner, prefix).then_some(candidate)
+                    let from_row = matches!(&candidate.kind, K::Old {
+                        parameter, element: Some(_), fields, ..
+                    } if *parameter == owner && fields.len() == 1 && candidate.ty == Type::USIZE);
+                    (candidate.entry_frontier(owner, prefix) || from_row).then_some(candidate)
                 }) else {
                     self.error(
                         "HUE-T012",
-                        "WritesOnly needs a usize parameter, non-negative literal or the same prefix's old length",
+                        "WritesOnly needs a usize parameter, non-negative literal, the same prefix's old length or a usize field of an entry row in this record",
                         arg.span,
                     );
                     return error_expr(span);
@@ -908,6 +911,27 @@ impl Lower<'_> {
             let value = self.expression(argument, None);
             if value.ty == Type::Error {
                 return Some(error_expr(span));
+            }
+            // Capture the complete, independently bounds-checked row. A
+            // projection names its original field even after a replacement.
+            if self.result_override.is_none()
+                && self.project.functions[self.id].function.foreign.is_none()
+                && let K::Field(row, field) = &value.kind
+                && matches!(&row.ty, Type::Record(r)
+                    if row.ty.is_copy() && !r.is_enum_type()
+                        && r.fields.iter().all(|f| matches!(f.ty, Type::Int(_))))
+                && let Some(parameter) = self.direct_element_access(row, false)
+            {
+                return Some(ex(
+                    K::Old {
+                        parameter,
+                        deref: false,
+                        fields: vec![*field],
+                        element: Some(row.clone()),
+                    },
+                    value.ty,
+                    span,
+                ));
             }
             if self.result_override.is_none()
                 && self.project.functions[self.id].function.foreign.is_none()

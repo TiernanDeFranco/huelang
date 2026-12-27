@@ -660,7 +660,10 @@ fn sparse_store_rejects_wrong_insert_and_remap_even_after_a_cache_hit() {
     for (from, to) in [
         ("data[key.slot] = next;", "data[key.slot] = 4;"),
         ("data[moved.slot] = index;", "data[moved.slot] = last;"),
-        ("data[key.slot] = 4;", "data[key.slot] = index;"),
+        (
+            "data[removed_key.slot] = 4;",
+            "data[removed_key.slot] = index;",
+        ),
         ("if moved.slot == key.slot { return None; }", ""),
     ] {
         fixture.write("ops.hue", ops);
@@ -689,6 +692,57 @@ fn sparse_store_rejects_wrong_insert_and_remap_even_after_a_cache_hit() {
             bad["diagnostics"]
         );
         equivalent(&bad, &fixture.verify(&["--clean"]));
+    }
+}
+
+#[test]
+fn removing_a_dynamic_write_limit_or_repair_invalidates_the_warm_observer() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.hue",
+        include_str!("fixtures/std_stress_sparse_survival.hue"),
+    );
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    for clause in [
+        "WritesOnly((*self).entities.data, index),",
+        "WritesOnly((*self).components.data, index),",
+        "WritesOnly((*self).sparse.data, old((*self).entities.data[index].slot),\n                         old((*self).entities.data[(*self).entities.len - 1].slot)),",
+        "(*self).sparse.data[old((*self).entities.data[index].slot)] == 4,",
+        "index >= (*self).entities.len ||\n                  (*self).sparse.data[old((*self).entities.data[(*self).entities.len - 1].slot)] == index,",
+    ] {
+        fixture.write("ops.hue", &ops);
+        let good = fixture.verify(&[]);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        assert_eq!(
+            cache_decision(&fixture.verify(&[]), "pkg::main::preserve"),
+            "persistent_hit"
+        );
+        let changed = ops.replace(clause, "");
+        assert_ne!(changed, ops);
+        fixture.write("ops.hue", &changed);
+        let rejected = fixture.verify(&[]);
+        assert_ne!(
+            cache_decision(&rejected, "pkg::main::preserve"),
+            "persistent_hit"
+        );
+        assert_eq!(rejected["status"], "REJECTED", "{clause}");
+        assert!(
+            rejected["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "HUE-M009"
+                    && d["location"]["source_line"]
+                        .as_str()
+                        .is_some_and(|line| line.contains("#assert"))),
+            "{clause}: {}",
+            rejected["diagnostics"]
+        );
+        equivalent(&rejected, &fixture.verify(&["--clean"]));
     }
 }
 

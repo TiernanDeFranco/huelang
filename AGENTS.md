@@ -37,6 +37,10 @@ an absolute std directory only when intentionally selecting a snapshot.
    might alias the table. Run `--test lookup_witness`, the cache tests
    and both deny flags on `examples/sparse_store`. Test reuse with an old
    key and check a fault on the last model step.
+   For [removal by row](docs/CONTRACTS.md#entry-fields-as-slot-indices),
+   use the entry key to name each allowed sparse write. Prove the moved
+   row only when it survives. Run `--test entry_fields` and test a
+   different live key through the public read API after removal.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

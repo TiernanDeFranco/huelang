@@ -85,6 +85,7 @@ Counts below apply to a single execution.
 | [Paired store](../examples/paired_store/) | Keep entity and component columns aligned through two standard swap-removals. Check the one-based selection against a separate vector model for all 40 length, victim and selection combinations. |
 | [Sparse lookup](../tests/fixtures/std_stress_sparse.hue) | Check 8,400 combinations of dense length, sparse width, row, slot and generation. Include empty views, wrong rows and maximum integer inputs. |
 | [Sparse store](../examples/sparse_store/) | Remove and reinsert keys with a fresh generation. A [separate model](../tests/fixtures/std_stress_sparse_store.hue) checks the removed value, stale handles and every live value in 256 four-step schedules. |
+| [Surviving key](../tests/fixtures/std_stress_sparse_survival.hue) | Vary length, victim, observed key and control flow in 60 cases. Check the removed value, both affected slots and a separate live row at compile time. Read every original key at runtime, including the 32 cases that skip removal. |
 | [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
 
 The runner also builds a private copy of the pool with the generation
@@ -112,6 +113,8 @@ observation after removing the selected last row. Expect exit 40.
 The sparse lookup control forces generation zero in the request only.
 Expect exit 21. The store control clears the final insertion's sparse
 entry in the caller after 1,023 correct updates. Expect exit 22.
+The surviving-key control hides an unrelated key after the final
+successful last-row removal. Expect exit 23 from the public read test.
 The installed and checkout libraries remain untouched.
 
 ## Implemented source interfaces

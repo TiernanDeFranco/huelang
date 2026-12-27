@@ -13,6 +13,8 @@ pub(super) struct Limit {
 
 enum Position {
     Entry(Number),
+    // Resolve the original field in the compacted entry snapshot table.
+    RowField(Box<Expr>),
     // The snapshot may move during state compaction. Look it up in
     // the current proof state rather than retaining a stale root ID.
     Frontier(Vec<usize>),
@@ -22,6 +24,10 @@ impl Position {
     fn number<'a>(&'a self, state: &'a State, owner: usize) -> Option<&'a Number> {
         match self {
             Self::Entry(n) => Some(n),
+            Self::RowField(expr) => match peek_value(state, expr)? {
+                Value::Int(n) => Some(n),
+                _ => None,
+            },
             Self::Frontier(fields) => match ghost::peek_old(state, owner, true, fields, None)? {
                 Value::Int(n) => Some(n),
                 _ => None,
@@ -119,8 +125,11 @@ impl Checker<'_> {
                 };
                 // Entry coordinates outlive CFG compaction. Never retain an
                 // index that names a temporary root in the proof state.
-                if !matches!(index.symbol, Some(Symbol::Parameter(_)) | None)
-                    || index.symbol.is_none() && index.singleton().is_none()
+                let from_row =
+                    matches!(&arg.kind, E::Old {element: Some(_), fields, ..} if fields.len()==1);
+                if !from_row
+                    && (!matches!(index.symbol, Some(Symbol::Parameter(_)) | None)
+                        || index.symbol.is_none() && index.singleton().is_none())
                 {
                     self.unsupported(
                         state,
@@ -159,7 +168,11 @@ impl Checker<'_> {
                     },
                     arg.span,
                 );
-                indices.push(Position::Entry(index));
+                indices.push(if from_row {
+                    Position::RowField(Box::new(arg.clone()))
+                } else {
+                    Position::Entry(index)
+                });
             }
             self.write_limits.push(Limit {
                 parameter,
@@ -299,7 +312,7 @@ impl Captured {
 
 // Instantiate using evaluated argument values, before any call effects. A
 // missing coordinate discards the entire refinement, never just one index.
-pub(super) fn capture(state: &State, clause: &Expr, arguments: &[Value]) -> Option<Captured> {
+pub(super) fn capture(state: &State, clause: &Expr, visible: usize) -> Option<Captured> {
     let E::MemoryPredicate(MemoryPredicate::WritesOnly, args) = &clause.kind else {
         return None;
     };
@@ -307,7 +320,7 @@ pub(super) fn capture(state: &State, clause: &Expr, arguments: &[Value]) -> Opti
     let E::Local(parameter) = reference.kind else {
         return None;
     };
-    let Value::Pointer(view) = arguments.get(parameter)? else {
+    let Value::Pointer(view) = peek_value(state, reference)? else {
         return None;
     };
     let place = element_copies::view_place(state, view, prefix)?;
@@ -323,16 +336,17 @@ pub(super) fn capture(state: &State, clause: &Expr, arguments: &[Value]) -> Opti
             cells.push(len.clone());
             continue;
         }
-        let relative = match index.kind {
-            E::Local(id) => {
-                let Value::Int(number) = arguments.get(id)? else {
-                    return None;
-                };
-                state.narrowed(number).clone()
-            }
-            E::Int(n) => Number::exact(i128::try_from(n).ok()?),
-            _ => return None,
-        };
+        let mut relative = peek_number(state, index)?;
+        if relative
+            .symbol
+            .as_ref()
+            .is_some_and(|s| !symbol_is_visible(s, visible))
+        {
+            // Binding an interval-only argument may have allocated a
+            // call-local identity. Its range remains a conservative
+            // effect, but the temporary identity cannot escape.
+            relative.symbol = None;
+        }
         if relative.min < 0 || relative.min >= len.max {
             return None;
         }
