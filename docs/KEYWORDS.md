@@ -155,6 +155,7 @@ Use `#name[arguments]` for compile-time directives and staged calls. A block pay
 | `c_define` | Defines a C preprocessor name. Write `#c_define["FEATURE=1"]`. |
 | `check` | Requests an explicit local runtime guard. Write `#check[i < values.len()];`. Failure terminates execution. |
 | `trust` | Declares an audited contract. On an FFI import, `#trust[read_noalloc(data, count)]` records its trusted premise. In a function body, `#trust[condition, reason = "..."];` records a scoped premise and its required nonblank reason. |
+| `unchecked` | Marks a narrow unchecked bounds read with an audit reason. Write `#unchecked[bounds, reason = "caller validated"]; let value = data[i];`. The form rejects `mut` bindings and type annotations. |
 
 ## Compiler-provided names
 

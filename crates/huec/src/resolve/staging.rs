@@ -338,6 +338,10 @@ impl Expander<'_> {
                 | S::Check(expr)
                 | S::Trust(expr, _)
                 | S::Return(Some(expr)) => self.expression(expr),
+                S::UncheckedRead { name, value, .. } => {
+                    self.expression(value);
+                    self.scopes.last_mut().unwrap().insert(name.clone());
+                }
                 S::While {
                     condition,
                     invariants,

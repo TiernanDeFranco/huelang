@@ -86,6 +86,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --audit                      Emit a verification trust and assumption audit (verify only)
   --audit-baseline FILE        Reject new or changed trust and expanded dependencies
   --deny-trust                 Reject verify when the audit finds conditional trust
+  --deny-unchecked             Reject verify for explicit unchecked operations
 
 Optional developer tools are separate from the compiler. From a source checkout:
   cargo run --manifest-path tools/Cargo.toml --bin hue-tools";
@@ -198,6 +199,7 @@ fn run() -> Result<bool, String> {
     let mut audit = false;
     let mut audit_baseline = None;
     let mut deny_trust = false;
+    let mut deny_unchecked = false;
     let mut test_docs = false;
     let mut proof_cache = None;
     let mut proof_budget = None;
@@ -258,6 +260,7 @@ fn run() -> Result<bool, String> {
                 audit = true;
             }
             Some("--deny-trust") => deny_trust = true,
+            Some("--deny-unchecked") => deny_unchecked = true,
             Some("--test") => test_docs = true,
             Some("--proof-cache") => {
                 proof_cache = Some(PathBuf::from(
@@ -438,7 +441,7 @@ fn run() -> Result<bool, String> {
     if native.firmware.is_some() && (command != "build" || native.output.is_none()) {
         return Err("--firmware requires build with an explicit --out path".into());
     }
-    if events && (audit || deny_trust) {
+    if events && (audit || deny_trust || deny_unchecked) {
         return Err("use verify --json for audit policies instead of --events".into());
     }
     if events
@@ -492,7 +495,10 @@ fn run() -> Result<bool, String> {
     if deny_trust && command != "verify" {
         return Err("--deny-trust requires verify".into());
     }
-    audit |= deny_trust;
+    if deny_unchecked && command != "verify" {
+        return Err("--deny-unchecked requires verify".into());
+    }
+    audit |= deny_trust || deny_unchecked;
     if test_docs && command != "doc" {
         return Err("--test requires doc".into());
     }
@@ -628,6 +634,7 @@ fn run() -> Result<bool, String> {
         audit,
         audit_baseline,
         deny_trust,
+        deny_unchecked,
         test_docs,
         proof_budget,
         c_clang,
@@ -969,6 +976,7 @@ struct TargetCommand<'a> {
     audit: bool,
     audit_baseline: Option<PathBuf>,
     deny_trust: bool,
+    deny_unchecked: bool,
     test_docs: bool,
     proof_budget: Option<usize>,
     c_clang: Option<PathBuf>,
@@ -1061,6 +1069,7 @@ fn run_target(
         audit,
         ref audit_baseline,
         deny_trust,
+        deny_unchecked,
         test_docs,
         proof_budget,
         ref c_clang,
@@ -1344,6 +1353,19 @@ fn run_target(
             audit["policy"]["first_offending_location"] = result.sources.location(span);
         }
     }
+    if deny_unchecked && let Some(span) = audit_locations.first_unchecked {
+        result.diagnostics.push(hue::diag::Diagnostic::error(
+            "HUE-V018",
+            "verification audit found an unchecked operation prohibited by --deny-unchecked",
+            span,
+        ));
+        if let Some(audit) = audit_output.as_mut() {
+            audit["status"] = json!("REJECTED");
+            audit["policy"]["denied"] = json!(true);
+            audit["policy"]["diagnostic"] = json!("HUE-V018");
+            audit["policy"]["first_unchecked_location"] = result.sources.location(span);
+        }
+    }
     let ok = result.diagnostics.is_empty();
     let relies_on_allocation = result
         .summaries
@@ -1351,8 +1373,11 @@ fn run_target(
         .any(|summary| summary.assumes_allocation_success);
     let uses_foreign_trust = result.assumes_foreign_contracts();
     let uses_local_trust = result.assumes_local_trust();
+    let has_unchecked = result.has_unchecked_operations();
     let status = if !ok {
         "REJECTED"
+    } else if has_unchecked {
+        "UNVERIFIED"
     } else if relies_on_allocation || uses_foreign_trust || uses_local_trust {
         "CONDITIONAL"
     } else {
@@ -1363,6 +1388,7 @@ fn run_target(
             "errors": report.diagnostics.len(), "summary": result.summaries[id],"direct_effects":result.functions[id].effects,"callees":result.functions[id].callees.iter().map(|&callee| qualified_name(&result, callee)).collect::<Vec<_>>()});
         entry["trusted_c"] = json!(report.trusted_c.iter().map(|&span| result.sources.location(span)).collect::<Vec<_>>());
         entry["local_trust"] = json!(report.local_trust.iter().map(|&span| result.sources.location(span)).collect::<Vec<_>>());
+        entry["unchecked_bounds"] = json!(report.unchecked_bounds.iter().map(|&span| result.sources.location(span)).collect::<Vec<_>>());
         if command == "verify" {
             entry["proof_only"] = json!(result.project.functions[id].function.kind == hue::syntax::FunctionKind::Lemma);
             entry["proven_sites"] = json!(report.proven_sites);
@@ -1476,6 +1502,7 @@ fn run_target(
         }
         response["assumes_foreign_contracts"] = json!(uses_foreign_trust);
         response["assumes_local_trust"] = json!(uses_local_trust);
+        response["has_unchecked_operations"] = json!(has_unchecked);
         response["c_modules"] = json!(result.project.c_modules.iter().map(|(&id, module)| json!({
             "module": result.project.qualified_module(id),
             "sources": module.sources.iter().map(|(path, span)| json!({"path": path, "location":result.sources.location(*span)})).collect::<Vec<_>>(),
@@ -1626,6 +1653,11 @@ fn run_target(
             if relies_on_allocation {
                 println!("Assumption: the hosted allocator succeeds at reached allocation sites.");
             }
+            if has_unchecked {
+                println!(
+                    "Unverified operations are present. Use --audit for the exact sites and affected callers."
+                );
+            }
             if uses_local_trust {
                 println!(
                     "Assumption: reached local #trust premises hold. Use --audit for scope and reasons."
@@ -1642,6 +1674,8 @@ fn run_target(
                     "REJECTED"
                 } else if result.functions[id].signature.foreign.is_some() {
                     "FOREIGN DECLARATION"
+                } else if result.summaries[id].status == hue::VerificationStatus::Unverified {
+                    "UNVERIFIED"
                 } else if result.summaries[id].status == hue::VerificationStatus::Declared {
                     "DEFERRED GENERIC BODY"
                 } else if result.functions[id]
@@ -1836,7 +1870,7 @@ fn run_doc(
             print!("{}", documentation.markdown());
         }
         for example in &examples {
-            if matches!(example.status, "CONDITIONAL" | "REJECTED") {
+            if matches!(example.status, "CONDITIONAL" | "UNVERIFIED" | "REJECTED") {
                 eprintln!(
                     "{} {} ({}:{})",
                     example.status,
@@ -1866,11 +1900,12 @@ fn run_doc(
                     .count()
             };
             eprintln!(
-                "Documentation examples: {} verified, {} expected failures, {} conditional, {} rejected.",
+                "Documentation examples: {} verified, {} expected failures, {} conditional, {} rejected, {} unverified.",
                 count("VERIFIED"),
                 count("EXPECTED_FAILURE"),
                 count("CONDITIONAL"),
-                count("REJECTED")
+                count("REJECTED"),
+                count("UNVERIFIED")
             );
         }
     }

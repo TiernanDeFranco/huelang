@@ -28,16 +28,24 @@ fn index<'a>(audit: &'a Value, field: &str) -> Result<Index<'a>, String> {
 }
 
 fn dependencies<'a>(function: &'a Value, sites: &Index<'_>) -> Result<BTreeSet<&'a str>, String> {
-    function["transitive_sites"]
-        .as_array()
-        .ok_or("missing trust dependencies")?
-        .iter()
-        .map(|site| {
-            site.as_str()
+    let mut dependencies = BTreeSet::new();
+    for field in ["transitive_sites", "transitive_unchecked_sites"] {
+        let entries = function[field]
+            .as_array()
+            .ok_or_else(|| format!("missing {field}"))?;
+        for site in entries {
+            let id = site
+                .as_str()
                 .filter(|id| sites.contains_key(id))
-                .ok_or_else(|| "unknown trust dependency".into())
-        })
-        .collect()
+                .ok_or_else(|| format!("unknown {field} dependency"))?;
+            if (sites[id]["kind"] == "unchecked_bounds") != (field == "transitive_unchecked_sites")
+                || !dependencies.insert(id)
+            {
+                return Err(format!("misclassified or repeated dependency {id}"));
+            }
+        }
+    }
+    Ok(dependencies)
 }
 
 fn comparable(site: &Value) -> Value {
@@ -59,9 +67,14 @@ fn compare(current: &Value, path: &Path) -> Result<Vec<Value>, String> {
             .map_err(|e| format!("invalid JSON ({e})"))?;
     let old = document.get("audit").unwrap_or(&document);
     if old["schema"] != current["schema"]
-        || !matches!(old["status"].as_str(), Some("VERIFIED" | "CONDITIONAL"))
+        || !matches!(
+            old["status"].as_str(),
+            Some("VERIFIED" | "CONDITIONAL" | "UNVERIFIED")
+        )
         || old["target"] != current["target"]
         || old["summary"]["unsupported_categories"] != current["summary"]["unsupported_categories"]
+        || old["summary"]["supported_unchecked_categories"]
+            != current["summary"]["supported_unchecked_categories"]
     {
         return Err(
             "expected a successful audit with the same schema, target and verification categories"
@@ -77,38 +90,69 @@ fn compare(current: &Value, path: &Path) -> Result<Vec<Value>, String> {
         .count();
     let inactive_count = sites
         .values()
-        .filter(|site| site["status"] == "INACTIVE")
+        .filter(|site| site["status"] == "INACTIVE" && site["kind"] != "unchecked_bounds")
         .count();
     let conditional_count = functions
         .values()
         .filter(|f| f["status"] == "CONDITIONAL")
         .count();
+    let unverified_count = functions
+        .values()
+        .filter(|f| f["status"] == "UNVERIFIED")
+        .count();
+    let unchecked_count = sites
+        .values()
+        .filter(|site| site["kind"] == "unchecked_bounds" && site["status"] == "UNVERIFIED")
+        .count();
+    let inactive_unchecked_count = sites
+        .values()
+        .filter(|site| site["kind"] == "unchecked_bounds" && site["status"] == "INACTIVE")
+        .count();
     if summary["functions"].as_u64() != Some(functions.len() as u64)
         || summary["conditional_functions"].as_u64() != Some(conditional_count as u64)
+        || summary["unverified_functions"].as_u64() != Some(unverified_count as u64)
         || summary["fully_proven_functions"].as_u64()
-            != Some((functions.len() - conditional_count) as u64)
+            != Some((functions.len() - conditional_count - unverified_count) as u64)
         || summary["conditional_sites"].as_u64() != Some(active_count as u64)
         || summary["inactive_trust_sites"].as_u64() != Some(inactive_count as u64)
-        || (old["status"] == "CONDITIONAL") != (active_count + conditional_count > 0)
-        || active_count + inactive_count != sites.len()
+        || summary["unchecked_sites"].as_u64() != Some(unchecked_count as u64)
+        || summary["inactive_unchecked_sites"].as_u64() != Some(inactive_unchecked_count as u64)
+        || old["status"]
+            != if unchecked_count + unverified_count > 0 {
+                "UNVERIFIED"
+            } else if active_count + conditional_count > 0 {
+                "CONDITIONAL"
+            } else {
+                "VERIFIED"
+            }
+        || active_count + inactive_count + unchecked_count + inactive_unchecked_count != sites.len()
         || summary["rejected_functions"] != 0
         || summary["unavailable_functions"] != 0
         || summary["missing_contracts"] != 0
-        || summary["unchecked_sites"] != 0
     {
         return Err("inconsistent baseline inventory".into());
     }
     let mut allowed = BTreeMap::new();
     for (id, function) in functions {
         let deps = dependencies(function, &sites)?;
-        if deps
-            .iter()
-            .any(|site| sites[site]["status"] != "conditional")
-            || !matches!(
-                (function["status"].as_str(), deps.is_empty()),
-                (Some("VERIFIED"), true) | (Some("CONDITIONAL"), false)
+        if deps.iter().any(|site| {
+            !matches!(
+                sites[site]["status"].as_str(),
+                Some("conditional" | "UNVERIFIED")
             )
-        {
+        }) {
+            return Err(format!("inconsistent proof status for {id}"));
+        }
+        let has_unchecked_dependency = deps
+            .iter()
+            .any(|site| sites[site]["kind"] == "unchecked_bounds");
+        let consistent = match function["status"].as_str() {
+            Some("VERIFIED") => deps.is_empty(),
+            Some("CONDITIONAL") => !deps.is_empty() && !has_unchecked_dependency,
+            Some("UNVERIFIED") => !deps.is_empty() && has_unchecked_dependency,
+            _ => false,
+        };
+        if !consistent {
             return Err(format!("inconsistent proof status for {id}"));
         }
         allowed.insert(id, deps);

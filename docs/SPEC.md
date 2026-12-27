@@ -434,6 +434,32 @@ reached callers conditional even when the comparison could have been proved.
 Proof bodies, staged evaluation and independent proof reuse cannot introduce
 these premises. See [verification audit](VERIFICATION_AUDIT.md).
 
+### One unchecked fixed-array read
+
+```hue
+fn lane(data: &[i32; 4], index: usize) -> i32 {
+    #unchecked[bounds, reason = "Device selects the lane"] let value = (*data)[index];
+    value
+}
+```
+
+The directive covers exactly one immutable, inferred `let` binding.
+Use a nonempty fixed array of integers held in a local or directly accessed
+through an immutable reference local. The index must be a `usize` local.
+The reason must be nonblank. Fields, computed indices, nested indexing,
+raw pointers, slices, stores and wider scopes are outside this form.
+Initialization, live storage, reference permissions and index evaluation
+remain checked. The compiler charges a read of the entire array to the
+function's footprint. Neither the index bound nor the element value enters
+the proof state. An invalid index has undefined behavior. Normal and
+trust-instrumented builds both emit an ordinary unguarded read.
+
+A reached operation marks the function and its reached callers
+`UNVERIFIED`. Other proof obligations still apply. Its contract cannot
+serve as a verified guarantee for callers or a reusable proof. `--deny-unchecked`
+rejects even inactive syntax. Prefer a precondition, a checked branch or
+a justified scalar premise when its truth can be made explicit.
+
 ## Proof and compile-time forms
 
 | Form | Role |

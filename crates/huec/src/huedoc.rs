@@ -681,6 +681,8 @@ impl Documentation {
                     }
                 } else if !diagnostics.is_empty() {
                     "REJECTED"
+                } else if check.has_unchecked_operations() {
+                    "UNVERIFIED"
                 } else if check.assumes_foreign_contracts()
                     || check.assumes_local_trust()
                     || check

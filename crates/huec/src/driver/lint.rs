@@ -593,6 +593,7 @@ fn visit_body_expressions(function: &Function, visit: &mut impl FnMut(&Expr, Use
                 | I::Assert(expr)
                 | I::AssertProof(expr)
                 | I::Trust(expr, _)
+                | I::UncheckedRead(_, expr, _)
                 | I::Destroy(expr) => walk(expr),
                 I::Store { place, value, .. } => {
                     walk(place);

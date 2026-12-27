@@ -349,7 +349,288 @@ fn audit_manifest_marks_plain_code_fully_proven_and_has_stable_schema() {
     assert_eq!(report["audit"]["summary"]["conditional_sites"], 0);
     assert_eq!(report["audit"]["summary"]["unchecked_sites"], 0);
     assert_eq!(report["audit"]["sites"].as_array().unwrap().len(), 0);
-    assert_eq!(report["audit"]["policy"]["unchecked_supported"], false);
+    assert_eq!(report["audit"]["policy"]["unchecked_supported"], true);
+}
+
+const READ: &str = r#"
+fn read(data: &[i32; 4], i: usize) -> i32 {
+    #unchecked[bounds, reason = "Device selects the lane"] let x = (*data)[i];
+    x
+}
+fn helper(data: &[i32; 4], i: usize) -> i32 { read(data, i) }
+fn main() -> i32 {
+    let data: [i32; 4] = [1,2,3,0];
+    helper(&data, 3)
+}
+"#;
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn proof_trust_and_unchecked_have_no_runtime_bounds_test_but_check_does() {
+    let variants = [
+        ("req: [i < 4]", "(*data)[i]", "VERIFIED", false),
+        (
+            "",
+            r#"#trust[i < 4, reason = "probe"]; (*data)[i]"#,
+            "CONDITIONAL",
+            false,
+        ),
+        (
+            "",
+            r#"#unchecked[bounds, reason = "probe"] let x = (*data)[i]; x"#,
+            "UNVERIFIED",
+            false,
+        ),
+        ("", "#check[i < 4]; (*data)[i]", "VERIFIED", true),
+    ];
+    for (requirement, body, status, guard) in variants {
+        let fixture = Fixture::new(&format!(
+            r#"
+            fn read(data: &[i32; 4], i: usize) -> i32 {requirement} {{ {body} }}
+            fn main() -> i32 {{
+                let a: [i32; 4] = [1, 2, 3, 0];
+                read(&a, 3)
+            }}
+        "#
+        ));
+        let (ok, report) = fixture.run(&["--audit", "--json"]);
+        assert!(ok, "{report:#}");
+        assert_eq!(report["status"], status);
+        let check = hue::Session::one_shot().check(&fixture.entry, hue::Settings::default());
+        let c = hue::native::emit_c(&check, 1, Default::default()).unwrap();
+        assert_eq!(c.units.join("\n").contains("abort()"), guard);
+        for release in [false, true] {
+            let ir = hue::native::emit_cranelift(&check, release, true)
+                .unwrap()
+                .code
+                .ir
+                .unwrap();
+            let reader = ir
+                .split_once("; read (")
+                .unwrap()
+                .1
+                .split_once('}')
+                .unwrap()
+                .0;
+            assert_eq!(reader.contains("brif"), guard, "{ir}");
+            assert!(
+                reader.contains("load.i32") && !reader.contains(" = call "),
+                "{ir}"
+            );
+            assert_eq!(ir.contains("trap"), guard, "{ir}");
+        }
+    }
+}
+
+#[test]
+fn unchecked_read_cannot_export_a_verified_contract_or_erase_another_requirement() {
+    let body = READ
+        .replace(
+            "-> i32 {\n    #unchecked",
+            "-> i32 req: [i > 0] ens: [result == 7] {\n    #unchecked",
+        )
+        .replace("    x\n", "    7\n")
+        .replace(
+            "-> i32 { read(data, i) }",
+            "-> i32 req: [i > 0] { read(data, i) }",
+        );
+    assert_ne!(body, READ);
+    let f = Fixture::new(&body);
+    let (ok, report) = f.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["status"], "UNVERIFIED");
+    fs::write(
+        &f.entry,
+        body.replace("helper(&data, 3)", "helper(&data, 0)"),
+    )
+    .unwrap();
+    assert!(!f.run(&["--audit", "--json"]).0);
+    fs::write(
+        &f.entry,
+        body.replace(
+            "read(data, i) }",
+            "let v = read(data, i); #assert[v == 7]; v }",
+        ),
+    )
+    .unwrap();
+    let (ok, report) = f.run(&["--audit", "--json"]);
+    assert!(!ok, "{report:#}");
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "HUE-M009")
+    );
+}
+
+#[test]
+fn single_unchecked_read_is_neither_a_premise_nor_a_proof() {
+    let f = Fixture::new(READ);
+    let (ok, report) = f.run(&["--deny-trust", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["status"], "UNVERIFIED");
+    assert_eq!(report["has_unchecked_operations"], true);
+    assert_eq!(report["assumes_local_trust"], false);
+    assert_eq!(report["assumes_foreign_contracts"], false);
+    let audit = &report["audit"];
+    assert_eq!(audit["status"], "UNVERIFIED");
+    assert_eq!(audit["summary"]["conditional_sites"], 0);
+    assert_eq!(audit["summary"]["unchecked_sites"], 1);
+    assert_eq!(audit["summary"]["fully_proven_functions"], 0);
+    let site = &audit["sites"][0];
+    assert_eq!(site["category"], "bounds");
+    assert_eq!(site["reason"], "Device selects the lane");
+    assert_eq!(site["location"]["line"], 3);
+    assert_eq!(site["guarantees"], serde_json::json!([]));
+    for row in audit["functions"].as_array().unwrap() {
+        assert_eq!(row["status"], "UNVERIFIED", "{row:#}");
+        assert_eq!(row["proven_obligations"], 0);
+        assert!(
+            row["transitive_unchecked_sites"]
+                .as_array()
+                .unwrap()
+                .contains(&site["id"])
+        );
+    }
+    for row in report["verification"].as_array().unwrap() {
+        assert_eq!(row["summary"]["status"], "UNVERIFIED");
+        assert_eq!(row["verified_ensures"], serde_json::json!([]));
+        assert_eq!(row["conditional_ensures"], serde_json::json!([]));
+        assert!(
+            !row["proven_sites"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["code"] == "HUE-M001")
+        );
+    }
+    let (ok, denied) = f.run(&["--deny-unchecked", "--json"]);
+    assert!(!ok);
+    assert_eq!(denied["diagnostics"][0]["code"], "HUE-V018");
+    assert_eq!(denied["diagnostics"][0]["location"]["line"], 3);
+    let file = f.root.join("review.json");
+    fs::write(&file, audit.to_string()).unwrap();
+    let flags = ["--audit-baseline", file.to_str().unwrap(), "--json"];
+    let (ok, same) = f.run(&flags);
+    assert!(ok, "{same:#}");
+    for widened in [
+        READ.replace("Device selects the lane", "Review changed"),
+        READ.replace("i32; 4", "i32; 5")
+            .replace("[1,2,3,0]", "[1,2,3,0,5]"),
+        READ.replace(
+            "    x\n",
+            "    #unchecked[bounds, reason = \"second\"] let y = (*data)[i];\n    x\n",
+        ),
+        format!("{READ}\nfn another(a: &[i32; 4], j: usize) -> i32 {{ helper(a, j) }}"),
+    ] {
+        assert_ne!(widened, READ);
+        fs::write(&f.entry, widened).unwrap();
+        let (ok, changed) = f.run(&flags);
+        assert!(!ok);
+        assert_eq!(
+            changed["audit"]["policy"]["diagnostic"], "HUE-V016",
+            "{changed:#}"
+        );
+    }
+}
+
+#[test]
+fn bounds_opt_out_preserves_other_checks_and_publishes_no_index_or_value_fact() {
+    let rule = r#"#unchecked[bounds, reason = "one load"]"#;
+    for (source, code) in [
+        (
+            READ.replace("let x = (*data)[i];", "let x = (*data)[i]; #assert[i < 4];"),
+            "HUE-M009",
+        ),
+        (
+            READ.replace(
+                "let x = (*data)[i];",
+                "let x = (*data)[i]; #assert[x == 0];",
+            ),
+            "HUE-M009",
+        ),
+        (
+            READ.replace(
+                "let x = (*data)[i];",
+                "let x = (*data)[i]; #assert[(*data)[i] == 0];",
+            ),
+            "HUE-M001",
+        ),
+        (READ.replace("(*data)[i]", "(*data)[i + 1]"), "HUE-T012"),
+        (READ.replace("(*data)[i]", "(*data)[i] + 1"), "HUE-T012"),
+        (READ.replace("(*data)[i]", "(*data)[0]"), "HUE-T012"),
+        (
+            format!("fn bad(a: &[i32], i: usize) {{ {rule} let v = a[i]; }}"),
+            "HUE-T012",
+        ),
+        (
+            format!("fn bad(i: usize) {{ let mut a: [i32; 4]; {rule} let v = a[i]; }}"),
+            "HUE-M002",
+        ),
+        (
+            format!("fn bad(a: &[i32; 4]) {{ let mut i: usize; {rule} let v = (*a)[i]; }}"),
+            "HUE-M002",
+        ),
+        (
+            format!("fn bad(a: &mut [i32; 4], i: usize) {{ {rule} let v = (*a)[i]; }}"),
+            "HUE-T012",
+        ),
+    ] {
+        let f = Fixture::new(&source);
+        let (ok, report) = f.run(&["--audit", "--json"]);
+        assert!(!ok, "{source}");
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == code),
+            "{source}: {}",
+            report["diagnostics"]
+        );
+    }
+    let source =
+        format!("fn read(i: usize) -> i32 {{ let a: [i32; 2] = [0,1]; {rule} let x = a[i]; x }}");
+    let f = Fixture::new(&source);
+    let (ok, report) = f.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["status"], "UNVERIFIED");
+    fs::write(
+        &f.entry,
+        source.replace("let x = a[i];", "let x = a[i]; #assert[x == 0];"),
+    )
+    .unwrap();
+    assert!(!f.run(&["--audit", "--json"]).0);
+}
+
+#[test]
+fn dead_unchecked_load_is_inventory_only_and_mixed_policies_stay_separate() {
+    let f = Fixture::new(&READ.replace(
+        "let x = (*data)[i];",
+        "let x = (*data)[i]; #trust[i < 4, reason = \"lane bits\"];",
+    ));
+    let (ok, report) = f.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["status"], "UNVERIFIED");
+    assert_eq!(report["audit"]["summary"]["conditional_sites"], 1);
+    assert_eq!(report["audit"]["summary"]["unchecked_sites"], 1);
+    for policy in ["--deny-unchecked", "--deny-trust"] {
+        assert!(!f.run(&[policy, "--json"]).0);
+    }
+    fs::write(
+        &f.entry,
+        r#"fn dead(a: &[i32; 4], i: usize) {
+        if false { #unchecked[bounds, reason = "dead"] let x = (*a)[i]; }
+    }"#,
+    )
+    .unwrap();
+    let (ok, report) = f.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["status"], "VERIFIED");
+    assert_eq!(report["audit"]["summary"]["inactive_unchecked_sites"], 1);
+    assert_eq!(report["audit"]["summary"]["unchecked_sites"], 0);
+    assert!(!f.run(&["--deny-unchecked", "--json"]).0);
 }
 
 #[test]

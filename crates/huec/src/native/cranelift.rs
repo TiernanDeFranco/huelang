@@ -669,6 +669,7 @@ impl Body<'_, '_> {
                     .trapz(condition, TrapCode::unwrap_user(3));
             }
             I::Trust(_, _) => {}
+            I::UncheckedRead(..) => unreachable!("native planning lowers unchecked reads"),
             I::Destroy(expr) => {
                 let value = self.value(expr)?;
                 self.drop_owned_value(value, &expr.ty, span)?;

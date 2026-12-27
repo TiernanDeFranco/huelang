@@ -14,6 +14,8 @@ pub enum VerificationStatus {
     Declared,
     #[default]
     Verified,
+    /// A reached unchecked operation prevents publication of guarantees.
+    Unverified,
     Rejected,
 }
 
@@ -78,6 +80,11 @@ impl Verdict {
             Self {
                 status: VerificationStatus::Rejected,
                 origin: Some(error.span),
+                ..Self::default()
+            }
+        } else if !report.unchecked_bounds.is_empty() {
+            Self {
+                status: VerificationStatus::Unverified,
                 ..Self::default()
             }
         } else if foreign {

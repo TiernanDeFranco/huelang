@@ -75,6 +75,34 @@ fn equivalent(actual: &Value, clean: &Value) {
 }
 
 #[test]
+fn unchecked_sites_never_enter_independent_proof_cache_or_grant_replay_facts() {
+    let project = Fixture::new();
+    let source = r#"fn read(i: usize) -> i32 {
+        let a: [i32; 2] = [0,1];
+        #unchecked[bounds, reason = "probe"] let x = a[i];
+        x
+    }
+    fn main() -> i32 { read(0) }
+    fn unrelated() -> usize { 9 }"#;
+    project.write("main.hue", source);
+    let cold = project.verify(&["--audit"]);
+    let warm = project.verify(&["--audit"]);
+    assert_eq!(cold["status"], "UNVERIFIED", "{cold:#}");
+    equivalent(&warm, &cold);
+    assert_eq!(decision(&warm, "pkg::main::unrelated"), "persistent_hit");
+    for name in ["pkg::main::read", "pkg::main::main"] {
+        assert_ne!(decision(&warm, name), "persistent_hit");
+    }
+    project.write(
+        "main.hue",
+        &source.replace("let x = a[i];", "let x = a[i]; #assert[i < 2];"),
+    );
+    let bad = project.verify(&["--audit"]);
+    assert_eq!(bad["ok"], false);
+    equivalent(&bad, &project.verify(&["--clean"]));
+}
+
+#[test]
 fn trusted_scalar_and_its_callers_do_not_round_trip_as_independent_proofs() {
     let project = Fixture::new();
     let source = r#"fn slot(i: usize) -> usize ens: [result < 4] {

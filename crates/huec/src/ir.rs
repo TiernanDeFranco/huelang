@@ -726,6 +726,34 @@ pub enum ScalarStatic {
     Char(char),
 }
 
+impl Expr {
+    pub(crate) fn unchecked_array_read(&self) -> Option<(&Expr, &Expr, usize)> {
+        let ExprKind::Index(base, index) = &self.kind else {
+            return None;
+        };
+        let Type::Inline(item, n) = &base.ty else {
+            return None;
+        };
+        if *n == 0
+            || !matches!(self.ty, Type::Int(_))
+            || **item != self.ty
+            || index.ty != Type::USIZE
+            || !matches!(index.kind, ExprKind::Local(_))
+        {
+            return None;
+        }
+        match &base.kind {
+            ExprKind::Local(_) => {}
+            ExprKind::Deref(pointer)
+                if matches!(pointer.kind, ExprKind::Local(_))
+                    && matches!(&pointer.ty, Type::Ptr {mutable:false, inner} if **inner == base.ty) =>
+                {}
+            _ => return None,
+        }
+        Some((base, index, *n))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Instr {
     pub kind: InstrKind,
@@ -740,6 +768,8 @@ pub enum InstrKind {
     AssertProof(Expr),
     /// A scalar premise and its review reason. Erased outside audit builds.
     Trust(Expr, String),
+    /// Exactly one fixed-array integer load. Only its bounds are unverified.
+    UncheckedRead(usize, Expr, String),
     AssertMethodCoverage(String),
     ApplyContract {
         callee: usize,
@@ -1099,6 +1129,7 @@ impl Function {
                     | InstrKind::Assert(expr)
                     | InstrKind::AssertProof(expr)
                     | InstrKind::Trust(expr, _)
+                    | InstrKind::UncheckedRead(_, expr, _)
                     | InstrKind::Destroy(expr) => {
                         summarize_expr(expr, &mut effects, &mut calls, &mut staging);
                     }

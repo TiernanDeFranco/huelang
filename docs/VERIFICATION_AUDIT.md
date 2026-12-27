@@ -25,11 +25,11 @@ Use `--deny-trust` to reject even unused declarations in CI.
 
 The current audit inventory covers scalar `#trust` statements, trusted foreign declarations and calls,
 trusted native-caller boundaries, inline trusted C, external C sources and
-headers, linked native libraries, and allocation-success assumptions. The
-`unchecked_sites` count is deliberately zero with `unchecked` listed under
-`unsupported_categories`. Hue has no general unchecked directive in this
-revision, so the audit does not claim that arbitrary unverified operations are
-tracked.
+headers, linked native libraries, and allocation-success assumptions.
+`unchecked_sites` counts active [one-read bounds opt-outs](SPEC.md#one-unchecked-fixed-array-read).
+The only supported category is `bounds` on a fixed integer array. Each entry
+records its reason, source, array type, index, exclusive bound and empty
+guarantee list. `inactive_unchecked_sites` counts unreachable opt-outs.
 
 Active standard-library modules contribute their external C source and header
 locations. Those locations list the reached foreign or trusted-C functions that
@@ -37,7 +37,7 @@ depend on the module. Pure helpers in the same module are left out of that
 dependency list.
 
 Within `audit`, `VERIFIED` means all active functions were available and
-no rejected function or conditional site was found. `CONDITIONAL` means the Hue obligations passed,
+no rejected function, unchecked operation or conditional site was found. `CONDITIONAL` means the Hue obligations passed,
 but one or more listed premises remain outside independent Hue proof. `REJECTED`
 means ordinary checking failed, or an audit policy rejected the program. A
 conditional result is useful evidence and is not a claim that the external
@@ -49,6 +49,12 @@ conditional functions. This conservative attribution can include independent
 steps in a function that uses trust elsewhere. Inspect the function's
 `transitive_sites` to review its full premise set. Rejected and unavailable
 functions contribute to neither total.
+
+`UNVERIFIED` takes precedence over `CONDITIONAL` when an unchecked read
+is reachable. Its callers retain both `transitive_sites` for trust and
+`transitive_unchecked_sites` for unverified reads. `unverified_obligations`
+counts other successful checks in those functions. A zero exit code alone
+does not establish full verification.
 
 CI can reject any conditional trust with
 `hue verify path/to/project --audit --deny-trust --json`. This emits the same
@@ -75,8 +81,10 @@ to the checker. It can only make CI stricter.
   duplicate IDs, missing dependency references, unsuccessful baselines and
   mismatched targets, schemas or supported categories. Review changes in
   the compiler or build settings before generating a replacement.
-* `--deny-trust` and `--audit-baseline` imply `--audit`. Event streaming
-  cannot be combined with either policy. An ordinary compiler error still
+* `--deny-unchecked` rejects unchecked operations with `HUE-V018`, independently
+  of trust. For a proof-only project combine it with `--deny-trust`.
+* Each policy implies `--audit`. Event streaming
+  cannot be combined with these policies. An ordinary compiler error still
   fails the command before policy comparison.
 
 IDs include the source line and column. Moving a site can require review.

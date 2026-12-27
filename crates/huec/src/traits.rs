@@ -815,6 +815,7 @@ fn visit_block(block: &mut Block, visit: &mut impl FnMut(Node<'_>)) {
             | S::Return(Some(expr)) => {
                 visit_expr(expr, visit);
             }
+            S::UncheckedRead { value, .. } => visit_expr(value, visit),
             S::While {
                 condition,
                 invariants,

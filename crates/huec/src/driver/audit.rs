@@ -41,13 +41,16 @@ fn guard_blocks(check: &hue::Check, id: usize) -> Vec<usize> {
 
 enum Site {
     Conditional,
+    Unchecked,
     Inactive,
+    InactiveUnchecked,
     Missing,
 }
 
 #[derive(Default)]
 pub(super) struct Locations {
     pub first: Option<hue::diag::Span>,
+    pub first_unchecked: Option<hue::diag::Span>,
     pub sites: std::collections::BTreeMap<String, hue::diag::Span>,
 }
 
@@ -89,18 +92,39 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
     let mut sites = Vec::new();
     let mut site_ids_by_function = vec![Vec::<String>::new(); function_count];
     let mut inactive_site_ids_by_function = vec![Vec::<String>::new(); function_count];
+    let mut unchecked_site_ids_by_function = vec![Vec::<String>::new(); function_count];
+    let mut inactive_unchecked_site_ids_by_function = vec![Vec::<String>::new(); function_count];
     let mut missing_site_ids_by_function = vec![Vec::<String>::new(); function_count];
     let mut conditional_site_count = 0usize;
     let mut inactive_site_count = 0usize;
+    let mut unchecked_site_count = 0usize;
+    let mut inactive_unchecked_site_count = 0usize;
     let mut missing_contract_count = 0usize;
     let mut locations = Locations::default();
     let mut add_site =
         |id: String, owners: &[usize], span: hue::diag::Span, kind: Site, mut entry: Value| {
-            locations.first.get_or_insert(span);
+            match kind {
+                Site::Unchecked | Site::InactiveUnchecked => {
+                    locations.first_unchecked.get_or_insert(span);
+                }
+                _ => {
+                    // Keep `first` tied to the existing trust/external-code
+                    // policy. Unchecked policy has its own first location.
+                    locations.first.get_or_insert(span);
+                }
+            }
             locations.sites.insert(id.clone(), span);
             let (counts, by_function) = match kind {
                 Site::Conditional => (&mut conditional_site_count, &mut site_ids_by_function),
+                Site::Unchecked => (
+                    &mut unchecked_site_count,
+                    &mut unchecked_site_ids_by_function,
+                ),
                 Site::Inactive => (&mut inactive_site_count, &mut inactive_site_ids_by_function),
+                Site::InactiveUnchecked => (
+                    &mut inactive_unchecked_site_count,
+                    &mut inactive_unchecked_site_ids_by_function,
+                ),
                 Site::Missing => (
                     &mut missing_contract_count,
                     &mut missing_site_ids_by_function,
@@ -121,7 +145,14 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
             }
             sites.push(entry);
         };
-
+    let source_text = |expr: &hue::ir::Expr| {
+        result
+            .sources
+            .files
+            .get(expr.span.file)
+            .and_then(|file| file.text.get(expr.span.start..expr.span.end))
+            .map(|text| text.replace("\r\n", "\n"))
+    };
     for (id, &enabled) in active.iter().enumerate() {
         if !enabled {
             continue;
@@ -249,6 +280,50 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
                     "premise": premise,
                     "guarantees": if reached { vec!["conditional on the scalar comparison"] } else { vec![] },
                 }),
+            );
+        }
+        for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+            let hue::ir::InstrKind::UncheckedRead(local_id, value, reason) = &instruction.kind
+            else {
+                continue;
+            };
+            let span = instruction.span;
+            let reached = report.is_some_and(|r| r.unchecked_bounds.contains(&span));
+            let hue::ir::ExprKind::Index(base, index) = &value.kind else {
+                unreachable!("unchecked statements lower to one array read")
+            };
+            let hue::ir::Type::Inline(_, length) = &base.ty else {
+                unreachable!("unchecked reads require fixed arrays")
+            };
+            let entry = json!({
+                "kind": "unchecked_bounds",
+                "status": if reached { "UNVERIFIED" } else { "INACTIVE" },
+                "reachable": reached,
+                "scope": "one fixed-array integer read",
+                "category": "bounds",
+                "function": name.clone(),
+                "location": location(span),
+                "reason": reason,
+                "local": local_id,
+                "operation": "index",
+                "value_source": source_text(value),
+                "base_type": base.ty.to_string(),
+                "index_type": index.ty.to_string(),
+                "base_source": source_text(base),
+                "index_source": source_text(index),
+                "bound": {"lower_inclusive": 0, "upper_exclusive": length},
+                "guarantees": [],
+            });
+            add_site(
+                stable_id("unchecked-bounds", span),
+                &[id],
+                span,
+                if reached {
+                    Site::Unchecked
+                } else {
+                    Site::InactiveUnchecked
+                },
+                entry,
             );
         }
         super::lint::visit_inline_c(function, |_, span| inline_spans.push(span));
@@ -392,11 +467,21 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
             }),
         );
     }
-    let direct_conditional: Vec<bool> = site_ids_by_function
+    let mut conditional: Vec<bool> = site_ids_by_function
         .iter()
         .map(|sites| !sites.is_empty())
         .collect();
-    let mut conditional = direct_conditional.clone();
+    let mut unverified: Vec<bool> = unchecked_site_ids_by_function
+        .iter()
+        .enumerate()
+        .map(|(id, sites)| {
+            !sites.is_empty()
+                || result
+                    .summaries
+                    .get(id)
+                    .is_some_and(|summary| summary.status == hue::VerificationStatus::Unverified)
+        })
+        .collect();
     loop {
         let mut changed = false;
         for id in 0..function_count {
@@ -405,6 +490,13 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
                 && actual_callees[id].iter().any(|callee| conditional[*callee])
             {
                 conditional[id] = true;
+                changed = true;
+            }
+            if active[id]
+                && !unverified[id]
+                && actual_callees[id].iter().any(|callee| unverified[*callee])
+            {
+                unverified[id] = true;
                 changed = true;
             }
         }
@@ -431,37 +523,43 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
             || !missing_site_ids_by_function[id].is_empty()
         {
             "UNAVAILABLE"
+        } else if unverified[id] {
+            "UNVERIFIED"
         } else if conditional[id] {
             "CONDITIONAL"
         } else {
             "VERIFIED"
         };
-        let mut seen = HashSet::new();
-        let mut stack = if conditional[id] {
-            vec![id]
-        } else {
-            Vec::new()
+        let closure = |marked: &[bool], direct: &[Vec<String>]| {
+            let mut seen = HashSet::new();
+            let mut stack = if marked[id] { vec![id] } else { Vec::new() };
+            let mut sites = Vec::new();
+            let mut dependencies = Vec::new();
+            while let Some(current) = stack.pop() {
+                if !seen.insert(current) {
+                    continue;
+                }
+                if current != id {
+                    dependencies.push(function_name(current));
+                }
+                sites.extend(direct[current].iter().cloned());
+                stack.extend(
+                    actual_callees[current]
+                        .iter()
+                        .copied()
+                        .filter(|&callee| marked[callee]),
+                );
+            }
+            sites.sort();
+            sites.dedup();
+            dependencies.sort();
+            dependencies.dedup();
+            (sites, dependencies)
         };
-        let mut transitive_sites = Vec::new();
-        let mut transitive_dependencies = Vec::new();
-        while let Some(current) = stack.pop() {
-            if !seen.insert(current) {
-                continue;
-            }
-            transitive_sites.extend(site_ids_by_function[current].iter().cloned());
-            for callee in &actual_callees[current] {
-                if *callee != id && conditional[*callee] {
-                    transitive_dependencies.push(function_name(*callee));
-                }
-                if conditional[*callee] {
-                    stack.push(*callee);
-                }
-            }
-        }
-        transitive_sites.sort();
-        transitive_sites.dedup();
-        transitive_dependencies.sort();
-        transitive_dependencies.dedup();
+        let (transitive_sites, transitive_dependencies) =
+            closure(&conditional, &site_ids_by_function);
+        let (transitive_unchecked_sites, transitive_unverified_dependencies) =
+            closure(&unverified, &unchecked_site_ids_by_function);
         let direct_dependencies: Vec<_> = actual_callees[id]
             .iter()
             .map(|callee| function_name(*callee))
@@ -469,6 +567,11 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
         let direct_conditional_dependencies: Vec<_> = actual_callees[id]
             .iter()
             .filter(|callee| conditional[**callee])
+            .map(|callee| function_name(*callee))
+            .collect();
+        let direct_unverified_dependencies: Vec<_> = actual_callees[id]
+            .iter()
+            .filter(|callee| unverified[**callee])
             .map(|callee| function_name(*callee))
             .collect();
         let declaration = result.functions[id].signature.declaration;
@@ -504,13 +607,19 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
             "location": location(declaration),
             "direct_sites": site_ids_by_function[id],
             "inactive_sites": inactive_site_ids_by_function[id],
+            "direct_unchecked_sites": unchecked_site_ids_by_function[id],
+            "inactive_unchecked_sites": inactive_unchecked_site_ids_by_function[id],
             "missing_sites": missing_site_ids_by_function[id],
             "transitive_sites": transitive_sites,
+            "transitive_unchecked_sites": transitive_unchecked_sites,
             "direct_dependencies": direct_dependencies,
             "direct_conditional_dependencies": direct_conditional_dependencies,
+            "direct_unverified_dependencies": direct_unverified_dependencies,
             "transitive_conditional_dependencies": transitive_dependencies,
+            "transitive_unverified_dependencies": transitive_unverified_dependencies,
             "proven_obligations": if status == "VERIFIED" { report.map_or(0, |r| r.proven) } else { 0 },
             "conditional_obligations": if status == "CONDITIONAL" { report.map_or(0, |r| r.proven) } else { 0 },
+            "unverified_obligations": if status == "UNVERIFIED" { report.map_or(0, |r| r.proven) } else { 0 },
             "diagnostics": report.map_or(0, |report| report.diagnostics.len()),
         }));
     }
@@ -527,6 +636,10 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
         .iter()
         .filter(|entry| entry["status"] == "CONDITIONAL")
         .count();
+    let unverified_functions = function_entries
+        .iter()
+        .filter(|entry| entry["status"] == "UNVERIFIED")
+        .count();
     let count = |key: &str| {
         function_entries
             .iter()
@@ -537,6 +650,8 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
         "REJECTED"
     } else if unavailable_functions != 0 {
         "INCOMPLETE"
+    } else if unchecked_site_count != 0 || unverified_functions != 0 {
+        "UNVERIFIED"
     } else if conditional_site_count != 0 || conditional_functions != 0 {
         "CONDITIONAL"
     } else {
@@ -559,23 +674,28 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
             "functions": function_entries.len(),
             "fully_proven_functions": function_entries.iter().filter(|entry| entry["status"] == "VERIFIED").count(),
             "conditional_functions": conditional_functions,
+            "unverified_functions": unverified_functions,
             "rejected_functions": rejected_functions,
             "unavailable_functions": unavailable_functions,
             "proven_obligations": count("proven_obligations"),
             "conditional_obligations": count("conditional_obligations"),
+            "unverified_obligations": count("unverified_obligations"),
             "conditional_sites": conditional_site_count,
             "inactive_trust_sites": inactive_site_count,
+            "unchecked_sites": unchecked_site_count,
+            "inactive_unchecked_sites": inactive_unchecked_site_count,
             "missing_contracts": missing_contract_count,
             "terminating_checks": runtime_checks.len(),
-            "unchecked_sites": 0,
-            "unsupported_categories": ["unchecked"],
+            "unsupported_categories": ["unchecked_initialization", "unchecked_alignment", "unchecked_lifetime", "unchecked_aliasing", "unchecked_overflow"],
+            "supported_unchecked_categories": ["bounds"],
         },
         "functions": function_entries,
         "terminating_checks": runtime_checks,
         "sites": sites,
         "policy": {
             "trust_is_conditional": true,
-            "unchecked_supported": false,
+            "unchecked_supported": true,
+            "supported_unchecked_categories": ["bounds"],
             "runtime_instrumentation": "not emitted by verify",
         },
     });
@@ -584,9 +704,11 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Locations) {
 
 pub(super) fn print(manifest: &Value) {
     println!(
-        "Verification audit {} | {} conditional site(s) | {} inactive trust site(s) | {} missing contract(s)",
+        "Verification audit {} | {} conditional site(s) | {} unchecked site(s) | {} inactive unchecked site(s) | {} inactive trust site(s) | {} missing contract(s)",
         manifest["status"].as_str().unwrap_or("UNAVAILABLE"),
         manifest["summary"]["conditional_sites"],
+        manifest["summary"]["unchecked_sites"],
+        manifest["summary"]["inactive_unchecked_sites"],
         manifest["summary"]["inactive_trust_sites"],
         manifest["summary"]["missing_contracts"],
     );
@@ -619,12 +741,17 @@ pub(super) fn print(manifest: &Value) {
         );
     }
     for entry in manifest["functions"].as_array().into_iter().flatten() {
-        if entry["status"] == "CONDITIONAL" {
-            println!(
-                "  {} depends on {}",
-                entry["function"].as_str().unwrap_or("?"),
-                entry["transitive_sites"]
-            );
+        for field in ["transitive_sites", "transitive_unchecked_sites"] {
+            if entry[field]
+                .as_array()
+                .is_some_and(|sites| !sites.is_empty())
+            {
+                println!(
+                    "  {} depends on {}",
+                    entry["function"].as_str().unwrap_or("?"),
+                    entry[field]
+                );
+            }
         }
     }
 }

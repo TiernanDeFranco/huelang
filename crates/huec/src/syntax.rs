@@ -108,6 +108,7 @@ contextual_words! {
     Target => "target",
     Trust => "trust",
     Trusted => "trusted",
+    Unchecked => "unchecked",
     Type => "type",
 }
 
@@ -1153,6 +1154,11 @@ pub enum StmtKind {
     Assert(Expr),
     Check(Expr),
     Trust(Expr, String),
+    UncheckedRead {
+        name: String,
+        value: Expr,
+        reason: String,
+    },
     Return(Option<Expr>),
     RequirementFailed,
     Break,
@@ -1861,6 +1867,7 @@ impl Parser<'_> {
                     || self.next_name_is(1, Word::Allocator)
                     || self.next_name_is(1, Word::Check)
                     || self.next_name_is(1, Word::Trust)
+                    || self.next_name_is(1, Word::Unchecked)
                     || self.next_name_is(1, Word::Target)
                     || self.next_name_is(1, Word::Asset)))
     }
@@ -4228,18 +4235,7 @@ impl Parser<'_> {
         self.mark(trust.span, HighlightKind::Keyword);
         self.expect(LBracket, "`[` after trust directive")?;
         let condition = self.expr(0)?;
-        self.expect(Comma, "comma before trust reason")?;
-        let reason_token = self.expect(Ident, "`reason` in trust directive")?;
-        if &self.text[reason_token.span.start..reason_token.span.end] != "reason" {
-            self.error(reason_token.span, "Expected `reason` in trust directive");
-            return Err(());
-        }
-        self.expect(Eq, "`=` after trust reason")?;
-        let reason = self.ffi_text("a trust reason string")?;
-        if reason.trim().is_empty() {
-            self.error(self.previous, "Trust reason must be nonblank");
-            return Err(());
-        }
+        let reason = self.review_reason()?;
         self.expect(RBracket, "`]` after trust directive")?;
         self.expect(Semi, "`;` after trust directive")?;
         Ok(Stmt {
@@ -4248,10 +4244,71 @@ impl Parser<'_> {
         })
     }
 
+    fn review_reason(&mut self) -> Parse<String> {
+        use TokenKind::*;
+        self.expect(Comma, "comma before the reason")?;
+        let key = self.expect(Ident, "`reason` in directive")?;
+        if &self.text[key.span.start..key.span.end] != "reason" {
+            self.error(key.span, "Expected `reason` in directive");
+            return Err(());
+        }
+        self.expect(Eq, "`=` after reason")?;
+        let reason = self.ffi_text("a reason string")?;
+        if reason.trim().is_empty() {
+            self.error(self.previous, "Reason must be nonblank");
+            return Err(());
+        }
+        Ok(reason)
+    }
+
+    fn unchecked_read_stmt(&mut self) -> Parse<Stmt> {
+        use TokenKind::*;
+        let start = self.peek().span;
+        self.expect(Hash, "`#` before unchecked directive")?;
+        let unchecked = self.expect(Ident, "`unchecked` after `#`")?;
+        if &self.text[unchecked.span.start..unchecked.span.end] != Word::Unchecked.spelling() {
+            self.error(unchecked.span, "Expected `unchecked` after `#`");
+            return Err(());
+        }
+        self.mark(unchecked.span, HighlightKind::Keyword);
+        self.expect(LBracket, "`[` after unchecked directive")?;
+        let category = self.expect(Ident, "`bounds` in unchecked directive")?;
+        if &self.text[category.span.start..category.span.end] != "bounds" {
+            self.error(category.span, "Expected `bounds` in unchecked directive");
+            return Err(());
+        }
+        let reason = self.review_reason()?;
+        self.expect(RBracket, "`]` after unchecked directive")?;
+        self.expect(Let, "`let` after unchecked directive")?;
+        let name = self.name_as(HighlightKind::Variable)?;
+        if self.at(Colon) {
+            self.error(
+                self.peek().span,
+                "Unchecked reads do not accept a type annotation",
+            );
+            return Err(());
+        }
+        self.expect(Eq, "`=` before unchecked read value")?;
+        let value = self.expr(0)?;
+        self.expect(Semi, "`;` after unchecked read")?;
+        Ok(Stmt {
+            kind: StmtKind::UncheckedRead {
+                name,
+                value,
+                reason,
+            },
+            span: self.finish(start),
+        })
+    }
+
     fn stmt(&mut self) -> Parse<Stmt> {
         use TokenKind::*;
         if self.at(Hash) && self.next_name_is(1, Word::Trust) && self.next(2) == Some(LBracket) {
             return self.trust_stmt();
+        }
+        if self.at(Hash) && self.next_name_is(1, Word::Unchecked) && self.next(2) == Some(LBracket)
+        {
+            return self.unchecked_read_stmt();
         }
         if self.directive_start() {
             return self.directive_stmt();
@@ -6379,6 +6436,49 @@ mod tests {
         };
         assert!(matches!(&condition.kind, ExprKind::Binary(BinOp::Lt, ..)));
         assert_eq!(reason, "reviewed reason");
+    }
+
+    #[test]
+    fn parser_handles_scoped_unchecked_read() {
+        let source = r#"fn read(data: &[u8], i: usize) {
+            #unchecked[bounds, reason = "validated by caller"] let value = data[i];
+            value;
+        }"#;
+        let (module, diagnostics) = parse(0, source);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let ItemKind::Function(function) = &module.items[0].kind else {
+            panic!("expected function")
+        };
+        let StmtKind::UncheckedRead {
+            name,
+            value,
+            reason,
+        } = &function.body.stmts[0].kind
+        else {
+            panic!("expected unchecked read statement")
+        };
+        assert_eq!(name, "value");
+        assert!(matches!(&value.kind, ExprKind::Index(..)));
+        assert_eq!(reason, "validated by caller");
+    }
+
+    #[test]
+    fn parser_rejects_invalid_scoped_unchecked_read() {
+        for source in [
+            r#"fn f(data: &[u8], i: usize) { #unchecked[bounds, reason = ""] let value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #unchecked[alignment, reason = "reviewed"] let value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #unchecked[bounds, note = "reviewed"] let value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #unchecked[bounds, reason = "reviewed"] let value = data[i] }"#,
+            r#"fn f(data: &[u8], i: usize) { #unchecked[bounds, reason = "reviewed"]; let value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #unchecked[bounds, reason = "reviewed"] let mut value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #unchecked[bounds, reason = "reviewed"] let value: u8 = data[i]; }"#,
+        ] {
+            let (_, diagnostics) = parse(0, source);
+            assert!(
+                !diagnostics.is_empty(),
+                "accepted invalid unchecked read: {source}"
+            );
+        }
     }
 
     #[test]

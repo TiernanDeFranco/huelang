@@ -153,6 +153,16 @@ impl Check {
         self.project.std_root == Some(0) || !self.project.is_std_module(module)
     }
 
+    pub fn has_unchecked_operations(&self) -> bool {
+        self.summaries
+            .iter()
+            .zip(&self.project.functions)
+            .any(|(summary, function)| {
+                summary.status == VerificationStatus::Unverified
+                    && self.is_trust_audit_root(function.module)
+            })
+    }
+
     /// Reached scalar premises in the application and its dependencies.
     pub fn assumes_local_trust(&self) -> bool {
         self.summaries
@@ -940,6 +950,12 @@ impl Session {
                             signatures[id].ensures.push(inferred.expression);
                             inferred_contracts[id] = Some(inferred.description);
                         }
+                    } else if summaries.completed[id]
+                        .is_some_and(|s| s.status == VerificationStatus::Unverified)
+                    {
+                        // Unchecked bodies can still owe ordinary preconditions.
+                        // Never publish inferred results or memory summaries.
+                        publish_requirements(&mut signatures[id], &requirements[id]);
                     } else {
                         requirements[id].clear();
                     }

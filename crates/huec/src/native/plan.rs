@@ -444,6 +444,21 @@ pub(super) fn prepare(
             ));
         }
         let mut function = (**original).clone();
+        // Reuse the ordinary load emitter. The statement grants no branch
+        // or alias fact and never requests a runtime bounds guard.
+        for block in &mut function.blocks {
+            for instruction in &mut block.instructions {
+                if let I::UncheckedRead(local, read, _) = &instruction.kind {
+                    if read.unchecked_array_read().is_none() {
+                        return Err(unsupported(
+                            instruction.span,
+                            "invalid unchecked array read",
+                        ));
+                    }
+                    instruction.kind = I::Live(*local, Some(read.clone()));
+                }
+            }
+        }
         if !instance.types.is_empty() {
             instantiate(&mut function, &instance.types);
         }

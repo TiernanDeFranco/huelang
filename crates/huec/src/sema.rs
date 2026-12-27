@@ -2899,6 +2899,41 @@ impl<'a> Lower<'a> {
                     self.emit(I::AssertProof(proof), stmt.span);
                 }
             }
+            S::UncheckedRead {
+                name,
+                value,
+                reason,
+            } => {
+                if self.staged_block
+                    || self.proof_depth != 0
+                    || self.project.functions[self.id].function.kind != ast::FunctionKind::Runtime
+                    || reason.trim().is_empty()
+                {
+                    self.error(
+                        "HUE-T012",
+                        "an unchecked read needs a reason and an executable function body",
+                        stmt.span,
+                    );
+                    return;
+                }
+                let read = self.value(value, None);
+                // The source and lowered expressions must identify one read.
+                // The base and index cannot contain calls.
+                let direct = matches!(&value.kind, E::Index(base, index)
+                    if matches!(index.kind, E::Path(_))
+                    && (matches!(base.kind, E::Path(_)) || matches!(&base.kind, E::Unary(UnOp::Deref, p) if matches!(p.kind, E::Path(_)))));
+                if !direct || read.unchecked_array_read().is_none() {
+                    self.error("HUE-T012", "unchecked bounds require one nonempty fixed integer array, a usize local index and an immutable result binding", value.span);
+                    return;
+                }
+                let id = self.reserve(name, read.ty.clone(), false, stmt.span, true);
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .names
+                    .insert(name.clone(), id);
+                self.emit(I::UncheckedRead(id, read, reason.clone()), stmt.span);
+            }
             S::Trust(predicate, reason) => {
                 if self.staged_block
                     || self.proof_depth != 0

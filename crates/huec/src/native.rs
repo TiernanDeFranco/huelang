@@ -1024,8 +1024,10 @@ fn require_assumptions(check: &Check, function: &Function) -> Result<(), Diagnos
     let report = check.reports.get(function.id);
     let checked = summary.is_some_and(|summary| {
         !summary.assumes_allocation_success
-            && (summary.status == VerificationStatus::Verified
-                || summary.status == VerificationStatus::Declared && explicit_extern(signature))
+            && (matches!(
+                summary.status,
+                VerificationStatus::Verified | VerificationStatus::Unverified
+            ) || summary.status == VerificationStatus::Declared && explicit_extern(signature))
     });
     if !checked {
         let mut error = Diagnostic::error(
@@ -2148,6 +2150,7 @@ impl Body<'_> {
                 writeln!(self.out, "    if (!({condition})) __builtin_trap();").unwrap();
             }
             I::Trust(_, _) => {}
+            I::UncheckedRead(..) => unreachable!("native planning lowers unchecked reads"),
             I::Destroy(value) => {
                 let owned = self.value(value)?;
                 self.drop_owned_value(&owned, &value.ty);

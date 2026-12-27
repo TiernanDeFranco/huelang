@@ -503,6 +503,7 @@ pub(super) fn eligible(report: &Report) -> bool {
         && report.text_return.is_none()
         && report.allocation_assumptions.is_empty()
         && report.local_trust.is_empty()
+        && report.unchecked_bounds.is_empty()
         && !report.assumes_foreign_contracts
         && report.requirement_gaps.is_empty()
         && report
@@ -524,10 +525,12 @@ pub(super) fn fingerprint(
 ) -> Option<String> {
     if function.signature.foreign.is_some()
         || function.blocks.iter().any(|block| {
-            block
-                .instructions
-                .iter()
-                .any(|instruction| matches!(instruction.kind, crate::ir::InstrKind::Trust(..)))
+            block.instructions.iter().any(|instruction| {
+                matches!(
+                    instruction.kind,
+                    crate::ir::InstrKind::Trust(..) | crate::ir::InstrKind::UncheckedRead(..)
+                )
+            })
         })
     {
         return None;

@@ -10,7 +10,7 @@ an absolute std directory only when intentionally selecting a snapshot.
 
 1. Run `hue verify PROJECT --audit --json`. Inspect `diagnostics` first,
    followed by `audit.summary`, `audit.functions` and `audit.sites`.
-   Use `--deny-trust` for projects that require independent proofs.
+   Use `--deny-trust --deny-unchecked` for projects that require independent proofs.
    Use `--audit-baseline reviewed.json` to reject new or changed premises
    and new dependencies. Keep the reviewed manifest separate from CI output.
 2. Read the failing span, `required`, `known`, `related` and any analysis
@@ -28,6 +28,8 @@ an absolute std directory only when intentionally selecting a snapshot.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external
    scalar premise. Check it at the boundary in an instrumented test build.
+   A single unchecked read supplies no logical fact. Never use it for
+   speed without comparing generated code and measuring the hot path.
    For a reviewed foreign implementation document its reason, exact effects,
    failure cases and caller requirements. Follow conditional dependencies
    through the [audit](docs/VERIFICATION_AUDIT.md). Test supported scalar

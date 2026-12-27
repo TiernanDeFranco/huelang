@@ -46,6 +46,7 @@ pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     pub allocation_assumptions: Vec<Span>,
     pub local_trust: Vec<Span>,
+    pub unchecked_bounds: Vec<Span>,
     pub allocation_origin: Option<Span>,
     pub reached_allocating_call: bool,
     pub assumes_foreign_contracts: bool,
@@ -1670,6 +1671,11 @@ fn verify_project_body(
         .local_trust
         .sort_unstable_by_key(|span| (span.file, span.start, span.end));
     checker.report.local_trust.dedup();
+    checker
+        .report
+        .unchecked_bounds
+        .sort_unstable_by_key(|s| (s.file, s.start, s.end));
+    checker.report.unchecked_bounds.dedup();
     checker.report.reached_calls = checker
         .reached_calls
         .into_iter()
@@ -2291,6 +2297,7 @@ impl Checker<'_> {
         if self.report.diagnostics.is_empty()
             && self.report.allocation_assumptions.is_empty()
             && self.report.local_trust.is_empty()
+            && self.report.unchecked_bounds.is_empty()
             && !self.report.assumes_foreign_contracts
         {
             self.report.proven_branches = branches
@@ -3316,6 +3323,47 @@ impl Checker<'_> {
                     vec![],
                 );
                 return Err(());
+            }
+            InstrKind::UncheckedRead(id, read, _) => {
+                if self.stage.is_some() {
+                    self.stage_error(
+                        "HUE-C002",
+                        "compile-time evaluation cannot skip bounds verification",
+                        span,
+                    );
+                    return Err(());
+                }
+                self.report.unchecked_bounds.push(span);
+                let Some((base, index, length)) = read.unchecked_array_read() else {
+                    self.unsupported(
+                        state,
+                        span,
+                        "Unchecked reads require fixed integer arrays and a local usize index.",
+                    );
+                    return Err(());
+                };
+                let (place, extent) = self.array_place(state, base, false)?;
+                if state.roots[place.root].initialization != prefix::Initialization::Ordinary
+                    || place.window.is_some()
+                    || extent.singleton() != Some(length as i128)
+                {
+                    self.unsupported(
+                        state,
+                        span,
+                        "Unchecked bounds cannot bypass full array initialization or extent.",
+                    );
+                    return Err(());
+                }
+                // Evaluate the index normally and charge an access to the
+                // whole array. Never insert an inequality, narrow the index,
+                // attach an element identity or infer a value from storage.
+                self.eval(state, index)?;
+                self.record_read(state, &place, read.span, None)?;
+                state.bind(
+                    *id,
+                    span,
+                    Contents::Live(unknown(&read.ty).expect("integer load")),
+                );
             }
             InstrKind::Trust(condition, _) => {
                 if self.stage.is_some() {
