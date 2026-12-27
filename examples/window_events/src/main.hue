@@ -1,0 +1,42 @@
+use std::ffi::CStr;
+use std::window::{WindowEvent, close, closed, create, key_down, resized, set_title, wait_event};
+
+/// Opens a real Win32 window, consumes key and resize messages, and stays in
+/// the event loop until Escape or a native close event. Closing the native
+/// handle is explicit on every path.
+@fn main() -> i32 {
+    let mut status: i32 = 0;
+    let window = create@(CStr::literal("Hue window events test"), 640, 360, &mut status);
+    if window.is_null() { return 2; }
+    let mut event = WindowEvent { kind: 0, key: 0, width: 0, height: 0 };
+    let mut running = true;
+    let mut saw_escape = false;
+    let mut saw_close = false;
+    while running {
+        if wait_event(window, &mut event) == 0 {
+            close(window);
+            return 3;
+        }
+        if event.kind == resized() {
+            let title = if event.width < 400 {
+                CStr::literal("Hue window events test - narrow")
+            } else {
+                CStr::literal("Hue window events test - regular")
+            };
+            if set_title(window, title) == 0 {
+                close(window);
+                return 3;
+            }
+        }
+        if event.kind == key_down() && event.key == 27 {
+            saw_escape = true;
+            running = false;
+        }
+        if event.kind == closed() {
+            saw_close = true;
+            running = false;
+        }
+    }
+    close(window);
+    if saw_close || saw_escape { 0 } else { 1 }
+}

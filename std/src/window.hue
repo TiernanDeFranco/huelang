@@ -1,0 +1,51 @@
+//! A small hosted window and event surface.
+//!
+//! The first native backend is Win32. The public event shape is deliberately
+//! small so a renderer can own its graphics context and use this module only
+//! for the window, input, and resize lifecycle.
+
+#target[Windows]
+use C "window/native.c";
+
+use std::ffi::CStr;
+
+/// A native window handle. The handle is released by `close`.
+pub type Window = ^mut ();
+
+/// Events produced by `poll`.
+#abi[C]
+pub struct WindowEvent {
+    pub kind: u32,
+    pub key: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn no_event() -> u32 { 0 }
+pub fn key_down() -> u32 { 1 }
+pub fn resized() -> u32 { 2 }
+pub fn closed() -> u32 { 3 }
+
+pub trusted ffi @fn create(title: &CStr, width: u32, height: u32, status: &mut i32) -> Window
+    symbol: "hue_window_create"
+    effects: [Alloc, Read(title), Write(status), Acquire(close)];
+
+pub trusted ffi fn hue_window_poll(window: Window, event: &mut WindowEvent) -> u8
+    effects: [BorrowHandle(window, close), Write(event)];
+
+/// Pump pending native messages and return 1 when `event` was filled.
+pub use hue_window_poll as poll;
+
+pub trusted ffi fn hue_window_wait_event(window: Window, event: &mut WindowEvent) -> u8
+    effects: [BorrowHandle(window, close), Write(event)];
+
+/// Block until the next native message produces an event.
+pub use hue_window_wait_event as wait_event;
+
+pub trusted ffi fn set_title(window: Window, title: &CStr) -> u8
+    symbol: "hue_window_set_title"
+    effects: [BorrowHandle(window, close), Read(title)];
+
+pub trusted ffi fn close(window: Window)
+    symbol: "hue_window_close"
+    effects: [Release(window)];

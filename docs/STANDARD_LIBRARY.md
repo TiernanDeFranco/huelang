@@ -48,6 +48,7 @@ An application inherits these assumptions only through the std functions it call
 | `std::task` | Native inline task states, scoped child composition, elapsed tick timers, and a monotonic manual clock. [Native async tasks](ASYNC.md) |
 | `std::fs::async_io` | Bounded worker-backed reads with nonblocking polling and join-before-release cancellation. [Hosted file reads](ASYNC.md#hosted-file-reads) |
 | `std::fs` | Hosted files, bounded bulk transfers, metadata and directory iteration. [Asset I/O](ASSET_IO.md) |
+| `std::window` | [Win32 windows and events](WINDOWS_WINDOW.md) with explicit close, polling, blocking wait, key input and resize notifications |
 | `std::compress` | Verified RLE runs and short LZ4 literal blocks, plus bounded buffered and streaming Zstandard and raw DEFLATE. [Asset I/O](ASSET_IO.md) |
 | `std::collections` | `SlotMap<T; N>` and `SlotKey` for inline, generation-checked storage |
 | `std::collections::slots` | Four inline optional integers with allocation-free insertion, lookup and removal |

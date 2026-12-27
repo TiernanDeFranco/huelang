@@ -5,6 +5,7 @@ use crate::{
     ir::ExprKind as E,
     resolve::TargetKind,
     syntax::FunctionKind,
+    target::SourceOs,
 };
 
 use super::Check;
@@ -14,6 +15,16 @@ use super::Check;
 /// library discovery also loads unrelated shims, so inspect actual edges.
 pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     let ape = result.project.ape;
+    let freestanding = result.project.target == TargetKind::Freestanding;
+    // Portable packages can mention the interface, even with no native
+    // provider on this target. Only an edge to the actual service needs it.
+    let window = if ape || freestanding || result.project.source_os != SourceOs::Windows {
+        (0..result.project.modules.len()).find(|&id| {
+            result.project.is_std_module(id) && result.project.qualified_module(id) == "std::window"
+        })
+    } else {
+        None
+    };
     let hosted = |id| {
         result.project.is_hosted_fs_module(id)
             || (result.project.is_std_module(id)
@@ -21,8 +32,8 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     };
     if result.functions.len() != result.reports.len()
         || (!ape
-            && (result.project.target != TargetKind::Freestanding
-                || !(0..result.project.modules.len()).any(&hosted)))
+            && window.is_none()
+            && (!freestanding || !(0..result.project.modules.len()).any(&hosted)))
     {
         return None;
     }
@@ -53,6 +64,20 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     while let Some(id) = pending.pop_front() {
         let function = &result.functions[id];
         let entry = &result.project.functions[id];
+        if Some(entry.module) == window && function.signature.foreign.is_some() {
+            let mut diagnostic = diagnose(
+                result,
+                &parents,
+                id,
+                function.signature.declaration,
+                format!(
+                    "'{}' requires the windowing capability, available on hosted Windows x64",
+                    qualified_name(result, id)
+                ),
+            );
+            diagnostic.help = vec!["Use the hosted Windows backend or keep this window operation out of the target's reachable code.".into()];
+            return Some(diagnostic);
+        }
         if ape && ape_project_c_import(result, id) {
             // The checked signature is the entire Hue/C boundary. The C
             // implementation and its native effects are explicitly trusted.
@@ -70,7 +95,7 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
                 ),
             ));
         }
-        if !ape && hosted(entry.module) {
+        if freestanding && hosted(entry.module) {
             return Some(diagnose(
                 result,
                 &parents,
@@ -145,11 +170,12 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     // Standard-library discovery mounts hosted modules even for a pure std project.
     // Keep the indirect-edge restriction scoped to projects actually using
     // a hosted API; direct edges above are checked regardless.
-    if !result
-        .project
-        .dependencies
-        .iter()
-        .any(|edge| !result.project.is_std_module(edge.from) && hosted(edge.to))
+    if !freestanding
+        || !result
+            .project
+            .dependencies
+            .iter()
+            .any(|edge| !result.project.is_std_module(edge.from) && hosted(edge.to))
     {
         return None;
     }
