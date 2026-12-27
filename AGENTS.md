@@ -24,6 +24,10 @@ an absolute std directory only when intentionally selecting a snapshot.
    for repeated reasoning. Restore [record invariants](docs/RECORD_INVARIANTS.md)
    before exposing a partially updated value. `#check` deliberately adds
    a terminating guard where the input is unknown.
+   For a [partly initialized inline array](docs/RECORD_INVARIANTS.md#initialized-inline-prefixes),
+   start at zero length. Write the next complete slot immediately before
+   incrementing the length. Slice only the initialized range. Verify
+   `examples/inline_buffer` with both deny flags.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

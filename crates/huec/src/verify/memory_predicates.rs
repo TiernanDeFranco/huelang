@@ -54,6 +54,13 @@ impl Checker<'_> {
                 // unknown (including its negation) rather than granting it.
                 if let Some(p) = pointer(&values[0])
                     && p.place.selectors.is_empty()
+                    && state.roots[p.place.root].initialization
+                        == super::prefix::Initialization::Inline
+                {
+                    return Ok(Value::Bool(None));
+                }
+                if let Some(p) = pointer(&values[0])
+                    && p.place.selectors.is_empty()
                     && p.place.window.is_none()
                     && state.roots[p.place.root].initialization
                         == super::prefix::Initialization::Prefix

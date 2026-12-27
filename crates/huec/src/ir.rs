@@ -111,6 +111,8 @@ pub struct RecordDefinition {
     pub module: usize,
     pub name: String,
     pub(crate) invariants: Vec<RecordInvariant>,
+    /// A single inline array whose initialized prefix is tracked separately.
+    pub(crate) prefix: Option<InlinePrefix>,
     pub fields: Vec<RecordField>,
     pub(crate) unit_enum: bool,
     /// A parent enum, indexed by discriminant. Unit variants have no payload slot.
@@ -125,6 +127,16 @@ pub struct RecordDefinition {
     pub(crate) private_layout: Option<crate::ffi::CLayout>,
     pub(crate) minimum_align: Option<u8>,
     pub(crate) cost: usize,
+}
+
+/// Field indices and the fixed extent of a record's initialized array prefix.
+/// This metadata is structural and participates in the record fingerprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct InlinePrefix {
+    pub data: usize,
+    pub len: usize,
+    pub capacity: usize,
+    pub span: Span,
 }
 
 /// Canonical proof data. Included in the record fingerprint, never its layout.
@@ -269,6 +281,30 @@ impl Type {
         }
     }
 
+    // A prefix record may only be used in place or via a direct borrow.
+    // Record fields are checked separately while building each layout.
+    pub(crate) fn contains_inline_prefix(&self) -> bool {
+        match self {
+            Self::Record(record) => record.prefix.is_some(),
+            Self::Function { params, ret, .. } => {
+                params.iter().any(Self::contains_inline_prefix) || ret.contains_inline_prefix()
+            }
+            Self::Inline(inner, _)
+            | Self::DataArray(inner, _)
+            | Self::HeapArray(inner)
+            | Self::SlotMap(inner, _)
+            | Self::HashMap(inner)
+            | Self::Shared(inner, _)
+            | Self::Watch(inner, _)
+            | Self::Slice(inner)
+            | Self::Owner(inner)
+            | Self::Option(inner)
+            | Self::Ptr { inner, .. }
+            | Self::RawPtr { inner, .. } => inner.contains_inline_prefix(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn contains_data_array(&self) -> bool {
         match self {
             Self::DataArray(..) => true,
@@ -303,9 +339,10 @@ impl Type {
                 element.heap_payload() && crate::layout::value(self).is_some()
             }
             Self::Record(record) => {
-                record
-                    .native_layout()
-                    .is_some_and(|layout| layout.align <= MAX_HOSTED_ALIGNMENT)
+                record.prefix.is_none()
+                    && record
+                        .native_layout()
+                        .is_some_and(|layout| layout.align <= MAX_HOSTED_ALIGNMENT)
                     && record.fields.iter().all(|field| field.ty.heap_payload())
             }
             _ => false,
@@ -347,7 +384,9 @@ impl Type {
     pub fn is_copy(&self) -> bool {
         match self {
             Self::Record(record) => {
-                !record.scheduled_task && record.fields.iter().all(|field| field.ty.is_copy())
+                record.prefix.is_none()
+                    && !record.scheduled_task
+                    && record.fields.iter().all(|field| field.ty.is_copy())
             }
             Self::Inline(inner, _) | Self::Option(inner) => inner.is_copy(),
             Self::Owner(_)

@@ -13,6 +13,7 @@ Static scalar objects live for the process. Their initial values are checked ind
 | Form | Storage and authority |
 | --- | --- |
 | `[T]` | Scope-local owner of a bounded region with a dynamic initialized prefix. Append preserves backing. See [data stacks](DATA_STACKS.md). |
+| `#invariant[Initialized(data, len)]` on a record | In-place array field with a checked live prefix. Append writes one Copy value before publishing its length. A checked slice survives logical truncation and observes subsequent writes. [Inline storage rules](RECORD_INVARIANTS.md#initialized-inline-prefixes) |
 | `T` | An inline value. A binding owns its inline contents. Moving or copying an inline aggregate follows its element types. |
 | `@T` | A unique owner of a heap object containing a `T`. Copying this owner would duplicate release responsibility and is forbidden. `*owner` denotes its object. |
 | `Shared<T, Mode>` | One strong ownership obligation for a shared heap payload. |

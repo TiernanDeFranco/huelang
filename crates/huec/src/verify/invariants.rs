@@ -95,9 +95,25 @@ impl Checker<'_> {
         instructions: &[Instr],
     ) -> Checked<()> {
         let mut pending = Vec::new();
-        for instruction in instructions {
+        let mut remaining = instructions;
+        while let Some((instruction, rest)) = remaining.split_first() {
+            remaining = rest;
             if !pending.is_empty() && !repair(instruction) {
                 self.restore(state, &mut pending)?;
+            }
+            if let InstrKind::Live(id, None) = instruction.kind
+                && let Type::Record(record) = &self.locals[id].ty
+                && record.prefix.is_some()
+            {
+                let consumed = self.start_prefix(state, id, record, rest, instruction.span)?;
+                remaining = &rest[consumed..];
+                continue;
+            }
+            if let Some((next, tail)) = rest.split_first()
+                && self.append_prefix(state, instruction, next)?
+            {
+                remaining = tail;
+                continue;
             }
             self.instruction_inner(state, instruction, &mut pending)?;
         }
@@ -141,6 +157,19 @@ impl Checker<'_> {
                 // Keep lifetime and initialization errors distinct from a missing
                 // scalar proof. An abstract array selection has no exact fields.
                 self.live_storage(state, &ptr.place, at, Some(ptr.created))?;
+                if r.prefix.is_some()
+                    && (!ptr.place.selectors.is_empty()
+                        || ptr.place.window.is_some()
+                        || state.roots[ptr.place.root].initialization
+                            != prefix::Initialization::Inline)
+                {
+                    self.unsupported(
+                        state,
+                        at,
+                        "An inline buffer must refer to its initialized storage root.",
+                    );
+                    return Err(());
+                }
                 let Some(referred) = peek_place(state, &ptr.place) else {
                     self.unsupported(
                         state,
@@ -169,7 +198,7 @@ impl Checker<'_> {
         self.check_invariants(state, record, fields, at)
     }
 
-    fn check_invariants(
+    pub(super) fn check_invariants(
         &mut self,
         state: &State,
         record: &Record,

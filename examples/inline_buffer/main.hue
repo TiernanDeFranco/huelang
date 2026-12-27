@@ -1,0 +1,27 @@
+use model::Buffer;
+use ops;
+
+struct Row { key: u8, value: i32 }
+
+fn main() -> i32 {
+    let mut words: Buffer<i32>;
+    words.len = 0;
+    words.capacity = 4;
+    words.push(17);
+    words.push(29);
+    #assert[words.len == 2];
+    if words.read(0) != 17 || words.read(1) != 29 { return 1; }
+    let view: &[i32] = words.data[0..words.len];
+    #assert[Initialized(view, 2)];
+    words.truncate(1);
+    words.push(42);
+    if view[1] != 42 { return 2; }
+
+    let mut rows: Buffer<Row>;
+    rows.capacity = 3;
+    rows.len = 0;
+    rows.push(Row { key: 7, value: -11 });
+    let first = rows.read(0);
+    if first.key != 7 || first.value != -11 { return 3; }
+    0
+}
