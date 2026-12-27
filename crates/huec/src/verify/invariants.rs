@@ -250,7 +250,7 @@ fn numbers(state: &State, fields: &[Value], clause: &RecordInvariant) -> Option<
     Some((get(&clause.left)?, get(&clause.right)?))
 }
 
-fn carries(record: &Record) -> bool {
+pub(super) fn carries(record: &Record) -> bool {
     !record.invariants.is_empty()
         || record.enum_payloads.is_none()
             && record

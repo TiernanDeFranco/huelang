@@ -4176,18 +4176,41 @@ impl Checker<'_> {
                             self.unsupported(state, at, "An unresolved optional fallback must preserve ownership and storage.");
                             return Err(());
                         }
+                        // For a tracked optional, validate the present and
+                        // fallback records independently. Keep only the
+                        // nominal invariant on the fresh joined value.
+                        let join_record = matches!(left.kind, ExprKind::Local(_))
+                            && matches!(&expr.ty, Type::Record(r) if invariants::carries(r));
                         let mut conditional = state.clone();
                         conditional.feasible = false;
                         if self.assume_absence(&mut conditional, left, true) {
-                            self.eval(&mut conditional, right)?;
+                            let fallback = self.eval(&mut conditional, right)?;
+                            if join_record {
+                                self.check_record_transfer(
+                                    &conditional,
+                                    &expr.ty,
+                                    &fallback,
+                                    right.span,
+                                )?;
+                            }
                         }
-                        unknown(&expr.ty).ok_or_else(|| {
+                        let mut joined = unknown(&expr.ty).ok_or_else(|| {
                             self.unsupported(
                                 state,
                                 at,
                                 "The optional payload has no common abstract value.",
                             );
-                        })
+                        })?;
+                        if join_record {
+                            let mut present = state.clone();
+                            if self.assume_absence(&mut present, left, false)
+                                && let Some(Value::Some(payload)) = peek_value(&present, left)
+                            {
+                                self.check_record_transfer(&present, &expr.ty, payload, left.span)?;
+                                invariants::result(state, &expr.ty, &mut joined, at);
+                            }
+                        }
+                        Ok(joined)
                     }
                     (op, left_value) => {
                         let right_value = self.eval(state, right)?;

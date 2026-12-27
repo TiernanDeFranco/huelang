@@ -353,6 +353,31 @@ fn cross_file_generic_read_and_trait_mutator_erase_all_proof_work() {
 }
 
 #[test]
+fn optional_fallback_preserves_only_the_common_record_invariant() {
+    let f = Fixture::new();
+    let body = format!(
+        "{RANGE} fn pick(found: Option<Range>, old: Range) -> Range {{
+        let chosen = found ?? old;
+        #assert[chosen.lo <= chosen.hi];
+        chosen
+    }}"
+    );
+    f.accept(&body);
+    f.reject(
+        &body.replace("chosen.lo <= chosen.hi", "chosen.lo == old.lo"),
+        "HUE-M009",
+    );
+    f.reject(
+        &body.replace("found ?? old", "found ?? Range { lo: 5, hi: 1 }"),
+        "HUE-M024",
+    );
+    f.reject(
+        &body.replace("found ?? old", "found ?? found.inner()"),
+        "HUE-M006",
+    );
+}
+
+#[test]
 fn optional_record_promises_hold_only_after_presence() {
     let f = Fixture::new();
     let model = format!(

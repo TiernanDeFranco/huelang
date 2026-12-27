@@ -85,7 +85,10 @@ The checker does not decide general satisfiability of sets of clauses.
 * Verified parameters may use the relationship. Direct call arguments,
   whole replacements and returns require it. A verified result or a completed
   write with a known footprint can restore symbolic relations. Optional
-  payloads require presence first. Loads do not assert invariants anew.
+  payloads require presence first. A local optional record with a fallback
+  (`grown ?? old`) keeps the shared nominal invariant after both values
+  have been checked. The joined value inherits no branch-specific field
+  equality. Loads do not assert invariants anew.
 * C-layout structs cannot carry these clauses. Foreign callers must supply
   ordinary ABI data and Hue must validate it when constructing the new type.
   No scalar comparison grants initialization, ownership, alignment, alias
