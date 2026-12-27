@@ -471,7 +471,7 @@ pub(crate) fn lower_cached(
                 .function
                 .ensures
                 .iter()
-                .map(|e| cx.predicate(e))
+                .map(|e| cx.postcondition(e))
                 .collect();
             let trusted_c = signatures[id].foreign.is_some_and(|foreign| {
                 matches!(foreign.trust, Some(ForeignTrust::Declared { .. }))
@@ -2452,6 +2452,7 @@ struct Lower<'a> {
     current: Option<usize>,
     result_visible: bool,
     result_override: Option<Type>,
+    direct_postcondition: bool,
     proof_depth: usize,
     proof_fuel: usize,
     proof_frames: Vec<contracts::Frame>,
@@ -2554,6 +2555,7 @@ impl<'a> Lower<'a> {
             current: None,
             result_visible: false,
             result_override: None,
+            direct_postcondition: false,
             proof_depth: 0,
             proof_fuel: 0,
             proof_frames: Vec::new(),
@@ -3850,6 +3852,17 @@ impl<'a> Lower<'a> {
     fn predicate(&mut self, e: &ast::Expr) -> Expr {
         self.proof_fuel = contracts::MAX_PROOF_NODES;
         self.proof_expression(e, &Type::Bool)
+    }
+
+    fn postcondition(&mut self, e: &ast::Expr) -> Expr {
+        self.direct_postcondition = matches!(
+            &e.kind,
+            ast::ExprKind::Call(target, _, ast::AllocationEffect::Free)
+                if matches!(&target.kind, ast::ExprKind::Path(path) if path.as_slice() == ["WritesOnly"])
+        );
+        let value = self.predicate(e);
+        self.direct_postcondition = false;
+        value
     }
 
     fn proof_expression(&mut self, e: &ast::Expr, expected: &Type) -> Expr {

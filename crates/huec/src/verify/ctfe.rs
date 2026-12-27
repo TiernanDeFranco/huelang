@@ -248,6 +248,7 @@ impl Pass<'_> {
             declaration: expr.span,
             locals: &[],
             permission_frame: None,
+            write_limits: Vec::new(),
             report: Default::default(),
             emitted: BTreeSet::new(),
             established: BTreeSet::new(),

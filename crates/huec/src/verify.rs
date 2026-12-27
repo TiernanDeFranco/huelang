@@ -29,6 +29,7 @@ mod owned_string;
 mod permissions;
 mod prefix;
 mod quantified;
+mod slice_writes;
 mod statics;
 mod text;
 mod trait_owner;
@@ -1649,6 +1650,7 @@ fn verify_project_body(
         declaration: function.signature.declaration,
         locals: &function.locals,
         permission_frame: function.signature.permission_frame.as_deref(),
+        write_limits: Vec::new(),
         report: Report::default(),
         emitted: BTreeSet::new(),
         established: BTreeSet::new(),
@@ -1710,6 +1712,7 @@ struct Checker<'a> {
     // The compiler requires timer expressions to have no external effects.
     // Access authority is checked independently by the storage model.
     permission_frame: Option<&'a PermissionFrame>,
+    write_limits: Vec<slice_writes::Limit>,
     report: Report,
     emitted: BTreeSet<(&'static str, usize, usize, usize, &'static str)>,
     established: BTreeSet<(&'static str, usize, usize, usize)>,
@@ -2197,6 +2200,12 @@ impl Checker<'_> {
             pair.install(&mut initial);
         }
         if !function.signature.ensures.is_empty() {
+            if self
+                .install_write_limits(&initial, &function.signature)
+                .is_err()
+            {
+                return;
+            }
             if self
                 .snapshot_entry_elements(&mut initial, &function.signature)
                 .is_err()
@@ -3173,12 +3182,24 @@ impl Checker<'_> {
         state: &mut State,
         place: Place,
         target: &Expr,
+        value: Value,
+        span: Span,
+    ) -> Checked<()> {
+        self.store_at(state, place, target, value, span, None)
+    }
+
+    fn store_at(
+        &mut self,
+        state: &mut State,
+        place: Place,
+        target: &Expr,
         mut value: Value,
         span: Span,
+        index: Option<&Number>,
     ) -> Checked<()> {
         self.check_handle_local(state, &value, span)?;
         self.check_record_transfer(state, &target.ty, &value, span)?;
-        self.record_write(state, &place, span, None)?;
+        self.record_write_at(state, &place, span, None, index)?;
         state.forget_instances(&place);
         state.track_number(span, &mut value);
         let root = place.root;
@@ -3274,10 +3295,9 @@ impl Checker<'_> {
                 }
                 // Capture the evaluated backing index before the RHS. It may
                 // have a different value by the time we commit the write.
-                let (place, element) = if let ExprKind::Index(base, index) = &target.kind {
+                let (place, coordinate) = if let ExprKind::Index(base, index) = &target.kind {
                     let (place, index) = self.index_place(state, target, base, index, true)?;
-                    let key = element_copies::key(state, &place, &index);
-                    (place, key)
+                    (place, Some(index))
                 } else {
                     (self.place(state, target, true)?, None)
                 };
@@ -3323,14 +3343,24 @@ impl Checker<'_> {
                 }
                 self.check_length_store(state, &place, target, &result)?;
                 invariants::record_write(pending, &place, target, span);
-                if let Some(key) = element {
+                if let Some(key) = coordinate
+                    .as_ref()
+                    .and_then(|index| element_copies::key(state, &place, index))
+                {
                     let array = place.root;
                     let preserved = state.preserved_elements(array, &key, &result, &target.ty);
-                    self.store(state, place, target, result.clone(), span)?;
+                    self.store_at(
+                        state,
+                        place,
+                        target,
+                        result.clone(),
+                        span,
+                        coordinate.as_ref(),
+                    )?;
                     state.reads.extend(preserved);
                     state.remember_element(array, key, result, span);
                 } else {
-                    self.store(state, place, target, result, span)?;
+                    self.store_at(state, place, target, result, span, coordinate.as_ref())?;
                 }
             }
             InstrKind::Destroy(expr) => {
@@ -5766,6 +5796,14 @@ impl Checker<'_> {
             && (!writes || raw.is_none() && footprint.is_some());
         let mut post_parameters = None;
         let mut transfers = Vec::new();
+        let mut write_limits = Vec::new();
+        if raw.is_none() && footprint.is_some_and(|effects| !effects.is_empty()) {
+            write_limits.extend(
+                ensures
+                    .iter()
+                    .filter_map(|clause| slice_writes::capture(state, clause, &arguments)),
+            );
+        }
         if !signature.requires.is_empty() || use_postconditions {
             let mut call_state = state.clone();
             call_state.locals = vec![None; arguments.len()];
@@ -5975,6 +6013,25 @@ impl Checker<'_> {
         }
         for (parameter, place, ty) in writable_targets.into_iter().flatten() {
             let selected = footprint.map(|summary| {
+                // Narrow only a broad, verified slice effect. Keep exact
+                // inferred paths and the absence of writes when available.
+                if let Type::Slice(element) = ty
+                    && summary
+                        .writes
+                        .iter()
+                        .any(|p| p.parameter == parameter && p.projections.is_empty())
+                    && let Some((_, indices)) = write_limits.iter().find(|(id, _)| *id == parameter)
+                {
+                    return indices
+                        .iter()
+                        .map(|index| {
+                            let mut cell = place.clone();
+                            cell.window = None;
+                            cell.selectors.push(Selector::from_number(index));
+                            (cell, element.as_ref(), Some(index))
+                        })
+                        .collect::<Vec<_>>();
+                }
                 summary
                     .writes
                     .iter()
@@ -5985,13 +6042,20 @@ impl Checker<'_> {
                             write
                                 .type_in(&signature.params)
                                 .expect("verified footprint matches the parameter type"),
+                            None,
                         ))
                     })
                     .collect::<Vec<_>>()
             });
             if let Some(places) = &selected {
-                for (selected_place, _) in places {
-                    self.record_write(state, selected_place, span, Some(signature.declaration))?;
+                for (selected_place, _, index) in places {
+                    self.record_write_at(
+                        state,
+                        selected_place,
+                        span,
+                        Some(signature.declaration),
+                        *index,
+                    )?;
                 }
             }
             if let Some(places) = selected {
@@ -6018,8 +6082,10 @@ impl Checker<'_> {
                     };
                     self.store(state, place.clone(), &target, value, span)?;
                 } else {
-                    for (selected_place, selected_type) in places {
+                    for (selected_place, selected_type, index) in places {
+                        let saved = state.unaffected_cells(&selected_place, index);
                         self.havoc_writable_argument(state, &selected_place, selected_type, span)?;
+                        state.reads.extend(saved);
                     }
                 }
             } else {

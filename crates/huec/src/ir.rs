@@ -599,6 +599,8 @@ pub enum MemoryPredicate {
     /// The first value is copied from the old value of the second storage
     /// element. This is restricted to direct, typed slice accesses.
     CopiedFrom,
+    /// Writes through the first slice are restricted to the listed indices.
+    WritesOnly,
 }
 
 impl MemoryPredicate {
@@ -614,6 +616,7 @@ impl MemoryPredicate {
             Self::SamePlace => "SamePlace",
             Self::SameInstance => "SameInstance",
             Self::CopiedFrom => "CopiedFrom",
+            Self::WritesOnly => "WritesOnly",
         }
     }
 }

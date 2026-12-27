@@ -54,9 +54,11 @@ For std storage, generics and native boundaries, run
 `cargo test --locked --test std_stress -- --include-ignored --nocapture`.
 See [workloads and fault injection](docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests).
 When changing dense storage, check all four native builds. Verify the
-wrong-row rejection and the runtime control that corrupts another row.
+wrong-row and extra-store rejections. Keep the runtime fault in the caller.
 Use [CopiedFrom](docs/CONTRACTS.md#slice-element-snapshots) for a generic
-Copy result or changed cell. Run `cargo test --locked --test copy_snapshots
+Copy result or changed cell and [WritesOnly](docs/CONTRACTS.md#slice-write-limits)
+for a promise about untouched rows. Test aliases, offset views, restored
+stores and warm callers. Run `cargo test --locked --test slice_writes --test copy_snapshots
 --test inline_prefix_cache` and `python benchmarks/systems/element_cost.py
 PATH_TO_HUE.exe` for the Windows code comparison. For the Linux C path, follow the [inline buffer
 target instructions](examples/inline_buffer/README.md).

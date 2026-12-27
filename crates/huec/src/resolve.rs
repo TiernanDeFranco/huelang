@@ -1953,6 +1953,7 @@ impl Loader<'_> {
                 | "SamePlace"
                 | "SameInstance"
                 | "CopiedFrom"
+                | "WritesOnly"
         ) {
             self.diagnostics.push(Diagnostic::error(
                 "HUE-R009",

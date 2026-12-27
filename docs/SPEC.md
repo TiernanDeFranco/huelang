@@ -563,6 +563,14 @@ every return path. This operation is reserved for proofs. It grants no
 access rights and generates no runtime snapshot or check.
 [Supported indices and call rules](CONTRACTS.md#slice-element-snapshots)
 
+An ordinary function may declare `WritesOnly(items, i)` or
+`WritesOnly(items, i, j)` directly in `ens`. Each write to the initialized
+mutable Copy slice must be confined to those entry indices, including
+through aliases and calls. The indices are `usize` parameters or integer
+literals proven in bounds on entry. A temporary write counts even when
+restored before return. Zero writes satisfy the limit. The clause emits
+no executable instructions. [Restrictions and examples](CONTRACTS.md#slice-write-limits)
+
 A loop invariant can describe storage or scalar state that must hold before every iteration.
 
 ```hue

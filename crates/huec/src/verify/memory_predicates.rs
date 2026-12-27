@@ -37,6 +37,9 @@ impl Checker<'_> {
             )
         };
         let result = match predicate {
+            // Installed only for a standalone clause. Every reached store
+            // and call has passed the writer check on this path.
+            Predicate::WritesOnly => self.checked_write_limit(at).then_some(true),
             Predicate::CopiedFrom => {
                 super::element_copies::same_value(state, &operands[0].ty, &values[0], &values[1])
             }

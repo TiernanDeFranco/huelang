@@ -214,6 +214,7 @@ impl Checker<'_> {
             .filter(|effect| !interface_only && !effect.unknown)
         else {
             if signature.mutable_statics {
+                self.check_slice_write(state, None, None, span, callee)?;
                 self.report.static_effects.unknown = true;
                 self.opaque_permission(
                     state,
@@ -229,8 +230,11 @@ impl Checker<'_> {
             self.record_static(state, definition, false, span, callee)?;
         }
         for definition in &effects.writes {
-            self.record_static(state, definition, true, span, callee)?;
             let root = state.static_root(definition);
+            // A separately tracked static is still external storage. Apply
+            // the same restriction as a direct store through its name.
+            self.check_slice_write(state, Some(&Place::root(root)), None, span, callee)?;
+            self.record_static(state, definition, true, span, callee)?;
             let Contents::Live(before) = &state.roots[root].contents else {
                 unreachable!("static stays initialized")
             };

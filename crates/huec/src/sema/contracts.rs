@@ -438,6 +438,7 @@ impl Lower<'_> {
                 "SamePlace" => Some(Predicate::SamePlace),
                 "SameInstance" => Some(Predicate::SameInstance),
                 "CopiedFrom" => Some(Predicate::CopiedFrom),
+                "WritesOnly" => Some(Predicate::WritesOnly),
                 _ => None,
             };
             if let Some(primitive) = primitive {
@@ -621,6 +622,55 @@ impl Lower<'_> {
         span: Span,
     ) -> Expr {
         use ir::MemoryPredicate as P;
+        if predicate == P::WritesOnly {
+            if args.len() != 2 && args.len() != 3 {
+                self.error(
+                    "HUE-T008",
+                    "WritesOnly expects a writable slice and one or two indices",
+                    span,
+                );
+                return error_expr(span);
+            }
+            let ordinary = self.project.functions.get(self.id).is_some_and(|entry| {
+                entry.function.kind == ast::FunctionKind::Runtime
+                    && entry.function.foreign.is_none()
+                    && entry.trait_contract.is_none()
+            });
+            if !self.direct_postcondition
+                || !ordinary
+                || self.result_override.is_some()
+                || !self.proof_frames.is_empty()
+            {
+                self.error(
+                    "HUE-T012",
+                    "WritesOnly is only valid as a direct postcondition of an ordinary Hue function",
+                    span,
+                );
+                return error_expr(span);
+            }
+            let Some(slice) = self.direct_writable_slice_parameter(&args[0]) else {
+                self.error(
+                    "HUE-T012",
+                    "WritesOnly needs a direct writable slice parameter with a supported Copy element",
+                    args[0].span,
+                );
+                return error_expr(span);
+            };
+            let mut values = Vec::with_capacity(args.len());
+            values.push(slice);
+            for arg in &args[1..] {
+                let Some(index) = self.direct_writes_only_index(arg) else {
+                    self.error(
+                        "HUE-T012",
+                        "WritesOnly indices must be usize parameters or non-negative integer literals",
+                        arg.span,
+                    );
+                    return error_expr(span);
+                };
+                values.push(index);
+            }
+            return ex(K::MemoryPredicate(predicate, values), Type::Bool, span);
+        }
         if predicate == P::CopiedFrom {
             if args.len() != 2 {
                 self.error(
@@ -725,6 +775,51 @@ impl Lower<'_> {
             }
         }
         ex(K::MemoryPredicate(predicate, values), Type::Bool, span)
+    }
+
+    fn direct_writable_slice_parameter(&self, argument: &ast::Expr) -> Option<Expr> {
+        let E::Path(path) = &argument.kind else {
+            return None;
+        };
+        let parameter = self.path_local(path)?;
+        if parameter == usize::MAX {
+            return None;
+        }
+        let signature = self.signatures.get(self.id)?;
+        let local = signature.params.get(parameter)?;
+        let Type::Ptr {
+            mutable: true,
+            inner,
+        } = &local.ty
+        else {
+            return None;
+        };
+        let Type::Slice(element) = inner.as_ref() else {
+            return None;
+        };
+        if !generics::supported_argument(element) {
+            return None;
+        }
+        let typed = self.locals.get(parameter)?;
+        (typed.ty == local.ty).then(|| ex(K::Local(parameter), typed.ty.clone(), argument.span))
+    }
+
+    fn direct_writes_only_index(&mut self, argument: &ast::Expr) -> Option<Expr> {
+        match &argument.kind {
+            E::Int(_) => {
+                let value = self.expression(argument, Some(&Type::USIZE));
+                (value.ty == Type::USIZE).then_some(value)
+            }
+            E::Path(path) => {
+                let parameter = self.path_local(path)?;
+                if parameter == usize::MAX {
+                    return None;
+                }
+                let local = self.signatures.get(self.id)?.params.get(parameter)?;
+                (local.ty == Type::USIZE).then(|| self.local(parameter, argument.span))
+            }
+            _ => None,
+        }
     }
 
     // Use only original parameter bindings for both entry and exit

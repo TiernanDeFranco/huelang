@@ -24,4 +24,13 @@ The checker preserves exact record-field and element effects when it can prove t
 
 `hue verify --json` reports `read_footprint`, `write_footprint`, `static_effects` and resource effects. Footprint paths identify a zero-based parameter slot and field or element projections. An empty projection denotes the whole pointee. `unknown: true` denotes effects the checker could not bound. Trusted foreign declarations report their audited metadata as `foreign_effects`.
 
+For a dynamic slice index, [`WritesOnly`](CONTRACTS.md#slice-write-limits)
+can refine a broad inferred effect. For example, `WritesOnly(items, i)`
+on a verified helper called with `rows[1..4]` and `i = 1` allows changes
+to `rows[2]`. The caller retains known values for rows 1 and 3. The
+generic helper's `write_footprint` still reports the containing slice.
+Read `verified_ensures` alongside it. A limit in `conditional_ensures`
+does not justify preserving those cells. Widening the clause invalidates
+callers that relied on it.
+
 See the [authority and migration audit](PERMISSIONS.md).

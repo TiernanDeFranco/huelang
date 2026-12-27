@@ -35,20 +35,26 @@ Compare generated code before weakening a guarantee. The
 [fixed-array measurement](../benchmarks/systems/REPORT.md) found identical
 code for a proof, a local premise and an unchecked read.
 
-Use [entry element snapshots](CONTRACTS.md#slice-element-snapshots) to
-specify which values survive a change. The following generic helpers
-carry these guarantees without requiring an equality operator.
+Use [entry element snapshots](CONTRACTS.md#slice-element-snapshots) for
+values and [write limits](CONTRACTS.md#slice-write-limits) for the rows
+that may change. Neither needs a runtime equality operator.
 
-| Helper | Proven value relation |
-| --- | --- |
-| `array::get` | Return the selected entry value. |
-| `clone::copy_at` | Keep the source and copy it into the destination, including self-copy. |
-| `memory::swap_at` | Put each entry value in the opposite position, including equal indices. |
-| `collections::buffer::swap_remove` | Return the selected entry, fill its slot from the last and preserve the last. |
+| Helper | Proven value relation | Permitted writes |
+| --- | --- | --- |
+| `array::get` | Return the selected entry value. | None |
+| `clone::copy_at` | Preserve the source and copy it into the destination, including self-copy. | Destination only |
+| `memory::swap_at` | Put each entry value in the opposite position, including equal indices. | The two selected positions |
+| `collections::buffer::swap_remove` | Return the selected entry, fill its slot from the last and preserve the last. | Removal index only |
 
-Run `cargo test --locked --test copy_snapshots --test inline_prefix_cache`
+Run `cargo test --locked --test copy_snapshots --test slice_writes --test inline_prefix_cache`
 for invalid copies, alias writes, proof reuse and the two-store reference
-model. [Compare native code](../benchmarks/systems/REPORT.md#element-contracts)
+model. The [write tests](../tests/slice_writes.rs) also cover all 200
+combinations of a nonempty window within four elements, two ordered
+destinations within it and a cell to observe after the call.
+They prove a generic row stays unchanged across a chain of `copy_at`,
+`swap_at` and `swap_remove` calls and reject redirecting any one of
+those writes to the protected row.
+[Compare native code](../benchmarks/systems/REPORT.md#element-contracts)
 before replacing a proof with an unchecked operation.
 
 Run `cargo test --locked --test std_stress` for verification and audit policy.
@@ -81,10 +87,12 @@ The original must exit 0. The faulty version must exit 35 on the first
 stale read on both backends. This tests a property outside the current
 scalar contract. The original dense removal fault wrote the removed
 element back into the hole. Its indices were valid. The new value
-postcondition rejects that implementation before emission. A second
-control also writes the last element to row zero. All three specified
-values still hold, but a surviving unrelated row can change.
-The content comparison must return 1 on both backends.
+postcondition rejects that implementation before emission. An extra store
+of the last element to row zero could still satisfy all three value clauses.
+`WritesOnly` rejects the store, even if the helper restores the row.
+The runtime control instead corrupts a row in the buffer method **after**
+the std call. Its length guarantee still holds. The content comparison
+must return 1 on both release backends.
 The installed and checkout libraries remain untouched.
 
 ## Implemented source interfaces

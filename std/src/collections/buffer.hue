@@ -14,6 +14,7 @@
 ///     let mut used: usize = 3;
 ///     let removed = swap_remove(rows[0..used], 1);
 ///     #assert[removed == 12];
+///     #assert[rows[0] == 7];
 ///     #assert[rows[1] == 25];
 ///     #assert[rows[2] == 25];
 ///     used -= 1;
@@ -25,7 +26,8 @@ pub fn swap_remove<T: Copy>(live: &mut [T], index: usize) -> T
     req: [index < live.len()]
     ens: [CopiedFrom(result, old(live[index])),
           CopiedFrom(live[index], old(live[live.len() - 1])),
-          CopiedFrom(live[live.len() - 1], old(live[live.len() - 1]))]
+          CopiedFrom(live[live.len() - 1], old(live[live.len() - 1])),
+          WritesOnly(live, index)]
 {
     let removed = live[index];
     live[index] = live[live.len() - 1];

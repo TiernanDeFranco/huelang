@@ -86,6 +86,25 @@ const STD_SWAP_REMOVE_CALLER: &str = r#"fn main() -> i32 {
 }
 "#;
 
+const WRITES_MODEL: &str = r#"pub fn write_slot(items: &mut [i32], i: usize, j: usize) -> i32
+    req: [i < items.len(), j < items.len()]
+    ens: [WritesOnly(items, i), CopiedFrom(result, old(items[i]))]
+{
+    let previous = items[i];
+    items[i] = 17;
+    previous
+}
+"#;
+
+const WRITES_CALLER: &str = r#"fn main() -> i32 {
+    let mut rows = [10, 20, 30, 40];
+    let removed = model::write_slot(rows[1..3], 0, 1);
+    #assert[removed == 20];
+    #assert[rows[2] == 30];
+    removed
+}
+"#;
+
 fn cache_decision<'a>(result: &'a Value, function: &str) -> &'a str {
     result["verification_cache"]["decisions"]
         .as_array()
@@ -266,4 +285,142 @@ fn std_swap_remove_contract_edits_invalidate_callers_and_restore_cleanly() {
         "caller replayed a proof from the rejected callee: {wrong:#}"
     );
     equivalent(&wrong, &fixture.verify(&["--clean"]));
+}
+
+#[test]
+fn writes_only_contract_edits_invalidate_subview_callers_and_bodies() {
+    let fixture = Fixture::new();
+    fixture.write("model.hue", WRITES_MODEL);
+    fixture.write("main.hue", WRITES_CALLER);
+
+    let cold = fixture.verify(&[]);
+    assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+    let warm = fixture.verify(&[]);
+    assert_eq!(warm["status"], "VERIFIED", "{warm:#}");
+    assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+    equivalent(&warm, &cold);
+
+    // Widening the allowed write set leaves the unrelated in-window assertion
+    // unproven. The caller must be rechecked under the new dependency.
+    let widened = WRITES_MODEL.replace("WritesOnly(items, i)", "WritesOnly(items, i, j)");
+    fixture.write("model.hue", &widened);
+    let changed = fixture.verify(&[]);
+    assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+    assert!(
+        changed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-M009"),
+        "{changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&changed, "pkg::main::main"),
+        "persistent_hit",
+        "widened WritesOnly contract replayed the old caller proof: {changed:#}"
+    );
+    let changed_clean = fixture.verify(&["--clean"]);
+    assert_eq!(changed_clean["status"], "REJECTED", "{changed_clean:#}");
+    equivalent(&changed, &changed_clean);
+    let changed_warm = fixture.verify(&[]);
+    assert_eq!(changed_warm["status"], "REJECTED", "{changed_warm:#}");
+    assert_ne!(
+        cache_decision(&changed_warm, "pkg::main::main"),
+        "persistent_hit",
+        "warm widened-contract rejection replayed stale caller facts: {changed_warm:#}"
+    );
+    equivalent(&changed_warm, &changed_clean);
+
+    // Restore the narrow contract and make the body violate it with a second
+    // write. The callee itself must reject, and no caller proof may survive.
+    fixture.write("model.hue", WRITES_MODEL);
+    let restored = fixture.verify(&[]);
+    assert_eq!(restored["status"], "VERIFIED", "{restored:#}");
+    let restored_warm = fixture.verify(&[]);
+    assert_eq!(restored_warm["status"], "VERIFIED", "{restored_warm:#}");
+    assert_eq!(
+        cache_decision(&restored_warm, "pkg::main::main"),
+        "persistent_hit",
+        "restored narrow WritesOnly proof did not persist: {restored_warm:#}"
+    );
+
+    let extra_write = WRITES_MODEL.replace(
+        "    items[i] = 17;",
+        "    items[i] = 17;\n    items[j] = 19;",
+    );
+    fixture.write("model.hue", &extra_write);
+    let body_changed = fixture.verify(&[]);
+    assert_eq!(body_changed["status"], "REJECTED", "{body_changed:#}");
+    assert!(
+        body_changed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-M009"),
+        "{body_changed:#}"
+    );
+    assert_eq!(
+        verification_status(&body_changed, "pkg::model::write_slot"),
+        "REJECTED",
+        "extra write escaped the narrow contract: {body_changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&body_changed, "pkg::model::write_slot"),
+        "persistent_hit",
+        "extra write replayed the old callee proof: {body_changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&body_changed, "pkg::main::main"),
+        "persistent_hit",
+        "caller replayed facts from the rejected WritesOnly callee: {body_changed:#}"
+    );
+    equivalent(&body_changed, &fixture.verify(&["--clean"]));
+}
+
+#[test]
+fn replacing_a_proof_with_a_premise_drops_warm_slice_preservation() {
+    let fixture = Fixture::new();
+    fixture.write("model.hue", WRITES_MODEL);
+    // Isolate the untouched cell from the independent result postcondition.
+    fixture.write(
+        "main.hue",
+        &WRITES_CALLER.replace("    #assert[removed == 20];", ""),
+    );
+    assert_eq!(fixture.verify(&[])["status"], "VERIFIED");
+    let warm = fixture.verify(&[]);
+    assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+
+    let limit = "WritesOnly(items, i)";
+    let helper = |output: &Value| {
+        output["verification"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["function"] == "pkg::model::write_slot")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(helper(&warm)["verified_ensures"][0], limit);
+    let conditional = WRITES_MODEL.replace(
+        "items[i] = 17;",
+        r#"#trust[i == j, reason = "Matching sensor slots"];
+    items[j] = 17;"#,
+    );
+    fixture.write("model.hue", &conditional);
+    let changed = fixture.verify(&[]);
+    assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+    assert_eq!(changed["assumes_local_trust"], true);
+    assert_eq!(helper(&changed)["conditional_ensures"][0], limit);
+    assert!(
+        helper(&changed)["verified_ensures"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_ne!(
+        cache_decision(&changed, "pkg::main::main"),
+        "persistent_hit"
+    );
+    assert_eq!(changed["diagnostics"][0]["code"], "HUE-M009");
+    equivalent(&changed, &fixture.verify(&["--clean"]));
 }

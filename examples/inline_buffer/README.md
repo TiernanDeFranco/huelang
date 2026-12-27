@@ -22,6 +22,8 @@ change when the slot is reused. The runtime comparisons in `main` test
 values. The type proof covers access, initialization and scalar relations.
 The std helper independently proves the return, replacement and retained
 tail with [entry snapshots](../../docs/CONTRACTS.md#slice-element-snapshots).
+Its [write limit](../../docs/CONTRACTS.md#slice-write-limits) also confines
+all stores to the removal index, even on a view into a larger array.
 The wrapper's length guarantee does not extend those value claims to
 the full record. Tests still compare every surviving row.
 See [record invariants](../../docs/RECORD_INVARIANTS.md#initialized-inline-prefixes).
@@ -52,6 +54,6 @@ The external target driver needs a manifest even for a single source file.
 For failures, change `words.read(1)` to `words.read(2)` or try
 `words.len += 1;` without a write. The former violates a call requirement.
 The latter would expose an uninitialized element. Run
-`cargo test --locked --test inline_prefix --test inline_prefix_cache`
+`cargo test --locked --test inline_prefix --test inline_prefix_cache --test slice_writes`
 for those regressions and the [stress matrix](../../docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests)
 for differential checks of dense removal.

@@ -186,45 +186,40 @@ fn native_std_stress_matrix() {
         &cli,
         &root,
         "pool",
-        &local,
-        [("control", pool, 0), ("stale", &broken, 35)],
+        [("control", &local, pool, 0), ("stale", &local, &broken, 35)],
     );
 
-    // The original wrong-row mutation is in bounds but violates CopiedFrom.
-    // This second fault preserves all declared values and corrupts a
-    // different row. The independent runtime model still has work to do.
+    // WritesOnly rejects the extra store inside the helper. Inject a
+    // faulty caller after the verified removal instead. This still meets
+    // the wrapper's length guarantee and must fail the full-row comparison.
     let buffer = include_str!("../std/src/collections/buffer.hue");
-    let broken = buffer.replacen(
-        "live[index] = live[live.len() - 1];",
-        "let last = live[live.len() - 1]; live[0] = last; live[index] = last;",
-        1,
-    );
-    assert_ne!(buffer, broken, "update the dense removal mutation");
     let fixture = include_str!("fixtures/std_stress_dense.hue");
     let local = fixture.replace(
         "use std::collections::buffer::swap_remove;",
         "use buffer::swap_remove;",
     );
     assert_ne!(fixture, local, "update the local buffer import");
+    let broken = local.replacen(
+        "(*self).len -= 1;",
+        "(*self).data[0] = (*self).data[index]; (*self).len -= 1;",
+        1,
+    );
+    assert_ne!(local, broken, "update the dense removal mutation");
     check_controls(
         &cli,
         &root,
         "buffer",
-        &local,
-        [("control", buffer, 0), ("clobber", &broken, 1)],
+        [
+            ("control", &local, buffer, 0),
+            ("clobber", &broken, buffer, 1),
+        ],
     );
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-fn check_controls(
-    cli: &Path,
-    root: &Scratch,
-    name: &str,
-    source: &str,
-    cases: [(&str, &str, i32); 2],
-) {
-    fs::write(root.0.join("main.hue"), source).unwrap();
-    for (label, module, expected) in cases {
+fn check_controls(cli: &Path, root: &Scratch, name: &str, cases: [(&str, &str, &str, i32); 2]) {
+    for (label, source, module, expected) in cases {
+        fs::write(root.0.join("main.hue"), source).unwrap();
         fs::write(root.0.join(format!("{name}.hue")), module).unwrap();
         let verify = Command::new(cli)
             .current_dir(&root.0)

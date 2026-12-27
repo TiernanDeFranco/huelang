@@ -184,7 +184,8 @@ can express the relation directly. For generic Copy values, use
 fn exchange<T: Copy>(items: &mut [T], a: usize, b: usize)
     req: [a < items.len(), b < items.len()]
     ens: [CopiedFrom(items[a], old(items[b])),
-          CopiedFrom(items[b], old(items[a]))]
+          CopiedFrom(items[b], old(items[a])),
+          WritesOnly(items, a, b)]
 {
     let left = items[a];
     let right = items[b];
@@ -218,11 +219,57 @@ indices alone prove neither equality nor inequality of their values.
   cannot provide this transfer.
 * The verifier tracks at most 64 current samples for this rule. Unknown
   offsets, unsupported value comparisons or exhausted tracking can leave
-  the relation unproven. The rule does not establish preservation of
-  every other element. Use a separate content test for that claim.
+  the relation unproven. Add a [write limit](#slice-write-limits)
+  when other elements must remain unchanged.
 
 The snapshots and `CopiedFrom` have no native representation. See the
 [generic helpers and fault controls](STANDARD_LIBRARY.md#fast-paths-and-their-tests).
+
+### Slice write limits
+
+`WritesOnly(items, i)` allows zero or more writes to position `i`.
+`WritesOnly(items, i, j)` allows either entry position, including when
+they coincide. Both forms constrain **every write**. Saving an unrelated
+row, overwriting it and restoring it violates the contract. Returning
+early without a write is valid. Multiple clauses must all hold.
+
+```hue
+fn set<T: Copy>(items: &mut [T], i: usize, value: T)
+    req: [i < items.len()]
+    ens: [WritesOnly(items, i)]
+{
+    items[i] = value;
+}
+
+fn update<T: Copy>(items: &mut [T], keep: usize, i: usize, value: T)
+    req: [keep < i, i < items.len()]
+    ens: [WritesOnly(items, i), CopiedFrom(items[keep], old(items[keep]))]
+{
+    set(items, i, value);
+}
+```
+
+Weakening `keep < i` to `keep <= i` permits the update to hit the
+saved row. The last clause becomes unproven. A write limit alone makes
+no claim about the value at a listed position. Add a separate value
+guarantee when a caller needs one.
+
+* Use a standalone `ens` clause on an ordinary Hue function with a direct
+  initialized `&mut [T]` parameter and a supported Copy element. Index
+  with one or two `usize` parameters or nonnegative literals. The checker
+  proves every index in bounds at entry even for an empty body. Reassigning
+  a parameter leaves the limit at its entry value.
+* The checker follows aliases and maps subslices to backing coordinates.
+  Local storage is separate. A second mutable slice needs a full-range
+  `Disjoint` proof. Unresolved targets and possible external aliases,
+  including mutable statics, fail conservatively. Recheck the store or
+  forwarded call at `HUE-M009` and the related declaration. A missing
+  entry bound reports `HUE-M001`.
+* Only independently verified effects can narrow a direct call. A helper
+  with an imprecise summary may need its own clause. Conditional guarantees,
+  raw and foreign interfaces, and arbitrary proof expressions cannot narrow
+  writes this way. There is no runtime tracking or added access permission.
+  See [write footprints](WRITE_FRAMES.md) and [regressions](../tests/slice_writes.rs).
 
 ## Trait models
 
@@ -259,6 +306,7 @@ Use a block expression in clause lists, such as `ens: [{ let before = old((*view
 | `SamePlace(p, q)` | Safe references to the same live, sized, typed place with the same exact projection |
 | `SameInstance(p, q)` | Same place and both references still identify the current object there |
 | `CopiedFrom(value, old(items[i]))` | Same typed Copy value as one [entry element](#slice-element-snapshots) |
+| `WritesOnly(items, i)`, `WritesOnly(items, i, j)` | [Only the named entry positions may be written](#slice-write-limits) |
 | `Disjoint(p, n, q, m)` | The two typed prefixes do not overlap |
 | `Disjoint(p, i, n, q, j, m)` | The two element ranges starting at `i` and `j` do not overlap |
 

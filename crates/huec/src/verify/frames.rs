@@ -12,6 +12,18 @@ impl Checker<'_> {
         span: Span,
         callee: Option<Span>,
     ) -> Checked<()> {
+        self.record_write_at(state, place, span, callee, None)
+    }
+
+    pub(super) fn record_write_at(
+        &mut self,
+        state: &mut State,
+        place: &Place,
+        span: Span,
+        callee: Option<Span>,
+        index: Option<&Number>,
+    ) -> Checked<()> {
+        self.check_slice_write(state, Some(place), index, span, callee)?;
         state.invalidate_written_text(place, span);
         if let Some(definition) = state.statics.definition(place.root) {
             return self.record_static(state, definition, true, span, callee);
@@ -52,6 +64,7 @@ impl Checker<'_> {
         reason: &str,
         callee: Option<Span>,
     ) -> Checked<()> {
+        self.check_slice_write(state, None, None, span, callee)?;
         state.invalidate_opaque_text(span);
         state
             .reads

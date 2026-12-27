@@ -73,7 +73,8 @@ pub fn clone_into_i32x3(source: [i32; 3], destination: &mut [i32]) -> bool
 pub fn copy_at<T: Copy>(items: &mut [T], from: usize, to: usize)
     req: [from < items.len(), to < items.len()]
     ens: [CopiedFrom(items[to], old(items[from])),
-          CopiedFrom(items[from], old(items[from]))]
+          CopiedFrom(items[from], old(items[from])),
+          WritesOnly(items, to)]
 {
     let value = items[from];
     items[to] = value;

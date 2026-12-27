@@ -97,7 +97,53 @@ impl Checker<'_> {
     }
 }
 
+impl ReadIndex {
+    fn coordinate(&self) -> Number {
+        match self {
+            Self::Exact(n) => Number::exact(*n),
+            Self::Symbol(s) => Number {
+                min: 0,
+                max: u64::MAX as i128,
+                symbol: Some(s.clone()),
+            },
+        }
+    }
+}
+
 impl State {
+    fn separate_index(&self, read: &ReadIndex, written: &Number) -> bool {
+        let saved = read.coordinate();
+        compare_numbers(
+            self,
+            BinOp::Eq,
+            self.narrowed(&saved),
+            self.narrowed(written),
+        ) == Some(Some(false))
+    }
+
+    // Preserve only sampled cells on the very same backing that the
+    // projected call effect provably misses. Never infer inequality from
+    // different symbols, even when both parameters have known bounds.
+    pub(super) fn unaffected_cells(&self, place: &Place, index: Option<&Number>) -> Vec<SliceRead> {
+        let [selector] = place.selectors.as_slice() else {
+            return Vec::new();
+        };
+        if !self.roots[place.root].track_elements {
+            return Vec::new();
+        }
+        let projected = Number {
+            min: selector.first as i128,
+            max: selector.last as i128,
+            symbol: None,
+        };
+        let written = index.unwrap_or(&projected);
+        self.reads
+            .iter()
+            .filter(|s| s.array == place.root && self.separate_index(&s.index, written))
+            .cloned()
+            .collect()
+    }
+
     fn known_element(&self, array: usize, index: &ReadIndex) -> Option<&Value> {
         let sample = self
             .reads
@@ -177,10 +223,8 @@ impl State {
                 let Contents::Live(current) = &self.roots[s.value].contents else {
                     return false;
                 };
-                matches!(
-                    (&s.index, index),
-                    (ReadIndex::Exact(_), ReadIndex::Exact(_))
-                ) || same_value(self, ty, current, value) == Some(true)
+                self.separate_index(&s.index, &index.coordinate())
+                    || same_value(self, ty, current, value) == Some(true)
                     || matches_entry(&s.index, value) && matches_entry(index, current)
             })
             .cloned()
