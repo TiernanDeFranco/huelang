@@ -14,6 +14,8 @@ use std::{
 mod assert_tests;
 #[path = "driver/audit.rs"]
 mod audit;
+#[path = "driver/audit_policy.rs"]
+mod audit_policy;
 #[path = "driver/build.rs"]
 mod build;
 #[path = "driver/huelib_cli.rs"]
@@ -82,6 +84,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --no-storage-elision         Keep eligible local addresses in native IR for comparison
   --assume-allocation-success  Verify allocation's normal path under this build assumption
   --audit                      Emit a verification trust and assumption audit (verify only)
+  --audit-baseline FILE        Reject new or changed trust and expanded dependencies
   --deny-trust                 Reject verify when the audit finds conditional trust
 
 Optional developer tools are separate from the compiler. From a source checkout:
@@ -193,6 +196,7 @@ fn run() -> Result<bool, String> {
     let mut events = false;
     let mut memory = false;
     let mut audit = false;
+    let mut audit_baseline = None;
     let mut deny_trust = false;
     let mut test_docs = false;
     let mut proof_cache = None;
@@ -244,6 +248,15 @@ fn run() -> Result<bool, String> {
             Some("--timings") => timings = true,
             Some("--memory") => memory = true,
             Some("--audit") => audit = true,
+            Some("--audit-baseline") => {
+                if audit_baseline.is_some() {
+                    return Err("choose one --audit-baseline FILE".into());
+                }
+                audit_baseline = Some(PathBuf::from(
+                    args.next().ok_or("--audit-baseline needs a JSON file")?,
+                ));
+                audit = true;
+            }
             Some("--deny-trust") => deny_trust = true,
             Some("--test") => test_docs = true,
             Some("--proof-cache") => {
@@ -425,6 +438,9 @@ fn run() -> Result<bool, String> {
     if native.firmware.is_some() && (command != "build" || native.output.is_none()) {
         return Err("--firmware requires build with an explicit --out path".into());
     }
+    if events && (audit || deny_trust) {
+        return Err("use verify --json for audit policies instead of --events".into());
+    }
     if events
         && (!matches!(command, "check" | "verify")
             || json
@@ -476,6 +492,7 @@ fn run() -> Result<bool, String> {
     if deny_trust && command != "verify" {
         return Err("--deny-trust requires verify".into());
     }
+    audit |= deny_trust;
     if test_docs && command != "doc" {
         return Err("--test requires doc".into());
     }
@@ -609,6 +626,7 @@ fn run() -> Result<bool, String> {
         events,
         memory,
         audit,
+        audit_baseline,
         deny_trust,
         test_docs,
         proof_budget,
@@ -949,6 +967,7 @@ struct TargetCommand<'a> {
     events: bool,
     memory: bool,
     audit: bool,
+    audit_baseline: Option<PathBuf>,
     deny_trust: bool,
     test_docs: bool,
     proof_budget: Option<usize>,
@@ -1040,6 +1059,7 @@ fn run_target(
         events,
         memory,
         audit,
+        ref audit_baseline,
         deny_trust,
         test_docs,
         proof_budget,
@@ -1305,6 +1325,12 @@ fn run_target(
     } else {
         (None, None)
     };
+    if let (Some(path), Some(manifest)) = (audit_baseline, audit_output.as_mut())
+        && result.diagnostics.is_empty()
+        && let Some(diagnostic) = audit_policy::enforce(&result, manifest, path)
+    {
+        result.diagnostics.push(diagnostic);
+    }
     if deny_trust && let Some(span) = first_audit_site {
         result.diagnostics.push(hue::diag::Diagnostic::error(
             "HUE-V015",

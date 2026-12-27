@@ -352,6 +352,11 @@ struct Import {
 }
 
 impl Project {
+    /// Effective firmware recipe after resolving manifest and CLI settings.
+    pub fn firmware_target(&self) -> Option<crate::target::FirmwareTarget> {
+        self.firmware
+    }
+
     pub(crate) fn allocator_mode(
         &self,
         module: usize,

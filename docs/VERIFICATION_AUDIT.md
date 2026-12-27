@@ -52,6 +52,31 @@ make additions visible in a diff. `--deny-trust` covers the categories currently
 implemented by the audit. Unsupported categories remain explicit in the
 manifest so a policy cannot silently assume broader coverage.
 
+## Review a change in CI
+
+Save the UTF-8 output of a successful `hue verify PROJECT --audit --json`.
+Use a reviewed file from the base revision as the input to
+`hue verify PROJECT --audit-baseline reviewed.json --json`. Both the full
+response and the nested audit object work. The baseline supplies no facts
+to the checker. It can only make CI stricter.
+
+* `HUE-V016` lists new sites, changed declarations or premises, and new
+  transitive site IDs per function under `audit.policy.changes`. A new call
+  to a wrapper can make a previously independent function conditional even
+  when the foreign interface is unchanged. Removing a dependency is allowed.
+* `HUE-V017` rejects missing or malformed files, inconsistent inventories,
+  duplicate IDs, missing dependency references, unsuccessful baselines and
+  mismatched targets, schemas or supported categories. Review changes in
+  the compiler or build settings before generating a replacement.
+* `--deny-trust` and `--audit-baseline` imply `--audit`. Event streaming
+  cannot be combined with either policy. An ordinary compiler error still
+  fails the command before policy comparison.
+
+IDs include the source line and column. Moving a site can require review.
+The manifest includes Hue source text at the boundary. Protect it like the
+source tree. Review external C files, native binaries and build inputs
+separately. A matching declaration cannot attest to their contents.
+
 Audit output has no runtime instrumentation. Trusted foreign code is not
 dereferenced or executed to test a premise. Runtime checks requested by Hue
 source contracts retain their ordinary semantics and are separate from this

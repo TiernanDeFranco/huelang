@@ -1,0 +1,48 @@
+# Hue development
+
+Start with [systems status and milestones](docs/SYSTEMS.md), the
+[specification](docs/SPEC.md) and [architecture](docs/ARCHITECTURE.md).
+Check `git status --short` and preserve unrelated changes. Use a compiler
+built from this checkout with the same std sources. Set `HUE_STD_PATH` to
+an absolute std directory only when intentionally selecting a snapshot.
+
+## Verify the implementation
+
+1. Run `hue verify PROJECT --audit --json`. Inspect `diagnostics` first,
+   followed by `audit.summary`, `audit.functions` and `audit.sites`.
+   Use `--deny-trust` for projects that require independent proofs.
+   Use `--audit-baseline reviewed.json` to reject new or changed premises
+   and new dependencies. Keep the reviewed manifest separate from CI output.
+2. Read the failing span, `required`, `known`, `related` and any analysis
+   limit. A concrete `VIOLATION` calls for a reproducer. `UNPROVEN` can
+   mean missing facts. Even `contradiction: true` in an abstract state
+   may lack a concrete path. Recheck edits with `--clean` and compare
+   with `--cache-explain` on a warm verification.
+3. Prove the narrowest useful fact. Use an ordinary guard for recoverable
+   input, `req` for caller obligations, `ens` for guarantees and `#assert`
+   for an erased local proof. Use a pure [contract or checked proof](docs/CONTRACTS.md)
+   for repeated reasoning. Restore [record invariants](docs/RECORD_INVARIANTS.md)
+   before exposing a partially updated value. `#check` deliberately adds
+   a terminating guard where the input is unknown.
+4. Preserve failing tests, including false helper and edited-cache probes.
+   Never add trust or assume allocation success merely to pass a check.
+   For a reviewed foreign implementation document its reason, exact effects,
+   failure cases and caller requirements. Follow conditional dependencies
+   through the [audit](docs/VERIFICATION_AUDIT.md). Test supported scalar
+   postconditions with `hue build PROJECT --instrument-trust --json`.
+   Never use an arbitrary pointer dereference to test validity.
+5. Inspect `hue ir PROJECT --cranelift --release` for retained guards,
+   allocations and calls. Exercise C and Cranelift with equivalent inputs.
+   Report checking, emission, linking and execution separately per target.
+
+## Compiler changes
+
+Use `cargo fmt --all -- --check`, targeted `cargo test --locked --test NAME`,
+`cargo test --locked --no-fail-fast` and `cargo clippy --locked --all-targets`.
+For packaged Windows tests set `HUE_TEST_PORTABLE_CLI` to the checkout CLI
+with its native tools available, and run the relevant suite with
+`-- --include-ignored`. Check std examples via `hue doc std/src/lib.hue --test`.
+For grammar edits sync and test in `editors/hue` with `npm run sync` and
+`npm test`. Keep benchmark inputs and toolchain versions fixed. Record the
+tested revision, measurements, explicit assumptions and open limits in
+[systems status](docs/SYSTEMS.md). Keep commits scoped to tested changes.

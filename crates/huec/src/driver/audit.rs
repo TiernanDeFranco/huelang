@@ -104,6 +104,14 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
                 by_function[owner].push(id.clone());
             }
             entry["id"] = Value::String(id);
+            if let Some(text) = result
+                .sources
+                .files
+                .get(span.file)
+                .and_then(|file| file.text.get(span.start..span.end))
+            {
+                entry["source"] = Value::String(text.replace("\r\n", "\n"));
+            }
             sites.push(entry);
         };
 
@@ -128,6 +136,7 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             && let Some(trust) = foreign.trust
         {
             let span = foreign.trust_span.unwrap_or(function.signature.declaration);
+            let declaration = result.project.functions[id].span;
             add_site(
                 stable_id("foreign-contract", span),
                 &[id],
@@ -142,6 +151,10 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
                     "trust_location": foreign.trust_span.map(location),
                     "reason": "foreign implementation is outside Hue's proof model",
                     "premise": trust,
+                    "interface": function.signature.ffi,
+                    "declaration": result.sources.files.get(declaration.file)
+                        .and_then(|file| file.text.get(declaration.start..declaration.end))
+                        .map(|text| text.replace("\r\n", "\n")),
                     "postconditions": function.signature.ensures.iter().filter_map(|expr| {
                         let span = expr.span;
                         result.sources.files.get(span.file)?.text.get(span.start..span.end)
@@ -489,6 +502,16 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
     };
     let manifest = json!({
         "schema": "hue.verification-audit.v1",
+        "target": {
+            "environment": match result.project.target {
+                hue::resolve::TargetKind::Hosted => "hosted",
+                hue::resolve::TargetKind::Freestanding => "freestanding",
+            },
+            "source_os": result.project.source_os.name(),
+            "abi": result.project.c_abi,
+            "firmware": result.project.firmware_target().map(|target| target.name()),
+            "ape": result.project.ape,
+        },
         "status": status,
         "summary": {
             "functions": function_entries.len(),

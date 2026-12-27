@@ -49,6 +49,120 @@ impl Drop for Fixture {
     }
 }
 
+const TRUST: &str = "trusted ffi fn pick() -> u32
+    ens: [result < 4]
+    effects: [];
+fn indirect() -> u32 { pick() }
+fn main() -> i32 { 0 }";
+
+#[test]
+fn audit_baseline_tracks_premises_and_new_callers_even_without_new_sites() {
+    let fixture = Fixture::new(TRUST);
+    let file = fixture.root.join("reviewed.json");
+    let args = ["--audit-baseline", file.to_str().unwrap(), "--json"];
+    let (ok, reviewed) = fixture.run(&["--audit", "--json"]);
+    assert!(ok, "{reviewed:#}");
+    let original = &reviewed["audit"];
+    let foreign = original["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "foreign_contract")
+        .unwrap();
+    assert!(
+        foreign["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("result < 4"),
+        "{foreign:#}"
+    );
+    for document in [&reviewed, original] {
+        fs::write(&file, format!("\u{feff}{document}")).unwrap();
+        let (ok, report) = fixture.run(&args);
+        assert!(ok, "{report:#}");
+        assert_eq!(report["audit"]["policy"]["changes"], serde_json::json!([]));
+    }
+    for (source, kind) in [
+        (TRUST.replace("result < 4", "result < 3"), "changed_site"),
+        (
+            TRUST.replace("{ 0 }", "{ let n = indirect(); 0 }"),
+            "new_dependencies",
+        ),
+        (TRUST.replace("{ 0 }", "{ let n = pick(); 0 }"), "new_site"),
+    ] {
+        fs::write(&fixture.entry, &source).unwrap();
+        let (ok, report) = fixture.run(&args);
+        assert!(!ok, "{source}");
+        let audit = &report["audit"];
+        assert_eq!(audit["policy"]["diagnostic"], "HUE-V016", "{report:#}");
+        assert_eq!(audit["status"], "REJECTED");
+        let changes = audit["policy"]["changes"].as_array().unwrap();
+        assert!(changes.iter().any(|c| c["kind"] == kind), "{changes:?}");
+        if kind == "new_dependencies" {
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0]["function"], "pkg::main::main");
+            assert!(changes[0]["sites"].as_array().unwrap().len() >= 2);
+        }
+    }
+    fs::write(&fixture.entry, "fn main() -> i32 { 0 }").unwrap();
+    let (ok, report) = fixture.run(&args);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["audit"]["status"], "VERIFIED");
+}
+
+#[test]
+fn invalid_baselines_fail_closed_and_cannot_supply_proof_evidence() {
+    let fixture = Fixture::new(TRUST);
+    let file = fixture.root.join("base.json");
+    let args = ["--audit-baseline", file.to_str().unwrap(), "--json"];
+    let (ok, report) = fixture.run(&["--audit", "--json"]);
+    assert!(ok);
+    let original = &report["audit"];
+    for (field, value) in [
+        ("/target/source_os", "unknown"),
+        ("/schema", "unknown"),
+        ("/functions/0/transitive_sites/0", "unknown"),
+        ("/summary/functions", "corrupt"),
+        ("/status", "REJECTED"),
+    ] {
+        let mut corrupt = original.clone();
+        *corrupt.pointer_mut(field).unwrap() = value.into();
+        fs::write(&file, corrupt.to_string()).unwrap();
+        let (ok, report) = fixture.run(&args);
+        assert!(!ok, "{field}");
+        assert_eq!(
+            report["audit"]["policy"]["diagnostic"], "HUE-V017",
+            "{report:#}"
+        );
+    }
+    fs::write(&file, "{").unwrap();
+    let (ok, report) = fixture.run(&args);
+    assert!(!ok);
+    assert_eq!(report["audit"]["policy"]["diagnostic"], "HUE-V017");
+    fs::write(&file, original.to_string()).unwrap();
+    fs::write(&fixture.entry, "fn main() { #assert[false]; }").unwrap();
+    let (ok, report) = fixture.run(&args);
+    assert!(!ok);
+    assert_eq!(report["audit"]["status"], "REJECTED");
+    assert!(report["audit"]["policy"]["changes"].is_null());
+}
+
+#[test]
+fn event_stream_cannot_skip_a_requested_policy() {
+    let fixture = Fixture::new(TRUST);
+    let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+        .arg("verify")
+        .arg(&fixture.entry)
+        .args(["--events", "--deny-trust"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("audit"));
+    let (ok, report) = fixture.run(&["--deny-trust", "--json"]);
+    assert!(!ok);
+    assert_eq!(report["audit"]["policy"]["diagnostic"], "HUE-V015");
+}
+
 #[test]
 fn runtime_guards_and_proved_conditions_are_separate_from_trust() {
     let fixture = Fixture::new(
