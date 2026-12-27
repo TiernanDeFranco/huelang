@@ -401,6 +401,45 @@ runtime median includes process startup for five launches. Sampled memory
 is a lower bound. Cold verification changed direction across run orders.
 The variation prevents a conclusion about general compiler speed.
 
+## Entry key write limits
+
+Windows x64, `0957921`. The [element comparison](frame-cost.windows-x64.json)
+held the executable statements and requirements fixed. For the sparse
+store it erased the three method postcondition lists and nine local
+assertions. Both controls still verify. Cranelift IR and each backend's
+PE code section matched exactly within each profile.
+
+| Store profile | C bytes | Cranelift bytes |
+| --- | ---: | ---: |
+| Dev | 10,374 | 9,286 |
+| Release | 5,350 | 8,534 |
+
+All 56 builds in the comparison ran successfully. The sparse store
+with contracts took a median 52.29 ms to verify from scratch and
+0.176 ms with 12 warm hits. Its control took 21.06 and 0.118 ms.
+The method split since `a3a6ad3` is a separate change. The combined
+store's release code grew 48 bytes in C and 80 in Cranelift. The
+key wrapper calls the new method. The indexed method contains one
+branch for the last-row case, two calls to branch-free swap removals
+and no traps in either Cranelift profile. The [fixed-array comparison](frame-read.windows-x64.json)
+again found identical code for proven, trusted and unchecked reads.
+Only the explicit guard added a branch and trap in the Cranelift reader.
+
+The [compiler comparison](frame-summary.json) kept the same pinned std
+and allocation premise. All 304 cold entries missed and all 304 measured
+warm entries hit on every pass.
+
+| Compiler | Clean AB / BA ms | Warm AB / BA ms | Sampled checker peak MiB | Dev cold / warm build ms | Startup and run cold / warm ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `a3a6ad3` | 45.10 / 46.69 | 0.579 / 0.491 | 37.10–38.51 | 198.28 / 164.05 | 93.84 / 70.18 |
+| `0957921` | 44.91 / 52.47 | 0.717 / 0.674 | 37.68–38.36 | 146.37 / 124.37 | 58.85 / 82.56 |
+
+Warm verification took longer in both orders in this sample. Cold
+verification changed direction. Build timings are single observations.
+Sampled memory gives a lower bound. All 20 launches of the 54,784-byte
+Cranelift executable succeeded. Each build produced a 458-byte object.
+Process startup is included, so these times cannot isolate removal cost.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation

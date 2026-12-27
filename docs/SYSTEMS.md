@@ -18,6 +18,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Component store | `20f7d78` | [Swap removal](../examples/component_store/) and invalid mappings for a two-entity model with one tracked sparse entry. No quantified sparse-map theorem. |
 | B · Paired columns | `ee502ea` | [Two initialized buffers](../examples/paired_store/), independent write limits, conditional last-row copies and a verified remap of one sparse coordinate. |
 | B · Generational lookup | `a3a6ad3` | [Sparse store](../examples/sparse_store/) with eight sparse entries, four live rows, checked matching in both directions and swap removal. [Model and fault tests](STANDARD_LIBRARY.md#fast-paths-and-their-tests). |
+| B · Sparse removal | `0957921` | [Entry key fields](CONTRACTS.md#entry-fields-as-slot-indices) restrict sparse writes. Preserve an unrelated row, component and inverse slot across removal. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | Storage | `b441d70` | Prove handle ranges in arena, pool and scratch storage. On the manual storage example, five release Cranelift bodies had 9 fewer conditional branches combined. Generation and occupancy checks remain. |
 | D · Hosted CLI | `85ca882` | [Manifest parsing and reporting](../examples/systems_cli/) exercised on both backends including invalid and oversize files. |
@@ -41,6 +42,33 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Removing a row by index · 2026-12-27
+
+* `0957921` adds checked projections of Copy integer records at entry,
+  write limits on slots selected by those projections and conditional
+  transfer of the repaired cell. The generic `remove_at` proves 102
+  obligations. The public key wrapper proves 45. The [separate caller](../tests/fixtures/std_stress_sparse_survival.hue)
+  proves 68, including the surviving row after a branch. [Tests](../tests/entry_fields.rs)
+  reject nine changes at the caller's failing assertions. Separate probes
+  exercise offset views, incorrect field, owner, result, uninitialized
+  position and stale proofs after weakening a method.
+* All 60 combinations of length, victim, watched key and control flow
+  execute per run. Of these, 28 remove a row and 32 skip it. Hiding
+  another key on the last eligible case gives exit 23. The native
+  stress suite passed on Windows x86-64 with 48 regular builds and
+  nine control and fault pairs per release backend. The store and
+  survival driver also passed in both Windows profiles on both
+  backends and under Ubuntu 24.04 on WSL with Zig C. Linux dev and
+  release sizes were 40,896 / 23,040 bytes for the store and 36,248 /
+  25,296 for the driver. The Linux reuse and survival faults returned
+  22 and 23. No Linux Cranelift or macOS run here.
+* The [code comparison](../benchmarks/systems/REPORT.md#entry-key-write-limits)
+  separates erasing proofs from changing the method boundary. Neither
+  program relies on trust, unchecked reads or explicit terminating checks.
+  Full and opt-in tests overlapped a subsequent edit to the DEFLATE
+  fixture. The intermediate fixture exceeded its state budget. Use the
+  integrated rerun for suite totals.
 
 ### Generational sparse storage · 2026-12-27
 
@@ -392,7 +420,8 @@ a call and a module separately. Obligations inherit the function's status.
 | examples/generic_buffer | 5 | 0 | 0 | 34 | 0 |
 | examples/inline_buffer | 7 | 0 | 0 | 146 | 0 |
 | examples/paired_store | 6 | 0 | 0 | 151 | 0 |
-| examples/sparse_store | 7 | 0 | 0 | 238 | 0 |
+| examples/sparse_store | 8 | 0 | 0 | 329 | 0 |
+| std_stress_sparse_survival.hue with sparse_store modules | 10 | 0 | 0 | 342 | 0 |
 | examples/record_invariants | 4 | 0 | 0 | 15 | 0 |
 | examples/component_store | 3 | 0 | 0 | 50 | 0 |
 | examples/manual_storage | 21 | 0 | 0 | 173 | 0 |
@@ -408,7 +437,7 @@ a call and a module separately. Obligations inherit the function's status.
 | tests/fixtures/std_stress_ffi.hue | 7 | 6 | 5 | 20 | 70 |
 | benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
-All eighteen audits passed `--deny-unchecked` and baseline replay, with
+All nineteen audits passed `--deny-unchecked` and baseline replay, with
 zero inactive trust sites, unchecked reads, missing contracts and explicit
 terminating checks. The std sites comprise 74 foreign contracts, 16 C sources
 and 11 trusted C sites. Ordinary error branches are outside that count. None
@@ -423,8 +452,8 @@ premises and failing checks live in regression fixtures.
    traceable to the premises they use. The current graph is per function.
 2. Extend the [sparse store](../examples/sparse_store/) from local
    lookup and repair proofs to a checked relationship for every live
-   row. Prove an unrelated key survives removal and that flagged slots
-   cannot be reused with a stale generation. Preserve independent array
+   row. Prove fresh generation issuance and prevent stale handle reuse
+   after each insertion and removal. Preserve independent array
    coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
    Current induction forgets element facts for the entire backing array.
