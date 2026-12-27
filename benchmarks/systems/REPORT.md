@@ -106,6 +106,50 @@ conditional site count or a failed comparison.
 python benchmarks/systems/range_copy/compare.py OLD_HUE.exe NEW_HUE.exe > moves.json
 ```
 
+## Element contracts
+
+Windows x86-64, 2026-12-27, checkout compiler through `005ae3f` with
+dev debug information and incremental compilation disabled. Run
+`python benchmarks/systems/element_cost.py PATH_TO_HUE.exe` with the
+packaged native tools. The [script](element_cost.py) embeds the actual
+generic helper definitions in two private copies of each stress program.
+Both variants keep the same bodies, requirements and runtime comparisons.
+Only the value postconditions differ. All four sources passed both deny
+flags. The [capture](element_cost.windows-x64.json) includes source, IR
+and PE code hashes and all verification samples.
+
+| Workload | Contract | Median clean ms | Median warm ms | Warm hits |
+| --- | --- | ---: | ---: | ---: |
+| Get, copy, swap | Bounds | 34.9038 | 0.0763 | 12/12 |
+| Get, copy, swap | Bounds + values | 42.4777 | 0.0913 | 12/12 |
+| Dense removal | Bounds | 190.6201 | 0.0420 | 6/6 |
+| Dense removal | Bounds + values | 168.5591 | 0.0497 | 6/6 |
+
+Each median uses eleven verifier phase measurements. Warm runs exclude
+the cache fill. Machine load varied and the variants ran sequentially.
+These timings describe the observed costs and do not establish a speedup.
+
+| Workload | C dev | C release | Cranelift dev | Cranelift release |
+| --- | ---: | ---: | ---: | ---: |
+| Get, copy, swap | 8,198 | 6,070 | 6,854 | 6,662 |
+| Dense removal | 5,542 | 4,278 | 5,078 | 5,062 |
+
+Entries are bytes of executable PE `.text`. All eight pairs were
+byte-identical and all sixteen executables exited zero. Cranelift IR
+matched within each pair of sources in each profile. The integer and
+padded record bodies for all four helpers had no conditional branch,
+trap, call or allocation. Unconditional jumps remain. These observations
+apply to the inspected builds. They do not measure engine throughput.
+
+Changing `clone::copy_at` also changed the digest of the reviewed
+module. The `copy_within` implementation was unchanged. The
+[recheck](range_copy/recheck-005ae3f.json) confirmed the release
+`%Memmove` path, all 4,096 comparisons against the C driver, four
+conditional sites, a 5,546-byte object and an 11,776-byte executable.
+Median Hue/C ns over 12 paired samples were 5.21/3.82 at 8 bytes,
+6.88/5.25 at 64 bytes and 12.29/11.00 at 240 bytes. This separate
+workload checks the existing lowering after updating the reviewed digest.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation
