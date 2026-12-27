@@ -1,0 +1,99 @@
+# Centralized build cache
+
+Hue can share a bounded, content-addressed cache across several projects,
+checkouts and Git worktrees. Set one trusted local cache directory for your
+development shell:
+
+```powershell
+$env:HUE_CACHE_DIR = "$env:LOCALAPPDATA\Hue\cache"
+hue build --release
+hue verify --audit --cache-explain
+```
+
+```sh
+export HUE_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/hue"
+hue build --release
+hue verify --audit --cache-explain
+```
+
+Or use `hue build PROJECT --shared-cache DIR` (also supported by
+`check`, `verify`, `ir`, and other project analysis commands). Explicit
+`--proof-cache FILE` selects the old project-local proof format instead of
+the environment configuration. The two explicit cache options are mutually
+exclusive. Without either selection existing package-local caching is unchanged.
+`--clean` bypasses all shared proof and native object reads and writes.
+
+## Cached information
+
+| Layer | Current reuse unit | Storage limit |
+| --- | --- | --- |
+| Verification | Independently verified function, keyed by its typed operations, completed callee contracts, source-coordinate layout, checker build and verification settings | 16 MiB proof snapshot (or the requested `--proof-cache-budget`) |
+| Cranelift | Complete native object for the checked, specialized runtime closure, keyed by compiler build, host target, source projection, lowering and optimization settings | 128 objects / 64 MiB |
+| C (bundled Windows compiler) | Foreign or generated C translation unit, keyed by complete preprocessed input, compiler contents, target and profile | 64 objects / 32 MiB |
+
+The proof snapshot retains different fingerprints, so switching between two
+edits does not replace one with the other. An unchanged independent function
+can be reused even if a different function changes. Source locations must
+still match the resolved logical module/file ordering; unrelated project
+graphs, changes to symbol numbering or synthetic sources may prevent reuse.
+Conditional, unchecked, and rejected proofs are not persisted as independent
+proofs. The checker still applies all current policies to restored facts.
+
+The Cranelift cache is checked only after current source analysis, verification,
+specialization, and native planning succeed. It skips native object generation
+on a hit, not those gates or linking. Generated C units and their foreign
+dependencies can be reused independently. C preprocessing deliberately still
+runs so edited headers, defines and source inputs cannot silently reuse an
+old object. Small C inputs can be slower with caching because preprocessing
+and toolchain fingerprinting also cost time.
+
+Parsing, type checking, macro expansion, and portable standard-library
+snapshots retain their existing in-process caches; they are not yet persisted
+as separate shared artifacts. Generic specialization is still run as part of
+native planning. Cranelift presently caches complete objects, not individual
+specialized machine-code functions. Changing its source projection conservatively
+invalidates the whole object.
+
+## Inspect and reset
+
+```text
+hue cache stats DIR/proofs-v1.json --json
+hue verify PROJECT --shared-cache DIR --cache-explain --timings --json
+hue build PROJECT --shared-cache DIR --timings --json
+hue cache prune DIR/proofs-v1.json
+```
+
+Verification JSON reports `verification_cache.mode = "shared"` and the
+persistent hit/miss counts. Build JSON reports `native.cranelift_cache_hit`
+and `native.c_cache_hits` (with a shared cache, the latter includes generated
+C units). A Cranelift object hit reports zero lower/codegen time; the key
+lookup, verification, and relink still take time.
+
+The directory contains `proofs-v1.json`, `cranelift-objects-v1/`, and
+`c-objects/` for supported builds. Object caches evict older artifacts
+automatically. Proof publication uses an atomic snapshot replacement with
+a short exclusive lock and merges the latest retained fingerprints.
+Object publication also uses locks and same-volume staging for cache
+directories on a different disk from the project. Busy, missing, or
+corrupted shared entries cause fresh verification or code generation.
+An unrecognized proof snapshot is left untouched; remove it manually only
+after confirming it belongs to Hue, or select another cache directory.
+
+For a repeatable Windows/Linux x64 measurement using independent relocated
+project copies, run:
+
+```text
+python benchmarks/systems/shared_cache.py path/to/hue --pairs 5
+```
+
+## Trust and target boundaries
+
+Use a cache directory you control. Checksums detect corruption; they do not
+authenticate an untrusted cache writer. Do not download shared proof snapshots
+or object files from untrusted services. This is a machine-local cache, not an
+authenticated distributed cache server. Build/compiler fingerprints and
+native target identities prevent cross-platform binary reuse. macOS and Windows
+do not yet share target-independent proof artifacts across compiler builds.
+External/vendor, firmware and portable target native object caching is not
+enabled in this implementation. Native object reuse is tested on Windows
+x86-64; no macOS or Linux native execution is claimed here.

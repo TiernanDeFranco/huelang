@@ -48,20 +48,20 @@ pub(super) struct Program<'a> {
 
 /// Guards use the returned scalar and values already passed to C. No
 /// proof expression can introduce a load, call or trapping arithmetic.
-#[derive(Clone)]
+#[derive(Clone, Hash)]
 pub(super) struct TrustCheck {
     pub(super) predicate: TrustPredicate,
     pub(super) span: Span,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Hash)]
 pub(super) enum TrustPredicate {
     Compare(BinOp, TrustBound),
     And(Box<Self>, Box<Self>),
     Or(Box<Self>, Box<Self>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Hash)]
 pub(super) enum TrustBound {
     Literal(u64),
     Scalar(usize),

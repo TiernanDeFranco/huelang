@@ -44,6 +44,34 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Centralized build cache - 2026-12-27
+
+* Opt-in `--shared-cache DIR` / `HUE_CACHE_DIR` shares independently
+  verified function fingerprints and native objects between worktrees.
+  Retains multiple source variants, uses bounded atomic snapshots, and
+  preserves ordinary verification and trust gates. See [cache design](BUILD_CACHE.md).
+* Windows x64 release `inline_buffer` initial single-machine measurements:
+  cold wall 198.16 ms, warm 79.65/82.35 ms; 11/11 eligible warm proof hits,
+  verifier 7.14 ms cold vs 0.063/0.085 ms warm. Cranelift machine code
+  generation 12.47 ms cold vs zero warm. All three 10,240-byte outputs
+  executed successfully; these are illustrative rather than a controlled
+  cross-machine performance claim. A subsequent test using two separate
+  copies of the same package while the regression suite was running also
+  gave 11/11 relocated proof hits and native object hits on all three warm
+  builds (wall times 192–309 ms versus 779 ms cold, not a controlled
+  throughput benchmark). The shared snapshot held exactly 11 entries.
+* Reproducible [three-pair relocated benchmark](../benchmarks/systems/shared_cache.py):
+  median wall 133.96 to 95.20 ms, verification 7.45 to 0.095 ms,
+  machine code generation 13.07 to 0 ms; all six executables exited 0
+  and were 10,240 bytes. All three warm replicas hit 11/11 proofs.
+* Final Windows checks: 1,050 full regression passes, 112 opt-in tests
+  ignored, no failures; 35 focused passes including the two native shared
+  cache tests, old proof/cache and header tests. Fixed an unrelated APE
+  fixture timestamp collision with an atomic sequence. Formatting, diff
+  checks and Clippy completed (existing warnings).
+* No persistent parser/typed/macro state yet; the native object cache is
+  whole-object for Cranelift, per translation unit for bundled Windows C.
+
 ### Hosted wall clock and sleep — 2026-12-27
 
 * `std::os::unix_millis()` provides optional UTC milliseconds since 1970,

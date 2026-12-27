@@ -93,6 +93,8 @@ Without a manifest, pass an entry file or a directory with a conventional entry.
 
 ## Builds and caches
 
+Use `--shared-cache DIR` or `HUE_CACHE_DIR` to share function proofs and supported native objects across projects and worktrees. See [centralized build cache](BUILD_CACHE.md) for isolation, limits, and cache hit reporting.
+
 Native executables built by `hue build` and `hue run` go in the project root's `.output/dev` or `.output/release`. `target/hue` still holds libraries, firmware, portable bundles, and build caches. Set `target_dir` at the project root to put all of them under a custom directory instead. Each selected package has its own proof snapshot in that shared cache directory. `--clean` bypasses persisted proofs and foreign C object reuse. A source or contract edit invalidates affected proofs, including those for dependent calls.
 
 An executable gets its package name as its filename and the platform executable suffix. A library build emits `libNAME.a` with its native `ffi export` definitions. A native consumer links the archive and any native libraries the archive calls. Ordinary Hue `pub` declarations cross package boundaries as checked source and are specialized when a consumer builds. A source-only library can produce an empty native archive.

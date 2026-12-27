@@ -2,6 +2,7 @@ use std::{
     env, fs,
     path::PathBuf,
     process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
 };
 
@@ -12,8 +13,11 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(source: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let root = env::temp_dir().join(format!("hue-ape-{}-{stamp}", std::process::id()));
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root =
+            env::temp_dir().join(format!("hue-ape-{}-{stamp}-{sequence}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::write(root.join("hue.toml"), MANIFEST).unwrap();
         fs::write(root.join("main.hue"), source).unwrap();

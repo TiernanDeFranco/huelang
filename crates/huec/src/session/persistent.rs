@@ -26,7 +26,7 @@ pub const DEFAULT_PROOF_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const LOCK_MARKER: &[u8] = b"Hue proof cache lock v1\n";
 const SNAPSHOT_PREFIX: &[u8] = b"{\"schema\":\"hue-proof-cache-v2\",";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 struct Entry {
     fingerprint: String,
     proof: StoredProof,
@@ -78,11 +78,14 @@ pub(super) struct DiskCache {
     pub stats: PersistentCacheStats,
     lock: Option<CacheLock>,
     changed: bool,
+    shared: bool,
+    shared_ready: bool,
+    shared_entries: BTreeMap<usize, Entry>,
 }
 
 impl DiskCache {
     pub fn available(&self) -> bool {
-        self.lock.is_some() && self.entry_limit > 1
+        (self.lock.is_some() || self.shared_ready) && self.entry_limit > 1
     }
 
     pub fn open_with_budget(path: &Path, budget_bytes: usize) -> Self {
@@ -102,6 +105,9 @@ impl DiskCache {
             },
             lock: None,
             changed: false,
+            shared: false,
+            shared_ready: false,
+            shared_entries: BTreeMap::new(),
         };
         let result = CachePaths::for_snapshot(path).and_then(|paths| paths.lock(path, true));
         let lock = match result {
@@ -152,6 +158,25 @@ impl DiskCache {
         cache
     }
 
+    /// A shared cache retains distinct fingerprints across projects and edits.
+    /// The full fingerprint is always checked, even on a truncated-key collision.
+    pub fn open_shared(path: &Path, budget: usize) -> Self {
+        let mut disk = Self::open_with_budget(path, budget);
+        disk.shared = true;
+        // Shared workers need not hold a single lock during verification.
+        // Reopen the latest snapshot and merge at publication instead.
+        disk.shared_ready = disk.lock.take().is_some();
+        disk
+    }
+
+    fn key(&self, id: usize, fingerprint: &str) -> usize {
+        if self.shared {
+            u64::from_str_radix(&fingerprint[..16], 16).expect("hex fingerprint") as usize
+        } else {
+            id
+        }
+    }
+
     pub fn lookup(
         &mut self,
         id: usize,
@@ -160,7 +185,7 @@ impl DiskCache {
         sources: &Sources,
         can_infer: bool,
     ) -> Result<FunctionProof, &'static str> {
-        let proof = match self.previous.get(&id) {
+        let proof = match self.previous.get(&self.key(id, fingerprint)) {
             Some(entry) if entry.fingerprint != fingerprint => Err("persistent_key_changed"),
             Some(entry) => entry
                 .proof
@@ -184,13 +209,19 @@ impl DiskCache {
         report: &Report,
         requirements: &[LiftedRequirement],
     ) {
-        if self.lock.is_none() {
+        if self.lock.is_none() && !self.shared_ready {
             return;
         }
         let Some(proof) = StoredProof::encode(function, report, requirements) else {
             return;
         };
-        self.append_entry(id, Entry { fingerprint, proof });
+        let key = self.key(id, &fingerprint);
+        let entry = Entry { fingerprint, proof };
+        if self.shared {
+            self.shared_entries.insert(key, entry);
+        } else {
+            self.append_entry(key, entry);
+        }
     }
 
     fn append_entry(&mut self, id: usize, entry: Entry) {
@@ -217,6 +248,63 @@ impl DiskCache {
     }
 
     pub fn finish(mut self) -> PersistentCacheStats {
+        if self.shared_ready {
+            let latest = CachePaths::for_snapshot(&self.path)
+                .and_then(|paths| paths.lock(&self.path, true))
+                .and_then(|lock| {
+                    let (inventory, file) = read_snapshot(&self.path)?;
+                    if !matches!(inventory.status, "missing" | "loaded" | "verifier_changed") {
+                        return Err(io::Error::other("unrecognized shared proof cache"));
+                    }
+                    lock.clear_staging()?;
+                    Ok((lock, inventory, file))
+                });
+            let Ok((lock, inventory, file)) = latest else {
+                self.stats.write_failed = true;
+                return self.stats;
+            };
+            self.lock = Some(lock);
+            self.stats.bytes_after = inventory.bytes;
+            self.stats.retained = inventory.entries;
+            self.changed = inventory.status == "verifier_changed";
+            self.previous = if inventory.status == "loaded" {
+                file.expect("loaded snapshot").entries
+            } else {
+                BTreeMap::new()
+            };
+
+            // Prefer proofs used in this run; retain older variants with remaining space.
+            // Account for complete JSON keys and values before serializing the snapshot.
+            let mut used = 1usize;
+            let mut selected = BTreeMap::new();
+            for (key, entry) in std::mem::take(&mut self.shared_entries).into_iter().chain(
+                self.previous.iter().map(|(key, entry)| {
+                    (
+                        *key,
+                        Entry {
+                            fingerprint: entry.fingerprint.clone(),
+                            proof: entry.proof.clone(),
+                        },
+                    )
+                }),
+            ) {
+                if selected.contains_key(&key) {
+                    continue;
+                }
+                let size = serde_json::to_vec(&entry)
+                    .map_or(usize::MAX, |v| v.len())
+                    .saturating_add(key.to_string().len() + 4);
+                if size > self.entry_limit.saturating_sub(used) {
+                    self.stats.skipped_for_budget += 1;
+                    continue;
+                }
+                used += size;
+                selected.insert(key, entry);
+            }
+            for (key, entry) in selected {
+                self.append_entry(key, entry);
+            }
+        }
         let Some(lock) = &self.lock else {
             return self.stats;
         };
@@ -537,7 +625,16 @@ pub(super) fn fingerprint(
     }
     scratch.0.clear();
     let module = &project.modules[project.functions[function.id].module];
-    (module.path.as_os_str(), can_infer, function).hash(scratch);
+    if configuration.1 {
+        (
+            project.qualified_module(project.functions[function.id].module),
+            can_infer,
+            function,
+        )
+            .hash(scratch);
+    } else {
+        (module.path.as_os_str(), can_infer, function).hash(scratch);
+    }
     for &id in &function.callees {
         let summary = summaries
             .get(id)
@@ -549,14 +646,24 @@ pub(super) fn fingerprint(
         // contract locations because these can appear in diagnostics.
         signature.span = Span::default();
         let module = &project.modules[project.functions[id].module];
-        (id, module.path.as_os_str(), summary, &signature).hash(scratch);
+        if configuration.1 {
+            (
+                id,
+                project.qualified_module(project.functions[id].module),
+                summary,
+                &signature,
+            )
+                .hash(scratch);
+        } else {
+            (id, module.path.as_os_str(), summary, &signature).hash(scratch);
+        }
     }
     let mut hash = configuration.0.clone();
     hash.update(&scratch.0);
     Some(format!("{:x}", hash.finalize()))
 }
 
-pub(super) struct FingerprintConfiguration(Sha256);
+pub(super) struct FingerprintConfiguration(Sha256, bool);
 
 impl FingerprintConfiguration {
     pub fn new(
@@ -568,7 +675,42 @@ impl FingerprintConfiguration {
         let mut hash = Sha256::new();
         hash.update(framed.len().to_le_bytes());
         hash.update(framed.as_bytes());
-        Self(hash)
+        Self(hash, false)
+    }
+
+    /// Preserve coordinate identities in serialized proofs. The resolved module
+    /// order and file numbers must match; unfamiliar (e.g. expanded) sources
+    /// are conservatively keyed by their complete contents and paths.
+    pub fn shared(mut self, project: &Project, sources: &Sources) -> Self {
+        let mut layout = FingerprintBytes::default();
+        let mut mapped = std::collections::BTreeSet::new();
+        for (id, module) in project.modules.iter().enumerate() {
+            (
+                id,
+                module.file,
+                project.qualified_module(id),
+                project.is_std_module(id),
+            )
+                .hash(&mut layout);
+            if sources
+                .files
+                .get(module.file)
+                .is_some_and(|file| file.path == module.path)
+            {
+                mapped.insert(module.file);
+            }
+        }
+        for (id, file) in sources.files.iter().enumerate() {
+            (id, file.path.file_name()).hash(&mut layout);
+            if !mapped.contains(&id) {
+                (&file.path, file.text.as_str()).hash(&mut layout);
+            }
+        }
+        self.0.update(b"shared-typed-v1");
+        self.0.update(&layout.0);
+        self.0.update(format!("{:?}", project.external_target));
+        self.1 = true;
+        self
     }
 }
 
@@ -599,7 +741,7 @@ impl io::Write for CacheDigestWriter {
     }
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct StoredProof {
     proven: Vec<(String, [usize; 3])>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -762,14 +904,14 @@ fn checked_span(sources: &Sources, [file, start, end]: Coordinates) -> Option<Sp
 
 // The disk format is deliberately narrower than typed IR. Restore only the
 // shapes inference can derive, and rebuild their types and text from the IR.
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct StoredRequirement {
     at: Coordinates,
     origins: Vec<Coordinates>,
     kind: StoredRequirementKind,
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 enum StoredRequirementKind {
     Bounds {
         base: StoredParameter,
@@ -779,7 +921,7 @@ enum StoredRequirementKind {
     ScalarUpdate,
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct StoredParameter {
     id: usize,
     at: Coordinates,
@@ -807,7 +949,7 @@ impl StoredParameter {
     }
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 enum StoredIndex {
     Parameter(StoredParameter),
     Constant { value: u64, at: Coordinates },
@@ -909,7 +1051,7 @@ fn proof_code(code: &str) -> Option<&'static str> {
     .find(|&known| known == code)
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 enum StoredReturn {
     Scalar(StoredScalar),
     Owned(StoredScalar),
@@ -953,7 +1095,7 @@ impl StoredReturn {
     }
 }
 
-#[derive(Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 enum StoredScalar {
     Int { min: String, max: String },
     Bool(bool),

@@ -54,6 +54,8 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --memory                     Report source-level storage reservations (check or verify)
   --timings                    Report phase times and verification cache counts
   --repeat N                   Check N times in one session
+  --shared-cache DIR           Share verified proofs and supported native objects across projects
+                               (or set HUE_CACHE_DIR to a trusted local directory)
   --proof-cache FILE           Reuse verified proofs from a trusted local file
   --proof-cache-budget BYTES   Set the proof snapshot budget (0..16777216)
   --cache-explain              Report each function's verification cache decision
@@ -280,6 +282,14 @@ fn run() -> Result<bool, String> {
             Some("--deny-trust") => deny_trust = true,
             Some("--deny-unchecked") => deny_unchecked = true,
             Some("--test") => test_docs = true,
+            Some("--shared-cache") => {
+                if native.shared_cache.is_some() {
+                    return Err("choose one --shared-cache DIR".into());
+                }
+                native.shared_cache = Some(PathBuf::from(
+                    args.next().ok_or("--shared-cache needs a directory")?,
+                ));
+            }
             Some("--proof-cache") => {
                 proof_cache = Some(PathBuf::from(
                     args.next().ok_or("--proof-cache needs a file path")?,
@@ -567,8 +577,22 @@ fn run() -> Result<bool, String> {
             "native output, toolchain, C flags and trust policy options require build".into(),
         );
     }
-    if proof_budget.is_some() && proof_cache.is_none() {
-        return Err("--proof-cache-budget requires --proof-cache FILE".into());
+    if native.shared_cache.is_some() && proof_cache.is_some() {
+        return Err("choose --shared-cache DIR or --proof-cache FILE".into());
+    }
+    if native.shared_cache.is_none() && proof_cache.is_none() && !matches!(command, "lex" | "parse")
+    {
+        native.shared_cache = env::var_os("HUE_CACHE_DIR")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+    }
+    if proof_budget.is_some() && proof_cache.is_none() && native.shared_cache.is_none() {
+        return Err(
+            "--proof-cache-budget requires --proof-cache FILE or --shared-cache DIR".into(),
+        );
+    }
+    if clean {
+        native.shared_cache = None;
     }
     if memory && !matches!(command, "check" | "verify") {
         return Err("--memory requires check or verify".into());
@@ -623,6 +647,7 @@ fn run() -> Result<bool, String> {
             || repeat != 1
             || settings.assume_allocation_success
             || proof_cache.is_some()
+            || native.shared_cache.is_some()
             || explain_cache
             || clean
         {
@@ -771,6 +796,9 @@ fn run() -> Result<bool, String> {
             }
             native.jobs = Some(native.jobs.unwrap_or_else(available_jobs));
         }
+        if let Some(root) = &native.shared_cache {
+            proof_cache = Some(root.join("proofs-v1.json"));
+        }
         request.validate_build(&mut native, proof_cache.as_deref())?;
         if default_output {
             create_parent(native.output.as_deref().expect("default source output"))?;
@@ -842,7 +870,12 @@ fn run() -> Result<bool, String> {
     for target in &targets {
         let mut options = native.clone();
         apply_build_defaults(&mut options, &target.build, selected_backend);
-        let mut cache = proof_cache.clone();
+        let mut cache = proof_cache.clone().or_else(|| {
+            options
+                .shared_cache
+                .as_ref()
+                .map(|root| root.join("proofs-v1.json"))
+        });
         if building {
             options.jobs = Some(options.jobs.unwrap_or(jobs));
             options.library = target.kind == hue::resolve::PackageKind::Lib;
@@ -936,6 +969,7 @@ fn run() -> Result<bool, String> {
         }
         if !clean
             && proof_cache.is_none()
+            && options.shared_cache.is_none()
             && let Some(cache) = &cache
         {
             create_parent(cache)?;
@@ -1243,13 +1277,19 @@ fn run_target(
     };
     let cache_mode = if clean {
         "clean"
+    } else if native.shared_cache.is_some() && proof_cache.is_some() {
+        "shared"
     } else if proof_cache.is_some() {
         "persistent"
     } else {
         "session"
     };
     if !clean && let Some(proof_cache) = proof_cache {
-        session.set_proof_cache_path(proof_cache);
+        if native.shared_cache.is_some() {
+            session.set_shared_proof_cache_path(proof_cache);
+        } else {
+            session.set_proof_cache_path(proof_cache);
+        }
         if let Some(bytes) = proof_budget {
             session.set_proof_cache_budget(bytes);
         }

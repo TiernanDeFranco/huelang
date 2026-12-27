@@ -149,6 +149,8 @@ Add `--allow-c-interface pkg::image::image_width` to restrict explicit trusted e
 
 ## Foreign C object cache
 
+For cross-project caching, including generated C units and complete Cranelift objects, see [centralized build cache](BUILD_CACHE.md).
+
 On Windows with the bundled toolchain, opt in with `--c-cache`. The build workspace's `.hue-native/c-objects` cache holds up to 64 entries and 32 MiB. It keys foreign objects by their exact preprocessed input, toolchain contents, target and optimization profile, and checks object integrity before reuse. Editing a source or included header invalidates objects whose preprocessed input changes. `--clean` bypasses C object reuse. Output JSON includes `native.c_units` and `native.c_cache_hits`. Small inputs may compile faster on the ordinary path because lookup runs preprocessing and checks the toolchain identity.
 
 ## Output ownership

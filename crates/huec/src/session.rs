@@ -213,6 +213,7 @@ pub struct Session {
     typed: sema::TypeCache,
     std_snapshot: Option<LibrarySnapshot>,
     proof_cache_path: Option<PathBuf>,
+    shared_proof_cache: bool,
     proof_cache_budget: Option<usize>,
     verification_jobs: Option<usize>,
     one_shot: bool,
@@ -306,6 +307,13 @@ impl Session {
     /// Use a trusted local file to persist unconditional verified proofs.
     pub fn set_proof_cache_path(&mut self, path: PathBuf) {
         self.proof_cache_path = Some(path);
+        self.shared_proof_cache = false;
+    }
+
+    /// Use a trusted shared cache snapshot instead of a project-local snapshot.
+    pub fn set_shared_proof_cache_path(&mut self, path: PathBuf) {
+        self.proof_cache_path = Some(path);
+        self.shared_proof_cache = true;
     }
 
     pub fn set_proof_cache_budget(&mut self, bytes: usize) {
@@ -719,15 +727,21 @@ impl Session {
             .as_deref()
             .filter(|_| project.statics.is_empty())
             .map(|path| {
-                DiskCache::open_with_budget(
-                    path,
-                    self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES),
-                )
+                let budget = self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES);
+                if self.shared_proof_cache {
+                    DiskCache::open_shared(path, budget)
+                } else {
+                    DiskCache::open_with_budget(path, budget)
+                }
             });
-        let fingerprint_configuration = disk
-            .as_ref()
-            .filter(|disk| disk.available())
-            .map(|_| FingerprintConfiguration::new(settings, &heap, &self.externs));
+        let fingerprint_configuration = disk.as_ref().filter(|disk| disk.available()).map(|_| {
+            let config = FingerprintConfiguration::new(settings, &heap, &self.externs);
+            if self.shared_proof_cache {
+                config.shared(project, sources)
+            } else {
+                config
+            }
+        });
         let mut fingerprint_bytes = persistent::FingerprintBytes::default();
         let mut fingerprints = disk.as_ref().map(|_| vec![None; functions.len()]);
         let mut cache_decisions = if self.explain_cache {

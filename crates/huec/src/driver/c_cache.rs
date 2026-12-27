@@ -94,11 +94,16 @@ impl ObjectCache {
         Ok(entries)
     }
 
-    pub(super) fn key(&self, preprocessed: &Path, release: bool) -> io::Result<String> {
+    pub(super) fn key(
+        &self,
+        preprocessed: &Path,
+        release: bool,
+        foreign: bool,
+    ) -> io::Result<String> {
         let mut hash = blake3::Hasher::new();
         // v3: compile into individually collectible function and data sections.
-        hash.update(b"Hue C11 object v3\0x86_64-w64-windows-gnu\0");
-        hash.update(&[u8::from(release)]);
+        hash.update(b"Hue C11 object v4\0x86_64-w64-windows-gnu\0");
+        hash.update(&[u8::from(release), u8::from(foreign)]);
         hash.update(&self.compiler);
         hash_file(preprocessed, &mut hash)?;
         Ok(hash.finalize().to_hex().to_string())
@@ -118,6 +123,7 @@ impl ObjectCache {
         if source.read_exact(&mut expected).is_ok() {
             let mut dest = File::create(output)?;
             let mut hash = blake3::Hasher::new();
+            hash.update(key.as_bytes());
             stream(&mut source, &mut hash, Some(&mut dest))?;
             if hash.finalize().as_bytes() == &expected && bytes > CHECKSUM_BYTES {
                 return Ok(true);
@@ -128,7 +134,7 @@ impl ObjectCache {
         Ok(false)
     }
 
-    pub(super) fn store(&self, key: &str, object: &Path, staging: &Path) -> io::Result<()> {
+    pub(super) fn store(&self, key: &str, object: &Path, _staging: &Path) -> io::Result<()> {
         let bytes = fs::metadata(object)?.len().saturating_add(CHECKSUM_BYTES);
         if bytes > BYTE_BUDGET {
             return Ok(());
@@ -140,13 +146,33 @@ impl ObjectCache {
         }
         self.make_room(bytes, 1)?;
         let mut hash = blake3::Hasher::new();
+        hash.update(key.as_bytes());
         hash_file(object, &mut hash)?;
-        let mut destination = File::create(staging)?;
-        destination.write_all(hash.finalize().as_bytes())?;
-        io::copy(&mut File::open(object)?, &mut destination)?;
-        destination.flush()?;
+        // Stage on the cache's own filesystem: projects and caches may be on
+        // different volumes. The cache lock protects publication and eviction.
+        let staging = self.root.join(format!(
+            "{key}.{}.{}.tmp",
+            std::process::id(),
+            SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let mut destination = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)?;
+        let result = (|| {
+            destination.write_all(hash.finalize().as_bytes())?;
+            io::copy(&mut File::open(object)?, &mut destination)?;
+            destination.sync_all()
+        })();
         drop(destination);
-        fs::rename(staging, path)?;
+        let result = result.and_then(|()| fs::rename(&staging, path));
+        if result.is_err() {
+            let _ = fs::remove_file(staging);
+        }
+        result?;
         Ok(())
     }
 
@@ -239,8 +265,8 @@ mod tests {
         let right = root.join("right.o");
         fs::write(&left, b"first object").unwrap();
         fs::write(&right, b"second object").unwrap();
-        let left_key = first.key(&left, true).unwrap();
-        let right_key = second.key(&right, true).unwrap();
+        let left_key = first.key(&left, true, true).unwrap();
+        let right_key = second.key(&right, true, true).unwrap();
 
         std::thread::scope(|scope| {
             let a = scope.spawn(|| first.store(&left_key, &left, &root.join("left.tmp")));

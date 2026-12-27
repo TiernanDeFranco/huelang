@@ -322,6 +322,7 @@ pub(super) fn emit(
         .emit()
         .map_err(|e| backend_error(program.root, e))?;
     Ok(ObjectCode {
+        cache_hit: false,
         bytes,
         ir: dump,
         lower_ms: lower.as_secs_f64() * 1000.0,

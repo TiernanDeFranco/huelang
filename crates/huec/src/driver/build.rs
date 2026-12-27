@@ -84,6 +84,7 @@ pub(super) struct Options {
     pub c_library_paths: Vec<PathBuf>,
     pub c_defines: Vec<OsString>,
     pub c_cache: bool,
+    pub shared_cache: Option<PathBuf>,
     pub deny_trusted_c: bool,
     pub allow_trusted_c: Vec<String>,
     pub allow_c_interfaces: Vec<String>,
@@ -349,6 +350,16 @@ pub(super) fn run(
                     options.optimizations,
                 )
                 .map(Generated::C),
+                (Backend::Cranelift, archive) if options.shared_cache.is_some() => {
+                    native::emit_cranelift_cached(
+                        &check,
+                        options.release,
+                        options.optimizations,
+                        archive,
+                        options.shared_cache.as_deref().unwrap(),
+                    )
+                    .map(Generated::Cranelift)
+                }
                 (Backend::Cranelift, false) => native::emit_cranelift_with_options(
                     &check,
                     options.release,
@@ -383,6 +394,7 @@ pub(super) fn run(
     let mut phases = Value::Null;
     if let Some(generated) = generated {
         let result = generated.and_then(|generated| {
+            let cranelift_cache_hit = matches!(&generated, Generated::Cranelift(plan) if plan.code.cache_hit);
             let (generated, object, optimize_ms, lower_ms, machine_codegen_ms, object_ms) = match &generated {
                 Generated::C(source) => (source, None, source.optimization_ms, 0.0, 0.0, 0.0),
                 Generated::Cranelift(plan) => (&plan.foreign, Some(plan.code.bytes.as_slice()), plan.optimization_ms, plan.code.lower_ms, plan.code.codegen_ms, plan.code.object_ms),
@@ -426,6 +438,7 @@ pub(super) fn run(
                 "shared_count_pairs_elided": generated.shared_count_pairs_elided,
                 "lower_ms": lower_ms,
                 "machine_codegen_ms": machine_codegen_ms,
+                "cranelift_cache_hit": cranelift_cache_hit,
                 "object_ms": object_ms + built.object_write_ms,
                 "object_write_ms": built.object_write_ms,
                 "c_compile_ms": built.c_compile_ms,
@@ -1335,15 +1348,30 @@ fn compile(
             &outputs,
         )?;
     }
-    let object_cache = (options.c_cache && units.iter().any(|unit| unit.foreign.is_some()))
-        .then(|| {
+    // Central native caching is supported for the bundled Windows compiler.
+    // Other targets still share eligible verification results, but compile fresh.
+    let shared_objects = cfg!(windows) && options.shared_cache.is_some() && !units.is_empty();
+    let object_cache = if shared_objects {
+        let root = options.shared_cache.as_deref().unwrap();
+        fs::create_dir_all(root)
+            .and_then(|()| {
+                c_cache::ObjectCache::open(
+                    root,
+                    Path::new(&toolchain.as_ref().expect("tools for C units").driver),
+                )
+            })
+            .ok()
+    } else if options.c_cache && units.iter().any(|unit| unit.foreign.is_some()) {
+        Some(
             c_cache::ObjectCache::open(
                 &workspace.root,
                 Path::new(&toolchain.as_ref().expect("tools for C units").driver),
             )
-        })
-        .transpose()
-        .map_err(|error| format!("cannot open the C object cache: {error}"))?;
+            .map_err(|error| format!("cannot open the C object cache: {error}"))?,
+        )
+    } else {
+        None
+    };
     let compile_unit = |(index, unit): (usize, &Unit)| {
         codegen(
             toolchain.as_ref().expect("tools for C units"),
@@ -1353,7 +1381,9 @@ fn compile(
             unit,
             options,
             &flags,
-            object_cache.as_ref(),
+            object_cache
+                .as_ref()
+                .filter(|_| shared_objects || unit.foreign.is_some()),
         )
         .map_err(|message| BuildFailure {
             message,
@@ -1390,7 +1420,10 @@ fn compile(
     };
     let c_compile_invocations = units.len() - c_cache_hits
         + if object_cache.is_some() {
-            units.iter().filter(|unit| unit.foreign.is_some()).count()
+            units
+                .iter()
+                .filter(|unit| shared_objects || unit.foreign.is_some())
+                .count()
         } else {
             0
         };
@@ -1680,7 +1713,7 @@ fn codegen(
     flags: &ForeignFlags,
     cache: Option<&c_cache::ObjectCache>,
 ) -> Result<bool, String> {
-    let input = if let (Some(cache), Some(origin)) = (cache, unit.foreign) {
+    let input = if let Some(cache) = cache {
         let path = PathBuf::from(format!("unit{index}.i"));
         let absolute = dir.join(&path);
         let mut preprocess = toolchain.command(dir);
@@ -1690,19 +1723,23 @@ fn codegen(
             .arg("-o")
             .arg(&path);
         configure_profile(&mut preprocess, options.release);
-        configure_c_flags(&mut preprocess, dir, sources, origin, options, flags);
-        invoke(preprocess, toolchain.name(), "C preprocessing")?;
-        let key = cache
-            .key(&absolute, options.release)
-            .map_err(|error| error.to_string())?;
-        let output = dir.join(object_name(index));
-        if cache
-            .restore(&key, &output)
-            .map_err(|error| error.to_string())?
-        {
-            return Ok(true);
+        if let Some(origin) = unit.foreign {
+            configure_c_flags(&mut preprocess, dir, sources, origin, options, flags);
         }
-        Some((key, path))
+        invoke(preprocess, toolchain.name(), "C preprocessing")?;
+        match cache.key(&absolute, options.release, unit.foreign.is_some()) {
+            Ok(key) => {
+                let output = dir.join(object_name(index));
+                match cache.restore(&key, &output) {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => Some((key, path)),
+                    Err(_) if options.shared_cache.is_some() => None,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Err(_) if options.shared_cache.is_some() => None,
+            Err(error) => return Err(error.to_string()),
+        }
     } else {
         None
     };
@@ -1725,9 +1762,12 @@ fn codegen(
     }
     invoke(codegen, toolchain.name(), "code generation")?;
     if let (Some(cache), Some((key, preprocessed))) = (cache, input) {
-        cache
-            .store(&key, &dir.join(object_name(index)), &dir.join(preprocessed))
-            .map_err(|error| error.to_string())?;
+        if let Err(error) =
+            cache.store(&key, &dir.join(object_name(index)), &dir.join(preprocessed))
+            && options.shared_cache.is_none()
+        {
+            return Err(error.to_string());
+        }
     }
     Ok(false)
 }

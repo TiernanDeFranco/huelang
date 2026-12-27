@@ -11,6 +11,7 @@ use std::{
 
 mod cranelift;
 mod hash_map;
+mod object_cache;
 mod optimizer;
 mod owned_string;
 mod plan;
@@ -89,6 +90,7 @@ pub struct ObjectCode {
     pub lower_ms: f64,
     pub codegen_ms: f64,
     pub object_ms: f64,
+    pub cache_hit: bool,
 }
 
 pub struct NativeObject {
@@ -570,7 +572,7 @@ pub fn emit_cranelift_with_options(
     dump_ir: bool,
     optimizations: Optimizations,
 ) -> Result<NativeObject, Diagnostic> {
-    emit_cranelift_target(check, release, dump_ir, optimizations, false)
+    emit_cranelift_target(check, release, dump_ir, optimizations, false, None)
 }
 
 /// Emit native FFI definitions of a checked source package for a static archive.
@@ -579,7 +581,18 @@ pub fn emit_cranelift_archive(
     release: bool,
     optimizations: Optimizations,
 ) -> Result<NativeObject, Diagnostic> {
-    emit_cranelift_target(check, release, false, optimizations, true)
+    emit_cranelift_target(check, release, false, optimizations, true, None)
+}
+
+/// Build with an optional trusted host-local object cache.
+pub fn emit_cranelift_cached(
+    check: &Check,
+    release: bool,
+    optimizations: Optimizations,
+    archive: bool,
+    cache: &Path,
+) -> Result<NativeObject, Diagnostic> {
+    emit_cranelift_target(check, release, false, optimizations, archive, Some(cache))
 }
 
 fn emit_cranelift_target(
@@ -588,6 +601,7 @@ fn emit_cranelift_target(
     dump_ir: bool,
     optimizations: Optimizations,
     archive: bool,
+    cache: Option<&Path>,
 ) -> Result<NativeObject, Diagnostic> {
     let start = Instant::now();
     if check.project.ape {
@@ -606,7 +620,25 @@ fn emit_cranelift_target(
     let optimization_ms = start.elapsed().as_secs_f64() * 1000.0;
     let (types, declarations, work) = prepare_c_units(&program)?;
     let foreign = finish_c_units(&program, types, declarations, work, false)?;
-    let code = cranelift::emit(&program, release, dump_ir)?;
+    let store = cache
+        .filter(|_| !dump_ir)
+        .and_then(|root| object_cache::Store::open(root).ok());
+    let key = store
+        .as_ref()
+        .map(|_| object_cache::key(&program, release, optimizations, archive));
+    let code = if let Some(code) = store
+        .as_ref()
+        .zip(key.as_ref())
+        .and_then(|(store, key)| store.restore(key))
+    {
+        code
+    } else {
+        let code = cranelift::emit(&program, release, dump_ir)?;
+        if let Some((store, key)) = store.as_ref().zip(key.as_ref()) {
+            let _ = store.store(key, &code.bytes);
+        }
+        code
+    };
     Ok(NativeObject {
         foreign,
         code,
