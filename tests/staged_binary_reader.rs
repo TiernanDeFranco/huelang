@@ -28,7 +28,7 @@ fn warm_layout_edits_recheck_the_decoder() {
 
     // Keep the macro invocation the same, but change the staged callee's body.
     // A stale expansion would retain the old minimum size of eight.
-    let too_short = SOURCE.replace("    sequence + 4\n", "    sequence + 3\n");
+    let too_short = SOURCE.replace("    sequence + 4", "    sequence + 3");
     assert_ne!(too_short, SOURCE);
     let edited = check(&mut session, &too_short);
     let cold = check(&mut Session::one_shot(), &too_short);
@@ -67,7 +67,7 @@ fn invalid_schema_and_unguarded_input_fail_for_different_reasons() {
         layout.diagnostics
     );
 
-    let no_guard = SOURCE.replace("    if bytes.len() < required { return None; }\n", "");
+    let no_guard = SOURCE.replace("if bytes.len() < required { return None; }", "");
     assert_ne!(no_guard, SOURCE);
     let input = check(&mut Session::one_shot(), &no_guard);
     assert!(

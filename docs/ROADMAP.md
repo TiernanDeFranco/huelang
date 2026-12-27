@@ -1,5 +1,8 @@
 # Feature roadmap
 
+See [systems development](SYSTEMS.md) for the working baseline, dependency
+order, acceptance tests and current evidence.
+
 ## Implemented frontend foundation
 
 - `req`, `ens`, `inv` and `#assert` for function obligations, loop invariants and local proofs. `cost` checks a resource bound; ordinary memory effects are inferred. Bracket directives cover configuration and proof obligations.
