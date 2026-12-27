@@ -44,6 +44,23 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Hosted wall clock and sleep — 2026-12-27
+
+* `std::os::unix_millis()` provides optional UTC milliseconds since 1970,
+  checks pre-epoch/overflow cases and does not promise monotonicity.
+  `sleep_millis(u32)` blocks on the host, rejects the Windows infinite sentinel
+  on every target, and returns immediately for zero. POSIX sleep resumes after
+  an interrupted call. No allocation is required by these wrappers.
+* The clock example now exercises all three APIs, and the C conversion
+  harness checks max-value overflow, FILETIME epoch boundaries, zero and
+  finite sleep, and explicit infinite-duration rejection. Windows release
+  builds execute on C and Cranelift. The three focused suites passed 21/21;
+  the clean std audit reports 227 proven functions, 86 conditional functions,
+  108 trust sites and no unchecked reads. These counts include the four
+  added trusted/wrapper functions, not independent proof of the operating
+  system. POSIX and macOS execution remain unverified.
+* Windows full locked regression: 1,047 passed, zero failed, 110 ignored.
+
 ### Hosted monotonic clock — 2026-12-27
 
 * `std::os::monotonic_nanos()` returns an optional u64 timestamp from an
