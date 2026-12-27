@@ -21,6 +21,7 @@ mod growth;
 mod hash_map;
 mod identity;
 mod induction;
+mod invariants;
 mod memory_predicates;
 mod owned_string;
 mod permissions;
@@ -1174,10 +1175,13 @@ fn raw_boundary_value(ty: &Type) -> bool {
     match ty {
         Type::Bool | Type::Char | Type::Int(_) | Type::Unit | Type::CFloat(_) => true,
         Type::Inline(inner, _) | Type::Option(inner) => raw_boundary_value(inner),
-        Type::Record(record) => record
-            .fields
-            .iter()
-            .all(|field| raw_boundary_value(&field.ty)),
+        Type::Record(record) => {
+            record.invariants.is_empty()
+                && record
+                    .fields
+                    .iter()
+                    .all(|field| raw_boundary_value(&field.ty))
+        }
         _ => false,
     }
 }
@@ -2126,6 +2130,7 @@ impl Checker<'_> {
                 },
             };
             initial.bind(id, parameter.span, Contents::Live(value));
+            invariants::entry(&mut initial, id, &parameter.ty);
         }
         for requirement in &function.signature.requires {
             if !is_read_only(requirement) || !expression_has_no_calls(requirement) {
@@ -2179,10 +2184,7 @@ impl Checker<'_> {
         {
             self.allocator = block.allocator;
             self.report.states = 1;
-            if block
-                .instructions
-                .iter()
-                .all(|instruction| self.instruction(&mut initial, instruction).is_ok())
+            if self.instructions(&mut initial, &block.instructions).is_ok()
                 && let Ok(value) = self.eval(&mut initial, result)
             {
                 self.return_value(&mut initial, function, result, value);
@@ -2227,11 +2229,7 @@ impl Checker<'_> {
                 continue;
             }
             let block = &function.blocks[id];
-            if block
-                .instructions
-                .iter()
-                .any(|instruction| self.instruction(&mut state, instruction).is_err())
-            {
+            if self.instructions(&mut state, &block.instructions).is_err() {
                 continue;
             }
             match &block.end {
@@ -3128,6 +3126,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Checked<()> {
         self.check_handle_local(state, &value, span)?;
+        self.check_record_transfer(state, &target.ty, &value, span)?;
         self.record_write(state, &place, span, None)?;
         state.forget_instances(&place);
         state.track_number(span, &mut value);
@@ -3192,7 +3191,12 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn instruction(&mut self, state: &mut State, instruction: &Instr) -> Checked<()> {
+    fn instruction_inner(
+        &mut self,
+        state: &mut State,
+        instruction: &Instr,
+        pending: &mut Vec<invariants::Pending>,
+    ) -> Checked<()> {
         let span = instruction.span;
         match &instruction.kind {
             InstrKind::Live(id, initial) => {
@@ -3252,6 +3256,7 @@ impl Checker<'_> {
                         Some((target, value)),
                     )?;
                 }
+                invariants::record_write(pending, &place, target, span);
                 self.store(state, place, target, result, span)?;
             }
             InstrKind::Destroy(expr) => {
@@ -3734,8 +3739,9 @@ impl Checker<'_> {
             }
             ExprKind::RawInit { pointer, value } => {
                 let pointer = self.pointer_value(state, pointer, at, true)?;
-                let value = self.eval(state, value)?;
-                self.initialize_place(state, &pointer, value, at, None)?;
+                let initial = self.eval(state, value)?;
+                self.check_record_transfer(state, &value.ty, &initial, at)?;
+                self.initialize_place(state, &pointer, initial, at, None)?;
                 Ok(Value::Unit)
             }
             ExprKind::RawIsNull(value) => match self.eval(state, value)? {
@@ -3875,7 +3881,9 @@ impl Checker<'_> {
                     };
                     self.require_variant(state, &discriminant, 0, &expr.ty, at)?;
                 }
-                Ok(Value::Record(values))
+                let constructed = Value::Record(values);
+                self.check_record_transfer(state, &expr.ty, &constructed, at)?;
+                Ok(constructed)
             }
             ExprKind::Array(elements) | ExprKind::HeapArray(elements) => {
                 let elements = elements
@@ -3934,6 +3942,11 @@ impl Checker<'_> {
                 raw,
                 place,
             } => {
+                if (*mutable || *raw) && invariants::protected_projection(place) {
+                    self.unsupported(state, at,
+                        "An address of an invariant field could bypass restoration. Borrow the whole record and update its fields directly.");
+                    return Err(());
+                }
                 let place_ty = &place.ty;
                 // A reborrow of the same target cannot renew a stale reference.
                 let reborrow = match &place.kind {
@@ -5208,13 +5221,15 @@ impl Checker<'_> {
                     Value::None
                 } else {
                     match payload.map(|payload| *payload) {
-                        Some(PresentPayload { value, bounds }) => {
+                        Some(PresentPayload { mut value, bounds }) => {
                             state.add_bounds(bounds);
+                            invariants::result(state, inner, &mut value, option.span);
                             Value::Some(Box::new(value))
                         }
                         None => {
                             let mut value = unknown(inner).unwrap();
                             state.track_number(option.span, &mut value);
+                            invariants::result(state, inner, &mut value, option.span);
                             Value::Some(Box::new(value))
                         }
                     }
@@ -5326,6 +5341,11 @@ impl Checker<'_> {
         } else {
             None
         };
+        // Arguments are checked together after evaluation. A later argument
+        // may have changed the storage referenced by an earlier one.
+        for ((arg, value), param) in args.iter().zip(&arguments).zip(&signature.params) {
+            self.check_record_transfer(state, &param.ty, value, arg.span)?;
+        }
         if allocation == AllocationEffect::MayAllocate {
             self.report.reached_allocating_call = true;
             if self
@@ -5746,7 +5766,7 @@ impl Checker<'_> {
                         ty: ty.clone(),
                         span,
                     };
-                    self.store(state, place, &target, value, span)?;
+                    self.store(state, place.clone(), &target, value, span)?;
                 } else {
                     for (selected_place, selected_type) in places {
                         self.havoc_writable_argument(state, &selected_place, selected_type, span)?;
@@ -5754,6 +5774,9 @@ impl Checker<'_> {
                 }
             } else {
                 self.havoc_writable_argument(state, &place, ty, span)?;
+            }
+            if footprint.is_some() {
+                invariants::after_write(state, &place, ty);
             }
         }
         if let Some(initialization) = pending {
@@ -5787,6 +5810,9 @@ impl Checker<'_> {
                 span,
                 CallFacts::AfterWrite,
             );
+        }
+        if self.verified_callees.get(id) == Some(&true) {
+            invariants::result(state, &signature.ret, &mut value, span);
         }
         self.reached_calls
             .insert((span.file, span.start, span.end, id));
@@ -6435,6 +6461,12 @@ impl Checker<'_> {
     }
 
     fn return_value(&mut self, state: &mut State, function: &Function, expr: &Expr, value: Value) {
+        if self
+            .check_record_transfer(state, &function.signature.ret, &value, expr.span)
+            .is_err()
+        {
+            return;
+        }
         if self.check_handle_local(state, &value, expr.span).is_err() {
             return;
         }

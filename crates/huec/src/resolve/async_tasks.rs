@@ -659,6 +659,7 @@ impl Generated {
         self.item(
             ItemKind::Struct(StructDecl {
                 name: name.into(),
+                invariants: Vec::new(),
                 generics: Vec::new(),
                 capacity_param: None,
                 c_layout: false,

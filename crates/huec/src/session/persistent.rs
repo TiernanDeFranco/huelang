@@ -893,7 +893,7 @@ impl StoredRequirement {
 fn proof_code(code: &str) -> Option<&'static str> {
     [
         "HUE-M001", "HUE-M003", "HUE-M006", "HUE-M007", "HUE-M008", "HUE-M009", "HUE-M020",
-        "HUE-F006", "HUE-M040", "HUE-M097", "HUE-M098", "HUE-M099", "HUE-L001",
+        "HUE-M024", "HUE-F006", "HUE-M040", "HUE-M097", "HUE-M098", "HUE-M099", "HUE-L001",
     ]
     .into_iter()
     .find(|&known| known == code)

@@ -60,6 +60,11 @@ A proof-context `for j in lo..hi { predicate }` is true when the pure predicate 
 
 ## Trust and results
 
+Record construction, transfer and mutation can also discharge
+[`HUE-M024` type obligations](RECORD_INVARIANTS.md). The normalized
+comparisons and declaration spans are part of the record fingerprint. A
+successful test or an imported foreign layout cannot supply these facts.
+
 `Session::check` is the project acceptance API. A local verifier report can contain unresolved metadata such as reached callees. Only project checking composes those callee outcomes into an acceptance decision. Parsing, lowering, macro expansion and staged evaluation are prerequisite phases. A failure in any of them rejects the project.
 
 A proof site is recorded only when its obligations have passed. An allocation-success premise is an explicit build assumption. Verification output records the direct premise sites and transitive dependencies, including across recursive groups. A report for a rejected function may still contain sites proved before rejection.

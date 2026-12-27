@@ -75,6 +75,33 @@ fn equivalent(actual: &Value, clean: &Value) {
 }
 
 #[test]
+fn changing_only_the_predicate_body_invalidates_record_obligations() {
+    let project = Fixture::new();
+    project.write(
+        "main.hue",
+        "use helper::Meter;
+        fn main() { let meter = Meter {used: 2, total: 2}; }
+        fn unrelated() -> i32 { 9 }",
+    );
+    let model = "contract Fits(a: usize, b: usize) { a <= b }
+        #invariant[Fits(used, total)]
+        pub struct Meter { pub used: usize, pub total: usize }";
+    project.write("helper.hue", model);
+    let cold = project.verify(&[]);
+    assert_eq!(cold["ok"], true, "{cold:#}");
+    let warm = project.verify(&[]);
+    assert_eq!(decision(&warm, "pkg::main::main"), "persistent_hit");
+    equivalent(&warm, &cold);
+    project.write("helper.hue", &model.replace("a <= b", "a <  b"));
+    let edited = project.verify(&[]);
+    assert_eq!(edited["ok"], false);
+    assert_eq!(edited["diagnostics"][0]["code"], "HUE-M024");
+    assert_ne!(decision(&edited, "pkg::main::main"), "persistent_hit");
+    assert_eq!(decision(&edited, "pkg::main::unrelated"), "persistent_hit");
+    equivalent(&edited, &project.verify(&["--clean"]));
+}
+
+#[test]
 fn data_stack_capacity_proofs_round_trip_and_invalidate_on_capacity_change() {
     let project = Fixture::new();
     let source = "fn main() { let mut a: [i32] = data_stack(2); a.push(1); a.push(2); #assert a.len() == a.capacity(); }\n\

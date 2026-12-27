@@ -109,6 +109,7 @@ pub struct Record {
 pub struct RecordDefinition {
     pub module: usize,
     pub name: String,
+    pub(crate) invariants: Vec<RecordInvariant>,
     pub fields: Vec<RecordField>,
     pub(crate) unit_enum: bool,
     /// A parent enum, indexed by discriminant. Unit variants have no payload slot.
@@ -123,6 +124,21 @@ pub struct RecordDefinition {
     pub(crate) private_layout: Option<crate::ffi::CLayout>,
     pub(crate) minimum_align: Option<u8>,
     pub(crate) cost: usize,
+}
+
+/// Canonical proof data. Included in the record fingerprint, never its layout.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RecordInvariant {
+    pub left: InvariantOperand,
+    pub op: BinOp,
+    pub right: InvariantOperand,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InvariantOperand {
+    Field(Vec<usize>),
+    Literal(i128),
 }
 
 impl Record {

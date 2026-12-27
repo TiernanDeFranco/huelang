@@ -462,6 +462,7 @@ impl Specializations {
                     visibility: Visibility::Export,
                     declaration: StructDecl {
                         name: tag,
+                        invariants: Vec::new(),
                         generics: vec![],
                         capacity_param: None,
                         c_layout: true,

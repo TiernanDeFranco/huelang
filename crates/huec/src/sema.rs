@@ -21,6 +21,7 @@ mod contracts;
 mod existential;
 mod frames;
 mod hash_map;
+mod invariants;
 mod iteration;
 mod option_variants;
 mod owned_string;
@@ -930,6 +931,7 @@ fn record_type(
         return Type::Error;
     }
     let ty = Type::Record(Arc::new(ir::Record::new(ir::RecordDefinition {
+        invariants: invariants::lower(project, entry, &fields, errors),
         c_layout,
         private_layout,
         minimum_align: declaration.minimum_align,

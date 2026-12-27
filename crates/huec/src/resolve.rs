@@ -2265,6 +2265,7 @@ impl Loader<'_> {
                             visibility,
                             declaration: syntax::StructDecl {
                                 name: name.clone(),
+                                invariants: Vec::new(),
                                 generics: generics.clone(),
                                 capacity_param: None,
                                 c_layout: false,
@@ -2298,6 +2299,7 @@ impl Loader<'_> {
                                 visibility,
                                 declaration: syntax::StructDecl {
                                     name: format!("{name}::{}", variant.name),
+                                    invariants: Vec::new(),
                                     generics: generics.clone(),
                                     capacity_param: None,
                                     c_layout: false,

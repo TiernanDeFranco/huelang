@@ -1,0 +1,12 @@
+use pkg::bounds::Bounds;
+
+pub trait Resize {
+    pub fn reset(self: &mut Self);
+}
+
+impl Resize for Bounds {
+    fn reset(self: &mut Bounds) {
+        (*self).len = 4;
+        (*self).capacity = 4;
+    }
+}

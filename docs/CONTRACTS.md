@@ -91,6 +91,10 @@ The checker tracks a bounded set of expressions. In a read-only `&&` guard, a ca
 
 ## Related proof facilities
 
+On a struct, [`#invariant`](RECORD_INVARIANTS.md) states a property of
+the record. It supports integer comparisons over fields, conjunctions and
+checked expansion of concrete integer predicates. No loop is implied.
+
 The `requires`, `ensures` and `invariant` forms are aliases, including their directive spellings. `result`, `old`, `implies`, quantified `for`, memory predicates, and ghost `#let` supply expressions or names for proofs. Named `contract` and `spec fn` declarations supply reusable proofs and observations. `#assert` requests a local proof.
 
 `cost` checks a compiler resource bound using loop structure. Staging directives evaluate compile-time code. `effects` and a `#trust[...]` directive describe trusted foreign behavior. Async task invariants use `inv` and the `inv cancel` checkpoint. [Resource bounds](RESOURCE_BOUNDS.md) · [Foreign boundaries](FFI.md) · [Async checkpoints](ASYNC.md) · [Access audit](PERMISSIONS.md)

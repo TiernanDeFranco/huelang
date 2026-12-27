@@ -890,6 +890,7 @@ pub struct EnumVariant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructDecl {
     pub name: String,
+    pub invariants: Vec<Expr>,
     pub generics: Vec<String>,
     pub capacity_param: Option<String>,
     pub c_layout: bool,
@@ -2156,6 +2157,7 @@ impl Parser<'_> {
         let mut c_layout = false;
         let mut minimum_align = Option::None;
         let mut foreign_trust = Option::None;
+        let mut invariants = Vec::new();
         while self.attribute_start() {
             let name = self.attribute_name_offset();
             if self.next_name_is(name, Word::Serialize) && self.next(name + 1) != Some(PathSep) {
@@ -2217,7 +2219,8 @@ impl Parser<'_> {
                         }
                         foreign_trust = Some(directive);
                     }
-                    "assert" | "invariant" => {
+                    "invariant" => invariants.push(directive.argument),
+                    "assert" => {
                         self.error(
                             directive.span,
                             "This verification directive belongs in a function body",
@@ -2225,6 +2228,7 @@ impl Parser<'_> {
                         return Err(());
                     }
                     _ if attributes.is_empty()
+                        && invariants.is_empty()
                         && !c_layout
                         && minimum_align.is_none()
                         && foreign_trust.is_none()
@@ -2250,6 +2254,10 @@ impl Parser<'_> {
             }
         }
         let visibility = self.visibility();
+        if !invariants.is_empty() && !self.at(Struct) {
+            self.error(start, "A type invariant must immediately precede a struct");
+            return Err(());
+        }
         if (c_layout || minimum_align.is_some()) && !self.at(Struct) {
             self.error(
                 start,
@@ -2350,6 +2358,7 @@ impl Parser<'_> {
             }
             Struct => {
                 let mut declaration = self.struct_decl()?;
+                declaration.invariants = invariants;
                 declaration.c_layout = c_layout;
                 declaration.minimum_align = minimum_align;
                 ItemKind::Struct(declaration)
@@ -2675,6 +2684,7 @@ impl Parser<'_> {
         })?;
         Ok(StructDecl {
             name,
+            invariants: Vec::new(),
             generics,
             capacity_param,
             c_layout: false,

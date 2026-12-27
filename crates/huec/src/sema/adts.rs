@@ -54,6 +54,7 @@ pub(super) fn tuple_type(types: Vec<Type>, span: Span, errors: &mut Vec<Diagnost
     Type::Record(Arc::new(ir::Record::new(ir::RecordDefinition {
         module: usize::MAX,
         name: "<tuple>".into(),
+        invariants: Vec::new(),
         private_layout: crate::layout::record(&fields, 1),
         c_layout: None,
         fields,

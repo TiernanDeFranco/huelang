@@ -73,6 +73,7 @@ pub(super) fn option_variant_type(
         ir::RecordDefinition {
             module: usize::MAX,
             name: path.join("::"),
+            invariants: Vec::new(),
             private_layout: crate::layout::record(&fields, 1),
             c_layout: None,
             minimum_align: None,

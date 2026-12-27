@@ -1,0 +1,14 @@
+pub contract Fits(len: usize, capacity: usize) { len <= capacity }
+
+#invariant[Fits(len, capacity)]
+#invariant[capacity <= 4]
+pub struct Bounds {
+    pub len: usize,
+    pub capacity: usize,
+}
+
+pub fn new(len: usize, capacity: usize) -> Bounds
+    req: [Fits(len, capacity), capacity <= 4]
+{
+    Bounds { len: len, capacity: capacity }
+}
