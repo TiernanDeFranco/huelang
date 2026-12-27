@@ -12,6 +12,8 @@ use std::{
 
 #[path = "driver/assert_tests.rs"]
 mod assert_tests;
+#[path = "driver/audit.rs"]
+mod audit;
 #[path = "driver/build.rs"]
 mod build;
 #[path = "driver/huelib_cli.rs"]
@@ -78,6 +80,8 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --cranelift                  Show lowered Cranelift IR (ir only)
   --no-storage-elision         Keep eligible local addresses in native IR for comparison
   --assume-allocation-success  Verify allocation's normal path under this build assumption
+  --audit                      Emit a verification trust and assumption audit (verify only)
+  --deny-trust                 Reject verify when the audit finds conditional trust
 
 Optional developer tools are separate from the compiler. From a source checkout:
   cargo run --manifest-path tools/Cargo.toml --bin hue-tools";
@@ -187,6 +191,8 @@ fn run() -> Result<bool, String> {
     let mut timings = false;
     let mut events = false;
     let mut memory = false;
+    let mut audit = false;
+    let mut deny_trust = false;
     let mut test_docs = false;
     let mut proof_cache = None;
     let mut proof_budget = None;
@@ -236,6 +242,8 @@ fn run() -> Result<bool, String> {
             }
             Some("--timings") => timings = true,
             Some("--memory") => memory = true,
+            Some("--audit") => audit = true,
+            Some("--deny-trust") => deny_trust = true,
             Some("--test") => test_docs = true,
             Some("--proof-cache") => {
                 proof_cache = Some(PathBuf::from(
@@ -460,6 +468,12 @@ fn run() -> Result<bool, String> {
     if memory && !matches!(command, "check" | "verify") {
         return Err("--memory requires check or verify".into());
     }
+    if audit && command != "verify" {
+        return Err("--audit requires verify".into());
+    }
+    if deny_trust && command != "verify" {
+        return Err("--deny-trust requires verify".into());
+    }
     if test_docs && command != "doc" {
         return Err("--test requires doc".into());
     }
@@ -589,6 +603,8 @@ fn run() -> Result<bool, String> {
         timings,
         events,
         memory,
+        audit,
+        deny_trust,
         test_docs,
         proof_budget,
         c_clang,
@@ -927,6 +943,8 @@ struct TargetCommand<'a> {
     timings: bool,
     events: bool,
     memory: bool,
+    audit: bool,
+    deny_trust: bool,
     test_docs: bool,
     proof_budget: Option<usize>,
     c_clang: Option<PathBuf>,
@@ -1016,6 +1034,8 @@ fn run_target(
         timings,
         events,
         memory,
+        audit,
+        deny_trust,
         test_docs,
         proof_budget,
         ref c_clang,
@@ -1274,6 +1294,25 @@ fn run_target(
             Err(diagnostic) => result.diagnostics.push(diagnostic),
         }
     }
+    let (mut audit_output, first_audit_site) = if audit || deny_trust {
+        let (manifest, first_site) = audit::manifest(&result);
+        (Some(manifest), first_site)
+    } else {
+        (None, None)
+    };
+    if deny_trust && let Some(span) = first_audit_site {
+        result.diagnostics.push(hue::diag::Diagnostic::error(
+            "HUE-V015",
+            "verification audit found conditional trust or external-code assumptions; --deny-trust rejects this build",
+            span,
+        ));
+        if let Some(audit) = audit_output.as_mut() {
+            audit["status"] = Value::String("REJECTED".into());
+            audit["policy"]["denied"] = Value::Bool(true);
+            audit["policy"]["diagnostic"] = Value::String("HUE-V015".into());
+            audit["policy"]["first_offending_location"] = result.sources.location(span);
+        }
+    }
     let ok = result.diagnostics.is_empty();
     let relies_on_allocation = result
         .summaries
@@ -1435,6 +1474,9 @@ fn run_target(
                 .collect();
             response["verification_layers"] = json!(layers);
         }
+        if audit {
+            response["audit"] = audit_output.take().expect("audit output requested");
+        }
         if command == "expand" {
             let expansions: Vec<_> = result
                 .project
@@ -1544,6 +1586,9 @@ fn run_target(
                 println!("{}\n{function:#?}", qualified_name(&result, function.id));
             }
         } else if command == "verify" {
+            if audit && let Some(manifest) = &audit_output {
+                audit::print(manifest);
+            }
             if relies_on_allocation {
                 println!("Assumption: the hosted allocator succeeds at reached allocation sites.");
             }

@@ -1,0 +1,171 @@
+use serde_json::Value;
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct Fixture {
+    root: PathBuf,
+    entry: PathBuf,
+}
+
+impl Fixture {
+    fn new(source: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "hue-verification-audit-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let entry = root.join("main.hue");
+        fs::write(&entry, source).unwrap();
+        Self { root, entry }
+    }
+
+    fn run(&self, extra: &[&str]) -> (bool, Value) {
+        let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+            .arg("verify")
+            .arg(&self.entry)
+            .args(extra)
+            .output()
+            .unwrap();
+        let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "invalid JSON ({error}): stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        (output.status.success(), report)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn audit_manifest_marks_plain_code_fully_proven_and_has_stable_schema() {
+    let fixture = Fixture::new("fn main() -> i32 { 7 }");
+    let (ok, report) = fixture.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["audit"]["schema"], "hue.verification-audit.v1");
+    assert_eq!(report["audit"]["status"], "VERIFIED");
+    assert_eq!(report["audit"]["summary"]["conditional_sites"], 0);
+    assert_eq!(report["audit"]["summary"]["unchecked_sites"], 0);
+    assert_eq!(report["audit"]["sites"].as_array().unwrap().len(), 0);
+    assert_eq!(report["audit"]["policy"]["unchecked_supported"], false);
+}
+
+#[test]
+fn audit_records_foreign_premise_scope_and_deny_policy_is_ci_usable() {
+    let fixture = Fixture::new(
+        r#"
+ffi {
+    [#trust: { scalar_noalloc }]
+    fn foreign() -> i32;
+}
+fn main() -> i32 { foreign() }
+"#,
+    );
+    let (ok, report) = fixture.run(&["--audit", "--json"]);
+    assert!(ok, "{report:#}");
+    assert_eq!(report["audit"]["status"], "CONDITIONAL");
+    let sites = report["audit"]["sites"].as_array().unwrap();
+    assert!(sites.iter().any(|site| {
+        site["kind"] == "foreign_contract"
+            && site["status"] == "conditional"
+            && site["scope"].as_str().unwrap().contains("reached caller")
+            && site["reason"].as_str().unwrap().contains("outside Hue")
+    }));
+
+    let (ok, denied) = fixture.run(&["--audit", "--deny-trust", "--json"]);
+    assert!(!ok, "deny policy unexpectedly accepted {denied:#}");
+    assert_eq!(denied["audit"]["status"], "REJECTED");
+    assert_eq!(denied["audit"]["policy"]["diagnostic"], "HUE-V015");
+    assert!(denied["audit"]["policy"]["first_offending_location"].is_object());
+    assert!(
+        denied["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-V015")
+    );
+    assert_eq!(denied["audit"]["summary"]["conditional_sites"], sites.len());
+}
+
+#[test]
+fn audit_follows_reached_std_wrappers_and_reports_transitive_dependencies() {
+    let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/file_io/main.hue");
+    let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+        .args(["verify"])
+        .arg(entry)
+        .args(["--audit", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["audit"]["status"], "CONDITIONAL");
+    let main = report["audit"]["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|function| function["function"] == "pkg::main::main")
+        .expect("entry function in audit");
+    assert!(main["direct_sites"].as_array().unwrap().is_empty());
+    assert!(
+        main["transitive_conditional_dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "std::fs::read_all")
+    );
+    assert!(
+        report["audit"]["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|site| site["function"] == "std::fs::hue_fs_open")
+    );
+}
+
+#[test]
+fn audit_records_allocation_assumption_and_malformed_input_never_looks_verified() {
+    let fixture = Fixture::new(
+        r#"
+@fn main() -> i32 {
+    let values = @[1, 2, 3];
+    values[0]
+}
+"#,
+    );
+    let (ok, report) = fixture.run(&["--audit", "--assume-allocation-success", "--json"]);
+    assert!(ok, "{report:#}");
+    assert!(
+        report["audit"]["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|site| site["kind"] == "allocation_success")
+    );
+
+    let missing = fixture.root.join("does-not-exist.hue");
+    let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+        .args(["verify"])
+        .arg(missing)
+        .args(["--audit", "--json"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(report["status"], "VERIFIED");
+}
