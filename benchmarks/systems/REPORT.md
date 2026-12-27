@@ -71,7 +71,7 @@ for this operation. It supplies no timing result for different algorithms.
 ## Overlapping byte moves
 
 Windows x64, 2026-12-27. [Raw capture](range_copy/windows-x64.json).
-Compare Cranelift release at `e3f9568` with the same sources plus the
+Compare Cranelift release at `e3f9568` with `6a4f78d`, which adds the
 [new lowering](../../docs/NATIVE_BUILD.md#overlapping-byte-moves).
 Both use the same std and LLVM-MinGW package. For each run the
 [C driver](range_copy/driver.c) first compares success and all 256 bytes

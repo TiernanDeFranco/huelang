@@ -15,6 +15,55 @@ fn source(workload: &str) -> PathBuf {
 }
 
 #[test]
+fn std_keeps_unchecked_reads_and_local_assumptions_out_of_the_library() {
+    let run = Command::new(env!("CARGO_BIN_EXE_hue"))
+        .args([
+            "verify",
+            "std/src/lib.hue",
+            "--audit",
+            "--deny-unchecked",
+            "--json",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert!(run.status.success(), "{}", report["diagnostics"]);
+    assert_eq!(report["assumes_local_trust"], false);
+    let audit = &report["audit"];
+    for name in [
+        "unchecked_sites",
+        "inactive_unchecked_sites",
+        "missing_contracts",
+    ] {
+        assert_eq!(audit["summary"][name], 0, "{name}");
+    }
+    for site in audit["sites"].as_array().unwrap() {
+        assert!(
+            matches!(
+                site["kind"].as_str(),
+                Some("c_source" | "foreign_contract" | "trusted_c")
+            ),
+            "Review new std boundary: {site}"
+        );
+    }
+    for name in [
+        "std::clone::copy_slice",
+        "std::clone::copy_within",
+        "std::memory::copy_prefix",
+    ] {
+        let helper = audit["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["function"] == name)
+            .unwrap();
+        assert_eq!(helper["status"], "VERIFIED", "{name}");
+        assert!(helper["transitive_sites"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn std_stress_programs_keep_their_expected_verification_boundaries() {
     for workload in WORKLOADS {
         let mut verify = Command::new(env!("CARGO_BIN_EXE_hue"));

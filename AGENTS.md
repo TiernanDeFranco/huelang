@@ -49,6 +49,9 @@ with its native tools available, and run the relevant suite with
 For std storage, generics and native boundaries, run
 `cargo test --locked --test std_stress -- --include-ignored --nocapture`.
 See [workloads and fault injection](docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests).
+Keep the [byte-move lowering](docs/NATIVE_BUILD.md#overlapping-byte-moves)
+in sync with the reviewed std source. Check changed implementations against
+the snapshot and C reference tests before updating the pinned digest.
 For grammar edits sync and test in `editors/hue` with `npm run sync` and
 `npm test`. Keep benchmark inputs and toolchain versions fixed. Record the
 tested revision, measurements, explicit assumptions and open limits in

@@ -36,6 +36,11 @@ Compare generated code before weakening a guarantee. The
 code for a proof, a local premise and an unchecked read.
 
 Run `cargo test --locked --test std_stress` for verification and audit policy.
+The whole-library regression denies all unchecked reads, rejects local
+trust assumptions and flags new kinds of trust boundary for review. It also
+requires independent proofs for the three generic range helpers. Use an
+[audit baseline](VERIFICATION_AUDIT.md#review-a-change-in-ci) to compare
+specific foreign declarations and the callers that rely on them.
 With native tools available, run
 `cargo test --locked --test std_stress -- --include-ignored --nocapture`.
 Set `HUE_TEST_PORTABLE_CLI` to a checkout-built executable staged beside
