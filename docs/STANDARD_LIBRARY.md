@@ -35,6 +35,14 @@ Compare generated code before weakening a guarantee. The
 [fixed-array measurement](../benchmarks/systems/REPORT.md) found identical
 code for a proof, a local premise and an unchecked read.
 
+For a trusted C implementation, test two distinct failure modes. Inject a
+false return bound in a private copy and require the [instrumented
+build](VERIFICATION_AUDIT.md) to stop before the value is used. Also
+inject a wrong answer that satisfies every declared bound. An independent
+model, known answer or protocol test must catch that error. Keep the same
+public API in the production build. Never grant blanket trust to a generic
+specialization or the rest of its module.
+
 Use [entry element snapshots](CONTRACTS.md#slice-element-snapshots) for
 values and [write limits](CONTRACTS.md#slice-write-limits) for the rows
 that may change. Neither needs a runtime equality operator.
@@ -86,7 +94,7 @@ Counts below apply to a single execution.
 | [Sparse lookup](../tests/fixtures/std_stress_sparse.hue) | Check 8,400 combinations of dense length, sparse width, row, slot and generation. Include empty views, wrong rows and maximum integer inputs. |
 | [Sparse store](../examples/sparse_store/) | Remove and reinsert keys with a fresh generation. A [separate model](../tests/fixtures/std_stress_sparse_store.hue) checks the removed value, stale handles and every live value in 256 four-step schedules. |
 | [Surviving key](../tests/fixtures/std_stress_sparse_survival.hue) | Vary length, victim, observed key and control flow in 60 cases. Check the removed value, both affected slots and a separate live row at compile time. Read every original key at runtime, including the 32 cases that skip removal. |
-| [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
+| [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture. Reject 102 truncated prefixes, all 256 single trailing bytes and every budget from 0 through 511. Check the first byte past each budget, eight surrounding sentinels, short buffers and a round trip. Five C trust sites remain. |
 
 The runner also builds a private copy of the pool with the generation
 comparison removed from `read`. Both versions meet the scalar slot bound.
@@ -116,6 +124,14 @@ entry in the caller after 1,023 correct updates. Expect exit 22.
 The surviving-key control hides an unrelated key after the final
 successful last-row removal. Expect exit 23 from the public read test.
 The installed and checkout libraries remain untouched.
+
+The [codec controls](../tests/stdlib_compression.rs) copy the wrapper,
+bridge and bundled zlib sources to a private project. Returning 512
+for a 511-byte destination or a 511-byte budget must trap in the
+instrumented build. Accepting a trailing byte must reach the independent
+test and exit 10. Partial output on failure is allowed within the budget.
+The test checks only reported counts and initialized storage. It cannot
+establish arbitrary C memory safety.
 
 ## Implemented source interfaces
 

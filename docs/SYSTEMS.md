@@ -434,7 +434,7 @@ a call and a module separately. Obligations inherit the function's status.
 | tests/fixtures/std_stress_dense.hue | 6 | 0 | 0 | 116 | 0 |
 | tests/fixtures/std_stress_dense_mixed.hue | 5 | 0 | 0 | 100 | 0 |
 | tests/fixtures/std_stress_elements.hue | 12 | 0 | 0 | 169 | 0 |
-| tests/fixtures/std_stress_ffi.hue | 7 | 6 | 5 | 20 | 70 |
+| tests/fixtures/std_stress_ffi.hue | 7 | 8 | 5 | 20 | 105 |
 | benchmarks/systems/range_copy/main.hue | 1 | 3 | 4 | 31 | 5 |
 
 All nineteen audits passed `--deny-unchecked` and baseline replay, with

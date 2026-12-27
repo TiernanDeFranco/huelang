@@ -101,6 +101,42 @@ fn canaries_are_intact(bytes: &[u8; 520]) -> bool {
     true
 }
 
+@fn trailing_byte_chunk(known: &[u8; 102], encoded: [u8; 128], decoded: [u8; 520], start: usize) -> bool
+    req: [start <= 240]
+{
+    let mut local_encoded = encoded;
+    let mut local_decoded = decoded;
+    for index in 0..102 {
+        local_encoded[index] = known[index];
+    }
+    for offset in 0..16 {
+        let tail = start + offset;
+        local_encoded[102] = u8(tail);
+        let trailing = deflate::decode_into@(local_encoded[0..103], local_decoded[4..516], 512);
+        if trailing.status != 2 || trailing.written != 0 ||
+            !canaries_are_intact(&local_decoded) {
+            return false;
+        }
+    }
+    true
+}
+
+@fn output_budget_chunk(known: &[u8; 102], decoded: [u8; 520], start: usize) -> bool
+    req: [start <= 496]
+{
+    let mut local_decoded = decoded;
+    for offset in 0..16 {
+        let max_output = start + offset;
+        let limited_budget = deflate::decode_into@(known, local_decoded[4..516], max_output);
+        if limited_budget.status != 1 || limited_budget.written != 0 ||
+            local_decoded[4 + max_output] != 165 ||
+            !canaries_are_intact(&local_decoded) {
+            return false;
+        }
+    }
+    true
+}
+
 @fn stress_deflate() -> i32 {
     let input = input_fixture();
     let known = deflate_fixture();
@@ -192,6 +228,25 @@ fn canaries_are_intact(bytes: &[u8; 520]) -> bool {
     let nofit = deflate::encode_into@(&input, &mut tiny);
     if nofit.status != 1 || nofit.written != 0 {
         return 7;
+    }
+
+    // Every possible trailing byte invalidates a complete raw stream. The
+    // native bridge may have filled the destination before it sees the tail,
+    // but it must return no successful byte count and keep both canaries.
+    for block in 0..16 {
+        if !trailing_byte_chunk@(&known, encoded, decoded, block * 16) {
+            return 10;
+        }
+    }
+
+    // The one-shot wrapper must honor every smaller output budget. Its full
+    // destination is larger than the budget, so the first byte after the
+    // allowed region is a direct overrun guard, including max_output == 0.
+    decoded = untouched;
+    for block in 0..32 {
+        if !output_budget_chunk@(&known, decoded, block * 16) {
+            return 11;
+        }
     }
 
     // All 102 proper prefixes must fail without reporting a valid output.

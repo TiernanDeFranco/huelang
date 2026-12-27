@@ -66,7 +66,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --debug-artifact FILE        Save an unstripped copy of the release image
   --link-map FILE              Save the native link map
   --deny-trusted-c              Deny trusted C at build time
-  --instrument-trust            Trap on false unsigned FFI result comparisons (build or ir --cranelift)
+  --instrument-trust            Trap on false local premises or unsigned FFI result comparisons (build or ir --cranelift)
   --allow-trusted-c MODULE      Permit this exact Hue module under a deny-by-default build policy
   --allow-c-interface NAME    Restrict explicit trusted C declarations to listed Hue names
   --extern NAME=FILE           Load a separate Hue package (repeatable)

@@ -46,13 +46,71 @@ pub(super) struct Program<'a> {
     pub(super) address_taken: BTreeSet<usize>,
 }
 
-/// Audit only the returned scalar. Reviewing memory effects remains necessary.
-/// Never turn a proof expression into an arbitrary runtime load or call.
-#[derive(Clone, Copy)]
+/// Guards use the returned scalar and values already passed to C. No
+/// proof expression can introduce a load, call or trapping arithmetic.
+#[derive(Clone)]
 pub(super) struct TrustCheck {
-    pub(super) op: BinOp,
-    pub(super) bound: u64,
+    pub(super) predicate: TrustPredicate,
     pub(super) span: Span,
+}
+
+#[derive(Clone)]
+pub(super) enum TrustPredicate {
+    Compare(BinOp, TrustBound),
+    And(Box<Self>, Box<Self>),
+    Or(Box<Self>, Box<Self>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TrustBound {
+    Literal(u64),
+    Scalar(usize),
+    SliceLength(usize),
+}
+
+fn result_predicate(signature: &Signature, expr: &Expr) -> Result<TrustPredicate, Span> {
+    let E::Binary(op, left, right) = &expr.kind else {
+        return Err(expr.span);
+    };
+    if matches!(op, BinOp::And | BinOp::Or) {
+        let a = Box::new(result_predicate(signature, left)?);
+        let b = Box::new(result_predicate(signature, right)?);
+        return Ok(if *op == BinOp::And {
+            TrustPredicate::And(a, b)
+        } else {
+            TrustPredicate::Or(a, b)
+        });
+    }
+    if !matches!(
+        op,
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+    ) || !matches!(left.kind, E::Local(usize::MAX))
+        || !matches!(signature.ret, Type::Int(int) if !int.signed && int.bits <= 64)
+        || left.ty != signature.ret
+        || right.ty != signature.ret
+    {
+        return Err(expr.span);
+    }
+    let bound =
+        match &right.kind {
+            E::Int(n) => TrustBound::Literal(u64::try_from(*n).map_err(|_| right.span)?),
+            E::Local(i) if signature.params.get(*i).is_some_and(|p| p.ty == right.ty) => {
+                TrustBound::Scalar(*i)
+            }
+            E::Len(view) if right.ty == Type::USIZE => {
+                let E::Local(i) = view.kind else {
+                    return Err(view.span);
+                };
+                if !signature.params.get(i).is_some_and(|p| {
+                    p.ty == view.ty && crate::ffi::c_slice_element(&p.ty).is_some()
+                }) {
+                    return Err(view.span);
+                }
+                TrustBound::SliceLength(i)
+            }
+            _ => return Err(right.span),
+        };
+    Ok(TrustPredicate::Compare(*op, bound))
 }
 
 fn result_checks(signature: &Signature) -> Result<Vec<TrustCheck>, Span> {
@@ -60,27 +118,10 @@ fn result_checks(signature: &Signature) -> Result<Vec<TrustCheck>, Span> {
         .ensures
         .iter()
         .map(|predicate| {
-            if let E::Binary(op, left, right) = &predicate.kind
-                && matches!(
-                    op,
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-                )
-                && matches!(left.kind, E::Local(usize::MAX))
-                && let Type::Int(int) = signature.ret
-                && !int.signed
-                && int.bits <= 64
-                && left.ty == signature.ret
-                && right.ty == signature.ret
-                && let E::Int(n) = right.kind
-                && let Ok(bound) = u64::try_from(n)
-            {
-                return Ok(TrustCheck {
-                    op: *op,
-                    bound,
-                    span: predicate.span,
-                });
-            }
-            Err(predicate.span)
+            Ok(TrustCheck {
+                predicate: result_predicate(signature, predicate)?,
+                span: predicate.span,
+            })
         })
         .collect()
 }
@@ -423,7 +464,7 @@ pub(super) fn prepare(
             if optimizations.instrument_trust && !original.signature.ensures.is_empty() {
                 let checks = result_checks(&original.signature).map_err(|span| unsupported(
                     span,
-                    "--instrument-trust supports only unsigned integer foreign postconditions comparing result to a literal",
+                    "--instrument-trust requires unsigned result comparisons with literals, scalar arguments or slice lengths, optionally joined by && or ||",
                 ))?;
                 trust_checks.insert(id, checks);
             }

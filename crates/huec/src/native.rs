@@ -2796,28 +2796,7 @@ impl Body<'_> {
                     .cloned();
                 let native = symbol.is_some();
                 let symbol = symbol.unwrap_or_else(|| format!("hue_f{id}"));
-                let result = self.call(expr, &symbol, args, native)?;
-                if let Some(checks) = self.work.trust_checks.get(id) {
-                    // call() snapshots scalar results, so no effect is repeated.
-                    for guard in checks {
-                        let op = match guard.op {
-                            BinOp::Eq => "==",
-                            BinOp::Ne => "!=",
-                            BinOp::Lt => "<",
-                            BinOp::Le => "<=",
-                            BinOp::Gt => ">",
-                            BinOp::Ge => ">=",
-                            _ => unreachable!("validated trust comparison"),
-                        };
-                        writeln!(
-                            self.out,
-                            "    if (!((uint64_t)({result}) {op} UINT64_C({}))) __builtin_trap();",
-                            guard.bound
-                        )
-                        .unwrap();
-                    }
-                }
-                return Ok(result);
+                return self.call(expr, &symbol, args, native);
             }
             E::PackTraitRef { reference, methods }
             | E::PackTraitOwner {
@@ -2935,6 +2914,11 @@ impl Body<'_> {
         native: bool,
     ) -> Result<String, Diagnostic> {
         let mut call = format!("{symbol}(");
+        let checked = match expr.kind {
+            E::Call(id, ..) if native && self.work.trust_checks.contains_key(&id) => Some(id),
+            _ => None,
+        };
+        let mut captured = Vec::new();
         let last_effect = args.iter().rposition(has_effect);
         for (i, arg) in args.iter().enumerate() {
             if i != 0 {
@@ -2945,8 +2929,18 @@ impl Body<'_> {
                 let view = self.value(arg)?;
                 let view = self.snapshot(arg, &view)?;
                 write!(call, "{view}.data, {view}.len").unwrap();
+                if checked.is_some() {
+                    captured.push(view);
+                }
             } else {
-                call.push_str(&self.ordered_operand(arg, snapshot)?);
+                // Snapshot input scalars before the native call. A later
+                // argument or the callee may change the original storage.
+                let save = checked.is_some() && matches!(arg.ty, Type::Int(_));
+                let value = self.ordered_operand(arg, snapshot || save)?;
+                call.push_str(&value);
+                if checked.is_some() {
+                    captured.push(value);
+                }
             }
         }
         call.push(')');
@@ -2954,7 +2948,14 @@ impl Body<'_> {
             writeln!(self.out, "    {call};").unwrap();
             Ok("((uint8_t)0)".into())
         } else {
-            self.snapshot(expr, &call)
+            let result = self.snapshot(expr, &call)?;
+            if let Some(id) = checked {
+                for guard in &self.work.trust_checks[&id] {
+                    let condition = c_trust_predicate(&guard.predicate, &result, &captured);
+                    writeln!(self.out, "    if (!({condition})) __builtin_trap();").unwrap();
+                }
+            }
+            Ok(result)
         }
     }
 
@@ -3034,13 +3035,24 @@ impl Body<'_> {
     ) -> Result<String, Diagnostic> {
         match op {
             BinOp::And | BinOp::Or => {
-                let first = self.value(left)?;
-                let result = self.snapshot(expr, &first)?;
-                let prefix = if op == BinOp::And { "" } else { "!" };
-                writeln!(self.out, "    if ({prefix}{result}) {{").unwrap();
-                let second = self.value(right)?;
-                writeln!(self.out, "    {result} = {second};\n    }}").unwrap();
-                Ok(result)
+                // Walk the left spine iteratively. Each right operand (including
+                // any effects) still executes only inside its original guard.
+                let mut terms = Vec::new();
+                let mut first = expr;
+                while let E::Binary(op @ (BinOp::And | BinOp::Or), left, right) = &first.kind {
+                    terms.push((first, *op, right));
+                    first = left;
+                }
+                let mut value = self.value(first)?;
+                for (node, op, right) in terms.into_iter().rev() {
+                    let result = self.snapshot(node, &value)?;
+                    let prefix = if op == BinOp::And { "" } else { "!" };
+                    writeln!(self.out, "    if ({prefix}{result}) {{").unwrap();
+                    let second = self.value(right)?;
+                    writeln!(self.out, "    {result} = {second};\n    }}").unwrap();
+                    value = result;
+                }
+                Ok(value)
             }
             BinOp::Coalesce if left.ty.optional_boxed_payload().is_some() => {
                 let pending = self.value(left)?;
@@ -3430,6 +3442,40 @@ fn thin_pointer(ty: &Type) -> bool {
             !matches!(inner.as_ref(), Type::Slice(_))
         }
         _ => false,
+    }
+}
+
+/// Render validated comparisons against the already evaluated call operands.
+fn c_trust_predicate(expr: &plan::TrustPredicate, result: &str, args: &[String]) -> String {
+    use plan::{TrustBound as B, TrustPredicate as P};
+    match expr {
+        P::Compare(op, bound) => {
+            let op = match op {
+                BinOp::Eq => "==",
+                BinOp::Ne => "!=",
+                BinOp::Lt => "<",
+                BinOp::Le => "<=",
+                BinOp::Gt => ">",
+                BinOp::Ge => ">=",
+                _ => unreachable!("validated trust comparison"),
+            };
+            let rhs = match *bound {
+                B::Literal(value) => format!("UINT64_C({value})"),
+                B::Scalar(i) => format!("(uint64_t)({})", args[i]),
+                B::SliceLength(i) => format!("{}.len", args[i]),
+            };
+            format!("((uint64_t)({result}) {op} {rhs})")
+        }
+        P::And(a, b) | P::Or(a, b) => {
+            let op = if matches!(expr, P::And(..)) {
+                "&&"
+            } else {
+                "||"
+            };
+            let left = c_trust_predicate(a, result, args);
+            let right = c_trust_predicate(b, result, args);
+            format!("({left} {op} {right})")
+        }
     }
 }
 

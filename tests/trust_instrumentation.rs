@@ -224,6 +224,7 @@ fn instrumentation_rejects_unmodeled_result_predicates_and_contradictions() {
     let source = include_str!("../examples/foreign_index/main.hue");
     for (condition, code) in [
         ("result < 4, result <= result", "HUE-N003"),
+        ("result < 4, result < 4 || result <= result", "HUE-N003"),
         ("result < 0", "HUE-F008"),
     ] {
         let edit = source.replace("result < 4", condition);
@@ -248,6 +249,88 @@ fn instrumentation_rejects_unmodeled_result_predicates_and_contradictions() {
             assert!(native::emit(&check).is_err());
         }
     }
+}
+
+#[test]
+#[ignore = "requires native C and Cranelift tools"]
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+fn guard_uses_the_evaluated_argument_exactly_once() {
+    let cli = env::var_os("HUE_TEST_PORTABLE_CLI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let root = env::temp_dir().join(format!(
+        "hue-snapshot-{}-{}",
+        std::process::id(),
+        SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    // Repeating next() would change both the argument and the counter.
+    fs::write(
+        root.join("main.hue"),
+        r#"
+use C "sample.c";
+trusted ffi fn snapshot(limit: usize, out: &mut [u8]) -> usize
+    ens: [result == limit && (result <= out.len() || result == 3)]
+    effects: [Write(out)];
+
+fn next(counter: &mut usize) -> usize {
+    if *counter == 0 {
+        *counter = 1;
+        return 3;
+    };
+    *counter = 2;
+    1
+}
+
+fn main() -> i32 {
+    let mut calls: usize = 0;
+    let mut out: [u8; 2] = [0,0];
+    let result = snapshot(next(&mut calls), &mut out);
+    if calls != 1 || result != 3 || out[1] != 77 { return 1; }
+    0
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("sample.c"),
+        r#"
+#include <stdint.h>
+uint64_t snapshot(uint64_t limit, uint8_t *out, uint64_t n) {
+    if (n == 2) out[1] = 77;
+    return limit;
+}
+"#,
+    )
+    .unwrap();
+    for backend in ["c", "cranelift"] {
+        let exe = root.join(format!("{backend}.exe"));
+        let build = Command::new(&cli)
+            .arg("build")
+            .arg(root.join("main.hue"))
+            .args([
+                "--backend",
+                backend,
+                "--clean",
+                "--instrument-trust",
+                "--release",
+                "--out",
+            ])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{backend}: {build:?}");
+        assert_eq!(
+            Command::new(&exe)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .code(),
+            Some(0),
+            "{backend}"
+        );
+    }
+    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

@@ -440,6 +440,28 @@ Sampled memory gives a lower bound. All 20 launches of the 54,784-byte
 Cranelift executable succeeded. Each build produced a 458-byte object.
 Process startup is included, so these times cannot isolate removal cost.
 
+## Instrumenting a real decoder
+
+Run `python benchmarks/systems/codec_cost.py BEFORE.exe AFTER.exe` with
+the same std sources and the updated DEFLATE fixture. The [Windows
+x64 results](codec-cost.windows-x64.json) compare `0957921` and the
+compiler with the new optional guards. All 60 launches returned zero.
+Without instrumentation, Cranelift IR and PE code matched the previous
+compiler byte for byte in each profile. The guarded builds reported
+two declaration spans in `deflate.hue` and two Cranelift traps.
+
+| Profile | Backend | Production code bytes | Instrumented code bytes |
+| --- | --- | ---: | ---: |
+| Dev | C | 85,862 | 85,974 |
+| Dev | Cranelift | 82,070 | 82,118 |
+| Release | C | 45,478 | 45,542 |
+| Release | Cranelift | 55,046 | 55,094 |
+
+Production and instrumented file sizes matched within each pair because
+of section padding. Use the code section for this comparison. Each
+recorded process time includes startup. System load varied substantially.
+No throughput conclusion follows from these times.
+
 ## Repeat
 
 Build both revisions with `cargo build --locked`, incremental compilation

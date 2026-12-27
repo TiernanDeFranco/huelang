@@ -52,6 +52,23 @@ Record attributes have an earlier declaration pass. It resolves existing imports
 
 Root asset declarations load bounded, project-relative byte snapshots before expansion. Staged byte and length queries become ordinary literals before typed-body fingerprinting. Compiler JSON exposes the asset digest for build tooling. Unchanged observed values can keep existing proofs.
 
+## Native trust instrumentation
+
+The [shared native plan](../crates/huec/src/native/plan.rs) accepts a
+restricted tree of comparisons for an instrumented foreign call. Capture
+inputs by source parameter position before the C ABI flattens slice
+arguments. The C emitter saves input scalars and view descriptors.
+Cranelift uses the evaluated SSA values. Each backend checks the result
+before use. Leaves are total, side-effect-free comparisons, so evaluating
+both sides in Cranelift cannot trigger an extra load or call. Reject an
+unsupported leaf even inside a disjunction. Keep this representation
+separate from executable Hue expressions and proof summaries.
+
+In ordinary Hue expressions `&&` and `||` retain short-circuit effects.
+The C emitter walks a left-associated chain iteratively and emits the
+right side inside each guard. This bounds compiler stack use for long
+chains without changing which calls execute.
+
 ## Verifier
 
 [Slice copies](CONTRACTS.md#slice-element-snapshots) use the ordinary

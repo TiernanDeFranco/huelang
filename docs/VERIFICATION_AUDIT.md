@@ -129,16 +129,37 @@ Neither success nor instrumentation promotes conditional evidence to proof.
 ## Test a scalar foreign guarantee
 
 `hue build examples/foreign_index --instrument-trust --json` instruments
-direct calls to reviewed FFI imports. Each supported `ens` compares the
-unsigned integer result with an integer literal using `<`, `<=`, `==`,
-`!=`, `>=` or `>`. Up to 64 bits are supported. The emitted code
-compares the captured result before Hue can use it. Failure traps immediately
-without unwinding. Both C and Cranelift use the same list of comparisons.
+direct calls to reviewed FFI imports. In each supported comparison the
+left side is the unsigned integer result (up to 64 bits). The right side
+is a literal, a direct input of the same unsigned type or, for `usize`,
+the length of a direct C slice argument. Combine comparisons with `&&`
+and `||`. The comparisons are `<`, `<=`, `==`, `!=`, `>=` and `>`.
+Both native backends use the original arguments and the returned scalar.
+No argument expression or call is repeated. Failure traps immediately
+without unwinding, before the caller can use the result.
 Unsupported foreign postconditions and taking the address of an instrumented
 import fail the instrumented build. The checker and its proof cache are
 unchanged. The build JSON lists declaration spans in
 `native.instrumented_postconditions`. These describe emitted guards.
 Only an executed test demonstrates that a guard fired.
+
+For a [real codec boundary](../std/src/compress/deflate.hue), run
+
+```text
+hue verify tests/fixtures/std_stress_ffi.hue --clean --audit --deny-unchecked --json
+hue build tests/fixtures/std_stress_ffi.hue --backend c --release --instrument-trust --out decode.exe --json
+./decode.exe
+```
+
+Repeat with `--backend cranelift`. Match the two recorded declaration
+locations to the encode and decode contracts. A raw decoder result above
+2,147,483,647 denotes an error. Otherwise its byte count must fit **both**
+the destination length and the caller's budget. The [fault tests](../tests/stdlib_compression.rs)
+violate each bound separately, with the other still valid. A third edit
+accepts a complete stream with an extra byte. The size guard correctly
+allows that result, while the independent API test detects the bad status.
+Run `cargo test --locked --test stdlib_compression --test trust_instrumentation
+-- --include-ignored --nocapture` with the native tools configured.
 
 No additional load through a foreign pointer is performed. These guards do
 not check pointer retention, memory effects, allocation success, callbacks

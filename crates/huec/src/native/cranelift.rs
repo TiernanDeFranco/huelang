@@ -1163,18 +1163,26 @@ impl Body<'_, '_> {
                 let callee = self
                     .module
                     .declare_func_in_func(function.id, self.builder.func);
+                let mut captured = Vec::new();
                 let result = self.call(
                     CallTarget::Direct(callee),
                     &function.abi,
                     None,
                     args,
                     expr.span,
+                    (!function.trust_checks.is_empty()).then_some(&mut captured),
                 )?;
                 for guard in &function.trust_checks {
                     let returned = result.scalar(guard.span)?;
-                    let ty = self.builder.func.dfg.value_type(returned);
-                    let bound = self.builder.ins().iconst(ty, guard.bound as i64);
-                    let ok = self.scalar_binary(guard.op, returned, bound, &expr.ty, guard.span)?;
+                    let ok = self
+                        .trust_predicate(
+                            &guard.predicate,
+                            returned,
+                            &captured,
+                            &expr.ty,
+                            guard.span,
+                        )
+                        .map_err(|diagnostic| *diagnostic)?;
                     self.builder.ins().trapz(ok, TrapCode::unwrap_user(2));
                 }
                 Ok(result)
@@ -1448,6 +1456,7 @@ impl Body<'_, '_> {
                     Some(data),
                     args,
                     span,
+                    None,
                 );
             }
             E::FunctionRef(id) => {
@@ -1481,6 +1490,7 @@ impl Body<'_, '_> {
                     None,
                     args,
                     span,
+                    None,
                 );
             }
             E::InlineC(inline) => {
@@ -1504,6 +1514,7 @@ impl Body<'_, '_> {
                     None,
                     &inline.arguments,
                     span,
+                    None,
                 );
             }
             E::Record(fields) => {
@@ -2038,6 +2049,49 @@ impl Body<'_, '_> {
         })
     }
 
+    fn trust_predicate(
+        &mut self,
+        expr: &super::plan::TrustPredicate,
+        result: Value,
+        args: &[NativeValue],
+        ty: &Type,
+        span: Span,
+    ) -> Result<Value, Box<Diagnostic>> {
+        use super::plan::{TrustBound as B, TrustPredicate as P};
+        match expr {
+            P::Compare(op, bound) => {
+                let rhs = match *bound {
+                    B::Literal(n) => {
+                        let width = self.builder.func.dfg.value_type(result);
+                        self.builder.ins().iconst(width, n as i64)
+                    }
+                    B::Scalar(i) => args[i].scalar(span)?,
+                    B::SliceLength(i) => {
+                        let NativeValue::Pair(_, len) = args[i] else {
+                            return Err(
+                                unsupported(span, "foreign bound needs a slice length").into()
+                            );
+                        };
+                        len
+                    }
+                };
+                self.scalar_binary(*op, result, rhs, ty, span)
+                    .map_err(Box::new)
+            }
+            P::And(a, b) | P::Or(a, b) => {
+                // Every leaf compares existing SSA values. Neither arm
+                // can perform a load, call or trapping computation.
+                let left = self.trust_predicate(a, result, args, ty, span)?;
+                let right = self.trust_predicate(b, result, args, ty, span)?;
+                Ok(if matches!(expr, P::And(..)) {
+                    self.builder.ins().band(left, right)
+                } else {
+                    self.builder.ins().bor(left, right)
+                })
+            }
+        }
+    }
+
     fn call(
         &mut self,
         target: CallTarget,
@@ -2045,6 +2099,7 @@ impl Body<'_, '_> {
         receiver: Option<Value>,
         args: &[Expr],
         span: Span,
+        mut captured: Option<&mut Vec<NativeValue>>,
     ) -> Result<NativeValue, Diagnostic> {
         let params = &abi.params[usize::from(receiver.is_some())..];
         if args.len() != params.len() {
@@ -2064,6 +2119,11 @@ impl Body<'_, '_> {
         arguments.extend(receiver);
         for (arg, repr) in args.iter().zip(params) {
             let value = self.value(arg)?;
+            // Keep source argument positions before the C ABI expands
+            // each slice into a pointer and a length.
+            if let Some(inputs) = &mut captured {
+                inputs.push(value);
+            }
             match (*repr, value) {
                 (AbiValue::Unit, NativeValue::Unit) => {}
                 (AbiValue::Scalar(_), NativeValue::Scalar(value)) => arguments.push(value),

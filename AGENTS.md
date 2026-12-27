@@ -51,6 +51,10 @@ an absolute std directory only when intentionally selecting a snapshot.
    failure cases and caller requirements. Follow conditional dependencies
    through the [audit](docs/VERIFICATION_AUDIT.md). Test supported scalar
    postconditions with `hue build PROJECT --instrument-trust --json`.
+   For a C length result, exercise the exact fit and violate the slice
+   limit and caller budget separately in a private copy. Also test an
+   in-range wrong answer. Run `--test stdlib_compression --test
+   trust_instrumentation -- --include-ignored` for working controls.
    Never use an arbitrary pointer dereference to test validity.
 5. Inspect `hue ir PROJECT --cranelift --release` for retained guards,
    allocations and calls. Exercise C and Cranelift with equivalent inputs.
