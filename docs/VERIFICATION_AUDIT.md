@@ -57,6 +57,14 @@ dereferenced or executed to test a premise. Runtime checks requested by Hue
 source contracts retain their ordinary semantics and are separate from this
 inventory.
 
+The `terminating_checks` array locates explicit terminating guard branches
+in the checked control flow. It includes local `#check[...];` statements
+and entry requirements with a panic fallback. `proven_true` and
+`proven_false` report independent branch evidence. `undetermined` covers
+unknown or conditional outcomes. Inspect emitted IR to see which checks
+remain after specialization. Recoverable branches and user-written error
+paths are ordinary control flow outside this count.
+
 ## Test a scalar foreign guarantee
 
 `hue build examples/foreign_index --instrument-trust --json` instruments

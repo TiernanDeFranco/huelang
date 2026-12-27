@@ -294,6 +294,7 @@ pub const RESERVED_DIRECTIVES: &[&str] = &[
     "requires",
     "ensures",
     "assert",
+    "check",
     "invariant",
     "target",
     "allocator",

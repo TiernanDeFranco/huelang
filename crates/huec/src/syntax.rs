@@ -82,6 +82,7 @@ contextual_words! {
     Cancel => "cancel",
     CAbi => "c_abi",
     CDefine => "c_define",
+    Check => "check",
     CInclude => "c_include",
     CLibraryPath => "c_library_path",
     Const => "const",
@@ -1150,6 +1151,7 @@ pub enum StmtKind {
     },
     Expr(Expr),
     Assert(Expr),
+    Check(Expr),
     Return(Option<Expr>),
     RequirementFailed,
     Break,
@@ -1856,6 +1858,7 @@ impl Parser<'_> {
                 && self.next(2) == Some(LBracket)
                 && (matches!(self.next(1), Some(Requires | Ensures | Invariant))
                     || self.next_name_is(1, Word::Allocator)
+                    || self.next_name_is(1, Word::Check)
                     || self.next_name_is(1, Word::Target)
                     || self.next_name_is(1, Word::Asset)))
     }
@@ -4144,6 +4147,10 @@ impl Parser<'_> {
         let start = first.span;
         let kind = match first.name.as_str() {
             "assert" => StmtKind::Assert(first.argument),
+            "check" => {
+                self.expect(Semi, "`;` after runtime check")?;
+                StmtKind::Check(first.argument)
+            }
             "invariant" => {
                 let mut invariants = vec![first.argument];
                 while self.directive_start()

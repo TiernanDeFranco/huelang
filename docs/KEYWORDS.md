@@ -82,7 +82,7 @@ and the current limits.
 | `assert_ne` | Proves inequality at the current point. Write `#assert_ne[actual, unexpected];`. |
 | `requires` | Long form of a precondition. Write `#requires[n > 0]` before the declaration, or use `req: [n > 0]`. |
 | `ensures` | Long form of a postcondition. Write `#ensures[result == 1]` before the declaration, or use `ens: [result == 1]`. |
-| `invariant` | Long form of a loop invariant. Write `#invariant[i <= limit]` before the loop, or put `inv: [i <= limit]` on its header. |
+| `invariant` | Write `#invariant[len <= capacity]` before a struct, or `#invariant[i <= limit]` before a loop. A loop also accepts `inv: [i <= limit]` on its header. |
 | `implies` | Expresses lazy implication in a proof. Write `ready implies n > 0`. The right side matters when the left side is true. |
 | `is` | Tests an enum variant in expressions, guards, and proof clauses. Write `event is Event::Damage`. |
 
@@ -153,6 +153,7 @@ Use `#name[arguments]` for compile-time directives and staged calls. A block pay
 | `c_include` | Adds a C header search path. Write `#c_include["vendor/include"]`. |
 | `c_library_path` | Adds a native library search path. Write `#c_library_path["vendor/lib"]`. |
 | `c_define` | Defines a C preprocessor name. Write `#c_define["FEATURE=1"]`. |
+| `check` | Requests an explicit local runtime guard. Write `#check[i < values.len()];`. Failure terminates execution. |
 | `trust` | Declares an audited contract for an FFI import. For example, `#trust[read_noalloc(data, count)]` describes a bounded read with no allocation. |
 
 ## Compiler-provided names

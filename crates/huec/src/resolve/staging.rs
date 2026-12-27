@@ -333,7 +333,9 @@ impl Expander<'_> {
                         .unwrap()
                         .extend(pattern.bindings().map(str::to_owned));
                 }
-                S::Expr(expr) | S::Assert(expr) | S::Return(Some(expr)) => self.expression(expr),
+                S::Expr(expr) | S::Assert(expr) | S::Check(expr) | S::Return(Some(expr)) => {
+                    self.expression(expr)
+                }
                 S::While {
                     condition,
                     invariants,

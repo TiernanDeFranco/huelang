@@ -416,6 +416,8 @@ Brackets and the `#` token identify a directive. Its position determines what it
 
 Adjacent proof directives form lists of obligations. Prefer `req` and `ens` on functions, `inv` on loops, and `#assert` statements in new source. Each predicate must be Boolean. The checker treats repeated function predicates of the same kind as a conjunction. Proof instructions exist only in typed compiler IR. These forms add no runtime checks or panics. A failed or unresolved assertion, invariant, postcondition, or call precondition fails verification.
 
+`#check[condition];` requests a local runtime guard. The condition is an ordinary Boolean expression evaluated once, under the same safety and effect rules as an `if` condition. Failure terminates execution like `req: [condition] else panic`. There is no recovery or unwinding. Only paths that continue past this statement can use its successful result. Proof bodies and staged blocks cannot introduce a runtime check. The optimizer can erase a pure, independently proven guard. To handle failure explicitly use ordinary control flow or a [recoverable entry requirement](../examples/runtime_requirements/).
+
 ## Proof and compile-time forms
 
 | Form | Role |

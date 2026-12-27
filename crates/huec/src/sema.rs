@@ -2899,6 +2899,27 @@ impl<'a> Lower<'a> {
                     self.emit(I::AssertProof(proof), stmt.span);
                 }
             }
+            S::Check(predicate) => {
+                if self.staged_block
+                    || self.proof_depth != 0
+                    || self.project.functions[self.id].function.kind != ast::FunctionKind::Runtime
+                {
+                    self.error(
+                        "HUE-T012",
+                        "a runtime check needs an executable function body",
+                        stmt.span,
+                    );
+                    return;
+                }
+                // A check must evaluate its operand under the incoming facts.
+                // Only normal control flow across the true edge refines them.
+                let condition = self.control_condition(predicate);
+                let yes = self.block();
+                let no = self.block();
+                self.end(T::Branch { condition, yes, no });
+                self.blocks[no].end = T::RequirementFailed;
+                self.current = Some(yes);
+            }
             S::Return(_) if self.staged_block => {
                 self.error(
                     "HUE-C002",

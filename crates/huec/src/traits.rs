@@ -808,7 +808,7 @@ fn visit_block(block: &mut Block, visit: &mut impl FnMut(Node<'_>)) {
                 }
                 visit_expr(init, visit);
             }
-            S::Expr(expr) | S::Assert(expr) | S::Return(Some(expr)) => {
+            S::Expr(expr) | S::Assert(expr) | S::Check(expr) | S::Return(Some(expr)) => {
                 visit_expr(expr, visit);
             }
             S::While {

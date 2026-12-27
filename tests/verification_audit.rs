@@ -50,6 +50,31 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn runtime_guards_and_proved_conditions_are_separate_from_trust() {
+    let fixture = Fixture::new(
+        "fn guarded(n: usize) { #check[n < 4]; }
+         fn proved(n: usize) req: [n < 4] { #check[n < 4]; }
+         fn dead() { if false { #check[false]; } return; #check[true]; }
+         fn main() { guarded(1); proved(1); }",
+    );
+    let (ok, report) = fixture.run(&["--audit", "--deny-trust", "--json"]);
+    assert!(ok, "{report:#}");
+    let audit = &report["audit"];
+    assert_eq!(audit["status"], "VERIFIED");
+    assert_eq!(audit["summary"]["conditional_sites"], 0);
+    let guards = audit["terminating_checks"].as_array().unwrap();
+    assert_eq!(guards.len(), 2, "{audit:#}");
+    for (name, outcome) in [("guarded", "undetermined"), ("proved", "proven_true")] {
+        assert!(
+            guards
+                .iter()
+                .any(|g| g["function"] == format!("pkg::main::{name}") && g["outcome"] == outcome),
+            "{audit:#}"
+        );
+    }
+}
+
+#[test]
 fn audit_manifest_marks_plain_code_fully_proven_and_has_stable_schema() {
     let fixture = Fixture::new("fn main() -> i32 { 7 }");
     let (ok, report) = fixture.run(&["--audit", "--json"]);

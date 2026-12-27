@@ -3,6 +3,42 @@ use super::qualified_name;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+// Exclude disconnected blocks used only to type-check unreachable source.
+// Follow both successors unless the checker has independent branch evidence.
+fn guard_blocks(check: &hue::Check, id: usize) -> Vec<usize> {
+    use hue::ir::Terminator;
+    let blocks = &check.functions[id].blocks;
+    if !blocks
+        .iter()
+        .any(|b| matches!(b.end, Terminator::RequirementFailed))
+    {
+        return Vec::new();
+    }
+    let mut pending = vec![0];
+    let mut seen = vec![false; blocks.len()];
+    let mut guards = Vec::new();
+    let proofs = check.proven_branches(id);
+    while let Some(block) = pending.pop() {
+        if std::mem::replace(&mut seen[block], true) {
+            continue;
+        }
+        match blocks[block].end {
+            Terminator::Goto(next) => pending.push(next),
+            Terminator::Branch { yes, no, .. } => {
+                if matches!(blocks[no].end, Terminator::RequirementFailed) {
+                    guards.push(block);
+                }
+                match proofs.iter().find(|p| p.block == block) {
+                    Some(p) => pending.push(if p.taken { yes } else { no }),
+                    None => pending.extend([no, yes]),
+                }
+            }
+            _ => {}
+        }
+    }
+    guards
+}
+
 enum Site {
     Conditional,
     Inactive,
@@ -323,6 +359,7 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
         }
     }
     let mut function_entries = Vec::new();
+    let mut runtime_checks = Vec::new();
     for (id, &enabled) in active.iter().enumerate() {
         if !enabled {
             continue;
@@ -381,6 +418,31 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             .map(|callee| function_name(*callee))
             .collect();
         let declaration = result.functions[id].signature.declaration;
+        // Guard sites belong to the checked CFG, separately from trust
+        // dependencies. Specialization can erase additional runtime guards.
+        for block in guard_blocks(result, id) {
+            let hue::ir::Terminator::Branch { condition, .. } =
+                &result.functions[id].blocks[block].end
+            else {
+                unreachable!("only branch blocks can have a terminating guard");
+            };
+            let evidence = result
+                .proven_branches(id)
+                .iter()
+                .find(|proof| proof.block == block);
+            let outcome = match evidence {
+                Some(proof) if proof.taken => "proven_true",
+                Some(_) => "proven_false",
+                None => "undetermined",
+            };
+            runtime_checks.push(json!({
+                "function": function_name(id),
+                "condition": location(condition.span),
+                "failure": "terminate",
+                "outcome": outcome,
+                "pure": evidence.map(|proof| proof.condition_is_pure),
+            }));
+        }
         function_entries.push(json!({
             "id": format!("function:{}", function_name(id)),
             "function": function_name(id),
@@ -438,10 +500,12 @@ pub(super) fn manifest(result: &hue::Check) -> (Value, Option<hue::diag::Span>) 
             "conditional_sites": conditional_site_count,
             "inactive_trust_sites": inactive_site_count,
             "missing_contracts": missing_contract_count,
+            "terminating_checks": runtime_checks.len(),
             "unchecked_sites": 0,
             "unsupported_categories": ["unchecked"],
         },
         "functions": function_entries,
+        "terminating_checks": runtime_checks,
         "sites": sites,
         "policy": {
             "trust_is_conditional": true,
@@ -460,6 +524,19 @@ pub(super) fn print(manifest: &Value) {
         manifest["summary"]["inactive_trust_sites"],
         manifest["summary"]["missing_contracts"],
     );
+    for guard in manifest["terminating_checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        println!(
+            "  check {} at {}:{} ({})",
+            guard["function"].as_str().unwrap_or("?"),
+            guard["condition"]["path"].as_str().unwrap_or("?"),
+            guard["condition"]["line"],
+            guard["outcome"].as_str().unwrap_or("?")
+        );
+    }
     for site in manifest["sites"].as_array().into_iter().flatten() {
         let at = if site["trust_location"].is_object() {
             &site["trust_location"]
