@@ -1,0 +1,134 @@
+//! A small native manifest checker.
+//!
+//! The program reads `manifest.hue` from its working directory, parses the
+//! decimal version after `version=`, stores the parsed byte in an inline
+//! collection, formats a report in an explicit arena, and writes
+//! `manifest.report`. All buffers belong to the caller and have fixed bounds.
+
+use std::alloc::arena;
+use std::alloc::read as arena_read;
+use std::alloc::reserve;
+use std::alloc::write as arena_write;
+use std::collections::buffer::get;
+use std::collections::buffer::try_push;
+use std::ffi::CStr;
+use std::fs::File;
+use std::fs::ok;
+
+fn line_end(input: &[u8], count: usize, at: usize) -> bool {
+    if at == count { return true; }
+    if at > count || at >= input.len() { return false; }
+    let byte = input[at];
+    if byte == 10 { return true; }
+    if byte != 13 { return false; }
+    if at + 1 >= count || at + 1 >= input.len() { return false; }
+    input[at + 1] == 10
+}
+
+fn parse_version(input: &[u8], count: usize) -> Option<u8> {
+    if count > input.len() || count < 9 || input.len() < 9 { return None; }
+    if input[0] != 118 || input[1] != 101 || input[2] != 114 || input[3] != 115 ||
+        input[4] != 105 || input[5] != 111 || input[6] != 110 || input[7] != 61 {
+        return None;
+    }
+    let first = input[8];
+    if first < 48 || first > 57 { return None; }
+    let mut value: u16 = u16(first - 48);
+    if count == 9 || line_end(input, count, 9) { return Option::Some(u8(value)); }
+    if count < 10 || input.len() < 10 { return None; }
+    let second = input[9];
+    if second < 48 || second > 57 { return None; }
+    if value > 25 || (value == 25 && second > 53) { return None; }
+    value = value * 10 + u16(second - 48);
+    if value > 255 { return None; }
+    if line_end(input, count, 10) { return Option::Some(u8(value)); }
+    if count < 11 || input.len() < 11 { return None; }
+    let third = input[10];
+    if third < 48 || third > 57 { return None; }
+    if value > 25 || (value == 25 && third > 53) { return None; }
+    value = value * 10 + u16(third - 48);
+    if value > 255 { return None; }
+    if line_end(input, count, 11) { return Option::Some(u8(value)); }
+    None
+}
+
+fn decimal(value: u8, out: &mut [u8; 3]) -> usize {
+    if value >= 100 {
+        out[0] = value / 100 + 48;
+        out[1] = (value / 10) % 10 + 48;
+        out[2] = value % 10 + 48;
+        return 3;
+    }
+    if value >= 10 {
+        out[0] = value / 10 + 48;
+        out[1] = value % 10 + 48;
+        return 2;
+    }
+    out[0] = value + 48;
+    1
+}
+
+@fn main() -> i32 {
+    let mut input: [u8; 161] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0];
+    let loaded = File::read_all@(CStr::literal("manifest.hue"), &mut input);
+    if loaded.status != ok() { return 1; }
+    let parsed = parse_version(&input, loaded.bytes);
+    if parsed == None { return 2; }
+    let version = parsed.inner();
+
+    let mut values: [Option<u8>; 4] = [None, None, None, None];
+    let used = try_push(&mut values, 0, version);
+    if used == None { return 3; }
+    let stored = get(&values, 0);
+    if stored == None { return 3; }
+    let value = stored.inner();
+
+    let mut decimal_value: [u8; 3] = [0, 0, 0];
+    let digits = decimal(value, &mut decimal_value);
+    let mut arena_state = arena();
+    let region = reserve(&mut arena_state, digits + 19);
+    if region == None { return 4; }
+    let target = region.inner();
+    let prefix: [u8; 10] = [115, 116, 97, 116, 117, 115, 61, 111, 107, 10];
+    let mut i: usize = 0;
+    let version_prefix: [u8; 8] = [118, 101, 114, 115, 105, 111, 110, 61];
+    while i < 8 {
+        if !arena_write(&mut arena_state, target, i, version_prefix[i]) { return 5; }
+        i += 1;
+    }
+    i = 0;
+    while i < digits {
+        if !arena_write(&mut arena_state, target, 8 + i, decimal_value[i]) { return 6; }
+        i += 1;
+    }
+    if !arena_write(&mut arena_state, target, 8 + digits, 10) { return 7; }
+    i = 0;
+    while i < 10 {
+        if !arena_write(&mut arena_state, target, 9 + digits + i, prefix[i]) { return 8; }
+        i += 1;
+    }
+
+    let mut report: [u8; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0];
+    i = 0;
+    let report_len = 19 + digits;
+    while i < report_len {
+        let byte = arena_read(&arena_state, target, i);
+        if byte == None { return 9; }
+        report[i] = byte.inner();
+        i += 1;
+    }
+    let saved = File::write_all@(CStr::literal("manifest.report"), report[0..report_len]);
+    if saved.status != ok() || saved.bytes != report_len { return 10; }
+    0
+}
