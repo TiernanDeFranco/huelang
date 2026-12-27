@@ -1,0 +1,111 @@
+// All 66 x 66 pairs of initial and requested byte counts, including 0 and 65.
+// Model the four allocation boundaries directly, independently of the arena's
+// chunk arithmetic. Keep grow and reserve trials on different fresh arenas.
+use std::alloc::{StackArena, Reservation, arena, reserve, start, length, grow, read, write, reset};
+
+fn boundary(n: usize) -> usize {
+    if n == 0 || n > 64 { return 0; }
+    if n <= 16 { return 16; }
+    if n <= 32 { return 32; }
+    if n <= 48 { return 48; }
+    64
+}
+
+fn pair(first: usize, second: usize) -> i32 {
+    let mut a = arena();
+    let left = reserve(&mut a, first);
+    let next = boundary(first);
+    if (left == None) != (next == 0) { return 1; }
+    if left != None {
+        let r = left.inner();
+        if start(r) != 0 || length(r) != first { return 2; }
+        if !write(&mut a, r, 0, 17) { return 3; }
+        if read(&a, r, first) != None { return 4; }
+        if write(&mut a, r, first, 99) { return 4; }
+    }
+    if next > 64 { return 5; }
+    let fits = second != 0 && second <= 64 - next;
+    let right = reserve(&mut a, second);
+    if (right != None) != fits { return 6; }
+    if right != None {
+        let r = right.inner();
+        if start(r) != next || length(r) != second { return 7; }
+        if !write(&mut a, r, 0, 42) { return 8; }
+        if (read(&a, r, 0) ?? 0) != 42 { return 9; }
+    } else {
+        // Failure must leave the entire unused tail available.
+        if next < 64 {
+            if reserve(&mut a, 64 - next) == None { return 10; }
+        }
+    }
+    if left != None {
+        let r = left.inner();
+        if (read(&a, r, 0) ?? 0) != 17 { return 11; }
+        if !reset(&mut a) { return 12; }
+        if reserve(&mut a, 64) == None { return 12; }
+        if read(&a, r, 0) != None { return 13; }
+        if write(&mut a, r, 0, 1) { return 13; }
+        if grow(&mut a, r, second) != None { return 14; }
+    }
+    0
+}
+
+fn fill(a: &mut StackArena, r: Reservation, count: usize) -> bool
+    req: [count <= 64]
+{
+    for i in 0..count {
+        if !write(a, r, i, u8(i)) { return false; }
+    }
+    true
+}
+
+fn intact(a: &StackArena, r: Reservation, count: usize) -> bool
+    req: [count <= 64]
+{
+    for i in 0..count {
+        if (read(a, r, i) ?? 255) != u8(i) { return false; }
+    }
+    true
+}
+
+fn extend(first: usize, requested: usize) -> i32 {
+    let mut a = arena();
+    let initial = reserve(&mut a, first);
+    if initial == None { return 15; }
+    let old = initial.inner();
+    if first > 64 { return 16; }
+    if !fill(&mut a, old, first) { return 17; }
+    let grown = grow(&mut a, old, requested);
+    let fits = requested > first && requested <= 64;
+    if (grown != None) != fits { return 18; }
+    let live = grown ?? old;
+    if start(live) != 0 { return 19; }
+    if fits && length(live) != requested { return 20; }
+    if !fits && length(live) != first { return 21; }
+    if !intact(&a, live, first) { return 22; }
+    if read(&a, old, first) != None { return 23; }
+    if fits {
+        if grow(&mut a, old, 64) != None { return 24; }
+    }
+    0
+}
+
+fn row(first: usize) -> i32 {
+    for requested in 0..66 {
+        let result = pair(first, requested);
+        if result != 0 { return result; }
+        if first != 0 && first <= 64 {
+            let growth = extend(first, requested);
+            if growth != 0 { return growth; }
+        }
+    }
+    0
+}
+
+fn main() -> i32 {
+    for first in 0..66 {
+        let result = row(first);
+        if result != 0 { return result; }
+    }
+    0
+}

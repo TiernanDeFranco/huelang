@@ -22,6 +22,40 @@ To audit the entire library, run `hue verify std/src/lib.hue --json` from the ma
 
 An application inherits these assumptions only through the std functions it calls. For example, pure RLE decoding can stay `VERIFIED` even when the same report lists native codec wrappers. Use `hue build --deny-trusted-c` to reject trusted C at build time.
 
+## Fast paths and their tests
+
+Prove bounds once at the API boundary when the caller already knows them.
+For example, `memory::swap_at<T>` takes both indices under `req`. The body
+can perform ordinary reads and writes. Public APIs that accept uncertain
+input can return an error or `None`. Keep the smallest possible native core
+for operations that require it. Record the exact external contract,
+including output ranges and failure behavior, and audit its callers.
+Tests exercise that contract. They cannot promote it to independent proof.
+Compare generated code before weakening a guarantee. The
+[fixed-array measurement](../benchmarks/systems/REPORT.md) found identical
+code for a proof, a local premise and an unchecked read.
+
+Run `cargo test --locked --test std_stress` for verification and audit policy.
+With native tools available, run
+`cargo test --locked --test std_stress -- --include-ignored --nocapture`.
+Set `HUE_TEST_PORTABLE_CLI` to a checkout-built executable staged beside
+the matching std and native tools on Windows. The [runner](../tests/std_stress.rs)
+builds and executes each workload in dev and release with C and Cranelift.
+Counts below apply to a single execution.
+
+| Workload | Evidence |
+| --- | --- |
+| [Arena](../tests/fixtures/std_stress_arena.hue) | All 4,356 request pairs in 0–65, 4,224 growth trials, alignment, byte preservation, refusal and reset invalidation. |
+| [Pool](../tests/fixtures/std_stress_pool.hue) | 3,000 reuse cycles against a separate model, 24,000 successful allocations, 6,000 refusals and 12,000 stale reads. |
+| [Generic prefix copy](../tests/fixtures/std_stress_copy.hue) | 100 source views over four integer types and a padded record, 705 copied elements checked. |
+| [DEFLATE](../tests/fixtures/std_stress_ffi.hue) | Compare 512 decoded bytes to an independent fixture, reject 102 truncated prefixes, check short buffers, sentinels and round trip. Five C trust sites remain. |
+
+The runner also builds a private copy of the pool with the generation
+comparison removed from `read`. Both versions meet the scalar slot bound.
+The original must exit 0. The faulty version must exit 35 on the first
+stale read on both backends. This tests a property outside the current
+scalar contract. The installed and checkout libraries remain untouched.
+
 ## Implemented source interfaces
 
 | Module | Available operations |

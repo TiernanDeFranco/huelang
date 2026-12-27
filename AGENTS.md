@@ -46,6 +46,9 @@ Use `cargo fmt --all -- --check`, targeted `cargo test --locked --test NAME`,
 For packaged Windows tests set `HUE_TEST_PORTABLE_CLI` to the checkout CLI
 with its native tools available, and run the relevant suite with
 `-- --include-ignored`. Check std examples via `hue doc std/src/lib.hue --test`.
+For std storage, generics and native boundaries, run
+`cargo test --locked --test std_stress -- --include-ignored --nocapture`.
+See [workloads and fault injection](docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests).
 For grammar edits sync and test in `editors/hue` with `npm run sync` and
 `npm test`. Keep benchmark inputs and toolchain versions fixed. Record the
 tested revision, measurements, explicit assumptions and open limits in
