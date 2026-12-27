@@ -850,6 +850,14 @@ fn record_type(
         if ty == Type::Error {
             return Type::Error;
         }
+        if ty.contains_inline_prefix() {
+            errors.push(Diagnostic::error(
+                "HUE-T049",
+                "a record with an initialized prefix cannot be stored inside another record",
+                field.span,
+            ));
+            return Type::Error;
+        }
         if generic_record && !generics::supported_argument(&ty) {
             errors.push(Diagnostic::error(
                 "HUE-T016",
@@ -961,8 +969,15 @@ fn record_type(
         ));
         return Type::Error;
     }
+    let prefix = invariants::inline_prefix(
+        entry,
+        &fields,
+        enum_payloads.is_some() || enum_variant.is_some(),
+        errors,
+    );
     let ty = Type::Record(Arc::new(ir::Record::new(ir::RecordDefinition {
-        invariants: invariants::lower(project, entry, &fields, errors),
+        invariants: invariants::lower(project, entry, &fields, prefix.as_ref(), errors),
+        prefix,
         c_layout,
         private_layout,
         minimum_align: declaration.minimum_align,
@@ -992,10 +1007,13 @@ fn record_type(
 fn enum_copy_payload(ty: &Type) -> bool {
     match ty {
         Type::CFloat(_) | Type::TypeParam(_) => true,
-        Type::Record(record) => record
-            .fields
-            .iter()
-            .all(|field| enum_copy_payload(&field.ty)),
+        Type::Record(record) => {
+            record.prefix.is_none()
+                && record
+                    .fields
+                    .iter()
+                    .all(|field| enum_copy_payload(&field.ty))
+        }
         Type::Inline(inner, _) | Type::Option(inner) => enum_copy_payload(inner),
         ty => slot_payload(ty),
     }
@@ -1286,7 +1304,9 @@ fn slot_payload(ty: &Type) -> bool {
     match ty {
         Type::Int(_) | Type::Bool | Type::Char | Type::Unit | Type::SlotKey => true,
         Type::Inline(inner, _) | Type::Option(inner) => slot_payload(inner),
-        Type::Record(record) => record.fields.iter().all(|field| slot_payload(&field.ty)),
+        Type::Record(record) => {
+            record.prefix.is_none() && record.fields.iter().all(|field| slot_payload(&field.ty))
+        }
         _ => false,
     }
 }
@@ -1302,7 +1322,9 @@ fn shared_payload(ty: &Type) -> bool {
         | Type::HeapArray(inner)
         | Type::Owner(inner)
         | Type::Option(inner) => shared_payload(inner),
-        Type::Record(record) => record.fields.iter().all(|field| shared_payload(&field.ty)),
+        Type::Record(record) => {
+            record.prefix.is_none() && record.fields.iter().all(|field| shared_payload(&field.ty))
+        }
         _ => false,
     }
 }
@@ -2878,6 +2900,34 @@ impl<'a> Lower<'a> {
                         "an uninitialized binding must be declared with let mut",
                         stmt.span,
                     );
+                }
+                if let Type::Record(layout) = &ty
+                    && layout.prefix.is_some()
+                {
+                    if init.is_some()
+                        || self.staged_block
+                        || self.project.functions[self.id].function.kind
+                            != ast::FunctionKind::Runtime
+                    {
+                        self.error("HUE-T049", "construct a record with an initialized prefix in place with let mut and zero length", stmt.span);
+                        return;
+                    }
+                    // In-place construction requires the same access as a literal,
+                    // including the array field that receives no initial store.
+                    let scope = self.proof_scope_module();
+                    for field in &layout.fields {
+                        if !field.visibility.is_exported() {
+                            self.restricted_fields
+                                .insert((scope, layout.module, field.visibility));
+                            if !self.project.visible(scope, layout.module, field.visibility) {
+                                self.error(
+                                    "HUE-T016",
+                                    format!("field '{}' {}", field.name, field.visibility.denial()),
+                                    stmt.span,
+                                );
+                            }
+                        }
+                    }
                 }
                 self.bind(name, ty, *mutable, init, stmt.span);
             }
@@ -4798,6 +4848,10 @@ impl<'a> Lower<'a> {
         let Type::Record(layout) = &ty else {
             return error_expr(span);
         };
+        if layout.prefix.is_some() {
+            self.error("HUE-T049", "construct a record with an initialized prefix in place with let mut and zero length", span);
+            return error_expr(span);
+        }
         self.type_refs.insert(
             path.to_vec(),
             TypeDependency::Record(self.record_types[id].clone()),

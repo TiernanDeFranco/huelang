@@ -409,7 +409,7 @@ Brackets and the `#` token identify a directive. Its position determines what it
 | `ensures` | Immediately before a function or trait method declaration | Resolves parameters as entry values and `result` as the value returned by that invocation. The implementation must prove it on every reachable successful return. |
 | `assert` | A standalone directive in a function block | Resolves names in scope at that point. The checker adds supported facts only after it establishes the assertion on every reachable path. |
 | `invariant` | Immediately before a `while`, `loop` or `for` statement | Resolves names in scope at the loop header. A `for` item binding is available only inside its body. The checker proves the invariant on entry and each reached back edge, including `continue` paths. |
-| `invariant` | Before a Hue-layout struct, including before `pub struct` | Declares a [scalar record invariant](RECORD_INVARIANTS.md). Constructors and mutations must establish it before observation. |
+| `invariant` | Before a Hue-layout struct, including before `pub struct` | Declares a [record invariant](RECORD_INVARIANTS.md). Scalar clauses and one direct [initialized inline prefix](RECORD_INVARIANTS.md#initialized-inline-prefixes) must hold before observation. |
 | `target` | A standalone root module item | Selects the `hosted` or `freestanding` capability profile. A root can select it once. The default is `hosted`. |
 | `allocator` | A module item or first statement of a runtime block | Selects a verified provider. The executable root sets the default. Defining modules and lexical blocks override inherited selection. |
 | `align` | Immediately before a private-ABI struct | Raises the layout's minimum alignment on the supported x64 targets. |

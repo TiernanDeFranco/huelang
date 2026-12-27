@@ -11,10 +11,13 @@ pub(crate) fn supported_argument(ty: &Type) -> bool {
         | Type::Unit
         | Type::TypeParam(_) => true,
         Type::Option(inner) | Type::Inline(inner, _) => supported_argument(inner),
-        Type::Record(record) => record
-            .fields
-            .iter()
-            .all(|field| supported_argument(&field.ty)),
+        Type::Record(record) => {
+            record.prefix.is_none()
+                && record
+                    .fields
+                    .iter()
+                    .all(|field| supported_argument(&field.ty))
+        }
         _ => false,
     }
 }

@@ -20,6 +20,9 @@ pub(super) enum Initialization {
     // The AbstractArray extent is the initialized prefix, NOT the physical
     // length of the fixed array. Only a bounded projection may observe it.
     Prefix,
+    // One direct inline field. Its adjacent length field is the proven
+    // frontier. The record must stay in place and cannot be read as a value.
+    Inline,
 }
 
 // Named contracts are lowered to expressions before verification. Only

@@ -74,6 +74,7 @@ pub(super) fn option_variant_type(
             module: usize::MAX,
             name: path.join("::"),
             invariants: Vec::new(),
+            prefix: None,
             private_layout: crate::layout::record(&fields, 1),
             c_layout: None,
             minimum_align: None,

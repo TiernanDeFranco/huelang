@@ -1,4 +1,4 @@
-# Scalar record invariants
+# Record invariants
 
 ```hue
 contract Fits(used: usize, limit: usize) { used <= limit }
@@ -35,6 +35,68 @@ All four elements exist before construction. The length describes the live
 prefix of the array and says nothing about uninitialized or external data.
 Invariants over a type parameter itself require a more specific model.
 
+## Initialized inline prefixes
+
+[Buffer<T>](../examples/inline_buffer/) reserves four elements without
+initializing the unused suffix. The record, its generic implementation
+and its callers live in separate files.
+
+```hue
+#invariant[len <= capacity]
+#invariant[capacity <= 4]
+#invariant[Initialized(data, len)]
+struct Buffer<T> { data: [T; 4], len: usize, capacity: usize }
+
+fn example() -> i32 {
+    let mut b: Buffer<i32>;
+    b.len = 0;
+    b.capacity = 4;
+    b.data[b.len] = 17;
+    b.len += 1;
+    b.data[0]
+}
+```
+
+The type declaration binds one fixed nonempty array of self-contained
+Copy values to one `usize` length. Other fields must be integers. The
+names are arbitrary. The verifier derives `len <= N` from the physical
+array extent `N`. Add a separate scalar clause for a smaller logical
+capacity. `data.len()` reports `N`. Reads, ordinary writes and borrows
+of elements require `index < len`. A slice must end at or before `len`.
+A checked slice can supply the ordinary `Initialized(view, count)`
+predicate. A whole-record borrow does not certify the suffix.
+
+* Construct at a named mutable local. Assign each metadata field once
+  from a literal or a local immediately after the declaration. Prove the
+  length is zero and all scalar clauses hold. A call, branch or return
+  cannot split this sequence. The constructor needs visibility of every
+  field, including the array.
+* To grow, write one whole element at the current length followed
+  immediately by `len += 1`. Use a local or direct dereference as the
+  base. The two addresses must resolve to the same live record. Compute
+  effectful inputs before this pair. The checker proves physical space,
+  checked arithmetic and every scalar clause before continuing. For
+  integers, `len < limit` implies `len + 1 <= limit` on the checked path.
+* An ordinary length store may keep or shrink the prefix. It cannot
+  expose new elements. A previous slice retains its original initialized
+  extent until the backing expires. Truncation leaves those values in
+  storage. A later append can overwrite a value visible through that
+  slice. No truncation or append clears the tail.
+* Pass the record directly by `&` or `&mut` to a verified Hue function.
+  This first rule excludes by-value copies, whole-array borrows and
+  replacements, raw record addresses, nested storage, field aliases that
+  could alter the length, and foreign interfaces. Generic element
+  specialization is supported. An instance with a partial array cannot
+  itself serve as a Copy element. Raw memory, heap ownership, padding
+  bytes and synchronization require separate evidence.
+
+A failed length or element proof reports `HUE-M002`. Check `HUE-M001`
+for physical append or slice bounds and `HUE-M024` for scalar clauses.
+The layout fingerprint includes the selected fields. Run
+`cargo test --locked --test inline_prefix --test inline_prefix_cache`
+to exercise invalid construction, early observations, aliasing, a changed
+frontier under warm verification and erasure on the native paths.
+
 ## Standard library storage
 
 `std::alloc::Reservation` establishes offset below 64 and length in 1..=64.
@@ -60,8 +122,10 @@ Boolean tail expression in this fragment. They may call other such
 predicates. Normal predicate validation still applies. Expansion is bounded
 to depth 32 and 4,096 expression steps per directive.
 
-A lemma's conclusion, arbitrary code, staged evaluation, a memory predicate
-or a quantifier cannot inject a fact here. These have their own rules in
+A lemma's conclusion, arbitrary code, staged evaluation, an arbitrary memory
+predicate or a quantifier cannot inject a fact here. The direct
+`Initialized(data, len)` declaration above has its own storage proof.
+Function predicates follow the rules in
 [contracts](CONTRACTS.md). Invalid declarations report `HUE-T049`.
 The checker does not decide general satisfiability of sets of clauses.
 

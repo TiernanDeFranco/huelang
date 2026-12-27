@@ -1,20 +1,96 @@
 //! Normalize the small, total fragment of predicates that a record may carry.
 //! This pass runs while constructing layouts, before function signatures exist.
 use super::*;
-use crate::ir::{InvariantOperand as Operand, RecordField, RecordInvariant};
+use crate::ir::{InlinePrefix, InvariantOperand as Operand, RecordField, RecordInvariant, Type};
 use crate::resolve::RecordEntry;
 
 type Lowered<T> = Result<T, &'static str>;
 type Binding = (Operand, Option<Int>);
 
+fn initialized_call(expr: &ast::Expr) -> Option<&[ast::Expr]> {
+    let E::Call(target, args, AllocationEffect::Free) = &expr.kind else {
+        return None;
+    };
+    matches!(&target.kind, E::Path(path) if path.as_slice() == ["Initialized"])
+        .then_some(args.as_slice())
+}
+
+/// Each live instance has one prefix, defined by two direct fields.
+pub(super) fn inline_prefix(
+    entry: &RecordEntry,
+    fields: &[RecordField],
+    enum_type: bool,
+    errors: &mut Vec<Diagnostic>,
+) -> Option<InlinePrefix> {
+    let mut declarations = entry
+        .declaration
+        .invariants
+        .iter()
+        .filter_map(|expr| Some((expr.span, initialized_call(expr)?)));
+    let (span, args) = declarations.next()?;
+    let mut invalid = |reason: &str| {
+        errors.push(Diagnostic::error(
+            "HUE-T049",
+            format!(
+                "invalid initialized-prefix invariant on '{}': {reason}",
+                entry.declaration.name
+            ),
+            span,
+        ));
+        None
+    };
+    if declarations.next().is_some() {
+        return invalid("only one Initialized(data, len) declaration is supported");
+    }
+    if entry.declaration.c_layout || enum_type {
+        return invalid("initialized prefixes require an ordinary non-C record");
+    }
+    let [data_expr, len_expr] = args else {
+        return invalid("expected Initialized(data, len)");
+    };
+    let id = |expr: &ast::Expr| match &expr.kind {
+        E::Path(path) if path.len() == 1 => fields.iter().position(|f| f.name == path[0]),
+        _ => None,
+    };
+    let (Some(data), Some(len)) = (id(data_expr), id(len_expr)) else {
+        return invalid("Initialized arguments must name two direct fields");
+    };
+    let Type::Inline(element, capacity) = &fields[data].ty else {
+        return invalid("the data field must be a fixed inline array");
+    };
+    if *capacity == 0 || !crate::generics::supported_argument(element) || !element.is_copy() {
+        return invalid("use a nonempty array of self-contained Copy elements");
+    }
+    if fields[len].ty != Type::USIZE {
+        return invalid("the length field must be usize");
+    }
+    if fields
+        .iter()
+        .enumerate()
+        .any(|(i, field)| i != data && !matches!(field.ty, Type::Int(_)))
+    {
+        return invalid("all other fields must be plain integer fields");
+    }
+    Some(InlinePrefix {
+        data,
+        len,
+        capacity: *capacity,
+        span,
+    })
+}
+
 pub(super) fn lower(
     project: &Project,
     entry: &RecordEntry,
     fields: &[RecordField],
+    prefix: Option<&InlinePrefix>,
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<RecordInvariant> {
     let mut clauses = Vec::new();
     for expr in &entry.declaration.invariants {
+        if initialized_call(expr).is_some() {
+            continue;
+        }
         let mut cx = Context {
             project,
             fields,
@@ -38,6 +114,14 @@ pub(super) fn lower(
                 expr.span,
             ));
         }
+    }
+    if let Some(prefix) = prefix {
+        clauses.push(RecordInvariant {
+            left: Operand::Field(vec![prefix.len]),
+            op: BinOp::Le,
+            right: Operand::Literal(prefix.capacity as i128),
+            span: prefix.span,
+        });
     }
     clauses
 }

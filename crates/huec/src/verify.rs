@@ -21,6 +21,7 @@ mod growth;
 mod hash_map;
 mod identity;
 mod induction;
+mod inline_prefix;
 mod invariants;
 mod memory_predicates;
 mod owned_string;
@@ -2001,6 +2002,11 @@ impl Checker<'_> {
     }
 
     fn function(&mut self, function: &Function) {
+        if !inline_prefix::valid_positions(function) {
+            self.unsupported(&State::new(0), function.signature.declaration,
+                "Keep inline prefix records in named storage and pass a typed Hue borrow. By-value arguments, returns, nested storage and foreign interfaces cannot carry a partial array.");
+            return;
+        }
         if function.signature.foreign.is_some()
             || function.signature.params.iter().any(|parameter| {
                 matches!(&parameter.ty, Type::Record(record)
@@ -2105,6 +2111,8 @@ impl Checker<'_> {
                     let target = initial.allocate(parameter.span, Contents::Live(contents));
                     if output == Some(id) {
                         initial.roots[target].initialization = prefix::Initialization::Output;
+                    } else if inline_prefix::record(inner).is_some() {
+                        initial.roots[target].initialization = prefix::Initialization::Inline;
                     }
                     initial.roots[target].stable_reads = !*mutable;
                     initial.roots[target].may_alias_external = true;
@@ -2494,6 +2502,16 @@ impl Checker<'_> {
         span: Span,
     ) -> Checked<Value> {
         let mut value = self.live_storage(state, place, span, None)?;
+        if state.roots[place.root].initialization == prefix::Initialization::Inline
+            && place.selectors.is_empty()
+        {
+            self.unsupported(
+                state,
+                span,
+                "An inline buffer stays in place. Borrow it or copy a checked range.",
+            );
+            return Err(());
+        }
         for selector in &place.selectors {
             if let (Some(index), Value::Array(elements) | Value::Record(elements)) =
                 (selector.exact(), value)
@@ -2592,7 +2610,7 @@ impl Checker<'_> {
         writing: bool,
     ) -> Checked<(Place, Number)> {
         let partial = prefix::view(state, base);
-        let needs_prefix = partial.is_some();
+        let needs_prefix = partial.is_some() || inline_prefix::data(base).is_some();
         let (mut place, len) = match partial {
             Some(view) => view,
             None => self.array_place(state, base, writing)?,
@@ -2609,7 +2627,8 @@ impl Checker<'_> {
                     describe_number(&format!("initialized elements of {array}"), &len),
                     &format!("0 <= {lower} and {lower} < initialized count"),
                     "The fixed capacity does not establish a value in every slot.",
-                    "Guard the index with the returned count, or index a view of the initialized prefix.", vec![]);
+                    "Guard the index with the initialized count, or index a view of the initialized prefix.",
+                    inline_prefix::data(base).map(|p| Related { span: p.span, message: "Initialized prefix declared here".into() }).into_iter().collect());
                 return Err(());
             }
             let mut required = format!("0 <= {lower} and {lower} < {array}.len()");
@@ -2910,6 +2929,9 @@ impl Checker<'_> {
         expr: &Expr,
         writing: bool,
     ) -> Checked<(Place, Number)> {
+        if let Some(p) = inline_prefix::data(expr) {
+            return self.inline_view(state, expr, writing, p);
+        }
         let mut place = match expr.ty {
             Type::Ptr { .. } => self.deref_place(state, expr, expr.span, writing)?,
             _ => self.place(state, expr, writing)?,
@@ -2951,7 +2973,7 @@ impl Checker<'_> {
             unreachable!("subslice has a view type");
         };
         let partial = prefix::view(state, base);
-        let needs_prefix = partial.is_some();
+        let needs_prefix = partial.is_some() || inline_prefix::data(base).is_some();
         let (mut place, len) = match partial {
             Some(view) => view,
             None => self.array_place(state, base, mutable)?,
@@ -3229,6 +3251,12 @@ impl Checker<'_> {
                 value,
                 op,
             } => {
+                if inline_prefix::data(target).is_some()
+                    || inline_prefix::record(&target.ty).is_some()
+                {
+                    self.unsupported(state,span,"Update initialized elements or append one slot. A whole replacement could overwrite storage behind a live prefix view.");
+                    return Err(());
+                }
                 let place = self.place(state, target, true)?;
                 // Do not turn this into replacement or an implicit drop. Check
                 // before evaluating the move, including a self-assignment.
@@ -3270,6 +3298,7 @@ impl Checker<'_> {
                         Some((target, value)),
                     )?;
                 }
+                self.check_length_store(state, &place, target, &result)?;
                 invariants::record_write(pending, &place, target, span);
                 self.store(state, place, target, result, span)?;
             }
@@ -3694,6 +3723,10 @@ impl Checker<'_> {
 
     fn eval(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
         let at = expr.span;
+        if inline_prefix::record(&expr.ty).is_some() || inline_prefix::data(expr).is_some() {
+            self.unsupported(state, at, "The uninitialized tail of an inline buffer cannot be copied. Borrow the record or use a proven prefix view.");
+            return Err(());
+        }
         if self.stage.is_some() {
             self.check_staged_expression(state, expr)?;
         }
@@ -4028,6 +4061,16 @@ impl Checker<'_> {
                 raw,
                 place,
             } => {
+                if inline_prefix::data(place).is_some()
+                    || *raw && inline_prefix::record(&place.ty).is_some()
+                {
+                    self.unsupported(
+                        state,
+                        at,
+                        "Use a typed buffer reference or a slice of its initialized prefix.",
+                    );
+                    return Err(());
+                }
                 if (*mutable || *raw) && invariants::protected_projection(place) {
                     self.unsupported(state, at,
                         "An address of an invariant field could bypass restoration. Borrow the whole record and update its fields directly.");
@@ -4337,6 +4380,9 @@ impl Checker<'_> {
                     return Ok(Value::Int(Number::exact(n as i128)));
                 }
                 let (_, len) = self.array_place(state, array, false)?;
+                if let Some(p) = inline_prefix::data(array) {
+                    return Ok(Value::Int(Number::exact(p.capacity as i128)));
+                }
                 Ok(Value::Int(len))
             }
             ExprKind::Inner(option) => {
@@ -4707,6 +4753,32 @@ impl Checker<'_> {
                     right,
                     strict,
                 }]);
+            }
+            // For integers, x < bound implies x + 1 <= bound. Relate
+            // evaluated values only, after ruling out wrapping arithmetic.
+            if op == BinOp::Add
+                && let Some(next) = &result.symbol
+            {
+                let operand = if right.singleton() == Some(1) {
+                    left.symbol.as_ref()
+                } else if left.singleton() == Some(1) {
+                    right.symbol.as_ref()
+                } else {
+                    None
+                };
+                if let Some(operand) = operand {
+                    let successors: Vec<_> = state
+                        .upper_bounds
+                        .iter()
+                        .filter(|edge| edge.strict && &edge.left == operand)
+                        .map(|edge| Relation {
+                            left: next.clone(),
+                            right: edge.right.clone(),
+                            strict: false,
+                        })
+                        .collect();
+                    state.add_bounds(successors);
+                }
             }
             if !reused && let Some(key) = key {
                 state.record_new_term(key, &mut result, span);
