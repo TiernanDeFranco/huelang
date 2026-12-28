@@ -259,6 +259,174 @@ fn shared_proofs_reuse_relocated_sources_and_keep_edited_variants() {
     equivalent(&corrupt, &f.verify("a", &["--clean"], false));
 }
 
+// Use real generic call resolution to cross the admission threshold.
+fn call_heavy_module(source: &mut String) {
+    source.push_str("fn keep<T: Copy>(x: T) -> T { x }\n");
+    for i in 0..128 {
+        source.push_str(&format!("fn h_{i}(n: i32) -> i32 {{ "));
+        for j in 0..16 {
+            source.push_str(&format!("let v{j} = keep(n); "));
+        }
+        source.push_str("v15 }\n");
+    }
+}
+
+#[test]
+fn persistent_bodies_recheck_imported_types_calls_and_verification() {
+    let f = Fixture::new();
+    let mut source = String::from(
+        "use model::{Meter, limit};\nfn main() -> i32 { limit(2) }\n\
+         fn construct() { let m = Meter { used: 2, total: 2 }; }\n",
+    );
+    call_heavy_module(&mut source);
+    let dep = "#invariant[used <= total]\npub struct Meter { pub used: usize, pub total: usize }\n\
+               pub fn limit(n: i32) -> i32 req: [n <= 2] { n }";
+    for project in ["a", "b"] {
+        f.write(project, "main.hue", &source);
+        f.write(project, "model.hue", dep);
+    }
+    let check = |project, hits: usize, ok: bool| {
+        let flags = ["--timings", "--deny-trust", "--deny-unchecked"];
+        let report = f.verify(project, &flags, true);
+        let clean = f.verify(
+            project,
+            &["--clean", "--timings", "--deny-trust", "--deny-unchecked"],
+            true,
+        );
+        equivalent(&report, &clean);
+        assert_eq!(clean["timings"][0]["persistent_type_hits"], 0);
+        assert_eq!(report["ok"], ok, "{}", report["diagnostics"]);
+        assert_eq!(
+            report["timings"][0]["persistent_type_hits"], hits,
+            "{}",
+            report["diagnostics"]
+        );
+        report
+    };
+    check("a", 0, true);
+    check("b", 131, true);
+    // The caller is still well typed. Its proof must depend on the new req.
+    f.write("b", "model.hue", &dep.replace("n <= 2", "n <  2"));
+    let invalid = check("b", 131, false);
+    assert_ne!(decision(&invalid, "pkg::main::main"), "persistent_hit");
+    f.write(
+        "b",
+        "model.hue",
+        &dep.replace("used <= total", "used <  total"),
+    );
+    check("b", 130, false);
+    f.write(
+        "b",
+        "model.hue",
+        &dep.replace("-> i32 req: [n <= 2] { n }", "-> bool { true }"),
+    );
+    check("b", 130, false);
+    f.write("b", "model.hue", dep);
+    check("b", 131, true);
+    f.write("b", "main.hue", &source.replace("limit(2)", "limit(3)"));
+    check("b", 0, false);
+    f.write("b", "main.hue", &source);
+    check("b", 131, true);
+    let dir = f.0.join("cache/typed-v1");
+    for entry in fs::read_dir(&dir).unwrap() {
+        let file = entry.unwrap().path();
+        if file.extension().is_some_and(|ext| ext == "ir") {
+            let mut bytes = fs::read(&file).unwrap();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(file, bytes).unwrap();
+        }
+    }
+    check("b", 0, true);
+    check("b", 131, true);
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    check("b", 0, true);
+    drop(lock);
+    check("b", 131, true);
+}
+
+#[test]
+fn persistent_bodies_preserve_sparse_store_contracts_after_relocation() {
+    let f = Fixture::new();
+    let model = include_str!("../examples/sparse_store/model.hue");
+    let mut ops = include_str!("../examples/sparse_store/ops.hue").to_owned();
+    ops.push('\n');
+    call_heavy_module(&mut ops);
+    for project in ["a", "b"] {
+        f.write(
+            project,
+            "main.hue",
+            include_str!("../examples/sparse_store/main.hue"),
+        );
+        f.write(project, "model.hue", model);
+        f.write(project, "ops.hue", &ops);
+    }
+    let verify = |project: &str, clean| {
+        let mut flags = vec!["--timings", "--deny-trust", "--deny-unchecked"];
+        if clean {
+            flags.push("--clean");
+        }
+        f.verify(project, &flags, true)
+    };
+    assert_eq!(verify("a", false)["ok"], true);
+    let warm = verify("b", false);
+    assert_eq!(warm["ok"], true);
+    // 129 generated functions plus the four generic store methods.
+    assert_eq!(warm["timings"][0]["persistent_type_hits"], 133);
+    equivalent(&warm, &verify("b", true));
+    f.write(
+        "b",
+        "model.hue",
+        &model.replace(
+            "entities.len == components.len",
+            "entities.len <= components.len",
+        ),
+    );
+    let weakened = verify("b", false);
+    assert_eq!(weakened["ok"], false);
+    assert_eq!(weakened["timings"][0]["persistent_type_hits"], 0);
+    equivalent(&weakened, &verify("b", true));
+}
+
+#[test]
+fn persistent_bodies_never_import_a_policy_decision() {
+    let f = Fixture::new();
+    let mut source =
+        String::from("fn main(i: usize) { #trust[i < 4, reason = \"external input\"]; }\n");
+    call_heavy_module(&mut source);
+    f.write("a", "main.hue", &source);
+    let accepted = f.verify("a", &["--timings"], true);
+    assert_eq!(accepted["ok"], true);
+    assert_eq!(accepted["timings"][0]["persistent_type_hits"], 0);
+    let warm = f.verify("a", &["--timings"], true);
+    assert_eq!(warm["timings"][0]["persistent_type_hits"], 130);
+    equivalent(&warm, &accepted);
+    let denied = f.verify("a", &["--timings", "--deny-trust"], true);
+    assert_eq!(denied["ok"], false);
+    assert_eq!(denied["timings"][0]["persistent_type_hits"], 130);
+    equivalent(&denied, &f.verify("a", &["--clean", "--deny-trust"], true));
+    let unchecked = source.replace(
+        "#trust[i < 4, reason = \"external input\"];",
+        "let a: [i32; 2] = [0,1]; #unchecked[bounds, reason = \"probe\"] let x = a[i];",
+    );
+    assert_ne!(source, unchecked);
+    f.write("a", "main.hue", &unchecked);
+    let changed = f.verify("a", &["--timings"], true);
+    assert_eq!(changed["timings"][0]["persistent_type_hits"], 0);
+    assert_eq!(changed["audit"]["summary"]["unchecked_sites"], 1);
+    let denied = f.verify("a", &["--timings", "--deny-unchecked"], true);
+    assert_eq!(denied["ok"], false);
+    assert_eq!(denied["timings"][0]["persistent_type_hits"], 130);
+    equivalent(
+        &denied,
+        &f.verify("a", &["--clean", "--deny-unchecked"], true),
+    );
+}
+
 #[test]
 fn persistent_syntax_rebinds_imports_and_rechecks_policy_and_source() {
     let f = Fixture::new();
@@ -427,6 +595,53 @@ fn shared_proof_checks_changed_contracts_and_trust_policy() {
     let denied = f.verify("b", &["--deny-trust"], true);
     assert_eq!(denied["ok"], false);
     equivalent(&denied, &f.verify("b", &["--deny-trust", "--clean"], false));
+}
+
+#[test]
+#[ignore = "requires bundled Windows C compiler and Cranelift"]
+fn restored_bodies_generate_current_native_code() {
+    if !cfg!(all(windows, target_arch = "x86_64")) {
+        return;
+    }
+    let f = Fixture::new();
+    let cli = PathBuf::from(std::env::var_os("HUE_TEST_PORTABLE_CLI").unwrap());
+    let mut source = String::from("use model::value; fn main() -> i32 { h_127(value()) }\n");
+    call_heavy_module(&mut source);
+    for project in ["a", "b"] {
+        f.write(project, "main.hue", &source);
+        f.write(project, "model.hue", "pub fn value() -> i32 { 13 }");
+    }
+    // Seed only frontend and proof entries. Both backends must lower
+    // the restored caller and observe the current out-of-module body.
+    let cold = f.run(&cli, "a", &["verify", "main.hue", "--timings"], true);
+    assert_eq!(cold["ok"], true);
+    for expected in [13, 29] {
+        f.write(
+            "b",
+            "model.hue",
+            &format!("pub fn value() -> i32 {{ {expected} }}"),
+        );
+        for backend in ["c", "cranelift"] {
+            let report = f.run(
+                &cli,
+                "b",
+                &[
+                    "build",
+                    "main.hue",
+                    "--backend",
+                    backend,
+                    "--timings",
+                    "--out",
+                    "app.exe",
+                ],
+                true,
+            );
+            assert_eq!(report["ok"], true, "{}", report["diagnostics"]);
+            assert_eq!(report["timings"][0]["persistent_type_hits"], 130);
+            let status = Command::new(f.0.join("b/app.exe")).status().unwrap();
+            assert_eq!(status.code(), Some(expected));
+        }
+    }
 }
 
 #[test]

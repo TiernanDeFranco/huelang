@@ -7,7 +7,7 @@ use crate::{
 };
 use std::sync::Arc;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Interface {
     object: Result<Arc<TraitObject>, String>,
     name: String,

@@ -46,7 +46,38 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Persistent typed bodies · 2026-12-27
+
+* Added [typed body reuse](BUILD_CACHE.md) for call-heavy modules.
+  The current compiler resolves names and lowers signatures before
+  admitting cached locals and control flow. It checks dependencies
+  per body and recomputes effects. Verification and audit policy still
+  run independently. No trust, unchecked operations or runtime checks
+  were added to generated code.
+* [Shared-cache regressions](../tests/shared_cache.rs) moved an expanded
+  sparse-store fixture between projects. The four store methods and
+  129 generated functions reused their bodies with 331 audited obligations.
+  Weakening the paired length invariant invalidated the batch and yielded
+  the same rejection as a clean check. Tightening a separate helper's
+  requirement kept its caller well typed and rejected the old proof.
+  Changing an imported layout invariant or return type invalidated the
+  affected body while preserving 130 independent hits.
+* On Windows x64, both C and Cranelift compiled the cached caller and
+  returned 13 and 29 across a callee edit. Trust and unchecked denial,
+  byte corruption and lock contention have separate replay controls.
+  The typed cache remains host-local and requires a trusted directory.
+  No other platform execution is claimed for this change.
+* The full suite passed 1,062 with 114 ignored. The overlapping
+  shared-cache run passed all 16 including native tests. Formatting
+  and diff checks passed. All-target Clippy completed with existing warnings.
+  [Matched release measurements](../benchmarks/systems/REPORT.md#persistent-typed-bodies)
+  show faster warm type checking in the call-heavy cases and higher
+  cold publication costs. Profile the large arithmetic control and cold
+  writes before broadening reuse. Macro expansion remains session-local.
+
 ### Persistent parsed modules · 2026-12-27
+
+Local revision `305ce33`.
 
 * [Shared syntax storage](BUILD_CACHE.md) reuses a diagnostic-free parse
   across processes for files from 128 KiB through 1 MiB. The compiler

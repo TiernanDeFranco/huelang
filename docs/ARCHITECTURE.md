@@ -204,6 +204,15 @@ parse. Current paths, dependencies, typed operations and policy remain
 inputs to later phases. Syntax and Cranelift objects share a bounded blob
 store with separate versioned directories. Each layer checks its own key.
 
+For call-heavy modules [typed storage](../crates/huec/src/sema/typed_store.rs)
+uses a third directory. A batch binds the compiler, target projection,
+module numbering, expanded declarations and fresh signatures. Each entry
+contains locals, blocks, the optional iteration bound and the same
+dependency observations used by the retained session. Restore current
+signatures and recompute effects, calls and staging flags. Recheck the
+dependencies before accepting a body. Fold staged expressions and check
+contracts afterwards. No proof status is inferred from typed reuse.
+
 Persistent proof keys hash typed content and resolved dependency interfaces using SHA-256, seeded with the compiler build identity and verification configuration. A snapshot holds at most one current proof per indexed function. The byte budget caps the committed file. Atomic writes use one bounded staging slot. A process facing an active writer verifies independently. `hue cache stats FILE` reports size and entries. `hue cache prune FILE` removes a recognized snapshot and recovers its staging slot. See [native builds and artifact ownership](NATIVE_BUILD.md).
 
 ## Host executable builds

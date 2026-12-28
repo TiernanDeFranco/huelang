@@ -13,7 +13,7 @@ pub(crate) const CUSTOM_SLOT_BYTES: u64 = 64;
 pub(crate) const INITIAL_GROWABLE_CAPACITY: usize = 4;
 pub(crate) const INLINE_TRAIT_PAYLOAD_BYTES: u64 = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Int {
     pub signed: bool,
     pub bits: u8,
@@ -26,7 +26,7 @@ impl Int {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Type {
     Unit,
     Bool,
@@ -80,14 +80,14 @@ pub enum Type {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TraitObject {
     pub id: usize,
     pub name: String,
     pub methods: Vec<TraitObjectMethod>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TraitObjectMethod {
     pub visibility: crate::syntax::Visibility,
     pub name: String,
@@ -100,14 +100,14 @@ pub struct TraitObjectMethod {
     pub(crate) ensures: Vec<Expr>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Record {
     definition: RecordDefinition,
     fingerprint: [u8; 32],
     contains_prefix: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RecordDefinition {
     pub module: usize,
     pub name: String,
@@ -132,7 +132,7 @@ pub struct RecordDefinition {
 
 /// Field indices and the fixed extent of a record's initialized array prefix.
 /// This metadata is structural and participates in the record fingerprint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InlinePrefix {
     pub data: usize,
     pub len: usize,
@@ -155,7 +155,7 @@ impl PrefixPath {
 }
 
 /// Canonical proof data. Included in the record fingerprint, never its layout.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RecordInvariant {
     pub left: InvariantOperand,
     pub op: BinOp,
@@ -163,7 +163,7 @@ pub(crate) struct RecordInvariant {
     pub span: Span,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum InvariantOperand {
     Field(Vec<usize>),
     Literal(i128),
@@ -271,7 +271,7 @@ impl Hasher for RecordHasher {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RecordField {
     pub name: String,
     pub ty: Type,
@@ -545,7 +545,7 @@ impl fmt::Display for Type {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Expr {
     pub kind: ExprKind,
     pub ty: Type,
@@ -614,13 +614,13 @@ impl Expr {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SharingMode {
     Local,
     Atomic,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SharedOp {
     New,
     TryNew,
@@ -630,7 +630,7 @@ pub enum SharedOp {
     Borrow,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HashMapOp {
     New,
     Len,
@@ -640,7 +640,7 @@ pub enum HashMapOp {
     Remove,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SlotOp {
     New,
     Capacity,
@@ -649,7 +649,7 @@ pub enum SlotOp {
     Take,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MemoryPredicate {
     Allocated,
     Aligned,
@@ -687,7 +687,7 @@ impl MemoryPredicate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum IntBitsOp {
     Shl,
     Shr,
@@ -696,14 +696,15 @@ pub enum IntBitsOp {
     Xor,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ExprKind {
     Int(u128),
     Bool(bool),
     Char(char),
     Text(String),
     Comptime(Box<Expr>),
-    ComptimeBlock(Box<Function>),
+    // Embedded code carries its own signature and must be lowered afresh.
+    ComptimeBlock(#[serde(with = "embedded_code")] Box<Function>),
     None,
     Some(Box<Expr>),
     Unit,
@@ -781,7 +782,7 @@ pub enum ExprKind {
         pointer: Box<Expr>,
         value: Box<Expr>,
     },
-    InlineC(Box<InlineC>),
+    InlineC(#[serde(with = "embedded_code")] Box<InlineC>),
     Inner(Box<Expr>),
     Call(usize, Vec<Expr>, AllocationEffect, Vec<Type>),
     FunctionRef(usize),
@@ -812,7 +813,23 @@ pub enum ExprKind {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// Keep both variant numbers in the binary format. Skipping an enum
+// variant can shift the numeric tags of subsequent variants on decode.
+mod embedded_code {
+    pub fn serialize<T, S: serde::Serializer>(_: &T, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom(
+            "embedded function requires lowering",
+        ))
+    }
+
+    pub fn deserialize<'de, T, D: serde::Deserializer<'de>>(_: D) -> Result<T, D::Error> {
+        Err(serde::de::Error::custom(
+            "embedded function requires lowering",
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum OwnedStringOp {
     New,
     WithCapacity,
@@ -824,7 +841,7 @@ pub enum OwnedStringOp {
     Append,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Static {
     pub constant: bool,
     pub id: usize,
@@ -835,7 +852,7 @@ pub struct Static {
     pub span: Span,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ScalarStatic {
     Int(i128),
     Bool(bool),
@@ -870,13 +887,13 @@ impl Expr {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Instr {
     pub kind: InstrKind,
     pub span: Span,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum InstrKind {
     Live(usize, Option<Expr>),
     Eval(Expr),
@@ -901,7 +918,7 @@ pub enum InstrKind {
     End(usize),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Terminator {
     Goto(usize),
     Branch {
@@ -914,14 +931,16 @@ pub enum Terminator {
     RequirementFailed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Block {
     pub instructions: Vec<Instr>,
     pub end: Terminator,
     pub(crate) allocator: AllocatorMode,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AllocatorMode {
     #[default]
@@ -941,7 +960,7 @@ impl AllocatorMode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Local {
     pub name: String,
     pub ty: Type,
@@ -1200,7 +1219,7 @@ pub struct Function {
     pub iteration_bound: Option<Box<IterationBound>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct IterationBound {
     pub span: Span,
     pub limit: u64,

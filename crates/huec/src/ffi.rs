@@ -19,7 +19,7 @@ impl CAbi {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CAbi {
     Sysv64,
@@ -36,7 +36,7 @@ impl Default for CAbi {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub enum CScalar {
     Int,
     UInt,
@@ -48,7 +48,7 @@ pub enum CScalar {
     Str,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 pub struct CLayout {
     pub size: u64,
     pub align: u64,
@@ -120,14 +120,14 @@ impl FfiLibrary {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ForeignSignature {
     pub abi: CAbi,
     pub trust: Option<ForeignTrust>,
     pub trust_span: Option<crate::diag::Span>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 pub enum ForeignTrust {
     Declared {
         noalloc: bool,

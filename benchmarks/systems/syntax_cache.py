@@ -1,4 +1,4 @@
-"""Compare warm parser reuse against warm proofs alone in fresh processes."""
+"""Compare warm frontend reuse against a prior compiler or local proofs."""
 import argparse
 import json
 from pathlib import Path
@@ -23,6 +23,8 @@ def measure(cli, project, options):
         "wall_ms": wall,
         "syntax_ms": timings["lex_ms"] + timings["parse_ms"] + timings.get("syntax_cache_ms", 0),
         "verify_ms": timings["verify_ms"],
+        "type_ms": timings["type_ms"],
+        "type_hits": timings.get("persistent_type_hits", 0),
         "syntax_hits": timings.get("persistent_parse_hits", 0),
         "proof_hits": timings["persistent_cache"]["hits"],
         "proof_misses": timings["persistent_cache"]["misses"],
@@ -30,10 +32,22 @@ def measure(cli, project, options):
     }
 
 
+def call_module(count):
+    # Isolate repeated generic resolution from proof search and native codegen.
+    calls = "".join(f"let v{i} = keep(n); " for i in range(16))
+    return ("fn keep<T: Copy>(x: T) -> T { x }\n" +
+            "".join(f"fn row_{i}(n: i32) -> i32 {{ {calls}v15 }}\n" for i in range(count)) +
+            "fn main() -> i32 { row_0(0) }")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("hue", type=Path)
-    parser.add_argument("--baseline", type=Path, help="prior shared-cache compiler without syntax reuse")
+    parser.add_argument("--baseline", type=Path, help="prior shared-cache compiler")
+    parser.add_argument("--baseline-syntax", action="store_true",
+                        help="baseline already caches syntax for large inputs")
+    parser.add_argument("--calls", action="store_true",
+                        help="measure modules dominated by generic calls")
     parser.add_argument("--pairs", type=int, default=7)
     args = parser.parse_args()
     if args.pairs < 1:
@@ -43,11 +57,13 @@ def main():
     function = model[model.index("fn row_after_remove"):model.index("fn check_survivors")]
     results = []
     with tempfile.TemporaryDirectory(prefix="hue-syntax-") as temp:
-        for count in [32, 256, 640, 1024]:
+        for count in ([32, 128, 256, 512] if args.calls else [32, 256, 640, 1024]):
             root = Path(temp) / str(count)
             root.mkdir()
             source = "".join(function.replace("row_after_remove", f"row_{i}")
                              for i in range(count)) + "fn main() -> i32 { 0 }"
+            if args.calls:
+                source = call_module(count)
             for name in ["a", "b"]:
                 (root / name).mkdir()
                 (root / name / "main.hue").write_text(source, encoding="utf-8", newline="\n")
@@ -60,20 +76,25 @@ def main():
             # the measured path and relocate only the shared-cache input.
             cold = {k: measure(cli, root / ("b" if k == "proof" else "a") / "main.hue", options)
                     for k, (cli, options) in modes.items()}
-            assert all(row["syntax_hits"] == row["proof_hits"] == 0 for row in cold.values())
+            assert all(row["syntax_hits"] == row["proof_hits"] == row["type_hits"] == 0
+                       for row in cold.values())
             samples = {k: [] for k in modes}
             for pair in range(args.pairs):
                 for name in list(modes)[::1 if pair % 2 == 0 else -1]:
                     cli, options = modes[name]
                     sample = measure(cli, root / "b/main.hue", options)
-                    assert sample["syntax_hits"] == int(name == "shared" and len(source) >= 131072)
+                    syntax = name == "shared" or (name == "baseline" and args.baseline_syntax)
+                    assert sample["syntax_hits"] == int(syntax and len(source) >= 131072)
+                    typed = args.calls and name == "shared" and count >= 128
+                    assert sample["type_hits"] == (count + 2 if typed else 0)
                     assert sample["proof_hits"] == cold["shared"]["proof_misses"] > 0
                     assert sample["proof_misses"] == 0
                     assert sample["obligations"] == cold["shared"]["obligations"]
                     samples[name].append(sample)
             medians = {mode: {key: statistics.median(row[key] for row in rows)
                               for key in rows[0]} for mode, rows in samples.items()}
-            results.append(dict(bytes=len(source), cold=cold, medians=medians, samples=samples))
+            results.append(dict(bytes=len(source), calls=args.calls, cold=cold,
+                                medians=medians, samples=samples))
     print(json.dumps(results, indent=2))
 
 

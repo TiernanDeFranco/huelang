@@ -30,6 +30,7 @@ mod resources;
 mod staged_control;
 mod staged_generics;
 mod statics;
+mod typed_store;
 mod variant_dispatch;
 mod variant_methods;
 
@@ -38,6 +39,7 @@ pub(crate) struct TypeCache {
     c_abi: CAbi,
     bodies: HashMap<usize, CachedBody>,
     staged: crate::verify::StageCache,
+    pub(crate) disk_hits: usize,
 }
 
 impl TypeCache {
@@ -49,6 +51,11 @@ impl TypeCache {
 struct CachedBody {
     ast: ast::Function,
     ir: Arc<Function>,
+    dependencies: BodyDependencies,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BodyDependencies {
     module_allocator: ir::AllocatorMode,
     allocator_refs: Vec<(Vec<String>, ir::AllocatorMode)>,
     witness: Option<Box<crate::resolve::BoundInstance>>,
@@ -60,7 +67,7 @@ struct CachedBody {
     restricted_fields: BTreeSet<(usize, usize, ast::Visibility)>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum TypeDependency {
     Record(Type),
     CAlias(Type),
@@ -70,6 +77,7 @@ enum TypeDependency {
     Denied(String),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum CallPath {
     Named(Vec<String>),
     Trait(Box<ast::TraitMethodPath>),
@@ -144,6 +152,7 @@ impl CallPath {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct CachedCall {
     path: CallPath,
     id: usize,
@@ -156,7 +165,7 @@ struct CachedCall {
 
 pub fn lower(project: &Project) -> (Vec<Signature>, Vec<Function>, Vec<Diagnostic>) {
     let (signatures, functions, diagnostics, _, _) =
-        lower_cached(project, &mut TypeCache::default(), false);
+        lower_cached(project, &mut TypeCache::default(), false, None);
     (
         signatures,
         functions.into_iter().map(Arc::unwrap_or_clone).collect(),
@@ -185,6 +194,7 @@ pub(crate) fn lower_cached(
     project: &Project,
     cache: &mut TypeCache,
     retain: bool,
+    shared: Option<&std::path::Path>,
 ) -> (
     Vec<Signature>,
     Vec<Arc<Function>>,
@@ -516,23 +526,38 @@ pub(crate) fn lower_cached(
     let mut hits = 0;
     cache.bodies.retain(|id, _| *id < project.functions.len());
     let signatures_valid = errors.is_empty();
+    cache.disk_hits = 0;
+    let mut disk = shared
+        .filter(|_| signatures_valid && !retain)
+        .and_then(|root| typed_store::Batch::open(root, project, &signatures));
+
     let mut functions: Vec<_> = project
         .functions
         .iter()
         .enumerate()
         .map(|(id, entry)| {
+            let restored = disk
+                .as_mut()
+                .and_then(|batch| batch.take(id, &signatures[id], entry.trait_contract));
+            let candidate = cache
+                .bodies
+                .get(&id)
+                .filter(|cached| {
+                    cached.ast == entry.function
+                        && cached.ir.signature == signatures[id]
+                        && cached.ir.trait_contract == entry.trait_contract
+                })
+                .map(|cached| (&cached.ir, &cached.dependencies))
+                .or_else(|| restored.as_ref().map(|(ir, deps)| (ir, deps)));
             if signatures_valid
                 && !staged_templates.contains(&id)
-                && let Some(body) = cache.bodies.get(&id)
-                && body.ast == entry.function
+                && let Some((ir, body)) = candidate
                 && body.module_allocator == project.module_allocator_mode(entry.module)
                 && body.allocator_refs.iter().all(|(path, mode)| {
                     project.allocator_mode(entry.module, path) == Some(*mode)
                         && (*mode != ir::AllocatorMode::Heap
                             || project.target == crate::resolve::TargetKind::Hosted)
                 })
-                && body.ir.signature == signatures[id]
-                && body.ir.trait_contract == entry.trait_contract
                 && body.witness == entry.bound_instance
                 && body
                     .restricted_fields
@@ -581,7 +606,8 @@ pub(crate) fn lower_cached(
                 })
             {
                 hits += 1;
-                return Arc::clone(&body.ir);
+                cache.disk_hits += usize::from(restored.is_some());
+                return Arc::clone(ir);
             }
             let errors_before = errors.len();
             let mut cx = Lower::new(project, &signatures, &records, id, &mut errors);
@@ -639,7 +665,7 @@ pub(crate) fn lower_cached(
             };
             function.summarize();
             let function = Arc::new(function);
-            if retain
+            if (retain || disk.as_ref().is_some_and(|batch| batch.wants(id)))
                 && signatures_valid
                 && cx.errors.len() == errors_before
                 && !used_proof_call
@@ -648,22 +674,29 @@ pub(crate) fn lower_cached(
                 && !cx.used_staged_specialization
                 && !staged_templates.contains(&id)
             {
-                cache.bodies.insert(
-                    id,
-                    CachedBody {
-                        ast: entry.function.clone(),
-                        ir: Arc::clone(&function),
-                        module_allocator: project.module_allocator_mode(entry.module),
-                        allocator_refs: cx.allocator_refs,
-                        witness: entry.bound_instance.clone(),
-                        callees: callees(),
-                        types: type_refs,
-                        c_constants,
-                        static_refs,
-                        variants,
-                        restricted_fields,
-                    },
-                );
+                let dependencies = BodyDependencies {
+                    module_allocator: project.module_allocator_mode(entry.module),
+                    allocator_refs: cx.allocator_refs,
+                    witness: entry.bound_instance.clone(),
+                    callees: callees(),
+                    types: type_refs,
+                    c_constants,
+                    static_refs,
+                    variants,
+                    restricted_fields,
+                };
+                if let Some(disk) = &mut disk {
+                    disk.record(&function, &dependencies);
+                } else {
+                    cache.bodies.insert(
+                        id,
+                        CachedBody {
+                            ast: entry.function.clone(),
+                            ir: Arc::clone(&function),
+                            dependencies,
+                        },
+                    );
+                }
             } else {
                 cache.bodies.remove(&id);
             }
@@ -701,6 +734,11 @@ pub(crate) fn lower_cached(
     } else {
         functions
     };
+    if errors.is_empty()
+        && let Some(batch) = disk
+    {
+        batch.publish();
+    }
     metadata.records = records;
     (signatures, functions, errors, hits, metadata)
 }

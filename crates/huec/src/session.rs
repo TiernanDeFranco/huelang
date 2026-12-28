@@ -83,6 +83,7 @@ pub struct Check {
     pub timings: Timings,
     pub cache: CacheStats,
     pub type_cache: CacheStats,
+    pub persistent_type_hits: usize,
     pub std_cache: CacheStats,
     pub std_portable_hits: usize,
     pub persistent_cache: Option<PersistentCacheStats>,
@@ -463,6 +464,11 @@ impl Session {
             emit(CompilerEvent::Started { entry: path });
         }
         let mut sources = Sources::default();
+        let shared = self
+            .proof_cache_path
+            .as_deref()
+            .filter(|_| self.shared_proof_cache)
+            .and_then(Path::parent);
         let (mut project, mut diagnostics) = resolve::load_cached_with_externs(
             path,
             &mut sources,
@@ -471,11 +477,7 @@ impl Session {
             packages,
             entry_text,
             resolve::LoadOptions {
-                syntax_cache: self
-                    .proof_cache_path
-                    .as_deref()
-                    .filter(|_| self.shared_proof_cache)
-                    .and_then(Path::parent),
+                syntax_cache: shared,
                 os: self.source_os,
                 c_headers: Some(&self.c_options),
                 firmware: self.firmware,
@@ -502,10 +504,12 @@ impl Session {
         let mut verification = ProjectVerification::default();
 
         let mut type_cache = CacheStats::default();
+        let mut persistent_type_hits = 0;
         if diagnostics.is_empty() {
             let start = Instant::now();
             let (signatures, lowered, errors, hits, staged) =
-                sema::lower_cached(&project, &mut self.typed, !self.one_shot);
+                sema::lower_cached(&project, &mut self.typed, !self.one_shot, shared);
+            persistent_type_hits = self.typed.disk_hits;
             type_cache = CacheStats {
                 hits,
                 misses: lowered.len() - hits,
@@ -652,6 +656,7 @@ impl Session {
             timings,
             cache: verification.cache,
             type_cache,
+            persistent_type_hits,
             std_cache: verification.std_cache,
             std_portable_hits: verification.std_portable_hits,
             persistent_cache: verification.persistent_cache,

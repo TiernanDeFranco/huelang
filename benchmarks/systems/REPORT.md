@@ -525,3 +525,39 @@ The release compiler grew from 16,690,688 to 16,960,000 bytes. A second
 the control also reduced syntax time but increased process medians on
 both larger inputs. Local and shared proofs follow different cache paths.
 These measurements do not establish a general build speedup.
+
+## Persistent typed bodies
+
+Windows x64 MSVC release. The control is `305ce33` (build `e34363b079b9`).
+The candidate is build `15475e813bdf`. Both have the same bundled std
+digest and syntax admission policy. Use separate shared caches and
+relocated projects. Alternate execution order over 15 fresh process
+pairs. Each warm sample checks all proof hits, zero proof misses,
+the expected parser and typed hits, equal proof counts and both deny
+flags. Type time includes admission, I/O and dependency checks.
+
+```text
+python benchmarks/systems/syntax_cache.py NEW --baseline OLD --baseline-syntax --pairs 15 --calls
+python benchmarks/systems/syntax_cache.py NEW --baseline OLD --baseline-syntax --pairs 15
+```
+
+The first workload generates 16 generic identity calls per helper.
+It isolates repeated type resolution. Each cold figure is one sample.
+Warm figures are medians in milliseconds, control → candidate.
+
+| Helpers | Typed hits | Cold type | Warm type | Warm process |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 0 | 1.45 → 1.94 | 2.30 → 2.37 | 28.12 → 28.21 |
+| 128 | 130 | 8.52 → 16.00 | 8.30 → 6.63 | 59.76 → 59.06 |
+| 256 | 258 | 15.20 → 27.24 | 17.94 → 14.19 | 121.20 → 120.84 |
+| 512 | 514 | 38.68 → 77.54 | 38.34 → 31.63 | 226.78 → 214.14 |
+
+The second workload uses the sparse row arithmetic above. An earlier
+prototype admitted all large modules and spent more time restoring these
+simple bodies than lowering them. The final admission rule bypassed all
+four. Warm type medians for 32, 256, 640 and 1,024 helpers were
+1.20 → 1.24, 8.95 → 8.83, 22.04 → 24.71 and 38.13 → 43.50 ms.
+A seven-pair repeat changed the direction at 640 (19.48 → 18.68 ms)
+but still showed a cost at 1,024 (29.96 → 33.15 ms). Profile that
+remaining difference before widening admission. The compiler grew from
+16,960,000 to 17,336,832 bytes. No general end-to-end speedup is claimed.

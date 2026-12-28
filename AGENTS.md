@@ -82,6 +82,10 @@ from disposable objects and proof snapshots.
    target changes, policy changes and dependency edits. Run
    `python benchmarks/systems/syntax_cache.py path/to/release/hue` and
    include cache I/O in the syntax timings.
+   Add `--calls` to exercise persisted typed bodies. Compare against a
+   syntax-only compiler with `--baseline OLD --baseline-syntax`. Check
+   `persistent_type_hits` and proof misses separately. Keep negative
+   imported-contract, invariant, signature and policy tests in the run.
 For format 2 packages keep the compiler, manifest and versioned std
 from one build. Compare `hue --version --json` with `hue-portable.json`.
 Run the [portable smoke test](docs/PORTABLE_WINDOWS.md#produce-a-release)

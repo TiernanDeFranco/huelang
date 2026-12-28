@@ -74,7 +74,7 @@ pub(crate) struct BoundFunction {
     pub(crate) instances: BTreeMap<String, Vec<usize>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BoundInstance {
     pub(crate) receiver: syntax::Type,
     pub(crate) receiver_module: usize,
@@ -128,7 +128,7 @@ pub struct AllocatorSelection {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StandardItem {
     Opaque,
     Syntax,
