@@ -916,17 +916,20 @@ premises and failing checks live in regression fixtures.
 
 ### Remaining work
 
-* **Installation and cache follow-up** — Exercise the versioned package
-  through Inno Setup and test toolchain changes. Measure persistent frontend and
-  additional object caches separately. Run the platform tests on Linux
-  and macOS hosts.
+* **Installation and cache follow-up** - Keep the [existing cache](BUILD_CACHE.md)
+  from `b310c10` and automatic per-user discovery from `1ef8778`. Installed
+  Windows builds already separate versioned std resources from disposable
+  entries. Exercise fresh installation and upgrades through Inno Setup.
+  Compare cold, warm and clean builds across relocated projects, compiler,
+  std, toolchain, header, policy and target edits. Keep explicit overrides.
+  Measure additional backend reuse separately from existing persistent
+  syntax, pattern and typed-body reuse. Run on Linux and macOS hosts.
 
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Export the [sparse store](../examples/sparse_store/) preservation
-   proof to callers without an observer argument at runtime. Check the
-   relation on insertion too. Prove fresh generation issuance and
+2. Extend [sparse store](../examples/sparse_store/) preservation from
+   public removal to insertion. Prove fresh generation issuance and
    prevent stale handle reuse after each insertion and removal. Preserve independent array
    coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
