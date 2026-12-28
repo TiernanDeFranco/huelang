@@ -11,7 +11,7 @@ use std::{
 #[path = "fixtures/sparse_mutations.rs"]
 mod sparse_mutations;
 
-const WORKLOADS: [&str; 13] = [
+const WORKLOADS: [&str; 14] = [
     "arena",
     "pool",
     "copy",
@@ -25,6 +25,7 @@ const WORKLOADS: [&str; 13] = [
     "sparse",
     "sparse_store",
     "generations",
+    "advance",
 ];
 
 fn source(workload: &str) -> PathBuf {
@@ -75,6 +76,7 @@ fn std_keeps_unchecked_reads_and_local_assumptions_out_of_the_library() {
         "std::collections::buffer::swap_remove",
         "std::collections::sparse::lookup",
         "std::collections::sparse::next_generation",
+        "std::collections::sparse::advance_generation",
         "std::memory::copy_prefix",
         "std::memory::swap_at",
     ] {
@@ -182,6 +184,39 @@ fn native_std_stress_matrix() {
 
     // Keep the runtime oracle independent of the very contract under test.
     // Only the private fault controls omit that contract and its caller assertion.
+    let advance = include_str!("fixtures/std_stress_advance.hue").replace(
+        "use std::collections::sparse::advance_generation;",
+        "use counter::advance_generation;",
+    );
+    let sparse = include_str!("../std/src/collections/sparse.hue").replace("\r\n", "\n");
+    let start = sparse.find("pub fn advance_generation(").unwrap();
+    let (signature, rest) = sparse[start..].split_once("\n    ens:").unwrap();
+    let body = rest
+        .split_once("\n{")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    let issuer = format!("{signature}\n{{{body}\n}}\n");
+    let replay = issuer.replace("last != expected", "last < expected");
+    let missing = issuer.replace("generations[slot] = fresh;", "");
+    let wrong = issuer.replace(
+        "return None; }",
+        "generations[slot] = expected; return None; }",
+    );
+    check_controls(
+        &cli,
+        &root,
+        "counter",
+        [
+            ("advance", &advance, &issuer, 0),
+            ("accept-replay", &advance, &replay, 88),
+            ("missing-store", &advance, &missing, 87),
+            ("write-on-refusal", &advance, &wrong, 85),
+        ],
+    );
+
     let generations = include_str!("fixtures/std_stress_generations.hue")
         .replace(
             "use std::collections::sparse::next_generation;",
@@ -189,7 +224,6 @@ fn native_std_stress_matrix() {
         )
         .replace("    #assert[issued == last + 1];", "")
         .replace("    #assert[issued > last];", "");
-    let sparse = include_str!("../std/src/collections/sparse.hue").replace("\r\n", "\n");
     let (_, tail) = sparse
         .split_once("pub fn next_generation(last: u32) -> Option<u32>")
         .unwrap();
@@ -623,6 +657,24 @@ fn sparse_generation_rejects_early_exhaustion_repetition_wrap_and_unchecked_over
     assert!(good.diagnostics.is_empty(), "{:#?}", good.diagnostics);
     assert!(good.summaries.iter().all(|s| s.independently_verified()));
     for (from, to, code) in [
+        ("if last != expected { return None; }", "", "HUE-M009"),
+        (
+            "if last != expected { return None; }",
+            "if last != expected { generations[slot] = expected; return None; }",
+            "HUE-M009",
+        ),
+        ("generations[slot] = fresh;", "", "HUE-M009"),
+        (
+            "generations[slot] = fresh;",
+            "if slot > 0 { generations[0] = fresh; } generations[slot] = fresh;",
+            "HUE-M009",
+        ),
+        (
+            "if expected == 4294967295",
+            "if expected >= 4294967294",
+            "HUE-M009",
+        ),
+        ("if expected == 4294967295 { return None; }", "", "HUE-M007"),
         ("if last == 4294967295", "if last >= 4294967294", "HUE-M009"),
         ("\n    last + 1\n", "\n    last + 0\n", "HUE-M009"),
         (

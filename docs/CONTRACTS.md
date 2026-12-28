@@ -577,6 +577,32 @@ A weaker order guarantee or an extra alternative in the guard does
 not establish equality. Reuse can lose precision if the caller no
 longer retains an operand or the arithmetic budget is exhausted.
 
+### Advancing a stored generation
+
+[`advance_generation`](../std/src/collections/sparse.hue) takes a mutable
+slice of initialized u32 counters, an in-bounds slot and the retired
+generation. Its contracts cover all three cases.
+
+| Entry cell | Result | Exit cell |
+| --- | --- | --- |
+| Different from expected | None | Entry value |
+| Equal to expected at the u32 maximum | None | Entry value |
+| Equal to expected below the maximum | Some(expected + 1) | Returned value |
+
+`WritesOnly` limits writes to the selected slot on every path. A caller
+can use `CopiedFrom` to prove preservation of a different cell as in the
+helper's documentation test. The two refusal paths return before the
+store. Their value guarantees alone would also admit writing the selected
+cell and restoring it.
+
+The helper body proves the table above. The verifier does not yet
+propagate all guarded element equalities through a mutable slice call.
+The [reuse driver](../tests/fixtures/std_stress_sparse_store.hue) therefore
+checks a second call with the retired generation at runtime. For a
+serialized caller using the same unchanged table, the second call must
+see a mismatch. Neither table identity nor exclusive use across calls
+is established by this contract.
+
 ### Successful lookups
 
 An `Option<usize>` can convey a row and the value found there. In

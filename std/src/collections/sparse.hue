@@ -34,6 +34,42 @@ pub fn next_generation(last: u32) -> Option<u32>
     last + 1
 }
 
+/// Advance one retired slot only if its stored generation still matches.
+/// A stale request or an exhausted counter returns None without a write.
+/// Keep the same initialized table for the lifetime of the store. Serialize
+/// access and never reset or roll back an issued generation. This operation
+/// does not remove a live key, authenticate a table or synchronize threads.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::collections::sparse::advance_generation;
+///
+/// fn recycle(counters: &mut [u32], slot: usize, other: usize, retired: u32) -> Option<u32>
+///     req: [slot < counters.len(), other < counters.len(), slot != other]
+///     ens: [WritesOnly(counters, slot), CopiedFrom(counters[other], old(counters[other]))]
+/// {
+///     advance_generation(counters, slot, retired)
+/// }
+/// ```
+pub fn advance_generation(generations: &mut [u32], slot: usize, expected: u32) -> Option<u32>
+    req: [slot < generations.len()]
+    ens: [WritesOnly(generations, slot),
+          result == None || old(generations[slot]) == expected,
+          result == None || expected < 4294967295,
+          result == None || result.inner() > expected,
+          result == None || result.inner() == expected + 1,
+          result == None || generations[slot] == result.inner(),
+          result != None || generations[slot] == old(generations[slot]),
+          result != None || expected == 4294967295 || old(generations[slot]) != expected]
+{
+    let last = generations[slot];
+    if last != expected { return None; }
+    if expected == 4294967295 { return None; }
+    let fresh = expected + 1;
+    generations[slot] = fresh;
+    fresh
+}
+
 /// Reads one sparse candidate and validates its dense identity.
 /// Both indices are zero-based. Missing, stale, out-of-range and mismatched
 /// entries return None. Supply exactly the live dense prefix. An empty

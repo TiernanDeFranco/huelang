@@ -23,6 +23,17 @@ after successful reuse. None at the maximum means permanent retirement.
 Keep a separate counter per slot when a row is no longer present. The
 helper cannot tell if its input belongs to a different table or is stale.
 
+Both the example and the [reuse driver](../../tests/fixtures/std_stress_sparse_store.hue) use
+`advance_generation(counters[0..8], slot, retired_generation)` after successful
+removal. Only a match below the maximum advances the stored counter.
+Replaying the retired generation against that same table must fail. Keep
+the increment even if insertion fails. Never reset the table while stale
+handles can circulate. Callers serialize access and ensure the slot is
+vacant. This is an ordinary load and conditional store, with no atomicity
+guarantee. The helper proves the write limit and exact success and refusal
+conditions. The driver tests replay and compares every live slot to its
+own model at runtime.
+
 For a [different-slot insert](../../tests/fixtures/sparse_insert_generic.hue),
 the original inverse, key and component survive success and rejection.
 The public length guarantees keep the old row readable. The verifier

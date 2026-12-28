@@ -2,7 +2,7 @@
 //! The oracle is indexed by logical slot, never by physical dense row.
 use model::Store;
 use ops;
-use std::collections::sparse::{Key, next_generation};
+use std::collections::sparse::{Key, advance_generation, next_generation};
 
 fn trial(schedule: usize) -> bool {
     let mut store: Store<usize>;
@@ -14,6 +14,7 @@ fn trial(schedule: usize) -> bool {
         store.sparse.data[store.sparse.len] = 4;
         store.sparse.len += 1;
     }
+    let mut counters: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
     let mut gen: [u32; 4] = [0, 0, 0, 0];
     let mut expected: [usize; 4] = [0, 1, 2, 3];
     for i in 0..4 {
@@ -35,14 +36,18 @@ fn trial(schedule: usize) -> bool {
         #assert[fresh_generation == old.generation + 1];
         #assert[fresh_generation > old.generation];
         if old.generation >= 4 || fresh_generation != old.generation + 1 { return false; }
+        let advanced = advance_generation(counters[0..8], slot, old.generation);
+        if advanced == None || advanced.inner() != fresh_generation { return false; }
+        if advance_generation(counters[0..8], slot, old.generation) != None { return false; }
         gen[victim] = fresh_generation;
-        let fresh = Key { slot: slot, generation: gen[victim] };
+        let fresh = Key { slot: slot, generation: advanced.inner() };
         let value = 10 + step;
         if !store.insert(fresh, value) { return false; }
         expected[victim] = value;
         if store.remove(old) != None { return false; }
         if store.entities.len != 4 { return false; }
         for j in 0..4 {
+            if counters[2*j+1] != gen[j] { return false; }
             let query = Key { slot: 2*j+1, generation: gen[j] };
             // All previously issued generations must still miss after reuse.
             for history in 0..4 {

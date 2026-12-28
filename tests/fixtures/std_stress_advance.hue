@@ -1,0 +1,41 @@
+//! Compare offset-window updates with the full backing array.
+use std::collections::sparse::advance_generation;
+
+fn trial(i: usize, last: u32) -> i32
+    req: [i < 4, last < 4294967295]
+{
+    let mut counters: [u32; 6] = [71, 12, 23, 34, 45, 63];
+    counters[1+i] = last;
+    let mut model = counters;
+    let next = last + 1;
+    if advance_generation(counters[1..5], i, next) != None { return 84; }
+    for j in 0..6 {
+        if counters[j] != model[j] { return 85; }
+    }
+    let issued = advance_generation(counters[1..5], i, last);
+    if issued == None || issued.inner() != next { return 86; }
+    model[1+i] = next;
+    for j in 0..6 {
+        if counters[j] != model[j] { return 87; }
+    }
+    if advance_generation(counters[1..5], i, last) != None { return 88; }
+    for j in 0..6 {
+        if counters[j] != model[j] { return 89; }
+    }
+    0
+}
+
+fn main() -> i32 {
+    for i in 0..4 {
+        for j in 0..16 {
+            let lo = trial(i, u32(j));
+            if lo != 0 { return lo; }
+            let hi = trial(i, 4294967279 + u32(j));
+            if hi != 0 { return hi; }
+        }
+    }
+    let mut terminal: [u32; 1] = [4294967295];
+    if advance_generation(terminal[0..1], 0, 4294967295) != None { return 90; }
+    if terminal[0] != 4294967295 { return 91; }
+    0
+}

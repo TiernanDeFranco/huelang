@@ -1,5 +1,24 @@
 # Systems benchmark evidence
 
+## Stored sparse generation counters
+
+Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_HUE.exe advance`. Keep the same local helper body and the same
+128 offset-window trials plus exhaustion in each release build. Check
+strict increase before comparing to the model. Both backends exited zero
+for all variants.
+
+| Variant | Proven obligations | Cranelift brif | C .text bytes | Cranelift .text bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Caller assertion and helper contracts | 68 | 16 | 4,166 | 4,742 |
+| Helper contracts only | 66 | 16 | 4,166 | 4,742 |
+| Helper precondition only | 43 | 18 | 4,214 | 4,806 |
+
+The first two code sections matched byte for byte within each backend.
+All three Cranelift IR dumps had zero trap matches. The mismatch and
+exhaustion branches implement requested refusal behavior. The results
+measure generated code for the driver, without isolating helper latency.
+
 ## Exact optional arithmetic at the caller
 
 Windows x64, 2026-12-27. Repeat the [generation comparison](#sparse-generation-boundaries)

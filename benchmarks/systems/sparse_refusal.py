@@ -152,7 +152,28 @@ def generation_variants():
     return source, control, control.replace(helper, signature + body)
 
 
+def advance_variants():
+    module = (ROOT / "std/src/collections/sparse.hue").read_text(encoding="utf-8")
+    driver = (ROOT / "tests/fixtures/std_stress_advance.hue").read_text(encoding="utf-8")
+    start = module.index("fn advance_generation(")
+    helper = module[start:module.index("\n}", start) + 2]
+    signature, rest = helper.split("\n    ens: [", 1)
+    body = rest[rest.index("\n{"):]
+    use = "use std::collections::sparse::advance_generation;"
+    check = "    if issued == None || issued.inner() != next { return 86; }"
+    if driver.count(use) != 1 or driver.count(check) != 1:
+        raise ValueError("Review the counter benchmark after driver edits")
+    # Prove the increase before testing the exact value against the oracle.
+    control = driver.replace(use, helper).replace(check, """    if issued == None { return 86; }
+    if issued.inner() != next { return 86; }""")
+    marker = "    if issued.inner() != next"
+    source = control.replace(marker, "    #assert[issued.inner() > last];\n" + marker)
+    return source, control, control.replace(helper, signature + body)
+
+
 def compare(cli, project, scenario="refusal"):
+    if scenario == "advance":
+        return compare_variants(cli, project, *advance_variants())
     if scenario == "generations":
         return compare_variants(cli, project, *generation_variants())
     for module in ("model.hue", "ops.hue"):

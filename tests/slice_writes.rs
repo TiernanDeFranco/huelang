@@ -45,6 +45,32 @@ fn reject(source: &str, code: &str) {
     assert!(native::emit(&checked).is_err());
 }
 
+#[test]
+fn stored_generation_preserves_only_distinct_observed_counters() {
+    let source = r#"
+use std::collections::sparse::advance_generation;
+
+fn issue(g: &mut [u32], i: usize, j: usize, x: u32) -> Option<u32>
+    req: [i < g.len(), j < g.len(), i != j]
+    ens: [WritesOnly(g, i), CopiedFrom(g[j], old(g[j]))]
+{
+    advance_generation(g, i, x)
+}
+
+fn main() -> i32 { 0 }
+"#;
+    accept(source);
+    reject(&source.replace("i != j", "i == j"), "HUE-M009");
+    reject(&source.replace("i < g.len()", "i <= g.len()"), "HUE-M001");
+    reject(
+        &source.replace(
+            "advance_generation(g, i, x)",
+            "let issued = advance_generation(g, i, x); g[j] = 0; issued",
+        ),
+        "HUE-M009",
+    );
+}
+
 const GUARD: &str = r#"
 fn guard<T: Copy>(items: &mut [T], i: usize, j: usize)
     req: [i < items.len(), j < items.len()]

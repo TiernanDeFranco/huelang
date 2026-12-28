@@ -34,6 +34,11 @@ compiler. The source directive selects the freestanding environment.
 Selecting the firmware recipe alone on the hosted source fails with
 `HUE-N003`. This was a link test only. QEMU was unavailable.
 
+The [stored counter driver](../tests/fixtures/std_stress_advance.hue)
+linked at 736 bytes using the same recipe on Windows x64. It uses an
+offset window and a single-slot exhaustion case. QEMU was unavailable,
+so execution evidence for these cases is limited to hosted Windows.
+
 ## Current boundary
 
 The implemented freestanding target is the C firmware recipe

@@ -42,6 +42,9 @@ an absolute std directory only when intentionally selecting a snapshot.
    and query every prior handle after repeated reuse. Run `cargo test
    --locked --test proof_contracts guarded_arithmetic` for the
    [guarded equality](docs/CONTRACTS.md#guarded-integer-postconditions).
+   For `advance_generation`, check an offset window and replay the
+   retired generation against the same table. Keep native fault exits
+   85, 87 and 88 in `std_stress`.
    For [option arithmetic](docs/CONTRACTS.md#exact-arithmetic-in-a-present-option),
    test the copied result, changed input, unrelated option and absent path.
    Run `cargo test --locked --test proof_contracts present_arithmetic`.
