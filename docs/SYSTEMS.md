@@ -30,6 +30,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Optional arithmetic | `6290c76` | [Present results](CONTRACTS.md#exact-arithmetic-in-a-present-option) prove exact generation increments at the caller. |
 | B · Stored generations | `d4a47be` | [Advance one counter](CONTRACTS.md#advancing-a-stored-generation) after removal and reject stale requests against that table. |
 | B · Replay refusal | `097f0cf` | [Prove a second request fails](../tests/fixtures/sparse_replay.hue) and the counter remains at the issued generation. |
+| B · Store issuance | `1cc9342` | [Issue keys from the store](../examples/sparse_store/issue.hue) and keep generation history across removal. |
 | H Â· Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C Â· Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C Â· Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -55,6 +56,39 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Store-owned generation history - 2026-12-27
+
+Local revision `1cc9342`.
+
+* The [store](../examples/sparse_store/) pairs each sparse entry with
+  an inline u64 minimum generation. Direct insert may skip ahead.
+  A successful insert raises the minimum to the offered generation plus
+  one. This admits u32 zero and represents exhaustion without wrap.
+  The new `spawn` method chooses from that same history. Stale direct
+  insertion into a vacant slot fails. No external counter is required.
+* The [generic proof](../tests/fixtures/sparse_history.hue) keeps any
+  counter across public removal, including the victim and moved tail.
+  Direct insertion preserves a different counter. Missing separation
+  and an injected reset fail clean and warm verification. Strict audits
+  proved 282 obligations for this caller, 358 for the example, 335 for
+  the issuance model and 402 for reuse. No new trust, unchecked sites
+  or terminating checks. Occupancy, range, age and exhaustion are
+  deliberate runtime decisions.
+* Windows x64 C and Cranelift ran all eight terminal retirement cases
+  and 256 reuse schedules. Rollback and premature exhaustion faults
+  exited 96 and 103. A broken occupancy guard now fails at 73 because
+  history rejects the duplicate before the newer key corrupts the mapping.
+  [Matched benchmarks](../benchmarks/systems/REPORT.md#store-owned-generation-history)
+  show 96 more code bytes per backend for the occupied-slot driver.
+  Six comparisons matched their assertion-erased controls.
+* Full suite passed 1,109 with 114 ignored. All eight std stress tests
+  passed including native controls. Formatting, diff checks and Clippy
+  passed with existing lint warnings.
+* Next, propagate indexed writes through `spawn` so its caller can
+  prove preservation of unrelated counters as for direct insert. A
+  package writer can still reset storage. A key from another store
+  with the same slot and generation remains indistinguishable.
 
 ### Replay refusal across calls - 2026-12-27
 
@@ -1157,9 +1191,9 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Bind [sparse generation](../examples/sparse_store/) counters to the
-   issuing table and prevent resets across reuse. Same-table replay is
-   [verified](CONTRACTS.md#advancing-a-stored-generation). Preserve independent array
+2. Keep [store-owned generations](../examples/sparse_store/) protected
+   from package resets and cross-store handle confusion. Extend indexed
+   write summaries through delegated insertion. Preserve independent array
    coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
    Current induction forgets element facts for the entire backing array.
