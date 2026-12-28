@@ -46,6 +46,33 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Shared proof publication · 2026-12-27
+
+Local revision `ebdd57a`.
+
+* Skip the second shared lock and snapshot rebuild when the validated
+  snapshot fits the budget and contains every candidate proof in full.
+  Writers still reread the latest snapshot and publish atomically. The
+  bounded encoder admits entries by actual size and preserves numeric
+  checksum order. The verifier, proof format and emitted programs are
+  unchanged. No new trust sites, unchecked operations or runtime checks.
+* Windows x64 full suite passed 1,072 with 114 ignored. The overlapping
+  focused run passed 60, including C and Cranelift stress tests. Five
+  snapshot unit tests covered lock contention, pruning, interleaved
+  writers, collisions, oversized entries and exact byte budgets. The
+  [CLI test](../tests/shared_cache.rs) rebuilt the same snapshot after
+  a budget reduction and recovery. Formatting and diff checks passed.
+  All-target Clippy completed with existing warnings.
+* [Eleven release pairs](../benchmarks/systems/REPORT.md#shared-proof-publication)
+  with 1,025 unrelated proofs reduced median repeat cache time from
+  15.14 to 6.35 ms and process time from 33.09 to 23.72 ms. Peak
+  working set went from 10.30 to 9.86 MiB. With no unrelated proofs
+  the repeat wall median rose from 19.56 to 19.87 ms. The read path
+  still validates the full JSON snapshot. Other hosts remain unmeasured.
+* Next bring the sparse key observer guarantee to callers of the public
+  removal method. Preserve the existing ABI and the verified distinction
+  between a stationary survivor, the moving tail and same-slot refusal.
+
 ### Shared std proof coordinates · 2026-12-27
 
 Local revision `9d34232`.
