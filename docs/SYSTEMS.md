@@ -114,6 +114,17 @@ claim follows from these noisy runs.
 
 ### Removing by key — 2026-12-27
 
+* Follow-up to `590516b` on `b310c10`. When the requested slot is in
+  range, snapshot its candidate row symbolically. A successful removal
+  moves an unrelated live tail to that exact row. Keep the original
+  proofs for all requested slots, including out-of-range refusals.
+  Weakening the snapshot equality to an upper bound or inverting the
+  destination equality fails at the postcondition on clean and cached
+  runs. Restoring the proof restores reuse. Ten Windows suites passed
+  139 tests with one native matrix ignored. The sparse example passed
+  331 obligations with both deny flags and no terminating checks.
+  The keyed model also ran under Ubuntu 24.04 on WSL via Zig C in
+  both profiles at the original checkpoint, with exits 0, 31 and 32.
 * Public key removal checks the last row's inverse before moving it. A stale
   tail cannot overwrite an unrelated live association. The [keyed proof
   test](../tests/inline_prefix_cache.rs) checks stationary and moving-tail
@@ -537,6 +548,16 @@ and allocation decisions remain subject to review. Test-only scalar
 premises and failing checks live in regression fixtures.
 
 ### Remaining work
+
+* **Installation and cache handoff** — Extend `b310c10` with automatic
+  per-user discovery under Windows `%LOCALAPPDATA%\Hue\cache`, macOS
+  `~/Library/Caches/Hue` and Linux `$XDG_CACHE_HOME/hue` or
+  `~/.cache/hue`. Keep overrides and clean builds. Resolve immutable
+  versioned std beside the installed compiler or via its manifest.
+  Test isolated installs, relocation, concurrent projects, corruption,
+  policy, dependencies, foreign headers, target and toolchain changes
+  before broadening reuse. Measure persistent frontend and additional
+  object caches separately.
 
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations

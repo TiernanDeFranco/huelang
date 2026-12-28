@@ -352,7 +352,11 @@ CopiedFrom((*self).components.data[(*self).sparse.data[keep.slot]],
 The two proofs cover every possible live `watch`. A row below the old
 last row keeps its index. A key in the last row moves to an earlier
 row on success and stays put on refusal. The indexed method separately
-proves the repair at the victim's index. A stale tail that points to
+proves the repair at the victim's index. An additional proof binds
+`victim` to the requested slot's entry value when the slot is in range.
+On success it proves `(*self).sparse.data[keep.slot] == victim` for
+the surviving tail, even without assuming the request will succeed.
+A stale tail that points to
 another live association would invalidate the first case. Check the
 tail's inverse before moving it. A last-row deletion needs no such move.
 

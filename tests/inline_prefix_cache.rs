@@ -833,6 +833,75 @@ fn removing_by_key_preserves_every_other_live_association() {
 }
 
 #[test]
+fn removing_by_key_moves_the_tail_to_the_exact_entry_row_of_the_victim() {
+    // Keep the unrestricted tail proof above. This additional observation
+    // names the entry inverse when the requested slot exists, even if the
+    // candidate is stale or the generation is wrong.
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    const ENTRY: &str = "(*self).sparse.data[key.slot] == victim";
+    const EXIT: &str = "result == None || (*self).sparse.data[keep.slot] == victim";
+    let ops = removal_with_observer(true)
+        .replace("watch: usize)", "watch: usize, victim: usize)")
+        .replace(
+            "req: [watch <",
+            &format!("req: [key.slot < (*self).sparse.len, {ENTRY}, watch <"),
+        )
+        .replace(
+            "ens: [(*self).sparse.data[keep.slot]",
+            &format!("ens: [{EXIT},\n              (*self).sparse.data[keep.slot]"),
+        );
+    assert_eq!(ops.matches(ENTRY).count(), 1);
+    assert_eq!(ops.matches(EXIT).count(), 1);
+    let fixture = Fixture::new();
+    fixture.write("main.hue", "use model; use ops; fn main() -> i32 { 0 }");
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let flags = ["--audit", "--deny-trust", "--deny-unchecked"];
+    fixture.write("ops.hue", &ops);
+    let good = fixture.verify(&flags);
+    assert_eq!(
+        verification_status(&good, REMOVE),
+        "VERIFIED",
+        "{}",
+        good["diagnostics"]
+    );
+    for (from, to) in [
+        (ENTRY, "(*self).sparse.data[key.slot] <= victim"),
+        (
+            EXIT,
+            "result == None || (*self).sparse.data[keep.slot] != victim",
+        ),
+    ] {
+        let warm = fixture.verify(&flags);
+        equivalent(&warm, &good);
+        assert_eq!(cache_decision(&warm, REMOVE), "persistent_hit");
+        fixture.write("ops.hue", &ops.replace(from, to));
+        let bad = fixture.verify(&flags);
+        assert_eq!(verification_status(&bad, REMOVE), "REJECTED");
+        assert_ne!(cache_decision(&bad, REMOVE), "persistent_hit");
+        assert!(
+            bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+                d["code"] == "HUE-M009"
+                    && d["location"]["source_line"].as_str().is_some_and(|line| {
+                        line.contains("result == None || (*self).sparse.data[keep.slot]")
+                            && line.contains("victim")
+                    })
+            }),
+            "{}",
+            bad["diagnostics"]
+        );
+        equivalent(
+            &bad,
+            &fixture.verify(&["--clean", "--audit", "--deny-trust", "--deny-unchecked"]),
+        );
+        fixture.write("ops.hue", &ops);
+        equivalent(&fixture.verify(&flags), &good);
+    }
+}
+
+#[test]
 fn removing_a_dynamic_write_limit_or_repair_invalidates_the_warm_observer() {
     let fixture = Fixture::new();
     fixture.write(
