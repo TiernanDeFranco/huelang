@@ -23,6 +23,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Public refusal | `f9974bf` | [Caller proof](CONTRACTS.md#observing-a-refused-update) of unchanged inverse, dense key and component on refusal, with separate length facts for success. |
 | B · Public stationary rows | `801234e` | [Preserve a live non-tail key](CONTRACTS.md#observing-a-stationary-key-after-success) and the original generic component across public removal. |
 | B · Public relocation | `971eb37` | [One generic caller](../tests/fixtures/sparse_survivor_generic.hue) verifies the original key and component through the repaired inverse on success or refusal. |
+| B � Unrelated keys | `a98a005` | [Any distinct request](CONTRACTS.md#preserving-any-unrelated-live-association) preserves the observed association even with a malformed requested inverse. |
 | H · Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C · Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -48,6 +49,39 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Any distinct removal request - 2026-12-27
+
+Local revisions `a98a005` and `4ff9808`.
+
+* The [generic proof](../tests/fixtures/sparse_unrelated_generic.hue)
+  assumes one live association and a different slot or generation.
+  The exit inverse selects the same full key and original Copy component.
+  Only a moved tail can change rows. No validity requirement on the
+  requested mapping or runtime change to the public API.
+* Check full key equality and live bounds on every successful delegation.
+  A contradiction proves refusal. Write-free refusal preserves entry
+  state. Equality alone never proves success. Changing only the lookup
+  generation invalidates the caller despite identical write and copy
+  effects. The native fault exits 32. A wrong tail value exits 45.
+* Strict audits proved 319 obligations for the unrelated key, 275 for
+  the stale generic case and 322 for the executable. Zero conditional
+  sites, unchecked operations or terminating checks in these proofs.
+  Existing lookup and tail guards remain. No change to std trust sites.
+* The initial run exposed two file tests sharing a same-tick workspace.
+  Isolated them and checked the second source survives the first cleanup.
+  Windows x64 full rerun passed 1,088 with 114 ignored. Overlapping
+  suites passed 108 focused including native tests, six file tests and
+  31 prefix-cache tests including the final unrelated-key regression.
+  Formatting and diff checks passed. All-target Clippy completed with
+  existing warnings. Std docs verified 30 with five expected failures
+  and three conditional examples.
+* [Release comparisons](../benchmarks/systems/REPORT.md#definite-refusal-and-unrelated-keys)
+  passed 40 stale, 56 stationary and 24 moving trials per backend on
+  C and Cranelift. The extra observer assertions left code bytes unchanged.
+  Clean verification of the same sparse example measured 5.90 vs 5.89 ms.
+* Next prove insertion preserves existing associations. Generation
+  freshness, whole-map validity, raw storage and concurrency remain open.
 
 ### Public moving-tail proof · 2026-12-27
 
