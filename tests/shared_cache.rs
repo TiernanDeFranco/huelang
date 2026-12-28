@@ -337,6 +337,48 @@ fn installed_compiler_discovers_a_private_cache_across_projects() {
 }
 
 #[test]
+fn warm_subset_keeps_other_projects_until_the_budget_shrinks() {
+    let f = Fixture::new();
+    f.write("a", "main.hue", "fn main() -> i32 { 7 }");
+    f.write(
+        "b",
+        "main.hue",
+        "fn other() -> i32 { 13 } fn main() -> i32 { other() }",
+    );
+    let snapshot = f.0.join("cache/proofs-v1.json");
+    let verify = |project, budget: &str| {
+        let report = f.verify(
+            project,
+            &["--timings", "--proof-cache-budget", budget],
+            true,
+        );
+        equivalent(&report, &f.verify(project, &["--clean"], true));
+        assert_eq!(report["status"], "VERIFIED");
+        let stats = &report["timings"][0]["persistent_cache"];
+        assert_eq!(stats["write_failed"], false);
+        stats.clone()
+    };
+    let full = "16777216";
+    assert_eq!(verify("a", full)["stored"], 1);
+    let one = fs::read(&snapshot).unwrap();
+    assert_eq!(verify("b", full)["retained"], 3);
+    let both = fs::read(&snapshot).unwrap();
+    let warm = verify("a", full);
+    assert_eq!(warm["hits"], 1);
+    assert_eq!(warm["stored"], 0);
+    assert_eq!(warm["retained"], 3);
+    assert_eq!(fs::read(&snapshot).unwrap(), both);
+    let exact = one.len().to_string();
+    let trim = verify("a", &exact);
+    assert_eq!(trim["hits"], 1);
+    assert_eq!(trim["skipped_for_budget"], 2);
+    assert_eq!(fs::read(&snapshot).unwrap(), one);
+    assert_eq!(verify("a", &exact)["stored"], 0);
+    assert_eq!(verify("b", full)["misses"], 2);
+    assert_eq!(fs::read(&snapshot).unwrap(), both);
+}
+
+#[test]
 fn shared_proofs_reuse_relocated_sources_and_keep_edited_variants() {
     let f = Fixture::new();
     let src = "fn independent() -> i32 { 7 }\nfn main() -> i32 { independent() }";

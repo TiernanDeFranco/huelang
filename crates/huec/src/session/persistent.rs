@@ -237,6 +237,12 @@ impl DiskCache {
     fn append_entry(&mut self, id: usize, entry: Entry) {
         debug_assert!(self.last_id.is_none_or(|last| last < id));
         self.last_id = Some(id);
+        if self.encode_entry(id, &entry) {
+            self.changed |= self.previous.remove(&id).as_ref() != Some(&entry);
+        }
+    }
+
+    fn encode_entry(&mut self, id: usize, entry: &Entry) -> bool {
         let start = self.entries.len();
         let mut output = BoundedEntries {
             bytes: &mut self.entries,
@@ -244,21 +250,72 @@ impl DiskCache {
         };
         let delimiter = if self.entry_count == 0 { "" } else { "," };
         if write!(output, "{delimiter}\"{id}\":").is_err()
-            || serde_json::to_writer(&mut output, &entry).is_err()
+            || serde_json::to_writer(&mut output, entry).is_err()
         {
             self.entries.truncate(start);
             self.stats.skipped_for_budget += 1;
+            return false;
+        }
+        self.entry_count += 1;
+        true
+    }
+
+    // A reader has no publication duty when every candidate already
+    // matched at open. In particular, don't undo a concurrent prune.
+    fn unchanged_shared(&self) -> bool {
+        !self.changed
+            && self.stats.bytes_before <= self.stats.budget_bytes as u64
+            && self
+                .shared_entries
+                .iter()
+                .all(|(id, entry)| self.previous.get(id) == Some(entry))
+    }
+
+    fn merge_shared(&mut self) {
+        // Select this run first. Encode once against the actual byte limit,
+        // including the opening brace and only the commas we really need.
+        let mut ranges = BTreeMap::new();
+        for (id, entry) in std::mem::take(&mut self.shared_entries) {
+            let start = self.entries.len() + usize::from(self.entry_count != 0);
+            if self.encode_entry(id, &entry) {
+                self.changed |= self.previous.remove(&id).as_ref() != Some(&entry);
+                ranges.insert(id, start..self.entries.len());
+            }
+        }
+        if self.previous.is_empty() {
             return;
         }
-        self.changed |= self
-            .previous
-            .remove(&id)
-            .is_none_or(|old| old.fingerprint != entry.fingerprint || old.proof != entry.proof);
-        self.entry_count += 1;
+        for (id, entry) in std::mem::take(&mut self.previous) {
+            let start = self.entries.len() + usize::from(self.entry_count != 0);
+            if self.encode_entry(id, &entry) {
+                ranges.insert(id, start..self.entries.len());
+            } else {
+                self.changed = true;
+            }
+        }
+        // The checksum covers numeric key order, independent of admission
+        // priority. Copy encoded slices only if the two sorted runs overlap.
+        if !ranges.values().map(|r| r.start).is_sorted() {
+            let mut sorted = Vec::with_capacity(self.entries.len());
+            sorted.push(b'{');
+            for range in ranges.into_values() {
+                if sorted.len() > 1 {
+                    sorted.push(b',');
+                }
+                sorted.extend_from_slice(&self.entries[range]);
+            }
+            self.entries = sorted;
+        }
     }
 
     pub fn finish(mut self) -> PersistentCacheStats {
         if self.shared_ready {
+            if self.unchanged_shared() {
+                return self.stats;
+            }
+            // Release the read snapshot before loading the latest committed
+            // entries under the writer lock.
+            self.previous.clear();
             let latest = CachePaths::for_snapshot(&self.path)
                 .and_then(|paths| paths.lock(&self.path, true))
                 .and_then(|lock| {
@@ -283,44 +340,14 @@ impl DiskCache {
                 BTreeMap::new()
             };
 
-            // Prefer proofs used in this run; retain older variants with remaining space.
-            // Account for complete JSON keys and values before serializing the snapshot.
-            let mut used = 1usize;
-            let mut selected = BTreeMap::new();
-            for (key, entry) in std::mem::take(&mut self.shared_entries).into_iter().chain(
-                self.previous.iter().map(|(key, entry)| {
-                    (
-                        *key,
-                        Entry {
-                            fingerprint: entry.fingerprint.clone(),
-                            proof: entry.proof.clone(),
-                        },
-                    )
-                }),
-            ) {
-                if selected.contains_key(&key) {
-                    continue;
-                }
-                let size = serde_json::to_vec(&entry)
-                    .map_or(usize::MAX, |v| v.len())
-                    .saturating_add(key.to_string().len() + 4);
-                if size > self.entry_limit.saturating_sub(used) {
-                    self.stats.skipped_for_budget += 1;
-                    continue;
-                }
-                used += size;
-                selected.insert(key, entry);
-            }
-            for (key, entry) in selected {
-                self.append_entry(key, entry);
-            }
+            self.merge_shared();
         }
         let Some(lock) = &self.lock else {
             return self.stats;
         };
         if !self.changed
             && self.previous.is_empty()
-            && self.stats.bytes_before <= self.stats.budget_bytes as u64
+            && self.stats.bytes_after <= self.stats.budget_bytes as u64
         {
             return self.stats;
         }
@@ -1206,30 +1233,114 @@ mod tests {
         }
     }
 
+    fn test_entry() -> Entry {
+        Entry {
+            fingerprint: "a".repeat(64),
+            proof: StoredProof {
+                proven: Vec::new(),
+                proven_branches: Vec::new(),
+                states: 2,
+                calls: Vec::new(),
+                returns: None,
+                allocation_origin: None,
+                reached_allocating_call: false,
+                reached_resize: false,
+                reached_deallocation: false,
+                inference_blocked: false,
+                write_footprint: WriteFootprint::default(),
+                read_footprint: ReadFootprint::default(),
+                requirements: Vec::new(),
+            },
+        }
+    }
+
+    fn shared(path: &Path, budget: usize, ids: &[usize]) -> DiskCache {
+        let mut disk = DiskCache::open_shared(path, budget);
+        assert!(disk.shared_ready);
+        for &id in ids {
+            let mut entry = test_entry();
+            entry.fingerprint = format!("{id:016x}{}", "a".repeat(48));
+            disk.shared_entries.insert(id, entry);
+        }
+        disk
+    }
+
+    fn keys(path: &Path) -> Vec<usize> {
+        let (inventory, file) = read_snapshot(path).unwrap();
+        assert_eq!(inventory.status, "loaded");
+        file.unwrap().entries.into_keys().collect()
+    }
+
+    #[test]
+    fn shared_reader_skips_publication_but_changes_need_the_writer_lock() {
+        let dir = TestDirectory::new();
+        let path = dir.0.join("shared.json");
+        let budget = DEFAULT_PROOF_CACHE_BYTES;
+        let seed = shared(&path, budget, &[1, 2]).finish();
+        let reader = shared(&path, budget, &[2]);
+        let mut changed = shared(&path, budget, &[2]);
+        changed.shared_entries.get_mut(&2).unwrap().proof.states += 1;
+        let mut collision = shared(&path, budget, &[2]);
+        collision
+            .shared_entries
+            .get_mut(&2)
+            .unwrap()
+            .fingerprint
+            .replace_range(63..64, "b");
+        let smaller = shared(&path, seed.bytes_after as usize - 1, &[2]);
+        let writer = CachePaths::for_snapshot(&path)
+            .unwrap()
+            .lock(&path, false)
+            .unwrap();
+        let stats = reader.finish();
+        assert!(!stats.write_failed);
+        assert_eq!((stats.stored, stats.retained), (0, 2));
+        assert!(changed.finish().write_failed);
+        assert!(collision.finish().write_failed);
+        assert!(smaller.finish().write_failed);
+        drop(writer);
+        assert_eq!(keys(&path), [1, 2]);
+        let reader = shared(&path, budget, &[1]);
+        prune_proof_cache(&path).unwrap();
+        assert!(!reader.finish().write_failed);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn shared_merge_orders_interleaved_writers_and_admits_exact_fit() {
+        let dir = TestDirectory::new();
+        let path = dir.0.join("shared.json");
+        let budget = DEFAULT_PROOF_CACHE_BYTES;
+        let first = shared(&path, budget, &[1, 3, 5]);
+        let second = shared(&path, budget, &[2, 4]);
+        let three = first.finish();
+        assert_eq!(second.finish().retained, 5);
+        assert_eq!(keys(&path), [1, 2, 3, 4, 5]);
+        let exact = three.bytes_after as usize;
+        let trimmed = shared(&path, exact, &[4, 5]).finish();
+        assert_eq!(trimmed.bytes_after, three.bytes_after);
+        assert_eq!(trimmed.skipped_for_budget, 2);
+        assert_eq!(keys(&path), [1, 4, 5]);
+        let mut mixed = shared(&path, exact, &[2, 3, 5]);
+        mixed
+            .shared_entries
+            .get_mut(&2)
+            .unwrap()
+            .proof
+            .proven
+            .push(("x".repeat(exact), [0; 3]));
+        let skipped = mixed.finish();
+        assert_eq!(skipped.skipped_for_budget, 2);
+        assert_eq!(keys(&path), [1, 3, 5]);
+        assert_eq!(shared(&path, exact, &[1, 3, 5]).finish().stored, 0);
+        assert_eq!(shared(&path, 0, &[]).finish().retained, 0);
+        assert!(!path.exists());
+    }
+
     fn store_entries(path: &Path, budget: usize, ids: &[usize]) -> PersistentCacheStats {
         let mut disk = DiskCache::open_with_budget(path, budget);
         for &id in ids {
-            disk.append_entry(
-                id,
-                Entry {
-                    fingerprint: "a".repeat(64),
-                    proof: StoredProof {
-                        proven: Vec::new(),
-                        proven_branches: Vec::new(),
-                        states: 2,
-                        calls: Vec::new(),
-                        returns: None,
-                        allocation_origin: None,
-                        reached_allocating_call: false,
-                        reached_resize: false,
-                        reached_deallocation: false,
-                        inference_blocked: false,
-                        write_footprint: WriteFootprint::default(),
-                        read_footprint: ReadFootprint::default(),
-                        requirements: Vec::new(),
-                    },
-                },
-            );
+            disk.append_entry(id, test_entry());
         }
         disk.finish()
     }

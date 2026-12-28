@@ -94,6 +94,10 @@ from disposable objects and proof snapshots.
    --baseline OLD` against a build before package-relative keys.
    Check the changed caller independently. Compare clean and warm audit
    spans and require a wrong index to fail even after all std proofs hit.
+   For proof publication run `python benchmarks/systems/proof_publication.py
+   HUE --baseline OLD`. Compare cache and process times on first use,
+   repeat, edit and undo. Preserve interleaved writer, exact budget,
+   corruption and prune tests.
 For format 2 packages keep the compiler, manifest and versioned std
 from one build. Compare `hue --version --json` with `hue-portable.json`.
 Run the [portable smoke test](docs/PORTABLE_WINDOWS.md#produce-a-release)

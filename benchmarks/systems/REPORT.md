@@ -634,3 +634,34 @@ all three application functions afresh. Repeating B missed no proofs on
 either compiler. Normalizing the library and publishing proofs adds work
 on cold builds. The measured wall changes are small and sensitive to
 host load. These data support a reduction in verification work on B.
+
+## Shared proof publication
+
+Windows x64 release builds `780bb673546b` → `6e59fc823633`, same std
+`0ed577c60f61` (identity prefixes). Run `proof_publication.py HUE
+--baseline OLD --pairs 11`. Each pair starts from an empty directory
+or a copy of a snapshot containing 1,025 unrelated proofs generated
+from the keyed removal row helper and an entry function. Alternate
+compiler order. Use separate processes for the sparse store's first
+verification, repeat, one changed return code and undo. The timer
+includes process startup and audit output. Query the Windows peak
+working set via GetProcessMemoryInfo on the completed process handle.
+
+| Prior proofs | Stage | Cache ms | Wall ms | Peak working set MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | First | 32.93 → 32.28 | 63.18 → 60.04 | 10.45 → 10.43 |
+| 0 | Repeat | 3.17 → 2.14 | 19.56 → 19.87 | 9.91 → 9.78 |
+| 0 | Edit | 14.69 → 14.04 | 35.03 → 35.06 | 10.53 → 10.63 |
+| 0 | Undo | 3.36 → 2.27 | 21.81 → 20.06 | 9.95 → 9.77 |
+| 1,025 | First | 53.49 → 53.18 | 80.10 → 80.09 | 11.07 → 10.84 |
+| 1,025 | Repeat | 15.14 → 6.35 | 33.09 → 23.72 | 10.30 → 9.86 |
+| 1,025 | Edit | 29.64 → 28.17 | 50.85 → 49.02 | 11.14 → 10.75 |
+| 1,025 | Undo | 15.23 → 6.59 | 33.72 → 24.81 | 10.28 → 9.88 |
+
+All values are medians. All 176 measured checks proved 331 audited
+obligations with trust and unchecked denied. Both compilers missed
+12 proofs on first use and one after the edit. Repeat and undo hit
+all 12, wrote zero proofs and retained unrelated entries. Repeat kept
+identical snapshot bytes. The clearest benefit was avoiding repeat work
+on the larger snapshot. Small snapshot wall times varied. Cold runs
+still create lock files and flush new data. No runtime speed claim.

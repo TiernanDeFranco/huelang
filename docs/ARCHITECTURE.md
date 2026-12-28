@@ -232,7 +232,22 @@ signatures and recompute effects, calls and staging flags. Recheck the
 dependencies before accepting a body. Fold staged expressions and check
 contracts afterwards. No proof status is inferred from typed reuse.
 
-Persistent proof keys hash typed content and resolved dependency interfaces using SHA-256, seeded with the compiler build identity and verification configuration. A snapshot holds at most one current proof per indexed function. The byte budget caps the committed file. Atomic writes use one bounded staging slot. A process facing an active writer verifies independently. `hue cache stats FILE` reports size and entries. `hue cache prune FILE` removes a recognized snapshot and recovers its staging slot. See [native builds and artifact ownership](NATIVE_BUILD.md).
+Persistent proof keys hash typed content and resolved dependency interfaces
+using SHA-256, seeded with the compiler build identity and verification
+configuration. Private snapshots index one proof per function. Shared
+snapshots retain variants by fingerprint. A truncated key indexes the
+entry and a full fingerprint match is required to use it.
+
+An unchanged shared reader compares the complete candidate entries with
+the validated read snapshot. Writers recheck the latest snapshot under
+lock. Admission uses the same bounded JSON encoder as private caches.
+Current proofs precede older variants for admission. Byte ranges allow
+the writer to restore numeric key order for the checksum without encoding
+the selected entries again. Atomic writes use one bounded staging slot.
+A process facing an active writer at open verifies independently.
+`hue cache stats FILE` reports size and entries. `hue cache prune FILE`
+removes a recognized snapshot and recovers its staging slot. See
+[native builds and artifact ownership](NATIVE_BUILD.md).
 
 ## Host executable builds
 

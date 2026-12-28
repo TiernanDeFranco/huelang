@@ -134,8 +134,18 @@ lookup, verification, and relink still take time.
 
 The directory contains `proofs-v1.json`, `syntax-v1/`, `patterns-v1/`, `typed-v1/`, `cranelift-objects-v1/`, and
 `c-objects/` for supported builds. Syntax and object caches evict older artifacts
-automatically. Proof publication uses an atomic snapshot replacement with
-a short exclusive lock and merges the latest retained fingerprints.
+automatically. Hue validates the proof snapshot under a short lock before
+verification. If every candidate matches its complete fingerprint and
+proof, and the snapshot fits the budget, a shared reader can finish
+without taking the lock again. A concurrent prune stays effective. In
+this case `stored` is zero and `retained` and `bytes_after` describe the
+snapshot observed at open.
+
+For edits and budget reductions Hue locks and rereads the latest snapshot
+before atomic replacement. Proofs from the current run have first claim
+on the byte budget. Older entries fill the space left over. Each candidate
+must fit with its JSON key and separator. An oversized entry cannot crowd
+out a smaller one. Numeric key order keeps the checksum deterministic.
 Object publication also uses locks and same-volume staging for cache
 directories on a different disk from the project. Busy, missing, or
 corrupted shared entries cause fresh parsing, verification or code generation.
@@ -151,6 +161,7 @@ python benchmarks/systems/syntax_cache.py path/to/hue --pairs 7
 python benchmarks/systems/syntax_cache.py path/to/hue --calls --pairs 7
 python benchmarks/systems/syntax_cache.py path/to/hue --patterns --pairs 11
 python benchmarks/systems/std_cache.py path/to/hue --baseline path/to/previous/hue --pairs 11
+python benchmarks/systems/proof_publication.py path/to/hue --baseline path/to/previous/hue --pairs 11
 ```
 
 ## Trust and target boundaries
