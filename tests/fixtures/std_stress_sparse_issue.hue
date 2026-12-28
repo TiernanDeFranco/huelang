@@ -1,0 +1,63 @@
+//! Compare slot history with expected generations across terminal retirement.
+use model::Store;
+use ops;
+use issue;
+use std::collections::sparse::Key;
+
+fn trial(slot: usize) -> i32
+    req: [slot < 8]
+{
+    let mut store: Store<usize>;
+    store.entities.len = 0;
+    store.components.len = 0;
+    store.sparse.len = 0;
+    store.generations.len = 0;
+    for i in 0..8 {
+        store.sparse.data[store.sparse.len] = 4;
+        store.sparse.len += 1;
+        store.generations.data[store.generations.len] = 0;
+        store.generations.len += 1;
+    }
+    if store.spawn(8, 99) != None { return 92; }
+    let first = Key { slot: slot, generation: 0 };
+    let born = store.spawn(slot, 11);
+    if born == None || born.inner() != first { return 93; }
+    if store.spawn(slot, 12) != None { return 94; }
+    let removed = store.remove(first);
+    if removed == None || removed.inner() != 11 { return 95; }
+    if store.insert(first, 23) { return 96; }
+    let second = store.spawn(slot, 22);
+    let expected = Key { slot: slot, generation: 1 };
+    if second == None || second.inner() != expected { return 97; }
+    if store.remove(first) != None { return 98; }
+    let gone = store.remove(expected);
+    if gone == None || gone.inner() != 22 { return 99; }
+    let high = Key { slot: slot, generation: 4294967294 };
+    if !store.insert(high, 33) { return 100; }
+    if store.remove(high) == None { return 101; }
+    if store.insert(expected, 88) { return 102; }
+    let last = store.spawn(slot, 44);
+    let terminal = Key { slot: slot, generation: 4294967295 };
+    if last == None || last.inner() != terminal { return 103; }
+    if store.remove(terminal) == None { return 104; }
+    if store.spawn(slot, 55) != None { return 105; }
+    if store.insert(terminal, 66) { return 105; }
+    if store.insert(first, 77) { return 106; }
+    for j in 0..8 {
+        if j != slot {
+            let fresh = store.spawn(j, j);
+            let want = Key { slot: j, generation: 0 };
+            if fresh == None || fresh.inner() != want { return 107; }
+            if store.remove(want) == None { return 108; }
+        }
+    }
+    0
+}
+
+fn main() -> i32 {
+    for slot in 0..8 {
+        let code = trial(slot);
+        if code != 0 { return code; }
+    }
+    0
+}

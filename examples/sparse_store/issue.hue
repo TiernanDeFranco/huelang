@@ -1,0 +1,20 @@
+use pkg::model::Store;
+use pkg::ops;
+use std::collections::sparse::Key;
+
+impl<T> Store<T> {
+    // Issue the next admissible generation. Skipped generations stay retired.
+    pub fn spawn(&mut self, slot: usize, value: T) -> Option<Key>
+        ens: [result == None || slot < (*self).generations.len,
+              (*self).entities.len >= old((*self).entities.len)]
+    {
+        if slot >= (*self).generations.len { return None; }
+        let next = (*self).generations.data[slot];
+        if next > 4294967295 { return None; }
+        let key = Key { slot: slot, generation: u32(next) };
+        #assert[key.slot == slot];
+        #assert[u64(key.generation) == next];
+        if !self.insert(key, value) { return None; }
+        key
+    }
+}

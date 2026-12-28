@@ -385,6 +385,32 @@ fn native_std_stress_matrix() {
         include_str!("../examples/sparse_store/model.hue"),
     )
     .unwrap();
+    fs::write(
+        root.0.join("issue.hue"),
+        include_str!("../examples/sparse_store/issue.hue"),
+    )
+    .unwrap();
+    let issuance = include_str!("fixtures/std_stress_sparse_issue.hue");
+    let rollback = issuance.replace(
+        "if store.insert(first, 23)",
+        "store.generations.data[slot] = 0; if store.insert(first, 23)",
+    );
+    let early_retirement = issuance.replace(
+        "let last = store.spawn(slot, 44);",
+        "store.generations.data[slot] = 4294967296; let last = store.spawn(slot, 44);",
+    );
+    assert_ne!(issuance, rollback);
+    assert_ne!(issuance, early_retirement);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("issue", issuance, ops, 0),
+            ("rollback", &rollback, ops, 96),
+            ("early-retirement", &early_retirement, ops, 103),
+        ],
+    );
     let model = include_str!("fixtures/std_stress_sparse_store.hue");
     let broken = model.replace(
         "expected[victim] = value;",
@@ -473,9 +499,10 @@ fn native_std_stress_matrix() {
         "ops",
         [
             ("occupied", occupied, ops, 0),
-            // The duplicate rewires the inverse to the offered 555.
-            // The next observation must catch it before the length check.
-            ("missed-occupant", &control, &wrong_guard, 72),
+            // History rejects the repeated generation even with the bad
+            // occupancy guard. The newer key rewires the inverse to 666,
+            // so the third observation must miss the original key.
+            ("missed-occupant", &control, &wrong_guard, 73),
         ],
     );
 
@@ -692,6 +719,19 @@ fn sparse_generation_rejects_early_exhaustion_repetition_wrap_and_unchecked_over
             bad.diagnostics
         );
     }
+}
+
+#[test]
+fn verify_sparse_issuance_and_terminal_retirement_for_every_slot() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sparse_store/main.hue");
+    let checked = hue::Session::one_shot().check_edited_entry(
+        &path,
+        hue::Settings::default(),
+        &Default::default(),
+        include_str!("fixtures/std_stress_sparse_issue.hue").to_owned(),
+    );
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    assert!(checked.summaries.iter().all(|s| s.independently_verified()));
 }
 
 #[test]

@@ -179,6 +179,7 @@ def compare(cli, project, scenario="refusal"):
     for module in ("model.hue", "ops.hue"):
         shutil.copyfile(ROOT / "examples/sparse_store" / module, project / module)
     if scenario == "replay":
+        shutil.copyfile(ROOT / "examples/sparse_store/issue.hue", project / "issue.hue")
         source = (ROOT / "tests/fixtures/std_stress_sparse_store.hue").read_text(encoding="utf-8")
         erased = {"#assert[counters[slot] == advanced.inner()];", "#assert[replay == None];"}
         lines = source.splitlines(keepends=True)

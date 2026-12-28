@@ -46,7 +46,13 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for name in ["main.hue", "model.hue", "ops.hue", "proofs.json"] {
+        for name in [
+            "main.hue",
+            "model.hue",
+            "ops.hue",
+            "issue.hue",
+            "proofs.json",
+        ] {
             let _ = fs::remove_file(self.root.join(name));
         }
         let _ = fs::remove_dir(&self.root);
@@ -649,6 +655,10 @@ fn main()->i32 {0}"#,
 fn sparse_store_rejects_wrong_insert_and_remap_even_after_a_cache_hit() {
     let fixture = Fixture::new();
     fixture.write(
+        "issue.hue",
+        include_str!("../examples/sparse_store/issue.hue"),
+    );
+    fixture.write(
         "main.hue",
         include_str!("../examples/sparse_store/main.hue"),
     );
@@ -1188,7 +1198,7 @@ fn insertion_preserves_generic_and_concrete_live_associations() {
         let cold = f.verify(STRICT);
         assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
         let effects = insert_effects(&cold);
-        assert_eq!(effects["indexed"].as_array().unwrap().len(), 3);
+        assert_eq!(effects["indexed"].as_array().unwrap().len(), 4);
         assert_ne!(effects["only_on_some"], true);
         assert!(effects.get("required_match").is_none());
         assert!(effects.get("forwarded").is_none());
@@ -2152,5 +2162,116 @@ fn replay_requires_current_entry_success_and_refusal_guarantees() {
         assert!(helper.contains(clause));
         f.write("model.hue", &helper.replace(clause, ""));
         rejected_observation(&f, assertion);
+    }
+}
+
+#[test]
+fn sparse_issuance_checks_history_and_retirement_after_warm_edits() {
+    let f = refusal_fixture();
+    let issuance = include_str!("../examples/sparse_store/issue.hue");
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    f.write(
+        "main.hue",
+        include_str!("fixtures/std_stress_sparse_issue.hue"),
+    );
+    for (file, original, from, to, code) in [
+        (
+            "ops.hue",
+            ops,
+            "if generation < (*self).generations.data[key.slot] { return false; }",
+            "",
+            "HUE-M009",
+        ),
+        (
+            "ops.hue",
+            ops,
+            "data[key.slot] = generation + 1;",
+            "data[key.slot] = generation;",
+            "HUE-M009",
+        ),
+        (
+            "ops.hue",
+            ops,
+            "data[key.slot] = generation + 1;",
+            "data[0] = generation + 1;",
+            "HUE-M009",
+        ),
+        (
+            "issue.hue",
+            issuance,
+            "if next > 4294967295 { return None; }",
+            "",
+            "HUE-M007",
+        ),
+        (
+            "issue.hue",
+            issuance,
+            "generation: u32(next)",
+            "generation: 0",
+            "HUE-M009",
+        ),
+    ] {
+        f.write("ops.hue", ops);
+        f.write("issue.hue", issuance);
+        let valid = f.verify(STRICT);
+        assert_eq!(valid["status"], "VERIFIED", "{}", valid["diagnostics"]);
+        let warm = f.verify(STRICT);
+        equivalent(&valid, &warm);
+        assert_eq!(cache_decision(&warm, "pkg::main::trial"), "persistent_hit");
+        assert!(original.contains(from));
+        f.write(file, &original.replace(from, to));
+        let bad = f.verify(STRICT);
+        assert_eq!(bad["status"], "REJECTED", "{from}");
+        assert!(
+            bad["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == code),
+            "{from}: {}",
+            bad["diagnostics"]
+        );
+        equivalent(&bad, &f.verify(STRICT_CLEAN));
+    }
+}
+
+#[test]
+fn sparse_history_survives_removal_and_other_slot_insertion() {
+    let f = refusal_fixture();
+    let source = include_str!("fixtures/sparse_history.hue");
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    let clear = "(*self).sparse.data[removed_key.slot] = 4;";
+    let rollback = ops.replace(
+        clear,
+        &format!("{clear}\n        (*self).generations.data[removed_key.slot] = 0;"),
+    );
+    assert_ne!(rollback, ops);
+    for (caller, implementation, affected) in [
+        (
+            source.replace(", saved != key.slot", ""),
+            ops,
+            "pkg::main::insert",
+        ),
+        (source.to_owned(), rollback.as_str(), "pkg::main::remove"),
+    ] {
+        f.write("main.hue", source);
+        f.write("ops.hue", ops);
+        let good = f.verify(STRICT);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        let warm = f.verify(STRICT);
+        equivalent(&good, &warm);
+        assert_eq!(cache_decision(&warm, affected), "persistent_hit");
+        f.write("main.hue", &caller);
+        f.write("ops.hue", implementation);
+        let bad = f.verify(STRICT);
+        equivalent(&bad, &f.verify(STRICT_CLEAN));
+        assert_eq!(bad["status"], "REJECTED");
+        assert_ne!(cache_decision(&bad, affected), "persistent_hit");
+        assert!(bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d["code"] == "HUE-M009"
+                && d["location"]["source_line"]
+                    .as_str()
+                    .is_some_and(|line| line.contains("CopiedFrom((*p).generations.data[saved]"))
+        }));
     }
 }

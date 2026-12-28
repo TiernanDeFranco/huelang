@@ -9,33 +9,37 @@ hue ir examples/sparse_store --cranelift --release
 ```
 
 [`Store<T>`](model.hue) holds four keys, four generic components and
-eight sparse entries inline. The two dense columns start empty. Only
-the sparse entries need an initial value. Each holds a zero-based row,
-or 4 for an empty slot. The initialized prefixes and equal dense lengths
-are type invariants. Storage is package-visible for this example.
+eight sparse entries with eight generation counters inline. The two
+dense columns start empty. Each sparse entry holds a zero-based row
+or 4 for an empty slot. Initialize the corresponding counter to zero.
+Type invariants pair the two dense lengths and the two sparse lengths.
 
-[`insert`](ops.hue) rejects out-of-range slots, occupied slots and a
-full store. A successful insert proves both increments and the new
-inverse entry. Use `next_generation(last)` to compute a candidate
-from the last generation actually issued for that slot. The example
-tries that candidate before removal to test refusal. Only publish it
-after successful reuse. None at the maximum means permanent retirement.
-Keep a separate counter per slot when a row is no longer present. The
-helper cannot tell if its input belongs to a different table or is stale.
+[`spawn(slot, value)`](issue.hue) returns the newly issued key or None.
+It uses the store's own counter. Generation zero is valid. A successful
+[`insert(key, value)`](ops.hue) sets the next allowed generation to
+`u64(key.generation) + 1`. Direct insertion may skip generations but
+cannot reissue a lower one. At 2^32 the slot is permanently exhausted.
+Only successful inserts advance the counter. Full, out-of-range, occupied
+and stale requests return false. Removal leaves history in place.
 
-Both the example and the [reuse driver](../../tests/fixtures/std_stress_sparse_store.hue) use
-`advance_generation(counters[0..8], slot, retired_generation)` after successful
-removal. Only a match below the maximum advances the stored counter.
-Replaying the retired generation against that same table must fail. Keep
-the increment even if insertion fails. Never reset the table while stale
-handles can circulate. Callers serialize access and ensure the slot is
-vacant. This is an ordinary load and conditional store, with no atomicity
-guarantee. The helper proves the write limit and exact success and refusal
-conditions. The [caller proof](../../tests/fixtures/sparse_replay.hue) shows
-why a repeated request fails and retains the stored generation. The
-driver also compares every live slot to its own model at runtime.
-Run `python -B benchmarks/systems/sparse_refusal.py HUE replay` on
-Windows to compare code with and without the three replay assertions.
+The [generic proof](../../tests/fixtures/sparse_history.hue) preserves an
+arbitrary counter across removal and any other counter across direct
+insertion. The [issuance test](../../tests/fixtures/std_stress_sparse_issue.hue)
+exercises all eight slots through exhaustion. Run `cargo test --locked
+--test inline_prefix_cache sparse_` for stale cache and mutation tests.
+
+The [reuse driver](../../tests/fixtures/std_stress_sparse_store.hue)
+compares issued keys with an independent u32 array and
+`advance_generation` across 256 schedules. The [caller proof](../../tests/fixtures/sparse_replay.hue)
+proves replay refusal on that array. Run `python -B
+benchmarks/systems/sparse_refusal.py HUE replay` on Windows to compare
+code with and without the three replay assertions.
+
+History belongs to this store. The fields are package-visible for
+in-place construction and test fault injection. A package writer can
+still defeat the API by resetting the counters. Never reuse a handle
+with a different store, even if slot and generation match. Serialize
+access. There is no atomicity or global identity guarantee.
 
 For a [different-slot insert](../../tests/fixtures/sparse_insert_generic.hue),
 the original inverse, key and component survive success and rejection.

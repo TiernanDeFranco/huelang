@@ -1,5 +1,30 @@
 # Systems benchmark evidence
 
+## Store-owned generation history
+
+Windows x64, 2026-12-27. Use `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_HUE.exe SCENARIO` with the same compiler for both trees. The 120
+occupied-slot attempts use the same keys and component model. Extract
+`model.hue`, `ops.hue` and both the keyed and occupied fixtures from
+`692d2dc` for the baseline. The new store initializes eight extra u64
+counters and a length and checks generation history on insert.
+
+| Scenario | Proven obligations | Release C .text bytes | Release Cranelift .text bytes |
+| --- | ---: | ---: | ---: |
+| occupied-grid before | 363 | 5,814 | 7,750 |
+| occupied-grid after | 382 | 5,910 | 7,846 |
+| insert-grid | 376 | 6,438 | 8,470 |
+| stale-grid | 377 | 5,942 | 9,462 |
+| moves | 368 | 5,926 | 9,574 |
+| grid | 363 | 6,022 | 9,478 |
+| replay | 402 | 6,262 | 10,598 |
+
+The occupied-slot driver grew by 96 code bytes on each backend. All
+drivers exited zero and each matched its paired assertion-erased code
+section byte for byte. The replay workload also tests stale direct
+insertion and issues keys from the store. Its workload changed since
+the prior checkpoint. These measurements do not establish runtime cost.
+
 ## Replay across mutable slice calls
 
 Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py

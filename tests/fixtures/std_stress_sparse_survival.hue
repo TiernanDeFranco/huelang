@@ -52,10 +52,13 @@ fn trial(count: usize, victim: usize, watch: usize, split: bool) -> bool
     store.entities.len = 0;
     store.components.len = 0;
     store.sparse.len = 0;
+    store.generations.len = 0;
     for i in 0..8 {
         if store.sparse.len != i { return false; };
         store.sparse.data[store.sparse.len] = 4;
         store.sparse.len += 1;
+        store.generations.data[store.generations.len] = 0;
+        store.generations.len += 1;
     }
     for i in 0..4 {
         if i < count {

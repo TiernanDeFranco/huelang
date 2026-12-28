@@ -8,6 +8,7 @@ impl<T> Store<T> {
     pub fn insert(&mut self, key: Key, value: T) -> bool
         ens: [(*self).entities.len >= old((*self).entities.len),
               (*self).components.len >= old((*self).components.len),
+              result == false || (*self).generations.data[key.slot] == u64(key.generation) + 1,
               result == false ||
               ((*self).entities.len == old((*self).entities.len) + 1 &&
                (*self).components.len == old((*self).components.len) + 1 &&
@@ -16,12 +17,16 @@ impl<T> Store<T> {
         if key.slot >= (*self).sparse.len { return false; }
         if (*self).entities.len >= 4 { return false; }
         if (*self).sparse.data[key.slot] < (*self).entities.len { return false; };
+        let generation = u64(key.generation);
+        if generation < (*self).generations.data[key.slot] { return false; }
+        #assert[generation + 1 > (*self).generations.data[key.slot]];
         let next = (*self).entities.len;
         (*self).entities.data[(*self).entities.len] = key;
         (*self).entities.len += 1;
         (*self).components.data[(*self).components.len] = value;
         (*self).components.len += 1;
         (*self).sparse.data[key.slot] = next;
+        (*self).generations.data[key.slot] = generation + 1;
         true
     }
 

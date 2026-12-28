@@ -2,6 +2,7 @@
 //! The oracle is indexed by logical slot, never by physical dense row.
 use model::Store;
 use ops;
+use issue;
 use std::collections::sparse::{Key, advance_generation, next_generation};
 
 fn trial(schedule: usize) -> bool {
@@ -9,10 +10,13 @@ fn trial(schedule: usize) -> bool {
     store.entities.len = 0;
     store.components.len = 0;
     store.sparse.len = 0;
+    store.generations.len = 0;
     for i in 0..8 {
         if store.sparse.len != i { return false; };
         store.sparse.data[store.sparse.len] = 4;
         store.sparse.len += 1;
+        store.generations.data[store.generations.len] = 0;
+        store.generations.len += 1;
     }
     let mut counters: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
     let mut gen: [u32; 4] = [0, 0, 0, 0];
@@ -46,7 +50,10 @@ fn trial(schedule: usize) -> bool {
         gen[victim] = fresh_generation;
         let fresh = Key { slot: slot, generation: advanced.inner() };
         let value = 10 + step;
-        if !store.insert(fresh, value) { return false; }
+        // A vacant row must reject a stale direct insertion too.
+        if store.insert(old, 999) { return false; }
+        let minted = store.spawn(slot, value);
+        if minted == None || minted.inner() != fresh { return false; }
         expected[victim] = value;
         if store.remove(old) != None { return false; }
         if store.entities.len != 4 { return false; }

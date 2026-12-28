@@ -1,0 +1,21 @@
+use model::Store;
+use ops;
+use std::collections::sparse::Key;
+
+// Any slot, even the victim or the moved tail, keeps its history.
+fn remove<T: Copy>(p: &mut Store<T>, key: Key, saved: usize) -> Option<T>
+    req: [saved < (*p).generations.len]
+    ens: [CopiedFrom((*p).generations.data[saved], old((*p).generations.data[saved]))]
+{
+    p.remove(key)
+}
+
+// Insertion can advance only the requested slot.
+fn insert<T: Copy>(p: &mut Store<T>, key: Key, value: T, saved: usize) -> bool
+    req: [saved < (*p).generations.len, saved != key.slot]
+    ens: [CopiedFrom((*p).generations.data[saved], old((*p).generations.data[saved]))]
+{
+    p.insert(key, value)
+}
+
+fn main() -> i32 { 0 }

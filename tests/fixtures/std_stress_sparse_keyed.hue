@@ -86,9 +86,12 @@ fn run_case(layout: usize, count: usize, victim: usize) -> bool
     store.entities.len = 0;
     store.components.len = 0;
     store.sparse.len = 0;
+    store.generations.len = 0;
     for i in 0..8 {
         store.sparse.data[store.sparse.len] = 4;
         store.sparse.len += 1;
+        store.generations.data[store.generations.len] = 0;
+        store.generations.len += 1;
     }
     for logical in 0..4 {
         if logical < count {
@@ -145,9 +148,12 @@ fn colliding_last_row() -> bool {
     store.entities.len = 0;
     store.components.len = 0;
     store.sparse.len = 0;
+    store.generations.len = 0;
     for i in 0..8 {
         store.sparse.data[store.sparse.len] = 4;
         store.sparse.len += 1;
+        store.generations.data[store.generations.len] = 0;
+        store.generations.len += 1;
     }
     if !store.insert(Key { slot: 1, generation: 10 }, 110) { return false; }
     if !store.insert(Key { slot: 3, generation: 11 }, 111) { return false; }

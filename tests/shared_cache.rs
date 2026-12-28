@@ -520,6 +520,11 @@ fn persistent_bodies_preserve_sparse_store_contracts_after_relocation() {
             "main.hue",
             include_str!("../examples/sparse_store/main.hue"),
         );
+        f.write(
+            project,
+            "issue.hue",
+            include_str!("../examples/sparse_store/issue.hue"),
+        );
         f.write(project, "model.hue", model);
         f.write(project, "ops.hue", &ops);
     }

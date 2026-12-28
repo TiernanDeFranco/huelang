@@ -45,6 +45,10 @@ an absolute std directory only when intentionally selecting a snapshot.
    For `advance_generation`, check an offset window and replay the
    retired generation against the same table. Keep native fault exits
    85, 87 and 88 in `std_stress`.
+   Keep sparse generation history aligned with sparse entries. Initialize
+   both lengths at zero and append both cells together. Run `cargo test
+   --locked --test inline_prefix_cache sparse_` plus native issuance
+   controls 96 and 103. Check exhaustion after the u32 maximum.
    For [replay](docs/CONTRACTS.md#advancing-a-stored-generation), run
    `cargo test --locked --test lookup_witness --test inline_prefix_cache replay`.
    Check the returned tag and each cell separately. A refusal can write.
