@@ -25,6 +25,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B Â· Public relocation | `971eb37` | [One generic caller](../tests/fixtures/sparse_survivor_generic.hue) verifies the original key and component through the repaired inverse on success or refusal. |
 | B · Unrelated keys | `a98a005` | [Any distinct request](CONTRACTS.md#preserving-any-unrelated-live-association) preserves the observed association even with a malformed requested inverse. |
 | B · Sparse insertion | `be6db97` | [Keep a live row](CONTRACTS.md#preserving-a-live-row-across-insertion) across successful and refused insertion at a different slot. |
+| B · Occupied slots | `f6eb962` | [Any insertion request](CONTRACTS.md#rejecting-an-occupied-insertion) preserves a live key and component at its original row. |
 | H Â· Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C Â· Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C Â· Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -50,6 +51,36 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Occupied slots at public insertion - 2026-12-27
+
+Local revision `f6eb962`.
+
+* An [arbitrary insertion](../tests/fixtures/sparse_any_insert_generic.hue)
+  preserves the observed inverse, key and Copy component. Same-slot
+  requests for any generation must return false. A live inverse suffices
+  to prove occupancy. No runtime observer argument or speculative read.
+* Require vacancy before every first parameter write and rule out
+  success without a write. The warm caller rejects a changed occupancy
+  guard with identical indexed effects, a different selector, a write
+  on refusal, an early success or a stale alias observation.
+* Strict audits proved 279 obligations for the occupied slot, 278 for
+  any request and 312 for the executable. No conditional sites, unchecked
+  operations or deliberate terminating checks. Existing runtime occupancy
+  guards remain. Windows x64 full suite passed 1,096 with 114 ignored.
+  Overlapping runs passed 38 prefix-cache and 116 focused tests. The
+  native duplicate fault produced exit 72 at the next lookup, earlier
+  than the expected final length failure. The rerun checks that first
+  failure on C and Cranelift. Std docs verified 30, five expected
+  failures and three conditional examples. Formatting and diff checks
+  passed. Clippy completed with existing warnings.
+* [Release comparisons](../benchmarks/systems/REPORT.md#occupied-slots-at-public-insertion)
+  passed 120 occupied requests per backend with identical code bytes
+  after erasing the four additional assertions. Median clean verification
+  on the same sparse example measured 11.61 vs 11.92 ms under load.
+* Next prove generation advancement and terminal refusal, test reuse
+  across schedules and retain explicit caller responsibility for the
+  issuing table and last generation.
 
 ### Sparse insertion - 2026-12-27
 
@@ -994,8 +1025,7 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Extend [sparse store](../examples/sparse_store/) insertion proofs to
-   same-slot public calls. Prove fresh generation issuance and
+2. Prove fresh generation issuance for [sparse storage](../examples/sparse_store/) and
    prevent stale handle reuse after each insertion and removal. Preserve independent array
    coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
