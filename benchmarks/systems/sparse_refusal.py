@@ -13,13 +13,41 @@ from read_cost import pe_text
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def survivor_grid(moving):
+def survivor_grid(scenario):
     """Replay the selected observer against the existing all-survivors oracle."""
     fixtures = ROOT / "tests/fixtures"
-    case_name = "moving" if moving else "stationary"
+    moving = scenario == "moves"
+    case_name = {"moves": "moving", "grid": "stationary", "stale-grid": "stale"}[scenario]
     observer = (fixtures / f"std_stress_sparse_{case_name}.hue").read_text(encoding="utf-8")
     model = (fixtures / "std_stress_sparse_keyed.hue").read_text(encoding="utf-8")
     setup = model[model.index("fn slot("):model.index("    if store.remove(Key")]
+    if scenario == "stale-grid":
+        return observer[:observer.index("fn main(")] + setup + """
+    let stale = Key { slot: victim_key.slot, generation: victim_key.generation + 1 };
+    let retained = observe(&mut store, stale, victim_key);
+    if retained == None || retained.inner() != value(layout, victim) { return false; }
+    let removed = store.remove(victim_key);
+    if removed == None || removed.inner() != value(layout, victim) { return false; }
+    check_survivors(&store, layout, count, victim)
+}
+
+fn main() -> i32 {
+    let mut trials: usize = 0;
+    for layout in 0..4 {
+        for count in 1..5 {
+            for victim in 0..4 {
+                if victim < count {
+                    if !run_case(layout, count, victim) { return 52; }
+                    if trials >= 40 { return 53; }
+                    trials += 1;
+                }
+            }
+        }
+    }
+    if trials != 40 { return 53; }
+    0
+}
+"""
     helpers, case = setup.split("fn run_case(")
     case = case.replace("req: [", "req: [watch < 4, ", 1)
     setup = helpers + "fn run_case(watch: usize, " + case
@@ -56,9 +84,10 @@ fn main() -> i32 {
 def compare(cli, project, scenario="refusal"):
     for module in ("model.hue", "ops.hue"):
         shutil.copyfile(ROOT / "examples/sparse_store" / module, project / module)
-    removed = {"refusal": 5, "stationary": 3, "grid": 3, "moving": 3, "moves": 3}[scenario]
-    if scenario in ("grid", "moves"):
-        source = survivor_grid(scenario == "moves")
+    removed = {"refusal": 5, "stationary": 3, "grid": 3, "moving": 3, "moves": 3,
+               "stale": 4, "stale-grid": 4}[scenario]
+    if scenario in ("grid", "moves", "stale-grid"):
+        source = survivor_grid(scenario)
     else:
         source = (ROOT / f"tests/fixtures/std_stress_sparse_{scenario}.hue").read_text(encoding="utf-8")
     # Keep the local length and index proofs needed to read the returned cell.

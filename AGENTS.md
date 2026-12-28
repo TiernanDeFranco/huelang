@@ -57,6 +57,12 @@ an absolute std directory only when intentionally selecting a snapshot.
    Use `moving_tail` for the public relocation tests and `moves` for
    all 24 moves. Drop each helper copy or repair independently. Verify
    the caller rejects a wrong origin even when field writes match.
+   Run `cargo test --locked --test inline_prefix_cache unrelated_live_key`
+   for arbitrary distinct requests. Keep the observed mapping valid
+   without assuming anything about the requested inverse.
+   Use `stale_public` for definite refusal and `stale-grid` for 40 native
+   cases. Change the lookup generation alone and check that warm and
+   clean callers both lose the proof. Recheck after alias writes.
    Test an early success without a write and a stale generation.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.

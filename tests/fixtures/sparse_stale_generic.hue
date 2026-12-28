@@ -1,0 +1,22 @@
+use model::Store;
+use ops;
+use std::collections::sparse::Key;
+
+// The inverse still names an occupant of this slot, but the caller
+// holds a different generation. Its component must remain untouched.
+fn observe<T: Copy>(p: &mut Store<T>, key: Key, watch: usize) -> Option<T>
+    req: [watch < (*p).entities.len, key.slot < (*p).sparse.len,
+          (*p).sparse.data[key.slot] == watch,
+          (*p).entities.data[watch].slot == key.slot,
+          (*p).entities.data[watch].generation != key.generation]
+    ens: [result == None,
+          (*p).entities.len == old((*p).entities.len),
+          (*p).components.len == old((*p).components.len),
+          (*p).sparse.data[key.slot] == watch,
+          CopiedFrom((*p).entities.data[watch], old((*p).entities.data[watch])),
+          CopiedFrom((*p).components.data[watch], old((*p).components.data[watch]))]
+{
+    p.remove(key)
+}
+
+fn main() -> i32 { 0 }

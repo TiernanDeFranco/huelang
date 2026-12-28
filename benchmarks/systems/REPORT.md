@@ -1,5 +1,34 @@
 # Systems benchmark evidence
 
+## Definite refusal and unrelated keys
+
+Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_RELEASE_HUE stale` for older and newer generations, an invalid
+slot and a missing row. Use `stale-grid` for four layouts, one to four
+rows and every victim. Each of the 40 trials attempts stale removal,
+observes the unchanged component, removes the live key and checks
+the survivors. Compare with the same program omitting four assertions
+about refusal, the inverse, the dense key and the component.
+
+| Case | Strict obligations with / without assertions | C .text bytes | Cranelift .text bytes |
+| --- | --- | --- | --- |
+| stale | 322 / 312 | 4,886 | 7,750 |
+| stale-grid | 354 / 344 | 5,846 | 9,350 |
+
+All eight programs exited zero. Release code bytes matched within each
+backend and scenario. The Cranelift observer retained three conditional
+branches, three calls and no traps. The existing 24 moving and 56
+stationary cases also passed on each backend.
+
+The prior compiler rejected the new refusal, generic occupant and
+unrelated-key proofs. The latter two now prove 275 and 319 obligations.
+On the unchanged 336-obligation sparse example from `388cb52`, alternate
+the two release CLIs for 11 pairs of clean strict audits. Median verify
+time was 5.90 vs 5.89 ms and process wall time 22.81 vs 22.77 ms.
+The stale fixture alone measured 5.33 ms verify and 21.23 ms wall.
+Under concurrent builds the first comparison measured 11.70 vs 12.88 ms
+verify and 200 vs 253 ms wall. No speedup claim.
+
 ## Moving sparse rows at a public call
 
 Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py

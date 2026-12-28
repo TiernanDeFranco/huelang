@@ -132,6 +132,19 @@ parameter write disables forwarding, even if all refusals are write-free.
 The summary stores field paths in `write_footprint.forwarded`. Changes
 invalidate callers independently of the set of written fields.
 
+For [definite refusal](CONTRACTS.md#proving-refusal-before-testing-the-result),
+intersect `write_footprint.required_match` separately from copies. At each
+eligible delegation prove both live bounds and full integer-record equality
+at the exact selected row before any parameter write. Validate the field
+paths against the two prefix layouts on import. A change to this rule
+invalidates callers even if all write and copy summaries stay identical.
+
+At a verified call with one writable root and no raw access, use current
+lengths and active reads to refute a necessary condition. Require a
+write-free absent outcome. Retain permission and write-limit checks,
+preserve the original state and import exit clauses with a known absent
+result. No speculative reads or additional runtime guards are emitted.
+
 Capture only active caller samples. Check each guard against its own
 exit length using the present outcome's bounds. A pending copy and a
 refusal sample can share an option identity but activate on opposite

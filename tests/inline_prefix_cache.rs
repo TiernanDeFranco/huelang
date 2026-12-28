@@ -1104,6 +1104,131 @@ fn removal_effects(r: &Value) -> &Value {
         .unwrap()["write_footprint"]
 }
 
+const STALE: &str = include_str!("fixtures/std_stress_sparse_stale.hue");
+
+#[test]
+fn stale_public_call_requires_the_original_generation_on_every_path() {
+    let f = refusal_fixture();
+    f.write("main.hue", STALE);
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    let good = sparse_mutations::lookup_generation(ops, "key.generation");
+    let fixed = sparse_mutations::lookup_generation(ops, "10");
+    assert_eq!(good.len(), fixed.len());
+    f.write("ops.hue", &good);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    let warm = f.verify(STRICT);
+    equivalent(&warm, &cold);
+    assert_eq!(
+        cache_decision(&warm, "pkg::main::observe"),
+        "persistent_hit"
+    );
+    let before = removal_effects(&warm);
+    assert!(before["required_match"].is_object());
+    f.write("ops.hue", &fixed);
+    let bad = rejected_observation(&f, "removed == None");
+    assert_eq!(verification_status(&bad, KEY_REMOVE), "VERIFIED");
+    let after = removal_effects(&bad);
+    for field in ["writes", "only_on_some", "indexed", "forwarded"] {
+        assert_eq!(before[field], after[field], "{field}");
+    }
+    assert!(after.get("required_match").is_none());
+    f.write("ops.hue", &good);
+    equivalent(&f.verify(STRICT), &cold);
+    for op in ["==", "!="] {
+        let branch = good.replace(
+            "let candidate = Key { slot: key.slot, generation: key.generation };",
+            &format!("let mut candidate = key; if key.generation {op} 9 {{ candidate = Key {{ slot: key.slot, generation: 10 }}; }};"));
+        assert_ne!(branch, good);
+        f.write("ops.hue", &branch);
+        let bad = rejected_observation(&f, "removed == None");
+        assert_eq!(verification_status(&bad, KEY_REMOVE), "VERIFIED");
+        assert!(removal_effects(&bad).get("required_match").is_none());
+    }
+}
+
+#[test]
+fn stale_public_call_requires_live_coordinates_and_a_real_mismatch() {
+    let f = refusal_fixture();
+    f.write("main.hue", STALE);
+    let good = f.verify(STRICT);
+    assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+    equivalent(&good, &f.verify(STRICT_CLEAN));
+    let same = STALE.replace(
+        "if key.generation == keep.generation",
+        "if key.generation != keep.generation",
+    );
+    let write =
+        |stmt: &str| STALE.replace("let removed =", &format!("let q = p; {stmt} let removed ="));
+    for (changed, assertion) in [
+        (same.clone(), "removed == None"),
+        (
+            same.replace("removed == None", "removed != None"),
+            "removed != None",
+        ),
+        (
+            STALE.replace("if key.slot != keep.slot", "if key.slot == keep.slot"),
+            "removed == None",
+        ),
+        (
+            STALE.replace("if key.generation == keep.generation { return None; }", ""),
+            "removed == None",
+        ),
+        (write("(*q).entities.data[watch] = key;"), "removed == None"),
+        (write("(*q).sparse.data[keep.slot] = 0;"), "removed == None"),
+    ] {
+        assert_ne!(changed, STALE);
+        f.write("main.hue", &changed);
+        rejected_observation(&f, assertion);
+    }
+    for (from, to) in [
+        ("key.slot >= (*p).sparse.len", "key.slot <= (*p).sparse.len"),
+        (
+            "data[key.slot] >= (*p).entities.len",
+            "data[key.slot] <= (*p).entities.len",
+        ),
+    ] {
+        let changed = STALE.replace(from, to);
+        assert_ne!(changed, STALE);
+        f.write("main.hue", &changed);
+        let bad = f.verify(STRICT);
+        assert_eq!(bad["status"], "REJECTED");
+        assert!(bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d["code"] == "HUE-M009"
+                && d["location"]["source_line"]
+                    .as_str()
+                    .is_some_and(|line| line.contains("ens: [result == None]"))
+        }));
+        equivalent(&bad, &f.verify(STRICT_CLEAN));
+    }
+}
+
+#[test]
+fn stale_public_call_preserves_generic_occupant_without_branching() {
+    let f = refusal_fixture();
+    let source = include_str!("fixtures/sparse_stale_generic.hue");
+    f.write("main.hue", source);
+    let good = f.verify(STRICT);
+    assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+    equivalent(&good, &f.verify(STRICT_CLEAN));
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    for (from, to) in [
+        (
+            "generation != key.generation",
+            "generation == key.generation",
+        ),
+        ("data[key.slot] == watch", "data[key.slot] <= watch"),
+    ] {
+        let changed = source.replace(from, to);
+        assert_ne!(changed, source);
+        f.write("main.hue", &changed);
+        rejected_observation(&f, "ens: [result == None,");
+    }
+}
+
 #[test]
 fn moving_tail_requires_each_forwarded_guarantee_even_with_unchanged_writes() {
     let f = refusal_fixture();
@@ -1236,6 +1361,44 @@ fn moving_tail_success_without_a_write_cannot_inherit_another_paths_copies() {
     let effects = removal_effects(&bad);
     assert_eq!(effects["only_on_some"], true);
     assert!(effects.get("forwarded").is_none());
+    assert!(effects.get("required_match").is_none());
+}
+
+#[test]
+fn unrelated_live_key_survives_any_distinct_public_remove_request() {
+    let f = refusal_fixture();
+    let source = include_str!("fixtures/sparse_unrelated_generic.hue");
+    f.write("main.hue", source);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    equivalent(&cold, &f.verify(STRICT_CLEAN));
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    for (from, to, assertion) in [
+        (
+            "keep.generation != key.generation",
+            "keep.generation == key.generation",
+            "refused == None",
+        ),
+        ("victim == watch", "victim != watch", "refused == None"),
+        (
+            "watch == old((*p).entities.len) - 1 ||",
+            "",
+            "sparse.data[keep.slot] == watch",
+        ),
+        (
+            "old((*p).components.data[watch])",
+            "old((*p).components.data[0])",
+            "CopiedFrom((*p).components.data[",
+        ),
+    ] {
+        let changed = source.replace(from, to);
+        assert_ne!(changed, source);
+        f.write("main.hue", &changed);
+        rejected_observation(&f, assertion);
+    }
 }
 
 #[test]

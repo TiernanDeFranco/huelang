@@ -102,3 +102,18 @@ Start with the [combined proof](../../tests/fixtures/sparse_survivor_generic.hue
 to see both cases around a single public call. It tracks one live
 association and an unrelated in-range victim coordinate. The method
 still checks the requested generation and can refuse the update.
+
+The [stale observer](../../tests/fixtures/std_stress_sparse_stale.hue)
+proves that an older or newer generation at the live slot must fail
+before branching on the result. The [generic proof](../../tests/fixtures/sparse_stale_generic.hue)
+also keeps the original component. Run `cargo test --locked --test
+inline_prefix_cache stale_public` for changed generations, aliases and
+invalid inverse bounds. Run `python -B benchmarks/systems/sparse_refusal.py
+HUE stale-grid` for 40 stale attempts followed by live removals. These
+tests assume distinct generations. They do not establish freshness
+after generation wraparound.
+
+For any distinct request, start with the [unrelated-key proof](../../tests/fixtures/sparse_unrelated_generic.hue).
+Only the observed key needs a live mapping. The requested mapping may
+even select the observed row incorrectly. Check the component at the
+**exit** inverse because a successful removal can move the tail.

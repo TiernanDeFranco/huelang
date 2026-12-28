@@ -1,0 +1,67 @@
+use model::Store;
+use ops;
+use std::collections::sparse::Key;
+
+// Prove a live association survives a single public removal, including
+// relocation and refusal. No equality operation on T is required.
+fn observe<T: Copy>(p: &mut Store<T>, key: Key, keep: Key, watch: usize) -> Option<T>
+    req: [watch < (*p).entities.len, keep.slot != key.slot || keep.generation != key.generation,
+          keep.slot < (*p).sparse.len,
+          (*p).entities.data[watch].slot == keep.slot,
+          (*p).entities.data[watch].generation == keep.generation,
+          (*p).sparse.data[keep.slot] == watch]
+    ens: [(*p).sparse.data[keep.slot] < (*p).entities.len,
+          watch == old((*p).entities.len) - 1 || (*p).sparse.data[keep.slot] == watch,
+          result != None || (*p).sparse.data[keep.slot] == watch,
+          (*p).entities.data[(*p).sparse.data[keep.slot]] == keep,
+          CopiedFrom((*p).components.data[(*p).sparse.data[keep.slot]], old((*p).components.data[watch]))]
+{
+    let n = (*p).entities.len;
+    // Each of these requests must fail, even a different slot whose
+    // malformed inverse selects the observed row.
+    if key.slot == keep.slot {
+        let refused = p.remove(key);
+        #assert[refused == None];
+        return refused;
+    }
+    if key.slot >= (*p).sparse.len {
+        let refused = p.remove(key);
+        #assert[refused == None];
+        return refused;
+    }
+    let victim = (*p).sparse.data[key.slot];
+    if victim >= n {
+        let refused = p.remove(key);
+        #assert[refused == None];
+        return refused;
+    }
+    if victim == watch {
+        let refused = p.remove(key);
+        #assert[refused == None];
+        return refused;
+    }
+    let last = n - 1;
+    if watch >= last {
+        #assert[watch == last];
+        #assert[victim <= last];
+        #assert[victim < watch];
+        #assert[(*p).sparse.data[key.slot] < watch];
+        #assert[(*p).sparse.data[key.slot] < last];
+    }
+    let removed = p.remove(key);
+    if removed == None {
+        #assert[(*p).entities.len == n];
+        #assert[watch < (*p).entities.len];
+        return None;
+    }
+    #assert[(*p).entities.len == last];
+    if watch < last {
+        #assert[watch < (*p).entities.len];
+    } else {
+        #assert[victim < (*p).entities.len];
+        #assert[(*p).sparse.data[keep.slot] == victim];
+    }
+    removed
+}
+
+fn main() -> i32 { 0 }

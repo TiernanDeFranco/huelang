@@ -1,6 +1,20 @@
 // Same deliberate fault for the proof client and the independent native model.
 pub const COMPONENT_COPY: &str = "index >= (*self).components.len ||\n                  CopiedFrom((*self).components.data[index], old((*self).components.data[(*self).components.len - 1]))";
 
+// Keep body coordinates fixed while changing just the generation used
+// for lookup. The keyed model starts with a live generation of ten.
+pub fn lookup_generation(ops: &str, generation: &str) -> String {
+    let ops = ops.replace("\r\n", "\n");
+    let (before, method) = ops.split_once("pub fn remove(").unwrap();
+    let body = method
+        .replacen("let row = lookup(", &format!(
+            "let candidate = Key {{ slot: key.slot, generation: {generation:width$} }};\n        let row = lookup(",
+            width="key.generation".len()), 1)
+        .replacen("            key\n", "            candidate\n", 1)
+        .replacen("data[index] == key", "data[index] == candidate", 1);
+    format!("{before}pub fn remove({body}")
+}
+
 pub fn wrong_tail_component(ops: &str) -> String {
     let ops = ops.replace("\r\n", "\n");
     let weakened = ops.replace(COMPONENT_COPY, "true");

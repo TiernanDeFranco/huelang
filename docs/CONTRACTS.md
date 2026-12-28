@@ -451,6 +451,41 @@ carries the same evidence. An unrelated option cannot unlock it.
 Intervening writes through an alias invalidate the affected observations.
 Each new read still requires permission, bounds and initialization.
 
+### Proving refusal before testing the result
+
+The [stale caller](../tests/fixtures/std_stress_sparse_stale.hue) looks
+up a live key, requests removal at the same slot with a different
+generation and proves `removed == None` directly. It can still use the
+original inverse, key and component. The [generic contract](../tests/fixtures/sparse_stale_generic.hue)
+shows the entry facts needed for an opaque Copy component.
+
+This works when every successful update requires a live slot, a live
+row selected by that slot and equality of the whole stored key with
+the request. Disprove any one requirement to establish refusal. For
+example, a slot equal to the sparse length is already outside. A row
+equal to the dense length also suffices if the exact inverse is known.
+An upper bound on the inverse alone cannot identify the occupant.
+Matching the key alone cannot prove success because a later tail check
+can fail. Preservation also requires the independent write-free refusal
+proof. The operation still executes and checks its ordinary inputs.
+
+### Preserving any unrelated live association
+
+The [generic caller](../tests/fixtures/sparse_unrelated_generic.hue)
+requires one live association and a request differing in slot **or**
+generation. It imposes no bounds or validity precondition on the
+requested mapping. The cases above also cover an inverse for a
+different slot pointing at the observed row. That row holds the
+observed key, so it cannot match the requested slot.
+
+Each path calls the ordinary public method once. For a possible move,
+the proof follows the new inverse to the same full key and the entry
+component using `CopiedFrom`. On refusal or for a non-tail survivor the
+inverse itself stays fixed. The case splits are in a test caller.
+Production removal takes no witness or extra argument. The proof
+concerns one arbitrary live association in this bounded store. It
+does not establish generation freshness or repair other invalid entries.
+
 ### Successful lookups
 
 An `Option<usize>` can convey a row and the value found there. In

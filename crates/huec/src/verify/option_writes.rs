@@ -13,7 +13,7 @@ pub(super) struct Paths {
     pub(super) entry_batch: bool,
     parameters: usize,
     indexed: Option<Vec<IndexedWrite>>,
-    forwarded: Option<Vec<crate::ir::ForwardedCopy>>,
+    forwarded: Option<forwarding::Guarantees>,
 }
 
 impl Paths {
@@ -95,8 +95,10 @@ impl Paths {
             {
                 footprint.indexed = writes;
                 if !footprint.indexed.is_empty() {
-                    footprint.forwarded = forwarded
-                        .unwrap_or_default()
+                    let guarantees = forwarded.unwrap_or_default();
+                    footprint.required_match = guarantees.required_match;
+                    footprint.forwarded = guarantees
+                        .copies
                         .into_iter()
                         .filter(|r| r.valid_for(&function.signature))
                         .collect();
@@ -112,7 +114,7 @@ impl Paths {
         // No writes on None does not imply that every Some performed
         // the delegated update. Unknown outcomes may also be present.
         if !matches!(value, Value::None) && !state.wrote_parameter {
-            self.forwarded = Some(Vec::new());
+            self.forwarded = Some(Default::default());
         }
     }
 

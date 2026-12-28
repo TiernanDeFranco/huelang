@@ -1,0 +1,72 @@
+use model::Store;
+use ops;
+use std::collections::sparse::{Key, lookup};
+
+// Observe a live occupant and try a stale handle for that slot.
+fn observe(p: &mut Store<usize>, key: Key, keep: Key) -> Option<usize> {
+    let found = lookup(
+        (*p).sparse.data[0..(*p).sparse.len],
+        (*p).entities.data[0..(*p).entities.len],
+        keep
+    );
+    if found == None { return None; }
+    if key.slot != keep.slot { return None; }
+    if key.generation == keep.generation { return None; }
+    let watch = found.inner();
+    let previous = (*p).components.data[watch];
+    let n = (*p).entities.len;
+    let removed = p.remove(key);
+    #assert[removed == None];
+    #assert[(*p).entities.len == n];
+    #assert[watch < (*p).components.len];
+    #assert[(*p).sparse.data[keep.slot] == watch];
+    #assert[(*p).entities.data[watch] == keep];
+    #assert[(*p).components.data[watch] == previous];
+    (*p).components.data[watch]
+}
+
+fn outside(p: &mut Store<usize>, key: Key) -> Option<usize>
+    req: [key.slot >= (*p).sparse.len]
+    ens: [result == None]
+{
+    p.remove(key)
+}
+
+fn missing(p: &mut Store<usize>, key: Key) -> Option<usize>
+    req: [key.slot < (*p).sparse.len,
+          (*p).sparse.data[key.slot] >= (*p).entities.len]
+    ens: [result == None]
+{
+    p.remove(key)
+}
+
+fn main() -> i32 {
+    let mut store: Store<usize>;
+    store.entities.len = 0;
+    store.components.len = 0;
+    store.sparse.len = 0;
+    for i in 0..8 {
+        store.sparse.data[store.sparse.len] = 4;
+        store.sparse.len += 1;
+    }
+    let first = Key { slot: 1, generation: 7 };
+    let tail = Key { slot: 5, generation: 9 };
+    if !store.insert(first, 110) { return 30; }
+    let middle = Key { slot: 3, generation: 2 };
+    if !store.insert(middle, 220) { return 30; }
+    if !store.insert(tail, 330) { return 30; }
+    let old = Key { slot: 3, generation: 1 };
+    let newer = Key { slot: 5, generation: 10 };
+    let a = observe(&mut store, old, middle);
+    if a == None || a.inner() != 220 { return 44; }
+    let b = observe(&mut store, newer, tail);
+    if b == None || b.inner() != 330 { return 45; }
+    if store.sparse.len != 8 { return 46; }
+    if outside(&mut store, Key { slot: 8, generation: 3 }) != None { return 47; }
+    if store.sparse.len != 8 { return 48; }
+    if store.sparse.data[0] < store.entities.len { return 49; }
+    if missing(&mut store, Key { slot: 0, generation: 3 }) != None { return 50; }
+    let live = store.remove(middle);
+    if live == None || live.inner() != 220 { return 51; }
+    0
+}

@@ -6001,15 +6001,34 @@ impl Checker<'_> {
             );
         }
         let mut forwarded = Vec::new();
+        let mut refused = false;
         let preserved = if signature.dispatch_ready
             && target_count == 1
             && raw.is_none()
             && let Some(summary) = footprint.filter(|f| !f.indexed.is_empty())
             && let Some((0, place, _)) = &writable_targets[0]
         {
-            forwarded =
-                option_writes::forwarding::pending(state, place, &arguments, &summary.forwarded);
-            option_writes::preserved(state, place, &arguments, &summary.indexed)
+            refused = summary.only_on_some
+                && summary.required_match.as_ref().is_some_and(|rule| {
+                    option_writes::forwarding::contradicted(
+                        state,
+                        place,
+                        &signature.params,
+                        &arguments,
+                        rule,
+                    )
+                });
+            if !refused {
+                forwarded = option_writes::forwarding::pending(
+                    state,
+                    place,
+                    &arguments,
+                    &summary.forwarded,
+                );
+                option_writes::preserved(state, place, &arguments, &summary.indexed)
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         };
@@ -6288,7 +6307,8 @@ impl Checker<'_> {
                 Some(signature.declaration),
             )?;
         }
-        let on_absence = if footprint.is_some_and(|f| f.only_on_some)
+        let on_absence = if !refused
+            && footprint.is_some_and(|f| f.only_on_some)
             && signature.dispatch_ready
             && target_count == 1
             && raw.is_none()
@@ -6342,7 +6362,9 @@ impl Checker<'_> {
                 }
             }
             if let Some(places) = selected {
-                if places.is_empty() {
+                // Only skip havoc after checking the declared writes. On
+                // this path success is impossible and refusal is write-free.
+                if refused || places.is_empty() {
                     continue;
                 }
                 if let (Some(update), Some(right)) = (scalar_update, update_operand.as_ref())
@@ -6390,7 +6412,13 @@ impl Checker<'_> {
                 span,
             )?);
         }
-        let mut value = result.expect("verified call result");
+        // The call and its permission checks still occur. Refine the
+        // outcome before importing postconditions about the exit state.
+        let mut value = if refused {
+            Value::None
+        } else {
+            result.expect("verified call result")
+        };
         if let Some((arguments, old_parameters)) = post_parameters {
             // The same argument addresses see the new contents. Only explicit
             // old snapshots keep their pre-call values.
@@ -9180,6 +9208,7 @@ mod tests {
                 only_on_some: false,
                 indexed: Vec::new(),
                 forwarded: Vec::new(),
+                required_match: None,
             })),
         ] {
             signatures[1].call_write_footprint = footprint;

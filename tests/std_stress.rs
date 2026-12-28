@@ -388,7 +388,21 @@ fn native_std_stress_matrix() {
         ],
     );
 
+    let stale = include_str!("fixtures/std_stress_sparse_stale.hue");
+    let changed = stale.replace("store.insert(tail, 330)", "store.insert(tail, 331)");
+    assert_ne!(stale, changed);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("stale", stale, ops, 0),
+            ("wrong-stale-tail", &changed, ops, 45),
+        ],
+    );
+
     let keyed = include_str!("fixtures/std_stress_sparse_keyed.hue");
+    let wrong_generation = sparse_mutations::lookup_generation(ops, "10");
     let wrong_tail = sparse_mutations::wrong_tail_component(ops);
     // The helper's new last row was below the original tail. Exercise
     // the independent runtime oracle without importing observer facts.
@@ -426,6 +440,7 @@ fn native_std_stress_matrix() {
         "ops",
         [
             ("by-key", keyed, ops, 0),
+            ("fixed-generation", keyed, &wrong_generation, 32),
             ("wrong-tail-copy", keyed, &wrong_tail, 32),
             ("overwrite-new-tail", keyed, &overwrite_new_tail, 32),
             ("collision", keyed, &stale_tail, 31),

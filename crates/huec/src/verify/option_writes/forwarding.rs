@@ -1,7 +1,13 @@
 //! Forward checked, guarded copies through one optional delegated update.
 //! Coordinates in the summary are field numbers, never proof-local symbols.
 use super::*;
-use crate::ir::{ExprKind as E, ForwardedAction as Action, ForwardedCopy as Rule};
+use crate::ir::{EntryMatch, ExprKind as E, ForwardedAction as Action, ForwardedCopy as Rule};
+
+#[derive(Default)]
+pub(super) struct Guarantees {
+    pub(super) copies: Vec<Rule>,
+    pub(super) required_match: Option<Box<EntryMatch>>,
+}
 
 fn length(expr: &Expr) -> Option<[usize; 2]> {
     let E::Field(record, field) = &expr.kind else {
@@ -108,16 +114,25 @@ impl Paths {
         args: &[Value],
         eligible: bool,
     ) {
-        if self.forwarded.as_ref().is_some_and(Vec::is_empty) {
+        if self
+            .forwarded
+            .as_ref()
+            .is_some_and(|g| g.copies.is_empty() && g.required_match.is_none())
+        {
             return;
         }
         let rules = if eligible && !state.wrote_parameter && self.indexed.is_some() {
             delegated(state, &locals[..self.parameters], helper, args).unwrap_or_default()
         } else {
-            Vec::new()
+            Guarantees::default()
         };
         match &mut self.forwarded {
-            Some(common) => common.retain(|r| rules.contains(r)),
+            Some(common) => {
+                common.copies.retain(|r| rules.copies.contains(r));
+                if common.required_match != rules.required_match {
+                    common.required_match = None;
+                }
+            }
             None => self.forwarded = Some(rules),
         }
     }
@@ -128,7 +143,7 @@ fn delegated(
     params: &[Local],
     helper: &Signature,
     args: &[Value],
-) -> Option<Vec<Rule>> {
+) -> Option<Guarantees> {
     let [receiver, key] = params else { return None };
     let [target, coordinate] = helper.params.as_slice() else {
         return None;
@@ -151,7 +166,8 @@ fn delegated(
         return None;
     }
     let input = live(state, local_root(state, 1)?)?;
-    for sample in capture(state, &view.place) {
+    let reads = capture(state, &view.place);
+    for sample in &reads {
         let Some((i, j)) = sample.index.column else {
             continue;
         };
@@ -166,18 +182,90 @@ fn delegated(
                     &sample.index.coordinate(),
                 )
             {
-                return Some(
-                    helper
+                let required_match = reads.iter().find_map(|row| {
+                    let (a, b) = row.index.column?;
+                    let rule = EntryMatch {
+                        selector: [i, j],
+                        field,
+                        rows: [a, b],
+                    };
+                    let [slots, count] = rule.lengths(params)?;
+                    let backing = live(state, view.place.root)?;
+                    let slot = integer(input, Some(field))?;
+                    let slot_count = integer(super::field(backing, i)?, Some(slots))?;
+                    let row_count = integer(super::field(backing, a)?, Some(count))?;
+                    // The selected entry must be the actual delegated
+                    // coordinate. A one-sided bound is insufficient.
+                    (equal(state, &row.index.coordinate(), index)
+                        && state.strictly_less(state.narrowed(slot), state.narrowed(slot_count))
+                        && state.strictly_less(state.narrowed(index), state.narrowed(row_count))
+                        && equal_product(state, &key.ty, live(state, row.value)?, input)
+                            == Some(true))
+                    .then(|| Box::new(rule))
+                });
+                return Some(Guarantees {
+                    required_match,
+                    copies: helper
                         .ensures
                         .iter()
                         .filter_map(|e| rule(e, [i, j], field))
                         .take(WriteFootprint::MAX_WRITES)
                         .collect(),
-                );
+                });
             }
         }
     }
     None
+}
+
+// Refute a necessary condition for success. A matching key is never
+// sufficient: a later check may still reject the update.
+pub(in crate::verify) fn contradicted(
+    state: &State,
+    place: &Place,
+    params: &[Local],
+    args: &[Value],
+    rule: &EntryMatch,
+) -> bool {
+    let Some([slots, count]) = rule.lengths(params) else {
+        return false;
+    };
+    if !place.selectors.is_empty()
+        || place.window.is_some()
+        || state.roots[place.root].initialization != prefix::Initialization::Nested
+    {
+        return false;
+    }
+    let Some(owner) = live(state, place.root) else {
+        return false;
+    };
+    let Some(slot) = integer(&args[1], Some(rule.field)) else {
+        return false;
+    };
+    let outside = |child, len, index: &Number| {
+        field(owner, child)
+            .and_then(|c| integer(c, Some(len)))
+            .is_some_and(|limit| state.less_or_equal(state.narrowed(limit), state.narrowed(index)))
+    };
+    if outside(rule.selector[0], slots, slot) {
+        return true;
+    }
+    let reads = capture(state, place);
+    let find = |[a, b]: [usize; 2], index: &Number| {
+        reads
+            .iter()
+            .find(|read| {
+                read.index.column == Some((a, b)) && equal(state, &read.index.coordinate(), index)
+            })
+            .and_then(|read| live(state, read.value))
+    };
+    let Some(Value::Int(row)) = find(rule.selector, slot) else {
+        return false;
+    };
+    outside(rule.rows[0], count, row)
+        || find(rule.rows, row).is_some_and(|actual| {
+            equal_product(state, &params[1].ty, actual, &args[1]) == Some(false)
+        })
 }
 
 pub(in crate::verify) struct Pending {

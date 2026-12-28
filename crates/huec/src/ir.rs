@@ -1138,6 +1138,55 @@ pub struct WriteFootprint {
     /// Guarded helper guarantees common to all present returns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) forwarded: Vec<ForwardedCopy>,
+    /// A present return requires this two-step entry lookup to match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) required_match: Option<Box<EntryMatch>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub(crate) struct EntryMatch {
+    pub selector: [usize; 2],
+    pub field: usize,
+    pub rows: [usize; 2],
+}
+
+impl EntryMatch {
+    // Check the actual prefix layout on publication, cache import and use.
+    // A numeric field path alone is not evidence of an initialized array.
+    pub(crate) fn lengths(&self, params: &[Local]) -> Option<[usize; 2]> {
+        let [receiver, key] = params else { return None };
+        let Type::Ptr {
+            mutable: true,
+            inner,
+        } = &receiver.ty
+        else {
+            return None;
+        };
+        let (Type::Record(owner), Type::Record(record)) = (inner.as_ref(), &key.ty) else {
+            return None;
+        };
+        if key.mutable
+            || record.is_enum_type()
+            || record.fields.get(self.field)?.ty != Type::USIZE
+            || !record.fields.iter().all(|f| matches!(f.ty, Type::Int(_)))
+        {
+            return None;
+        }
+        let length = |[child, data]: [usize; 2], expected: &Type| {
+            let Type::Record(column) = &owner.fields.get(child)?.ty else {
+                return None;
+            };
+            let prefix = column.prefix?;
+            let Type::Inline(element, _) = &column.fields.get(data)?.ty else {
+                return None;
+            };
+            (prefix.data == data && element.as_ref() == expected).then_some(prefix.len)
+        };
+        Some([
+            length(self.selector, &Type::USIZE)?,
+            length(self.rows, &key.ty)?,
+        ])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
@@ -1407,6 +1456,11 @@ impl WriteFootprint {
     }
 
     pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        if self.required_match.as_ref().is_some_and(|rule| {
+            self.indexed.is_empty() || rule.lengths(&signature.params).is_none()
+        }) {
+            return false;
+        }
         if !self.forwarded.is_empty()
             && (self.indexed.is_empty()
                 || self.forwarded.len() > Self::MAX_WRITES
