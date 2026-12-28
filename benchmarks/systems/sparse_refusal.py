@@ -136,7 +136,25 @@ fn main() -> i32 {
         "EXPECTED", "24" if moving else "56")
 
 
+def generation_variants():
+    # Use the same local function in both programs to hold module layout fixed.
+    module = (ROOT / "std/src/collections/sparse.hue").read_text(encoding="utf-8")
+    driver = (ROOT / "tests/fixtures/std_stress_generations.hue").read_text(encoding="utf-8")
+    start = module.index("fn next_generation(")
+    helper = module[start:module.index("\n}", start) + 2]
+    signature, rest = helper.split("\n    ens: [", 1)
+    body = rest[rest.index("\n{"):]
+    use = "use std::collections::sparse::next_generation;"
+    if driver.count(use) != 1 or driver.count("#assert[") != 1:
+        raise ValueError("Review generation benchmark after driver edits")
+    source = driver.replace(use, helper)
+    control = "\n".join(line for line in source.splitlines() if "#assert[" not in line)
+    return source, control, control.replace(helper, signature + body)
+
+
 def compare(cli, project, scenario="refusal"):
+    if scenario == "generations":
+        return compare_variants(cli, project, *generation_variants())
     for module in ("model.hue", "ops.hue"):
         shutil.copyfile(ROOT / "examples/sparse_store" / module, project / module)
     removed = {"refusal": 5, "stationary": 3, "grid": 3, "moving": 3, "moves": 3,
@@ -152,10 +170,18 @@ def compare(cli, project, scenario="refusal"):
                         or "watch <" in line or "victim <" in line)
     if source.count("#assert[") - control.count("#assert[") != removed:
         raise ValueError("Review the control after assertion edits")
+    return compare_variants(cli, project, source, control)
+
+
+def compare_variants(cli, project, source, control, bare=None):
     entry = project / "main.hue"
     result = {}
     reference = {}
-    for label, text in (("observer", source), ("bounds", control)):
+    cases = [("observer", source), ("bounds", control)]
+    if bare is not None:
+        # Removing a postcondition can legitimately bring back branches.
+        cases.append(("no_postconditions", bare))
+    for label, text in cases:
         entry.write_text(text, encoding="utf-8")
         report = json.loads(subprocess.check_output([
             cli, "verify", entry, "--audit", "--deny-trust", "--deny-unchecked", "--clean", "--json",
@@ -163,6 +189,10 @@ def compare(cli, project, scenario="refusal"):
         if report["status"] != "VERIFIED" or report["diagnostics"]:
             raise ValueError(report["diagnostics"])
         row = result[label] = {"obligations": report["audit"]["summary"]["proven_obligations"]}
+        if bare is not None:
+            ir = subprocess.check_output([cli, "ir", entry, "--clean", "--release", "--cranelift"])
+            row["branches"] = ir.count(b"brif ")
+            row["traps"] = ir.count(b"trap")
         for backend in ("c", "cranelift"):
             exe = project / f"{backend}.exe"
             subprocess.check_output([
@@ -170,7 +200,7 @@ def compare(cli, project, scenario="refusal"):
             ])
             subprocess.run([exe], cwd=project, check=True, timeout=10)
             code = pe_text(exe)
-            if code != reference.setdefault(backend, code):
+            if label != "no_postconditions" and code != reference.setdefault(backend, code):
                 raise ValueError(f"Different {backend} code with observer assertions")
             row[backend] = dict(exit=0, image_bytes=exe.stat().st_size,
                                 text_bytes=len(code), text_sha256=sha256(code).hexdigest())

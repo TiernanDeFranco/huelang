@@ -16,8 +16,12 @@ are type invariants. Storage is package-visible for this example.
 
 [`insert`](ops.hue) rejects out-of-range slots, occupied slots and a
 full store. A successful insert proves both increments and the new
-inverse entry. The caller issues generations. Use a fresh generation
-after removing a key, and retire a slot before its generation wraps.
+inverse entry. Use `next_generation(last)` to compute a candidate
+from the last generation actually issued for that slot. The example
+tries that candidate before removal to test refusal. Only publish it
+after successful reuse. None at the maximum means permanent retirement.
+Keep a separate counter per slot when a row is no longer present. The
+helper cannot tell if its input belongs to a different table or is stale.
 
 For a [different-slot insert](../../tests/fixtures/sparse_insert_generic.hue),
 the original inverse, key and component survive success and rejection.
@@ -55,7 +59,7 @@ and the repaired inverse entry. [Entry key fields](../../docs/CONTRACTS.md#entry
 restrict sparse writes to the original two slots.
 
 The [caller](main.hue) removes slot 1, moves slot 5 into its row and
-reuses slot 1 with generation 8. Reads and removal using generation 7
+reuses slot 1 with generation 8 from the checked successor. Reads and removal using generation 7
 must fail. This covers one sequential store. An arbitrary missing or
 corrupt mapping can hide a live key. These contracts do not establish
 global uniqueness, completeness, generation issuance or concurrent use.
@@ -65,7 +69,9 @@ Run `cargo test --locked --test lookup_witness --test entry_fields --test inline
 the [stress matrix](../../docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests).
 The runner substitutes [a second driver](../../tests/fixtures/std_stress_sparse_store.hue)
 for `main.hue` with the same two modules. It checks every four-step
-schedule of removals and reinsertions over four logical keys. A private
+schedule of removals and reinsertions over four logical keys. It
+advances only the selected counter and queries every older generation
+after each step. A private
 copy clears the final repaired entry and must exit 22.
 The [survival driver](../../tests/fixtures/std_stress_sparse_survival.hue)
 proves that a previously found, separate row and its inverse entry survive

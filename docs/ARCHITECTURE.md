@@ -103,6 +103,13 @@ Compaction discards guards with dead identities. Retain up to 32 additional
 relations between visible caller symbols per outcome of a writable call.
 These limits can lose proofs. They cannot grant access to a cell.
 
+For [guarded integer equalities](CONTRACTS.md#guarded-integer-postconditions),
+`needs_arithmetic_terms` checks both sides of conjunctions and disjunctions
+for the existing arithmetic equality pattern. It requests the same bounded
+value-identity tracking as a top-level equality. It never evaluates a guard
+or publishes a fact by itself. Representability, short-circuiting and
+ordinary snapshot invalidation still apply.
+
 For [boolean updates](CONTRACTS.md#preserving-a-live-row-across-insertion)
 of nested prefixes, collect unconditional write limits for the first
 writable record. The backing index of **every** array store must equal

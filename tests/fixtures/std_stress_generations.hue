@@ -1,0 +1,39 @@
+//! Check the first and last 256 increments plus exhaustion.
+use std::collections::sparse::next_generation;
+
+fn step(last: u32) -> bool
+    req: [last < 4294967295]
+{
+    let next = next_generation(last);
+    if next == None { return false; }
+    let issued = next.inner();
+    #assert[issued > last];
+    matches_step(last, issued)
+}
+
+// Keep the runtime comparison separate from the caller's proof.
+fn matches_step(last: u32, issued: u32) -> bool
+    req: [last < 4294967295]
+{
+    issued == last + 1
+}
+
+fn batch(hi: usize) -> i32
+    req: [hi < 16]
+{
+    for low in 0..16 {
+        let i = hi * 16 + low;
+        if !step(u32(i)) { return 81; }
+        if !step(4294967039 + u32(i)) { return 82; }
+    }
+    0
+}
+
+fn main() -> i32 {
+    for hi in 0..16 {
+        let code = batch(hi);
+        if code != 0 { return code; }
+    }
+    if next_generation(4294967295) != None { return 83; }
+    0
+}

@@ -535,6 +535,23 @@ Production removal takes no witness or extra argument. The proof
 concerns one arbitrary live association in this bounded store. It
 does not establish generation freshness or repair other invalid entries.
 
+### Guarded integer postconditions
+
+A checked integer expression can reappear in an equality nested under
+`&&` or `||`. For example, [next_generation](../std/src/collections/sparse.hue)
+proves `result == None || result.inner() == last + 1`. The terminal
+input returns None before incrementing. The guard short-circuits the
+payload access and the addition in the contract. The verifier tracks
+typed arithmetic on the evaluated inputs. Rebinding an input or writing
+through an alias does not change an earlier result to match the new input.
+Each evaluated operation still needs a representability proof.
+
+The helper also states `result == None || result.inner() > last`. This
+order fact is available to symbolic callers after they establish presence.
+The checker currently verifies the exact guarded addition in the helper
+but does not generally transfer that equation through the option to a
+symbolic caller. Keep the order clause explicit.
+
 ### Successful lookups
 
 An `Option<usize>` can convey a row and the value found there. In

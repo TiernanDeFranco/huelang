@@ -2132,11 +2132,12 @@ impl Checker<'_> {
         }
         let mut initial = State::new(function.locals.len());
         initial.statics.program_entry = function.signature.starts_program;
-        if function.signature.ensures.iter().any(|clause| {
-            matches!(&clause.kind, ExprKind::Binary(BinOp::Eq, left, right)
-                if [left, right].into_iter().any(|expr| matches!(expr.kind,
-                    ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem, ..))))
-        }) {
+        if function
+            .signature
+            .ensures
+            .iter()
+            .any(needs_arithmetic_terms)
+        {
             initial.arithmetic_terms = Some(Vec::new());
         }
         if function
@@ -5213,6 +5214,27 @@ fn identity_operand<'a>(op: BinOp, left: &'a Number, right: &'a Number) -> Optio
         BinOp::Mul | BinOp::Div if right.singleton() == Some(1) => Some(left),
         BinOp::Mul if left.singleton() == Some(1) => Some(right),
         _ => None,
+    }
+}
+
+// Remember checked arithmetic identities when the equality is guarded,
+// too. This only requests tracking. Evaluation still short-circuits and
+// checks representability on each path that reaches the expression.
+fn needs_arithmetic_terms(clause: &Expr) -> bool {
+    match &clause.kind {
+        ExprKind::Binary(BinOp::And | BinOp::Or, left, right) => {
+            needs_arithmetic_terms(left) || needs_arithmetic_terms(right)
+        }
+        ExprKind::Binary(BinOp::Eq, left, right) => [left, right].into_iter().any(|expr| {
+            matches!(
+                expr.kind,
+                ExprKind::Binary(
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                    ..
+                )
+            )
+        }),
+        _ => false,
     }
 }
 

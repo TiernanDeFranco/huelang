@@ -1,5 +1,33 @@
 # Systems benchmark evidence
 
+## Sparse generation boundaries
+
+Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_RELEASE_HUE generations`. Extract the same local helper body for
+each build. Run the first and last 256 increments and exhaustion. Compare
+the full proof with a build omitting just the caller assertion and one
+also omitting the helper's postconditions. All six programs exited zero.
+
+| Variant | Obligations | C .text bytes | Cranelift .text bytes | Cranelift conditional branches |
+| --- | --- | --- | --- | --- |
+| Contract and caller assertion | 22 | 4,294 | 3,862 | 6 |
+| Contract alone | 21 | 4,294 | 3,862 | 6 |
+| Neither | 14 | 4,342 | 3,926 | 8 |
+
+The first two rows matched byte for byte within each backend. Without
+the helper guarantees, release Cranelift IR retained extra branches in
+`step` and `main` for the present and exhausted outcomes. The maximum
+test inside `next_generation` remained in every build. All three had
+zero Cranelift traps. No exact instruction count is required.
+
+On the unchanged `fcc8d75` example and its original std snapshot, 11
+alternating release compiler pairs proved 340 obligations with clean
+strict audits. Median verification was 12.51 vs 12.67 ms, wall time
+47.63 vs 48.87 ms under concurrent builds. The new 256-schedule reuse
+fixture with the updated std proved 317 obligations and measured 107.86 ms
+verify and 139.32 ms wall. The workloads differ. These measurements
+do not establish a speedup.
+
 ## Occupied slots at public insertion
 
 Windows x64, 2026-12-27. Use `python -B benchmarks/systems/sparse_refusal.py

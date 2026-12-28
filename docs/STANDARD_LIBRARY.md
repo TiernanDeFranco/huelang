@@ -53,6 +53,7 @@ that may change. Neither needs a runtime equality operator.
 | `clone::copy_at` | Preserve the source and copy it into the destination, including self-copy. | Destination only |
 | `memory::swap_at` | Put each entry value in the opposite position, including equal indices. | The two selected positions |
 | `collections::buffer::swap_remove` | Return the selected entry, fill its slot from the last and preserve the last. | Removal index only |
+| `collections::sparse::next_generation` | Return exactly the next u32 or None at the maximum. | None |
 | `collections::sparse::lookup` | A returned row contains the requested slot and generation. Its sparse entry points back to that row. | None |
 
 Run `cargo test --locked --test copy_snapshots --test slice_writes --test inline_write_limits --test inline_prefix_cache`
@@ -91,6 +92,7 @@ Counts below apply to a single execution.
 | [Mixed removals](../tests/fixtures/std_stress_dense_mixed.hue) | All 4,096 ordered four-step schedules over eight slots with duplicate values. Check the removed value, refill, and compare all eight cells to a separate model after each step. Exercise a padded record too. |
 | [Inline buffer](../examples/inline_buffer/) | Append, truncate, reuse a live view and remove to empty via a separate generic implementation. Exercise a second specialization with a padded record. |
 | [Paired store](../examples/paired_store/) | Keep entity and component columns aligned through two standard swap-removals. Check the one-based selection against a separate vector model for all 40 length, victim and selection combinations. |
+| [Generation boundaries](../tests/fixtures/std_stress_generations.hue) | Compare the first and last 256 increments with an independent step check. Require None at the maximum. Reject early retirement, wrap, repeats and unguarded overflow. |
 | [Sparse lookup](../tests/fixtures/std_stress_sparse.hue) | Check 8,400 combinations of dense length, sparse width, row, slot and generation. Include empty views, wrong rows and maximum integer inputs. |
 | [Sparse store](../examples/sparse_store/) | Remove and reinsert keys with a fresh generation. A [separate model](../tests/fixtures/std_stress_sparse_store.hue) checks the removed value, stale handles and every live value in 256 four-step schedules. |
 | [Surviving key](../tests/fixtures/std_stress_sparse_survival.hue) | Vary length, victim, observed key and control flow in 60 cases. Check the removed value, both affected slots and a separate live row at compile time. Read every original key at runtime, including the 32 cases that skip removal. |
@@ -159,7 +161,7 @@ establish arbitrary C memory safety.
 | `std::math` | Inline float, signed and unsigned vectors; row-major float matrices; scalar dot products, transpose and multiplication |
 | `std::clone` | Allocation-aware `Clone` for `i32`, plus allocation-free `copy_at`, `copy_slice`, `copy_within` and `clone_into_i32x3` |
 | `std::collections::buffer` | Allocation-free `try_push`, `get`, `take` and `replace` over optional slots. Dense `swap_remove` over an initialized slice. |
-| `std::collections::sparse` | Allocation-free [lookup](CONTRACTS.md#successful-lookups) of a generational `Key` in a zero-based sparse table and a live dense prefix. Returns `None` for a stale or invalid candidate. The caller issues generations and retires slots before wrap. |
+| `std::collections::sparse` | Allocation-free [lookup](CONTRACTS.md#successful-lookups) of a generational `Key` in a zero-based sparse table and a live dense prefix. Returns `None` for a stale or invalid candidate. Pass the last issued u32 to `next_generation`. Retire the slot on None. The caller owns the per-slot history and table identity. |
 | `std::serialize` | Allocation-free `Serialize` trait and an i32 record derive |
 | `std::io`, `std::bits` | Checked byte, endian integer, variable-length integer and bit-field operations over borrowed buffers. [Asset I/O](ASSET_IO.md) |
 | `std::parallel` | Scoped joins, reusable pools, indexed map and zip, stable filter, fixed-block reductions and proof-checked mutable elements and chunks. [Worker pools](SCOPED_THREADS.md#worker-pools) |

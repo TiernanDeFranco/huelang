@@ -37,6 +37,11 @@ an absolute std directory only when intentionally selecting a snapshot.
    might alias the table. Run `--test lookup_witness`, the cache tests
    and both deny flags on `examples/sparse_store`. Test reuse with an old
    key and check a fault on the last model step.
+   For generation reuse, keep the last issued counter per slot and
+   retire it on `next_generation` exhaustion. Test both u32 boundaries
+   and query every prior handle after repeated reuse. Run `cargo test
+   --locked --test proof_contracts guarded_arithmetic` for the
+   [guarded equality](docs/CONTRACTS.md#guarded-integer-postconditions).
    For [insertion](docs/CONTRACTS.md#preserving-a-live-row-across-insertion),
    check both nondecreasing lengths and exact writes on every path.
    Keep full stores legal inputs. Run `cargo test --locked --test

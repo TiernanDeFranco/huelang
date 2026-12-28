@@ -1,6 +1,6 @@
 use model::Store;
 use ops;
-use std::collections::sparse::{Key, lookup};
+use std::collections::sparse::{Key, lookup, next_generation};
 
 fn main() -> i32 {
     let mut store: Store<i32>;
@@ -19,7 +19,11 @@ fn main() -> i32 {
     let first = Key { slot: 1, generation: 7 };
     let second = Key { slot: 3, generation: 2 };
     let third = Key { slot: 5, generation: 9 };
-    let reused = Key { slot: 1, generation: 8 };
+    let issued = next_generation(first.generation);
+    if issued == None { return 20; }
+    let generation = issued.inner();
+    #assert[generation > first.generation];
+    let reused = Key { slot: first.slot, generation: generation };
     let outside = Key { slot: 8, generation: 1 };
     if store.insert(outside, 900) || store.read(outside) != None { return 16; }
     if !store.insert(first, 110) { return 1; }

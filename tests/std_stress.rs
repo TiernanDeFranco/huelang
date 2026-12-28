@@ -11,7 +11,7 @@ use std::{
 #[path = "fixtures/sparse_mutations.rs"]
 mod sparse_mutations;
 
-const WORKLOADS: [&str; 12] = [
+const WORKLOADS: [&str; 13] = [
     "arena",
     "pool",
     "copy",
@@ -24,6 +24,7 @@ const WORKLOADS: [&str; 12] = [
     "paired_store",
     "sparse",
     "sparse_store",
+    "generations",
 ];
 
 fn source(workload: &str) -> PathBuf {
@@ -73,6 +74,7 @@ fn std_keeps_unchecked_reads_and_local_assumptions_out_of_the_library() {
         "std::clone::copy_within",
         "std::collections::buffer::swap_remove",
         "std::collections::sparse::lookup",
+        "std::collections::sparse::next_generation",
         "std::memory::copy_prefix",
         "std::memory::swap_at",
     ] {
@@ -177,6 +179,36 @@ fn native_std_stress_matrix() {
             }
         }
     }
+
+    // Keep the runtime oracle independent of the very contract under test.
+    // Only the private fault controls omit that contract and its caller assertion.
+    let generations = include_str!("fixtures/std_stress_generations.hue")
+        .replace(
+            "use std::collections::sparse::next_generation;",
+            "use counter::next_generation;",
+        )
+        .replace("    #assert[issued > last];", "");
+    let sparse = include_str!("../std/src/collections/sparse.hue").replace("\r\n", "\n");
+    let (_, tail) = sparse
+        .split_once("pub fn next_generation(last: u32) -> Option<u32>")
+        .unwrap();
+    let (_, body) = tail.split_once("\n{\n").unwrap();
+    let (body, _) = body.split_once("\n}\n").unwrap();
+    let counter = format!("pub fn next_generation(last: u32) -> Option<u32> {{\n{body}\n}}\n");
+    let repeated = counter.replace("last + 1", "last + 0");
+    let wrapped = counter.replace("return None;", "return 0;");
+    assert_ne!(counter, repeated);
+    assert_ne!(counter, wrapped);
+    check_controls(
+        &cli,
+        &root,
+        "counter",
+        [
+            ("generation", &generations, &counter, 0),
+            ("repeat-generation", &generations, &repeated, 81),
+            ("wrap-generation", &generations, &wrapped, 83),
+        ],
+    );
 
     // A lease's slot is in range even when the lease is stale. Show that the
     // runtime oracle catches this distinct bug in a private copy of the module.
@@ -572,6 +604,41 @@ fn verify_key_removal_against_all_surviving_rows() {
     );
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
     assert!(checked.summaries.iter().all(|s| s.independently_verified()));
+}
+
+#[test]
+fn sparse_generation_rejects_early_exhaustion_repetition_wrap_and_unchecked_overflow() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src/collections/sparse.hue");
+    let source = include_str!("../std/src/collections/sparse.hue").replace("\r\n", "\n");
+    let verify = |input| {
+        hue::Session::one_shot().check_edited_entry(
+            &path,
+            hue::Settings::default(),
+            &Default::default(),
+            input,
+        )
+    };
+    let good = verify(source.clone());
+    assert!(good.diagnostics.is_empty(), "{:#?}", good.diagnostics);
+    assert!(good.summaries.iter().all(|s| s.independently_verified()));
+    for (from, to, code) in [
+        ("if last == 4294967295", "if last >= 4294967294", "HUE-M009"),
+        ("\n    last + 1\n", "\n    last + 0\n", "HUE-M009"),
+        (
+            "if last == 4294967295 { return None; }",
+            "if last == 4294967295 { return 0; }",
+            "HUE-M009",
+        ),
+        ("if last == 4294967295 { return None; }", "", "HUE-M007"),
+    ] {
+        assert_eq!(source.matches(from).count(), 1);
+        let bad = verify(source.replace(from, to));
+        assert!(
+            bad.diagnostics.iter().any(|d| d.code == code),
+            "{from} -> {to}: {:#?}",
+            bad.diagnostics
+        );
+    }
 }
 
 #[test]

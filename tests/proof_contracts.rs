@@ -370,6 +370,64 @@ fn old_remaining(count: &mut Counter, new: u32) -> u32
 }
 
 #[test]
+fn guarded_arithmetic_reuses_only_checked_value_identities() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let source = r#"
+fn issue(x: u32) -> Option<u32>
+    ens: [result == None || (x < 4294967295 && result.inner() == x + 1)]
+{
+    if x == 4294967295 { return None; }
+    x + 1
+}
+"#;
+    let mut session = Session::default();
+    for good in [
+        source.to_owned(),
+        source.replace("result.inner() == x + 1", "x + 1 == result.inner()"),
+    ] {
+        project.write("main.hue", &good);
+        let checked = session.check(&entry, Settings::default());
+        assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+        assert_eq!(session.check(&entry, Settings::default()).cache.misses, 0);
+    }
+    for (fault, code) in [
+        (source.replace("    x + 1\n", "    x + 0\n"), "HUE-M009"),
+        (
+            source.replace("if x == 4294967295 { return None; }", ""),
+            "HUE-M007",
+        ),
+        (source.replace("return None;", "return 0;"), "HUE-M009"),
+        (
+            r#"
+struct Counter { count: u32 }
+fn stale(p: &mut Counter, replacement: u32) -> Option<u32>
+    req: [(*p).count < 100, replacement < 100]
+    ens: [result == None || result.inner() == (*p).count + 1]
+{
+    let saved = (*p).count + 1;
+    let alias = &mut (*p).count;
+    *alias = replacement;
+    saved
+}
+"#
+            .to_owned(),
+            "HUE-M009",
+        ),
+    ] {
+        project.write("main.hue", &fault);
+        let edited = session.check(&entry, Settings::default());
+        let clean = Session::one_shot().check(&entry, Settings::default());
+        assert_eq!(edited.diagnostics, clean.diagnostics);
+        assert!(
+            edited.diagnostics.iter().any(|d| d.code == code),
+            "{fault}\n{:#?}",
+            edited.diagnostics
+        );
+    }
+}
+
+#[test]
 fn changed_named_guarantee_invalidates_a_cross_module_application() {
     let project = Project::new();
     project.write(

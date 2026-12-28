@@ -2,7 +2,7 @@
 //! The oracle is indexed by logical slot, never by physical dense row.
 use model::Store;
 use ops;
-use std::collections::sparse::Key;
+use std::collections::sparse::{Key, next_generation};
 
 fn trial(schedule: usize) -> bool {
     let mut store: Store<usize>;
@@ -16,7 +16,6 @@ fn trial(schedule: usize) -> bool {
     }
     let mut gen: [u32; 4] = [0, 0, 0, 0];
     let mut expected: [usize; 4] = [0, 1, 2, 3];
-    let epochs: [u32; 4] = [1, 2, 3, 4];
     for i in 0..4 {
         if !store.insert(Key { slot: 2*i+1, generation: 0 }, i) { return false; }
     }
@@ -30,7 +29,12 @@ fn trial(schedule: usize) -> bool {
         let removed = store.remove(old);
         if removed == None || removed.inner() != expected[victim] { return false; }
         if store.entities.len != 3 || store.read(old) != None { return false; }
-        gen[victim] = epochs[step];
+        let issued = next_generation(old.generation);
+        if issued == None { return false; }
+        let fresh_generation = issued.inner();
+        #assert[fresh_generation > old.generation];
+        if old.generation >= 4 || fresh_generation != old.generation + 1 { return false; }
+        gen[victim] = fresh_generation;
         let fresh = Key { slot: slot, generation: gen[victim] };
         let value = 10 + step;
         if !store.insert(fresh, value) { return false; }
@@ -39,6 +43,13 @@ fn trial(schedule: usize) -> bool {
         if store.entities.len != 4 { return false; }
         for j in 0..4 {
             let query = Key { slot: 2*j+1, generation: gen[j] };
+            // All previously issued generations must still miss after reuse.
+            for history in 0..4 {
+                if u32(history) < gen[j] {
+                    let stale = Key { slot: 2*j+1, generation: u32(history) };
+                    if store.read(stale) != None { return false; }
+                }
+            }
             let got = store.read(query);
             if got == None || got.inner() != expected[j] { return false; }
         }

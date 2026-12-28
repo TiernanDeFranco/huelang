@@ -23,6 +23,17 @@ reachable `std::fs` call fails with `HUE-PKG004`, while a dead filesystem branch
 does not select the filesystem C source. A hosted check of the same source is a
 separate test and must pass.
 
+## Sparse generation boundary program
+
+On Windows x64 the [generation driver](../tests/fixtures/std_stress_generations.hue)
+also linked as a 348-byte x86_64-qemu image. To reproduce, copy the
+`core_freestanding` manifest into a fresh directory, put the driver at
+`src/main.hue` with `#target[freestanding]` on a new first line and run
+`hue build DIR --clean --out generations.bin` with the matching portable
+compiler. The source directive selects the freestanding environment.
+Selecting the firmware recipe alone on the hosted source fails with
+`HUE-N003`. This was a link test only. QEMU was unavailable.
+
 ## Current boundary
 
 The implemented freestanding target is the C firmware recipe

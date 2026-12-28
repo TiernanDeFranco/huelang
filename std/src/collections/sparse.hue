@@ -7,6 +7,33 @@ pub struct Key {
     pub generation: u32,
 }
 
+/// Issue the next generation after retiring a key from a sparse table.
+/// Supply the last generation issued for this slot. A terminal generation
+/// returns None. Retire the slot permanently in that case. Keep the counter
+/// with its table. Passing an older counter can reissue an existing key.
+///
+/// ```hue,check
+/// #target[freestanding]
+/// use std::collections::sparse::{Key, next_generation};
+///
+/// fn after_remove(old: Key) -> Option<Key> {
+///     let next = next_generation(old.generation);
+///     if next == None { return None; }
+///     let generation = next.inner();
+///     #assert[generation > old.generation];
+///     Key { slot: old.slot, generation: generation }
+/// }
+/// ```
+pub fn next_generation(last: u32) -> Option<u32>
+    ens: [result != None || last == 4294967295,
+          result == None || last < 4294967295,
+          result == None || result.inner() > last,
+          result == None || result.inner() == last + 1]
+{
+    if last == 4294967295 { return None; }
+    last + 1
+}
+
 /// Reads one sparse candidate and validates its dense identity.
 /// Both indices are zero-based. Missing, stale, out-of-range and mismatched
 /// entries return None. Supply exactly the live dense prefix. An empty
