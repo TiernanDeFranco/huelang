@@ -18,11 +18,11 @@ def survivor_grid(scenario):
     fixtures = ROOT / "tests/fixtures"
     moving = scenario == "moves"
     case_name = {"moves": "moving", "grid": "stationary", "stale-grid": "stale",
-                 "insert-grid": "insert"}[scenario]
+                 "insert-grid": "insert", "occupied-grid": "occupied"}[scenario]
     observer = (fixtures / f"std_stress_sparse_{case_name}.hue").read_text(encoding="utf-8")
     model = (fixtures / "std_stress_sparse_keyed.hue").read_text(encoding="utf-8")
     setup = model[model.index("fn slot("):model.index("    if store.remove(Key")]
-    if scenario in ("stale-grid", "insert-grid"):
+    if scenario in ("stale-grid", "insert-grid", "occupied-grid"):
         attempt = """
     let stale = Key { slot: victim_key.slot, generation: victim_key.generation + 1 };
     let retained = observe(&mut store, stale, victim_key);
@@ -53,6 +53,27 @@ def survivor_grid(scenario):
     } else {
         if current != None || store.entities.len != count { return false; }
     }
+    for row in 0..4 {
+        if row < count {
+            let key = Key { slot: slot(layout, row), generation: generation(layout, row) };
+            let actual = store.read(key);
+            if actual == None || actual.inner() != value(layout, row) { return false; }
+            if key.slot >= store.sparse.len || store.sparse.data[key.slot] != row { return false; }
+        }
+    }
+    true
+"""
+        if scenario == "occupied-grid":
+            attempt = """
+    let same = observe(&mut store, victim_key, 555, victim_key);
+    if same == None || same.inner() != value(layout, victim) { return false; }
+    let newer = Key { slot: victim_key.slot, generation: victim_key.generation + 1 };
+    let next = observe(&mut store, newer, 666, victim_key);
+    if next == None || next.inner() != value(layout, victim) { return false; }
+    let older = Key { slot: victim_key.slot, generation: victim_key.generation - 1 };
+    let prior = observe(&mut store, older, 777, victim_key);
+    if prior == None || prior.inner() != value(layout, victim) { return false; }
+    if store.entities.len != count || store.components.len != count { return false; }
     for row in 0..4 {
         if row < count {
             let key = Key { slot: slot(layout, row), generation: generation(layout, row) };
@@ -119,8 +140,9 @@ def compare(cli, project, scenario="refusal"):
     for module in ("model.hue", "ops.hue"):
         shutil.copyfile(ROOT / "examples/sparse_store" / module, project / module)
     removed = {"refusal": 5, "stationary": 3, "grid": 3, "moving": 3, "moves": 3,
-               "stale": 4, "stale-grid": 4, "insert": 3, "insert-grid": 3}[scenario]
-    if scenario in ("grid", "moves", "stale-grid", "insert-grid"):
+               "stale": 4, "stale-grid": 4, "insert": 3, "insert-grid": 3,
+               "occupied": 4, "occupied-grid": 4}[scenario]
+    if scenario in ("grid", "moves", "stale-grid", "insert-grid", "occupied-grid"):
         source = survivor_grid(scenario)
     else:
         source = (ROOT / f"tests/fixtures/std_stress_sparse_{scenario}.hue").read_text(encoding="utf-8")

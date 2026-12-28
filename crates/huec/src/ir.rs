@@ -1141,6 +1141,10 @@ pub struct WriteFootprint {
     /// A present return requires this two-step entry lookup to match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) required_match: Option<Box<EntryMatch>>,
+    /// Every first parameter write and every true result require a live
+    /// selector whose entry value lies outside the dense prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) required_vacancy: Option<Box<EntryMatch>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
@@ -1469,6 +1473,17 @@ impl WriteFootprint {
     }
 
     pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        if self.required_vacancy.as_ref().is_some_and(|rule| {
+            !matches!(signature.ret, Type::Bool)
+                || self.indexed.is_empty()
+                || signature
+                    .params
+                    .get(..2)
+                    .and_then(|params| rule.lengths(params))
+                    .is_none()
+        }) {
+            return false;
+        }
         if self.required_match.as_ref().is_some_and(|rule| {
             self.indexed.is_empty() || rule.lengths(&signature.params).is_none()
         }) {

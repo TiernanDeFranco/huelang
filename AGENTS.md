@@ -42,6 +42,10 @@ an absolute std directory only when intentionally selecting a snapshot.
    Keep full stores legal inputs. Run `cargo test --locked --test
    inline_prefix_cache insertion_` and test an offset slice and a
    write before returning false. Use `insert-grid` for native cases.
+   Run `occupied_public` for [same-slot rejection](docs/CONTRACTS.md#rejecting-an-occupied-insertion).
+   Change just the occupancy guard and check the warm caller loses the
+   proof. Include early success without a write and writes on refusal.
+   Use `occupied-grid` to test all three generation comparisons.
    For [removal by row](docs/CONTRACTS.md#entry-fields-as-slot-indices),
    use the entry key to name each allowed sparse write. Prove the moved
    row only when it survives. Run `--test entry_fields` and test a

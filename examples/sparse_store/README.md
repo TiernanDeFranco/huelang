@@ -28,6 +28,13 @@ slot. No runtime witness is passed to `insert`. Run `cargo test --locked
 benchmarks/systems/sparse_refusal.py HUE insert-grid` with a Windows
 release compiler for the four-layout model.
 
+For a [same-slot insert](../../tests/fixtures/sparse_occupied_generic.hue),
+a live inverse proves refusal for every generation. The [combined proof](../../tests/fixtures/sparse_any_insert_generic.hue)
+covers any request. Run `cargo test --locked --test inline_prefix_cache
+occupied_public` and use `occupied-grid` for 120 native attempts using the
+current, next and previous generations. A vacant slot alone cannot prove
+that insertion succeeds.
+
 [`lookup`](../../std/src/collections/sparse.hue) reads at most one
 sparse entry and one dense key. Before reporting a match, it validates
 the slot bound, candidate bound, slot identity and generation.

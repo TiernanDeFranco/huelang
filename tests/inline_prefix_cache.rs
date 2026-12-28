@@ -1271,12 +1271,14 @@ fn insertion_needs_separation_live_lengths_and_no_later_alias_store() {
     f.write("main.hue", INSERT_CALLER);
     f.write("ops.hue", &ops.replace("(*self).entities.len >= old((*self).entities.len),\n              (*self).components.len >= old((*self).components.len),", ""));
     rejected_observation(&f, "watch < (*p).entities.len");
-    f.write("ops.hue", &ops);
+    // Without the vacancy proof even a known occupant cannot be retained.
+    f.write("ops.hue", &sparse_mutations::occupied_guard(&ops, "=="));
     f.write(
         "main.hue",
         &INSERT_CALLER.replace("keep.slot != key.slot", "keep.slot == key.slot"),
     );
     rejected_observation(&f, "sparse.data[keep.slot] == watch");
+    f.write("ops.hue", &ops);
     for predicate in ["added", "!added"] {
         let assertion = format!("#assert[{predicate}];");
         f.write(
@@ -1297,6 +1299,133 @@ fn insertion_needs_separation_live_lengths_and_no_later_alias_store() {
         f.write("main.hue", &edited);
         rejected_observation(&f, assertion);
     }
+}
+
+const OCCUPIED: &str = include_str!("fixtures/std_stress_sparse_occupied.hue");
+const OCCUPIED_GENERIC: &str = include_str!("fixtures/sparse_occupied_generic.hue");
+
+#[test]
+fn occupied_public_calls_preserve_a_live_association_for_any_requested_slot() {
+    let f = refusal_fixture();
+    for source in [
+        OCCUPIED,
+        OCCUPIED_GENERIC,
+        include_str!("fixtures/sparse_any_insert_generic.hue"),
+    ] {
+        f.write("main.hue", source);
+        let cold = f.verify(STRICT);
+        assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+        assert!(insert_effects(&cold)["required_vacancy"].is_object());
+        equivalent(&cold, &f.verify(STRICT_CLEAN));
+        let warm = f.verify(STRICT);
+        equivalent(&warm, &cold);
+        assert_eq!(
+            cache_decision(&warm, "pkg::main::observe"),
+            "persistent_hit"
+        );
+    }
+}
+
+#[test]
+fn occupied_public_proof_depends_on_guard_even_with_identical_write_indices() {
+    let f = refusal_fixture();
+    f.write("main.hue", OCCUPIED);
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    let good = sparse_mutations::occupied_guard(ops, "<");
+    let bad = sparse_mutations::occupied_guard(ops, "==");
+    assert_eq!(good.len(), bad.len());
+    let guard = "if (*self).sparse.data[key.slot] < (*self).entities.len { return false; }";
+    // Isolate the no-write success case from the method's length guarantee.
+    let weak = ops.replace("result == false ||", "true ||");
+    for (valid, fault) in [
+        (good, bad),
+        (
+            ops.to_owned(),
+            ops.replace(guard, &guard.replace("key.slot", "0")),
+        ),
+        (
+            weak.clone(),
+            weak.replace(guard, &guard.replace("return false", "return true")),
+        ),
+    ] {
+        assert_ne!(valid, fault);
+        f.write("ops.hue", &valid);
+        let before = f.verify(STRICT);
+        assert_eq!(before["status"], "VERIFIED", "{}", before["diagnostics"]);
+        assert_eq!(
+            cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+            "persistent_hit"
+        );
+        f.write("ops.hue", &fault);
+        let after = rejected_observation(&f, "#assert[!added]");
+        assert_eq!(verification_status(&after, INSERT), "VERIFIED");
+        for name in ["writes", "indexed"] {
+            assert_eq!(insert_effects(&before)[name], insert_effects(&after)[name]);
+        }
+        assert!(insert_effects(&after).get("required_vacancy").is_none());
+        f.write("ops.hue", &valid);
+        equivalent(&before, &f.verify(STRICT));
+    }
+    let writes_on_refusal = ops.replace(
+        guard,
+        &guard.replace(
+            "return false;",
+            "(*self).sparse.data[key.slot] = 4; return false;",
+        ),
+    );
+    f.write("ops.hue", &writes_on_refusal);
+    let after = rejected_observation(&f, "#assert[!added]");
+    assert_eq!(verification_status(&after, INSERT), "VERIFIED");
+    assert!(insert_effects(&after).get("required_vacancy").is_none());
+}
+
+#[test]
+fn occupied_public_calls_require_current_evidence_and_the_exact_slot() {
+    let f = refusal_fixture();
+    for (source, clause) in [
+        (
+            OCCUPIED.replace("if key.slot != keep.slot { return None; }", ""),
+            "#assert[!added]",
+        ),
+        (
+            OCCUPIED.replace("if key.slot != keep.slot", "if key.slot == keep.slot"),
+            "#assert[!added]",
+        ),
+        (
+            OCCUPIED.replace(
+                "let added =",
+                "let q = p; (*q).sparse.data[keep.slot] = 4; let added =",
+            ),
+            "#assert[!added]",
+        ),
+        (
+            OCCUPIED.replace(
+                "let added =",
+                "let q = p; (*q).entities.data[watch] = key; let added =",
+            ),
+            "entities.data[watch] == keep",
+        ),
+        (
+            OCCUPIED_GENERIC.replace("data[keep.slot] == watch]", "data[keep.slot] >= watch]"),
+            "ens: [result == false,",
+        ),
+    ] {
+        f.write("main.hue", &source);
+        rejected_observation(&f, clause);
+    }
+    f.write(
+        "main.hue",
+        &OCCUPIED.replace("key.slot >= (*p).sparse.len", "key.slot <= (*p).sparse.len"),
+    );
+    let bad = f.verify(STRICT);
+    assert_eq!(bad["status"], "REJECTED");
+    assert!(bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+        d["code"] == "HUE-M009"
+            && d["location"]["source_line"]
+                .as_str()
+                .is_some_and(|line| line.contains("ens: [result == false,"))
+    }));
+    equivalent(&bad, &f.verify(STRICT_CLEAN));
 }
 
 const STALE: &str = include_str!("fixtures/std_stress_sparse_stale.hue");

@@ -229,9 +229,14 @@ pub(in crate::verify) fn contradicted(
     place: &Place,
     params: &[Local],
     args: &[Value],
-    rule: &EntryMatch,
+    summary: &WriteFootprint,
 ) -> bool {
-    let Some([slots, count]) = rule.lengths(params) else {
+    let (rule, vacancy) = match (&summary.required_match, &summary.required_vacancy) {
+        (Some(rule), None) if summary.only_on_some => (rule, false),
+        (None, Some(rule)) => (rule, true),
+        _ => return false,
+    };
+    let Some([slots, count]) = params.get(..2).and_then(|p| rule.lengths(p)) else {
         return false;
     };
     if !place.selectors.is_empty()
@@ -266,6 +271,11 @@ pub(in crate::verify) fn contradicted(
     let Some(Value::Int(row)) = find(rule.selector, slot) else {
         return false;
     };
+    if vacancy {
+        return field(owner, rule.rows[0])
+            .and_then(|c| integer(c, Some(count)))
+            .is_some_and(|len| state.strictly_less(state.narrowed(row), state.narrowed(len)));
+    }
     outside(rule.rows[0], count, row)
         || find(rule.rows, row).is_some_and(|actual| {
             equal_product(state, &params[1].ty, actual, &args[1]) == Some(false)

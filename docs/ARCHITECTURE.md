@@ -114,6 +114,17 @@ boolean result can certify a write-free path. Validate the column and
 length pair against its initialized prefix on cache import. Do not
 forward optional copies or match rules through this case.
 
+For [occupied insertions](CONTRACTS.md#rejecting-an-occupied-insertion),
+`write_footprint.required_vacancy` stores the selector, key field and
+dense column common to every first write. Infer it only from an active
+entry read and the two checked length comparisons. Inspect the first
+write before skipping scalar metadata. An unrecognized first write,
+a different required lookup or a possible true return without a
+parameter write disables the rule. Include it in caller cache identity
+independently of indexed write limits. Refuting the rule keeps the
+entry observations and refines the boolean to false after ordinary
+permission checks. No additional load is generated.
+
 For [stationary observers](CONTRACTS.md#observing-a-stationary-key-after-success),
 `WriteFootprint.indexed` lists necessary conditions on the entry state
 for writes to nested columns of the first mutable record argument.

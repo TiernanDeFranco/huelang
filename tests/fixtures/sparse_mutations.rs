@@ -36,3 +36,12 @@ pub fn overwrite_full(ops: &str) -> String {
     assert_ne!(ops, fault);
     fault
 }
+
+pub fn occupied_guard(ops: &str, comparison: &str) -> String {
+    let original = "(*self).sparse.data[key.slot] < (*self).entities.len";
+    assert_eq!(ops.matches(original).count(), 1);
+    ops.replace(
+        original,
+        &format!("(*self).sparse.data[key.slot] {comparison:2} (*self).entities.len"),
+    )
+}

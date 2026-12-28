@@ -1,8 +1,16 @@
 //! Bound writes of optional and boolean updates using checked control flow and
 //! entry observations. Never re-evaluate a caller argument.
 use super::*;
-use crate::ir::{EntryNumber, IndexedWrite, Local};
+use crate::ir::{EntryMatch, EntryNumber, IndexedWrite, Local};
 pub(super) mod forwarding;
+
+#[derive(Default)]
+enum Vacancy {
+    #[default]
+    Unseen,
+    Required(Box<EntryMatch>),
+    Unknown,
+}
 
 pub(super) struct Paths {
     pub(super) block: usize,
@@ -13,6 +21,7 @@ pub(super) struct Paths {
     pub(super) entry_batch: bool,
     parameters: usize,
     boolean: bool,
+    vacancy: Vacancy,
     indexed: Option<Vec<IndexedWrite>>,
     forwarded: Option<forwarding::Guarantees>,
 }
@@ -33,6 +42,7 @@ impl Paths {
                 parameters: function.signature.params.len(),
                 boolean: matches!(function.signature.ret, Type::Bool),
                 indexed: Some(Vec::new()),
+                vacancy: Vacancy::Unseen,
                 forwarded: None,
             })
         })
@@ -59,6 +69,16 @@ impl Paths {
         {
             self.indexed = None;
             return;
+        }
+        // Inspect the first write before skipping metadata. A write before
+        // the guard, even on a false return, must invalidate this rule.
+        if self.boolean && !state.wrote_parameter && !matches!(self.vacancy, Vacancy::Unknown) {
+            let rule = vacancy(state, place, &locals[..self.parameters]);
+            self.vacancy = match (&self.vacancy, rule) {
+                (Vacancy::Unseen, Some(r)) => Vacancy::Required(Box::new(r)),
+                (Vacancy::Required(old), Some(r)) if **old == r => Vacancy::Required(Box::new(r)),
+                _ => Vacancy::Unknown,
+            };
         }
         // Only scalar metadata can be ignored. A wider store may overlap
         // every observation, even if another path has a precise witness.
@@ -96,12 +116,17 @@ impl Paths {
     pub(super) fn publish(mut self, function: &Function, footprint: &mut WriteFootprint) {
         let indexed = self.indexed.take();
         let forwarded = self.forwarded.take();
-        // Boolean updates publish only unconditional entry-relative write
-        // limits. Neither result value implies success or absence of writes.
+        // The indexed limits hold on both outcomes. A separate proof can
+        // additionally rule out every parameter write and a true result.
         if self.boolean {
             if let Some(writes) = indexed
                 && writes.iter().all(|w| w.valid_for(&function.signature))
             {
+                if !writes.is_empty()
+                    && let Vacancy::Required(rule) = self.vacancy
+                {
+                    footprint.required_vacancy = Some(rule);
+                }
                 footprint.indexed = writes;
             }
             return;
@@ -126,6 +151,12 @@ impl Paths {
     }
 
     pub(super) fn record_return(&mut self, state: &State, value: &Value) {
+        if self.boolean {
+            if !state.wrote_parameter && !matches!(value, Value::Bool(Some(false))) {
+                self.vacancy = Vacancy::Unknown;
+            }
+            return;
+        }
         if !matches!(value, Value::Some(_)) {
             self.may_refuse[self.block] = true;
         }
@@ -211,6 +242,52 @@ fn predecessor(state: &State, base: &Number) -> Option<Number> {
 
 fn equal(state: &State, a: &Number, b: &Number) -> bool {
     compare_numbers(state, BinOp::Eq, state.narrowed(a), state.narrowed(b)) == Some(Some(true))
+}
+
+// Find an active inverse lookup by an immutable key field. Both limits
+// and the inverse still describe entry storage at the first write.
+fn vacancy(state: &State, place: &Place, params: &[Local]) -> Option<EntryMatch> {
+    let params = params.get(..2)?;
+    let [child, data, _] = place.selectors.as_slice() else {
+        return None;
+    };
+    let rows = [child.exact()?, data.exact()?];
+    let owner = live(state, place.root)?;
+    let key = live(state, local_root(state, 1)?)?;
+    let Value::Record(fields) = key else {
+        return None;
+    };
+    for read in &state.reads {
+        if read.array != place.root || read.pending_outcome.is_some() {
+            continue;
+        }
+        let Some((i, j)) = read.index.column else {
+            continue;
+        };
+        let Some(Value::Int(row)) = live(state, read.value) else {
+            continue;
+        };
+        for (k, value) in fields.iter().enumerate() {
+            let Value::Int(slot) = value else { continue };
+            let rule = EntryMatch {
+                selector: [i, j],
+                field: k,
+                rows,
+            };
+            let Some([slots, count]) = rule.lengths(params) else {
+                continue;
+            };
+            let limit = integer(field(owner, i)?, Some(slots))?;
+            let len = integer(field(owner, rows[0])?, Some(count))?;
+            if equal(state, slot, &read.index.coordinate())
+                && state.strictly_less(state.narrowed(slot), state.narrowed(limit))
+                && state.less_or_equal(state.narrowed(len), state.narrowed(row))
+            {
+                return Some(rule);
+            }
+        }
+    }
+    None
 }
 
 // A delegated write can be identified by the coordinate itself or by

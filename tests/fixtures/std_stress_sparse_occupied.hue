@@ -1,0 +1,57 @@
+use model::Store;
+use ops;
+use std::collections::sparse::{Key, lookup};
+
+// Save a live association before a same-slot insertion attempt.
+fn observe(p: &mut Store<usize>, key: Key, value: usize, keep: Key) -> Option<usize> {
+    let found = lookup(
+        (*p).sparse.data[0..(*p).sparse.len],
+        (*p).entities.data[0..(*p).entities.len],
+        keep
+    );
+    if found == None { return None; }
+    if key.slot != keep.slot { return None; }
+    let watch = found.inner();
+    let previous = (*p).components.data[watch];
+    let n = (*p).entities.len;
+    let added = p.insert(key, value);
+    #assert[!added];
+    #assert[(*p).entities.len == n];
+    #assert[watch < (*p).entities.len];
+    #assert[(*p).sparse.data[keep.slot] == watch];
+    #assert[(*p).entities.data[watch] == keep];
+    #assert[(*p).components.data[watch] == previous];
+    (*p).components.data[watch]
+}
+
+fn outside(p: &mut Store<usize>, key: Key) -> bool
+    req: [key.slot >= (*p).sparse.len]
+    ens: [result == false, (*p).entities.len == old((*p).entities.len)]
+{
+    p.insert(key, 999)
+}
+
+fn main() -> i32 {
+    let mut store: Store<usize>;
+    store.entities.len = 0;
+    store.components.len = 0;
+    store.sparse.len = 0;
+    for i in 0..8 {
+        store.sparse.data[store.sparse.len] = 4;
+        store.sparse.len += 1;
+    }
+    let first = Key { slot: 1, generation: 7 };
+    if !store.insert(first, 110) { return 70; }
+    let repeated = observe(&mut store, first, 555, first);
+    if repeated == None || repeated.inner() != 110 { return 71; }
+    let newer = observe(&mut store, Key { slot: 1, generation: 8 }, 666, first);
+    if newer == None || newer.inner() != 110 { return 72; }
+    let older = observe(&mut store, Key { slot: 1, generation: 6 }, 777, first);
+    if older == None || older.inner() != 110 { return 73; }
+    if store.sparse.len != 8 { return 74; }
+    if outside(&mut store, Key { slot: 8, generation: 1 }) { return 75; }
+    if store.entities.len != 1 { return 76; }
+    let original = store.remove(first);
+    if original == None || original.inner() != 110 { return 77; }
+    0
+}

@@ -6008,16 +6008,13 @@ impl Checker<'_> {
             && let Some(summary) = footprint.filter(|f| !f.indexed.is_empty())
             && let Some((0, place, _)) = &writable_targets[0]
         {
-            refused = summary.only_on_some
-                && summary.required_match.as_ref().is_some_and(|rule| {
-                    option_writes::forwarding::contradicted(
-                        state,
-                        place,
-                        &signature.params,
-                        &arguments,
-                        rule,
-                    )
-                });
+            refused = option_writes::forwarding::contradicted(
+                state,
+                place,
+                &signature.params,
+                &arguments,
+                summary,
+            );
             if !refused {
                 forwarded = option_writes::forwarding::pending(
                     state,
@@ -6415,7 +6412,10 @@ impl Checker<'_> {
         // The call and its permission checks still occur. Refine the
         // outcome before importing postconditions about the exit state.
         let mut value = if refused {
-            Value::None
+            match signature.ret {
+                Type::Bool => Value::Bool(Some(false)),
+                _ => Value::None,
+            }
         } else {
             result.expect("verified call result")
         };
@@ -9209,6 +9209,7 @@ mod tests {
                 indexed: Vec::new(),
                 forwarded: Vec::new(),
                 required_match: None,
+                required_vacancy: None,
             })),
         ] {
             signatures[1].call_write_footprint = footprint;

@@ -313,14 +313,33 @@ A boolean return by itself says nothing about writes. A store before
 returning `false` counts just like one before returning `true`. Unknown
 coordinates lose the inferred limits. Changing a slice offset can change
 the backing coordinate even if the local index is unchanged. Later
-alias writes can invalidate individual observations. The public proof
-requires distinct slots. A [separate method-body test](../tests/inline_prefix_cache.rs)
+alias writes can invalidate individual observations. The original public
+proof uses distinct slots. A [separate method-body test](../tests/inline_prefix_cache.rs)
 adds an arbitrary observed row to the original generic method. When
 the requested inverse already selects that live row, the method must
 return false and preserve both lengths, the inverse, key and component
 for any requested generation. The extra input exists only in the test.
 Reversing the occupancy comparison or overwriting a component before
 refusal breaks that proof.
+
+### Rejecting an occupied insertion
+
+The [occupied caller](../tests/fixtures/sparse_occupied_generic.hue)
+proves `result == false` and preserves the original lengths, inverse,
+key and component for any requested generation in the same slot.
+The [combined caller](../tests/fixtures/sparse_any_insert_generic.hue)
+uses that fact for the same slot and the indexed write limits for
+different slots. An arbitrary live association survives **any** insert
+request. Only the observed mapping must be valid.
+
+Two conditions justify the refusal. Every first parameter write
+requires an in-range slot whose inverse is at least the entry dense
+length. Every return without a parameter write is false. Consequently
+a proven out-of-range slot or a current inverse strictly below the
+dense length rules out both mutation and success. The latter uses the
+exact selector. A lower bound on the inverse alone is insufficient.
+The converse does not follow. For example, a vacant slot can still
+belong to a full store.
 
 ### Entry fields as slot indices
 

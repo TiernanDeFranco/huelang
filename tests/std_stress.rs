@@ -388,6 +388,30 @@ fn native_std_stress_matrix() {
         ],
     );
 
+    let occupied = include_str!("fixtures/std_stress_sparse_occupied.hue");
+    let wrong_guard = sparse_mutations::occupied_guard(ops, "==");
+    // Exercise the faulty implementation independently of the caller proof.
+    let control = occupied
+        .lines()
+        .filter(|line| !line.contains("#assert[") || line.contains("watch <"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace(
+            "ens: [result == false, (*p).entities.len == old((*p).entities.len)]",
+            "",
+        );
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("occupied", occupied, ops, 0),
+            // The duplicate rewires the inverse to the offered 555.
+            // The next observation must catch it before the length check.
+            ("missed-occupant", &control, &wrong_guard, 72),
+        ],
+    );
+
     let insert = include_str!("fixtures/std_stress_sparse_insert.hue");
     let corrupt = sparse_mutations::overwrite_full(ops);
     let control = insert

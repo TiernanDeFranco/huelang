@@ -1,5 +1,31 @@
 # Systems benchmark evidence
 
+## Occupied slots at public insertion
+
+Windows x64, 2026-12-27. Use `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_RELEASE_HUE occupied` for an occupied slot, an out-of-range
+slot and a subsequent live removal. Use `occupied-grid` for 40 trials
+across four layouts and every live position. Each trial submits the
+same, next and previous generations, checks the retained component,
+and compares lengths, inverse entries and all live reads to the model.
+
+| Case | Strict obligations with / without four assertions | C .text bytes | Cranelift .text bytes |
+| --- | --- | --- | --- |
+| occupied | 312 / 302 | 4,790 | 7,174 |
+| occupied-grid | 363 / 353 | 5,814 | 7,750 |
+
+All eight builds exited zero. The release code bytes matched within
+each pair. The Cranelift observer kept two conditional branches, three
+calls and no traps. The previous compiler rejected the refusal assertion
+and both generic proofs. Strict verification now proves 279 obligations
+for the occupied slot and 278 for the combined insertion caller.
+
+Eleven alternating clean strict audit pairs on the unchanged `789ec95`
+sparse example proved 340 obligations per run. Median verification was
+11.61 vs 11.92 ms and wall time 107.22 vs 78.25 ms during concurrent
+builds. The occupied fixture measured 9.90 ms verify and 130.38 ms wall.
+These noisy timings do not establish a speed change.
+
 ## Sparse insertion across a public call
 
 Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
