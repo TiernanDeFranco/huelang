@@ -28,6 +28,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Occupied slots | `f6eb962` | [Any insertion request](CONTRACTS.md#rejecting-an-occupied-insertion) preserves a live key and component at its original row. |
 | B · Generation reuse | `b118bf6` | [Checked generation successor](CONTRACTS.md#guarded-integer-postconditions), exhaustion and stale-handle checks across 256 schedules. |
 | B · Optional arithmetic | `6290c76` | [Present results](CONTRACTS.md#exact-arithmetic-in-a-present-option) prove exact generation increments at the caller. |
+| B · Stored generations | `d4a47be` | [Advance one counter](CONTRACTS.md#advancing-a-stored-generation) after removal and reject stale requests against that table. |
 | H Â· Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C Â· Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C Â· Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -53,6 +54,40 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Stored sparse generation counters - 2026-12-27
+
+Local revisions `d4a47be` and `2f29908`.
+
+* [advance_generation](../std/src/collections/sparse.hue) proves 29
+  obligations. Only an exact match below the u32 maximum may succeed.
+  The new value equals the returned successor. Failure preserves the
+  entry value. Callers can prove that any distinct cell is unchanged.
+  The [example](../examples/sparse_store/) previews a candidate, removes
+  the old key, advances once and tries the retired generation again.
+* Strict audits proved 387 example, 360 reuse and 66 offset-driver
+  obligations with zero conditional sites, unchecked sites or terminating
+  checks. Whole std proved 1,110 obligations with 108 conditional sites,
+  no local assumptions, unchecked sites or terminating checks. No new
+  trust. Mismatch and exhaustion are explicit runtime decisions.
+* Windows x64 C and Cranelift passed dev and release. Check 128 offset
+  trials plus exhaustion and 256 four-step reuse schedules. Release
+  faults exited 85, 87 and 88 as expected on both backends.
+  [Matched release code](../benchmarks/systems/REPORT.md#stored-sparse-generation-counters)
+  with and without the caller assertion measured 4,166 C and 4,742
+  Cranelift bytes. Freestanding linked at 736 bytes. No QEMU boot.
+* Fixed a same-timestamp bundle fixture collision and reproduced the
+  condition with a deterministic regression. All 15 bundle tests passed
+  with 16 threads. Full rerun passed 1,101 with 114 ignored. Overlapping
+  focused runs passed 134 and 80, the latter with the updated example.
+  A subsequent slice suite passed 14 including the new alias regression.
+  Doc tests verified 32 examples with 5 expected failures and 3 conditional.
+  Formatting and diff checks passed. Clippy passed with existing warnings.
+* Next, carry guarded mutable slice values through calls to prove replay
+  refusal in a caller. Check delayed option inspection after an alias
+  write, changed indices and stale cached summaries. Replay is currently
+  tested dynamically. The caller must retain the issuing table, serialize
+  access, retire the key before advancement and avoid counter rollback.
 
 ### Exact arithmetic through optional results - 2026-12-27
 
