@@ -561,3 +561,27 @@ A seven-pair repeat changed the direction at 640 (19.48 → 18.68 ms)
 but still showed a cost at 1,024 (29.96 → 33.15 ms). Profile that
 remaining difference before widening admission. The compiler grew from
 16,960,000 to 17,336,832 bytes. No general end-to-end speedup is claimed.
+
+## Lowering small scopes
+
+Compared `0c12861` (build `15475e813bdf`) against `4d8a8fc375ab` on
+Windows x64 MSVC release with the same std. Run both commands above
+with `--baseline-typed --pairs 11` in place of `--baseline-syntax --pairs 15`.
+Both compilers used the same syntax, typed and proof admission rules.
+All warm samples had zero proof misses and matching obligation counts.
+
+| Workload | Helpers | Median type ms, old → new | Median process ms, old → new |
+| --- | ---: | ---: | ---: |
+| Arithmetic | 32 | 0.75 → 0.74 | 19.90 → 19.00 |
+| Arithmetic | 256 | 6.64 → 5.81 | 59.30 → 59.63 |
+| Arithmetic | 640 | 17.42 → 16.09 | 146.68 → 159.44 |
+| Arithmetic | 1,024 | 24.78 → 21.54 | 199.86 → 192.79 |
+| Generic calls | 32 | 1.89 → 1.94 | 24.46 → 25.34 |
+| Generic calls | 128 | 5.37 → 4.80 | 47.81 → 44.90 |
+| Generic calls | 256 | 10.21 → 9.87 | 84.35 → 81.20 |
+| Generic calls | 512 | 20.84 → 19.91 | 149.07 → 134.87 |
+
+Arithmetic took the ordinary lowering path. The last three generic
+cases reused typed bodies. Cold samples were mixed. The 512-helper
+generic cold type phase went from 47.10 to 48.02 ms. This comparison
+does not isolate disk publication cost or explain all process variation.

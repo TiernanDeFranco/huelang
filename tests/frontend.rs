@@ -193,6 +193,55 @@ fn cache_matches_clean_check_and_tracks_contract_changes() {
 }
 
 #[test]
+fn small_and_promoted_scopes_preserve_shadowing_and_reverse_cleanup() {
+    let dir = TestDir::new();
+    for count in [0, 4, 5, 6, 12] {
+        let mut source = String::from("fn select(x: i32) -> i32 ens: [result == 9] { let x = 3; ");
+        for i in 0..count {
+            source.push_str(&format!("let extra_{i} = x; "));
+        }
+        source.push_str("let x = 9; #assert[x == 9]; return x; }");
+        dir.write("main.hue", &source);
+        let checked = Session::one_shot().check(&dir.entry(), Settings::default());
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let drops: Vec<_> = checked.functions[0].blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| {
+                if let hue::ir::InstrKind::End(id) = i.kind {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(drops, (0..count + 3).rev().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn duplicate_parameters_are_rejected_with_and_without_contracts() {
+    let dir = TestDir::new();
+    for extra in ["", "a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,"] {
+        for clauses in ["", "ens: [result == x]"] {
+            dir.write(
+                "main.hue",
+                &format!("fn pick(x:i32,{extra}x:i32) -> i32 {clauses} {{ x }}"),
+            );
+            let checked = Session::one_shot().check(&dir.entry(), Settings::default());
+            assert!(
+                checked
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == "HUE-T002" && d.message.contains("duplicate parameter 'x'")),
+                "{:?}",
+                checked.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
 fn early_cleanup_uses_return_value_before_drops() {
     let check = checked("assumed-allocation/heap_aliasing.hue", ASSUME_HEAP);
     let terminator = &check.functions[0].blocks[0].end;

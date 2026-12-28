@@ -46,6 +46,8 @@ def main():
     parser.add_argument("--baseline", type=Path, help="prior shared-cache compiler")
     parser.add_argument("--baseline-syntax", action="store_true",
                         help="baseline already caches syntax for large inputs")
+    parser.add_argument("--baseline-typed", action="store_true",
+                        help="baseline already caches typed bodies and syntax")
     parser.add_argument("--calls", action="store_true",
                         help="measure modules dominated by generic calls")
     parser.add_argument("--pairs", type=int, default=7)
@@ -83,9 +85,11 @@ def main():
                 for name in list(modes)[::1 if pair % 2 == 0 else -1]:
                     cli, options = modes[name]
                     sample = measure(cli, root / "b/main.hue", options)
-                    syntax = name == "shared" or (name == "baseline" and args.baseline_syntax)
+                    syntax = name == "shared" or (name == "baseline" and
+                                                  (args.baseline_syntax or args.baseline_typed))
                     assert sample["syntax_hits"] == int(syntax and len(source) >= 131072)
-                    typed = args.calls and name == "shared" and count >= 128
+                    typed = args.calls and count >= 128 and (name == "shared" or
+                                                             (name == "baseline" and args.baseline_typed))
                     assert sample["type_hits"] == (count + 2 if typed else 0)
                     assert sample["proof_hits"] == cold["shared"]["proof_misses"] > 0
                     assert sample["proof_misses"] == 0

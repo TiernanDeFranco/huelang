@@ -75,7 +75,9 @@ impl Lower<'_> {
             return None;
         }
         for scope in self.scopes.iter().rev() {
-            if scope.names.contains_key(name) || scope.stage_fields.contains_key(name) {
+            if scope.names.find(&self.locals, name).is_some()
+                || scope.stage_fields.contains_key(name)
+            {
                 return None;
             }
             if let Some(index) = scope.stage_indices.get(name) {
@@ -259,7 +261,9 @@ impl Lower<'_> {
             return None;
         }
         for scope in self.scopes.iter().rev() {
-            if scope.names.contains_key(name) || scope.stage_indices.contains_key(name) {
+            if scope.names.find(&self.locals, name).is_some()
+                || scope.stage_indices.contains_key(name)
+            {
                 return None;
             }
             if let Some(field) = scope.stage_fields.get(name) {

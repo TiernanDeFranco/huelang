@@ -469,20 +469,35 @@ pub(crate) fn lower_cached(
         .iter()
         .enumerate()
         .map(|(id, entry)| {
-            let mut cx = Lower::new(project, &signatures, &records, id, &mut errors);
-            let requires = entry
-                .function
-                .requires
-                .iter()
-                .map(|e| cx.predicate(e))
-                .collect();
-            cx.result_visible = entry.function.kind != ast::FunctionKind::Lemma;
-            let ensures = entry
-                .function
-                .ensures
-                .iter()
-                .map(|e| cx.postcondition(e))
-                .collect();
+            // Small contract-free signatures need no predicate frame. Keep
+            // the ordinary diagnostics path for duplicate parameter names.
+            let params = &signatures[id].params;
+            let (requires, ensures) = if entry.function.requires.is_empty()
+                && entry.function.ensures.is_empty()
+                && params.len() <= INLINE_BINDINGS
+                && params
+                    .iter()
+                    .enumerate()
+                    .all(|(i, p)| params[..i].iter().all(|q| q.name != p.name))
+            {
+                (Vec::new(), Vec::new())
+            } else {
+                let mut cx = Lower::new(project, &signatures, &records, id, &mut errors);
+                let requires = entry
+                    .function
+                    .requires
+                    .iter()
+                    .map(|e| cx.predicate(e))
+                    .collect();
+                cx.result_visible = entry.function.kind != ast::FunctionKind::Lemma;
+                let ensures = entry
+                    .function
+                    .ensures
+                    .iter()
+                    .map(|e| cx.postcondition(e))
+                    .collect();
+                (requires, ensures)
+            };
             let trusted_c = signatures[id].foreign.is_some_and(|foreign| {
                 matches!(foreign.trust, Some(ForeignTrust::Declared { .. }))
             });
@@ -2485,11 +2500,70 @@ fn element(ty: &Type) -> Option<&Type> {
     }
 }
 
+// Most scopes bind only a few user names. Store their local indices
+// directly, without copying names or exposing unnamed temporaries. Promote
+// on the first overflow to bound lookup cost in generated functions.
+const INLINE_BINDINGS: usize = 6;
+
+enum Bindings {
+    Inline {
+        ids: [usize; INLINE_BINDINGS],
+        len: usize,
+    },
+    Table(HashMap<String, usize>),
+}
+
+impl Default for Bindings {
+    fn default() -> Self {
+        Self::Inline {
+            ids: [0; INLINE_BINDINGS],
+            len: 0,
+        }
+    }
+}
+
+impl Bindings {
+    fn find(&self, locals: &[Local], name: &str) -> Option<usize> {
+        match self {
+            Self::Inline { ids, len } => ids[..*len]
+                .iter()
+                .rev()
+                .copied()
+                .find(|&id| locals[id].name == name),
+            Self::Table(map) => map.get(name).copied(),
+        }
+    }
+
+    fn insert(&mut self, locals: &[Local], id: usize) -> Option<usize> {
+        if let Self::Inline { ids, len } = self {
+            if *len < INLINE_BINDINGS {
+                let old = ids[..*len]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&prev| locals[prev].name == locals[id].name);
+                ids[*len] = id;
+                *len += 1;
+                return old;
+            }
+            let mut map = HashMap::with_capacity(INLINE_BINDINGS + 1);
+            for &prev in ids.iter() {
+                map.insert(locals[prev].name.clone(), prev);
+            }
+            *self = Self::Table(map);
+        }
+        let Self::Table(map) = self else {
+            unreachable!()
+        };
+        map.insert(locals[id].name.clone(), id)
+    }
+}
+
 #[derive(Default)]
 struct Scope {
     stage_indices: HashMap<String, u64>,
     stage_fields: HashMap<String, staged_control::Field>,
-    names: HashMap<String, usize>,
+    names: Bindings,
     locals: Vec<usize>,
     restore_allocator: ir::AllocatorMode,
 }
@@ -2645,8 +2719,8 @@ impl<'a> Lower<'a> {
         };
         cx.current = Some(cx.block());
         for param in 0..cx.locals.len() {
-            let name = cx.locals[param].name.clone();
-            if cx.scopes[0].names.insert(name.clone(), param).is_some() {
+            if cx.scopes[0].names.insert(&cx.locals, param).is_some() {
+                let name = &cx.locals[param].name;
                 cx.error(
                     "HUE-T002",
                     format!("duplicate parameter '{name}'"),
@@ -2754,13 +2828,13 @@ impl<'a> Lower<'a> {
     }
 
     fn cleanup(&mut self, depth: usize, span: Span) {
-        let ids: Vec<_> = self.scopes[depth..]
-            .iter()
-            .rev()
-            .flat_map(|scope| scope.locals.iter().rev().copied())
-            .collect();
-        for id in ids {
-            self.emit(I::End(id), span);
+        let Some(block) = self.current else { return };
+        let instructions = &mut self.blocks[block].instructions;
+        for scope in self.scopes[depth..].iter().rev() {
+            instructions.extend(scope.locals.iter().rev().map(|&id| Instr {
+                kind: I::End(id),
+                span,
+            }));
         }
     }
 
@@ -2790,7 +2864,7 @@ impl<'a> Lower<'a> {
             .last_mut()
             .unwrap()
             .names
-            .insert(name.into(), id);
+            .insert(&self.locals, id);
         self.emit(I::Live(id, init), span);
     }
 
@@ -2802,7 +2876,7 @@ impl<'a> Lower<'a> {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.names.get(name).copied())
+            .find_map(|scope| scope.names.find(&self.locals, name))
     }
 
     fn return_value(&mut self, value: Expr, span: Span) {
@@ -3087,7 +3161,7 @@ impl<'a> Lower<'a> {
                     .last_mut()
                     .unwrap()
                     .names
-                    .insert(name.clone(), id);
+                    .insert(&self.locals, id);
                 self.emit(I::UncheckedRead(id, read, reason.clone()), stmt.span);
             }
             S::Trust(predicate, reason) => {

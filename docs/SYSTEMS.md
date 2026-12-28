@@ -46,7 +46,21 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Lowering small scopes · 2026-12-27
+
+* After `0c12861`, keep up to six local binding IDs inline and promote
+  to a name table on overflow. Preserve shadowing and emit cleanup in
+  reverse order without a temporary list. Skip the predicate frame on
+  small, distinct parameter lists without clauses. Foreign permission
+  checks and duplicate parameter diagnostics still run.
+* The frontend and two staging suites passed 35 tests. [Paired release
+  timings](../benchmarks/systems/REPORT.md#lowering-small-scopes) show a
+  lower type median for the large arithmetic control. Process and cold
+  timings varied. No generated Hue code or verification rules changed.
+
 ### Persistent typed bodies · 2026-12-27
+
+Local revision `0c12861`.
 
 * Added [typed body reuse](BUILD_CACHE.md) for call-heavy modules.
   The current compiler resolves names and lowers signatures before
