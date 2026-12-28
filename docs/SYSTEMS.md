@@ -21,6 +21,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Sparse removal | `0957921` | [Entry key fields](CONTRACTS.md#entry-fields-as-slot-indices) restrict sparse writes. Preserve an unrelated row, component and inverse slot across removal. |
 | B · Key removal | `590516b`, `0feccc2`, `74d4f9c` | [Observer proofs](CONTRACTS.md#preserving-a-key-across-removal) for stationary and moving keys, including the tail's exact destination and same-slot stale refusal. |
 | B · Public refusal | `f9974bf` | [Caller proof](CONTRACTS.md#observing-a-refused-update) of unchanged inverse, dense key and component on refusal, with separate length facts for success. |
+| B · Public stationary rows | `801234e` | [Preserve a live non-tail key](CONTRACTS.md#observing-a-stationary-key-after-success) and the original generic component across public removal. |
 | H · Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C · Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -46,6 +47,43 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Stationary survivors at the public call · 2026-12-27
+
+Local revision `801234e`.
+
+* A previously found live key in a different slot below the old tail
+  retains its row, inverse, generation and component after successful
+  `Store.remove(key)`. A [generic proof](../tests/fixtures/sparse_stationary_generic.hue)
+  checks exact entry-value identity across both outcomes for any Copy
+  component. No extra public argument, victim lookup or runtime guard.
+* Export necessary conditions on indexed writes of the first delegated
+  update. A second update can refer to the **new** tail and cannot use
+  the old coordinate. Reject that corruption, weakened write limits,
+  a stale inverse guard, missing separation and writes through aliases.
+  Cache tests change the evidence with unchanged coarse field paths.
+* The previous compiler rejected both caller proofs at the inverse.
+  Clean strict audits passed 294 obligations for the executable observer
+  and 283 for the generic one. Neither adds trust, unchecked operations
+  or terminating checks. Existing std boundaries are unchanged.
+* Windows x64 full rerun passed 1,078 with 114 ignored. Overlapping
+  checks passed 98 including native memory and cache tests, 21 final
+  prefix cache tests and six release-compiler std stress tests. The
+  keyed model detected a corrupted new tail with exit 32 on both
+  backends. Std docs had 30 verified, five expected failures and three
+  conditional examples. Formatting and diff checks passed. All-target
+  Clippy completed with existing warnings.
+* [Windows x64 comparison](../benchmarks/systems/REPORT.md#stationary-sparse-rows-at-a-public-call)
+  ran 56 counted trials per build against the all-survivors model.
+  Release C and Cranelift each emitted identical code with and without
+  the three preservation assertions. Median clean verification of the
+  unchanged example was 11.61 ms before and 11.15 ms after, with higher
+  process wall time under concurrent load.
+* Next export the moving-tail guarantee. A cell that moves needs a
+  checked copy to its new coordinate and an inverse repair on every
+  successful path. The present exclusion proof cannot establish either
+  fact for an overwritten row. Keep the method-body proofs, same-slot
+  generation cases and public refusal tests as controls.
 
 ### Public sparse removal · 2026-12-27
 

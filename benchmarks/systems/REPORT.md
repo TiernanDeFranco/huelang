@@ -35,6 +35,9 @@ median verification went from 11.61 to 11.15 ms and process wall time
 from 64.77 to 68.57 ms. The new stationary fixture alone measured
 8.41 ms verification and 44.48 ms process wall time. Load varied, so
 these numbers do not establish a performance change.
+Repeating after the suites exited gave 10.93 and 10.66 ms verification,
+44.94 and 42.85 ms wall time. The stationary fixture measured 10.72 ms
+verification and 56.91 ms wall time in that run.
 
 ## Sparse refusal at a public call
 
