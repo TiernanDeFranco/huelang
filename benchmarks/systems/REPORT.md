@@ -1,5 +1,41 @@
 # Systems benchmark evidence
 
+## Stationary sparse rows at a public call
+
+Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_RELEASE_HUE stationary`. Keep the index proof for the final read.
+The three additional checks of the sparse inverse, dense key and
+component raise the obligation count from 285 to 294. All four binaries
+exited zero. Each backend produced byte-identical release PE code with
+and without those assertions. Cranelift IR for the observer retained
+four conditional branches and no trap.
+
+| Backend | Image bytes | Code bytes |
+| --- | ---: | ---: |
+| C | 10,752 | 4,614 |
+| Cranelift | 12,800 | 7,014 |
+
+Use `grid` in place of `stationary` to run this same observer against
+the [keyed model](../../tests/fixtures/std_stress_sparse_keyed.hue).
+For four layouts and counts two through four, choose every victim and
+every different observer below the old tail. There are 56 trials
+(four times the sum of 1, 4 and 9). Check the returned component and
+every surviving mapping after each call. Failure exits 39 and a wrong
+trial count exits 40. Both backends passed with and without the extra
+assertions (340 and 331 obligations). Code matched within each pair,
+5,990 bytes for C and 9,382 for Cranelift.
+
+The previous release compiler at `51c55f1` rejected the inverse assertion
+on both the concrete and generic observers with HUE-M009. With the same
+std snapshot the new compiler proved 294 and 283 obligations respectively.
+For timed comparison use the unchanged sparse example from `51c55f1`
+and the alternating eleven-pair clean procedure below. Both compilers
+proved all 336 obligations. With regression tests running concurrently,
+median verification went from 11.61 to 11.15 ms and process wall time
+from 64.77 to 68.57 ms. The new stationary fixture alone measured
+8.41 ms verification and 44.48 ms process wall time. Load varied, so
+these numbers do not establish a performance change.
+
 ## Sparse refusal at a public call
 
 Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py

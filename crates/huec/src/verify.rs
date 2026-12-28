@@ -424,6 +424,7 @@ struct State {
     roots: Vec<Storage>,
     disjoint_entry_views: [Option<(usize, usize)>; 2],
     write_alias: Option<Box<identity::Pair>>,
+    wrote_parameter: bool,
     instances: Vec<(usize, Place)>,
     upper_bounds: Vec<Relation>,
     distinct: Vec<(Symbol, Symbol)>,
@@ -548,6 +549,7 @@ impl State {
             roots: Vec::new(),
             disjoint_entry_views: [None; 2],
             write_alias: None,
+            wrote_parameter: false,
             instances: Vec::new(),
             upper_bounds: Vec::new(),
             distinct: Vec::new(),
@@ -1759,7 +1761,7 @@ fn verify_project_body(
         && !checker.report.write_footprint.unknown
         && !checker.report.write_footprint.writes.is_empty()
     {
-        checker.report.write_footprint.only_on_some = paths.only_on_some(function);
+        paths.publish(function, &mut checker.report.write_footprint);
     }
     if let Some(frame) = checker.permission_frame
         && checker.report.diagnostics.is_empty()
@@ -5980,6 +5982,16 @@ impl Checker<'_> {
             self.check_text_call_alias(state, signature, &arguments, &writable_targets, span)?;
         }
         let text_arguments = text::is_text(&signature.ret).then(|| arguments.clone());
+        let preserved = if signature.dispatch_ready
+            && target_count == 1
+            && raw.is_none()
+            && let Some(summary) = footprint.filter(|f| !f.indexed.is_empty())
+            && let Some((0, place, _)) = &writable_targets[0]
+        {
+            option_writes::preserved(state, place, &arguments, &summary.indexed)
+        } else {
+            Vec::new()
+        };
         self.record_call_reads(state, signature, &arguments, declared.is_some(), span)?;
         let scalar_update = call_memory.and_then(|summary| summary.scalar_update);
         let update_operand = scalar_update.map(|update| arguments[update.operand].clone());
@@ -6292,6 +6304,9 @@ impl Checker<'_> {
                 places
             });
             if let Some(places) = &selected {
+                if let Some(paths) = &mut self.write_paths {
+                    paths.entry_batch = !state.wrote_parameter;
+                }
                 for (selected_place, _, index) in places {
                     self.record_write_at(
                         state,
@@ -6300,6 +6315,9 @@ impl Checker<'_> {
                         Some(signature.declaration),
                         *index,
                     )?;
+                }
+                if let Some(paths) = &mut self.write_paths {
+                    paths.entry_batch = false;
                 }
             }
             if let Some(places) = selected {
@@ -6373,6 +6391,11 @@ impl Checker<'_> {
         }
         for transfer in transfers {
             transfer.apply(state, &mut value, span);
+        }
+        for sample in preserved {
+            if state.reads.len() < 64 && !state.reads.contains(&sample) {
+                state.reads.push(sample);
+            }
         }
         option_writes::defer(state, &mut value, on_absence, span);
         if self.verified_callees.get(id) == Some(&true) {
@@ -9133,6 +9156,7 @@ mod tests {
                 unknown: true,
                 writes: vec![],
                 only_on_some: false,
+                indexed: Vec::new(),
             })),
         ] {
             signatures[1].call_write_footprint = footprint;

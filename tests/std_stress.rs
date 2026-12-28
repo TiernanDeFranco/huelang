@@ -359,7 +359,31 @@ fn native_std_stress_matrix() {
         ],
     );
 
+    let stationary = include_str!("fixtures/std_stress_sparse_stationary.hue");
+    let changed = stationary.replace("store.insert(middle, 220)", "store.insert(middle, 221)");
+    assert_ne!(stationary, changed);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("stationary", stationary, ops, 0),
+            ("wrong-stationary-value", &changed, ops, 37),
+        ],
+    );
+
     let keyed = include_str!("fixtures/std_stress_sparse_keyed.hue");
+    // The helper's new last row was below the original tail. Exercise
+    // the independent runtime oracle without importing observer facts.
+    let overwrite_new_tail = ops.replace(
+        "self.remove_at(index)",
+        "let taken = self.remove_at(index);
+        if (*self).components.len > 0 {
+            (*self).components.data[(*self).components.len - 1] = taken;
+        };
+        taken",
+    );
+    assert_ne!(overwrite_new_tail, ops);
     // Restore the weaker guard. This still meets remove_at's requirements
     // but accepts a tail sharing a third key's slot.
     let stale_tail = ops.replace(
@@ -385,6 +409,7 @@ fn native_std_stress_matrix() {
         "ops",
         [
             ("by-key", keyed, ops, 0),
+            ("overwrite-new-tail", keyed, &overwrite_new_tail, 32),
             ("collision", keyed, &stale_tail, 31),
             ("wrong-component", &clobbered, ops, 32),
             ("stale-write", &stale_write, ops, 32),

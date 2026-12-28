@@ -49,7 +49,11 @@ an absolute std directory only when intentionally selecting a snapshot.
    same slot and recheck the live occupant before the next mutation.
    Run `cargo test --locked --test inline_prefix_cache refusal` for
    public calls. Keep the field set fixed when adding a refusal write.
-   Check exits 31, 32 and 33 in std stress.
+   Run the same suite with `stationary_key` for success. Test a second
+   write at the **new** tail and a weakened inverse guard with unchanged
+   field effects. Check exits 31, 32, 33 and 37 in std stress.
+   Run `python -B benchmarks/systems/sparse_refusal.py HUE grid` on a
+   staged Windows release to compare code and run all 56 survivor cases.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

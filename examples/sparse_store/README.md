@@ -75,3 +75,16 @@ live key, its inverse and its component. It exercises a stale generation,
 an out-of-range request and a successful tail move. The wrong initial
 component control exits 33. Run `cargo test --locked --test inline_prefix_cache refusal`
 for the matching cache and alias regressions.
+
+The [stationary observer](../../tests/fixtures/std_stress_sparse_stationary.hue)
+checks the public success path. With three rows it removes the first
+and reads the middle, then removes the last and reads the remaining row.
+It proves the inverse, full key and component for any live non-tail row
+with a different slot. The wrong component control exits 37.
+Run `cargo test --locked --test inline_prefix_cache stationary_key` to
+exercise the tail guard, each delegated write limit and alias invalidation.
+The [generic proof](../../tests/fixtures/sparse_stationary_generic.hue)
+also checks the component's origin for any Copy payload. Changing that
+origin to the entry tail or overwriting the survivor with the removed
+value must fail. The keyed runtime model detects a write to the **new**
+last component with exit 32.

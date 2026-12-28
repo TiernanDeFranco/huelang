@@ -103,6 +103,24 @@ Compaction discards guards with dead identities. Retain up to 32 additional
 relations between visible caller symbols per outcome of a writable call.
 These limits can lose proofs. They cannot grant access to a cell.
 
+For [stationary observers](CONTRACTS.md#observing-a-stationary-key-after-success),
+`WriteFootprint.indexed` lists necessary conditions on the entry state
+for writes to nested columns of the first mutable record argument.
+Collect the complete set of projected writes of the first delegated
+update on each path **before** havoc. Scalar metadata still takes the
+normal write path. Describe the index itself, or a sampled integer or
+integer field at that same index in another column, by equality to an
+immutable argument field or the checked predecessor of a prefix length.
+Merge all possible write cases across paths. If any array effect lacks
+such evidence, discard the refinement. Direct stores, alias translation,
+a second writing call on one path or exceeding 64 cases also disable it.
+
+Callers use only evaluated arguments and active entry samples of the same
+backing. Keep an observed cell across the ordinary call effects only if
+each possible case for that column is contradicted at its coordinate.
+No conclusion follows from a different symbol alone. Cache comparison
+includes the indexed effects even when the coarser field paths match.
+
 For [key removal](CONTRACTS.md#preserving-a-key-across-removal), unequal
 current values in one nested column imply different coordinates.
 Compare flat integer keys when a successful lookup activates its sample.

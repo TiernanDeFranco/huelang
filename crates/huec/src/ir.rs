@@ -1132,6 +1132,24 @@ pub struct WriteFootprint {
     /// No parameter write can reach a return other than Some.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_on_some: bool,
+    /// Necessary entry conditions for each possible nested array write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) indexed: Vec<IndexedWrite>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub(crate) struct IndexedWrite {
+    pub target: [usize; 2],
+    // None denotes the written coordinate itself. Otherwise test a value
+    // in a parallel column at that same coordinate.
+    pub observed: Option<([usize; 2], Option<usize>)>,
+    pub expected: EntryNumber,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub(crate) enum EntryNumber {
+    ArgumentField(usize, usize),
+    Predecessor([usize; 2]),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -1261,6 +1279,40 @@ impl ReadFootprint {
     }
 }
 
+impl IndexedWrite {
+    pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        let path = |fields: [usize; 2]| {
+            WritePath {
+                parameter: 0,
+                projections: fields.to_vec(),
+            }
+            .type_in(&signature.params)
+        };
+        if !matches!(path(self.target), Some(Type::Inline(..))) {
+            return false;
+        }
+        if let Some((column, field)) = self.observed {
+            let Some(Type::Inline(element, _)) = path(column) else {
+                return false;
+            };
+            match (element.as_ref(), field) {
+                (Type::Record(record), Some(i))
+                    if record.fields.get(i).is_some_and(|f| f.ty == Type::USIZE) => {}
+                (ty, None) if *ty == Type::USIZE => {}
+                _ => return false,
+            }
+        }
+        match self.expected {
+            EntryNumber::ArgumentField(p, i) => signature.params.get(p).is_some_and(|param| {
+                !param.mutable
+                    && matches!(&param.ty, Type::Record(record)
+                    if record.fields.get(i).is_some_and(|f| f.ty == Type::USIZE))
+            }),
+            EntryNumber::Predecessor(fields) => path(fields) == Some(&Type::USIZE),
+        }
+    }
+}
+
 impl WriteFootprint {
     pub(crate) const MAX_WRITES: usize = 64;
 
@@ -1269,6 +1321,13 @@ impl WriteFootprint {
     }
 
     pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        if !self.indexed.is_empty()
+            && (!self.only_on_some
+                || self.indexed.len() > Self::MAX_WRITES
+                || !self.indexed.iter().all(|w| w.valid_for(signature)))
+        {
+            return false;
+        }
         if self.only_on_some
             && (self.unknown || self.writes.is_empty() || !matches!(signature.ret, Type::Option(_)))
         {

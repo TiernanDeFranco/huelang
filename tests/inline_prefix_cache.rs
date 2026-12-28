@@ -1089,6 +1089,172 @@ fn refusal_samples_require_matching_outcome_and_no_intervening_write() {
     }
 }
 
+const STATIONARY: &str = include_str!("fixtures/std_stress_sparse_stationary.hue");
+
+#[test]
+fn stationary_key_needs_every_delegated_write_limit_and_the_inverse_guard() {
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    let f = refusal_fixture();
+    f.write("main.hue", STATIONARY);
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    // Keep the caller, public signature and wide field effects unchanged.
+    // The helper still verifies after weakening any one of its limits.
+    for (from, to) in [
+        (
+            "if (*self).sparse.data[moved.slot] != last { return None; }",
+            "if moved.slot == key.slot { return None; }",
+        ),
+        ("WritesOnly((*self).entities.data, index),", ""),
+        ("WritesOnly((*self).components.data, index),", ""),
+        (
+            "WritesOnly((*self).sparse.data, old((*self).entities.data[index].slot),\n                         old((*self).entities.data[(*self).entities.len - 1].slot)),",
+            "",
+        ),
+        (
+            "self.remove_at(index)",
+            "; (*self).components.data[0] = (*self).components.data[index]; self.remove_at(index)",
+        ),
+    ] {
+        f.write("ops.hue", &ops);
+        let good = f.verify(STRICT);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        let warm = f.verify(STRICT);
+        equivalent(&warm, &good);
+        assert_eq!(
+            cache_decision(&warm, "pkg::main::observe"),
+            "persistent_hit"
+        );
+        assert_eq!(cache_decision(&warm, REMOVE), "persistent_hit");
+        let changed = ops.replace(from, &format!("{to:width$}", width = from.len()));
+        assert_ne!(changed, ops);
+        f.write("ops.hue", &changed);
+        let bad = rejected_observation(&f, "sparse.data[keep.slot] == watch");
+        assert_eq!(verification_status(&bad, REMOVE), "VERIFIED", "{from}");
+        let footprint = |r: &Value| {
+            r["verification"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["function"] == REMOVE)
+                .unwrap()["write_footprint"]
+                .clone()
+        };
+        assert_eq!(footprint(&bad)["writes"], footprint(&good)["writes"]);
+        assert_eq!(footprint(&bad)["only_on_some"], true);
+        assert!(
+            footprint(&good)["indexed"]
+                .as_array()
+                .is_some_and(|w| !w.is_empty())
+        );
+        assert!(footprint(&bad).get("indexed").is_none());
+    }
+}
+
+#[test]
+fn stationary_key_preserves_a_generic_copy_without_comparing_payloads() {
+    let f = refusal_fixture();
+    let source = include_str!("fixtures/sparse_stationary_generic.hue");
+    f.write("main.hue", source);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    equivalent(&cold, &f.verify(STRICT_CLEAN));
+    for changed in [
+        source.replace(
+            "old((*p).components.data[watch])",
+            "old((*p).components.data[(*p).components.len - 1])",
+        ),
+        source.replace(
+            "    removed",
+            "    (*p).components.data[watch] = removed.inner();\n    removed",
+        ),
+    ] {
+        assert_ne!(changed, source);
+        f.write("main.hue", &changed);
+        rejected_observation(&f, "CopiedFrom((*p).components.data[watch]");
+    }
+}
+
+#[test]
+fn stationary_key_cannot_use_a_post_removal_index_as_an_entry_coordinate() {
+    let f = refusal_fixture();
+    // Isolate the component assertion. The second call overwrites the
+    // new last component, which can be the observer's original row.
+    let source = STATIONARY
+        .replace("#assert[(*p).sparse.data[keep.slot] == watch];", "")
+        .replace("#assert[(*p).entities.data[watch] == keep];", "");
+    f.write("main.hue", &source);
+    let ops = include_str!("../examples/sparse_store/ops.hue").to_owned()
+        + r#"
+fn overwrite<T: Copy>(data: &mut [T], index: usize, value: T)
+    req: [index < data.len()]
+    ens: [WritesOnly(data, index)]
+{
+    data[index] = value;
+}
+"#;
+    f.write("ops.hue", &ops);
+    assert_eq!(f.verify(STRICT)["status"], "VERIFIED");
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    let changed = ops.replace(
+        "self.remove_at(index)",
+        r#"let taken = self.remove_at(index);
+        if (*self).components.len > 0 {
+            let tail = (*self).components.len - 1;
+            overwrite((*self).components.data[0..(*self).components.len], tail, taken);
+        };
+        taken"#,
+    );
+    f.write("ops.hue", &changed);
+    let bad = rejected_observation(&f, "components.data[watch] == previous");
+    assert_eq!(
+        verification_status(&bad, "pkg::ops::impl(pkg::model::Store<T>)::remove"),
+        "VERIFIED"
+    );
+}
+
+#[test]
+fn stationary_key_requires_separation_and_current_observations() {
+    let f = refusal_fixture();
+    f.write("main.hue", STATIONARY);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    equivalent(&cold, &f.verify(STRICT_CLEAN));
+    let before = |stmt: &str| STATIONARY.replace("let removed =", &format!("{stmt} let removed ="));
+    for (source, assertion) in [
+        (
+            STATIONARY.replace("if watch >= last { return None; };", ""),
+            "watch < (*p).entities.len",
+        ),
+        (
+            STATIONARY.replace("if keep.slot == key.slot { return None; }", ""),
+            "sparse.data[keep.slot] == watch",
+        ),
+        (
+            before("(*p).sparse.data[keep.slot] = 4;"),
+            "sparse.data[keep.slot] == watch",
+        ),
+        (
+            before("let q = p; (*q).components.data[watch] = 77;"),
+            "components.data[watch] == previous",
+        ),
+        (
+            before("(*p).entities.data[watch] = key;"),
+            "entities.data[watch] == keep",
+        ),
+    ] {
+        assert_ne!(source, STATIONARY);
+        f.write("main.hue", &source);
+        rejected_observation(&f, assertion);
+    }
+}
+
 #[test]
 fn removing_a_dynamic_write_limit_or_repair_invalidates_the_warm_observer() {
     let fixture = Fixture::new();

@@ -376,6 +376,33 @@ the old sparse entry. These proof inputs exist only in the test.
 The public method takes no observer arguments and its normal summary
 does not export a universally quantified map invariant.
 
+### Observing a stationary key after success
+
+The [stationary caller](../tests/fixtures/std_stress_sparse_stationary.hue)
+uses the unmodified public method. Start with a successful lookup of
+`keep`. Prove that its slot differs from the request and its row is
+strictly below the entry tail. On success the caller proves the original
+row remains live, the inverse still selects it and its full generational
+key and component are unchanged. No second lookup of the victim is needed.
+
+The [generic caller](../tests/fixtures/sparse_stationary_generic.hue)
+starts with the same association in its requirements. It uses
+`CopiedFrom` to prove the exact entry component survives either result
+for `T: Copy`, without comparing two values of `T`. The proof harness
+names an observer. The public method signature is unchanged.
+
+The argument uses two different observations. A dense write targets a
+row whose entry key has the requested slot, or the old last row. Neither
+can be the observed row. A sparse write targets the requested slot or
+a slot whose old inverse equals the old last row. The observed inverse
+points strictly below it. The tail inverse check inside `remove` is
+essential. Comparing only the moving and removed slots leaves a third
+live slot vulnerable to a stale tail.
+
+This reasoning only preserves cells with evidence excluding every
+possible write. A moving key needs a separate proof about the **new**
+coordinate. The public caller still cannot import that relocation.
+
 ### Observing a refused update
 
 The [public caller](../tests/fixtures/std_stress_sparse_refusal.hue)
@@ -383,7 +410,7 @@ looks up any live key and saves its component before calling
 `p.remove(key)`. If the result is `None`, it proves that both lengths
 are unchanged and reads the same inverse, dense key and component.
 The observed key may even occupy the requested slot. On success the
-caller proves that both lengths decreased. A successful removal can
+caller proves that both lengths decreased. Without separation a removal can
 move the tail, so the old row cannot be reused in general.
 
 Two independent facts support this proof. The checked postconditions

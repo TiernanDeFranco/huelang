@@ -45,7 +45,8 @@ impl Checker<'_> {
         }
         self.check_place_permission(state, &written, true, span, callee)?;
         if let Some(paths) = &mut self.write_paths {
-            paths.record_write();
+            paths.record_write(state, place, index, self.locals);
+            state.wrote_parameter = true;
         }
         let footprint = &mut self.report.write_footprint;
         if !footprint.unknown && !footprint.writes.iter().any(|prior| prior.covers(&written)) {

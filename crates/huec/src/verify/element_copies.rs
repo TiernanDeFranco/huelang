@@ -154,7 +154,7 @@ impl Checker<'_> {
 }
 
 impl ReadIndex {
-    fn coordinate(&self) -> Number {
+    pub(super) fn coordinate(&self) -> Number {
         match &self.position {
             ReadPosition::Exact(n) => Number::exact(*n),
             ReadPosition::Symbol(s) => Number {
