@@ -2,6 +2,7 @@ use std::{
     env, fs,
     path::PathBuf,
     process::{Command, Output, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
     time::UNIX_EPOCH,
 };
 
@@ -12,8 +13,13 @@ struct Project(PathBuf);
 
 impl Project {
     fn new(source: &str) -> Self {
-        let stamp = UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let dir = env::temp_dir().join(format!("hue-bundle-{}-{stamp}", std::process::id()));
+        Self::at_stamp(source, UNIX_EPOCH.elapsed().unwrap().as_nanos())
+    }
+
+    fn at_stamp(source: &str, stamp: u128) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!("hue-bundle-{}-{stamp}-{id}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("hue.toml"), MANIFEST).unwrap();
         fs::write(dir.join("main.hue"), source).unwrap();
@@ -58,6 +64,16 @@ fn diagnostic(out: &Output) -> String {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     )
+}
+
+#[test]
+fn projects_created_in_one_clock_tick_are_isolated() {
+    let stamp = UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let a = Project::at_stamp("first", stamp);
+    let b = Project::at_stamp("second", stamp);
+    assert_ne!(a.0, b.0);
+    drop(a);
+    assert_eq!(fs::read_to_string(b.0.join("main.hue")).unwrap(), "second");
 }
 
 #[test]
