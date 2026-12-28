@@ -27,6 +27,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Sparse insertion | `be6db97` | [Keep a live row](CONTRACTS.md#preserving-a-live-row-across-insertion) across successful and refused insertion at a different slot. |
 | B · Occupied slots | `f6eb962` | [Any insertion request](CONTRACTS.md#rejecting-an-occupied-insertion) preserves a live key and component at its original row. |
 | B · Generation reuse | `b118bf6` | [Checked generation successor](CONTRACTS.md#guarded-integer-postconditions), exhaustion and stale-handle checks across 256 schedules. |
+| B · Optional arithmetic | `6290c76` | [Present results](CONTRACTS.md#exact-arithmetic-in-a-present-option) prove exact generation increments at the caller. |
 | H Â· Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C Â· Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C Â· Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -52,6 +53,33 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Exact arithmetic through optional results - 2026-12-27
+
+Local revision `6290c76`.
+
+* Carry a checked payload equality through copies of an option. Activate
+  it only on presence using the original argument values. Reject absent,
+  unrelated and stale evidence. Two dynamic operands still need a separate
+  range proof. No change to the [unrelated-key theorem](CONTRACTS.md#preserving-any-unrelated-live-association).
+* Strict clean audits proved 350 sparse example, 24 generation boundary
+  and 319 reuse obligations, with zero conditional sites, unchecked sites
+  or terminating checks. Whole std remains conditional with 1,081 proved
+  obligations, 108 conditional sites, zero unchecked and zero terminating
+  checks. No new trust. Editing the helper from +1 to +2 invalidated both
+  affected proofs and retained one unrelated hit. Clean verification
+  agreed on rejection.
+* Windows x64 C and Cranelift passed dev and release boundary and reuse
+  runs. Faults exited 81 and 83. Release code bytes matched after erasing
+  both assertions. [Matched measurements](../benchmarks/systems/REPORT.md#exact-optional-arithmetic-at-the-caller)
+  gave 6.20 vs 6.21 ms median verification. Freestanding linked at 348
+  bytes. QEMU unavailable for execution.
+* Full suite passed 1,100 with 114 ignored. Focused run including ignored
+  cases passed 137. Formatting and diff checks passed. All-target Clippy
+  completed with existing warnings.
+* Next, tie advancement to a caller-owned slot counter and reject stale
+  requests without changing the table. The current arithmetic proof
+  cannot establish which store issued a key or prevent caller replay.
 
 ### Checked sparse generation successor - 2026-12-27
 
