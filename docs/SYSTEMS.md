@@ -46,6 +46,40 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Shared std proof coordinates · 2026-12-27
+
+Local revision `9d34232`.
+
+* [Package-relative proof keys](BUILD_CACHE.md) let two processes share
+  independently verified std functions when the application changes the
+  file and function numbers. The existing proof snapshot, integrity check,
+  budget and writer lock apply. Current call requirements, effects and
+  audit policy still apply. No new trust, unchecked sites or runtime checks
+  in Hue programs.
+* [Regression tests](../tests/shared_cache.rs) compare complete clean and
+  warm diagnostics, verification and audit reports. A new caller with an
+  invalid index fails even with all nine array proofs reused. Switching to
+  freestanding or changing allocation settings loses all nine hits. Editing
+  one digit in an installed leaf requirement invalidates its wrapper.
+  Introducing one test-only trust premise leaves all three reachable
+  functions conditional on both runs, with zero std hits. Denial rejects it.
+* The key covers the ordered loaded std package. An import changing that
+  closure can cost every package hit. The compiler still resolves imports,
+  checks types, normalizes copies of supported bodies, checks live callee
+  summaries and verifies the application. Unsupported shapes use ordinary
+  project fingerprints. This does not persist the in-memory std session.
+* Full Windows x64 suite passed 1,069 with 114 ignored. The overlapping
+  focused run passed 53 including C and Cranelift native stress and storage
+  controls. The expanded target and trust cases passed separately and in
+  the full run. Formatting and diff checks passed. All-target Clippy
+  completed with existing warnings. No new execution evidence on other hosts.
+* [Eleven release pairs](../benchmarks/systems/REPORT.md#shared-std-proof-coordinates)
+  reused 9/9 and 21/21 std proofs across different callers. The mixed
+  application's verification median went from 1.73 to 0.32 ms and wall
+  from 25.05 to 24.60 ms. Its cold wall median rose from 28.46 to
+  29.48 ms. Next measure the cost of shared snapshot publication and
+  unchanged reads before broadening the package key.
+
 ### Pattern expansion and sparse observer replay · 2026-12-27
 
 Local revision `1394017`.
@@ -53,7 +87,7 @@ Local revision `1394017`.
 * One-shot checks can reuse [pattern expansion text and origins](BUILD_CACHE.md)
   at 128 or more sites. The current resolver recompiles declarations,
   checks each invocation and parses the resulting expression. Portable
-  std summaries remain session-local. No new Hue trust sites, unchecked
+  std summaries were session-local here. No new Hue trust sites, unchecked
   operations or runtime checks. Keep the cache directory private.
 * [Cross-process tests](../tests/shared_cache.rs) compare clean and warm
   reports after relocation, corrupt output, capture edits and declaration
@@ -839,8 +873,8 @@ portable package. Keep compiler and std sources together.
 8. Measure persistent frontend reuse separately from proof and native hits.
    Start with large modules, verify span and target identity on relocation,
    and charge serialization and I/O to the benchmark. Recheck imports,
-   policy and current proof obligations. Measure portable std reuse on
-   independent callers and additional native backends separately.
+   policy and current proof obligations. Measure changes in std import
+   closure, proof snapshot costs and additional native backends separately.
 
 For each step, publish the tested revision, commands, scope, trust sites,
 counterexamples and unresolved work here or in a linked evidence note.
