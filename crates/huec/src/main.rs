@@ -131,7 +131,18 @@ fn run() -> Result<bool, String> {
         return Ok(true);
     }
     if command == "--version" {
-        println!("hue {}", env!("CARGO_PKG_VERSION"));
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--json")) {
+            println!(
+                "{}",
+                json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "compiler_build": env!("HUE_PROOF_BUILD"),
+                    "std_sha256": env!("HUE_STD_SHA256"),
+                })
+            );
+        } else {
+            println!("hue {}", env!("CARGO_PKG_VERSION"));
+        }
         return Ok(true);
     }
     if command == "bindgen" {

@@ -1455,7 +1455,7 @@ pub fn conventional_entry(
 
 fn standard_entry() -> Result<PathBuf, String> {
     if let Some(root) = crate::installation::portable_root() {
-        let entry = root.join("std/src/lib.hue");
+        let entry = crate::installation::portable_std(&root)?;
         return if entry.is_file() {
             Ok(entry)
         } else {

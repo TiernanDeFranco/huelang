@@ -10,6 +10,29 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::{Builder, TempDir};
+#[path = "../../crates/huec/std_bundle.rs"]
+pub mod std_bundle;
+
+/// Check the extracted payload before publishing an installer or running
+/// smoke tests. Never interpret a manifest string as an arbitrary path.
+pub fn checked_std_dir(payload: &Path) -> Result<PathBuf> {
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(payload.join("hue-portable.json"))?)?;
+    let digest = manifest["std_sha256"]
+        .as_str()
+        .ok_or("missing std digest")?;
+    if manifest["format"] != 2
+        || digest.len() != 64
+        || !digest.bytes().all(|c| c.is_ascii_hexdigit())
+    {
+        return Err("Invalid versioned Hue package".into());
+    }
+    let dir = payload.join("std").join(digest).join("src");
+    if std_bundle::snapshot(&dir)?.0 != digest {
+        return Err("Bundled std contents differ from the package manifest".into());
+    }
+    Ok(dir)
+}
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub fn root() -> PathBuf {

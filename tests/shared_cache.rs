@@ -1,4 +1,6 @@
 use serde_json::Value;
+#[path = "../crates/huec/std_bundle.rs"]
+mod std_bundle;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -78,6 +80,70 @@ fn equivalent(actual: &Value, clean: &Value) {
     for key in ["ok", "status", "diagnostics", "verification", "audit"] {
         assert_eq!(actual[key], clean[key], "{key}");
     }
+}
+
+#[test]
+fn installed_std_upgrade_cannot_reuse_a_different_snapshot_or_legacy_tree() {
+    let f = Fixture::new();
+    let install = f.0.join("install");
+    let legacy = install.join("std/src");
+    fs::create_dir_all(&legacy).unwrap();
+    let cli = install.join(format!("hue{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_hue"), &cli).unwrap();
+    let identity = Command::new(&cli)
+        .args(["--version", "--json"])
+        .output()
+        .unwrap();
+    let mut manifest: Value = serde_json::from_slice(&identity.stdout).unwrap();
+    manifest["format"] = 2.into();
+    let (id, files) =
+        std_bundle::snapshot(&Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src")).unwrap();
+    assert_eq!(manifest["std_sha256"], id);
+    let dir = install.join("std").join(&id).join("src");
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let marker = install.join("hue-portable.json");
+    let select = |meta: &Value| fs::write(&marker, meta.to_string()).unwrap();
+    select(&manifest);
+    let source = "use std::collections::sparse::Key; fn main() -> i32 { let k = Key { slot: 0, generation: 7 }; i32(k.generation) }";
+    f.write("a", "main.hue", source);
+    let check = || f.run(&cli, "a", &["verify", "main.hue", "--cache-explain"], true);
+    let reject =
+        |msg: &str| {
+            let report = check();
+            assert_eq!(report["ok"], false, "{report:#}");
+            assert!(
+                report["diagnostics"].as_array().unwrap().iter().any(
+                    |d| d["code"] == "HUE-R011" && d["message"].as_str().unwrap().contains(msg)
+                ),
+                "{report:#}"
+            );
+        };
+    assert_eq!(check()["status"], "VERIFIED");
+    assert_eq!(decision(&check(), "pkg::main::main"), "persistent_hit");
+    for field in ["version", "compiler_build", "std_sha256", "format"] {
+        let mut wrong = manifest.clone();
+        wrong[field] = "stale".into();
+        select(&wrong);
+        reject("does not match");
+    }
+    select(&manifest);
+    fs::rename(&dir, legacy.join("old")).unwrap();
+    fs::copy(legacy.join("old/lib.hue"), legacy.join("lib.hue")).unwrap();
+    reject("bundled standard library is missing");
+    fs::rename(legacy.join("old"), &dir).unwrap();
+    assert_eq!(check()["status"], "VERIFIED");
+    // A matching manifest never substitutes for checking the actual inputs.
+    fs::write(
+        dir.join("collections/sparse.hue"),
+        "pub struct Key { pub slot: usize }",
+    )
+    .unwrap();
+    assert_ne!(std_bundle::snapshot(&dir).unwrap().0, id);
+    assert_eq!(check()["ok"], false);
 }
 
 #[test]

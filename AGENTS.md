@@ -76,6 +76,11 @@ For [installed cache](docs/BUILD_CACHE.md) tests, isolate the child process
 profile and run `cargo test --locked --test shared_cache -- --include-ignored`.
 Compare two projects, a clean build and an edit. Keep installed std separate
 from disposable objects and proof snapshots.
+For format 2 packages keep the compiler, manifest and versioned std
+from one build. Compare `hue --version --json` with `hue-portable.json`.
+Run the [portable smoke test](docs/PORTABLE_WINDOWS.md#produce-a-release)
+and the `shared_cache` upgrade test with a warm cache. Check that an
+old std tree cannot satisfy a missing current entry.
 For std storage, generics and native boundaries, run
 `cargo test --locked --test std_stress -- --include-ignored --nocapture`.
 See [workloads and fault injection](docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests).

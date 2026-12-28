@@ -12,6 +12,31 @@ pub(crate) fn portable_root() -> Option<PathBuf> {
         .then(|| directory.to_owned())
 }
 
+/// Only the compiler's own content ID can select a versioned directory.
+/// Keep legacy distributions usable without searching them on a v2 failure.
+pub(crate) fn portable_std(root: &std::path::Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(root.join("hue-portable.json"))
+        .map_err(|e| format!("cannot read bundled standard library manifest: {e}"))?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid bundled standard library manifest: {e}"))?;
+    let legacy = manifest == serde_json::json!({}) || manifest["format"] == 1;
+    let dir = if legacy
+        && manifest.get("std_sha256").is_none()
+        && manifest.get("compiler_build").is_none()
+    {
+        root.join("std")
+    } else if manifest["format"] == 2
+        && manifest["version"] == env!("CARGO_PKG_VERSION")
+        && manifest["compiler_build"] == env!("HUE_PROOF_BUILD")
+        && manifest["std_sha256"] == env!("HUE_STD_SHA256")
+    {
+        root.join("std").join(env!("HUE_STD_SHA256"))
+    } else {
+        return Err("Hue's bundled standard library manifest does not match this compiler. Reinstall the complete package.".into());
+    };
+    Ok(dir.join("src/lib.hue"))
+}
+
 /// The installed std search order is shared by the resolver and CLI.
 /// A development binary using source-tree std keeps local caching.
 pub(crate) fn installed_std() -> Option<PathBuf> {

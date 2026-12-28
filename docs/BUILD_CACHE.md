@@ -12,7 +12,11 @@ No shell setup is needed. The first eligible operation creates the cache.
 
 Hue identifies an installation by its portable manifest or by
 `std/src/lib.hue` beside the compiler or under its parent directory.
-A portable package still requires its own bundled std. The cache is
+A [format 2 package](PORTABLE_WINDOWS.md#checking-an-upgrade) resolves
+its bundled std under the content ID embedded in the compiler. The
+compiler build fingerprint includes that ID, so rebuilding with a
+different bundled library invalidates the previous proof identity.
+The cache is
 disposable and separate from those resources. Relative profile paths
 are ignored. Without an absolute base directory or when running a
 source-tree compiler without installed resources, package-local defaults

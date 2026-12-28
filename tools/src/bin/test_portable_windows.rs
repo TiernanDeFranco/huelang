@@ -236,10 +236,8 @@ fn main() -> i32 {
             return Err("Portable bindgen did not produce the expected FFI declaration".into());
         }
         println!("bindgen: parsed a header with bundled platform headers");
-        fs::rename(
-            self.install.join("std/src/lib.hue"),
-            self.install.join("std/src/lib.test-missing"),
-        )?;
+        let std_dir = checked_std_dir(&self.install)?;
+        fs::rename(std_dir.join("lib.hue"), std_dir.join("lib.test-missing"))?;
         let failed =
             decode(&self.hue(&["check".as_ref(), main.as_os_str(), "--json".as_ref()], 1)?)?;
         if !diagnostic(&failed, "", "bundled standard library is missing") {

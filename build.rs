@@ -1,4 +1,6 @@
 use sha2::{Digest, Sha256};
+#[path = "crates/huec/std_bundle.rs"]
+mod std_bundle;
 use std::{env, fs, path::Path, process::Command};
 
 fn hash_path(path: &Path, hash: &mut Sha256) {
@@ -23,6 +25,11 @@ fn hash_path(path: &Path, hash: &mut Sha256) {
 
 fn main() {
     let mut hash = Sha256::new();
+    println!("cargo:rerun-if-changed=std/src");
+    println!("cargo:rerun-if-changed=crates/huec/std_bundle.rs");
+    let (stdlib, _) = std_bundle::snapshot(Path::new("std/src")).expect("read bundled std");
+    println!("cargo:rustc-env=HUE_STD_SHA256={stdlib}");
+    hash.update(stdlib.as_bytes());
     for input in ["crates/huec/src", "Cargo.toml", "Cargo.lock", "build.rs"] {
         println!("cargo:rerun-if-changed={input}");
         hash_path(Path::new(input), &mut hash);

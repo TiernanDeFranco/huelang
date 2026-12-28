@@ -44,6 +44,38 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Versioned Windows std · 2026-12-27
+
+* [Format 2](PORTABLE_WINDOWS.md#checking-an-upgrade) binds the
+  compiler version, build identity and std digest. The package writer
+  stores one snapshot under its content ID. The resolver selects that
+  directory on demand and refuses stale metadata. Legacy format 1 uses
+  its original layout. Installed content stays separate from cache data.
+* [Upgrade regressions](../tests/shared_cache.rs) first warm the proof
+  cache. Changing any identity, hiding the selected version with an older
+  entry still present, or changing the imported key type must prevent a
+  stale success. Restoring the snapshot restores verification. The
+  installer payload test also rejects changes to nested Hue sources,
+  native C, the entry module and malformed directory IDs.
+* The Windows x64 full suite passed 1,054 with 113 ignored. Six
+  overlapping opt-in suites passed 76 tests, including
+  both native backends, cache replay, trust policy and sparse removal.
+  The previous and format 2 development compilers shared a fresh user
+  profile. Each independently missed 12 proofs on its first sparse-store
+  verification and reused all 12 on its next run. All four reports
+  proved 331 obligations with both deny flags. Formatting passed.
+  Clippy completed with existing warnings.
+  The separate installer input test passed. The host has no Inno Setup
+  compiler, so Setup, reinstall and uninstall remain untested here.
+* Built the 82,568,390-byte Windows x64 ZIP using the pinned LLVM
+  archive. SHA-256 `786e81275b27a2d566297b9f99746294b00af1c75806cc3cc6ad94895f0da10a`.
+  Offline smoke passed for the quick start, locked packages, asset I/O,
+  compression, callbacks, exports, Windows DLLs, both profiles, linker
+  replacement and failure handling, bindgen and missing std. The release
+  and development builds shared a std digest but missed each other's
+  proofs. Substituting the development manifest into the extracted
+  release failed at import. Restoring it recovered 12 warm hits.
+
 ### Automatic installed cache · 2026-12-27
 
 * Extended `b310c10` with [per-user defaults](BUILD_CACHE.md) for installed
@@ -571,8 +603,8 @@ premises and failing checks live in regression fixtures.
 
 ### Remaining work
 
-* **Installation and cache follow-up** — Test installer upgrades with
-  versioned std and toolchain changes. Measure persistent frontend and
+* **Installation and cache follow-up** — Exercise the versioned package
+  through Inno Setup and test toolchain changes. Measure persistent frontend and
   additional object caches separately. Run the platform tests on Linux
   and macOS hosts.
 
