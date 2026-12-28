@@ -1,11 +1,25 @@
-use std::{env, fs, path::PathBuf, process::Command, time::SystemTime};
+use std::{
+    env, fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::SystemTime,
+};
 
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let directory = env::temp_dir().join(format!("hue-byte-io-{}-{now}", std::process::id()));
+        Self::at(SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos())
+    }
+
+    fn at(now: u128) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let directory = env::temp_dir().join(format!(
+            "hue-byte-io-{}-{now}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir(&directory).unwrap();
         Self(directory)
     }
@@ -15,6 +29,16 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn byte_io_fixtures_are_independent_in_one_clock_tick() {
+    let tick = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let first = Fixture::at(tick);
+    let second = Fixture::at(tick);
+    assert_ne!(first.0, second.0);
+    drop(first);
+    assert!(second.0.is_dir());
 }
 
 const VIEW: &str = r#"
