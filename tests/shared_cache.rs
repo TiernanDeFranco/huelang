@@ -201,6 +201,22 @@ fn installed_compiler_discovers_a_private_cache_across_projects() {
     let edited = verify("b", &[]);
     assert_ne!(decision(&edited, "pkg::main::main"), "persistent_hit");
     equivalent(&edited, &changed);
+    assert!(!cache.join("syntax-v1").exists());
+    for project in ["a", "b"] {
+        f.write(
+            project,
+            "main.hue",
+            &format!("{}fn main() -> i32 {{ 7 }}", " ".repeat(132000)),
+        );
+    }
+    verify("a", &["--proof-cache", "private.json"]);
+    verify("b", &["--clean"]);
+    assert!(!cache.join("syntax-v1").exists());
+    let parsed = verify("a", &["--timings"]);
+    let reused = verify("b", &["--timings"]);
+    assert_eq!(parsed["timings"][0]["persistent_parse_hits"], 0);
+    assert_eq!(reused["timings"][0]["persistent_parse_hits"], 1);
+    equivalent(&reused, &verify("b", &["--clean"]));
     assert_eq!(fs::read_dir(&install).unwrap().count(), 2);
 }
 
@@ -241,6 +257,148 @@ fn shared_proofs_reuse_relocated_sources_and_keep_edited_variants() {
         "persistent_hit"
     );
     equivalent(&corrupt, &f.verify("a", &["--clean"], false));
+}
+
+#[test]
+fn persistent_syntax_rebinds_imports_and_rechecks_policy_and_source() {
+    let f = Fixture::new();
+    let source = format!(
+        "{}\nuse helper::Meter; fn main() {{ let m = Meter {{used: 2, total: 2}}; }}",
+        "// padding\n".repeat(12500)
+    );
+    let helper =
+        "#invariant[used <= total]\npub struct Meter { pub used: usize, pub total: usize }";
+    for project in ["a", "b"] {
+        f.write(project, "main.hue", &source);
+        f.write(project, "helper.hue", helper);
+    }
+    let check = |project, hits, flags: &[&str]| {
+        let mut args = vec!["--timings"];
+        args.extend_from_slice(flags);
+        let report = f.verify(project, &args, true);
+        assert_eq!(
+            report["timings"][0]["persistent_parse_hits"], hits,
+            "{}",
+            report["diagnostics"]
+        );
+        args.push("--clean");
+        let clean = f.verify(project, &args, true);
+        assert_eq!(clean["timings"][0]["persistent_parse_hits"], 0);
+        equivalent(&report, &clean);
+        report
+    };
+    assert_eq!(check("a", 0, &[])["ok"], true);
+    assert_eq!(check("b", 1, &[])["ok"], true);
+    f.write("b", "helper.hue", &helper.replace("<=", "< "));
+    assert_eq!(check("b", 1, &[])["ok"], false);
+    f.write("b", "helper.hue", helper);
+    f.write("b", "main.hue", &source.replace("used: 2", "used: 3"));
+    assert_eq!(check("b", 0, &[])["ok"], false);
+    let trusted =
+        format!("{source}\nfn gate(i: usize) {{ #trust[i < 4, reason = \"external input\"]; }}");
+    f.write("b", "main.hue", &trusted);
+    assert_eq!(check("b", 0, &[])["ok"], true);
+    assert_eq!(check("b", 1, &["--deny-trust"])["ok"], false);
+    f.write("b", "main.hue", &source.replace("used: 2", "used: )"));
+    for _ in 0..2 {
+        assert_eq!(check("b", 0, &[])["ok"], false);
+    }
+}
+
+#[test]
+fn persistent_syntax_keys_the_entry_projection_and_source_index() {
+    let f = Fixture::new();
+    let child = format!(
+        "{}#target[Windows] pub fn win() -> i32 {{ 7 }}
+        #target[Linux] pub fn linux() -> i32 {{ 9 }}
+        pub fn common() -> i32 {{ 1 }}",
+        " ".repeat(132000)
+    );
+    f.write("a", "child.hue", &child);
+    // Force a different source index by making the import transitive.
+    // Adding a sibling alone need not change traversal order.
+    f.write(
+        "a",
+        "extra.hue",
+        "use pkg::child::common; pub fn other() -> i32 { common() }",
+    );
+    let host_inactive = usize::from(!cfg!(any(windows, target_os = "linux")));
+    for (target, path, hits) in [
+        ("hosted", "child::common", 0),
+        ("hosted", "child::common", 1),
+        ("freestanding", "child::common", host_inactive),
+        ("freestanding", "child::common", 1),
+        ("hosted", "extra::other", 0),
+        ("hosted", "extra::other", 1),
+    ] {
+        f.write(
+            "a",
+            "main.hue",
+            &format!("#target[{target}] use {path}; fn main() -> i32 {{ 0 }}"),
+        );
+        let report = f.verify("a", &["--timings"], true);
+        assert_eq!(report["ok"], true, "{}", report["diagnostics"]);
+        assert_eq!(
+            report["timings"][0]["persistent_parse_hits"], hits,
+            "{target} {path}"
+        );
+        equivalent(&report, &f.verify("a", &["--clean"], true));
+    }
+}
+
+#[test]
+fn persistent_syntax_handles_deep_expression_chains() {
+    let f = Fixture::new();
+    let source = format!(
+        "{}fn main() -> i32 {{ {}0 }}",
+        " ".repeat(132000),
+        "0 + ".repeat(100)
+    );
+    f.write("a", "main.hue", &source);
+    let clean = f.verify("a", &["--clean"], true);
+    assert_eq!(clean["ok"], true);
+    for expected in [0, 1] {
+        let report = f.verify("a", &["--timings"], true);
+        assert_eq!(report["timings"][0]["persistent_parse_hits"], expected);
+        equivalent(&report, &clean);
+    }
+}
+
+#[test]
+fn persistent_syntax_ignores_corruption_and_contention() {
+    let f = Fixture::new();
+    let source = format!("{}fn main() -> i32 {{ 0 }}", " ".repeat(132000));
+    f.write("a", "main.hue", &source);
+    let check = |hits| {
+        let report = f.verify("a", &["--timings"], true);
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["timings"][0]["persistent_parse_hits"], hits);
+    };
+    check(0);
+    check(1);
+    let dir = f.0.join("cache/syntax-v1");
+    let file = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "ast"))
+        .unwrap();
+    let mut bytes = fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&file, &bytes).unwrap();
+    let clean = f.verify("a", &["--clean", "--timings"], true);
+    assert_eq!(clean["ok"], true);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    check(0);
+    check(1);
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    check(0);
+    drop(lock);
+    check(1);
 }
 
 #[test]

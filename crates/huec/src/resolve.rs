@@ -26,6 +26,7 @@ mod headers;
 mod inherent;
 mod inline_string;
 mod modules;
+mod syntax_cache;
 pub use modules::PATH_ROOTS;
 mod scoped;
 mod source;
@@ -174,6 +175,8 @@ pub struct Project {
     entry_kind: Option<PackageKind>,
     pub lex_time: Duration,
     pub parse_time: Duration,
+    pub syntax_cache_time: Duration,
+    pub persistent_parse_hits: usize,
     pub resolution_time: Duration,
     pub load_time: Duration,
     pub std_discovery_time: Duration,
@@ -1199,6 +1202,7 @@ pub fn load_cached(
 
 #[derive(Default)]
 pub(crate) struct LoadOptions<'a> {
+    pub syntax_cache: Option<&'a Path>,
     pub os: SourceOs,
     pub c_headers: Option<&'a HeaderOptions>,
     pub firmware: Option<crate::target::FirmwareTarget>,
@@ -1254,6 +1258,7 @@ pub(crate) fn load_cached_with_externs(
         files: HashMap::new(),
         sources,
         cache,
+        syntax_cache: options.syntax_cache,
         external_target: options.external_target.cloned(),
         target_directive: None,
         manifest_target,
@@ -1398,6 +1403,7 @@ pub(crate) fn load_cached_with_externs(
         .elapsed()
         .saturating_sub(project.lex_time)
         .saturating_sub(project.parse_time)
+        .saturating_sub(project.syntax_cache_time)
         .saturating_sub(project.load_time)
         .saturating_sub(project.c_header_time);
     (loader.project, loader.diagnostics)
@@ -1508,6 +1514,7 @@ struct Loader<'a> {
     files: HashMap<FileIdentity, usize>,
     sources: &'a mut Sources,
     cache: Option<&'a mut ParseCache>,
+    syntax_cache: Option<&'a Path>,
     external_target: Option<ExternalTarget>,
     target_directive: Option<Span>,
     manifest_target: Option<TargetKind>,
@@ -1829,6 +1836,73 @@ impl Loader<'_> {
             return entry.body.clone();
         }
 
+        let start = Instant::now();
+        let disk = self.syntax_cache.and_then(|root| {
+            syntax_cache::Entry::open(root, text, file, module == 0, &self.project)
+        });
+        let restored = disk.as_ref().and_then(syntax_cache::Entry::restore);
+        if disk.is_some() {
+            self.project.syntax_cache_time += start.elapsed();
+        }
+        let (
+            syntax_cache::Parsed {
+                body,
+                has_staging,
+                std_hints,
+                paths,
+                capacity_uses,
+            },
+            diagnostics,
+        ) = if let Some(parsed) = restored {
+            self.project.persistent_parse_hits += 1;
+            (parsed, Vec::new())
+        } else {
+            let (parsed, diagnostics) = self.parse_source(module, file);
+            // A target directive may reproject the whole program. Always
+            // replay that transition from source, including on entry edits.
+            if let Some(entry) = disk
+                && diagnostics.is_empty()
+                && source_os == self.project.source_os
+            {
+                let start = Instant::now();
+                entry.store(&parsed);
+                self.project.syntax_cache_time += start.elapsed();
+            }
+            (parsed, diagnostics)
+        };
+        self.needs_staging |= has_staging;
+        self.std_hints.merge(&std_hints);
+        self.path_requests
+            .extend(paths.iter().cloned().map(|path| (module, path)));
+        self.capacity_uses
+            .extend(capacity_uses.iter().cloned().map(|site| (module, site)));
+        let text = &self.sources.files[file].text;
+        if let Some(cache) = &mut self.cache {
+            cache.files.insert(
+                identity.clone(),
+                CachedSyntax {
+                    file,
+                    source_os,
+                    text: text.clone(),
+                    body: body.clone(),
+                    has_staging,
+                    std_hints,
+                    diagnostics: diagnostics.clone(),
+                    paths,
+                    capacity_uses,
+                },
+            );
+        }
+        self.diagnostics.extend(diagnostics);
+        body
+    }
+
+    fn parse_source(
+        &mut self,
+        module: usize,
+        file: usize,
+    ) -> (syntax_cache::Parsed, Vec<Diagnostic>) {
+        let text = &self.sources.files[file].text;
         self.project.parse_cache_misses += 1;
         let lex = Instant::now();
         let (mut tokens, mut diagnostics) = syntax::lex(file, text);
@@ -1865,38 +1939,19 @@ impl Loader<'_> {
             });
         }
         let std_hints = modules::StdHints::collect(&tokens, text);
-        self.std_hints.merge(&std_hints);
         let paths = Arc::new(modules::qualified_paths(&tokens, text));
-        self.path_requests
-            .extend(paths.iter().cloned().map(|path| (module, path)));
-        let capacity_uses = Arc::new(capacity_uses);
-        self.capacity_uses.extend(
-            capacity_uses
-                .iter()
-                .cloned()
-                .map(|use_site| (module, use_site)),
-        );
         self.project.parse_time += parse.elapsed();
-        self.needs_staging |= has_staging;
         diagnostics.extend(parse_diagnostics);
-        if let Some(cache) = &mut self.cache {
-            cache.files.insert(
-                identity.clone(),
-                CachedSyntax {
-                    file,
-                    source_os,
-                    text: text.clone(),
-                    body: body.clone(),
-                    has_staging,
-                    std_hints,
-                    diagnostics: diagnostics.clone(),
-                    paths,
-                    capacity_uses,
-                },
-            );
-        }
-        self.diagnostics.extend(diagnostics);
-        body
+        (
+            syntax_cache::Parsed {
+                body,
+                has_staging,
+                std_hints,
+                paths,
+                capacity_uses: Arc::new(capacity_uses),
+            },
+            diagnostics,
+        )
     }
 
     fn empty_file_span(&mut self, path: &Path) -> Span {

@@ -78,6 +78,10 @@ For [installed cache](docs/BUILD_CACHE.md) tests, isolate the child process
 profile and run `cargo test --locked --test shared_cache -- --include-ignored`.
 Compare two projects, a clean build and an edit. Keep installed std separate
 from disposable objects and proof snapshots.
+   For syntax reuse compare the full diagnostics and audit after relocation,
+   target changes, policy changes and dependency edits. Run
+   `python benchmarks/systems/syntax_cache.py path/to/release/hue` and
+   include cache I/O in the syntax timings.
 For format 2 packages keep the compiler, manifest and versioned std
 from one build. Compare `hue --version --json` with `hue-portable.json`.
 Run the [portable smoke test](docs/PORTABLE_WINDOWS.md#produce-a-release)

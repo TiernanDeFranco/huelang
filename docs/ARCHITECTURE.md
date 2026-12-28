@@ -191,7 +191,18 @@ A retained session can reuse the verified standard-library package across differ
 
 Forward verification records unresolved bounds and presence obligations at operations and reached call arguments. A backward step translates supported obligations to typed predicates over immutable entry parameters. Call forwarding substitutes actual arguments into the originating predicate. The session retries the full local proof with candidate requirements, so intervening effects and control flow must still establish the operation. It publishes only strictly verified summaries to later layers. Concrete violations, unrelated verification failures and vacuous inferred conditions block publication. Recursive components retain their declared preconditions for their internal calls. The cache records inference eligibility as well, so adding or removing callers cannot reuse a proof under a different entry policy. Verify JSON lists inferred requirements separately and keeps their source provenance. See [the language rules](SPEC.md#inferred-call-requirements).
 
-Source, macro, staging and typed-body caches are process-local and follow the current project, with one portable std snapshot. A one-shot CLI check and all native builds skip retaining this state for a later invocation. Proof summaries remain live while callers verify within that check. `--repeat` explicitly chooses a reusable session. No machine-code cache, disk proof cache or IR dump is written by default. `--timings` reports cache entry counts and the logical bytes of parser-retained source text.
+Retained source text, macro expansion, staging and typed bodies follow the
+current project in process, with one portable std snapshot. `--repeat`
+selects a reusable session. `--timings` reports entry counts and the logical
+bytes of retained source text.
+
+Installed compilers also discover a [per-user cache](BUILD_CACHE.md).
+Large source modules can reuse a parsed tree between independent processes.
+The loader checks current source bytes, projection and span identity first.
+It restores the same discovery requests and staging metadata as a fresh
+parse. Current paths, dependencies, typed operations and policy remain
+inputs to later phases. Syntax and Cranelift objects share a bounded blob
+store with separate versioned directories. Each layer checks its own key.
 
 Persistent proof keys hash typed content and resolved dependency interfaces using SHA-256, seeded with the compiler build identity and verification configuration. A snapshot holds at most one current proof per indexed function. The byte budget caps the committed file. Atomic writes use one bounded staging slot. A process facing an active writer verifies independently. `hue cache stats FILE` reports size and entries. `hue cache prune FILE` removes a recognized snapshot and recovers its staging slot. See [native builds and artifact ownership](NATIVE_BUILD.md).
 

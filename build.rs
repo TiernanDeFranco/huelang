@@ -24,6 +24,12 @@ fn hash_path(path: &Path, hash: &mut Sha256) {
 }
 
 fn main() {
+    // Recursive parsing, syntax decoding and verification share the CLI's
+    // main stack. Reserve address space for bounded expression chains.
+    // This affects the host compiler only, never a generated Hue binary.
+    if env::var("TARGET").is_ok_and(|t| t.ends_with("windows-msvc")) {
+        println!("cargo:rustc-link-arg-bin=hue=/STACK:33554432");
+    }
     let mut hash = Sha256::new();
     println!("cargo:rerun-if-changed=std/src");
     println!("cargo:rerun-if-changed=crates/huec/std_bundle.rs");

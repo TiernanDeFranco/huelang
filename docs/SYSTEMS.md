@@ -46,7 +46,30 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Persistent parsed modules · 2026-12-27
+
+* [Shared syntax storage](BUILD_CACHE.md) reuses a diagnostic-free parse
+  across processes for files from 128 KiB through 1 MiB. The compiler
+  rebinds imports and checks current contracts and policy. No annotation,
+  proof rule, runtime check or generated program stack setting changed.
+  The Windows MSVC compiler reserves 32 MiB for its own main stack.
+  A 30-term addition had overflowed even on a clean debug run. Both
+  debug and release handled 255 terms clean, cold and warm after the fix.
+* Windows x64 full suite passed 1,059 with 113 ignored. The overlapping
+  shared-cache suite passed 12 including C and Cranelift. Tests covered
+  the installed default, relocation, changed contracts and policy,
+  stale spans, OS projection, malformed source, corrupt bytes and a busy
+  lock. Formatting passed. All-target Clippy completed with existing
+  warnings. Other hosts have no new execution evidence.
+* [Measured syntax costs](../benchmarks/systems/REPORT.md#persistent-syntax)
+  include I/O. Larger generated modules benefited on warm runs and
+  cost more to publish. Current std files are below the threshold.
+  Next measure typed-body reuse against fresh dependency resolution
+  and the cost of decoding before persisting more compiler data.
+
 ### Same-slot refusal · 2026-12-27
+
+Local revision `74d4f9c`.
 
 * A live key can differ from the requested key in generation alone.
   The [new proof](CONTRACTS.md#preserving-a-key-across-removal) checks

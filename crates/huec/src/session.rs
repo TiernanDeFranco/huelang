@@ -471,6 +471,11 @@ impl Session {
             packages,
             entry_text,
             resolve::LoadOptions {
+                syntax_cache: self
+                    .proof_cache_path
+                    .as_deref()
+                    .filter(|_| self.shared_proof_cache)
+                    .and_then(Path::parent),
                 os: self.source_os,
                 c_headers: Some(&self.c_options),
                 firmware: self.firmware,

@@ -499,3 +499,29 @@ The harness checks exit codes, checker status, cache counts and runtime
 results. A new directory under ignored `runs/` holds stdout, stderr and
 JSON. Use `-SummaryPath FILE` for a separate copy. Keep the pinned workload
 for comparisons. Update the expected counts for a new std or workload.
+
+## Persistent syntax
+
+Windows x64 release, 15 alternating pairs of independent processes.
+Run `python benchmarks/systems/syntax_cache.py NEW --baseline OLD --pairs 15`.
+The prior portable compiler build starts with `7b7099807e83`, the new
+one with `e34363b079b9`. Both report std digest prefix `0ed577c60f61`.
+Each warms a separate shared directory and verifies a relocated copy.
+The workload repeats the sparse model's row calculation under distinct
+names. Each pair passed both deny flags with equal obligation counts and
+zero warm proof misses. Syntax includes lexing, parsing and cache I/O.
+
+| Source bytes | Proof hits | Median syntax ms, old → new | Median process ms, old → new |
+| ---: | ---: | ---: | ---: |
+| 7,436 | 33 | 0.65 → 0.64 | 26.19 → 29.89 |
+| 59,560 | 257 | 4.21 → 4.17 | 76.36 → 76.07 |
+| 149,032 | 641 | 10.09 → 8.30 | 160.91 → 149.72 |
+| 238,528 | 1,025 | 16.38 → 12.39 | 230.11 → 223.51 |
+
+Only the larger two modules hit the syntax cache. Their single cold
+syntax samples increased from 13.56 to 20.47 ms and 15.45 to 29.27 ms.
+The release compiler grew from 16,690,688 to 16,960,000 bytes. A second
+15-pair comparison within the new compiler using local warm proofs as
+the control also reduced syntax time but increased process medians on
+both larger inputs. Local and shared proofs follow different cache paths.
+These measurements do not establish a general build speedup.

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 pub struct Span {
     pub file: usize,
     pub start: usize,

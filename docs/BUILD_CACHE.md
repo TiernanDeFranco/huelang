@@ -1,6 +1,6 @@
 # Centralized build cache
 
-Installed Hue automatically shares verified proofs and supported native
+Installed Hue automatically shares large parsed modules, verified proofs and supported native
 objects across projects for `build`, `run`, `check`, `verify` and `ir`.
 No shell setup is needed. The first eligible operation creates the cache.
 
@@ -26,13 +26,14 @@ Choose `--shared-cache DIR` to override the directory for one command,
 or set `HUE_CACHE_DIR` for a shell. An explicitly empty environment value
 disables automatic discovery. `--proof-cache FILE` selects a local proof
 snapshot and bypasses automatic and environment selection. The two explicit
-cache options are mutually exclusive. `--clean` bypasses shared proof and
+cache options are mutually exclusive. `--clean` bypasses shared syntax, proof and
 native object reads and writes.
 
 ## Cached information
 
 | Layer | Current reuse unit | Storage limit |
 | --- | --- | --- |
+| Syntax | One diagnostic-free parse of a 128 KiB through 1 MiB Hue source, including discovery hints, qualified paths, staging and capacity uses | 128 entries / 64 MiB, at most 8 MiB per encoded module |
 | Verification | Independently verified function, keyed by its typed operations, completed callee contracts, source-coordinate layout, checker build and verification settings | 16 MiB proof snapshot (or the requested `--proof-cache-budget`) |
 | Cranelift | Complete native object for the checked, specialized runtime closure, keyed by compiler build, host target, source projection, lowering and optimization settings | 128 objects / 64 MiB |
 | C (bundled Windows compiler) | Foreign or generated C translation unit, keyed by complete preprocessed input, compiler contents, target and profile | 64 objects / 32 MiB |
@@ -53,9 +54,19 @@ runs so edited headers, defines and source inputs cannot silently reuse an
 old object. Small C inputs can be slower with caching because preprocessing
 and toolchain fingerprinting also cost time.
 
-Parsing, type checking, macro expansion, and portable standard-library
-snapshots retain their existing in-process caches; they are not yet persisted
-as separate shared artifacts. Generic specialization is still run as part of
+The loader reads the source on every invocation. The syntax key includes
+the exact bytes, compiler and bundled std identity, source index for spans,
+entry role, source OS projection and C ABI. A source directive that changes
+the projection forces a fresh parse. The loader rebuilds imports at the
+current location. Macro expansion, name resolution, foreign header indexing,
+type checking, verification and policy gates keep their own validity rules.
+Even a rejected program can have valid syntax. A syntax hit says nothing
+about whether a proof holds.
+
+Small modules including the current std sources use the ordinary parser
+because per-file disk I/O and decoding can outweigh the saved work.
+Typed bodies, macro expansions and portable standard-library summaries
+still have only in-process frontend caches. Generic specialization runs during
 native planning. Cranelift presently caches complete objects, not individual
 specialized machine-code functions. Changing its source projection conservatively
 invalidates the whole object.
@@ -69,19 +80,22 @@ hue build PROJECT --shared-cache DIR --timings --json
 hue cache prune DIR/proofs-v1.json
 ```
 
+With `--timings --json`, inspect `persistent_parse_hits` separately from
+in-process `parse_cache_hits`. Add `syntax_cache_ms` to `lex_ms` and
+`parse_ms` for total syntax cost including cache reads and writes.
 Verification JSON reports `verification_cache.mode = "shared"` and the
 persistent hit/miss counts. Build JSON reports `native.cranelift_cache_hit`
 and `native.c_cache_hits` (with a shared cache, the latter includes generated
 C units). A Cranelift object hit reports zero lower/codegen time; the key
 lookup, verification, and relink still take time.
 
-The directory contains `proofs-v1.json`, `cranelift-objects-v1/`, and
-`c-objects/` for supported builds. Object caches evict older artifacts
+The directory contains `proofs-v1.json`, `syntax-v1/`, `cranelift-objects-v1/`, and
+`c-objects/` for supported builds. Syntax and object caches evict older artifacts
 automatically. Proof publication uses an atomic snapshot replacement with
 a short exclusive lock and merges the latest retained fingerprints.
 Object publication also uses locks and same-volume staging for cache
 directories on a different disk from the project. Busy, missing, or
-corrupted shared entries cause fresh verification or code generation.
+corrupted shared entries cause fresh parsing, verification or code generation.
 An unrecognized proof snapshot is left untouched; remove it manually only
 after confirming it belongs to Hue, or select another cache directory.
 
@@ -90,12 +104,13 @@ project copies, run:
 
 ```text
 python benchmarks/systems/shared_cache.py path/to/hue --pairs 5
+python benchmarks/systems/syntax_cache.py path/to/hue --pairs 7
 ```
 
 ## Trust and target boundaries
 
 Use a cache directory you control. Checksums detect corruption; they do not
-authenticate an untrusted cache writer. Do not download shared proof snapshots
+authenticate an untrusted cache writer. Do not download syntax trees, shared proof snapshots
 or object files from untrusted services. This is a machine-local cache, not an
 authenticated distributed cache server. Build/compiler fingerprints and
 native target identities prevent cross-platform binary reuse. macOS and Windows

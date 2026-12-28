@@ -88,7 +88,7 @@ pub enum ExportedItem<'a> {
     Standard(super::StandardItem),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct PathRequest {
     pub path: Vec<String>,
     pub span: Span,
@@ -105,10 +105,10 @@ pub(super) enum StdDiscovery {
     Missing,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct StdHints {
     token: Option<Span>,
-    providers: BTreeMap<&'static str, Span>,
+    providers: BTreeMap<String, Span>,
 }
 
 impl StdHints {
@@ -132,7 +132,7 @@ impl StdHints {
                 && let Some(&(_, provider)) =
                     PRIMITIVE_METHODS.iter().find(|(method, _)| *method == name)
             {
-                hints.providers.entry(provider).or_insert(span);
+                hints.providers.entry(provider.into()).or_insert(span);
             }
         }
         hints
@@ -140,8 +140,7 @@ impl StdHints {
 
     pub(super) fn merge(&mut self, other: &Self) {
         self.token = self.token.or(other.token);
-        self.providers
-            .extend(other.providers.iter().map(|(&name, &span)| (name, span)));
+        self.providers.extend(other.providers.clone());
     }
 }
 
@@ -799,7 +798,7 @@ impl Loader<'_> {
             } else if !self.std_hints.providers.is_empty() {
                 let namespace = self.project.namespaces[&entry];
                 for (name, span) in std::mem::take(&mut self.std_hints.providers) {
-                    self.ensure_child(namespace, name, span);
+                    self.ensure_child(namespace, &name, span);
                 }
             } else {
                 break;
