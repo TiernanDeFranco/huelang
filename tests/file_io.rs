@@ -3,20 +3,22 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::UNIX_EPOCH,
 };
 
 struct Workspace(PathBuf);
 
 impl Workspace {
     fn new() -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let path = env::temp_dir().join(format!(
-            "hue-fs-{}-{}",
-            std::process::id(),
-            stamp.as_nanos()
-        ));
-        fs::create_dir_all(&path).unwrap();
+        Self::at(UNIX_EPOCH.elapsed().unwrap().as_nanos())
+    }
+
+    fn at(tick: u128) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("hue-fs-{}-{tick}-{id}", std::process::id()));
+        fs::create_dir(&path).unwrap();
         Self(path)
     }
 
@@ -46,6 +48,24 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn same_tick_workspaces_keep_independent_sources() {
+    let tick = UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let first = Workspace::at(tick);
+    let second = Workspace::at(tick);
+    first.write("main.hue", "first");
+    second.write("main.hue", "second");
+    assert_eq!(
+        fs::read_to_string(first.0.join("main.hue")).unwrap(),
+        "first"
+    );
+    drop(first);
+    assert_eq!(
+        fs::read_to_string(second.0.join("main.hue")).unwrap(),
+        "second"
+    );
 }
 
 #[test]
