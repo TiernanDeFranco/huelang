@@ -1,10 +1,22 @@
 use hue::{Check, Session, Settings};
-use std::{fs, time::SystemTime};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::SystemTime,
+};
+
+fn project() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("hue-growth-{}-{stamp}-{id}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    dir
+}
 
 fn check(source: &str) -> Check {
-    let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("hue-growth-{}-{stamp}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let dir = project();
     let entry = dir.join("main.hue");
     fs::write(&entry, source).unwrap();
     let result = Session::default().check(&entry, Settings::default());
@@ -61,9 +73,7 @@ fn outcomes_track_lengths_and_keep_prior_views_on_refusal() {
 
 #[test]
 fn cached_growth_rechecks_a_view_moved_to_the_success_edge() {
-    let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("hue-growth-cache-{}-{stamp}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
+    let dir = project();
     let entry = dir.join("main.hue");
     let cache = || {
         let mut session = Session::default();
