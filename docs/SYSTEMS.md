@@ -24,6 +24,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Public stationary rows | `801234e` | [Preserve a live non-tail key](CONTRACTS.md#observing-a-stationary-key-after-success) and the original generic component across public removal. |
 | B · Public relocation | `971eb37` | [One generic caller](../tests/fixtures/sparse_survivor_generic.hue) verifies the original key and component through the repaired inverse on success or refusal. |
 | B � Unrelated keys | `a98a005` | [Any distinct request](CONTRACTS.md#preserving-any-unrelated-live-association) preserves the observed association even with a malformed requested inverse. |
+| B � Sparse insertion | `be6db97` | [Keep a live row](CONTRACTS.md#preserving-a-live-row-across-insertion) across successful and refused insertion at a different slot. |
 | H · Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C · Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -49,6 +50,37 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Sparse insertion - 2026-12-27
+
+Local revision `be6db97`.
+
+* A public [generic caller](../tests/fixtures/sparse_insert_generic.hue)
+  preserves the inverse, full key and original Copy component across an
+  insert at a different slot. Full stores, invalid requested slots and
+  occupied slots remain legal inputs. Each boolean update must account
+  for every write, including stores before returning false. The separate
+  occupied-slot proof specializes the original method body with a test
+  witness. Public callers still need slot separation.
+* The previous compiler lost the inverse even with both new length
+  guarantees. Strict audits proved 274 generic and 305 executable
+  obligations. No conditional sites, unchecked operations or terminating
+  checks in those proofs. Existing insertion guards and std trust
+  boundaries remain unchanged. The native corrupted full-store control
+  exited 66. Changing a backing offset by one invalidated the warm caller.
+* Windows x64 full suite passed 1,092 with 114 ignored. The overlapping
+  focused suite passed 112 including native tests. All 35 prefix-cache
+  tests passed separately including the final occupied-slot proof.
+  Formatting and diff checks passed. All-target Clippy completed with
+  existing warnings. Std docs verified 30 with five expected failures
+  and three conditional examples.
+* [Release measurements](../benchmarks/systems/REPORT.md#sparse-insertion-across-a-public-call)
+  cover 160 requests over 40 trials on C and Cranelift. Three extra
+  assertions left executable code unchanged. With the updated contracts
+  on both compilers, median verification was 10.51 vs 10.64 ms under load.
+* Next expose occupied-slot rejection at public calls without adding a
+  runtime witness. Generation issuance, retirement before wraparound and
+  proof across repeated reuse remain open. No global map theorem.
 
 ### Any distinct removal request - 2026-12-27
 
@@ -962,8 +994,8 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Extend [sparse store](../examples/sparse_store/) preservation from
-   public removal to insertion. Prove fresh generation issuance and
+2. Extend [sparse store](../examples/sparse_store/) insertion proofs to
+   same-slot public calls. Prove fresh generation issuance and
    prevent stale handle reuse after each insertion and removal. Preserve independent array
    coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
