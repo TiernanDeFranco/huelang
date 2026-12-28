@@ -72,6 +72,10 @@ Use `cargo fmt --all -- --check`, targeted `cargo test --locked --test NAME`,
 For packaged Windows tests set `HUE_TEST_PORTABLE_CLI` to the checkout CLI
 with its native tools available, and run the relevant suite with
 `-- --include-ignored`. Check std examples via `hue doc std/src/lib.hue --test`.
+For [installed cache](docs/BUILD_CACHE.md) tests, isolate the child process
+profile and run `cargo test --locked --test shared_cache -- --include-ignored`.
+Compare two projects, a clean build and an edit. Keep installed std separate
+from disposable objects and proof snapshots.
 For std storage, generics and native boundaries, run
 `cargo test --locked --test std_stress -- --include-ignored --nocapture`.
 See [workloads and fault injection](docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests).

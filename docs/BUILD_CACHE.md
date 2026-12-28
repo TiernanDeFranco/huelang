@@ -1,27 +1,29 @@
 # Centralized build cache
 
-Hue can share a bounded, content-addressed cache across several projects,
-checkouts and Git worktrees. Set one trusted local cache directory for your
-development shell:
+Installed Hue automatically shares verified proofs and supported native
+objects across projects for `build`, `run`, `check`, `verify` and `ir`.
+No shell setup is needed. The first eligible operation creates the cache.
 
-```powershell
-$env:HUE_CACHE_DIR = "$env:LOCALAPPDATA\Hue\cache"
-hue build --release
-hue verify --audit --cache-explain
-```
+| Host | Default directory |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Hue\cache` |
+| macOS | `~/Library/Caches/Hue` |
+| Linux | `$XDG_CACHE_HOME/hue` or `~/.cache/hue` |
 
-```sh
-export HUE_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/hue"
-hue build --release
-hue verify --audit --cache-explain
-```
+Hue identifies an installation by its portable manifest or by
+`std/src/lib.hue` beside the compiler or under its parent directory.
+A portable package still requires its own bundled std. The cache is
+disposable and separate from those resources. Relative profile paths
+are ignored. Without an absolute base directory or when running a
+source-tree compiler without installed resources, package-local defaults
+remain available.
 
-Or use `hue build PROJECT --shared-cache DIR` (also supported by
-`check`, `verify`, `ir`, and other project analysis commands). Explicit
-`--proof-cache FILE` selects the old project-local proof format instead of
-the environment configuration. The two explicit cache options are mutually
-exclusive. Without either selection existing package-local caching is unchanged.
-`--clean` bypasses all shared proof and native object reads and writes.
+Choose `--shared-cache DIR` to override the directory for one command,
+or set `HUE_CACHE_DIR` for a shell. An explicitly empty environment value
+disables automatic discovery. `--proof-cache FILE` selects a local proof
+snapshot and bypasses automatic and environment selection. The two explicit
+cache options are mutually exclusive. `--clean` bypasses shared proof and
+native object reads and writes.
 
 ## Cached information
 

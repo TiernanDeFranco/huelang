@@ -28,6 +28,9 @@ impl Fixture {
         let mut cmd = Command::new(cli);
         cmd.current_dir(self.0.join(project))
             .env_remove("HUE_CACHE_DIR")
+            .env("LOCALAPPDATA", self.0.join("profile"))
+            .env("HOME", self.0.join("profile"))
+            .env("XDG_CACHE_HOME", self.0.join("profile"))
             .args(args)
             .arg("--json");
         if shared {
@@ -75,6 +78,64 @@ fn equivalent(actual: &Value, clean: &Value) {
     for key in ["ok", "status", "diagnostics", "verification", "audit"] {
         assert_eq!(actual[key], clean[key], "{key}");
     }
+}
+
+#[test]
+fn installed_compiler_discovers_a_private_cache_across_projects() {
+    let f = Fixture::new();
+    let install = f.0.join("install");
+    fs::create_dir(&install).unwrap();
+    let cli = install.join(format!("hue{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_hue"), &cli).unwrap();
+    fs::write(install.join("hue-portable.json"), r#"{"format":1}"#).unwrap();
+    let base = f.0.join("user");
+    let cache = match std::env::consts::OS {
+        "windows" => base.join("Hue/cache"),
+        "macos" => base.join("Library/Caches/Hue"),
+        "linux" => base.join("hue"),
+        _ => return,
+    };
+    for project in ["a", "b"] {
+        f.write(project, "main.hue", "fn main() -> i32 { 7 }");
+    }
+    let verify = |project: &str, extra: &[&str]| {
+        let result = Command::new(&cli)
+            .current_dir(f.0.join(project))
+            .env_remove("HUE_CACHE_DIR")
+            .env("LOCALAPPDATA", &base)
+            .env("HOME", &base)
+            .env("XDG_CACHE_HOME", &base)
+            .args(["verify", "main.hue", "--json", "--cache-explain", "--audit"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let clean = verify("a", &["--clean"]);
+    verify("a", &["--proof-cache", "private.json"]);
+    verify("b", &["--shared-cache", "other"]);
+    assert!(f.0.join("a/private.json").is_file());
+    assert!(f.0.join("b/other/proofs-v1.json").is_file());
+    assert!(!cache.exists());
+    let cold = verify("a", &[]);
+    assert_ne!(decision(&cold, "pkg::main::main"), "persistent_hit");
+    let snapshot = cache.join("proofs-v1.json");
+    let saved = fs::read(&snapshot).unwrap();
+    let warm = verify("b", &[]);
+    assert_eq!(decision(&warm, "pkg::main::main"), "persistent_hit");
+    equivalent(&warm, &clean);
+    f.write("b", "main.hue", "fn main() -> i32 { 8 }");
+    let changed = verify("b", &["--clean"]);
+    assert_eq!(fs::read(&snapshot).unwrap(), saved);
+    let edited = verify("b", &[]);
+    assert_ne!(decision(&edited, "pkg::main::main"), "persistent_hit");
+    equivalent(&edited, &changed);
+    assert_eq!(fs::read_dir(&install).unwrap().count(), 2);
 }
 
 #[test]
@@ -272,6 +333,59 @@ fn cranelift_cache_reuses_objects_but_freshly_checks_and_links() {
     let invalid = f.run(&cli, "b", &flags, true);
     assert_eq!(invalid["ok"], false, "{invalid:#}");
     assert_eq!(run("b"), Some(7)); // failed build leaves the prior executable intact
+}
+
+#[test]
+#[ignore = "requires a packaged Windows x64 compiler with std and both backends"]
+fn installed_builds_reuse_native_objects_without_configuration() {
+    if !cfg!(all(windows, target_arch = "x86_64")) {
+        return;
+    }
+    let cli = PathBuf::from(std::env::var_os("HUE_TEST_PORTABLE_CLI").expect("packaged Hue CLI"));
+    for backend in ["cranelift", "c"] {
+        let f = Fixture::new();
+        let source = "use std::collections::sparse::Key; fn main() -> i32 { let k = Key { slot: 3, generation: 7 }; i32(k.generation) }";
+        for p in ["a", "b"] {
+            f.write(p, "main.hue", source);
+        }
+        let build = |p: &str, clean: bool, hit: bool, expected: i32| {
+            let mut args = vec![
+                "build",
+                "main.hue",
+                "--backend",
+                backend,
+                "--out",
+                "app.exe",
+            ];
+            if clean {
+                args.push("--clean");
+            }
+            let report = f.run(&cli, p, &args, false);
+            assert_eq!(report["ok"], true, "{report:#}");
+            let actual = if backend == "c" {
+                report["native"]["c_cache_hits"].as_u64().unwrap() > 0
+            } else {
+                report["native"]["cranelift_cache_hit"].as_bool().unwrap()
+            };
+            assert_eq!(actual, hit, "{report:#}");
+            assert_eq!(
+                Command::new(f.0.join(p).join("app.exe"))
+                    .status()
+                    .unwrap()
+                    .code(),
+                Some(expected)
+            );
+        };
+        build("a", false, false, 7);
+        build("b", false, true, 7);
+        build("b", true, false, 7);
+        f.write(
+            "b",
+            "main.hue",
+            &source.replace("generation: 7", "generation: 8"),
+        );
+        build("b", false, false, 8);
+    }
 }
 
 #[test]

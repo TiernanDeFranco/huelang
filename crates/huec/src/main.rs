@@ -54,7 +54,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --memory                     Report source-level storage reservations (check or verify)
   --timings                    Report phase times and verification cache counts
   --repeat N                   Check N times in one session
-  --shared-cache DIR           Share verified proofs and supported native objects across projects
+  --shared-cache DIR           Override the installed per-user proof and object cache
                                (or set HUE_CACHE_DIR to a trusted local directory)
   --proof-cache FILE           Reuse verified proofs from a trusted local file
   --proof-cache-budget BYTES   Set the proof snapshot budget (0..16777216)
@@ -582,9 +582,13 @@ fn run() -> Result<bool, String> {
     }
     if native.shared_cache.is_none() && proof_cache.is_none() && !matches!(command, "lex" | "parse")
     {
-        native.shared_cache = env::var_os("HUE_CACHE_DIR")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from);
+        native.shared_cache = match env::var_os("HUE_CACHE_DIR") {
+            Some(path) => (!path.is_empty()).then(|| PathBuf::from(path)),
+            None if !clean && matches!(command, "build" | "run" | "check" | "verify" | "ir") => {
+                hue::installation::installed_cache_root()
+            }
+            None => None,
+        };
     }
     if proof_budget.is_some() && proof_cache.is_none() && native.shared_cache.is_none() {
         return Err(

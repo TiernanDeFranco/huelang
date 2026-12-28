@@ -44,6 +44,28 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Automatic installed cache · 2026-12-27
+
+* Extended `b310c10` with [per-user defaults](BUILD_CACHE.md) for installed
+  compilers. No registry, profile or installer writes. Source builds using
+  repository std keep their previous local behavior. Overrides and clean
+  bypass still work.
+* A staged Windows x64 CLI reused proofs in separate processes and
+  Cranelift and bundled C objects across two project directories. Both
+  backend tests ran cold, warm, clean and edited outputs with expected
+  exits 7, 7, 7 and 8. The path tests cover host directory rules only.
+  No macOS or Linux native execution for this change.
+* Two isolated copies of `examples/sparse_store` built in release mode
+  with the staged CLI and an empty temporary user profile. The first
+  build had zero hits. The relocated build reused 12 proofs and its
+  Cranelift object. A clean rebuild reused neither. All three 14,336-byte
+  executables returned zero. Wall times were 1,494, 168 and 192 ms in
+  one run alongside tests. These timings include process startup.
+* Windows library tests passed 225 with two ignored. The five focused
+  suites passed 69 including native cache tests, proof invalidation,
+  sparse removal and audit policy. Formatting passed. Clippy completed
+  with warnings in the library and CLI.
+
 ### Centralized build cache - 2026-12-27
 
 * Opt-in `--shared-cache DIR` / `HUE_CACHE_DIR` shares independently
@@ -549,15 +571,10 @@ premises and failing checks live in regression fixtures.
 
 ### Remaining work
 
-* **Installation and cache handoff** — Extend `b310c10` with automatic
-  per-user discovery under Windows `%LOCALAPPDATA%\Hue\cache`, macOS
-  `~/Library/Caches/Hue` and Linux `$XDG_CACHE_HOME/hue` or
-  `~/.cache/hue`. Keep overrides and clean builds. Resolve immutable
-  versioned std beside the installed compiler or via its manifest.
-  Test isolated installs, relocation, concurrent projects, corruption,
-  policy, dependencies, foreign headers, target and toolchain changes
-  before broadening reuse. Measure persistent frontend and additional
-  object caches separately.
+* **Installation and cache follow-up** — Test installer upgrades with
+  versioned std and toolchain changes. Measure persistent frontend and
+  additional object caches separately. Run the platform tests on Linux
+  and macOS hosts.
 
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations

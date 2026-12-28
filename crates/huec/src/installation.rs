@@ -12,6 +12,63 @@ pub(crate) fn portable_root() -> Option<PathBuf> {
         .then(|| directory.to_owned())
 }
 
+/// The installed std search order is shared by the resolver and CLI.
+/// A development binary using source-tree std keeps local caching.
+pub(crate) fn installed_std() -> Option<PathBuf> {
+    let executable = env::current_exe().ok()?;
+    executable
+        .parent()?
+        .ancestors()
+        .take(2)
+        .map(|dir| dir.join("std/src/lib.hue"))
+        .find(|entry| entry.is_file())
+}
+
+/// Return a location only. The cache writer creates it on first use.
+pub fn installed_cache_root() -> Option<PathBuf> {
+    if portable_root().is_none() {
+        installed_std()?;
+    }
+    user_cache(env::consts::OS, |name| env::var_os(name).map(PathBuf::from))
+}
+
+fn user_cache(os: &str, get: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let absolute = |name| get(name).filter(|p| p.is_absolute());
+    match os {
+        "windows" => Some(absolute("LOCALAPPDATA")?.join("Hue/cache")),
+        "macos" => Some(absolute("HOME")?.join("Library/Caches/Hue")),
+        "linux" => Some(
+            absolute("XDG_CACHE_HOME")
+                .or_else(|| absolute("HOME").map(|p| p.join(".cache")))?
+                .join("hue"),
+        ),
+        _ => None,
+    }
+}
+
+#[test]
+fn cache_locations_follow_the_host_and_reject_relative_bases() {
+    let home = env::current_dir().unwrap();
+    let get = |name: &str| match name {
+        "HOME" | "LOCALAPPDATA" => Some(home.clone()),
+        "XDG_CACHE_HOME" => Some(PathBuf::from("relative")),
+        _ => None,
+    };
+    assert_eq!(user_cache("windows", get), Some(home.join("Hue/cache")));
+    assert_eq!(
+        user_cache("macos", get),
+        Some(home.join("Library/Caches/Hue"))
+    );
+    assert_eq!(user_cache("linux", get), Some(home.join(".cache/hue")));
+    assert_eq!(
+        user_cache("linux", |_| Some(home.clone())),
+        Some(home.join("hue"))
+    );
+    for os in ["windows", "macos", "linux", "other"] {
+        assert!(user_cache(os, |_| Some("relative".into())).is_none());
+    }
+}
+
 /// Locate the native tools distributed alongside the Windows CLI.
 #[cfg(windows)]
 pub fn bundled_native_tools() -> Result<PathBuf, String> {

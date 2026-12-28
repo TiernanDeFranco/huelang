@@ -1475,23 +1475,7 @@ fn standard_entry() -> Result<PathBuf, String> {
         }
         return standard_override_entry(&path);
     }
-    let installed = std::env::current_exe()
-        .ok()
-        .into_iter()
-        .flat_map(|executable| {
-            let directory = executable.parent().map(Path::to_path_buf);
-            [
-                directory
-                    .as_ref()
-                    .map(|directory| directory.join("std/src/lib.hue")),
-                directory
-                    .as_ref()
-                    .and_then(|directory| directory.parent())
-                    .map(|parent| parent.join("std/src/lib.hue")),
-            ]
-            .into_iter()
-            .flatten()
-        });
+    let installed = crate::installation::installed_std().into_iter();
     installed.chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src/lib.hue")])
         .find(|entry| entry.is_file())
         .ok_or_else(|| "cannot find std/src/lib.hue beside the compiler or under its build source root; set HUE_STD_PATH to the standard-library source directory".into())
