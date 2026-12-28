@@ -19,7 +19,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Paired columns | `ee502ea` | [Two initialized buffers](../examples/paired_store/), independent write limits, conditional last-row copies and a verified remap of one sparse coordinate. |
 | B · Generational lookup | `a3a6ad3` | [Sparse store](../examples/sparse_store/) with eight sparse entries, four live rows, checked matching in both directions and swap removal. [Model and fault tests](STANDARD_LIBRARY.md#fast-paths-and-their-tests). |
 | B · Sparse removal | `0957921` | [Entry key fields](CONTRACTS.md#entry-fields-as-slot-indices) restrict sparse writes. Preserve an unrelated row, component and inverse slot across removal. |
-| B · Key removal | `590516b`, `0feccc2` | [Observer proofs](CONTRACTS.md#preserving-a-key-across-removal) for stationary and moving keys, including the tail's exact destination. |
+| B · Key removal | `590516b`, `0feccc2`, `74d4f9c` | [Observer proofs](CONTRACTS.md#preserving-a-key-across-removal) for stationary and moving keys, including the tail's exact destination and same-slot stale refusal. |
 | H · Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C · Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -46,7 +46,46 @@ Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
 
+### Pattern expansion and sparse observer replay · 2026-12-27
+
+Local revision `1394017`.
+
+* One-shot checks can reuse [pattern expansion text and origins](BUILD_CACHE.md)
+  at 128 or more sites. The current resolver recompiles declarations,
+  checks each invocation and parses the resulting expression. Portable
+  std summaries remain session-local. No new Hue trust sites, unchecked
+  operations or runtime checks. Keep the cache directory private.
+* [Cross-process tests](../tests/shared_cache.rs) compare clean and warm
+  reports after relocation, corrupt output, capture edits and declaration
+  edits. A division by zero retains its invocation and definition in
+  `HUE-M007`. Nested patterns reuse 300 sites.
+* The sparse observer snapshots the unrelated component through a macro.
+  Removing only the component write limit from `remove_at` preserves
+  source coordinates and typed body hits. Hue rejects the old observer
+  proof at `components.data[row] == previous` with `HUE-M009` both on
+  the edit and with 129 restored expansions. The original theorem still
+  requires a live, distinct observer outside the removed and tail rows.
+  The moving tail has a separate proof.
+* Clean and warm CLI audits matched on the original row and key fixtures.
+  They proved 344 and 346 obligations respectively, with 14 and 18 warm
+  proof hits, zero misses, no conditional obligations, no unchecked sites
+  and no terminating checks. Both runs denied trust and unchecked code.
+* Windows x64 full rerun passed 1,067 with 114 ignored and zero failures.
+  Overlapping focused runs passed 86 frontend, cache, observer and byte I/O
+  tests, six std stress tests including C and Cranelift, and three storage
+  elision tests including the native model. The first run exposed two
+  same-tick byte I/O fixtures sharing a directory, fixed in `4787b8a`,
+  and a Windows executable lock during an overlapping rebuild. Both
+  targets passed on rerun. Formatting and diff checks passed. All-target
+  Clippy completed with existing warnings.
+* [Windows x64 release measurements](../benchmarks/systems/REPORT.md#persistent-pattern-expansions)
+  show lower warm resolution times for the larger inputs. Cold publication
+  cost more and wall time rose at 128 sites. Measure std reuse across
+  independent applications before extending persistence further.
+
 ### Lowering small scopes · 2026-12-27
+
+Local revision `09762e5`.
 
 * After `0c12861`, keep up to six local binding IDs inline and promote
   to a name table on overflow. Preserve shadowing and emit cleanup in
@@ -87,7 +126,7 @@ Local revision `0c12861`.
   [Matched release measurements](../benchmarks/systems/REPORT.md#persistent-typed-bodies)
   show faster warm type checking in the call-heavy cases and higher
   cold publication costs. Profile the large arithmetic control and cold
-  writes before broadening reuse. Macro expansion remains session-local.
+  writes before broadening reuse. Macro expansion was session-local here.
 
 ### Persistent parsed modules · 2026-12-27
 
@@ -220,7 +259,7 @@ Local revision `74d4f9c`.
   cache tests, old proof/cache and header tests. Fixed an unrelated APE
   fixture timestamp collision with an atomic sequence. Formatting, diff
   checks and Clippy completed (existing warnings).
-* No persistent parser/typed/macro state yet; the native object cache is
+* At this checkpoint frontend caches were session-local. The native object cache is
   whole-object for Cranelift, per translation unit for bundled Windows C.
 
 ### Hosted wall clock and sleep — 2026-12-27
@@ -800,8 +839,8 @@ portable package. Keep compiler and std sources together.
 8. Measure persistent frontend reuse separately from proof and native hits.
    Start with large modules, verify span and target identity on relocation,
    and charge serialization and I/O to the benchmark. Recheck imports,
-   policy and current proof obligations. Evaluate typed and macro reuse
-   and additional native backends separately.
+   policy and current proof obligations. Measure portable std reuse on
+   independent callers and additional native backends separately.
 
 For each step, publish the tested revision, commands, scope, trust sites,
 counterexamples and unresolved work here or in a linked evidence note.
