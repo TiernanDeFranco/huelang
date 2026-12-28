@@ -37,6 +37,11 @@ an absolute std directory only when intentionally selecting a snapshot.
    might alias the table. Run `--test lookup_witness`, the cache tests
    and both deny flags on `examples/sparse_store`. Test reuse with an old
    key and check a fault on the last model step.
+   For [insertion](docs/CONTRACTS.md#preserving-a-live-row-across-insertion),
+   check both nondecreasing lengths and exact writes on every path.
+   Keep full stores legal inputs. Run `cargo test --locked --test
+   inline_prefix_cache insertion_` and test an offset slice and a
+   write before returning false. Use `insert-grid` for native cases.
    For [removal by row](docs/CONTRACTS.md#entry-fields-as-slot-indices),
    use the entry key to name each allowed sparse write. Prove the moved
    row only when it survives. Run `--test entry_fields` and test a

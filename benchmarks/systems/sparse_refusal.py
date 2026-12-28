@@ -1,4 +1,4 @@
-"""Compare public removal proofs with a bounds-only caller on Windows x64."""
+"""Compare public sparse update proofs with a bounds-only caller on Windows x64."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -17,19 +17,53 @@ def survivor_grid(scenario):
     """Replay the selected observer against the existing all-survivors oracle."""
     fixtures = ROOT / "tests/fixtures"
     moving = scenario == "moves"
-    case_name = {"moves": "moving", "grid": "stationary", "stale-grid": "stale"}[scenario]
+    case_name = {"moves": "moving", "grid": "stationary", "stale-grid": "stale",
+                 "insert-grid": "insert"}[scenario]
     observer = (fixtures / f"std_stress_sparse_{case_name}.hue").read_text(encoding="utf-8")
     model = (fixtures / "std_stress_sparse_keyed.hue").read_text(encoding="utf-8")
     setup = model[model.index("fn slot("):model.index("    if store.remove(Key")]
-    if scenario == "stale-grid":
-        return observer[:observer.index("fn main(")] + setup + """
+    if scenario in ("stale-grid", "insert-grid"):
+        attempt = """
     let stale = Key { slot: victim_key.slot, generation: victim_key.generation + 1 };
     let retained = observe(&mut store, stale, victim_key);
     if retained == None || retained.inner() != value(layout, victim) { return false; }
     let removed = store.remove(victim_key);
     if removed == None || removed.inner() != value(layout, victim) { return false; }
     check_survivors(&store, layout, count, victim)
-}
+"""
+        if scenario == "insert-grid":
+            attempt = """
+    let outside = observe(&mut store, Key { slot: 8, generation: 1 }, 555, victim_key);
+    if outside == None || outside.inner() != value(layout, victim) { return false; }
+    if store.entities.len != count { return false; }
+    for other in 0..4 {
+        if other < count && other != victim {
+            let occupied = Key { slot: slot(layout, other), generation: 99 };
+            let kept = observe(&mut store, occupied, 666, victim_key);
+            if kept == None || kept.inner() != value(layout, victim) { return false; }
+            if store.entities.len != count { return false; }
+        }
+    }
+    let fresh = Key { slot: 0, generation: 1 };
+    let retained = observe(&mut store, fresh, 777, victim_key);
+    if retained == None || retained.inner() != value(layout, victim) { return false; }
+    let current = store.read(fresh);
+    if count < 4 {
+        if current == None || current.inner() != 777 || store.entities.len != count + 1 { return false; }
+    } else {
+        if current != None || store.entities.len != count { return false; }
+    }
+    for row in 0..4 {
+        if row < count {
+            let key = Key { slot: slot(layout, row), generation: generation(layout, row) };
+            let actual = store.read(key);
+            if actual == None || actual.inner() != value(layout, row) { return false; }
+            if key.slot >= store.sparse.len || store.sparse.data[key.slot] != row { return false; }
+        }
+    }
+    true
+"""
+        return observer[:observer.index("fn main(")] + setup + attempt + """}
 
 fn main() -> i32 {
     let mut trials: usize = 0;
@@ -85,8 +119,8 @@ def compare(cli, project, scenario="refusal"):
     for module in ("model.hue", "ops.hue"):
         shutil.copyfile(ROOT / "examples/sparse_store" / module, project / module)
     removed = {"refusal": 5, "stationary": 3, "grid": 3, "moving": 3, "moves": 3,
-               "stale": 4, "stale-grid": 4}[scenario]
-    if scenario in ("grid", "moves", "stale-grid"):
+               "stale": 4, "stale-grid": 4, "insert": 3, "insert-grid": 3}[scenario]
+    if scenario in ("grid", "moves", "stale-grid", "insert-grid"):
         source = survivor_grid(scenario)
     else:
         source = (ROOT / f"tests/fixtures/std_stress_sparse_{scenario}.hue").read_text(encoding="utf-8")

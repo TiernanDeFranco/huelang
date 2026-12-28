@@ -1,5 +1,36 @@
 # Systems benchmark evidence
 
+## Sparse insertion across a public call
+
+Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_RELEASE_HUE insert` for a successful append and occupied,
+out-of-range and full-store rejections. Use `insert-grid` for four
+layouts, each length from one through four and each live observer.
+Across 40 trials this exercises 40 out-of-range requests, 80 occupied
+requests at other slots and 40 requests at a fresh slot. The fresh
+slot accepts 24 inserts and refuses 16 when full. The driver checks
+the old rows against the model after each trial.
+
+| Case | Strict obligations with / without three assertions | C .text bytes | Cranelift .text bytes |
+| --- | --- | --- | --- |
+| insert | 305 / 296 | 4,630 | 6,918 |
+| insert-grid | 357 / 348 | 6,342 | 8,374 |
+
+All eight builds ran with exit zero. Removing the inverse, key and
+component assertions left the release code bytes identical within each
+pair. The Cranelift observer had two conditional branches, three calls
+and no traps. The generic caller proved 274 obligations. Both callers
+failed at the inverse guarantee with the previous compiler, even with
+the new length guarantees.
+
+Compare release compilers with 11 alternating pairs of clean strict
+audits while the test suites ran. On the unchanged 336-obligation
+`de91cef` sparse example, median verification measured 10.26 vs 10.62 ms
+and wall time 44.80 vs 39.35 ms. With the two new length postconditions
+on both sides (340 obligations), verification measured 10.51 vs 10.64 ms
+and wall time 35.66 vs 34.70 ms. The insertion fixture alone measured
+8.37 ms verify and 33.00 ms wall. Concurrent load limits interpretation.
+
 ## Definite refusal and unrelated keys
 
 Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py

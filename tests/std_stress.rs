@@ -388,6 +388,23 @@ fn native_std_stress_matrix() {
         ],
     );
 
+    let insert = include_str!("fixtures/std_stress_sparse_insert.hue");
+    let corrupt = sparse_mutations::overwrite_full(ops);
+    let control = insert
+        .lines()
+        .filter(|line| !line.contains("#assert[") || line.contains("watch <"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("insert", insert, ops, 0),
+            ("overwrite-full", &control, &corrupt, 66),
+        ],
+    );
+
     let stale = include_str!("fixtures/std_stress_sparse_stale.hue");
     let changed = stale.replace("store.insert(tail, 330)", "store.insert(tail, 331)");
     assert_ne!(stale, changed);

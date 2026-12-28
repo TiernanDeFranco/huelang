@@ -103,6 +103,17 @@ Compaction discards guards with dead identities. Retain up to 32 additional
 relations between visible caller symbols per outcome of a writable call.
 These limits can lose proofs. They cannot grant access to a cell.
 
+For [boolean updates](CONTRACTS.md#preserving-a-live-row-across-insertion)
+of nested prefixes, collect unconditional write limits for the first
+writable record. The backing index of **every** array store must equal
+a field of an immutable flat integer argument or the stored entry length
+of the target column. The latter uses an existing `old` snapshot, so a
+later increment cannot shift the inferred limit. Direct stores are
+eligible here. Neither a current element read after mutation nor a
+boolean result can certify a write-free path. Validate the column and
+length pair against its initialized prefix on cache import. Do not
+forward optional copies or match rules through this case.
+
 For [stationary observers](CONTRACTS.md#observing-a-stationary-key-after-success),
 `WriteFootprint.indexed` lists necessary conditions on the entry state
 for writes to nested columns of the first mutable record argument.

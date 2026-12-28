@@ -1227,6 +1227,7 @@ pub(crate) struct IndexedWrite {
 pub(crate) enum EntryNumber {
     ArgumentField(usize, usize),
     Predecessor([usize; 2]),
+    Length([usize; 2]),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -1444,6 +1445,18 @@ impl IndexedWrite {
                     if record.fields.get(i).is_some_and(|f| f.ty == Type::USIZE))
             }),
             EntryNumber::Predecessor(fields) => path(fields) == Some(&Type::USIZE),
+            EntryNumber::Length([child, len]) => {
+                let Some(Type::Record(column)) = (WritePath {
+                    parameter: 0,
+                    projections: vec![child],
+                })
+                .type_in(&signature.params) else {
+                    return false;
+                };
+                column
+                    .prefix
+                    .is_some_and(|p| p.len == len && self.target == [child, p.data])
+            }
         }
     }
 }
@@ -1468,12 +1481,31 @@ impl WriteFootprint {
         {
             return false;
         }
-        if !self.indexed.is_empty()
-            && (!self.only_on_some
+        if !self.indexed.is_empty() {
+            if self.unknown
+                || self.writes.is_empty()
                 || self.indexed.len() > Self::MAX_WRITES
-                || !self.indexed.iter().all(|w| w.valid_for(signature)))
-        {
-            return false;
+                || !self.indexed.iter().all(|w| w.valid_for(signature))
+            {
+                return false;
+            }
+            if self.only_on_some {
+                if self
+                    .indexed
+                    .iter()
+                    .any(|w| matches!(w.expected, EntryNumber::Length(_)))
+                {
+                    return false;
+                }
+            } else if !matches!(signature.ret, Type::Bool)
+                || !self.forwarded.is_empty()
+                || self.required_match.is_some()
+                || self.indexed.iter().any(|w| {
+                    w.observed.is_some() || matches!(w.expected, EntryNumber::Predecessor(_))
+                })
+            {
+                return false;
+            }
         }
         if self.only_on_some
             && (self.unknown || self.writes.is_empty() || !matches!(signature.ret, Type::Option(_)))

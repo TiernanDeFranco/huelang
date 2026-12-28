@@ -1104,6 +1104,201 @@ fn removal_effects(r: &Value) -> &Value {
         .unwrap()["write_footprint"]
 }
 
+const INSERT_CALLER: &str = include_str!("fixtures/sparse_insert_generic.hue");
+const INSERT: &str = "pkg::ops::impl(pkg::model::Store<T>)::insert";
+
+fn insert_effects(r: &Value) -> &Value {
+    &r["verification"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["function"] == INSERT)
+        .unwrap()["write_footprint"]
+}
+
+// Separate method-body proof for an occupied slot, including requests
+// with a different generation. No observer is passed to production code.
+#[test]
+fn insertion_into_an_occupied_slot_refuses_without_replacing_its_row() {
+    let f = refusal_fixture();
+    f.write("main.hue", "use model; use ops; fn main() -> i32 { 0 }");
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    let header = "key: Key, value: T) -> bool\n        ens: [";
+    assert_eq!(ops.matches(header).count(), 1);
+    let observed = ops.replace(
+        header,
+        "key: Key, value: T, watch: usize) -> bool
+        req: [key.slot < (*self).sparse.len, watch < (*self).entities.len,
+              (*self).sparse.data[key.slot] == watch]
+        ens: [result == false,
+              (*self).entities.len == old((*self).entities.len),
+              (*self).components.len == old((*self).components.len),
+              (*self).sparse.data[key.slot] == watch,
+              CopiedFrom((*self).entities.data[watch], old((*self).entities.data[watch])),
+              CopiedFrom((*self).components.data[watch], old((*self).components.data[watch])),
+              ",
+    );
+    for (fault, clause) in [
+        (
+            observed.replace(
+                "data[key.slot] < (*self).entities.len",
+                "data[key.slot] > (*self).entities.len",
+            ),
+            "result == false",
+        ),
+        (
+            sparse_mutations::overwrite_full(&observed),
+            "CopiedFrom((*self).components.data[watch]",
+        ),
+    ] {
+        assert_ne!(fault, observed);
+        f.write("ops.hue", &observed);
+        let good = f.verify(STRICT);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        equivalent(&good, &f.verify(STRICT_CLEAN));
+        assert_eq!(cache_decision(&f.verify(STRICT), INSERT), "persistent_hit");
+        f.write("ops.hue", &fault);
+        let bad = f.verify(STRICT);
+        assert_eq!(verification_status(&bad, INSERT), "REJECTED");
+        assert_ne!(cache_decision(&bad, INSERT), "persistent_hit");
+        assert!(
+            bad["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "HUE-M009"
+                    && d["location"]["source_line"]
+                        .as_str()
+                        .is_some_and(|line| line.contains(clause))),
+            "{}",
+            bad["diagnostics"]
+        );
+        equivalent(&bad, &f.verify(STRICT_CLEAN));
+    }
+}
+
+#[test]
+fn insertion_preserves_generic_and_concrete_live_associations() {
+    let f = refusal_fixture();
+    for source in [
+        INSERT_CALLER,
+        include_str!("fixtures/std_stress_sparse_insert.hue"),
+    ] {
+        f.write("main.hue", source);
+        let cold = f.verify(STRICT);
+        assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+        let effects = insert_effects(&cold);
+        assert_eq!(effects["indexed"].as_array().unwrap().len(), 3);
+        assert_ne!(effects["only_on_some"], true);
+        assert!(effects.get("required_match").is_none());
+        assert!(effects.get("forwarded").is_none());
+        equivalent(&cold, &f.verify(STRICT_CLEAN));
+        let warm = f.verify(STRICT);
+        equivalent(&cold, &warm);
+        assert_eq!(
+            cache_decision(&warm, "pkg::main::observe"),
+            "persistent_hit"
+        );
+    }
+}
+
+#[test]
+fn insertion_rechecks_changed_coordinates_on_success_and_refusal() {
+    let f = refusal_fixture();
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    f.write("main.hue", INSERT_CALLER);
+    let original = f.verify(STRICT);
+    assert_eq!(original["status"], "VERIFIED");
+    let assert_lost = |changed: &str| {
+        assert_ne!(changed, ops);
+        f.write("ops.hue", changed);
+        let bad = rejected_observation(&f, "sparse.data[keep.slot] == watch");
+        assert_eq!(verification_status(&bad, INSERT), "VERIFIED");
+        assert_eq!(
+            insert_effects(&original)["writes"],
+            insert_effects(&bad)["writes"]
+        );
+        assert!(insert_effects(&bad).get("indexed").is_none());
+    };
+    for (column, value) in [("components", "value"), ("entities", "key")] {
+        let write = |index: &str| {
+            ops.replace("(*self).sparse.data[key.slot] = next;",
+            &format!("(*self).{column}.data[{index}] = {value};\n        (*self).sparse.data[key.slot] = next;"))
+        };
+        let good = write("next");
+        let bad = write("0   ");
+        assert_eq!(good.len(), bad.len());
+        f.write("ops.hue", &good);
+        let ok = f.verify(STRICT);
+        assert_eq!(ok["status"], "VERIFIED", "{}", ok["diagnostics"]);
+        assert_eq!(
+            cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+            "persistent_hit"
+        );
+        assert_lost(&bad);
+    }
+    assert_lost(&ops.replace("let next = (*self).entities.len;",
+        "if (*self).sparse.len > 0 { (*self).sparse.data[0] = 4; }\n        let next = (*self).entities.len;"));
+    // The same slice index selects a different backing slot after rebasing.
+    let view = |offset: usize| {
+        ops.replace(
+            "let next = (*self).entities.len;",
+            &format!(
+                "if key.slot < 4 && (*self).sparse.len == 8 {{
+            let mut slots = (*self).sparse.data[{offset}..8];
+            slots[key.slot] = 4;
+        }}
+        let next = (*self).entities.len;"
+            ),
+        )
+    };
+    f.write("ops.hue", &view(0));
+    assert_eq!(f.verify(STRICT)["status"], "VERIFIED");
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    assert_lost(&view(1));
+    assert_lost(&sparse_mutations::overwrite_full(ops));
+    f.write("ops.hue", ops);
+    equivalent(&original, &f.verify(STRICT));
+}
+
+#[test]
+fn insertion_needs_separation_live_lengths_and_no_later_alias_store() {
+    let f = refusal_fixture();
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    f.write("main.hue", INSERT_CALLER);
+    f.write("ops.hue", &ops.replace("(*self).entities.len >= old((*self).entities.len),\n              (*self).components.len >= old((*self).components.len),", ""));
+    rejected_observation(&f, "watch < (*p).entities.len");
+    f.write("ops.hue", &ops);
+    f.write(
+        "main.hue",
+        &INSERT_CALLER.replace("keep.slot != key.slot", "keep.slot == key.slot"),
+    );
+    rejected_observation(&f, "sparse.data[keep.slot] == watch");
+    for predicate in ["added", "!added"] {
+        let assertion = format!("#assert[{predicate}];");
+        f.write(
+            "main.hue",
+            &INSERT_CALLER.replace(
+                "    p.insert(key, value)",
+                &format!("    let added = p.insert(key, value);\n    {assertion}\n    added"),
+            ),
+        );
+        rejected_observation(&f, &assertion);
+    }
+    for (col, value, assertion) in [
+        ("entities", "key", "entities.data[watch] == keep"),
+        ("components", "value", "CopiedFrom("),
+    ] {
+        let edited = INSERT_CALLER.replace("    p.insert(key, value)", &format!(
+            "    let q = p; let added = p.insert(key, value);\n    #assert[watch < (*q).entities.len];\n    (*q).{col}.data[watch] = {value};\n    added"));
+        f.write("main.hue", &edited);
+        rejected_observation(&f, assertion);
+    }
+}
+
 const STALE: &str = include_str!("fixtures/std_stress_sparse_stale.hue");
 
 #[test]

@@ -6,7 +6,9 @@ use std::collections::sparse::{Key, lookup};
 // sentinel. lookup still checks the key in the dense column.
 impl<T> Store<T> {
     pub fn insert(&mut self, key: Key, value: T) -> bool
-        ens: [result == false ||
+        ens: [(*self).entities.len >= old((*self).entities.len),
+              (*self).components.len >= old((*self).components.len),
+              result == false ||
               ((*self).entities.len == old((*self).entities.len) + 1 &&
                (*self).components.len == old((*self).components.len) + 1 &&
                (*self).sparse.data[key.slot] == old((*self).entities.len))]

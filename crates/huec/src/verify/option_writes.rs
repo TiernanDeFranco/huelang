@@ -1,4 +1,4 @@
-//! Bound writes of an optional update using checked control flow and
+//! Bound writes of optional and boolean updates using checked control flow and
 //! entry observations. Never re-evaluate a caller argument.
 use super::*;
 use crate::ir::{EntryNumber, IndexedWrite, Local};
@@ -12,13 +12,14 @@ pub(super) struct Paths {
     // state. A later call cannot describe its writes using those samples.
     pub(super) entry_batch: bool,
     parameters: usize,
+    boolean: bool,
     indexed: Option<Vec<IndexedWrite>>,
     forwarded: Option<forwarding::Guarantees>,
 }
 
 impl Paths {
     pub(super) fn new(function: &Function) -> Option<Box<Self>> {
-        (matches!(function.signature.ret, Type::Option(_))
+        (matches!(function.signature.ret, Type::Option(_) | Type::Bool)
             && function.signature.params.iter().any(|p| {
                 matches!(&p.ty,
                 Type::Ptr { mutable: true, inner } if inner.contains_inline_prefix())
@@ -30,6 +31,7 @@ impl Paths {
                 may_refuse: vec![false; function.blocks.len()],
                 entry_batch: false,
                 parameters: function.signature.params.len(),
+                boolean: matches!(function.signature.ret, Type::Bool),
                 indexed: Some(Vec::new()),
                 forwarded: None,
             })
@@ -47,7 +49,7 @@ impl Paths {
         let Some(writes) = &mut self.indexed else {
             return;
         };
-        if !self.entry_batch
+        if (!self.boolean && !self.entry_batch)
             || state.write_alias.is_some()
             || state.roots[place.root].entry_parameter.map(|p| p.get()) != Some(1)
             || !matches!(
@@ -73,9 +75,15 @@ impl Paths {
         {
             return;
         }
-        if let Some(witness) =
-            index.and_then(|index| infer(state, place, index, &locals[..self.parameters]))
-            && writes.len() < WriteFootprint::MAX_WRITES
+        if let Some(witness) = index.and_then(|index| {
+            infer(
+                state,
+                place,
+                index,
+                &locals[..self.parameters],
+                self.boolean,
+            )
+        }) && writes.len() < WriteFootprint::MAX_WRITES
         {
             if !writes.contains(&witness) {
                 writes.push(witness);
@@ -88,6 +96,16 @@ impl Paths {
     pub(super) fn publish(mut self, function: &Function, footprint: &mut WriteFootprint) {
         let indexed = self.indexed.take();
         let forwarded = self.forwarded.take();
+        // Boolean updates publish only unconditional entry-relative write
+        // limits. Neither result value implies success or absence of writes.
+        if self.boolean {
+            if let Some(writes) = indexed
+                && writes.iter().all(|w| w.valid_for(&function.signature))
+            {
+                footprint.indexed = writes;
+            }
+            return;
+        }
         if self.only_on_some(function) {
             footprint.only_on_some = true;
             if let Some(writes) = indexed
@@ -197,7 +215,13 @@ fn equal(state: &State, a: &Number, b: &Number) -> bool {
 
 // A delegated write can be identified by the coordinate itself or by
 // a value observed at that coordinate before the first mutation.
-fn infer(state: &State, place: &Place, index: &Number, params: &[Local]) -> Option<IndexedWrite> {
+fn infer(
+    state: &State,
+    place: &Place,
+    index: &Number,
+    params: &[Local],
+    boolean: bool,
+) -> Option<IndexedWrite> {
     let [child, data, _] = place.selectors.as_slice() else {
         return None;
     };
@@ -227,6 +251,20 @@ fn infer(state: &State, place: &Place, index: &Number, params: &[Local]) -> Opti
                 }
             }
         }
+        if boolean {
+            // Later stores may see a changed length. Compare with the
+            // checked old() snapshot, never the current counter.
+            let Type::Record(column) = &owner.fields.get(target[0])?.ty else {
+                return None;
+            };
+            let prefix = column.prefix?;
+            let path = [target[0], prefix.len];
+            let Value::Int(entry) = ghost::peek_old(state, 0, true, &path, None)? else {
+                return None;
+            };
+            return (prefix.data == target[1] && equal(state, entry, number))
+                .then_some(EntryNumber::Length(path));
+        }
         for (i, f) in owner.fields.iter().enumerate() {
             let Type::Record(record) = &f.ty else {
                 continue;
@@ -247,6 +285,10 @@ fn infer(state: &State, place: &Place, index: &Number, params: &[Local]) -> Opti
             observed: None,
             expected,
         });
+    }
+    // Observations after a prior write need not describe entry storage.
+    if boolean {
+        return None;
     }
     for read in &state.reads {
         if read.array != place.root
@@ -298,6 +340,9 @@ pub(super) fn preserved(
     let separate = |sample: &SliceRead, effect: &IndexedWrite| -> Option<bool> {
         let expected = match effect.expected {
             EntryNumber::ArgumentField(p, i) => integer(args.get(p)?, Some(i))?.clone(),
+            EntryNumber::Length([i, j]) => {
+                integer(field(live(state, place.root)?, i)?, Some(j))?.clone()
+            }
             EntryNumber::Predecessor([i, j]) => predecessor(
                 state,
                 integer(field(live(state, place.root)?, i)?, Some(j))?,

@@ -19,6 +19,15 @@ full store. A successful insert proves both increments and the new
 inverse entry. The caller issues generations. Use a fresh generation
 after removing a key, and retire a slot before its generation wraps.
 
+For a [different-slot insert](../../tests/fixtures/sparse_insert_generic.hue),
+the original inverse, key and component survive success and rejection.
+The public length guarantees keep the old row readable. The verifier
+checks each indexed store against the original lengths or requested
+slot. No runtime witness is passed to `insert`. Run `cargo test --locked
+--test inline_prefix_cache insertion_` and `python -B
+benchmarks/systems/sparse_refusal.py HUE insert-grid` with a Windows
+release compiler for the four-layout model.
+
 [`lookup`](../../std/src/collections/sparse.hue) reads at most one
 sparse entry and one dense key. Before reporting a match, it validates
 the slot bound, candidate bound, slot identity and generation.

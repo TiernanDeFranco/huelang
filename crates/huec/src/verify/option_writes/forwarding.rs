@@ -114,6 +114,10 @@ impl Paths {
         args: &[Value],
         eligible: bool,
     ) {
+        // A boolean result carries no optional copy or match evidence.
+        if self.boolean {
+            return;
+        }
         if self
             .forwarded
             .as_ref()

@@ -292,6 +292,36 @@ evaluated integer values differ. This fact gives no ordering. After a
 write, a fresh value needs its own proof. See the four cases in
 `Remapped` for how to specify the effect of removing a selected row.
 
+### Preserving a live row across insertion
+
+The [generic caller](../tests/fixtures/sparse_insert_generic.hue) starts
+with a live key, its inverse and an arbitrary Copy component. It calls
+`insert` with a different slot and proves the original association
+unchanged without testing the result. The requested slot may lie outside
+the table, be occupied or belong to a full store. The [executable caller](../tests/fixtures/std_stress_sparse_insert.hue)
+obtains the same entry facts from a successful lookup.
+
+The public method guarantees that each dense length never decreases.
+Those guarantees keep the old index live. The verifier separately
+checks that the only possible dense writes select each column's entry
+length and the only sparse write selects the requested slot. No spare
+capacity is required at the call. The append path still has to prove
+space before writing. Explicit `WritesOnly` keeps its existing entry
+requirements.
+
+A boolean return by itself says nothing about writes. A store before
+returning `false` counts just like one before returning `true`. Unknown
+coordinates lose the inferred limits. Changing a slice offset can change
+the backing coordinate even if the local index is unchanged. Later
+alias writes can invalidate individual observations. The public proof
+requires distinct slots. A [separate method-body test](../tests/inline_prefix_cache.rs)
+adds an arbitrary observed row to the original generic method. When
+the requested inverse already selects that live row, the method must
+return false and preserve both lengths, the inverse, key and component
+for any requested generation. The extra input exists only in the test.
+Reversing the occupancy comparison or overwriting a component before
+refusal breaks that proof.
+
 ### Entry fields as slot indices
 
 Use `old(rows[i].slot)` for a single visible field of a flat Copy record

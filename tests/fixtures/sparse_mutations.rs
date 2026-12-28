@@ -27,3 +27,12 @@ pub fn wrong_tail_component(ops: &str) -> String {
     assert_ne!(damaged, weakened);
     damaged
 }
+
+pub fn overwrite_full(ops: &str) -> String {
+    let fault = ops.replace(
+        "if (*self).entities.len >= 4 { return false; }",
+        "if (*self).entities.len >= 4 { (*self).components.data[0] = value; return false; }",
+    );
+    assert_ne!(ops, fault);
+    fault
+}

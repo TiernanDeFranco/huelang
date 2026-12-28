@@ -1,0 +1,19 @@
+use model::Store;
+use ops;
+use std::collections::sparse::Key;
+
+fn observe<T: Copy>(p: &mut Store<T>, key: Key, value: T, keep: Key, watch: usize) -> bool
+    req: [watch < (*p).entities.len, keep.slot != key.slot,
+          keep.slot < (*p).sparse.len,
+          (*p).entities.data[watch].slot == keep.slot,
+          (*p).entities.data[watch].generation == keep.generation,
+          (*p).sparse.data[keep.slot] == watch]
+    ens: [watch < (*p).entities.len,
+          (*p).sparse.data[keep.slot] == watch,
+          (*p).entities.data[watch] == keep,
+          CopiedFrom((*p).components.data[watch], old((*p).components.data[watch]))]
+{
+    p.insert(key, value)
+}
+
+fn main() -> i32 { 0 }
