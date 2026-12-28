@@ -249,6 +249,7 @@ impl Pass<'_> {
             locals: &[],
             permission_frame: None,
             write_limits: Vec::new(),
+            write_paths: None,
             report: Default::default(),
             emitted: BTreeSet::new(),
             established: BTreeSet::new(),

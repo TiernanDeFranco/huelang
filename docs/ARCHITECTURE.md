@@ -92,6 +92,17 @@ Direct indexed comparisons consume the operands already checked during
 evaluation. Accessing one field of a flat integer record still checks
 that field's permission and records its read footprint.
 
+[`verify/option_writes.rs`](../crates/huec/src/verify/option_writes.rs)
+tracks parameter writes before footprint deduplication. Follow both
+successors from each writing block. A reachable possible absence, unknown
+footprint or summarized loop prevents publishing `only_on_some`. This bit
+participates in caller cache identity. For an independently verified call
+with one tracked writable inline record, guard prior element observations
+with the returned option's identity in the usual 64-entry read table.
+Compaction discards guards with dead identities. Retain up to 32 additional
+relations between visible caller symbols per outcome of a writable call.
+These limits can lose proofs. They cannot grant access to a cell.
+
 For [key removal](CONTRACTS.md#preserving-a-key-across-removal), unequal
 current values in one nested column imply different coordinates.
 Compare flat integer keys when a successful lookup activates its sample.

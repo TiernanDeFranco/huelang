@@ -1129,6 +1129,9 @@ pub struct WritePath {
 pub struct WriteFootprint {
     pub unknown: bool,
     pub writes: Vec<WritePath>,
+    /// No parameter write can reach a return other than Some.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_on_some: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -1266,6 +1269,11 @@ impl WriteFootprint {
     }
 
     pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        if self.only_on_some
+            && (self.unknown || self.writes.is_empty() || !matches!(signature.ret, Type::Option(_)))
+        {
+            return false;
+        }
         if self.unknown {
             return self.writes.is_empty();
         }

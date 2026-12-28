@@ -501,6 +501,12 @@ fn get(items: &[i32], i: usize) -> i32
 
 A safe function may perform low-level operations when the checker establishes its obligations under its declared or inferred requirements. At a call, facts already available from an inline array or a dominating guard can prove its requirements directly. An additional assertion adds no information when those facts already suffice. The index proof is an obligation even within a predicate. The example compares against a stable observation of a read-only integer slice. The verifier recognizes stable reads in the supported subset of function proofs. Callers can use supported postcondition facts from a successfully verified callee after proving its preconditions. Current exported facts include integer ranges and bounds relations, Boolean values and option presence. A guarantee about the payload of a possibly absent option becomes usable after presence is proven. A postcondition covers each normal return, including an error returned as a value. Termination is a separate property. The checker verifies recursive groups together and publishes their postconditions to callers outside the group after success.
 
+For a verified writable call returning an option, supported relations
+conditional on the result become available on the matching branch.
+When the verifier establishes that parameter writes occur only on paths
+returning a present value, the absent branch can also reuse unaffected
+[observations of initialized elements](CONTRACTS.md#observing-a-refused-update).
+
 For example, these ordinary safe functions share a bounds proof across the call boundary.
 
 ```hue

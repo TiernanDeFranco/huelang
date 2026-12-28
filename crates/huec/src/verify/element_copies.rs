@@ -146,7 +146,7 @@ impl Checker<'_> {
         state.entry_reads = state
             .reads
             .iter()
-            .filter(|s| s.pending_presence.is_none() && state.roots[s.array].track_elements)
+            .filter(|s| s.pending_outcome.is_none() && state.roots[s.array].track_elements)
             .cloned()
             .collect();
         Ok(())
@@ -177,7 +177,7 @@ impl State {
         }
         for (i, a) in self.reads.iter().enumerate() {
             if activated.is_some_and(|id| id != i)
-                || a.pending_presence.is_some()
+                || a.pending_outcome.is_some()
                 || a.index.column.is_none()
                 || !self.roots[a.array].track_elements
             {
@@ -202,7 +202,7 @@ impl State {
             for b in peers {
                 if b.array != a.array
                     || b.index.column != a.index.column
-                    || b.pending_presence.is_some()
+                    || b.pending_outcome.is_some()
                 {
                     continue;
                 }
@@ -278,7 +278,7 @@ impl State {
         self.reads
             .iter()
             .filter(|s| {
-                s.pending_presence.is_none()
+                s.pending_outcome.is_none()
                     && s.array == place.root
                     && s.index.column == column
                     && self.separate_index(&s.index, written)
@@ -295,7 +295,7 @@ impl State {
         // branch. Prefer the exact coordinate so an old-value identity
         // is not accidentally replaced by a less precise alias.
         let mut samples = self.reads.iter().rev().filter(|s| {
-            s.pending_presence.is_none() && s.array == array && s.index.column == index.column
+            s.pending_outcome.is_none() && s.array == array && s.index.column == index.column
         });
         let sample = samples.clone().find(|s| &s.index == index).or_else(|| {
             samples.find(|s| {
@@ -347,7 +347,7 @@ impl State {
             array,
             index,
             value: root,
-            pending_presence: None,
+            pending_outcome: None,
         });
         value
     }
@@ -376,7 +376,7 @@ impl State {
         self.reads
             .iter()
             .filter(|s| {
-                if s.pending_presence.is_some()
+                if s.pending_outcome.is_some()
                     || s.array != array
                     || s.index.column != index.column
                     || &s.index == index

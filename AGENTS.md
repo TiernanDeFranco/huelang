@@ -47,7 +47,9 @@ an absolute std directory only when intentionally selecting a snapshot.
    --test inline_prefix_cache removing_by_key`. Keep refusal paths and
    stale-cache edits in the test. Include a stale generation at the
    same slot and recheck the live occupant before the next mutation.
-   Check exits 31 and 32 in std stress.
+   Run `cargo test --locked --test inline_prefix_cache refusal` for
+   public calls. Keep the field set fixed when adding a refusal write.
+   Check exits 31, 32 and 33 in std stress.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

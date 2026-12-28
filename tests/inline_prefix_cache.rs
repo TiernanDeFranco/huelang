@@ -982,6 +982,113 @@ fn removing_by_key_moves_the_tail_to_the_exact_entry_row_of_the_victim() {
     }
 }
 
+const REFUSAL: &str = include_str!("fixtures/std_stress_sparse_refusal.hue");
+const STRICT: &[&str] = &["--audit", "--deny-trust", "--deny-unchecked"];
+const STRICT_CLEAN: &[&str] = &["--audit", "--deny-trust", "--deny-unchecked", "--clean"];
+
+fn refusal_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    f.write("ops.hue", include_str!("../examples/sparse_store/ops.hue"));
+    f.write("main.hue", REFUSAL);
+    f
+}
+
+fn rejected_observation(f: &Fixture, assertion: &str) -> Value {
+    let bad = f.verify(STRICT);
+    assert_eq!(bad["status"], "REJECTED");
+    assert_ne!(cache_decision(&bad, "pkg::main::observe"), "persistent_hit");
+    assert!(
+        bad["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "HUE-M009"
+                && d["location"]["source_line"]
+                    .as_str()
+                    .is_some_and(|line| line.contains(assertion))),
+        "{}",
+        bad["diagnostics"]
+    );
+    equivalent(&bad, &f.verify(STRICT_CLEAN));
+    bad
+}
+
+#[test]
+fn refusal_write_invalidates_warm_caller_even_with_identical_field_set() {
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    fn footprint(r: &Value) -> &Value {
+        &r["verification"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["function"] == REMOVE)
+            .unwrap()["write_footprint"]
+    }
+    let f = refusal_fixture();
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    let (head, body) = ops.split_once("pub fn remove(").unwrap();
+    let write = "if key.slot < (*self).sparse.len { (*self).sparse.data[key.slot] = 4; };";
+    let variant = |effect: &str| {
+        format!(
+            "{head}pub fn remove({}",
+            body.replacen(
+                "if row == None { return None; };",
+                &format!("if row == None {{ {effect} return None; }};"),
+                1
+            )
+        )
+    };
+    // Even writing the same value through an alias counts as a write.
+    let alias = "let q = self; if (*q).components.len > 0 { (*q).components.data[0] = (*q).components.data[0]; };";
+    let width = alias.len().max(write.len());
+    let good = variant(&" ".repeat(width));
+    f.write("ops.hue", &good);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    assert_eq!(footprint(&cold)["only_on_some"], true);
+    let warm = f.verify(STRICT);
+    assert_eq!(
+        cache_decision(&warm, "pkg::main::observe"),
+        "persistent_hit"
+    );
+    equivalent(&warm, &cold);
+    assert_eq!(warm["audit"], cold["audit"]);
+
+    for effect in [write, alias] {
+        f.write("ops.hue", &variant(&format!("{effect:width$}")));
+        let bad = rejected_observation(&f, "sparse.data[keep.slot] == watch");
+        assert_eq!(verification_status(&bad, REMOVE), "VERIFIED");
+        assert_eq!(footprint(&bad)["writes"], footprint(&cold)["writes"]);
+        assert!(footprint(&bad).get("only_on_some").is_none());
+        f.write("ops.hue", &good);
+        equivalent(&f.verify(STRICT), &cold);
+    }
+}
+
+#[test]
+fn refusal_samples_require_matching_outcome_and_no_intervening_write() {
+    let f = refusal_fixture();
+    assert_eq!(f.verify(STRICT)["status"], "VERIFIED");
+    let before = |stmt: &str| REFUSAL.replace("let outcome", &format!("{stmt} let outcome"));
+    for (source, assertion) in [
+        (before("#assert[(*p).entities.len == n];"), "entities.len == n"),
+        (REFUSAL.replace("if outcome == None", "if outcome != None"), "entities.len == n"),
+        (before("let again = p.remove(key);"), "entities.len == n"),
+        (REFUSAL.replace("let outcome = removed;", "let outcome = p.read(key);"), "entities.len == n"),
+        (before("(*p).sparse.data[keep.slot] = 4;"), "sparse.data[keep.slot] == watch"),
+        (before("let q = p; if watch < (*q).components.len { (*q).components.data[watch] = 77; }"), "components.data[watch] == previous"),
+        (REFUSAL.replace("#assert[(*p).entities.len < n];", "if watch < (*p).components.len { #assert[(*p).components.data[watch] == previous]; }"),"components.data[watch] == previous"),
+    ] {
+        assert_ne!(source, REFUSAL);
+        f.write("main.hue", &source);
+        rejected_observation(&f, assertion);
+    }
+}
+
 #[test]
 fn removing_a_dynamic_write_limit_or_repair_invalidates_the_warm_observer() {
     let fixture = Fixture::new();

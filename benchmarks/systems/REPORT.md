@@ -1,5 +1,32 @@
 # Systems benchmark evidence
 
+## Sparse refusal at a public call
+
+Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_RELEASE_HUE` with a staged compiler. Keep the length and index
+proofs needed to return the observed component. Remove the inverse,
+key and component assertions on refusal and the two shrink assertions
+on success. Both programs verified with both deny flags (305 and 292
+obligations respectively). All four executables exited zero. Release
+PE `.text` was identical within each backend, including the existing
+lookup and refusal branches.
+
+| Backend | Image bytes | Code bytes |
+| --- | ---: | ---: |
+| C | 10,752 | 4,822 |
+| Cranelift | 13,312 | 7,478 |
+
+For a matched compiler comparison, extract `examples/sparse_store` from
+`3479112` for both versions. Run eleven pairs of separate release processes
+in alternating order with `verify main.hue --clean --audit --deny-trust
+--deny-unchecked --timings --json`. Both proved 331 obligations. Median
+verification time was 7.24 ms before and 6.46 ms after, process wall time
+28.72 and 26.04 ms. The new refusal fixture alone measured 5.80 ms and
+25.95 ms respectively over eleven runs. Concurrent test load varied.
+These measurements do not establish a speedup.
+
+## Earlier baseline
+
 Windows x64, 2026-12-26. Compare debug builds at `23d240d` and `bca05f3`,
 using the same archived `23d240d` std for both. The [capture](summary.json)
 records SHA-256 identifiers, sample counts, all repetitions and exit codes.

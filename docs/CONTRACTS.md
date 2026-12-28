@@ -376,6 +376,24 @@ the old sparse entry. These proof inputs exist only in the test.
 The public method takes no observer arguments and its normal summary
 does not export a universally quantified map invariant.
 
+### Observing a refused update
+
+The [public caller](../tests/fixtures/std_stress_sparse_refusal.hue)
+looks up any live key and saves its component before calling
+`p.remove(key)`. If the result is `None`, it proves that both lengths
+are unchanged and reads the same inverse, dense key and component.
+The observed key may even occupy the requested slot. On success the
+caller proves that both lengths decreased. A successful removal can
+move the tail, so the old row cannot be reused in general.
+
+Two independent facts support this proof. The checked postconditions
+relate the lengths to their entry values. The verifier also establishes
+that no parameter write can reach a refusal. Even a temporary write on
+that path loses this second guarantee. A copy of the returned option
+carries the same evidence. An unrelated option cannot unlock it.
+Intervening writes through an alias invalidate the affected observations.
+Each new read still requires permission, bounds and initialization.
+
 ### Successful lookups
 
 An `Option<usize>` can convey a row and the value found there. In

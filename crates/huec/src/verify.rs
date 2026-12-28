@@ -26,6 +26,7 @@ mod inline_prefix;
 mod invariants;
 mod lookup;
 mod memory_predicates;
+mod option_writes;
 mod owned_string;
 mod permissions;
 mod prefix;
@@ -199,6 +200,8 @@ impl Slot {
 struct PresentPayload {
     value: Value,
     bounds: Vec<Relation>,
+    absent_bounds: Vec<Relation>,
+    absent_token: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -409,7 +412,7 @@ struct SliceRead {
     value: usize,
     // A conditional postcondition waits for this exact returned Option.
     // Keep the sample with ordinary reads so every write can invalidate it.
-    pending_presence: Option<Box<lookup::Guard>>,
+    pending_outcome: Option<Box<lookup::Guard>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1063,10 +1066,11 @@ impl State {
         for snapshot in &mut self.old_parameters {
             remap_value(&mut snapshot.value, &remap);
         }
+        self.reads.retain(|sample| !matches!(sample.pending_outcome.as_deref(), Some(lookup::Guard::Absent(token)) if remap[*token].is_none()));
         for sample in self.reads.iter_mut().chain(&mut self.entry_reads) {
             sample.array = remap[sample.array].unwrap();
             sample.value = remap[sample.value].unwrap();
-            if let Some(guard) = &mut sample.pending_presence {
+            if let Some(guard) = &mut sample.pending_outcome {
                 guard.remap(&remap);
             }
             if let ReadPosition::Symbol(symbol) = &mut sample.index.position {
@@ -1143,7 +1147,10 @@ fn referenced_roots(value: &Value, output: &mut Vec<usize>) {
             }
         }
         Value::Some(value) => referenced_roots(value, output),
-        Value::Maybe(Some(payload)) => referenced_roots(&payload.value, output),
+        Value::Maybe(Some(payload)) => {
+            output.extend(payload.absent_token);
+            referenced_roots(&payload.value, output);
+        }
         Value::Record(values) | Value::Array(values) => values
             .iter()
             .for_each(|value| referenced_roots(value, output)),
@@ -1199,9 +1206,15 @@ fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
         Value::Some(value) => remap_value(value, remap),
         Value::Maybe(Some(payload)) => {
             remap_value(&mut payload.value, remap);
-            payload.bounds.retain_mut(|relation| {
-                remap_symbol(&mut relation.left, remap) && remap_symbol(&mut relation.right, remap)
-            });
+            if let Some(token) = &mut payload.absent_token {
+                *token = remap[*token].expect("live option outcome");
+            }
+            for bounds in [&mut payload.bounds, &mut payload.absent_bounds] {
+                bounds.retain_mut(|relation| {
+                    remap_symbol(&mut relation.left, remap)
+                        && remap_symbol(&mut relation.right, remap)
+                });
+            }
         }
 
         Value::Record(values) | Value::Array(values) => values
@@ -1593,6 +1606,8 @@ fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
                 return Some(Value::Maybe(Some(Box::new(PresentPayload {
                     value,
                     bounds: Vec::new(),
+                    absent_bounds: Vec::new(),
+                    absent_token: None,
                 }))));
             }
             _ => {}
@@ -1627,6 +1642,8 @@ fn maybe_owner(root: usize) -> Value {
     Value::Maybe(Some(Box::new(PresentPayload {
         value: Value::Owned(root),
         bounds: Vec::new(),
+        absent_bounds: Vec::new(),
+        absent_token: None,
     })))
 }
 
@@ -1726,6 +1743,7 @@ fn verify_project_body(
         locals: &function.locals,
         permission_frame: function.signature.permission_frame.as_deref(),
         write_limits: Vec::new(),
+        write_paths: option_writes::Paths::new(function),
         report: Report::default(),
         emitted: BTreeSet::new(),
         established: BTreeSet::new(),
@@ -1736,6 +1754,13 @@ fn verify_project_body(
         stage: None,
     };
     checker.function(function);
+    if let Some(paths) = checker.write_paths.take()
+        && checker.report.diagnostics.is_empty()
+        && !checker.report.write_footprint.unknown
+        && !checker.report.write_footprint.writes.is_empty()
+    {
+        checker.report.write_footprint.only_on_some = paths.only_on_some(function);
+    }
     if let Some(frame) = checker.permission_frame
         && checker.report.diagnostics.is_empty()
     {
@@ -1788,6 +1813,7 @@ struct Checker<'a> {
     // Access authority is checked independently by the storage model.
     permission_frame: Option<&'a PermissionFrame>,
     write_limits: Vec<slice_writes::Limit>,
+    write_paths: Option<Box<option_writes::Paths>>,
     report: Report,
     emitted: BTreeSet<(&'static str, usize, usize, usize, &'static str)>,
     established: BTreeSet<(&'static str, usize, usize, usize)>,
@@ -2149,6 +2175,8 @@ impl Checker<'_> {
                     Value::Maybe(Some(Box::new(PresentPayload {
                         value: text::entry(&mut initial, id, parameter.span),
                         bounds: Vec::new(),
+                        absent_bounds: Vec::new(),
+                        absent_token: None,
                     })))
                 }
                 Type::RawPtr { mutable, inner } if matches!(raw, Some(RawEntry::Read(parameter) | RawEntry::Write(parameter) | RawEntry::Initialize(parameter)) if parameter == id) =>
@@ -2355,6 +2383,9 @@ impl Checker<'_> {
         let mut visited = vec![Vec::<State>::new(); function.blocks.len()];
         let mut branches = vec![branches::Observation::default(); function.blocks.len()];
         while let Some((id, mut state)) = queue.pop_front() {
+            if let Some(paths) = &mut self.write_paths {
+                paths.block = id;
+            }
             self.allocator = function.blocks[id].allocator;
             state.compact();
             if visited[id].contains(&state) {
@@ -2383,6 +2414,8 @@ impl Checker<'_> {
             if let Some(transition) =
                 induction::summarize(self, function, id, &mut state, &mut branches[id])
             {
+                // The loop proof can summarize writes outside this block.
+                self.write_paths = None;
                 if let induction::Transition::Exit(next) = transition {
                     queue.push_back((next, state));
                 }
@@ -4098,7 +4131,7 @@ impl Checker<'_> {
                                 array: place.root,
                                 index: key,
                                 value: id,
-                                pending_presence: None,
+                                pending_outcome: None,
                             });
                             id
                         };
@@ -5634,6 +5667,10 @@ impl Checker<'_> {
                 let payload = payload.take();
                 let replacement = if absent {
                     if let Some(payload) = payload {
+                        state.add_bounds(payload.absent_bounds);
+                        if let Some(token) = payload.absent_token {
+                            state.activate_absence(token);
+                        }
                         let mut absent_roots = Vec::new();
                         if let Value::Shared(heap) = payload.value {
                             absent_roots.push(heap);
@@ -5653,7 +5690,9 @@ impl Checker<'_> {
                     Value::None
                 } else {
                     match payload.map(|payload| *payload) {
-                        Some(PresentPayload { mut value, bounds }) => {
+                        Some(PresentPayload {
+                            mut value, bounds, ..
+                        }) => {
                             state.add_bounds(bounds);
                             if !state.activate_lookup(&value) {
                                 return false;
@@ -6216,6 +6255,15 @@ impl Checker<'_> {
                 Some(signature.declaration),
             )?;
         }
+        let on_absence = if footprint.is_some_and(|f| f.only_on_some)
+            && signature.dispatch_ready
+            && target_count == 1
+            && raw.is_none()
+        {
+            option_writes::capture(state, &writable_targets[0].as_ref().unwrap().1)
+        } else {
+            Vec::new()
+        };
         for (parameter, place, ty) in writable_targets.into_iter().flatten() {
             let selected = footprint.map(|summary| {
                 // Refine just the covered array. Preserve writes to length
@@ -6326,6 +6374,7 @@ impl Checker<'_> {
         for transfer in transfers {
             transfer.apply(state, &mut value, span);
         }
+        option_writes::defer(state, &mut value, on_absence, span);
         if self.verified_callees.get(id) == Some(&true) {
             invariants::result(state, &signature.ret, &mut value, span);
         }
@@ -6944,6 +6993,35 @@ impl Checker<'_> {
             && let Type::Option(inner) = &signature.ret
             && let Some(mut payload) = unknown(inner)
         {
+            // A writable call may relate entry and exit values only on one
+            // outcome. Retain immutable identities visible before rehoming
+            // the payload, never a place to be read again at the branch.
+            let visible = caller.roots.len();
+            let delta = |branch: &State| {
+                branch
+                    .upper_bounds
+                    .iter()
+                    .filter(|edge| {
+                        symbol_is_visible(&edge.left, visible)
+                            && symbol_is_visible(&edge.right, visible)
+                            && !caller.upper_bounds.contains(edge)
+                    })
+                    .take(32)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let after_write = matches!(facts, CallFacts::AfterWrite);
+            let absent_bounds = if after_write {
+                let mut absent = call.clone();
+                absent.roots[result_root].contents = Contents::Live(Value::None);
+                if apply(self, &mut absent) {
+                    delta(&absent)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
             // Narrow the present case separately. These facts remain latent
             // until a caller proves presence, even though both cases are possible.
             call.track_number(span, &mut payload);
@@ -6954,8 +7032,15 @@ impl Checker<'_> {
             let Contents::Live(Value::Some(payload)) = &call.roots[result_root].contents else {
                 return fallback;
             };
-            let (value, bounds) = rehome_call_value(caller, call, *payload.clone(), span);
-            return Value::Maybe(Some(Box::new(PresentPayload { value, bounds })));
+            let present_bounds = if after_write { delta(call) } else { Vec::new() };
+            let (value, mut bounds) = rehome_call_value(caller, call, *payload.clone(), span);
+            bounds.extend(present_bounds);
+            return Value::Maybe(Some(Box::new(PresentPayload {
+                value,
+                bounds,
+                absent_bounds,
+                absent_token: None,
+            })));
         }
         let result = result.clone();
         let result = if matches!(result, Value::Some(_)) {
@@ -6980,6 +7065,11 @@ impl Checker<'_> {
     }
 
     fn return_value(&mut self, state: &mut State, function: &Function, expr: &Expr, value: Value) {
+        if !matches!(value, Value::Some(_))
+            && let Some(paths) = &mut self.write_paths
+        {
+            paths.record_possible_absence();
+        }
         if self
             .check_record_transfer(state, &function.signature.ret, &value, expr.span)
             .is_err()
@@ -8198,6 +8288,8 @@ impl Checker<'_> {
                 Value::Maybe(Some(Box::new(PresentPayload {
                     value,
                     bounds: Vec::new(),
+                    absent_bounds: Vec::new(),
+                    absent_token: None,
                 })))
             } else {
                 value
@@ -9040,6 +9132,7 @@ mod tests {
             Some(std::sync::Arc::new(crate::ir::WriteFootprint {
                 unknown: true,
                 writes: vec![],
+                only_on_some: false,
             })),
         ] {
             signatures[1].call_write_footprint = footprint;

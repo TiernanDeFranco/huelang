@@ -346,6 +346,19 @@ fn native_std_stress_matrix() {
         ],
     );
 
+    let refusal = include_str!("fixtures/std_stress_sparse_refusal.hue");
+    let changed = refusal.replace("store.insert(tail, 330)", "store.insert(tail, 331)");
+    assert_ne!(changed, refusal);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("refusal", refusal, ops, 0),
+            ("wrong-refusal-value", &changed, ops, 33),
+        ],
+    );
+
     let keyed = include_str!("fixtures/std_stress_sparse_keyed.hue");
     // Restore the weaker guard. This still meets remove_at's requirements
     // but accepts a tail sharing a third key's slot.

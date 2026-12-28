@@ -44,6 +44,9 @@ impl Checker<'_> {
             alias.translate_write(&mut written);
         }
         self.check_place_permission(state, &written, true, span, callee)?;
+        if let Some(paths) = &mut self.write_paths {
+            paths.record_write();
+        }
         let footprint = &mut self.report.write_footprint;
         if !footprint.unknown && !footprint.writes.iter().any(|prior| prior.covers(&written)) {
             footprint.writes.retain(|prior| !written.covers(prior));

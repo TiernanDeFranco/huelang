@@ -79,6 +79,8 @@ impl Checker<'_> {
                 Ok(Value::Maybe(Some(Box::new(PresentPayload {
                     value: view,
                     bounds: Vec::new(),
+                    absent_bounds: Vec::new(),
+                    absent_token: None,
                 }))))
             }
             HashMapOp::Get => Ok(Value::Maybe(None)),

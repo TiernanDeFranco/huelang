@@ -25,6 +25,8 @@ fn optional(value: Value, maybe: bool) -> Value {
         Value::Maybe(Some(Box::new(PresentPayload {
             value,
             bounds: Vec::new(),
+            absent_bounds: Vec::new(),
+            absent_token: None,
         })))
     } else {
         Value::Some(Box::new(value))

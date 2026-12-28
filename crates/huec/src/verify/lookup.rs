@@ -12,22 +12,30 @@ pub(super) fn key_type(ty: &Type) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Guard {
-    payload: Symbol,
-    access: Option<(Number, Number)>,
+pub(super) enum Guard {
+    Present {
+        payload: Symbol,
+        access: Option<(Number, Number)>,
+    },
+    Absent(usize),
 }
 
 impl Guard {
     pub(super) fn remap(&mut self, remap: &[Option<usize>]) {
-        // The payload is also the index or the stored value of the read.
-        // Its token is live for as long as the pending sample.
-        assert!(remap_symbol(&mut self.payload, remap));
-        if self.access.as_mut().is_some_and(|(slot, len)| {
+        let (payload, access) = match self {
+            Self::Present { payload, access } => (payload, access),
+            Self::Absent(token) => {
+                *token = remap[*token].expect("retained absence guard");
+                return;
+            }
+        };
+        assert!(remap_symbol(payload, remap));
+        if access.as_mut().is_some_and(|(slot, len)| {
             [slot, len]
                 .into_iter()
                 .any(|n| n.symbol.as_mut().is_some_and(|s| !remap_symbol(s, remap)))
         }) {
-            self.access = None;
+            *access = None;
         }
     }
 }
@@ -209,7 +217,7 @@ impl Sample {
                 position,
             },
             value,
-            pending_presence: pending.then(|| Box::new(Guard { payload, access })),
+            pending_outcome: pending.then(|| Box::new(Guard::Present { payload, access })),
         });
     }
 }
@@ -225,9 +233,12 @@ impl State {
         };
         let first = self.distinct.len();
         for i in 0..self.reads.len() {
-            let guard = &mut self.reads[i].pending_presence;
-            if guard.as_ref().is_some_and(|g| &g.payload == symbol)
-                && let Some((slot, len)) = guard.take().and_then(|g| g.access)
+            let guard = &mut self.reads[i].pending_outcome;
+            if matches!(guard.as_deref(), Some(Guard::Present {payload, ..}) if payload == symbol)
+                && let Guard::Present {
+                    access: Some((slot, len)),
+                    ..
+                } = *guard.take().unwrap()
             {
                 assume_less(self, &slot, &len, 1);
                 self.separate_observed_rows(Some(i));

@@ -12,6 +12,13 @@ particular scalar premise. The `functions` array gives each audited function
 a stable qualified ID, its direct and transitive conditional site IDs, and its
 actual reached-call dependency lists.
 
+For a whole-library audit, pass the active compiler's own std entry.
+Use `std/src/lib.hue` with a checkout build or the installed
+`std/<std_sha256>/src/lib.hue` with its packaged compiler. Check that
+`audit.functions` contains expected helpers such as
+`std::collections::sparse::lookup`. A different copy of the module
+index can yield a zero-function report. That provides no library evidence.
+
 `conditional_sites` counts boundaries in the active graph. Every application
 function is a root. A declaration, its C source and a call can produce three
 separate entries. `inactive_trust_sites` counts

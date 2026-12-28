@@ -68,3 +68,10 @@ checks the occupant immediately after each of 40 stale requests, and
 all surviving rows after each valid removal. Reinstating the weaker
 slot comparison gives exit 31. Corrupting a component after either
 operation gives 32.
+
+The [public caller](../../tests/fixtures/std_stress_sparse_refusal.hue)
+uses the ordinary two-argument call. It proves that refusal preserves a
+live key, its inverse and its component. It exercises a stale generation,
+an out-of-range request and a successful tail move. The wrong initial
+component control exits 33. Run `cargo test --locked --test inline_prefix_cache refusal`
+for the matching cache and alias regressions.

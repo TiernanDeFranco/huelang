@@ -42,15 +42,20 @@ fn main() -> i32 {
     let checked_value = checked.inner();
     if checked_value != 330 { return 5; }
 
+    let before = store.entities.len;
     let removed = store.remove(first);
     if removed == None || removed.inner() != 110 { return 6; }
+    #assert[store.entities.len < before];
     let wrong_generation = Key { slot: 5, generation: 8 };
     let missing = Key { slot: 7, generation: 1 };
     if store.read(first) != None || store.read(reused) != None { return 7; }
     if store.read(wrong_generation) != None || store.read(missing) != None { return 8; }
     if !store.insert(reused, 440) { return 9; }
     if store.read(first) != None { return 18; }
-    if store.remove(first) != None { return 19; }
+    let live = store.entities.len;
+    let stale = store.remove(first);
+    if stale != None { return 19; }
+    #assert[store.entities.len == live];
     let recycled = store.read(reused);
     if recycled == None || recycled.inner() != 440 { return 10; }
     if store.entities.len == 0 { return 12; }
