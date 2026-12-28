@@ -1135,6 +1135,34 @@ pub struct WriteFootprint {
     /// Necessary entry conditions for each possible nested array write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) indexed: Vec<IndexedWrite>,
+    /// Guarded helper guarantees common to all present returns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) forwarded: Vec<ForwardedCopy>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub(crate) struct ForwardedCopy {
+    // The helper's index is entry(selector[argument.field]).
+    pub selector: [usize; 2],
+    pub field: usize,
+    pub exit_length: [usize; 2],
+    pub action: ForwardedAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub(crate) enum ForwardedAction {
+    // data[index] = entry(data[len - 1])
+    Tail {
+        data: [usize; 2],
+        len: usize,
+    },
+    // data[entry(rows[len - 1].field)] = index
+    Repair {
+        data: [usize; 2],
+        rows: [usize; 2],
+        len: usize,
+        field: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
@@ -1279,6 +1307,64 @@ impl ReadFootprint {
     }
 }
 
+impl ForwardedCopy {
+    pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        let [receiver, key] = signature.params.as_slice() else {
+            return false;
+        };
+        let Type::Ptr {
+            mutable: true,
+            inner,
+        } = &receiver.ty
+        else {
+            return false;
+        };
+        let (Type::Record(owner), Type::Record(key_ty)) = (inner.as_ref(), &key.ty) else {
+            return false;
+        };
+        let prefix = |i: usize| {
+            let Type::Record(column) = &owner.fields.get(i)?.ty else {
+                return None;
+            };
+            column.prefix
+        };
+        let element = |[i, j]: [usize; 2]| {
+            if prefix(i)?.data != j {
+                return None;
+            }
+            let Type::Record(column) = &owner.fields.get(i)?.ty else {
+                return None;
+            };
+            let Type::Inline(element, _) = &column.fields.get(j)?.ty else {
+                return None;
+            };
+            Some(element.as_ref())
+        };
+        !key.mutable
+            && key_ty
+                .fields
+                .get(self.field)
+                .is_some_and(|f| f.ty == Type::USIZE)
+            && element(self.selector) == Some(&Type::USIZE)
+            && prefix(self.exit_length[0]).is_some_and(|p| p.len == self.exit_length[1])
+            && match self.action {
+                ForwardedAction::Tail { data, len } => {
+                    element(data).is_some() && prefix(data[0]).is_some_and(|p| p.len == len)
+                }
+                ForwardedAction::Repair {
+                    data,
+                    rows,
+                    len,
+                    field,
+                } => {
+                    element(data) == Some(&Type::USIZE)
+                        && prefix(rows[0]).is_some_and(|p| p.len == len)
+                        && matches!(element(rows),Some(Type::Record(row)) if row.fields.get(field).is_some_and(|f| f.ty == Type::USIZE))
+                }
+            }
+    }
+}
+
 impl IndexedWrite {
     pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
         let path = |fields: [usize; 2]| {
@@ -1321,6 +1407,13 @@ impl WriteFootprint {
     }
 
     pub(crate) fn valid_for(&self, signature: &Signature) -> bool {
+        if !self.forwarded.is_empty()
+            && (self.indexed.is_empty()
+                || self.forwarded.len() > Self::MAX_WRITES
+                || !self.forwarded.iter().all(|rule| rule.valid_for(signature)))
+        {
+            return false;
+        }
         if !self.indexed.is_empty()
             && (!self.only_on_some
                 || self.indexed.len() > Self::MAX_WRITES

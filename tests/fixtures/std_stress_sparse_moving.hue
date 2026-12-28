@@ -1,0 +1,54 @@
+use model::Store;
+use ops;
+use std::collections::sparse::{Key, lookup};
+
+// On success, the old tail must occupy the entry row of the victim.
+fn observe(p: &mut Store<usize>, key: Key, keep: Key) -> Option<usize> {
+    let found = lookup(
+        (*p).sparse.data[0..(*p).sparse.len],
+        (*p).entities.data[0..(*p).entities.len],
+        keep
+    );
+    if found == None { return None; }
+    let watch = found.inner();
+    let n = (*p).entities.len;
+    let last = n - 1;
+    if watch != last { return None; }
+    if key.slot >= (*p).sparse.len { return None; }
+    let victim = (*p).sparse.data[key.slot];
+    if victim >= last { return None; }
+    let previous = (*p).components.data[watch];
+    let removed = p.remove(key);
+    let outcome = removed;
+    if outcome == None { return None; }
+    #assert[(*p).entities.len == last];
+    #assert[victim < (*p).entities.len];
+    #assert[(*p).sparse.data[keep.slot] == victim];
+    #assert[(*p).entities.data[victim] == keep];
+    #assert[(*p).components.data[victim] == previous];
+    (*p).components.data[victim]
+}
+
+fn main() -> i32 {
+    let mut store: Store<usize>;
+    store.entities.len = 0;
+    store.components.len = 0;
+    store.sparse.len = 0;
+    for i in 0..8 {
+        store.sparse.data[store.sparse.len] = 4;
+        store.sparse.len += 1;
+    }
+    let first = Key { slot: 1, generation: 7 };
+    let tail = Key { slot: 5, generation: 9 };
+    if !store.insert(first, 110) { return 30; }
+    let middle = Key { slot: 3, generation: 2 };
+    if !store.insert(middle, 220) { return 30; }
+    if !store.insert(tail, 330) { return 30; }
+    let stale = Key { slot: 1, generation: 6 };
+    if observe(&mut store, stale, tail) != None { return 41; }
+    let moved = observe(&mut store, first, tail);
+    if moved == None || moved.inner() != 330 { return 42; }
+    let again = observe(&mut store, tail, middle);
+    if again == None || again.inner() != 220 { return 43; }
+    0
+}

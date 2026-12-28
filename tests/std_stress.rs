@@ -8,6 +8,9 @@ use std::{
     time::SystemTime,
 };
 
+#[path = "fixtures/sparse_mutations.rs"]
+mod sparse_mutations;
+
 const WORKLOADS: [&str; 12] = [
     "arena",
     "pool",
@@ -372,7 +375,21 @@ fn native_std_stress_matrix() {
         ],
     );
 
+    let moving = include_str!("fixtures/std_stress_sparse_moving.hue");
+    let changed = moving.replace("store.insert(middle, 220)", "store.insert(middle, 221)");
+    assert_ne!(moving, changed);
+    check_controls(
+        &cli,
+        &root,
+        "ops",
+        [
+            ("moving", moving, ops, 0),
+            ("wrong-second-move", &changed, ops, 43),
+        ],
+    );
+
     let keyed = include_str!("fixtures/std_stress_sparse_keyed.hue");
+    let wrong_tail = sparse_mutations::wrong_tail_component(ops);
     // The helper's new last row was below the original tail. Exercise
     // the independent runtime oracle without importing observer facts.
     let overwrite_new_tail = ops.replace(
@@ -409,6 +426,7 @@ fn native_std_stress_matrix() {
         "ops",
         [
             ("by-key", keyed, ops, 0),
+            ("wrong-tail-copy", keyed, &wrong_tail, 32),
             ("overwrite-new-tail", keyed, &overwrite_new_tail, 32),
             ("collision", keyed, &stale_tail, 31),
             ("wrong-component", &clobbered, ops, 32),

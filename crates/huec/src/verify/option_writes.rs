@@ -2,6 +2,7 @@
 //! entry observations. Never re-evaluate a caller argument.
 use super::*;
 use crate::ir::{EntryNumber, IndexedWrite, Local};
+pub(super) mod forwarding;
 
 pub(super) struct Paths {
     pub(super) block: usize,
@@ -12,6 +13,7 @@ pub(super) struct Paths {
     pub(super) entry_batch: bool,
     parameters: usize,
     indexed: Option<Vec<IndexedWrite>>,
+    forwarded: Option<Vec<crate::ir::ForwardedCopy>>,
 }
 
 impl Paths {
@@ -29,6 +31,7 @@ impl Paths {
                 entry_batch: false,
                 parameters: function.signature.params.len(),
                 indexed: Some(Vec::new()),
+                forwarded: None,
             })
         })
     }
@@ -84,18 +87,33 @@ impl Paths {
 
     pub(super) fn publish(mut self, function: &Function, footprint: &mut WriteFootprint) {
         let indexed = self.indexed.take();
+        let forwarded = self.forwarded.take();
         if self.only_on_some(function) {
             footprint.only_on_some = true;
             if let Some(writes) = indexed
                 && writes.iter().all(|w| w.valid_for(&function.signature))
             {
                 footprint.indexed = writes;
+                if !footprint.indexed.is_empty() {
+                    footprint.forwarded = forwarded
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|r| r.valid_for(&function.signature))
+                        .collect();
+                }
             }
         }
     }
 
-    pub(super) fn record_possible_absence(&mut self) {
-        self.may_refuse[self.block] = true;
+    pub(super) fn record_return(&mut self, state: &State, value: &Value) {
+        if !matches!(value, Value::Some(_)) {
+            self.may_refuse[self.block] = true;
+        }
+        // No writes on None does not imply that every Some performed
+        // the delegated update. Unknown outcomes may also be present.
+        if !matches!(value, Value::None) && !state.wrote_parameter {
+            self.forwarded = Some(Vec::new());
+        }
     }
 
     // Follow both successors even when one was infeasible for the write.
@@ -344,7 +362,7 @@ pub(super) fn defer(state: &mut State, result: &mut Value, samples: Vec<SliceRea
         Value::None => None,
         Value::Maybe(Some(payload)) => {
             let id = state.allocate(span, Contents::Live(Value::Unit));
-            payload.absent_token = Some(id);
+            payload.outcome_token = Some(id);
             Some(id)
         }
         _ => return,
@@ -354,16 +372,21 @@ pub(super) fn defer(state: &mut State, result: &mut Value, samples: Vec<SliceRea
             break;
         }
         if !state.reads.contains(&sample) {
-            sample.pending_outcome = token.map(|id| Box::new(lookup::Guard::Absent(id)));
+            sample.pending_outcome = token.map(|id| {
+                Box::new(lookup::Guard::Outcome {
+                    token: id,
+                    present: false,
+                })
+            });
             state.reads.push(sample);
         }
     }
 }
 
 impl State {
-    pub(super) fn activate_absence(&mut self, token: usize) {
+    pub(super) fn activate_outcome(&mut self, token: usize, present: bool) {
         for sample in &mut self.reads {
-            if matches!(sample.pending_outcome.as_deref(), Some(lookup::Guard::Absent(id)) if *id == token)
+            if matches!(sample.pending_outcome.as_deref(), Some(lookup::Guard::Outcome {token:id, present:branch}) if *id == token && *branch == present)
             {
                 sample.pending_outcome = None;
             }

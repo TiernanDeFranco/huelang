@@ -1,5 +1,37 @@
 # Systems benchmark evidence
 
+## Moving sparse rows at a public call
+
+Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_RELEASE_HUE moving` for two successive moves after a stale
+request. Use `moves` for all 24 moving cases across four layouts and
+two to four live rows. Each trial removes a row below the tail, checks
+the value returned by the observer and reads every survivor against
+the keyed model. The driver checks the trial count. Repeat with `grid`
+for the 56 stationary cases.
+
+The control retains the length and index proofs. It omits assertions
+for the repaired inverse, key and component. Every executable exited
+zero. Release PE code was byte-identical within each pair. The moving
+observer's Cranelift IR retained five conditional branches with no trap.
+
+| Workload | Proof / control obligations | C code bytes | Cranelift code bytes |
+| --- | ---: | ---: | ---: |
+| Two moves | 301 / 292 | 4,710 | 7,446 |
+| 24 moves | 345 / 336 | 5,830 | 9,478 |
+| 56 stationary | 340 / 331 | 5,926 | 9,382 |
+| Refusal | 305 / 292 | 4,822 | 7,478 |
+
+With the same std snapshot, the compiler from `e5b4978` rejected both
+moving callers at the inverse assertion. The new compiler proved 301
+obligations for the executable and 308 for the generic caller. Eleven
+alternating clean pairs on the unmodified `e5b4978` sparse example
+proved 336 obligations in both versions. Median verification was
+11.39 ms before and 10.55 ms after, process wall time 70.80 and
+61.78 ms. The moving executable fixture alone measured 8.66 ms
+verification and 43.09 ms wall time. Concurrent suites were running,
+so these figures do not establish a speedup.
+
 ## Stationary sparse rows at a public call
 
 Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py

@@ -201,7 +201,7 @@ struct PresentPayload {
     value: Value,
     bounds: Vec<Relation>,
     absent_bounds: Vec<Relation>,
-    absent_token: Option<usize>,
+    outcome_token: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1068,7 +1068,7 @@ impl State {
         for snapshot in &mut self.old_parameters {
             remap_value(&mut snapshot.value, &remap);
         }
-        self.reads.retain(|sample| !matches!(sample.pending_outcome.as_deref(), Some(lookup::Guard::Absent(token)) if remap[*token].is_none()));
+        self.reads.retain(|sample| !matches!(sample.pending_outcome.as_deref(), Some(lookup::Guard::Outcome {token,..}) if remap[*token].is_none()));
         for sample in self.reads.iter_mut().chain(&mut self.entry_reads) {
             sample.array = remap[sample.array].unwrap();
             sample.value = remap[sample.value].unwrap();
@@ -1150,7 +1150,7 @@ fn referenced_roots(value: &Value, output: &mut Vec<usize>) {
         }
         Value::Some(value) => referenced_roots(value, output),
         Value::Maybe(Some(payload)) => {
-            output.extend(payload.absent_token);
+            output.extend(payload.outcome_token);
             referenced_roots(&payload.value, output);
         }
         Value::Record(values) | Value::Array(values) => values
@@ -1208,7 +1208,7 @@ fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
         Value::Some(value) => remap_value(value, remap),
         Value::Maybe(Some(payload)) => {
             remap_value(&mut payload.value, remap);
-            if let Some(token) = &mut payload.absent_token {
+            if let Some(token) = &mut payload.outcome_token {
                 *token = remap[*token].expect("live option outcome");
             }
             for bounds in [&mut payload.bounds, &mut payload.absent_bounds] {
@@ -1609,7 +1609,7 @@ fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
                     value,
                     bounds: Vec::new(),
                     absent_bounds: Vec::new(),
-                    absent_token: None,
+                    outcome_token: None,
                 }))));
             }
             _ => {}
@@ -1645,7 +1645,7 @@ fn maybe_owner(root: usize) -> Value {
         value: Value::Owned(root),
         bounds: Vec::new(),
         absent_bounds: Vec::new(),
-        absent_token: None,
+        outcome_token: None,
     })))
 }
 
@@ -2178,7 +2178,7 @@ impl Checker<'_> {
                         value: text::entry(&mut initial, id, parameter.span),
                         bounds: Vec::new(),
                         absent_bounds: Vec::new(),
-                        absent_token: None,
+                        outcome_token: None,
                     })))
                 }
                 Type::RawPtr { mutable, inner } if matches!(raw, Some(RawEntry::Read(parameter) | RawEntry::Write(parameter) | RawEntry::Initialize(parameter)) if parameter == id) =>
@@ -5670,8 +5670,8 @@ impl Checker<'_> {
                 let replacement = if absent {
                     if let Some(payload) = payload {
                         state.add_bounds(payload.absent_bounds);
-                        if let Some(token) = payload.absent_token {
-                            state.activate_absence(token);
+                        if let Some(token) = payload.outcome_token {
+                            state.activate_outcome(token, false);
                         }
                         let mut absent_roots = Vec::new();
                         if let Value::Shared(heap) = payload.value {
@@ -5693,9 +5693,15 @@ impl Checker<'_> {
                 } else {
                     match payload.map(|payload| *payload) {
                         Some(PresentPayload {
-                            mut value, bounds, ..
+                            mut value,
+                            bounds,
+                            outcome_token,
+                            ..
                         }) => {
                             state.add_bounds(bounds);
+                            if let Some(token) = outcome_token {
+                                state.activate_outcome(token, true);
+                            }
                             if !state.activate_lookup(&value) {
                                 return false;
                             }
@@ -5982,12 +5988,27 @@ impl Checker<'_> {
             self.check_text_call_alias(state, signature, &arguments, &writable_targets, span)?;
         }
         let text_arguments = text::is_text(&signature.ret).then(|| arguments.clone());
+        if let Some(paths) = &mut self.write_paths
+            && writes
+            && footprint.is_none_or(|f| !f.is_empty())
+        {
+            paths.delegation(
+                state,
+                self.locals,
+                signature,
+                &arguments,
+                footprint.is_some() && signature.dispatch_ready && raw.is_none(),
+            );
+        }
+        let mut forwarded = Vec::new();
         let preserved = if signature.dispatch_ready
             && target_count == 1
             && raw.is_none()
             && let Some(summary) = footprint.filter(|f| !f.indexed.is_empty())
             && let Some((0, place, _)) = &writable_targets[0]
         {
+            forwarded =
+                option_writes::forwarding::pending(state, place, &arguments, &summary.forwarded);
             option_writes::preserved(state, place, &arguments, &summary.indexed)
         } else {
             Vec::new()
@@ -6398,6 +6419,9 @@ impl Checker<'_> {
             }
         }
         option_writes::defer(state, &mut value, on_absence, span);
+        if !forwarded.is_empty() {
+            option_writes::forwarding::apply(state, &value, forwarded);
+        }
         if self.verified_callees.get(id) == Some(&true) {
             invariants::result(state, &signature.ret, &mut value, span);
         }
@@ -7062,7 +7086,7 @@ impl Checker<'_> {
                 value,
                 bounds,
                 absent_bounds,
-                absent_token: None,
+                outcome_token: None,
             })));
         }
         let result = result.clone();
@@ -7088,10 +7112,8 @@ impl Checker<'_> {
     }
 
     fn return_value(&mut self, state: &mut State, function: &Function, expr: &Expr, value: Value) {
-        if !matches!(value, Value::Some(_))
-            && let Some(paths) = &mut self.write_paths
-        {
-            paths.record_possible_absence();
+        if let Some(paths) = &mut self.write_paths {
+            paths.record_return(state, &value);
         }
         if self
             .check_record_transfer(state, &function.signature.ret, &value, expr.span)
@@ -8312,7 +8334,7 @@ impl Checker<'_> {
                     value,
                     bounds: Vec::new(),
                     absent_bounds: Vec::new(),
-                    absent_token: None,
+                    outcome_token: None,
                 })))
             } else {
                 value
@@ -9157,6 +9179,7 @@ mod tests {
                 writes: vec![],
                 only_on_some: false,
                 indexed: Vec::new(),
+                forwarded: Vec::new(),
             })),
         ] {
             signatures[1].call_write_footprint = footprint;

@@ -1,0 +1,39 @@
+use model::Store;
+use ops;
+use std::collections::sparse::Key;
+
+// Observe the entry tail without any equality operation on T.
+fn observe<T: Copy>(p: &mut Store<T>, key: Key, keep: Key, watch: usize, victim: usize) -> Option<T>
+    req: [watch < (*p).entities.len, watch == (*p).entities.len - 1,
+          keep.slot < (*p).sparse.len, key.slot < (*p).sparse.len,
+          (*p).entities.data[watch].slot == keep.slot,
+          (*p).entities.data[watch].generation == keep.generation,
+          (*p).sparse.data[keep.slot] == watch,
+          (*p).sparse.data[key.slot] == victim, victim < watch]
+    ens: [(*p).sparse.data[keep.slot] < (*p).entities.len,
+          result == None || (*p).sparse.data[keep.slot] == victim,
+          result != None || (*p).sparse.data[keep.slot] == watch,
+          (*p).entities.data[(*p).sparse.data[keep.slot]] == keep,
+          CopiedFrom((*p).components.data[(*p).sparse.data[keep.slot]], old((*p).components.data[watch]))]
+{
+    let n = (*p).entities.len;
+    let last = n - 1;
+    #assert[watch == last];
+    let target = (*p).sparse.data[key.slot];
+    #assert[target < watch];
+    #assert[target < last];
+    let removed = p.remove(key);
+    if removed == None {
+        #assert[(*p).entities.len == n];
+        #assert[watch < (*p).entities.len];
+        #assert[(*p).sparse.data[keep.slot] == watch];
+        return None;
+    }
+    #assert[(*p).entities.len == last];
+    #assert[victim < (*p).entities.len];
+    #assert[(*p).sparse.data[keep.slot] == victim];
+    #assert[(*p).entities.data[victim] == keep];
+    removed
+}
+
+fn main() -> i32 { 0 }

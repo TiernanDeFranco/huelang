@@ -121,6 +121,24 @@ each possible case for that column is contradicted at its coordinate.
 No conclusion follows from a different symbol alone. Cache comparison
 includes the indexed effects even when the coarser field paths match.
 
+[`option_writes/forwarding.rs`](../crates/huec/src/verify/option_writes/forwarding.rs)
+handles [relocation](CONTRACTS.md#observing-a-moving-tail) separately.
+For a writable record and immutable integer key record, find a checked
+entry cell at a key field whose value equals the delegated helper's
+index. Recognize guarded copies from a column's own old tail and guarded
+inverse repairs through an old tail field. Intersect the helper clauses
+across possible updates. Any potentially present return without a
+parameter write disables forwarding, even if all refusals are write-free.
+The summary stores field paths in `write_footprint.forwarded`. Changes
+invalidate callers independently of the set of written fields.
+
+Capture only active caller samples. Check each guard against its own
+exit length using the present outcome's bounds. A pending copy and a
+refusal sample can share an option identity but activate on opposite
+branches. Both use ordinary write invalidation and compaction. A missing
+source, unproved guard or exhausted read budget drops the corresponding
+fact. No re-evaluation of arguments or extra memory access is needed.
+
 For [key removal](CONTRACTS.md#preserving-a-key-across-removal), unequal
 current values in one nested column imply different coordinates.
 Compare flat integer keys when a successful lookup activates its sample.

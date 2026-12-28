@@ -17,14 +17,17 @@ pub(super) enum Guard {
         payload: Symbol,
         access: Option<(Number, Number)>,
     },
-    Absent(usize),
+    Outcome {
+        token: usize,
+        present: bool,
+    },
 }
 
 impl Guard {
     pub(super) fn remap(&mut self, remap: &[Option<usize>]) {
         let (payload, access) = match self {
             Self::Present { payload, access } => (payload, access),
-            Self::Absent(token) => {
+            Self::Outcome { token, .. } => {
                 *token = remap[*token].expect("retained absence guard");
                 return;
             }

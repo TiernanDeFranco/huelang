@@ -13,16 +13,17 @@ from read_cost import pe_text
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def stationary_grid():
-    """Replay the stationary observer against the existing all-survivors oracle."""
+def survivor_grid(moving):
+    """Replay the selected observer against the existing all-survivors oracle."""
     fixtures = ROOT / "tests/fixtures"
-    observer = (fixtures / "std_stress_sparse_stationary.hue").read_text(encoding="utf-8")
+    case_name = "moving" if moving else "stationary"
+    observer = (fixtures / f"std_stress_sparse_{case_name}.hue").read_text(encoding="utf-8")
     model = (fixtures / "std_stress_sparse_keyed.hue").read_text(encoding="utf-8")
     setup = model[model.index("fn slot("):model.index("    if store.remove(Key")]
     helpers, case = setup.split("fn run_case(")
     case = case.replace("req: [", "req: [watch < 4, ", 1)
     setup = helpers + "fn run_case(watch: usize, " + case
-    return observer[:observer.index("fn main(")] + setup + """
+    driver = observer[:observer.index("fn main(")] + setup + """
     let keep = Key { slot: slot(layout, watch), generation: generation(layout, watch) };
     let retained = observe(&mut store, victim_key, keep);
     if retained == None || retained.inner() != value(layout, watch) { return false; }
@@ -34,33 +35,36 @@ fn main() -> i32 {
     for layout in 0..4 {
         for count in 2..5 {
             for victim in 0..4 {
-                for watch in 0..3 {
-                    if victim < count && watch + 1 < count && watch != victim {
+                for watch in 0..4 {
+                    if victim < count && watch + 1 WATCH_OP count && watch != victim {
                         if !run_case(watch, layout, count, victim) { return 39; }
-                        if trials >= 56 { return 40; }
+                        if trials >= EXPECTED { return 40; }
                         trials += 1;
                     }
                 }
             }
         }
     }
-    if trials != 56 { return 40; }
+    if trials != EXPECTED { return 40; }
     0
 }
 """
+    return driver.replace("WATCH_OP", "==" if moving else "<").replace(
+        "EXPECTED", "24" if moving else "56")
 
 
 def compare(cli, project, scenario="refusal"):
     for module in ("model.hue", "ops.hue"):
         shutil.copyfile(ROOT / "examples/sparse_store" / module, project / module)
-    removed = {"refusal": 5, "stationary": 3, "grid": 3}[scenario]
-    if scenario == "grid":
-        source = stationary_grid()
+    removed = {"refusal": 5, "stationary": 3, "grid": 3, "moving": 3, "moves": 3}[scenario]
+    if scenario in ("grid", "moves"):
+        source = survivor_grid(scenario == "moves")
     else:
         source = (ROOT / f"tests/fixtures/std_stress_sparse_{scenario}.hue").read_text(encoding="utf-8")
     # Keep the local length and index proofs needed to read the returned cell.
     control = "\n".join(line for line in source.splitlines()
-                        if "#assert[" not in line or ".len ==" in line or "watch <" in line)
+                        if "#assert[" not in line or ".len ==" in line
+                        or "watch <" in line or "victim <" in line)
     if source.count("#assert[") - control.count("#assert[") != removed:
         raise ValueError("Review the control after assertion edits")
     entry = project / "main.hue"

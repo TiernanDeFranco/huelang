@@ -88,3 +88,17 @@ also checks the component's origin for any Copy payload. Changing that
 origin to the entry tail or overwriting the survivor with the removed
 value must fail. The keyed runtime model detects a write to the **new**
 last component with exit 32.
+
+The [moving observer](../../tests/fixtures/std_stress_sparse_moving.hue)
+checks a stale request and two successive tail moves. It proves the
+new inverse, generational key and component at the old victim row.
+The wrong second component exits 43. The [generic version](../../tests/fixtures/sparse_moving_generic.hue)
+proves entry-value identity through the updated inverse on either outcome.
+Run `cargo test --locked --test inline_prefix_cache moving_tail` and
+`python -B benchmarks/systems/sparse_refusal.py HUE moves` with a staged
+Windows compiler for the 24 moving cases.
+
+Start with the [combined proof](../../tests/fixtures/sparse_survivor_generic.hue)
+to see both cases around a single public call. It tracks one live
+association and an unrelated in-range victim coordinate. The method
+still checks the requested generation and can refuse the update.

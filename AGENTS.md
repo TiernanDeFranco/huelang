@@ -54,6 +54,10 @@ an absolute std directory only when intentionally selecting a snapshot.
    field effects. Check exits 31, 32, 33 and 37 in std stress.
    Run `python -B benchmarks/systems/sparse_refusal.py HUE grid` on a
    staged Windows release to compare code and run all 56 survivor cases.
+   Use `moving_tail` for the public relocation tests and `moves` for
+   all 24 moves. Drop each helper copy or repair independently. Verify
+   the caller rejects a wrong origin even when field writes match.
+   Test an early success without a write and a stale generation.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

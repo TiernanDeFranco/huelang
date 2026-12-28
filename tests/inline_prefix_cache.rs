@@ -1089,6 +1089,225 @@ fn refusal_samples_require_matching_outcome_and_no_intervening_write() {
     }
 }
 
+#[path = "fixtures/sparse_mutations.rs"]
+mod sparse_mutations;
+
+const MOVING: &str = include_str!("fixtures/std_stress_sparse_moving.hue");
+const KEY_REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+
+fn removal_effects(r: &Value) -> &Value {
+    &r["verification"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["function"] == KEY_REMOVE)
+        .unwrap()["write_footprint"]
+}
+
+#[test]
+fn moving_tail_requires_each_forwarded_guarantee_even_with_unchanged_writes() {
+    let f = refusal_fixture();
+    f.write("main.hue", MOVING);
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    for (clause, assertion) in [
+        (
+            "index >= (*self).entities.len ||\n                  (*self).sparse.data[old((*self).entities.data[(*self).entities.len - 1].slot)] == index",
+            "sparse.data[keep.slot] == victim",
+        ),
+        (
+            "index >= (*self).entities.len ||\n                  CopiedFrom((*self).entities.data[index], old((*self).entities.data[(*self).entities.len - 1]))",
+            "entities.data[victim] == keep",
+        ),
+        (
+            "index >= (*self).components.len ||\n                  CopiedFrom((*self).components.data[index], old((*self).components.data[(*self).components.len - 1]))",
+            "components.data[victim] == previous",
+        ),
+    ] {
+        f.write("ops.hue", &ops);
+        let cold = f.verify(STRICT);
+        assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+        let warm = f.verify(STRICT);
+        equivalent(&warm, &cold);
+        assert_eq!(warm["audit"], cold["audit"]);
+        for name in [KEY_REMOVE, "pkg::main::observe"] {
+            assert_eq!(cache_decision(&warm, name), "persistent_hit");
+        }
+        let changed = ops.replace(clause, &format!("{:width$}", "true", width = clause.len()));
+        assert_ne!(changed, ops);
+        f.write("ops.hue", &changed);
+        let bad = rejected_observation(&f, assertion);
+        assert_eq!(verification_status(&bad, KEY_REMOVE), "VERIFIED");
+        let (before, after) = (removal_effects(&warm), removal_effects(&bad));
+        for field in ["only_on_some", "indexed", "writes"] {
+            assert_eq!(before[field], after[field]);
+        }
+        assert_eq!(before["forwarded"].as_array().unwrap().len(), 3);
+        assert_eq!(after["forwarded"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn moving_tail_copy_must_hold_on_every_delegated_path() {
+    let f = refusal_fixture();
+    f.write("main.hue", MOVING);
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    let (methods, _) = ops.rsplit_once('}').unwrap();
+    let helper = methods[methods.find("    pub fn remove_at(").unwrap()..]
+        .replace("pub fn remove_at(", "pub fn other_at(");
+    let weaker = helper.replace(
+        sparse_mutations::COMPONENT_COPY,
+        &format!(
+            "{:width$}",
+            "true",
+            width = sparse_mutations::COMPONENT_COPY.len()
+        ),
+    );
+    assert_ne!(helper, weaker);
+    for (yes, no) in [("remove_at", "other_at"), ("other_at", "remove_at")] {
+        let branch = methods.replace("        self.remove_at(index)",
+            &format!("        ; if key.generation == 9 {{ return self.{yes}(index); }}\n        self.{no}(index)"));
+        f.write("ops.hue", &format!("{branch}{helper}}}"));
+        let good = f.verify(STRICT);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        assert_eq!(
+            cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+            "persistent_hit"
+        );
+        f.write("ops.hue", &format!("{branch}{weaker}}}"));
+        let bad = rejected_observation(&f, "components.data[victim] == previous");
+        assert_eq!(verification_status(&bad, KEY_REMOVE), "VERIFIED");
+        assert_eq!(
+            removal_effects(&bad)["forwarded"].as_array().unwrap().len(),
+            2
+        );
+    }
+    f.write("ops.hue", &sparse_mutations::wrong_tail_component(&ops));
+    let bad = rejected_observation(&f, "components.data[victim] == previous");
+    assert_eq!(verification_status(&bad, KEY_REMOVE), "VERIFIED");
+}
+
+#[test]
+fn moving_tail_requires_live_destination_matching_outcome_and_current_samples() {
+    let f = refusal_fixture();
+    f.write("main.hue", MOVING);
+    assert_eq!(f.verify(STRICT)["status"], "VERIFIED");
+    let before = |stmt: &str| MOVING.replace("let outcome", &format!("{stmt} let outcome"));
+    let inverse = "sparse.data[keep.slot] == victim";
+    for (s,assertion) in [
+        (before("#assert[(*p).sparse.data[keep.slot] == victim];"),inverse),
+        (MOVING.replace("if outcome == None { return None; }","if outcome == None { #assert[(*p).sparse.data[keep.slot] == victim]; return None; }"),inverse),
+        (MOVING.replace("if watch != last { return None; }",""),inverse),
+        (MOVING.replace("if victim >= last { return None; }","").replace("#assert[victim < (*p).entities.len];",""),inverse),
+        (before("(*p).sparse.data[keep.slot] = 4;"),inverse),
+        (before("let q = p; if victim < (*q).components.len { (*q).components.data[victim] = 77; }"),"components.data[victim] == previous"),
+        (before("let again = p.remove(key);"),"entities.len == last"),
+    ] {
+        assert_ne!(s,MOVING);
+        f.write("main.hue",&s);
+        rejected_observation(&f,assertion);
+    }
+}
+
+#[test]
+fn moving_tail_success_without_a_write_cannot_inherit_another_paths_copies() {
+    let f = refusal_fixture();
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    let (head, method) = ops.split_once("pub fn remove(").unwrap();
+    let (contract, body) = method.split_once("        let row = lookup(").unwrap();
+    // Allow unchanged lengths on success and add an early Some. The
+    // refusal write guarantee is still true but its converse is false.
+    let (contract, _) = contract
+        .split_once(",\n              result == None ||")
+        .unwrap();
+    let body=body.replace("self.remove_at(index)", "; if key.generation == 9 { return (*self).components.data[index]; }\n        self.remove_at(index)");
+    f.write(
+        "ops.hue",
+        &format!("{head}pub fn remove({contract}]\n    {{\n        let row = lookup({body}"),
+    );
+    f.write(
+        "main.hue",
+        &MOVING.replace(
+            "#assert[(*p).entities.len == last];",
+            "if victim >= (*p).entities.len { return None; }",
+        ),
+    );
+    let bad = rejected_observation(&f, "sparse.data[keep.slot] == victim");
+    assert_eq!(verification_status(&bad, KEY_REMOVE), "VERIFIED");
+    let effects = removal_effects(&bad);
+    assert_eq!(effects["only_on_some"], true);
+    assert!(effects.get("forwarded").is_none());
+}
+
+#[test]
+fn moving_tail_and_stationary_keys_share_one_generic_public_call() {
+    let f = refusal_fixture();
+    let source = include_str!("fixtures/sparse_survivor_generic.hue");
+    f.write("main.hue", source);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    equivalent(&cold, &f.verify(STRICT_CLEAN));
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    for (from, to, assertion) in [
+        (
+            "result == None || watch < old((*p).entities.len) - 1 ||",
+            "result == None ||",
+            "sparse.data[keep.slot] == victim",
+        ),
+        (
+            "watch == old((*p).entities.len) - 1 ||",
+            "",
+            "sparse.data[keep.slot] == watch",
+        ),
+        (
+            "old((*p).components.data[watch])",
+            "old((*p).components.data[victim])",
+            "CopiedFrom((*p).components.data[",
+        ),
+        (", victim != watch]", "]", "victim < watch"),
+    ] {
+        let changed = source.replace(from, to);
+        assert_ne!(changed, source);
+        f.write("main.hue", &changed);
+        rejected_observation(&f, assertion);
+    }
+}
+
+#[test]
+fn moving_tail_generic_caller_proves_entry_origin_at_repaired_inverse() {
+    let f = refusal_fixture();
+    let source = include_str!("fixtures/sparse_moving_generic.hue").replace("\r\n", "\n");
+    f.write("main.hue", &source);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    equivalent(&cold, &f.verify(STRICT_CLEAN));
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    for changed in [
+        source
+            .replace(
+                "victim < watch]",
+                "victim < watch, victim < (*p).components.len]",
+            )
+            .replace(
+                "old((*p).components.data[watch])",
+                "old((*p).components.data[victim])",
+            ),
+        source.replace(
+            "    removed\n}",
+            "    (*p).components.data[victim] = removed.inner();\n    removed\n}",
+        ),
+    ] {
+        assert_ne!(changed, source);
+        f.write("main.hue", &changed);
+        rejected_observation(&f, "CopiedFrom((*p).components.data[");
+    }
+}
+
 const STATIONARY: &str = include_str!("fixtures/std_stress_sparse_stationary.hue");
 
 #[test]

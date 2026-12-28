@@ -401,7 +401,37 @@ live slot vulnerable to a stale tail.
 
 This reasoning only preserves cells with evidence excluding every
 possible write. A moving key needs a separate proof about the **new**
-coordinate. The public caller still cannot import that relocation.
+coordinate.
+
+### Observing a moving tail
+
+The [moving caller](../tests/fixtures/std_stress_sparse_moving.hue)
+establishes that a live key occupies the last row. Read the requested
+slot's inverse before calling `remove`. If it selects an earlier row
+and the call succeeds, that row holds the observed key and its original
+component. The observed slot now points to that exact row. An earlier
+index alone says nothing about the requested generation, so the proof
+still needs the success branch.
+
+The [generic caller](../tests/fixtures/sparse_moving_generic.hue) states
+the result with `CopiedFrom` at the **exit** inverse. The source is the
+component at the **entry** tail. This works for any Copy payload. If
+removal is refused the same inverse still points to the old tail.
+The public method takes only the receiver and requested key.
+
+The caller needs observations of the selector and the source before
+the update. Prove the destination remains live from the helper's
+exit-length guard and the public length contract. A subsequent write,
+including through an alias before testing the option, can invalidate
+the evidence. No general heap or whole-map invariant follows.
+
+The [combined proof](../tests/fixtures/sparse_survivor_generic.hue)
+uses one call for both positions. It assumes a live observed key and
+a requested slot pointing to a different live row. The requested
+generation need not match. On success only the entry tail moves to
+the victim row. On refusal the old inverse is unchanged. In all cases
+the exit inverse selects the original key and component. This is a
+per-association theorem. It does not assume every sparse entry is valid.
 
 ### Observing a refused update
 

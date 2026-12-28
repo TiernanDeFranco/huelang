@@ -26,7 +26,7 @@ fn optional(value: Value, maybe: bool) -> Value {
             value,
             bounds: Vec::new(),
             absent_bounds: Vec::new(),
-            absent_token: None,
+            outcome_token: None,
         })))
     } else {
         Value::Some(Box::new(value))

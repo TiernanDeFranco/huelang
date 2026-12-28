@@ -80,7 +80,7 @@ impl Checker<'_> {
                     value: view,
                     bounds: Vec::new(),
                     absent_bounds: Vec::new(),
-                    absent_token: None,
+                    outcome_token: None,
                 }))))
             }
             HashMapOp::Get => Ok(Value::Maybe(None)),
