@@ -26,6 +26,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Unrelated keys | `a98a005` | [Any distinct request](CONTRACTS.md#preserving-any-unrelated-live-association) preserves the observed association even with a malformed requested inverse. |
 | B · Sparse insertion | `be6db97` | [Keep a live row](CONTRACTS.md#preserving-a-live-row-across-insertion) across successful and refused insertion at a different slot. |
 | B · Occupied slots | `f6eb962` | [Any insertion request](CONTRACTS.md#rejecting-an-occupied-insertion) preserves a live key and component at its original row. |
+| B · Generation reuse | `b118bf6` | [Checked generation successor](CONTRACTS.md#guarded-integer-postconditions), exhaustion and stale-handle checks across 256 schedules. |
 | H Â· Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C Â· Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C Â· Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -51,6 +52,44 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Checked sparse generation successor - 2026-12-27
+
+Local revision `b118bf6`.
+
+* [next_generation](../std/src/collections/sparse.hue) proves a strict
+  one-step increase or None at the u32 maximum. It uses the same typed
+  arithmetic identities under guarded equalities as top-level guarantees.
+  Reject overflow, early exhaustion, repeats, wraparound and stale operands
+  after mutation. The caller supplies the last issued counter for the
+  correct slot and retires exhausted slots. An arbitrary stale or forged
+  input can still reissue an old key.
+* Windows x64 C and Cranelift ran the first and last 256 increments and
+  exhaustion in dev and release. The two faulty native controls reported
+  exits 81 and 83. The [reuse model](../tests/fixtures/std_stress_sparse_store.hue)
+  checks every earlier generation after each step in 256 four-step
+  schedules. The [freestanding image](FREESTANDING_EVIDENCE.md#sparse-generation-boundary-program)
+  linked at 348 bytes. No QEMU boot.
+* Full suite passed 1,098 with 114 ignored. The overlapping focused run
+  passed 135. Formatting and diff checks passed and all-target Clippy
+  completed with existing warnings. Std documentation verified 31 with
+  five expected failures and three conditional examples.
+* Strict audits proved 22 obligations in the generation driver, 317 in
+  the reuse model and 350 in the example. No trust, unchecked operations
+  or terminating checks in those programs. The std audit increased from
+  1,073 to 1,081 proven obligations with 108 existing conditional sites,
+  zero unchecked sites and zero terminating checks. Both sparse helpers
+  had no transitive trust dependencies.
+* [Release comparison](../benchmarks/systems/REPORT.md#sparse-generation-boundaries)
+  found identical code after removing the observer assertion. Without
+  the helper contract Cranelift retained two more branches. Same-input
+  median clean verification was 12.51 vs 12.67 ms during concurrent builds.
+* Next transfer exact checked arithmetic through a proven present option.
+  The helper proves the exact step. A symbolic caller currently recovers
+  strict increase but can lose the equation `issued == last + 1`. Retain
+  evaluated argument identities across copies and compaction, require the
+  correct outcome and reject changed operands. Table identity and
+  authoritative per-slot counters remain separate obligations.
 
 ### Occupied slots at public insertion - 2026-12-27
 
@@ -1025,8 +1064,8 @@ premises and failing checks live in regression fixtures.
 1. Keep auditing assumption propagation, cache invalidation and native
    erasure. Expand policy granularity and make individual obligations
    traceable to the premises they use. The current graph is per function.
-2. Prove fresh generation issuance for [sparse storage](../examples/sparse_store/) and
-   prevent stale handle reuse after each insertion and removal. Preserve independent array
+2. Bind [sparse generation](../examples/sparse_store/) counters to the
+   issuing table and prevent resets or replay across reuse. Preserve independent array
    coordinates, visibility and the observation boundary for each write.
    Relate range-copy contents to an entry snapshot across loop iterations.
    Current induction forgets element facts for the entire backing array.
