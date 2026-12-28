@@ -361,3 +361,101 @@ fn pending_lookup_is_specific_to_one_call_and_to_the_record_at_call_time() {
             .replace("#assert[s[key.slot]==i];", ""),
     );
 }
+
+#[test]
+fn replay_uses_the_same_successful_result_and_current_slice_cell() {
+    let s = include_str!("fixtures/sparse_replay.hue");
+    accept(s);
+    let offset = s
+        .replace("i < g.len()", "g.len() == 6")
+        .replace("g, i, x", "g[1..5], 2, x")
+        .replace("g[i]", "g[3]");
+    accept(&offset);
+    reject(&offset.replace("g[3]", "g[2]"), "HUE-M009");
+    reject(
+        &offset.replace(
+            "let replay = advance_generation(g[1..5]",
+            "let replay = advance_generation(g[0..4]",
+        ),
+        "HUE-M009",
+    );
+    for (from, to) in [
+        ("let copied = a;", "let copied = a; #assert[g[i] > x];"),
+        (
+            "let copied = a;",
+            "let alias = g[0..g.len()]; alias[i] = x; let copied = a;",
+        ),
+        (
+            "let copied = a;",
+            "let other = advance_generation(g, i, x); let copied = a;",
+        ),
+        (
+            "let copied = a;",
+            "let copied = advance_generation(g, i, x); #assert[a != None];",
+        ),
+        ("let replay =", "g[i] = x; let replay ="),
+        (
+            "let replay = advance_generation(g, i, x)",
+            "let replay = advance_generation(g, i, fresh)",
+        ),
+        (
+            "#assert[replay == None];",
+            "#assert[replay == None]; g[i] = x;",
+        ),
+    ] {
+        assert!(s.contains(from));
+        reject(&s.replace(from, to), "HUE-M009");
+    }
+}
+
+#[test]
+fn refusing_a_replay_does_not_imply_a_write_free_call() {
+    let change = r#"fn change(g: &mut [u32], i: usize, x: u32) -> Option<u32>
+    req: [i < g.len()]
+    ens: [result == None || old(g[i]) == x, WritesOnly(g, i)]
+{
+    let last = g[i];
+    g[i] = x;
+    if last != x { return None; }
+    x
+}
+"#;
+    let s = include_str!("fixtures/sparse_replay.hue")
+        .replace("\r\n", "\n")
+        .replace("fn observe", &format!("{change}\nfn observe"))
+        .replace("let replay = advance_generation", "let replay = change");
+    let tag_only = s.replace("    #assert[g[i] == fresh];\n    true", "    true");
+    accept(&tag_only);
+    reject(&s, "HUE-M009");
+    reject(
+        &tag_only.replace(
+            "result == None || old(g[i]) == x",
+            "result == None || x == 0 || old(g[i]) == x",
+        ),
+        "HUE-M009",
+    );
+}
+
+#[test]
+fn replay_restores_the_entry_sample_only_on_matching_absence() {
+    let s = r#"use std::collections::sparse::advance_generation;
+
+fn delayed(g: &mut [u32], i: usize, x: u32, y: u32)
+    req: [i < g.len()]
+{
+    let first = advance_generation(g, i, x);
+    if first == None { return; }
+    let saved = first.inner();
+    let second = advance_generation(g, i, y);
+    if second == None { #assert[g[i] == saved]; }
+}
+fn main() -> i32 { 0 }"#;
+    accept(s);
+    for branch in [
+        "g[i] = x; if second == None",
+        "if second != None",
+        "let third = advance_generation(g, i, y); if third == None",
+    ] {
+        reject(&s.replace("if second == None", branch), "HUE-M009");
+    }
+}

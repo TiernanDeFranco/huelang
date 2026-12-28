@@ -39,6 +39,21 @@ linked at 736 bytes using the same recipe on Windows x64. It uses an
 offset window and a single-slot exhaustion case. QEMU was unavailable,
 so execution evidence for these cases is limited to hosted Windows.
 
+For the [replay proof](../tests/fixtures/sparse_replay.hue), use the same
+recipe and replace its empty entry point with this caller.
+
+```hue
+fn main() -> i32 {
+    let mut g: [u32; 3] = [5, 7, 9];
+    if !observe(g[0..3], 1, 7) { return 1; }
+    if g[1] != 8 || g[0] != 5 || g[2] != 9 { return 2; }
+    0
+}
+```
+
+Windows x64 linked byte-identical 348-byte x86_64-qemu images with and
+without the four assertions inside `observe`. No QEMU execution.
+
 ## Current boundary
 
 The implemented freestanding target is the C firmware recipe

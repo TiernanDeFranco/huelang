@@ -1,5 +1,24 @@
 # Systems benchmark evidence
 
+## Replay across mutable slice calls
+
+Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
+PATH_TO_HUE.exe replay`. The reuse driver proves 367 obligations over its
+functions and dependencies. Erasing the three replay assertions leaves
+360. Both variants run all 256 schedules and exit zero. The release
+code sections matched byte for byte within each backend, 5,910 bytes
+for C and 9,494 for Cranelift. Both retain the same source-level runtime
+comparisons against the slot model. This comparison measures the cost
+of the extra assertions, without claiming a runtime speedup.
+
+Alternate 11 pairs of clean strict audits of the unchanged `a249975`
+sparse example using staged debug compilers with identical std content.
+Both proved 387 obligations. Median wall time was 65.65 vs 65.77 ms,
+including 34.52 vs 34.73 ms verification. The updated reuse model alone
+measured 138.75 ms wall and 108.76 ms verification. The earlier compiler
+rejected the first new stored-cell assertion with HUE-M009. These debug
+measurements are separate from the release compilation baselines below.
+
 ## Stored sparse generation counters
 
 Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py

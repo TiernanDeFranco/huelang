@@ -595,13 +595,36 @@ helper's documentation test. The two refusal paths return before the
 store. Their value guarantees alone would also admit writing the selected
 cell and restoring it.
 
-The helper body proves the table above. The verifier does not yet
-propagate all guarded element equalities through a mutable slice call.
-The [reuse driver](../tests/fixtures/std_stress_sparse_store.hue) therefore
-checks a second call with the retired generation at runtime. For a
-serialized caller using the same unchanged table, the second call must
-see a mismatch. Neither table identity nor exclusive use across calls
-is established by this contract.
+The [symbolic replay caller](../tests/fixtures/sparse_replay.hue)
+uses three separate guarantees of this helper.
+
+* `result == None || g[i] == result.inner()` ties the written integer
+  cell to the returned payload on success. The observation waits for
+  presence of this particular option, including a copy of it.
+* `result == None || old(g[i]) == expected` rules out success when an
+  entry sample proves a mismatch. A successful advance gave a value
+  strictly greater than the retired generation. Repeating the request
+  must therefore return None. All possible writes still take effect
+  in the verifier's model.
+* `result != None || g[i] == old(g[i])` permits recovery of the sampled
+  entry cell on refusal. Without this clause a refused call could have
+  overwritten the counter.
+
+These rules consume checked postconditions of Hue calls with a known
+write footprint, immutable parameter bindings and integer option results.
+The stored value rule uses an initialized ordinary mutable slice, an
+already bounded parameter or literal index, and a known absolute cell.
+A window with a constant offset and index works. A nonzero offset plus a
+symbolic index can lose identity. The caller retains at most one stored
+and one restored sample per call. No additional read permission follows.
+An intervening write through an alias can invalidate a pending observation
+before the option is inspected. A disjunction with a different guard
+cannot establish the same fact.
+
+The [reuse driver](../tests/fixtures/std_stress_sparse_store.hue) checks
+the stored value before and after replay. Its slot model and the
+independent fault tests complement the symbolic proof. Callers must still
+keep the same issuing table, serialize access and prevent rollback.
 
 ### Successful lookups
 

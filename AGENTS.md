@@ -45,6 +45,10 @@ an absolute std directory only when intentionally selecting a snapshot.
    For `advance_generation`, check an offset window and replay the
    retired generation against the same table. Keep native fault exits
    85, 87 and 88 in `std_stress`.
+   For [replay](docs/CONTRACTS.md#advancing-a-stored-generation), run
+   `cargo test --locked --test lookup_witness --test inline_prefix_cache replay`.
+   Check the returned tag and each cell separately. A refusal can write.
+   Include a pending result invalidated through an alias and a shifted window.
    For [option arithmetic](docs/CONTRACTS.md#exact-arithmetic-in-a-present-option),
    test the copied result, changed input, unrelated option and absent path.
    Run `cargo test --locked --test proof_contracts present_arithmetic`.

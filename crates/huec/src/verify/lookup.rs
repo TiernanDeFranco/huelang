@@ -1,4 +1,4 @@
-//! Transfer a checked lookup through an Option<usize>. A successful
+//! Transfer checked indexed facts through integer options. A successful
 //! lookup can constrain both the chosen element and an inverse index.
 //! These are facts about evaluated arguments, never new read permissions.
 use super::*;
@@ -48,6 +48,8 @@ enum Fact {
     Element(Value, Number),
     // sparse[wanted.slot] == result.inner()
     Coordinate(Number, Number),
+    // An already bounded absolute index in a writable slice.
+    Stored(ReadPosition),
 }
 
 pub(super) struct Sample {
@@ -87,6 +89,140 @@ fn input_index(args: &[Value], index: &Expr) -> Option<Number> {
     };
     let Value::Int(n) = val else { return None };
     (n.symbol.is_some() || n.singleton().is_some()).then(|| n.clone())
+}
+
+// Capture only checked single-guard equalities with immutable parameter
+// bindings. Entry contradictions refine the tag, never the write footprint.
+#[derive(Default)]
+pub(super) struct Update {
+    impossible: bool,
+    stored: Option<Sample>,
+    unchanged: Option<SliceRead>,
+}
+
+impl Update {
+    pub(super) fn capture(&mut self, state: &State, clause: &Expr, visible: usize) {
+        let E::Binary(BinOp::Or, guard, eq) = &clause.kind else {
+            return;
+        };
+        let E::Binary(BinOp::Eq, left, right) = &eq.kind else {
+            return;
+        };
+        if !matches!(left.ty, Type::Int(_)) || left.ty != right.ty {
+            return;
+        }
+        let success = absent_result(guard);
+        if success
+            && matches!(
+                left.kind,
+                E::Old {
+                    element: Some(_),
+                    ..
+                }
+            )
+            && matches!(right.kind, E::Local(id) if id < state.locals.len())
+            && let (Some(a), Some(b)) = (peek_number(state, left), peek_number(state, right))
+        {
+            self.impossible |= compare_numbers(state, BinOp::Eq, &a, &b) == Some(Some(false));
+        }
+        let refusal = matches!(&guard.kind, E::Binary(BinOp::Ne, a, b)
+            if matches!((&a.kind, &b.kind), (E::Local(usize::MAX), E::None)));
+        if !(success && returned_row(right) && self.stored.is_none()
+            || refusal && self.unchanged.is_none())
+        {
+            return;
+        }
+        let E::Index(view, index) = &left.kind else {
+            return;
+        };
+        if !matches!(view.kind, E::Local(_))
+            || !matches!(&view.ty, Type::Ptr {mutable:true, inner} if matches!(inner.as_ref(), Type::Slice(_)))
+            || !matches!(index.kind, E::Local(_) | E::Int(_))
+        {
+            return;
+        }
+        let Some((place, index)) = element_copies::coordinate(state, left, false) else {
+            return;
+        };
+        let storage = &state.roots[place.root];
+        if place.root >= visible
+            || place.selectors.len() != 1
+            || storage.initialization != prefix::Initialization::Ordinary
+            || storage.heap
+            || storage.growable_capacity.is_some()
+            || !matches!(
+                storage.contents,
+                Contents::Live(Value::Array(_) | Value::AbstractArray(_))
+            )
+        {
+            return;
+        }
+        let position = match index.symbol {
+            Some(s) if symbol_is_visible(&s, visible) => ReadPosition::Symbol(s),
+            _ => match index.singleton() {
+                Some(i) => ReadPosition::Exact(i),
+                None => return,
+            },
+        };
+        if refusal {
+            // Restore only this exact sampled cell, never the whole array.
+            // Matching absolute positions also handles offset windows.
+            let E::Old {
+                element: Some(item),
+                fields,
+                ..
+            } = &right.kind
+            else {
+                return;
+            };
+            if !fields.is_empty() || !storage.track_elements {
+                return;
+            }
+            let Some((old, offset)) = element_copies::coordinate(state, item, false) else {
+                return;
+            };
+            let key = ReadIndex {
+                column: None,
+                position,
+            };
+            if old.root == place.root
+                && element_copies::key(state, &old, &offset).as_ref() == Some(&key)
+            {
+                self.unchanged = state
+                    .reads
+                    .iter()
+                    .rev()
+                    .find(|s| {
+                        s.array == place.root
+                            && s.index == key
+                            && s.value < visible
+                            && s.pending_outcome.is_none()
+                    })
+                    .cloned();
+            }
+            return;
+        }
+        self.stored = Some(Sample {
+            array: place.root,
+            column: None,
+            fact: Fact::Stored(position),
+        });
+    }
+
+    pub(super) fn apply(
+        self,
+        state: &mut State,
+        result: &mut Value,
+        span: Span,
+        on_absence: &mut Vec<SliceRead>,
+    ) {
+        on_absence.extend(self.unchanged);
+        if self.impossible {
+            *result = Value::None;
+        } else if let Some(sample) = self.stored {
+            sample.apply(state, result, span);
+        }
+    }
 }
 
 impl Sample {
@@ -188,6 +324,7 @@ impl Sample {
             })
             .clone();
         let (position, mut observed, access) = match self.fact {
+            Fact::Stored(position) => (position, Value::Int(row.clone()), None),
             Fact::Element(wanted, len) => (
                 ReadPosition::Symbol(payload.clone()),
                 wanted,

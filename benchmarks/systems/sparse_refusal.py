@@ -178,6 +178,14 @@ def compare(cli, project, scenario="refusal"):
         return compare_variants(cli, project, *generation_variants())
     for module in ("model.hue", "ops.hue"):
         shutil.copyfile(ROOT / "examples/sparse_store" / module, project / module)
+    if scenario == "replay":
+        source = (ROOT / "tests/fixtures/std_stress_sparse_store.hue").read_text(encoding="utf-8")
+        erased = {"#assert[counters[slot] == advanced.inner()];", "#assert[replay == None];"}
+        lines = source.splitlines(keepends=True)
+        control = [line for line in lines if line.strip() not in erased]
+        if len(lines) - len(control) != 3:
+            raise ValueError("Review replay proof after driver edits")
+        return compare_variants(cli, project, source, "".join(control))
     removed = {"refusal": 5, "stationary": 3, "grid": 3, "moving": 3, "moves": 3,
                "stale": 4, "stale-grid": 4, "insert": 3, "insert-grid": 3,
                "occupied": 4, "occupied-grid": 4}[scenario]

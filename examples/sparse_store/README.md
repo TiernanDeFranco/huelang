@@ -31,8 +31,11 @@ the increment even if insertion fails. Never reset the table while stale
 handles can circulate. Callers serialize access and ensure the slot is
 vacant. This is an ordinary load and conditional store, with no atomicity
 guarantee. The helper proves the write limit and exact success and refusal
-conditions. The driver tests replay and compares every live slot to its
-own model at runtime.
+conditions. The [caller proof](../../tests/fixtures/sparse_replay.hue) shows
+why a repeated request fails and retains the stored generation. The
+driver also compares every live slot to its own model at runtime.
+Run `python -B benchmarks/systems/sparse_refusal.py HUE replay` on
+Windows to compare code with and without the three replay assertions.
 
 For a [different-slot insert](../../tests/fixtures/sparse_insert_generic.hue),
 the original inverse, key and component survive success and rejection.

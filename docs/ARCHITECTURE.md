@@ -191,6 +191,18 @@ branches. Both use ordinary write invalidation and compaction. A missing
 source, unproved guard or exhausted read budget drops the corresponding
 fact. No re-evaluation of arguments or extra memory access is needed.
 
+[Mutable integer slice updates](CONTRACTS.md#advancing-a-stored-generation)
+can prove a return tag without a write-free refusal summary. At the
+checked entry snapshot, compare a necessary old element with an
+evaluated argument. A contradiction rules out presence. Always process
+the footprint and invalidate affected observations. Afterward, publish
+a stored payload through the existing lookup guard or defer a matching
+entry sample on absence through the option write machinery. Each
+requires its own explicit checked equality. The absolute coordinate
+must refer to caller storage. The saved cell never grants read access.
+No new persistent summary format is needed because the current callee
+contracts and footprint already participate in the proof key.
+
 For [key removal](CONTRACTS.md#preserving-a-key-across-removal), unequal
 current values in one nested column imply different coordinates.
 Compare flat integer keys when a successful lookup activates its sample.

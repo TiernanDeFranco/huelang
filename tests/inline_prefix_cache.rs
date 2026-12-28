@@ -2114,3 +2114,43 @@ fn changing_nested_invariants_or_hiding_unwritten_storage_invalidates_a_warm_con
         equivalent(&rejected, &fixture.verify(&["--clean"]));
     }
 }
+
+#[test]
+fn replay_requires_current_entry_success_and_refusal_guarantees() {
+    let f = Fixture::new();
+    let source = include_str!("fixtures/sparse_replay.hue").replace(
+        "use std::collections::sparse::advance_generation;",
+        "use model::advance_generation;",
+    );
+    f.write("main.hue", &source);
+    let std = include_str!("../std/src/collections/sparse.hue").replace("\r\n", "\n");
+    let start = std.find("pub fn advance_generation(").unwrap();
+    let body = &std[start..];
+    let helper = &body[..body.find("\n}").unwrap() + 2];
+    for (clause, assertion) in [
+        (
+            "result == None || old(generations[slot]) == expected,",
+            "replay == None",
+        ),
+        (
+            "result == None || generations[slot] == result.inner(),",
+            "g[i] == fresh",
+        ),
+        (
+            "result != None || generations[slot] == old(generations[slot]),",
+            "g[i] == fresh",
+        ),
+    ] {
+        f.write("model.hue", helper);
+        let good = f.verify(STRICT);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        equivalent(&good, &f.verify(STRICT_CLEAN));
+        assert_eq!(
+            cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+            "persistent_hit"
+        );
+        assert!(helper.contains(clause));
+        f.write("model.hue", &helper.replace(clause, ""));
+        rejected_observation(&f, assertion);
+    }
+}

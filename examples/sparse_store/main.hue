@@ -58,7 +58,11 @@ fn main() -> i32 {
     if store.read(wrong_generation) != None || store.read(missing) != None { return 8; }
     let advanced = advance_generation(counters[0..8], first.slot, first.generation);
     if advanced == None || advanced.inner() != reused.generation { return 21; }
-    if advance_generation(counters[0..8], first.slot, first.generation) != None { return 22; }
+    #assert[counters[first.slot] == advanced.inner()];
+    let replay = advance_generation(counters[0..8], first.slot, first.generation);
+    #assert[replay == None];
+    #assert[counters[first.slot] == advanced.inner()];
+    if replay != None { return 22; }
     if !store.insert(reused, 440) { return 9; }
     if store.read(first) != None { return 18; }
     let live = store.entities.len;

@@ -460,7 +460,7 @@ pub(super) fn view_place(
 
 // Reconstruct only an already evaluated, effect-free contract subscript.
 // At a call this uses the original argument bindings, before any havoc.
-fn coordinate(state: &State, expr: &Expr, destination: bool) -> Option<(Place, Number)> {
+pub(super) fn coordinate(state: &State, expr: &Expr, destination: bool) -> Option<(Place, Number)> {
     let E::Index(base, index) = &expr.kind else {
         return None;
     };

@@ -6091,6 +6091,7 @@ impl Checker<'_> {
                 || copies)
             && (!writes || raw.is_none() && footprint.is_some());
         let mut post_parameters = None;
+        let mut update = lookup::Update::default();
         let mut transfers = Vec::new();
         let mut write_limits = Vec::new();
         // A verified footprint can restrict the writes of a callee even
@@ -6260,6 +6261,15 @@ impl Checker<'_> {
                     }));
                 }
                 if let Some(arguments) = post_arguments {
+                    if declared.is_none()
+                        && allocation == AllocationEffect::Free
+                        && signature.params.iter().all(|p| !p.mutable)
+                        && matches!(&signature.ret, Type::Option(inner) if matches!(inner.as_ref(), Type::Int(_)))
+                    {
+                        for clause in ensures {
+                            update.capture(&call_state, clause, state.roots.len());
+                        }
+                    }
                     post_parameters = Some((arguments, call_state.old_parameters));
                 } else {
                     result = result.map(|value| {
@@ -6346,7 +6356,7 @@ impl Checker<'_> {
                 Some(signature.declaration),
             )?;
         }
-        let on_absence = if !refused
+        let mut on_absence = if !refused
             && footprint.is_some_and(|f| f.only_on_some)
             && signature.dispatch_ready
             && target_count == 1
@@ -6488,6 +6498,7 @@ impl Checker<'_> {
                 state.reads.push(sample);
             }
         }
+        update.apply(state, &mut value, span, &mut on_absence);
         option_writes::defer(state, &mut value, on_absence, span);
         if !forwarded.is_empty() {
             option_writes::forwarding::apply(state, &value, forwarded);
