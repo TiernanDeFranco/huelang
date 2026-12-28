@@ -428,6 +428,174 @@ fn stale(p: &mut Counter, replacement: u32) -> Option<u32>
 }
 
 #[test]
+fn present_arithmetic_follows_the_original_value_and_option_only() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let check = |source: &str| {
+        project.write("main.hue", source);
+        Session::one_shot().check(&entry, Settings::default())
+    };
+    let direct = r#"use std::collections::sparse::next_generation;
+
+fn exercise(last: u32) -> bool {
+    let next = next_generation(last);
+    if next == None { return false; }
+    let issued = next.inner();
+    #assert[issued == last + 1];
+    true
+}
+fn main() -> i32 { 0 }
+"#;
+    let snapshot = r#"use std::collections::sparse::next_generation;
+struct Counter { x: u32 }
+fn saved(p: &mut Counter, replacement: u32) -> bool
+    req: [replacement < 100]
+{
+    let old_value = (*p).x;
+    let issued = next_generation(old_value);
+    let alias = &mut (*p).x;
+    *alias = replacement;
+    let copy = issued;
+    if copy == None { return false; }
+    let current = copy.inner();
+    #assert[current == old_value + 1];
+    true
+}
+fn main() -> i32 { 0 }"#;
+    let arithmetic = r#"fn previous(x: u32) -> Option<u32>
+    ens: [result == None || x - 2 == result.inner()]
+{
+    if x < 2 { return None; }
+    x - 2
+}
+
+fn plus(a: u32, b: u32) -> Option<u32>
+    req: [a < 100, b < 100]
+    ens: [result == None || result.inner() == a + b]
+{
+    if a == 0 { return None; }
+    a + b
+}
+
+fn caller(x: u32, y: u32) -> bool
+    req: [y < 100]
+{
+    let issued = previous(x);
+    let saved = issued;
+    if saved == None { return false; }
+    let n = saved.inner();
+    #assert[x >= 2];
+    #assert[n == x - 2];
+    if n >= 100 { return false; }
+    let sum = plus(n, y);
+    if sum == None { return false; }
+    #assert[sum.inner() == n + y];
+    true
+}
+fn main() -> i32 { 0 }
+"#;
+    for source in [direct, snapshot, arithmetic] {
+        let report = check(source);
+        assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+        assert!(report.summaries.iter().all(|s| s.independently_verified()));
+    }
+    for (fault, code) in [
+        (
+            direct.replace(
+                "if next == None",
+                "#assert[last < 4294967295]; if next == None",
+            ),
+            "HUE-M009",
+        ),
+        (
+            direct.replace("return false;", "#assert[last < 4294967295]; return false;"),
+            "HUE-M009",
+        ),
+        (
+            direct.replace(
+                "if next == None { return false; }",
+                "let overflow = last + 1; if next == None { return false; }",
+            ),
+            "HUE-M007",
+        ),
+        (snapshot.replace("old_value + 1", "(*p).x + 1"), "HUE-M009"),
+        (
+            snapshot.replace(
+                "let copy = issued;",
+                "let copy = next_generation(replacement);",
+            ),
+            "HUE-M007",
+        ),
+        (arithmetic.replace("x >= 2", "x >= 3"), "HUE-M009"),
+        (
+            arithmetic.replace("sum.inner() == n + y", "sum.inner() == n + n"),
+            "HUE-M009",
+        ),
+    ] {
+        let bad = check(&fault);
+        assert!(
+            bad.diagnostics.iter().any(|d| d.code == code),
+            "{fault}\\n{:#?}",
+            bad.diagnostics
+        );
+    }
+}
+
+#[test]
+fn present_arithmetic_rechecks_the_guard_and_exact_offset_across_modules() {
+    let project = Project::new();
+    let entry = project.0.join("main.hue");
+    let source = r#"pub fn issue(last: u32) -> Option<u32>
+    ens: [result == None || result.inner() == last + 1]
+{
+    if last > 100 { return None; }
+    last + 1
+}
+"#;
+    let caller = r#"use facts::issue;
+
+fn exercise(last: u32) -> bool
+    req: [last <= 100]
+{
+    let issued = issue(last);
+    let copy = issued;
+    if copy == None { return false; }
+    #assert[copy.inner() == last + 1];
+    true
+}
+
+fn main() -> i32 { 0 }
+"#;
+    project.write("main.hue", caller);
+    let mut session = Session::default();
+    let check = |session: &mut Session, facts: &str| {
+        project.write("facts.hue", facts);
+        session.check(&entry, Settings::default())
+    };
+    for fault in [
+        source.replace("last + 1", "last + 2"),
+        source.replace("result.inner() == last + 1", "result.inner() > last"),
+        source
+            .replace(
+                "result.inner() == last + 1",
+                "last == 0 || result.inner() == last + 1",
+            )
+            .replace("if last > 100", "if last == 0 { return 0; } if last > 100"),
+    ] {
+        let good = check(&mut session, source);
+        assert!(good.diagnostics.is_empty(), "{:#?}", good.diagnostics);
+        assert_eq!(check(&mut session, source).cache.misses, 0);
+        let changed = check(&mut session, &fault);
+        let clean = Session::one_shot().check(&entry, Settings::default());
+        assert_eq!(changed.diagnostics, clean.diagnostics);
+        assert_eq!(changed.diagnostics.len(), 1, "{:#?}", changed.diagnostics);
+        assert_eq!(changed.diagnostics[0].code, "HUE-M009");
+        assert!(changed.diagnostics[0].message.contains("assertion"));
+        assert!(changed.cache.misses >= 2);
+    }
+}
+
+#[test]
 fn changed_named_guarantee_invalidates_a_cross_module_application() {
     let project = Project::new();
     project.write(

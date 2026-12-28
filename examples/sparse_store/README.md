@@ -70,7 +70,7 @@ the [stress matrix](../../docs/STANDARD_LIBRARY.md#fast-paths-and-their-tests).
 The runner substitutes [a second driver](../../tests/fixtures/std_stress_sparse_store.hue)
 for `main.hue` with the same two modules. It checks every four-step
 schedule of removals and reinsertions over four logical keys. It
-advances only the selected counter and queries every older generation
+proves the exact increment of the selected counter and queries every older generation
 after each step. A private
 copy clears the final repaired entry and must exit 22.
 The [survival driver](../../tests/fixtures/std_stress_sparse_survival.hue)

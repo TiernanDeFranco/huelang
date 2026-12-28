@@ -110,6 +110,16 @@ value-identity tracking as a top-level equality. It never evaluates a guard
 or publishes a fact by itself. Representability, short-circuiting and
 ordinary snapshot invalidation still apply.
 
+For [optional arithmetic](CONTRACTS.md#exact-arithmetic-in-a-present-option),
+`result_term` recognizes a direct equality guarded by absence of the
+same option on the existing pure Hue call path. Preserve the evaluated
+operands in `PresentPayload.present_key`. Compaction remaps operand
+identities with the ordinary term rules and discards a key if an operand
+is gone. A present branch or an immediately known Some imports the
+equation. A constant offset also permits intersecting the original
+operand range with the inverse image of the payload range, using checked
+subtraction. Neither compaction nor an absent branch activates the key.
+
 For [boolean updates](CONTRACTS.md#preserving-a-live-row-across-insertion)
 of nested prefixes, collect unconditional write limits for the first
 writable record. The backing index of **every** array store must equal

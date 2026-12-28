@@ -56,11 +56,11 @@ pub(super) struct Sample {
     fact: Fact,
 }
 
-fn returned_row(e: &Expr) -> bool {
+pub(super) fn returned_row(e: &Expr) -> bool {
     matches!(&e.kind, E::Inner(option) if matches!(option.kind,E::Local(usize::MAX)))
 }
 
-fn absent_result(guard: &Expr) -> bool {
+pub(super) fn absent_result(guard: &Expr) -> bool {
     // The parser lowers "present implies condition" to "!present || condition".
     let (test, expected) = match &guard.kind {
         E::Not(inner) => (inner.as_ref(), BinOp::Ne),

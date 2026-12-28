@@ -546,11 +546,36 @@ typed arithmetic on the evaluated inputs. Rebinding an input or writing
 through an alias does not change an earlier result to match the new input.
 Each evaluated operation still needs a representability proof.
 
-The helper also states `result == None || result.inner() > last`. This
-order fact is available to symbolic callers after they establish presence.
-The checker currently verifies the exact guarded addition in the helper
-but does not generally transfer that equation through the option to a
-symbolic caller. Keep the order clause explicit.
+### Exact arithmetic in a present option
+
+A checked Hue helper with immutable inputs and no memory effects can
+export `result == None || result.inner() == x + 1`. The caller can use
+the equality once that result is present. For example, the [generation
+driver](../tests/fixtures/std_stress_generations.hue) and [reuse model](../tests/fixtures/std_stress_sparse_store.hue)
+check both exact advancement and strict increase.
+
+```hue
+let issued = next_generation(last);
+if issued == None { return false; }
+let generation = issued.inner();
+#assert[generation == last + 1];
+```
+
+For a positive constant offset in `x + k` or `x - k`, the verified
+present result establishes that the original operation fits. A copy
+of the option carries the same evidence across a branch. An unrelated
+option cannot activate it. Nothing is inferred from this equality on
+the absent path. An alias write leaves facts about the captured input
+intact but the new value needs a separate proof.
+
+The supported form is a direct payload equality on either side of
+`==`, guarded by absence of the same result. Addition and subtraction
+use the existing typed identities of evaluated integer arguments,
+immutable view lengths and positive literal offsets. A two-input
+expression still needs its own representability proof at the caller.
+A weaker order guarantee or an extra alternative in the guard does
+not establish equality. Reuse can lose precision if the caller no
+longer retains an operand or the arithmetic budget is exhausted.
 
 ### Successful lookups
 

@@ -42,6 +42,9 @@ an absolute std directory only when intentionally selecting a snapshot.
    and query every prior handle after repeated reuse. Run `cargo test
    --locked --test proof_contracts guarded_arithmetic` for the
    [guarded equality](docs/CONTRACTS.md#guarded-integer-postconditions).
+   For [option arithmetic](docs/CONTRACTS.md#exact-arithmetic-in-a-present-option),
+   test the copied result, changed input, unrelated option and absent path.
+   Run `cargo test --locked --test proof_contracts present_arithmetic`.
    For [insertion](docs/CONTRACTS.md#preserving-a-live-row-across-insertion),
    check both nondecreasing lengths and exact writes on every path.
    Keep full stores legal inputs. Run `cargo test --locked --test

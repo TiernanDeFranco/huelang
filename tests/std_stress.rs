@@ -187,6 +187,7 @@ fn native_std_stress_matrix() {
             "use std::collections::sparse::next_generation;",
             "use counter::next_generation;",
         )
+        .replace("    #assert[issued == last + 1];", "")
         .replace("    #assert[issued > last];", "");
     let sparse = include_str!("../std/src/collections/sparse.hue").replace("\r\n", "\n");
     let (_, tail) = sparse

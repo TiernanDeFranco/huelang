@@ -1,9 +1,28 @@
 # Systems benchmark evidence
 
+## Exact optional arithmetic at the caller
+
+Windows x64, 2026-12-27. Repeat the [generation comparison](#sparse-generation-boundaries)
+with the current driver. It asserts both strict increase and the exact
+successor. The previous compiler rejected the additional equality in
+the driver and could not establish representability in the reuse model.
+The new compiler proves 24 and 319 obligations respectively. The release
+code with both assertions still matches the version with neither
+assertion, 4,294 C bytes and 3,862 Cranelift bytes. The variant without
+postconditions still has 4,342 and 3,926 bytes. The freestanding generation
+driver again linked at 348 bytes. No boot test.
+
+Alternate 11 pairs of clean strict audits on the unchanged `3c3955a`
+sparse example (350 obligations) with the previous and current release
+compilers. Median process wall time was 21.75 vs 21.80 ms and verification
+6.20 vs 6.21 ms. During concurrent builds those medians were 33.26 vs
+33.30 ms and 9.13 vs 10.46 ms. The updated reuse driver alone measured
+44.20 ms wall and 28.82 ms verification on the repeat. No speed claim.
+
 ## Sparse generation boundaries
 
 Windows x64, 2026-12-27. Run `python -B benchmarks/systems/sparse_refusal.py
-PATH_TO_RELEASE_HUE generations`. Extract the same local helper body for
+PATH_TO_RELEASE_HUE generations` at `b118bf6`. Extract the same local helper body for
 each build. Run the first and last 256 increments and exhaustion. Compare
 the full proof with a build omitting just the caller assertion and one
 also omitting the helper's postconditions. All six programs exited zero.

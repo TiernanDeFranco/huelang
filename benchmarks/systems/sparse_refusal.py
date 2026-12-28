@@ -145,7 +145,7 @@ def generation_variants():
     signature, rest = helper.split("\n    ens: [", 1)
     body = rest[rest.index("\n{"):]
     use = "use std::collections::sparse::next_generation;"
-    if driver.count(use) != 1 or driver.count("#assert[") != 1:
+    if driver.count(use) != 1 or driver.count("#assert[") != 2:
         raise ValueError("Review generation benchmark after driver edits")
     source = driver.replace(use, helper)
     control = "\n".join(line for line in source.splitlines() if "#assert[" not in line)

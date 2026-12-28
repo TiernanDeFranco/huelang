@@ -80,6 +80,7 @@ impl Checker<'_> {
                     value: view,
                     bounds: Vec::new(),
                     absent_bounds: Vec::new(),
+                    present_key: None,
                     outcome_token: None,
                 }))))
             }

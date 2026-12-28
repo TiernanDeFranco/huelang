@@ -201,6 +201,8 @@ struct PresentPayload {
     value: Value,
     bounds: Vec<Relation>,
     absent_bounds: Vec<Relation>,
+    // An equality over evaluated arguments, valid only on Some.
+    present_key: Option<Box<ArithmeticKey>>,
     outcome_token: Option<usize>,
 }
 
@@ -480,6 +482,15 @@ impl ArithmeticKey {
                 && self.ty == other.ty
                 && self.left == other.right
                 && self.right == other.left
+    }
+
+    fn remap_operands(&mut self, remap: &[Option<usize>]) -> bool {
+        [&mut self.left, &mut self.right]
+            .into_iter()
+            .all(|operand| match operand {
+                ArithmeticOperand::Constant(_) => true,
+                ArithmeticOperand::Value(symbol) => remap_symbol(symbol, remap),
+            })
     }
 
     fn base_and_offset(&self) -> Option<(&Symbol, i128)> {
@@ -1088,14 +1099,9 @@ impl State {
         });
         self.variant_facts.remap_roots(&remap);
         if let Some(terms) = &mut self.arithmetic_terms {
-            let remap_operand = |operand: &mut ArithmeticOperand| match operand {
-                ArithmeticOperand::Constant(_) => true,
-                ArithmeticOperand::Value(symbol) => remap_symbol(symbol, &remap),
-            };
             terms.retain_mut(|term| {
                 matches!(term.key.op, BinOp::Add | BinOp::Sub)
-                    && remap_operand(&mut term.key.left)
-                    && remap_operand(&mut term.key.right)
+                    && term.key.remap_operands(&remap)
                     && remap_symbol(&mut term.result, &remap)
             });
         }
@@ -1210,6 +1216,13 @@ fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
             remap_value(&mut payload.value, remap);
             if let Some(token) = &mut payload.outcome_token {
                 *token = remap[*token].expect("live option outcome");
+            }
+            // Like other latent bounds, drop a fact if an operand has
+            // gone out of scope. Never re-read the original argument.
+            if let Some(key) = &mut payload.present_key
+                && !key.remap_operands(remap)
+            {
+                payload.present_key = None;
             }
             for bounds in [&mut payload.bounds, &mut payload.absent_bounds] {
                 bounds.retain_mut(|relation| {
@@ -1609,6 +1622,7 @@ fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
                     value,
                     bounds: Vec::new(),
                     absent_bounds: Vec::new(),
+                    present_key: None,
                     outcome_token: None,
                 }))));
             }
@@ -1645,6 +1659,7 @@ fn maybe_owner(root: usize) -> Value {
         value: Value::Owned(root),
         bounds: Vec::new(),
         absent_bounds: Vec::new(),
+        present_key: None,
         outcome_token: None,
     })))
 }
@@ -2179,6 +2194,7 @@ impl Checker<'_> {
                         value: text::entry(&mut initial, id, parameter.span),
                         bounds: Vec::new(),
                         absent_bounds: Vec::new(),
+                        present_key: None,
                         outcome_token: None,
                     })))
                 }
@@ -5717,10 +5733,14 @@ impl Checker<'_> {
                         Some(PresentPayload {
                             mut value,
                             bounds,
+                            present_key,
                             outcome_token,
                             ..
                         }) => {
                             state.add_bounds(bounds);
+                            if let Some(key) = present_key {
+                                remember_present_term(state, *key, &mut value, option.span);
+                            }
                             if let Some(token) = outcome_token {
                                 state.activate_outcome(token, true);
                             }
@@ -7136,6 +7156,13 @@ impl Checker<'_> {
                 value,
                 bounds,
                 absent_bounds,
+                present_key: match facts {
+                    CallFacts::Result(Some(ResultTerm {
+                        key,
+                        relation: ResultTermKind::Exact,
+                    })) if signature.params.iter().all(|p| !p.mutable) => Some(Box::new(key)),
+                    _ => None,
+                },
                 outcome_token: None,
             })));
         }
@@ -7156,7 +7183,14 @@ impl Checker<'_> {
         let (mut result, bounds) = rehome_call_value(caller, call, result, span);
         caller.add_bounds(bounds);
         if let CallFacts::Result(Some(term)) = facts {
-            remember_result_term(caller, term, &mut result, span);
+            match &mut result {
+                Value::Some(inner) if signature.params.iter().all(|p| !p.mutable) => {
+                    if matches!(term.relation, ResultTermKind::Exact) {
+                        remember_present_term(caller, term.key, inner, span);
+                    }
+                }
+                _ => remember_result_term(caller, term, &mut result, span),
+            }
         }
         result
     }
@@ -7452,13 +7486,30 @@ fn result_term(
         _ => None,
     };
     let candidate = |ens: &Expr| {
+        // Only absence of this exact result can guard a payload
+        // equation. An unrelated disjunct cannot certify the value.
+        let (ens, payload) = match &ens.kind {
+            ExprKind::Binary(BinOp::Or, guard, clause) if pure && lookup::absent_result(guard) => {
+                (clause.as_ref(), true)
+            }
+            _ => (ens, false),
+        };
         let ExprKind::Binary(op, lhs, rhs) = &ens.kind else {
             return None;
         };
         if !matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge) {
             return None;
         }
-        let result = |expr: &Expr| matches!(expr.kind, ExprKind::Local(usize::MAX));
+        if payload && *op != BinOp::Eq {
+            return None;
+        }
+        let result = |expr: &Expr| {
+            if payload {
+                lookup::returned_row(expr)
+            } else {
+                matches!(expr.kind, ExprKind::Local(usize::MAX))
+            }
+        };
         let (expression, relation) = if result(lhs) {
             (
                 rhs,
@@ -7535,6 +7586,38 @@ enum ResultTermKind {
     Exact,
     Upper,
     Lower,
+}
+
+// Only the present path establishes that the checked offset fits.
+// Invert its range on the original operand, including when the payload
+// is a singleton. No expression is evaluated on the absent path.
+fn remember_present_term(state: &mut State, key: ArithmeticKey, value: &mut Value, span: Span) {
+    if let Value::Int(number) = value
+        && let Some((base, offset)) = key.base_and_offset()
+    {
+        let result = state.narrowed(number);
+        let (min, max) = key.ty.limits();
+        let input = Number {
+            min,
+            max,
+            symbol: Some(base.clone()),
+        };
+        if let (Some(lo), Some(hi)) = (
+            result.min.checked_sub(offset),
+            result.max.checked_sub(offset),
+        ) {
+            state.narrow(&input, lo, hi);
+        }
+    }
+    remember_result_term(
+        state,
+        ResultTerm {
+            key,
+            relation: ResultTermKind::Exact,
+        },
+        value,
+        span,
+    );
 }
 
 /// Publish only after checking the requirements and successfully refining
@@ -8384,6 +8467,7 @@ impl Checker<'_> {
                     value,
                     bounds: Vec::new(),
                     absent_bounds: Vec::new(),
+                    present_key: None,
                     outcome_token: None,
                 })))
             } else {
