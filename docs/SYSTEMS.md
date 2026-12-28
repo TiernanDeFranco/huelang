@@ -20,6 +20,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Generational lookup | `a3a6ad3` | [Sparse store](../examples/sparse_store/) with eight sparse entries, four live rows, checked matching in both directions and swap removal. [Model and fault tests](STANDARD_LIBRARY.md#fast-paths-and-their-tests). |
 | B · Sparse removal | `0957921` | [Entry key fields](CONTRACTS.md#entry-fields-as-slot-indices) restrict sparse writes. Preserve an unrelated row, component and inverse slot across removal. |
 | B · Key removal | `590516b`, `0feccc2`, `74d4f9c` | [Observer proofs](CONTRACTS.md#preserving-a-key-across-removal) for stationary and moving keys, including the tail's exact destination and same-slot stale refusal. |
+| B · Public refusal | `f9974bf` | [Caller proof](CONTRACTS.md#observing-a-refused-update) of unchanged inverse, dense key and component on refusal, with separate length facts for success. |
 | H · Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C · Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -45,6 +46,45 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Public sparse removal · 2026-12-27
+
+Local revision `f9974bf`.
+
+* Prove that any observed live association retains its inverse, dense
+  key and component when public `Store.remove(key)` returns `None`.
+  The caller can branch on a copy of that result. On success both
+  lengths shrink. No extra argument or runtime lookup is required.
+  The generic method-body proofs still cover stationary and moving
+  survivors on success. Exporting that full success guarantee to
+  arbitrary public callers remains open.
+* A write reaching refusal revokes the cached caller proof even if the
+  method signature, source length and written fields stay the same.
+  Tests cover a stale-slot clobber, a same-value store through an alias,
+  another call, a different option, a premature assertion and a read
+  of the old component on success. Clean and cached failures agree.
+* Windows x64 suite passed 1,074 with 114 ignored. An overlapping run
+  passed 95 including native memory, shared cache and std stress tests.
+  The final cache run passed 17 tests. All six std stress tests also
+  passed with the release
+  compiler including native C and Cranelift execution and exit 33 for
+  the wrong component. Std documentation had 30 verified, five expected
+  failures and three conditional examples. Formatting and diff checks
+  passed. All-target Clippy completed with existing warnings.
+* Clean audit proved 336 obligations in the example and 305 in the
+  public observer with no trust, unchecked operations or terminating
+  checks. The active std snapshot had 227 fully proven and 86 conditional
+  functions with 108 conditional sites, zero unchecked operations and
+  zero terminating checks. [Audit the active std entry](VERIFICATION_AUDIT.md)
+  to avoid a zero-function report from a separate module index.
+* [Release comparison](../benchmarks/systems/REPORT.md#sparse-refusal-at-a-public-call)
+  found identical code with five extra assertions on both backends.
+  The Cranelift observer retained two calls and two outcome branches,
+  with no trap. Median clean verification of the new fixture was 5.80 ms.
+* Next export the success proof for an observed stationary key before
+  extending to a relocated tail. Require evidence separating the victim
+  and the tail from each preserved coordinate. Keep the existing guard
+  against a stale tail taking another live slot.
 
 ### Shared proof publication · 2026-12-27
 
