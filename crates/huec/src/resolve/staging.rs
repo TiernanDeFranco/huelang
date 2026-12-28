@@ -14,6 +14,7 @@ use crate::{
 use super::{ExpansionRecord, Loader, MacroEntry, MacroKind, Project, Target};
 
 mod attributes;
+mod pattern_store;
 pub(super) use attributes::{
     expand_record_attributes, register_strict_simd, specialize_inline_strings,
 };
@@ -43,6 +44,13 @@ impl ExpansionCache {
 
 struct CachedExpansion {
     declaration: Arc<MacroDecl>,
+    restored: bool,
+    site: PatternSite,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PatternSite {
+    macro_id: usize,
     prefix: Vec<String>,
     args: Vec<TokenTree>,
     output: Arc<Expansion>,
@@ -55,6 +63,10 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         }
         return;
     }
+    let disk = loader
+        .syntax_cache
+        .filter(|_| loader.cache.is_none())
+        .and_then(|root| pattern_store::Snapshot::open(root, &loader.project, loader.sources));
     let mut functions = std::mem::take(&mut loader.project.functions);
     let mut bound_functions = std::mem::take(&mut loader.project.bound_functions);
     let mut traits = std::mem::take(&mut loader.project.traits);
@@ -77,6 +89,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         attempts,
         expression_depth: 0,
         hits: 0,
+        disk_hits: 0,
         misses: 0,
         bytes,
         parse_time: std::time::Duration::ZERO,
@@ -124,6 +137,12 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         .cache
         .definitions
         .retain(|span, _| definitions.contains(span));
+    // Always compile declarations and check their diagnostics first.
+    if expander.diagnostics.is_empty()
+        && let Some(snapshot) = &disk
+    {
+        snapshot.restore(expander.project, expander.cache);
+    }
     // Expansion is intentionally after import resolution. Every expanded
     // declaration body then goes through ordinary semantic checking.
     if loader.needs_staging && expander.diagnostics.is_empty() {
@@ -156,7 +175,14 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         .cache
         .sites
         .retain(|span, _| expander.used.contains(span));
+    if expander.diagnostics.is_empty()
+        && expander.disk_hits == 0
+        && let Some(snapshot) = disk
+    {
+        snapshot.publish(expander.cache);
+    }
     let Expander {
+        disk_hits,
         records,
         hits,
         misses,
@@ -166,6 +192,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
     } = expander;
     loader.project.expansions = records;
     loader.project.expansion_cache_hits = hits;
+    loader.project.persistent_expansion_hits = disk_hits;
     loader.project.expansion_cache_misses = misses;
     loader.project.parse_time += parse_time;
     loader.project.functions = functions;
@@ -188,6 +215,7 @@ struct Expander<'a> {
     attempts: usize,
     expression_depth: usize,
     hits: usize,
+    disk_hits: usize,
     misses: usize,
     bytes: usize,
     parse_time: std::time::Duration,
@@ -954,11 +982,12 @@ impl Expander<'_> {
         self.used.insert(invocation);
         if let Some(cached) = self.cache.sites.get(&invocation)
             && cached.declaration == *declaration
-            && cached.prefix == prefix
-            && cached.args == args
+            && cached.site.prefix == prefix
+            && cached.site.args == args
         {
             self.hits += 1;
-            return Ok(Arc::clone(&cached.output));
+            self.disk_hits += usize::from(cached.restored);
+            return Ok(Arc::clone(&cached.site.output));
         }
         self.misses += 1;
         let Some(compiled) = self.prepared.get(&id) else {
@@ -973,9 +1002,13 @@ impl Expander<'_> {
             invocation,
             CachedExpansion {
                 declaration: Arc::clone(declaration),
-                prefix: prefix.to_vec(),
-                args: args.to_vec(),
-                output: Arc::clone(&output),
+                restored: false,
+                site: PatternSite {
+                    macro_id: id,
+                    prefix: prefix.to_vec(),
+                    args: args.to_vec(),
+                    output: Arc::clone(&output),
+                },
             },
         );
         Ok(output)

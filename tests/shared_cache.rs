@@ -393,6 +393,72 @@ fn persistent_bodies_preserve_sparse_store_contracts_after_relocation() {
 }
 
 #[test]
+fn cached_sparse_observer_needs_the_current_component_write_limit() {
+    let f = Fixture::new();
+    let mut main = include_str!("fixtures/std_stress_sparse_survival.hue").replace(
+        "let previous = (*p).components.data[row];",
+        "let previous = #snapshot((*p).components.data[row]);",
+    );
+    main.push_str("\nmacro snapshot { ($x:expr) => { $x } }\n");
+    // Exercise both persistent frontend layers in the observer's module.
+    call_heavy_module(&mut main);
+    let main = main.replace("v15 }", "#snapshot(v15) }");
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    for project in ["a", "b"] {
+        f.write(project, "main.hue", &main);
+        f.write(
+            project,
+            "model.hue",
+            include_str!("../examples/sparse_store/model.hue"),
+        );
+        f.write(project, "ops.hue", ops);
+    }
+    let verify = |project| {
+        f.verify(
+            project,
+            &["--timings", "--deny-trust", "--deny-unchecked"],
+            true,
+        )
+    };
+    let cold = verify("a");
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    let warm = verify("b");
+    let observer = "pkg::main::preserve";
+    assert_eq!(decision(&warm, observer), "persistent_hit");
+    assert_eq!(warm["timings"][0]["persistent_expansion_hits"], 129);
+    let bodies = warm["timings"][0]["persistent_type_hits"].as_u64().unwrap();
+    assert!(bodies > 129, "{bodies}");
+    // Preserve every coordinate. Only the callee's guarantee changes.
+    let limit = "WritesOnly((*self).components.data, index),";
+    let edited = ops.replace(limit, &" ".repeat(limit.len()));
+    assert_ne!(ops, edited);
+    f.write("b", "ops.hue", &edited);
+    for hits in [0, 129] {
+        let bad = verify("b");
+        assert_eq!(bad["timings"][0]["persistent_expansion_hits"], hits);
+        assert_eq!(bad["timings"][0]["persistent_type_hits"], bodies);
+        assert_ne!(decision(&bad, observer), "persistent_hit");
+        assert_eq!(bad["status"], "REJECTED");
+        assert!(
+            bad["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "HUE-M009"
+                    && d["location"]["source_line"]
+                        .as_str()
+                        .is_some_and(|line| line.contains("components.data[row] == previous"))),
+            "{}",
+            bad["diagnostics"]
+        );
+        equivalent(
+            &bad,
+            &f.verify("b", &["--clean", "--deny-trust", "--deny-unchecked"], true),
+        );
+    }
+}
+
+#[test]
 fn persistent_bodies_never_import_a_policy_decision() {
     let f = Fixture::new();
     let mut source =
@@ -425,6 +491,90 @@ fn persistent_bodies_never_import_a_policy_decision() {
         &denied,
         &f.verify("a", &["--clean", "--deny-unchecked"], true),
     );
+}
+
+#[test]
+fn pattern_cache_rechecks_expanded_code_and_preserves_origins() {
+    let f = Fixture::new();
+    let definition = "pub macro score { ($a:expr, $b:expr) => { $a + $b } }";
+    let mut source = String::from("use model::score;\n");
+    for i in 0..150 {
+        source.push_str(&format!(
+            "fn f_{i}() -> i32 ens: [result == 10] {{ #score(1+2,3+4) }}\n"
+        ));
+    }
+    source.push_str("fn main() -> i32 { f_0() }");
+    for project in ["a", "b"] {
+        f.write(project, "main.hue", &source);
+        f.write(project, "model.hue", definition);
+    }
+    let check = |project, hits: usize, ok: bool| {
+        let report = f.verify(
+            project,
+            &["--timings", "--deny-trust", "--deny-unchecked"],
+            true,
+        );
+        let clean = f.verify(
+            project,
+            &["--timings", "--deny-trust", "--deny-unchecked", "--clean"],
+            true,
+        );
+        equivalent(&report, &clean);
+        assert_eq!(report["ok"], ok);
+        assert_eq!(clean["timings"][0]["persistent_expansion_hits"], 0);
+        assert_eq!(report["timings"][0]["persistent_expansion_hits"], hits);
+        report
+    };
+    check("a", 0, true);
+    check("b", 150, true);
+    // A captured zero creates a rejected division inside generated code.
+    // Replaying the spelling and origin map must reproduce its diagnostic.
+    let invalid = source.replacen("1+2,3+4", "1/0,3+4", 1);
+    f.write("b", "main.hue", &invalid);
+    check("b", 0, false);
+    let bad = check("b", 150, false);
+    assert!(bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+        let trace = &d["expansion_trace"][0];
+        d["code"] == "HUE-M007"
+            && trace["invocation"]["source_line"]
+                .as_str()
+                .is_some_and(|line| line.contains("#score(1/0,3+4)"))
+            && trace["definition"]["path"]
+                .as_str()
+                .is_some_and(|path| path.ends_with("model.hue"))
+    }));
+    f.write("b", "main.hue", &source);
+    f.write("b", "model.hue", &definition.replace("$a + $b", "$a - $b"));
+    check("b", 0, false);
+    check("b", 150, false);
+    f.write(
+        "b",
+        "model.hue",
+        &definition.replace("$a:expr", "$a:invalid"),
+    );
+    check("b", 0, false);
+    f.write("b", "model.hue", definition);
+    check("b", 150, true);
+    let dir = f.0.join("cache/patterns-v1");
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "mac") {
+            fs::write(path, [0u8; 64]).unwrap();
+        }
+    }
+    check("b", 0, true);
+    check("b", 150, true);
+    let nested = source
+        .replace("model::score", "model::twice")
+        .replace("#score(1+2,3+4)", "#twice(2+3)");
+    f.write("b", "main.hue", &nested);
+    f.write(
+        "b",
+        "model.hue",
+        &format!("pub macro twice {{ ($n:expr) => {{ #score($n, $n) }} }} {definition}"),
+    );
+    check("b", 0, true);
+    check("b", 300, true);
 }
 
 #[test]

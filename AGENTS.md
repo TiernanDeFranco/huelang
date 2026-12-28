@@ -86,6 +86,10 @@ from disposable objects and proof snapshots.
    syntax-only compiler with `--baseline OLD --baseline-syntax`. Check
    `persistent_type_hits` and proof misses separately. Keep negative
    imported-contract, invariant, signature and policy tests in the run.
+   Use `--patterns --baseline OLD --baseline-typed` for a comparison
+   against the compiler before pattern persistence. Check
+   `persistent_expansion_hits`, clean diagnostics and macro origins.
+   Include cold publication costs and warm process times.
 For format 2 packages keep the compiler, manifest and versioned std
 from one build. Compare `hue --version --json` with `hue-portable.json`.
 Run the [portable smoke test](docs/PORTABLE_WINDOWS.md#produce-a-release)

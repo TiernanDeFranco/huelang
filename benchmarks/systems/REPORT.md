@@ -585,3 +585,26 @@ Arithmetic took the ordinary lowering path. The last three generic
 cases reused typed bodies. Cold samples were mixed. The 512-helper
 generic cold type phase went from 47.10 to 48.02 ms. This comparison
 does not isolate disk publication cost or explain all process variation.
+
+## Persistent pattern expansions
+
+Windows x64 release, 11 alternating pairs per size against `09762e5`.
+Run `syntax_cache.py HUE --patterns --pairs 11 --baseline OLD --baseline-typed`.
+Each project repeats an expression macro with two captures and an exact
+result contract. Seed separate shared directories and measure new processes
+at a relocated path. Resolution includes snapshot I/O. Generated expressions
+still contribute to parsing. All times in ms, baseline → cache.
+
+| Sites | Cold resolve, one sample | Warm resolve median | Warm wall median | Warm pattern hits |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 0.65 → 1.48 | 0.93 → 0.99 | 21.76 → 21.60 | 0 |
+| 128 | 2.83 → 8.53 | 2.61 → 2.26 | 35.57 → 36.74 | 128 |
+| 512 | 9.47 → 17.85 | 9.58 → 5.47 | 103.81 → 99.75 | 512 |
+| 1,024 | 20.51 → 26.54 | 17.59 → 11.40 | 182.20 → 167.57 | 1,024 |
+
+Every warm run reused all 33, 129, 513 or 1,025 proofs respectively.
+The audit retained four proven obligations per site with both trust and
+unchecked denied. No syntax or typed body hits. Cold publication adds
+work and the 128-site process median regressed. The two larger cases
+benefited on repeat runs. Machine load was uncontrolled. This workload
+does not measure runtime speed or predict gains for other macro shapes.

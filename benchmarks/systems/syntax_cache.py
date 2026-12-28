@@ -23,6 +23,8 @@ def measure(cli, project, options):
         "wall_ms": wall,
         "syntax_ms": timings["lex_ms"] + timings["parse_ms"] + timings.get("syntax_cache_ms", 0),
         "verify_ms": timings["verify_ms"],
+        "resolve_ms": timings["resolve_ms"],
+        "pattern_hits": timings.get("persistent_expansion_hits", 0),
         "type_ms": timings["type_ms"],
         "type_hits": timings.get("persistent_type_hits", 0),
         "syntax_hits": timings.get("persistent_parse_hits", 0),
@@ -40,6 +42,12 @@ def call_module(count):
             "fn main() -> i32 { row_0(0) }")
 
 
+def pattern_module(count):
+    return ("macro score { ($a:expr, $b:expr) => { $a + $b } }\n" +
+            "".join(f"fn f_{i}() -> i32 ens: [result == 10] {{ #score(1+2,3+4) }}\n"
+                    for i in range(count)) + "fn main() -> i32 { f_0() }")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("hue", type=Path)
@@ -48,8 +56,11 @@ def main():
                         help="baseline already caches syntax for large inputs")
     parser.add_argument("--baseline-typed", action="store_true",
                         help="baseline already caches typed bodies and syntax")
-    parser.add_argument("--calls", action="store_true",
-                        help="measure modules dominated by generic calls")
+    workload = parser.add_mutually_exclusive_group()
+    workload.add_argument("--calls", action="store_true",
+                          help="measure modules dominated by generic calls")
+    workload.add_argument("--patterns", action="store_true",
+                          help="measure repeated pattern macro invocations")
     parser.add_argument("--pairs", type=int, default=7)
     args = parser.parse_args()
     if args.pairs < 1:
@@ -59,13 +70,16 @@ def main():
     function = model[model.index("fn row_after_remove"):model.index("fn check_survivors")]
     results = []
     with tempfile.TemporaryDirectory(prefix="hue-syntax-") as temp:
-        for count in ([32, 128, 256, 512] if args.calls else [32, 256, 640, 1024]):
+        counts = [32, 128, 256, 512] if args.calls else [32, 256, 640, 1024]
+        for count in ([32, 128, 512, 1024] if args.patterns else counts):
             root = Path(temp) / str(count)
             root.mkdir()
             source = "".join(function.replace("row_after_remove", f"row_{i}")
                              for i in range(count)) + "fn main() -> i32 { 0 }"
             if args.calls:
                 source = call_module(count)
+            elif args.patterns:
+                source = pattern_module(count)
             for name in ["a", "b"]:
                 (root / name).mkdir()
                 (root / name / "main.hue").write_text(source, encoding="utf-8", newline="\n")
@@ -78,7 +92,7 @@ def main():
             # the measured path and relocate only the shared-cache input.
             cold = {k: measure(cli, root / ("b" if k == "proof" else "a") / "main.hue", options)
                     for k, (cli, options) in modes.items()}
-            assert all(row["syntax_hits"] == row["proof_hits"] == row["type_hits"] == 0
+            assert all(row["syntax_hits"] == row["proof_hits"] == row["type_hits"] == row["pattern_hits"] == 0
                        for row in cold.values())
             samples = {k: [] for k in modes}
             for pair in range(args.pairs):
@@ -91,13 +105,15 @@ def main():
                     typed = args.calls and count >= 128 and (name == "shared" or
                                                              (name == "baseline" and args.baseline_typed))
                     assert sample["type_hits"] == (count + 2 if typed else 0)
+                    patterns = args.patterns and name == "shared" and count >= 128
+                    assert sample["pattern_hits"] == (count if patterns else 0)
                     assert sample["proof_hits"] == cold["shared"]["proof_misses"] > 0
                     assert sample["proof_misses"] == 0
                     assert sample["obligations"] == cold["shared"]["obligations"]
                     samples[name].append(sample)
             medians = {mode: {key: statistics.median(row[key] for row in rows)
                               for key in rows[0]} for mode, rows in samples.items()}
-            results.append(dict(bytes=len(source), calls=args.calls, cold=cold,
+            results.append(dict(bytes=len(source), calls=args.calls, patterns=args.patterns, cold=cold,
                                 medians=medians, samples=samples))
     print(json.dumps(results, indent=2))
 

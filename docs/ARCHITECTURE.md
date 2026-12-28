@@ -204,6 +204,15 @@ parse. Current paths, dependencies, typed operations and policy remain
 inputs to later phases. Syntax and Cranelift objects share a bounded blob
 store with separate versioned directories. Each layer checks its own key.
 
+The [pattern snapshot](../crates/huec/src/resolve/staging/pattern_store.rs)
+binds emitted text and token origins to ordered source contents, compiler
+identity, target, source OS, C ABI and qualified pattern declarations.
+The resolver reconnects each site to a live declaration and checks the
+current invocation span, resolved declaration, prefix and token arguments.
+Only matching and substitution can be skipped. Recursive expansion,
+budget accounting and expression parsing run even on hits. Sessions keep
+using their own incremental expansion map.
+
 For call-heavy modules [typed storage](../crates/huec/src/sema/typed_store.rs)
 uses a third directory. A batch binds the compiler, target projection,
 module numbering, expanded declarations and fresh signatures. Each entry

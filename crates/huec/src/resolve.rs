@@ -184,6 +184,7 @@ pub struct Project {
     pub parse_cache_hits: usize,
     pub parse_cache_misses: usize,
     pub expansion_cache_hits: usize,
+    pub persistent_expansion_hits: usize,
     pub expansion_cache_misses: usize,
     pub expansions: Vec<ExpansionRecord>,
     pub target: TargetKind,

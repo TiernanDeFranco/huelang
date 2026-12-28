@@ -14,7 +14,7 @@ const MAX_FRONTIER: usize = 256;
 const MAX_OUTPUT_TREES: usize = 4096;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(crate) struct Origin {
     pub start: usize,
     pub end: usize,
@@ -22,7 +22,7 @@ pub(crate) struct Origin {
     pub from_definition: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub(crate) struct Expansion {
     pub text: String,
     pub origins: Vec<Origin>,
