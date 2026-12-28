@@ -45,7 +45,9 @@ an absolute std directory only when intentionally selecting a snapshot.
    check the tail's inverse before moving it. Prove both a stationary
    key and a moving tail on the same method body. Run `cargo test --locked
    --test inline_prefix_cache removing_by_key`. Keep refusal paths and
-   stale-cache edits in the test. Check exits 31 and 32 in std stress.
+   stale-cache edits in the test. Include a stale generation at the
+   same slot and recheck the live occupant before the next mutation.
+   Check exits 31 and 32 in std stress.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
    Reserve `#trust[condition, reason = "..."];` for a reviewed external

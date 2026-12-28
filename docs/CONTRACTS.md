@@ -360,6 +360,14 @@ A stale tail that points to
 another live association would invalidate the first case. Check the
 tail's inverse before moving it. A last-row deletion needs no such move.
 
+A stale generation can also name the **same slot** as a live key.
+Bind the sparse entry to a live `watch`, match the dense slot and
+require a different generation. A successful lookup would have to
+return `watch` and find a different key at that very row. This rules
+out success. The [refusal test](../tests/inline_prefix_cache.rs)
+proves `None`, unchanged dense length, the exact inverse and both
+entry values at `watch`. A one-sided bound on the inverse is insufficient.
+
 The destination of `CopiedFrom` can use an inverse lookup through
 another initialized array of the same reference parameter. Use a
 `usize` field of a Copy input as the slot. Both reads must be in the

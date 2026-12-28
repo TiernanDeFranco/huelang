@@ -108,6 +108,16 @@ fn run_case(layout: usize, count: usize, victim: usize) -> bool
     if store.remove(Key { slot: victim_key.slot, generation: victim_key.generation + 1 }) != None {
         return false;
     }
+    // Check the live occupant immediately, before a later removal can mask damage.
+    if victim >= store.entities.len || victim >= store.components.len { return false; }
+    if store.entities.len != count || victim_key.slot >= store.sparse.len ||
+        store.sparse.data[victim_key.slot] != victim ||
+        store.entities.data[victim] != victim_key ||
+        store.components.data[victim] != value(layout, victim) {
+        return false;
+    }
+    let live = store.read(victim_key);
+    if live == None || live.inner() != value(layout, victim) { return false; }
     if store.remove(Key { slot: 0, generation: 99 }) != None { return false; }
     let removed = store.remove(victim_key);
     if removed == None || removed.inner() != value(layout, victim) {

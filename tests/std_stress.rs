@@ -361,6 +361,11 @@ fn native_std_stress_matrix() {
         }",
     );
     assert_ne!(clobbered, keyed);
+    let stale_write = keyed.replace(
+        "// Check the live occupant immediately, before a later removal can mask damage.",
+        "if victim < store.components.len { store.components.data[victim] = 77; }",
+    );
+    assert_ne!(stale_write, keyed);
     check_controls(
         &cli,
         &root,
@@ -369,6 +374,7 @@ fn native_std_stress_matrix() {
             ("by-key", keyed, ops, 0),
             ("collision", keyed, &stale_tail, 31),
             ("wrong-component", &clobbered, ops, 32),
+            ("stale-write", &stale_write, ops, 32),
         ],
     );
 }

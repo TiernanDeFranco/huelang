@@ -61,6 +61,10 @@ for the [preservation proof](../../docs/CONTRACTS.md#preserving-a-key-across-rem
 The test verifies this generic method body with an arbitrary other live
 key, once below the tail and once at the tail. The key, generation and
 component survive even when the row moves. The public ABI is unchanged.
+For a stale generation in that same slot, a separate proof establishes
+refusal and preserves the live occupant at its original row.
 The [runtime model](../../tests/fixtures/std_stress_sparse_keyed.hue)
-checks all surviving rows after 40 removals. Reinstating the weaker
-slot comparison gives exit 31. Corrupting a surviving component gives 32.
+checks the occupant immediately after each of 40 stale requests, and
+all surviving rows after each valid removal. Reinstating the weaker
+slot comparison gives exit 31. Corrupting a component after either
+operation gives 32.

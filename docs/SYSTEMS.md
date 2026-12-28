@@ -19,6 +19,8 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Paired columns | `ee502ea` | [Two initialized buffers](../examples/paired_store/), independent write limits, conditional last-row copies and a verified remap of one sparse coordinate. |
 | B · Generational lookup | `a3a6ad3` | [Sparse store](../examples/sparse_store/) with eight sparse entries, four live rows, checked matching in both directions and swap removal. [Model and fault tests](STANDARD_LIBRARY.md#fast-paths-and-their-tests). |
 | B · Sparse removal | `0957921` | [Entry key fields](CONTRACTS.md#entry-fields-as-slot-indices) restrict sparse writes. Preserve an unrelated row, component and inverse slot across removal. |
+| B · Key removal | `590516b`, `0feccc2` | [Observer proofs](CONTRACTS.md#preserving-a-key-across-removal) for stationary and moving keys, including the tail's exact destination. |
+| H · Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C · Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
 | Storage | `b441d70` | Prove handle ranges in arena, pool and scratch storage. On the manual storage example, five release Cranelift bodies had 9 fewer conditional branches combined. Generation and occupancy checks remain. |
@@ -43,6 +45,33 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Same-slot refusal · 2026-12-27
+
+* A live key can differ from the requested key in generation alone.
+  The [new proof](CONTRACTS.md#preserving-a-key-across-removal) checks
+  this case against the generic removal body without changing its ABI.
+  A successful lookup would require different rows equal to one inverse
+  entry. Discard that branch only on evidence of both equalities.
+* The previous compiler rejected the added postcondition as unproven.
+  The new proof fixture passed 230 audited obligations with zero trust,
+  unchecked sites or terminating checks. The public example still passed
+  331. The proof remains a test specialization, with no new universal
+  caller guarantee. Matching generations, weakening the inverse to a bound,
+  overwriting the key before lookup and clearing the slot on refusal
+  each failed at the expected postcondition on warm and clean checks.
+* Windows x64 C and Cranelift release runs checked the live occupant
+  immediately after all 40 stale requests. Both returned 0, caught the
+  weak tail check at 31 and detected either component fault at 32.
+  Four overlapping suites passed 46 tests including the native matrix.
+  The sparse documentation example, formatting and all-target Clippy
+  passed with existing lint warnings.
+* Full Windows regression run passed 1,055 with 113 ignored and no
+  failures. On the unchanged sparse example, eleven alternating fresh
+  process pairs measured median clean verification at 42.84 ms before
+  and 47.86 ms after. With `--clean --repeat 21` in one process per
+  debug compiler the medians were 44.11 and 44.20 ms. Both used the
+  same std snapshot and both deny flags. No speedup claim.
 
 ### Versioned Windows std · 2026-12-27
 
@@ -700,6 +729,11 @@ portable package. Keep compiler and std sources together.
 7. Expand system services, text, networking and concurrency in useful slices.
    Track clean, edit, proof, memory, binary size and runtime deltas throughout.
    Keep exports and callbacks reachable. Compare equivalent outcomes.
+8. Measure persistent frontend reuse separately from proof and native hits.
+   Start with large modules, verify span and target identity on relocation,
+   and charge serialization and I/O to the benchmark. Recheck imports,
+   policy and current proof obligations. Evaluate typed and macro reuse
+   and additional native backends separately.
 
 For each step, publish the tested revision, commands, scope, trust sites,
 counterexamples and unresolved work here or in a linked evidence note.

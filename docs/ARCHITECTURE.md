@@ -98,6 +98,10 @@ Compare flat integer keys when a successful lookup activates its sample.
 Before checking call requirements or applying write limits also compare
 observed integers. Separation does not depend on callee guarantees.
 Exclude pending lookups, old values, opaque tokens and other columns.
+When a present lookup separates two coordinates, check whether both
+already equal a common integer witness. Require non-strict bounds in
+both directions for each equality. A contradiction eliminates only that
+present branch. The absent branch must still verify independently.
 Prefer the exact observation when a branch establishes that two
 previously sampled coordinates coincide. An inverse-indexed `CopiedFrom`
 destination is checked in the callee at exit. Skip it during transfer

@@ -127,6 +127,9 @@ successful last-row removal. Expect exit 23 from the public read test.
 For [removal by key](CONTRACTS.md#preserving-a-key-across-removal),
 check that comparing just the victim and tail slots gives exit 31.
 Changing a surviving component in the last case must give exit 32.
+Another control corrupts the live occupant immediately after a stale
+request. Check its exact inverse, key, component and public read before
+attempting a valid removal. Expect exit 32 on this fault as well.
 The installed and checkout libraries remain untouched.
 
 The [codec controls](../tests/stdlib_compression.rs) copy the wrapper,

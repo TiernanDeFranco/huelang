@@ -5655,7 +5655,9 @@ impl Checker<'_> {
                     match payload.map(|payload| *payload) {
                         Some(PresentPayload { mut value, bounds }) => {
                             state.add_bounds(bounds);
-                            state.activate_lookup(&value);
+                            if !state.activate_lookup(&value) {
+                                return false;
+                            }
                             invariants::result(state, inner, &mut value, option.span);
                             Value::Some(Box::new(value))
                         }

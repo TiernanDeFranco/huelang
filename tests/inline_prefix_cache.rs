@@ -833,6 +833,87 @@ fn removing_by_key_preserves_every_other_live_association() {
 }
 
 #[test]
+fn removing_by_key_refuses_a_stale_generation_in_the_same_slot() {
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    let header = "pub fn remove(&mut self, key: Key) -> Option<T>\n        ens: [";
+    assert_eq!(ops.matches(header).count(), 1);
+    let observed = ops.replace(
+        header,
+        "pub fn remove(&mut self, key: Key, watch: usize) -> Option<T>
+        req: [watch < (*self).entities.len, key.slot < (*self).sparse.len,
+              (*self).sparse.data[key.slot] == watch,
+              (*self).entities.data[watch].slot == key.slot,
+              (*self).entities.data[watch].generation != key.generation]
+        ens: [result == None,
+              (*self).entities.len == old((*self).entities.len),
+              (*self).sparse.data[key.slot] == watch,
+              CopiedFrom((*self).entities.data[watch], old((*self).entities.data[watch])),
+              CopiedFrom((*self).components.data[watch], old((*self).components.data[watch])),
+              ",
+    );
+    let fixture = Fixture::new();
+    fixture.write("main.hue", "use model; use ops; fn main() -> i32 { 0 }");
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let flags = ["--audit", "--deny-trust", "--deny-unchecked"];
+    fixture.write("ops.hue", &observed);
+    let good = fixture.verify(&flags);
+    assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+    let (before, method) = observed.split_once("pub fn remove(").unwrap();
+    for (from, to, clause) in [
+        (
+            "generation != key.generation",
+            "generation == key.generation",
+            "ens: [result == None,",
+        ),
+        (
+            "data[key.slot] == watch,",
+            "data[key.slot] <= watch,",
+            "ens: [result == None,",
+        ),
+        (
+            "let row = lookup(",
+            "(*self).entities.data[watch] = key;\n        let row = lookup(",
+            "ens: [result == None,",
+        ),
+        (
+            "if row == None { return None; };",
+            "if row == None { (*self).sparse.data[key.slot] = 4; return None; };",
+            "sparse.data[key.slot] == watch",
+        ),
+    ] {
+        let warm = fixture.verify(&flags);
+        equivalent(&warm, &good);
+        assert_eq!(cache_decision(&warm, REMOVE), "persistent_hit");
+        assert!(method.contains(from));
+        let changed = format!("{before}pub fn remove({}", method.replacen(from, to, 1));
+        fixture.write("ops.hue", &changed);
+        let bad = fixture.verify(&flags);
+        assert_ne!(cache_decision(&bad, REMOVE), "persistent_hit");
+        assert_eq!(verification_status(&bad, REMOVE), "REJECTED");
+        assert!(
+            bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+                d["code"] == "HUE-M009"
+                    && d["location"]["source_line"]
+                        .as_str()
+                        .is_some_and(|line| line.contains(clause))
+            }),
+            "{to}: {}",
+            bad["diagnostics"]
+        );
+        equivalent(
+            &bad,
+            &fixture.verify(&["--audit", "--deny-trust", "--deny-unchecked", "--clean"]),
+        );
+        fixture.write("ops.hue", &observed);
+        equivalent(&fixture.verify(&flags), &good);
+    }
+}
+
+#[test]
 fn removing_by_key_moves_the_tail_to_the_exact_entry_row_of_the_victim() {
     // Keep the unrestricted tail proof above. This additional observation
     // names the entry inverse when the requested slot exists, even if the

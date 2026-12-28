@@ -215,14 +215,15 @@ impl Sample {
 }
 
 impl State {
-    pub(super) fn activate_lookup(&mut self, payload: &Value) {
+    pub(super) fn activate_lookup(&mut self, payload: &Value) -> bool {
         let Value::Int(Number {
             symbol: Some(symbol),
             ..
         }) = payload
         else {
-            return;
+            return true;
         };
+        let first = self.distinct.len();
         for i in 0..self.reads.len() {
             let guard = &mut self.reads[i].pending_presence;
             if guard.as_ref().is_some_and(|g| &g.payload == symbol)
@@ -232,5 +233,16 @@ impl State {
                 self.separate_observed_rows(Some(i));
             }
         }
+        // A different key forces different rows. The inverse contract
+        // can also equate both rows to the same sampled integer. Only
+        // mutual non-strict bounds establish each link to that witness.
+        self.distinct[first..].iter().all(|(x, y)| {
+            !self.upper_bounds.iter().any(|edge| {
+                !edge.strict
+                    && &edge.left == x
+                    && self.same_symbol(x, &edge.right)
+                    && self.same_symbol(y, &edge.right)
+            })
+        })
     }
 }
