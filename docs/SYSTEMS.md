@@ -22,6 +22,7 @@ and [the audit guide](VERIFICATION_AUDIT.md) for policy and fault injection.
 | B · Key removal | `590516b`, `0feccc2`, `74d4f9c` | [Observer proofs](CONTRACTS.md#preserving-a-key-across-removal) for stationary and moving keys, including the tail's exact destination and same-slot stale refusal. |
 | B · Public refusal | `f9974bf` | [Caller proof](CONTRACTS.md#observing-a-refused-update) of unchanged inverse, dense key and component on refusal, with separate length facts for success. |
 | B · Public stationary rows | `801234e` | [Preserve a live non-tail key](CONTRACTS.md#observing-a-stationary-key-after-success) and the original generic component across public removal. |
+| B · Public relocation | `971eb37` | [One generic caller](../tests/fixtures/sparse_survivor_generic.hue) verifies the original key and component through the repaired inverse on success or refusal. |
 | H · Installed cache | `b310c10`, `1ef8778`, `3c2cd5a` | [Per-user proof and native reuse](BUILD_CACHE.md) and a versioned std snapshot in the Windows distribution. |
 | C · Foreign memory | `a3bb55b`, `40c45cb`, `aeed65e` | [Readable extent](../examples/foreign_index/) and trusted scalar result. Fault injection traps when C returns 4. |
 | C · Native result bounds | `e072f6b` | [Instrumented codec checks](VERIFICATION_AUDIT.md) compare scalar results against inputs and slice lengths. DEFLATE tests cover every one-byte suffix and all 512 short output budgets. Five conditional sites remain. |
@@ -47,6 +48,43 @@ memory. The 54,784-byte dev executable and 458-byte object matched intake.
 Fresh and warm build wall times were 222.50 and 172.15 ms respectively.
 The representative program explicitly assumes allocation success. No speed
 claim follows from these noisy runs.
+
+### Public moving-tail proof · 2026-12-27
+
+Local revision `971eb37`.
+
+* A single public `remove(key)` call now supports the stationary,
+  moving and refused cases for an observed live key and a different
+  slot selecting another in-range row. The requested generation need
+  not match. The exit inverse selects the same full key and entry
+  component, including opaque Copy payloads. No observer arguments
+  were added to the public API.
+* The verifier intersects checked helper copies and inverse repairs
+  across delegated writes. A possible success without an update
+  disables forwarding. Check each exit guard and activate the samples
+  only for the corresponding option outcome. Losing a single helper
+  clause invalidates the cached caller even with identical write limits.
+* Windows x64 full suite passed 1,083 with 114 ignored. Overlapping
+  runs passed 103 focused tests and 32 cache and native stress tests.
+  After adding the combined theorem all 27 prefix cache tests passed.
+  Std docs had 30 verified, five expected failures and three conditional
+  examples. Formatting and diff checks passed. All-target Clippy
+  completed with existing warnings.
+* Strict audits proved 301 obligations for the moving executable, 308
+  for the generic tail and 312 for the combined proof. The prior
+  compiler rejected each at the new inverse. No new trust, unchecked
+  operations or terminating checks. Existing std boundaries are unchanged.
+  A helper that writes back the victim's component failed the caller
+  proof and triggered exit 32 in the separate keyed model.
+* [Release C and Cranelift](../benchmarks/systems/REPORT.md#moving-sparse-rows-at-a-public-call)
+  passed 24 counted tail moves and 56 stationary trials each. The
+  observer assertions left code unchanged within each backend. Median
+  clean verification of the moving fixture was 8.66 ms under load.
+* Next prove refusal at the public call when a stale request names
+  the same slot as a live occupant. The existing caller proof preserves
+  associations **given** refusal. Only the specialized method-body
+  proof currently rules out success for that stale generation. No
+  whole-map validity, raw storage or concurrency theorem is implied.
 
 ### Stationary survivors at the public call · 2026-12-27
 
