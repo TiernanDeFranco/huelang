@@ -813,6 +813,117 @@ pub enum ExprKind {
     Error,
 }
 
+/// Runtime operands only. Proof expressions carry additional children that
+/// must stay out of native lowering and optimization.
+pub(crate) fn runtime_children_mut<T>(
+    expr: &mut Expr,
+    mut visit: impl FnMut(&mut Expr) -> Result<(), T>,
+) -> Result<(), T> {
+    use ExprKind as E;
+    match &mut expr.kind {
+        E::Some(value)
+        | E::Field(value, _)
+        | E::Alloc(value)
+        | E::Deref(value)
+        | E::Neg(value)
+        | E::IntCast(value)
+        | E::Not(value)
+        | E::Len(value)
+        | E::DataCapacity(value)
+        | E::DataPop(value)
+        | E::RawIsNull(value)
+        | E::Inner(value)
+        | E::StringFromBytes(value)
+        | E::Slice(value)
+        | E::PackTraitRef {
+            reference: value, ..
+        }
+        | E::PackTraitOwner { owner: value, .. }
+        | E::PackTraitInline { value, .. }
+        | E::BorrowTraitInline(value)
+        | E::BorrowTraitOwner(value)
+        | E::TraitOwnerData(value)
+        | E::Borrow { place: value, .. }
+        | E::RawToRef { pointer: value, .. }
+        | E::Shared(_, value) => visit(value)?,
+        E::Binary(_, left, right)
+        | E::ArithmeticFits(_, left, right)
+        | E::IntBits(_, left, right)
+        | E::DataPush {
+            array: left,
+            item: right,
+            ..
+        }
+        | E::Push(left, right)
+        | E::TryPush(left, right)
+        | E::PushWithinCapacity(left, right)
+        | E::Index(left, right)
+        | E::RawInit {
+            pointer: left,
+            value: right,
+        } => {
+            visit(left)?;
+            visit(right)?;
+        }
+        E::Subslice { base, start, end } => {
+            visit(base)?;
+            visit(start)?;
+            visit(end)?;
+        }
+        E::Record(fields) => {
+            for (_, value) in fields {
+                visit(value)?;
+            }
+        }
+        E::Array(values)
+        | E::HashMap(_, values)
+        | E::OwnedString(_, values)
+        | E::HeapArray(values)
+        | E::DataArray(values)
+        | E::Call(_, values, ..)
+        | E::Slots(_, values)
+        | E::MemoryPredicate(_, values) => {
+            for value in values {
+                visit(value)?;
+            }
+        }
+        E::InlineC(block) => {
+            for value in block.arguments.iter_mut() {
+                visit(value)?;
+            }
+        }
+        E::CallIndirect(target, values, _) => {
+            visit(target)?;
+            for value in values {
+                visit(value)?;
+            }
+        }
+        E::CallTrait { receiver, args, .. } => {
+            visit(receiver)?;
+            for value in args {
+                visit(value)?;
+            }
+        }
+        E::Int(_)
+        | E::Bool(_)
+        | E::Char(_)
+        | E::Text(_)
+        | E::None
+        | E::Unit
+        | E::Local(_)
+        | E::Static(_)
+        | E::OldStatic(_)
+        | E::FunctionRef(_)
+        | E::Old { .. }
+        | E::Quantified { .. }
+        | E::Ghost { .. }
+        | E::Comptime(_)
+        | E::ComptimeBlock(_)
+        | E::Error => {}
+    }
+    Ok(())
+}
+
 // Keep both variant numbers in the binary format. Skipping an enum
 // variant can shift the numeric tags of subsequent variants on decode.
 mod embedded_code {
@@ -1166,7 +1277,7 @@ impl WriteFootprint {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct CallMemory {
     pub scalar_update: Option<ScalarUpdate>,
     pub owner_result: Option<crate::inference::ScalarFacts>,

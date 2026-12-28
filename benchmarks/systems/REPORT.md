@@ -608,3 +608,29 @@ unchecked denied. No syntax or typed body hits. Cold publication adds
 work and the 128-site process median regressed. The two larger cases
 benefited on repeat runs. Machine load was uncontrolled. This workload
 does not measure runtime speed or predict gains for other macro shapes.
+
+## Shared std proof coordinates
+
+Windows x64 release builds `d612b40c3213` → `780bb673546b` with the same std
+snapshot `0ed577c60f61` (identity prefixes). Run `std_cache.py HUE --baseline OLD
+--pairs 11`. Alternate compiler order and use a fresh cache per compiler
+and pair. Seed application A, verify B with an extra function and helper
+module, and run B again. Each invocation starts a new process. The mixed
+case calls array access, swap removal, byte sizing and integer minimum.
+Medians in ms. Wall includes process startup and audit output.
+
+| Imports | Stage | Std hits | Verify | Cache | Wall |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Array | A cold | 0 → 0 | 0.45 → 0.48 | 9.10 → 9.39 | 25.46 → 24.96 |
+| Array | B new | 0 → 9 | 0.42 → 0.20 | 5.07 → 5.18 | 21.31 → 20.83 |
+| Array | B repeat | 9 → 9 | 0.03 → 0.03 | 2.10 → 2.09 | 16.24 → 15.68 |
+| Mixed | A cold | 0 → 0 | 1.69 → 1.69 | 9.31 → 9.67 | 28.46 → 29.48 |
+| Mixed | B new | 0 → 21 | 1.73 → 0.32 | 5.93 → 5.90 | 25.05 → 24.60 |
+| Mixed | B repeat | 21 → 21 | 0.05 → 0.05 | 3.04 → 2.97 | 18.68 → 18.79 |
+
+Both compilers verified 9 and 48 audited obligations respectively with
+trust and unchecked denied. On B's first run the new compiler checked
+all three application functions afresh. Repeating B missed no proofs on
+either compiler. Normalizing the library and publishing proofs adds work
+on cold builds. The measured wall changes are small and sensitive to
+host load. These data support a reduction in verification work on B.

@@ -90,6 +90,10 @@ from disposable objects and proof snapshots.
    against the compiler before pattern persistence. Check
    `persistent_expansion_hits`, clean diagnostics and macro origins.
    Include cold publication costs and warm process times.
+   For std proof reuse run `python benchmarks/systems/std_cache.py HUE
+   --baseline OLD` against a build before package-relative keys.
+   Check the changed caller independently. Compare clean and warm audit
+   spans and require a wrong index to fail even after all std proofs hit.
 For format 2 packages keep the compiler, manifest and versioned std
 from one build. Compare `hue --version --json` with `hue-portable.json`.
 Run the [portable smoke test](docs/PORTABLE_WINDOWS.md#produce-a-release)

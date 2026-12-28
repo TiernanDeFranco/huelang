@@ -83,6 +83,122 @@ fn equivalent(actual: &Value, clean: &Value) {
 }
 
 #[test]
+fn shared_std_rebases_proofs_and_rechecks_the_new_caller() {
+    let f = Fixture::new();
+    f.write(
+        "a",
+        "main.hue",
+        "use std::array::get_i32; fn main() -> i32 { let a = [1,2]; get_i32(&a, 1) }",
+    );
+    f.write("b", "main.hue", "use std::array::get_i32; fn extra() -> i32 { 3 } fn main() -> i32 { let b = [1,2]; get_i32(&b, helper::index()) }");
+    f.write("b", "helper.hue", "pub fn index() -> usize { 1 }");
+    let check = |project| {
+        let report = f.verify(
+            project,
+            &["--timings", "--deny-trust", "--deny-unchecked"],
+            true,
+        );
+        equivalent(
+            &report,
+            &f.verify(
+                project,
+                &["--clean", "--deny-trust", "--deny-unchecked"],
+                true,
+            ),
+        );
+        report
+    };
+    let seed = check("a");
+    assert_eq!(seed["status"], "VERIFIED");
+    let count = seed["timings"][0]["std_verify_misses"].as_u64().unwrap();
+    assert!(count > 0);
+    let changed = check("b");
+    assert_eq!(changed["status"], "VERIFIED");
+    assert_eq!(changed["timings"][0]["std_verify_hits"], count);
+    assert_ne!(decision(&changed, "pkg::main::main"), "persistent_hit");
+    f.write("b", "helper.hue", "pub fn index() -> usize { 2 }");
+    let bad = check("b");
+    assert_eq!(bad["status"], "REJECTED");
+    assert_eq!(bad["timings"][0]["std_verify_hits"], count);
+    assert_ne!(decision(&bad, "pkg::main::main"), "persistent_hit");
+    assert_eq!(decision(&bad, "std::array::get_i32"), "persistent_hit");
+    let policy = f.verify("a", &["--timings", "--assume-allocation-success"], true);
+    assert_eq!(policy["timings"][0]["std_verify_hits"], 0);
+    f.write("a", "main.hue", "#target[freestanding]\nuse std::array::get_i32; fn main() -> i32 { let a = [1,2]; get_i32(&a, 1) }");
+    let firmware = check("a");
+    assert_eq!(firmware["status"], "VERIFIED");
+    assert_eq!(firmware["timings"][0]["std_verify_misses"], count);
+    assert_eq!(check("a")["timings"][0]["std_verify_hits"], count);
+}
+
+#[test]
+fn installed_std_rebases_reached_calls_and_invalidates_same_size_edits() {
+    let f = Fixture::new();
+    let install = f.0.join("install");
+    let dir = install.join("std/src");
+    fs::create_dir_all(&dir).unwrap();
+    let cli = install.join(format!("hue{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_hue"), &cli).unwrap();
+    fs::write(install.join("hue-portable.json"), r#"{"format":1}"#).unwrap();
+    fs::write(dir.join("lib.hue"), "").unwrap();
+    let library = "fn leaf(i: usize) -> usize req: [i < 4] { i } pub fn read(i: usize) -> usize req: [i < 4] { leaf(i) }";
+    fs::write(dir.join("probe.hue"), library).unwrap();
+    f.write(
+        "a",
+        "main.hue",
+        "use std::probe::read; fn main() -> usize { read(1) }",
+    );
+    f.write("b", "main.hue", "use std::probe::read; fn extra() -> usize { 42 } fn main() -> usize { read(helper::index()) }");
+    f.write("b", "helper.hue", "pub fn index() -> usize { 3 }");
+    let check = |project| {
+        let args = [
+            "verify",
+            "main.hue",
+            "--cache-explain",
+            "--timings",
+            "--audit",
+        ];
+        let report = f.run(&cli, project, &args, false);
+        let mut clean = args.to_vec();
+        clean.push("--clean");
+        equivalent(&report, &f.run(&cli, project, &clean, false));
+        report
+    };
+    assert_eq!(check("a")["status"], "VERIFIED");
+    let warm = check("b");
+    assert_eq!(warm["status"], "VERIFIED");
+    assert_eq!(warm["timings"][0]["std_verify_hits"], 2);
+    fs::write(dir.join("probe.hue"), library.replacen("i < 4", "i < 3", 1)).unwrap();
+    let bad = check("b");
+    assert_eq!(bad["timings"][0]["std_verify_hits"], 0);
+    assert_eq!(bad["status"], "REJECTED");
+    assert_ne!(decision(&bad, "std::probe::read"), "persistent_hit");
+    // An identical interface with a trusted implementation must never
+    // publish an independent proof of either the leaf or its wrapper.
+    let conditional = library.replace(
+        "{ i }",
+        r#"{ #trust[i < 3, reason = "external limit"]; i }"#,
+    );
+    fs::write(dir.join("probe.hue"), conditional).unwrap();
+    for _ in 0..2 {
+        let report = check("a");
+        assert_eq!(report["status"], "CONDITIONAL");
+        assert_eq!(report["audit"]["summary"]["conditional_sites"], 1);
+        assert_eq!(report["audit"]["summary"]["conditional_functions"], 3);
+        assert_eq!(report["timings"][0]["std_verify_hits"], 0);
+    }
+    let denied = f.run(
+        &cli,
+        "a",
+        &["verify", "main.hue", "--audit", "--deny-trust"],
+        false,
+    );
+    assert_eq!(denied["ok"], false);
+    fs::write(dir.join("probe.hue"), library).unwrap();
+    assert_eq!(check("b")["timings"][0]["std_verify_hits"], 2);
+}
+
+#[test]
 fn installed_std_upgrade_cannot_reuse_a_different_snapshot_or_legacy_tree() {
     let f = Fixture::new();
     let install = f.0.join("install");

@@ -10,7 +10,7 @@ use crate::{
 use super::{HeapConfiguration, Settings};
 
 pub(super) struct LibraryLayout {
-    files: Vec<usize>,
+    pub(super) files: Vec<usize>,
     pub functions: Vec<usize>,
 }
 

@@ -19,6 +19,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod standard;
+use super::LibraryLayout;
+
 const SCHEMA: &str = "hue-proof-cache-v2";
 const PREVIOUS_SCHEMA: &str = "hue-proof-cache-v1";
 const BUILD: &str = env!("HUE_PROOF_BUILD");
@@ -180,16 +183,17 @@ impl DiskCache {
     pub fn lookup(
         &mut self,
         id: usize,
-        fingerprint: &str,
+        key: &Fingerprint<'_>,
         function: &Function,
         sources: &Sources,
         can_infer: bool,
     ) -> Result<FunctionProof, &'static str> {
+        let fingerprint = key.digest.as_str();
         let proof = match self.previous.get(&self.key(id, fingerprint)) {
             Some(entry) if entry.fingerprint != fingerprint => Err("persistent_key_changed"),
             Some(entry) => entry
                 .proof
-                .decode(function, sources, can_infer)
+                .decode(function, sources, can_infer, key.library)
                 .ok_or("persistent_invalid_entry"),
             None => Err("persistent_entry_missing"),
         };
@@ -204,7 +208,7 @@ impl DiskCache {
     pub fn store(
         &mut self,
         id: usize,
-        fingerprint: String,
+        key: Fingerprint<'_>,
         function: &Function,
         report: &Report,
         requirements: &[LiftedRequirement],
@@ -212,9 +216,15 @@ impl DiskCache {
         if self.lock.is_none() && !self.shared_ready {
             return;
         }
-        let Some(proof) = StoredProof::encode(function, report, requirements) else {
+        let Some(mut proof) = StoredProof::encode(function, report, requirements) else {
             return;
         };
+        if let Some(layout) = key.library
+            && proof.localize(layout).is_none()
+        {
+            return;
+        }
+        let fingerprint = key.digest;
         let key = self.key(id, &fingerprint);
         let entry = Entry { fingerprint, proof };
         if self.shared {
@@ -602,15 +612,15 @@ pub(super) fn eligible(report: &Report) -> bool {
 
 /// A proof depends on lowered operations and on interfaces of completed
 /// dependencies. Independently verified callee implementations can change.
-pub(super) fn fingerprint(
+pub(super) fn fingerprint<'a>(
     function: &Function,
     project: &Project,
     signatures: &[Signature],
     summaries: &[Option<FunctionSummary>],
-    configuration: &FingerprintConfiguration,
+    configuration: &'a FingerprintConfiguration,
     scratch: &mut FingerprintBytes,
     can_infer: bool,
-) -> Option<String> {
+) -> Option<Fingerprint<'a>> {
     if function.signature.foreign.is_some()
         || function.blocks.iter().any(|block| {
             block.instructions.iter().any(|instruction| {
@@ -623,9 +633,15 @@ pub(super) fn fingerprint(
     {
         return None;
     }
+    if !can_infer
+        && let Some(standard) = &configuration.standard
+        && let Some(key) = standard.key(function, signatures, summaries, scratch)
+    {
+        return Some(key);
+    }
     scratch.0.clear();
     let module = &project.modules[project.functions[function.id].module];
-    if configuration.1 {
+    if configuration.shared {
         (
             project.qualified_module(project.functions[function.id].module),
             can_infer,
@@ -646,7 +662,7 @@ pub(super) fn fingerprint(
         // contract locations because these can appear in diagnostics.
         signature.span = Span::default();
         let module = &project.modules[project.functions[id].module];
-        if configuration.1 {
+        if configuration.shared {
             (
                 id,
                 project.qualified_module(project.functions[id].module),
@@ -658,12 +674,25 @@ pub(super) fn fingerprint(
             (id, module.path.as_os_str(), summary, &signature).hash(scratch);
         }
     }
-    let mut hash = configuration.0.clone();
+    let mut hash = configuration.seed.clone();
     hash.update(&scratch.0);
-    Some(format!("{:x}", hash.finalize()))
+    Some(Fingerprint {
+        digest: format!("{:x}", hash.finalize()),
+        library: None,
+    })
 }
 
-pub(super) struct FingerprintConfiguration(Sha256, bool);
+#[derive(Clone)]
+pub(super) struct Fingerprint<'a> {
+    digest: String,
+    library: Option<&'a LibraryLayout>,
+}
+
+pub(super) struct FingerprintConfiguration {
+    seed: Sha256,
+    shared: bool,
+    standard: Option<standard::Standard>,
+}
 
 impl FingerprintConfiguration {
     pub fn new(
@@ -675,13 +704,24 @@ impl FingerprintConfiguration {
         let mut hash = Sha256::new();
         hash.update(framed.len().to_le_bytes());
         hash.update(framed.as_bytes());
-        Self(hash, false)
+        Self {
+            seed: hash,
+            shared: false,
+            standard: None,
+        }
     }
 
     /// Preserve coordinate identities in serialized proofs. The resolved module
     /// order and file numbers must match; unfamiliar (e.g. expanded) sources
     /// are conservatively keyed by their complete contents and paths.
-    pub fn shared(mut self, project: &Project, sources: &Sources) -> Self {
+    pub fn shared(
+        mut self,
+        project: &Project,
+        sources: &Sources,
+        functions: &[std::sync::Arc<Function>],
+    ) -> Self {
+        self.standard =
+            standard::Standard::discover(self.seed.clone(), project, sources, functions);
         let mut layout = FingerprintBytes::default();
         let mut mapped = std::collections::BTreeSet::new();
         for (id, module) in project.modules.iter().enumerate() {
@@ -706,10 +746,10 @@ impl FingerprintConfiguration {
                 (&file.path, file.text.as_str()).hash(&mut layout);
             }
         }
-        self.0.update(b"shared-typed-v1");
-        self.0.update(&layout.0);
-        self.0.update(format!("{:?}", project.external_target));
-        self.1 = true;
+        self.seed.update(b"shared-typed-v1");
+        self.seed.update(&layout.0);
+        self.seed.update(format!("{:?}", project.external_target));
+        self.shared = true;
         self
     }
 }
@@ -806,6 +846,7 @@ impl StoredProof {
         function: &Function,
         sources: &Sources,
         can_infer: bool,
+        library: Option<&LibraryLayout>,
     ) -> Option<FunctionProof> {
         if !self.write_footprint.valid_for(&function.signature)
             || !self.read_footprint.valid_for(&function.signature)
@@ -814,7 +855,12 @@ impl StoredProof {
         {
             return None;
         }
-        let span = |coords| checked_span(sources, coords);
+        let span = |mut coords: Coordinates| {
+            if let Some(layout) = library {
+                coords[0] = *layout.files.get(coords[0])?;
+            }
+            checked_span(sources, coords)
+        };
         let proven_sites = self
             .proven
             .iter()
@@ -829,6 +875,10 @@ impl StoredProof {
             .calls
             .iter()
             .map(|&(callee, coords)| {
+                let callee = match library {
+                    Some(layout) => *layout.functions.get(callee)?,
+                    None => callee,
+                };
                 if !function.callees.contains(&callee) {
                     return None;
                 }

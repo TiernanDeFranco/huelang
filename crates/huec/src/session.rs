@@ -747,7 +747,7 @@ impl Session {
         let fingerprint_configuration = disk.as_ref().filter(|disk| disk.available()).map(|_| {
             let config = FingerprintConfiguration::new(settings, &heap, &self.externs);
             if self.shared_proof_cache {
-                config.shared(project, sources)
+                config.shared(project, sources, functions)
             } else {
                 config
             }

@@ -197,6 +197,16 @@ selects a reusable session. `--timings` reports entry counts and the logical
 bytes of retained source text.
 
 Installed compilers also discover a [per-user cache](BUILD_CACHE.md).
+The [shared std proof key](../crates/huec/src/session/persistent/standard.rs)
+uses the same closed library layout as the session. It numbers library
+files and functions by position within the package. A temporary copy of
+the lowered body and each completed callee interface uses those positions.
+The live verifier keeps the original IR. Reached calls and source spans in
+stored reports use the same relative numbering. Restoration maps them back,
+checks source ranges and current callee membership and rebuilds branch
+evidence from live blocks. A separate hash domain keeps these entries apart
+from ordinary project proofs in the same bounded snapshot.
+
 Large source modules can reuse a parsed tree between independent processes.
 The loader checks current source bytes, projection and span identity first.
 It restores the same discovery requests and staging metadata as a fresh

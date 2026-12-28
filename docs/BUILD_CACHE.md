@@ -48,6 +48,20 @@ graphs, changes to symbol numbering or synthetic sources may prevent reuse.
 Conditional, unchecked, and rejected proofs are not persisted as independent
 proofs. The checker still applies all current policies to restored facts.
 
+For a closed std package, the shared proof snapshot can match functions
+across applications with different numbers of modules and declarations.
+The key uses the ordered std source contents and module names, the lowered
+body, completed callee interfaces and the current compiler, target and
+verification settings. Edits to a loaded std file invalidate the package
+key. Every application still has to establish the requirements at its own
+calls. A warm library and a rejected caller can appear in the same report.
+
+Generated std sources, calls outside std and bound instances disable this
+package mapping. Embedded code, indirect dispatch and unrecognized spans
+fall back to the ordinary proof path. Nominal types still carry their full
+layout identities and may miss after renumbering. Private `--proof-cache`
+files retain their project-specific keys.
+
 The Cranelift cache is checked only after current source analysis, verification,
 specialization, and native planning succeed. It skips native object generation
 on a hit, not those gates or linking. Generated C units and their foreign
@@ -80,8 +94,8 @@ well typed while invalidating its proof. Policy checks still run.
 
 Embedded C and compile-time blocks require fresh lowering, as do the
 existing exclusions for proof calls, variant dispatch and staged
-specializations. Portable standard-library summaries still have only
-in-process frontend caches. Generic specialization runs during
+specializations. The in-memory std snapshot is separate from the shared
+per-function proof cache. Generic specialization runs during
 native planning. Cranelift presently caches complete objects, not individual
 specialized machine-code functions. Changing its source projection conservatively
 invalidates the whole object.
@@ -110,7 +124,10 @@ Charge snapshot I/O to `resolve_ms` and generated expression parsing to `parse_m
 The `persistent_type_hits` count is a subset of `type_cache_hits`.
 `type_ms` includes typed cache I/O and dependency checks on successful runs.
 Verification JSON reports `verification_cache.mode = "shared"` and the
-persistent hit/miss counts. Build JSON reports `native.cranelift_cache_hit`
+persistent hit/miss counts. For independent one-shot invocations compare
+`std_verify_hits` and `std_verify_misses` with the `persistent_hit` decisions
+for the named std functions. `std_portable_hits` tracks in-memory session
+reuse. Build JSON reports `native.cranelift_cache_hit`
 and `native.c_cache_hits` (with a shared cache, the latter includes generated
 C units). A Cranelift object hit reports zero lower/codegen time; the key
 lookup, verification, and relink still take time.
@@ -133,6 +150,7 @@ python benchmarks/systems/shared_cache.py path/to/hue --pairs 5
 python benchmarks/systems/syntax_cache.py path/to/hue --pairs 7
 python benchmarks/systems/syntax_cache.py path/to/hue --calls --pairs 7
 python benchmarks/systems/syntax_cache.py path/to/hue --patterns --pairs 11
+python benchmarks/systems/std_cache.py path/to/hue --baseline path/to/previous/hue --pairs 11
 ```
 
 ## Trust and target boundaries
