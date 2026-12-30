@@ -21,6 +21,17 @@ fn metal_artifact_runs_on_native_gpu() {
     let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("4096 exact RGBA pixels"));
+    // Apple Silicon: allocate reusable mapped Metal storage once and write
+    // the actual shader input there. Hold three GPU frames in flight and
+    // assert that CPU allocation cannot overwrite them.
+    let native=Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src/render/native");
+    let executable=scratch.join("frame-ring-gpu");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("frame-ring-gpu.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&executable).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("16384 pixels, 3 in-flight slots protected"));
     // Do not replace a valid artifact when an unsupported shader fails.
     let before=fs::read(&lib).unwrap();
     let unsupported=scratch.join("unsupported.huesl");

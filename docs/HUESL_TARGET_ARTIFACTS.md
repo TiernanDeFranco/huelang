@@ -70,6 +70,16 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   native RHI submission remain separate gates. The Apple Silicon GPU tests
   compare 12,288 exact output pixels, including a texture+buffer draw and an
   out-of-bounds read, and assert a failed compile preserves the valid library.
+  On unified-memory Metal devices, the native renderer's frame allocator uses
+  reusable mapped `MTLStorageModeShared` buffers. A producer writes directly
+  into aligned spans of the actual GPU buffer; no staging allocation or copy.
+  A slot cannot be reused until its command buffer completes. The native test
+  holds all three slots in flight, verifies a fourth request skips instead of
+  overwriting, then checks the reused address and 16,384 exact rendered pixels.
+  This allocator is internal groundwork for the Metal RHI; the existing generic
+  render device API is not yet backed by Metal. Non-unified devices must use
+  their own upload path; shared memory is not a blanket optimization for static
+  textures or GPU-only attachments.
 * External targets: explicit authorized vendor shader toolchain, SDK identity,
   artifact type and entry/stage/target settings. Fail with a clear actionable
   diagnostic when the requested compiler or SDK is unavailable. Don't infer
