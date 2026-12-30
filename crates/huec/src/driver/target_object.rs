@@ -28,6 +28,8 @@ fn inspect_bytes(bytes: &[u8], abi: CAbi, image: bool) -> Result<(), String> {
         (CAbi::Win64, true) => (BinaryFormat::Pe, ObjectKind::Executable),
         (CAbi::Sysv64 | CAbi::Aapcs64, false) => (BinaryFormat::Elf, ObjectKind::Relocatable),
         (CAbi::Sysv64 | CAbi::Aapcs64, true) => (BinaryFormat::Elf, ObjectKind::Executable),
+        (CAbi::AppleArm64, false) => (BinaryFormat::MachO, ObjectKind::Relocatable),
+        (CAbi::AppleArm64, true) => (BinaryFormat::MachO, ObjectKind::Executable),
     };
 
     if file.format() != format {
@@ -36,7 +38,7 @@ fn inspect_bytes(bytes: &[u8], abi: CAbi, image: bool) -> Result<(), String> {
             file.format()
         ));
     }
-    let architecture = if abi == CAbi::Aapcs64 { Architecture::Aarch64 } else { Architecture::X86_64 };
+    let architecture = if matches!(abi,CAbi::Aapcs64|CAbi::AppleArm64) { Architecture::Aarch64 } else { Architecture::X86_64 };
     if file.architecture() != architecture {
         return Err(format!("incompatible architecture: expected {architecture:?}, found {:?}", file.architecture()));
     }

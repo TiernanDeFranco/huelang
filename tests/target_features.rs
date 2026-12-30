@@ -261,3 +261,38 @@ fn target_known_staged_branches_discover_only_selected_scoped_modules() {
     assert!(f.verify(Some("a"),false)["diagnostics"].to_string().contains("absent"));
     assert_eq!(f.verify(Some("b"),true)["status"],"VERIFIED");
 }
+
+#[test]
+fn apple_arm64_selects_native_os_trait_and_abi_without_discovering_other_providers() {
+    let f = Fixture::new();
+    f.target("a", "[]", "linux");
+    let apple = fs::read_to_string(f.0.join("a.toml")).unwrap()
+        .replace("x86_64", "aarch64").replace("sysv64", "apple_arm64")
+        .replace("os=\"linux\"", "os=\"macos\"");
+    f.write("a.toml", &apple);
+    f.write("apple.hue", "pub fn value()->i32{7}");
+    f.write("main.hue", r#"
+#[target(MacOS)] use apple;
+#[target(Windows)] use windows_sdk_not_present;
+#[target(Linux)] use linux_sdk_not_present;
+struct Native { value:i32 }
+trait Provider { fn run(&self)->i32; }
+#[target(MacOS)]
+impl Provider for Native { fn run(&self)->i32 { apple::value() } }
+#[target(Windows)]
+impl Provider for Native { fn run(&self)->i32 { windows_sdk_not_present::value() } }
+#[target(Linux)]
+impl Provider for Native { fn run(&self)->i32 { linux_sdk_not_present::value() } }
+fn select<T: Provider>(p:&T)->i32 { p.run() }
+fn main()->i32 {
+    #[assert(target_os("macos"))];
+    #[assert(target_arch("aarch64"))];
+    #[assert(target_abi("apple_arm64"))];
+    #[assert(!target_abi("sysv64"))];
+    let device=Native{value:0};
+    if select(&device)==7 {0}else{1}
+}
+"#);
+    f.verify(Some("a"), true);
+    f.verify(Some("a"), true);
+}

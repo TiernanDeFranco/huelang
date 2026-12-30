@@ -3206,10 +3206,11 @@ impl Loader<'_> {
                     ExprKind::Path(path) if path.as_slice() == ["sysv64"] => CAbi::Sysv64,
                     ExprKind::Path(path) if path.as_slice() == ["win64"] => CAbi::Win64,
                     ExprKind::Path(path) if path.as_slice() == ["aapcs64"] => CAbi::Aapcs64,
+                    ExprKind::Path(path) if path.as_slice() == ["apple_arm64"] => CAbi::AppleArm64,
                     _ => {
                         self.diagnostics.push(Diagnostic::error(
                             "HUE-R008",
-                            "C ABI expects sysv64, win64 or aapcs64",
+                            "C ABI expects sysv64, win64, aapcs64 or apple_arm64",
                             argument.span,
                         ));
                         return;
@@ -3222,6 +3223,10 @@ impl Loader<'_> {
                         "aapcs64 requires an explicit AArch64 external C target",
                         argument.span,
                     ));
+                    return;
+                }
+                if abi == CAbi::AppleArm64 && self.external_target.is_none() && CAbi::default()!=CAbi::AppleArm64 {
+                    self.diagnostics.push(Diagnostic::error("HUE-R008", "apple_arm64 requires an Apple ARM64 host or explicit macOS external C target", argument.span));
                     return;
                 }
                 if let Some(target) = &self.external_target
@@ -4285,14 +4290,18 @@ mod tests {
                 native_interfaces: Default::default(),
                 package_dirs: [root.clone(), engine.clone()].into_iter().collect(),
             };
-            let (_, errors) = load_project(
+            let (_, errors) = load_cached_with_externs(
                 &graph.root.entry,
                 &mut Sources::default(),
                 None,
                 &BTreeMap::new(),
                 Some(&graph),
                 None,
-                &HeaderOptions::default(),
+                LoadOptions {
+                    value_requests: None, syntax_cache: None, os: SourceOs::default(),
+                    c_headers: Some(&HeaderOptions::default()), firmware: None,
+                    external_target: None, shader_backend: None,
+                },
             );
             assert!(
                 errors.iter().any(|error| {

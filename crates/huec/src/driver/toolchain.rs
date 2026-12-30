@@ -190,7 +190,8 @@ impl Target {
             ("sysv64", "lp64-le", "none") => (CAbi::Sysv64, SourceOs::Other),
             ("aapcs64", "lp64-le", "linux") => (CAbi::Aapcs64, SourceOs::Linux),
             ("aapcs64", "lp64-le", "none") => (CAbi::Aapcs64, SourceOs::Other),
-            _ => return Err("incompatible target ABI, data_layout or os: use win64/llp64-le/windows, sysv64/lp64-le/linux, or aapcs64/lp64-le/linux; os = 'none' is also allowed".into()),
+            ("apple_arm64", "lp64-le", "macos") => (CAbi::AppleArm64, SourceOs::Macos),
+            _ => return Err("incompatible target ABI, data_layout or os: use win64/llp64-le/windows, sysv64/lp64-le/linux, aapcs64/lp64-le/linux, or apple_arm64/lp64-le/macos; os = 'none' is also allowed for non-Apple ABIs".into()),
         };
         if m.arch != abi.architecture() { return Err(format!("target arch '{}' is incompatible with {} ABI (requires {})", m.arch, abi.name(), abi.architecture())); }
         if m.capabilities.contains("virtual_data_stack")
@@ -238,8 +239,10 @@ impl Target {
                 .split('-')
                 .any(|s| matches!(s, "windows" | "win32" | "mingw32"));
             let apple = triple.split('-').any(|s| matches!(s, "apple" | "darwin" | "macos" | "ios"));
-            if !triple.starts_with(&format!("{}-", abi.architecture())) || windows != (abi == CAbi::Win64)
-                || abi == CAbi::Aapcs64 && apple {
+            let arch_ok=triple.starts_with(&format!("{}-", abi.architecture()))
+                || (abi==CAbi::AppleArm64 && triple.starts_with("arm64-"));
+            if !arch_ok || windows != (abi == CAbi::Win64)
+                || (apple && abi != CAbi::AppleArm64) || (abi==CAbi::AppleArm64 && !apple) {
                 return Err(format!(
                     "header_target '{triple}' is incompatible with the selected {} ABI",
                     abi.name()

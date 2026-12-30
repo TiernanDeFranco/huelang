@@ -220,11 +220,16 @@ uint64_t hue_net_udp_receive(void *h,uint8_t *out,uint64_t cap,Endpoint *peer,in
         *status=status_for(err); return 0;
     }
 #else
-    /* MSG_TRUNC returns the original datagram length, even if the
-       caller's buffer is smaller; never report bytes beyond capacity. */
-    int n=recvfrom(((Handle*)h)->value,limit ? (char*)out : &empty,limit,MSG_TRUNC,(struct sockaddr*)&addr,&len);
+    /* recvmsg reports truncation through msg_flags on both Linux and Darwin.
+       Unlike Linux, Darwin recvfrom(MSG_TRUNC) need not return the full length. */
+    struct iovec iov={limit ? (void*)out : &empty,(size_t)limit};
+    struct msghdr msg={0};
+    msg.msg_name=&addr;msg.msg_namelen=len;msg.msg_iov=&iov;msg.msg_iovlen=1;
+    ssize_t n=recvmsg(((Handle*)h)->value,&msg,0);
     if(n<0) { *status=failure(); return 0; }
-    if(n>limit) { endpoint_from(peer,&addr); *status=TRUNCATED; return (uint64_t)limit; }
+    if((msg.msg_flags & MSG_TRUNC) || n>limit) {
+        endpoint_from(peer,&addr); *status=TRUNCATED; return (uint64_t)limit;
+    }
 #endif
     endpoint_from(peer,&addr); *status=OK; return (uint64_t)n;
 }
@@ -344,11 +349,18 @@ uint64_t hue_net_udp6_receive(void *h,uint8_t *out,uint64_t cap,Endpoint6 *peer,
         *status=status_for(err);return 0;
     }
 #else
-    int n=recvfrom(((Handle*)h)->value,limit?(char*)out:&empty,limit,MSG_TRUNC,(struct sockaddr*)&addr,&len);
+    struct iovec iov={limit?(void*)out:&empty,(size_t)limit};
+    struct msghdr msg={0};
+    msg.msg_name=&addr;msg.msg_namelen=len;msg.msg_iov=&iov;msg.msg_iovlen=1;
+    ssize_t n=recvmsg(((Handle*)h)->value,&msg,0);
     if(n<0){*status=failure();return 0;}
+    len=msg.msg_namelen;
 #endif
     if(addr.sin6_family!=AF_INET6 || len<(SockLen)sizeof(addr)){*status=INVALID_INPUT;return 0;}
     endpoint6_from(peer,&addr);
+#ifndef _WIN32
+    if(msg.msg_flags & MSG_TRUNC){*status=TRUNCATED;return (uint64_t)limit;}
+#endif
     if(n>limit){*status=TRUNCATED;return (uint64_t)limit;}
     *status=OK;return (uint64_t)n;
 }

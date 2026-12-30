@@ -1703,7 +1703,13 @@ fn link_command(
     if !exports.is_empty() {
         link.arg(EXPORTS);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    link.args(
+        exports
+            .iter()
+            .map(|symbol| format!("-Wl,-exported_symbol,_{symbol}")),
+    );
+    #[cfg(not(any(windows, target_os = "macos")))]
     link.args(
         exports
             .iter()

@@ -6,20 +6,21 @@ pub mod bindgen;
 impl CAbi {
     pub(crate) const fn long_bytes(self) -> u8 {
         match self {
-            Self::Sysv64 | Self::Aapcs64 => 8,
+            Self::Sysv64 | Self::Aapcs64 | Self::AppleArm64 => 8,
             Self::Win64 => 4,
         }
     }
 
     /// The external C ABI selects an explicit instruction set, not the build host.
     pub fn architecture(self) -> &'static str {
-        match self { Self::Aapcs64 => "aarch64", _ => "x86_64" }
+        match self { Self::Aapcs64 | Self::AppleArm64 => "aarch64", _ => "x86_64" }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Sysv64 => "sysv64",
             Self::Aapcs64 => "aapcs64",
+            Self::AppleArm64 => "apple_arm64",
             Self::Win64 => "win64",
         }
     }
@@ -31,12 +32,15 @@ pub enum CAbi {
     Sysv64,
     Win64,
     Aapcs64,
+    AppleArm64,
 }
 
 impl Default for CAbi {
     fn default() -> Self {
         if cfg!(windows) {
             Self::Win64
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            Self::AppleArm64
         } else {
             Self::Sysv64
         }
@@ -102,7 +106,9 @@ impl FfiLibrary {
             normalize(".dll", false, LinkKind::Dynamic)
         } else if lower.ends_with(".lib") && abi == CAbi::Win64 {
             normalize(".lib", false, LinkKind::Static)
-        } else if lower.ends_with(".so") && abi != CAbi::Win64 {
+        } else if lower.ends_with(".dylib") && abi == CAbi::AppleArm64 {
+            normalize(".dylib", true, LinkKind::Dynamic)
+        } else if lower.ends_with(".so") && matches!(abi, CAbi::Sysv64 | CAbi::Aapcs64) {
             normalize(".so", true, LinkKind::Dynamic)
         } else if lower.ends_with(".a") {
             normalize(".a", true, LinkKind::Static)

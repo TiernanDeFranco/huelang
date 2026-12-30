@@ -120,6 +120,7 @@ pub fn clang_ast(clang: &Path, header: &Path, abi: CAbi) -> Result<Vec<u8>, Stri
     let target = match abi {
         CAbi::Sysv64 => "x86_64-unknown-linux-gnu",
         CAbi::Aapcs64 => "aarch64-unknown-linux-gnu",
+        CAbi::AppleArm64 => "arm64-apple-darwin",
         CAbi::Win64 => "x86_64-pc-windows-msvc",
     };
     read_ast(
@@ -171,6 +172,7 @@ fn bundled_parser(
         }
         (None, CAbi::Sysv64) => "x86_64-unknown-linux-gnu",
         (None, CAbi::Aapcs64) => "aarch64-unknown-linux-gnu",
+        (None, CAbi::AppleArm64) => "arm64-apple-darwin",
     };
     Ok((command, target))
 }
@@ -215,6 +217,7 @@ fn parser_command(
         (Some(firmware), _) => firmware.clang_triple(),
         (None, CAbi::Sysv64) => "x86_64-unknown-linux-gnu",
         (None, CAbi::Aapcs64) => "aarch64-unknown-linux-gnu",
+        (None, CAbi::AppleArm64) => "arm64-apple-darwin",
         (None, CAbi::Win64) => "x86_64-w64-windows-gnu",
     };
     Ok((Command::new(clang), target))
@@ -929,10 +932,19 @@ fn render(decl: &Value, types: &Types<'_>) -> Result<Option<(BindingKind, String
             if decl["storageClass"] == "static" || decl["inline"] == true {
                 return Err("internal or inline C function has no guaranteed link symbol; call it from a trusted C block".into());
             }
+            // Mach-O C symbols carry the ABI's leading underscore in Clang's
+            // AST; explicit assembly aliases and nondefault conventions are
+            // still outside the guaranteed native interface.
+            let expected_symbol = if types.abi == CAbi::AppleArm64 {
+                format!("_{name}")
+            } else {
+                name.to_owned()
+            };
             if signature.contains("__attribute__")
+                || children(decl).any(|child| child["kind"] == "AsmLabelAttr")
                 || decl["mangledName"]
                     .as_str()
-                    .is_some_and(|symbol| symbol != name)
+                    .is_some_and(|symbol| symbol != expected_symbol)
             {
                 return Err(
                     "nondefault C calling convention or link name requires a C wrapper".into(),
@@ -1344,6 +1356,28 @@ impl Types<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn apple_native_symbol_prefix_is_not_a_custom_link_name() {
+        let decls = [
+            json!({"kind":"FunctionDecl", "loc":{"offset":0,"line":1},
+                "name":"ordinary", "mangledName":"_ordinary",
+                "type":{"qualType":"int (void)"}}),
+            json!({"kind":"FunctionDecl", "loc":{"offset":20,"line":2},
+                "name":"aliased", "mangledName":"_unrelated",
+                "type":{"qualType":"int (void)"}}),
+            json!({"kind":"FunctionDecl", "loc":{"offset":40,"line":3},
+                "name":"explicit", "mangledName":"_explicit",
+                "type":{"qualType":"int (void)"},
+                "inner":[{"kind":"AsmLabelAttr"}]}),
+        ];
+        let apple = import(&decls, CAbi::AppleArm64);
+        assert_eq!(apple.declarations.len(), 1);
+        assert_eq!(apple.declarations[0].name, "ordinary");
+        assert_eq!(apple.diagnostics.len(), 2);
+        let elf = import(&decls, CAbi::Sysv64);
+        assert!(elf.declarations.is_empty());
+    }
 
     #[test]
     fn external_parser_requires_a_target_and_keeps_c_abi_owned_by_hue() {

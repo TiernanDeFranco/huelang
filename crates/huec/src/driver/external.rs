@@ -44,6 +44,7 @@ fn abi_guard(abi: CAbi) -> String {
         CAbi::Win64 => ("(!defined(__x86_64__) && !defined(_M_X64))", "!defined(_WIN64)", 4),
         CAbi::Sysv64 => ("(!defined(__x86_64__) && !defined(_M_X64))", "defined(_WIN32)", 8),
         CAbi::Aapcs64 => ("!defined(__aarch64__)", "defined(_WIN32) || defined(__APPLE__)", 8),
+        CAbi::AppleArm64 => ("!defined(__aarch64__)", "!defined(__APPLE__) || defined(_WIN32)", 8),
     };
     format!(
         r#"#pragma once

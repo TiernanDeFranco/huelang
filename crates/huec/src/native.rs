@@ -393,6 +393,7 @@ fn wrap_c_abi_header(abi: CAbi, body: String) -> String {
     header.push_str(PUBLIC_TYPES);
     header.push_str(match abi {
         CAbi::Aapcs64 => "#if !defined(__aarch64__) || defined(_WIN32) || defined(__APPLE__)\n#error Hue C interoperability requires an AArch64 AAPCS64 target\n#endif\n",
+        CAbi::AppleArm64 => "#if !defined(__APPLE__) || !defined(__aarch64__) || defined(_WIN32)\n#error Hue C interoperability requires an Apple ARM64 target\n#endif\n",
         CAbi::Win64 => "#if (!defined(__x86_64__) && !defined(_M_X64)) || !defined(_WIN64)\n#error Hue C interoperability requires an x86-64 Win64 target\n#endif\n",
         CAbi::Sysv64 => "#if (!defined(__x86_64__) && !defined(_M_X64)) || defined(_WIN32)\n#error Hue C interoperability requires a System V x86-64 target\n#endif\n",
     });
@@ -1251,15 +1252,11 @@ fn finish_c_units(
         String::new()
     };
     if check_native_abi {
-        // The C compiler owns register classification on Apple ARM64. This
-        // exception applies only to the C archive path and retains LP64 and
-        // per-record size, offset and alignment checks below.
-        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            && check.project.external_target.is_none()
-            && program.entry.is_none()
-            && emitting_hue_c
-        {
-            header.push_str("#if !defined(__APPLE__) || !defined(__aarch64__)\n#error Hue library requires Apple ARM64\n#endif\n");
+        // Apple ARM64 and Linux AAPCS64 use distinct platform ABIs. The
+        // C compiler performs register classification; Hue still checks LP64
+        // scalar/record layout and refuses mismatched target identities.
+        if native_abi == CAbi::AppleArm64 {
+            header.push_str("#if !defined(__APPLE__) || !defined(__aarch64__) || defined(_WIN32)\n#error Hue C interoperability requires an Apple ARM64 target\n#endif\n");
         } else if native_abi == CAbi::Aapcs64 {
             header.push_str("#if !defined(__aarch64__) || defined(_WIN32) || defined(__APPLE__)\n#error Hue C interoperability requires an AArch64 AAPCS64 target\n#endif\n");
         } else {
@@ -1269,6 +1266,7 @@ fn finish_c_units(
             CAbi::Win64 => "#if !defined(_WIN64)\n#error Hue C interoperability requires a Win64 target\n#endif\n",
             CAbi::Sysv64 => "#if defined(_WIN32)\n#error Hue C interoperability requires a System V x86-64 target\n#endif\n",
             CAbi::Aapcs64 => "#if defined(_WIN32) || defined(__APPLE__)\n#error Hue C interoperability requires AAPCS64 rather than Windows or Apple ARM64\n#endif\n",
+            CAbi::AppleArm64 => "#if !defined(__APPLE__) || defined(_WIN32)\n#error Hue C interoperability requires Apple ARM64\n#endif\n",
         });
         let long_size = native_abi.long_bytes();
         writeln!(header, "_Static_assert(CHAR_BIT == 8 && sizeof(long) == {long_size} && sizeof(float) == 4 && sizeof(double) == 8, \"Hue C ABI scalar layout\");").unwrap();

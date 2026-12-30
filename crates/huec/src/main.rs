@@ -54,7 +54,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue lock [project-or-hue.toml] [--json]
        hue cache <stats|prune> FILE [--json]
        hue cache <inventory|audit> [DIR] [--json]
-       hue bindgen <header.h> [--abi sysv64|win64] [--ast ast.json] [--json]
+       hue bindgen <header.h> [--abi sysv64|win64|aapcs64|apple_arm64] [--ast ast.json] [--json]
   --events                     Stream versioned compiler events as JSON lines (check/verify)
   --json                       Emit structured JSON
   --symbols-prefix PREFIX      List only qualified symbols with this prefix
@@ -2510,11 +2510,7 @@ fn run_bindgen(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<boo
     let mut header = None;
     let mut ast = None;
     let mut clang = None;
-    let mut abi = if cfg!(windows) {
-        CAbi::Win64
-    } else {
-        CAbi::Sysv64
-    };
+    let mut abi = CAbi::default();
     let mut json = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -2524,7 +2520,8 @@ fn run_bindgen(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<boo
                     Some("win64") => CAbi::Win64,
                     Some("sysv64") => CAbi::Sysv64,
                     Some("aapcs64") => CAbi::Aapcs64,
-                    _ => return Err("--abi expects sysv64, win64 or aapcs64".into()),
+                    Some("apple_arm64") => CAbi::AppleArm64,
+                    _ => return Err("--abi expects sysv64, win64, aapcs64 or apple_arm64".into()),
                 }
             }
             Some("--ast") => {

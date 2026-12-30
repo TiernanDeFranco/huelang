@@ -2183,7 +2183,7 @@ impl Parser<'_> {
             match name {
                 "target_os" if matches!(value.as_str(),"windows"|"linux"|"macos"|"none")=>LayoutQuery::TargetOs(value),
                 "target_arch" if matches!(value.as_str(),"x86_64"|"aarch64")=>LayoutQuery::TargetArch(value),
-                "target_abi" if matches!(value.as_str(),"win64"|"sysv64"|"aapcs64")=>LayoutQuery::TargetAbi(value),
+                "target_abi" if matches!(value.as_str(),"win64"|"sysv64"|"aapcs64"|"apple_arm64")=>LayoutQuery::TargetAbi(value),
                 "target_feature" if crate::target::valid_feature_name(&value)=>LayoutQuery::TargetFeature(value),
                 "target_shader_backend" if matches!(value.as_str(),"vulkan"|"d3d12")=>LayoutQuery::TargetShaderBackend(value),
                 _=>{self.error(span,"invalid target query name for this property");return Err(());}

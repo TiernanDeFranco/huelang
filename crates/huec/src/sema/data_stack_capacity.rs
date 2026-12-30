@@ -274,7 +274,7 @@ mod repeat_tests {
     #[test]
     fn analytic_repeated_peak_matches_literal_simulation(){
         for pattern in 0..625u32 {
-            let ops:Vec<_>=(0..4).map(|i|match (pattern/5u32.pow(i))%5{0=>Linear::Pop,1=>Linear::Push(1),2=>Linear::Push(2),3=>Linear::Push(4),_=>Linear::Clear}).collect();
+            let ops:Vec<_>=(0..4).map(|i|match (pattern/5u32.pow(i))%5{0=>Linear::Pop,1=>Linear::Push(1),2=>Linear::Push(2),3=>Linear::Push(4),_=>Linear::Truncate(0)}).collect();
             for initial in 0..9{
                 for n in 0..40{
                     for exact in [false,true]{

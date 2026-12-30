@@ -212,7 +212,7 @@ ldflags = []
 * Supported profiles: `arch = "x86_64"`, `win64`, `llp64-le`, `windows`
   with COFF/PE64; `arch = "x86_64"`, `sysv64`, `lp64-le`, `linux` with ELF64;
   and `arch = "aarch64"`, `aapcs64`, `lp64-le`, `linux` with little-endian
-  AArch64 ELF64. `os = "none"` disables OS selection while retaining the
+  AArch64 ELF64; Apple Silicon: `arch = "aarch64"`, `apple_arm64`, `lp64-le`, `macos` with ARM64 Mach-O. `os = "none"` (non-Apple profiles) disables OS selection while retaining the
   declared hosted ABI, object format and runtime requirements. The compiler
   checks architecture consistency, generated C layout assertions, and object
   and image format; the external compiler implements register classification.
@@ -369,7 +369,7 @@ assertions and staged branches, including generic specialization:
 
 `target_os("windows" | "linux" | "macos" | "none")` describes the
 selected source projection (freestanding reports none). `target_arch`
-takes x86_64 or aarch64; `target_abi` takes win64, sysv64 or aapcs64.
+takes x86_64 or aarch64; `target_abi` takes win64, sysv64, aapcs64 or apple_arm64.
 They describe the selected ABI, not the machine running the compiler.
 `target_hosted()` reports the selected source environment.
 `target_feature("name")` is true only for a feature declared by the
