@@ -1,0 +1,291 @@
+//! Growable columnar map. Keys and values are separate contiguous columns.
+//! Buckets store dense indices; removal swaps the last entry into the hole.
+//! K must be a self-contained Copy type implementing MapKey; V must be a
+//! self-contained Copy type. Allocation is explicit at try_insert@.
+//! Growth is transactional and fallible; a failed operation returns the original map.
+//! Empty maps allocate nothing. Views borrow the real live prefix without copying.
+//! Maximum capacity in this implementation: 1,048,576 entries.
+use std::collections::key::MapKey;
+use std::clone::copy_slice;
+pub struct Map<K,V>{keys:@[K],values:@[V],buckets:@[usize],len:usize}
+pub struct MapChange<K,V>{pub map:Map<K,V>,pub ok:bool}
+pub struct MapRemoved<K,V>{pub map:Map<K,V>,pub previous:Option<V>}
+struct Probe {found:usize,slot:usize,stop:bool}
+impl<K,V> Map<K,V>{
+fn find_empty_batch(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for i in 0..8{let scan=offset+i;if scan>=cap{return None;}let j=(start+scan)%cap;if j>=bins.len(){return None;}if bins[j]==0{return Option::Some(j);}}
+  None
+}
+fn find_empty_group0(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*8;if first>=cap{return None;}let r=Map::<K,V>::find_empty_batch(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group1(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*64;if first>=cap{return None;}let r=Map::<K,V>::find_empty_group0(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group2(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*512;if first>=cap{return None;}let r=Map::<K,V>::find_empty_group1(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group3(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*4096;if first>=cap{return None;}let r=Map::<K,V>::find_empty_group2(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group4(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*32768;if first>=cap{return None;}let r=Map::<K,V>::find_empty_group3(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group5(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*262144;if first>=cap{return None;}let r=Map::<K,V>::find_empty_group4(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn insert_slot(bins:&mut [usize],hash:u64,dense:usize)->bool {
+ let cap=bins.len();if cap==0||cap>2097152||dense>=1048576{return false;}
+ let mask=cap-1;
+ let start=if cap.bit_and(mask)==0 {usize(hash.bit_and(u64(mask)))}else{usize(hash%u64(cap))};
+ if start<cap&&start<bins.len()&&bins[start]==0{bins[start]=dense+1;return true;}
+ let initial=Map::<K,V>::find_empty_batch(bins,cap,start,0);let found=if initial!=None{initial}else{if cap<=8{None}else{Map::<K,V>::find_empty_group5(bins,cap,start,8)}};if found==None{return false;}let j=found.inner();if j>=bins.len(){return false;}bins[j]=dense+1;true
+}
+
+ fn rebuild_batch(mut self,first:usize,count:usize)->MapChange<K,V>{
+   if first>1048576||count>8{return MapChange{map:self,ok:false};}
+   for i in 0..8{
+      if i>=count{break;}
+      let at=first+i;if at>=self.keys.len(){return MapChange{map:self,ok:false};}
+      let key=self.keys[at];let hash=(&key).hash();
+      if !Map::<K,V>::insert_slot(&mut self.buckets,hash,at){return MapChange{map:self,ok:false};}
+   }
+   MapChange{map:self,ok:true}
+ }
+ fn rebuild_group0(mut self,first:usize,count:usize)->MapChange<K,V>{
+   if first>1048576||count>64{return MapChange{map:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return MapChange{map:self,ok:true};}if offset>count{return MapChange{map:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>8{8}else{remaining};
+      if step>count-offset{return MapChange{map:self,ok:false};}
+      let MapChange{map:next,ok}=self.rebuild_batch(first+offset,step);self=next;
+      if !ok{return MapChange{map:self,ok:false};}
+      offset+=step;
+   }
+   MapChange{map:self,ok:offset==count}
+ }
+ fn rebuild_group1(mut self,first:usize,count:usize)->MapChange<K,V>{
+   if first>1048576||count>512{return MapChange{map:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return MapChange{map:self,ok:true};}if offset>count{return MapChange{map:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>64{64}else{remaining};
+      if step>count-offset{return MapChange{map:self,ok:false};}
+      let MapChange{map:next,ok}=self.rebuild_group0(first+offset,step);self=next;
+      if !ok{return MapChange{map:self,ok:false};}
+      offset+=step;
+   }
+   MapChange{map:self,ok:offset==count}
+ }
+ fn rebuild_group2(mut self,first:usize,count:usize)->MapChange<K,V>{
+   if first>1048576||count>4096{return MapChange{map:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return MapChange{map:self,ok:true};}if offset>count{return MapChange{map:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>512{512}else{remaining};
+      if step>count-offset{return MapChange{map:self,ok:false};}
+      let MapChange{map:next,ok}=self.rebuild_group1(first+offset,step);self=next;
+      if !ok{return MapChange{map:self,ok:false};}
+      offset+=step;
+   }
+   MapChange{map:self,ok:offset==count}
+ }
+ fn rebuild_group3(mut self,first:usize,count:usize)->MapChange<K,V>{
+   if first>1048576||count>32768{return MapChange{map:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return MapChange{map:self,ok:true};}if offset>count{return MapChange{map:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>4096{4096}else{remaining};
+      if step>count-offset{return MapChange{map:self,ok:false};}
+      let MapChange{map:next,ok}=self.rebuild_group2(first+offset,step);self=next;
+      if !ok{return MapChange{map:self,ok:false};}
+      offset+=step;
+   }
+   MapChange{map:self,ok:offset==count}
+ }
+ fn rebuild_group4(mut self,first:usize,count:usize)->MapChange<K,V>{
+   if first>1048576||count>262144{return MapChange{map:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return MapChange{map:self,ok:true};}if offset>count{return MapChange{map:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>32768{32768}else{remaining};
+      if step>count-offset{return MapChange{map:self,ok:false};}
+      let MapChange{map:next,ok}=self.rebuild_group3(first+offset,step);self=next;
+      if !ok{return MapChange{map:self,ok:false};}
+      offset+=step;
+   }
+   MapChange{map:self,ok:offset==count}
+ }
+ fn rebuild_group5(mut self,first:usize,count:usize)->MapChange<K,V>{
+   if first>1048576||count>2097152{return MapChange{map:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return MapChange{map:self,ok:true};}if offset>count{return MapChange{map:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>262144{262144}else{remaining};
+      if step>count-offset{return MapChange{map:self,ok:false};}
+      let MapChange{map:next,ok}=self.rebuild_group4(first+offset,step);self=next;
+      if !ok{return MapChange{map:self,ok:false};}
+      offset+=step;
+   }
+   MapChange{map:self,ok:offset==count}
+ }
+ fn rebuild(self)->MapChange<K,V>{
+ let n=self.len;if n>1048576||n>self.keys.len(){return MapChange{map:self,ok:false};}
+ self.rebuild_group5(0,n)
+ }
+ pub fn new()->Self{Map{keys:@[],values:@[],buckets:@[],len:0}}
+ pub fn len(&self)->usize{self.len}
+ pub fn capacity(&self)->usize{self.keys.len()}
+ pub fn is_empty(&self)->bool{self.len==0}
+ pub fn contains(&self,key:K)->bool{let p=self.probe(key);p.found<self.len}
+ fn probe_batch(&self,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut step:usize=0;let mut vacant=prior;
+   while step<8 inv:[step<=8,vacant<=cap,cap<=2097152,cap>0,start<cap,offset<cap] {
+      let scan=offset+step;if scan>=cap{break;}
+      let slot=(start+scan)%cap;
+      if slot>=self.buckets.len(){return Probe{found:2097153,slot:cap,stop:true};}
+      let entry=self.buckets[slot];
+      if entry==0{let chosen=if vacant<cap{vacant}else{slot};return Probe{found:2097153,slot:chosen,stop:true};}
+      if entry==2097153 {if vacant==cap{vacant=slot;}}
+      else {let dense=entry-1;if dense>=self.keys.len()||dense>=self.len{return Probe{found:2097153,slot:cap,stop:true};}if (&self.keys[dense]).equal(&key){return Probe{found:dense,slot:slot,stop:true};}}
+      step+=1;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group0(&self,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*8;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=self.probe_batch(key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group1(&self,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*64;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=self.probe_group0(key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group2(&self,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*512;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=self.probe_group1(key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group3(&self,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*4096;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=self.probe_group2(key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group4(&self,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*32768;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=self.probe_group3(key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group5(&self,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*262144;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=self.probe_group4(key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe(&self,key:K)->Probe {
+   let cap=self.buckets.len();if cap==0||cap>2097152{return Probe{found:2097153,slot:cap,stop:true};}
+   let hash=(&key).hash();let mask=cap-1;
+   let start=if cap.bit_and(mask)==0 {usize(hash.bit_and(u64(mask)))}else{usize(hash%u64(cap))};
+   if start<cap&&start<self.buckets.len(){
+      let entry=self.buckets[start];
+      if entry==0{return Probe{found:2097153,slot:start,stop:true};}
+      if entry!=2097153{
+         let dense=entry-1;
+         if dense<self.keys.len()&&dense<self.len&&(&self.keys[dense]).equal(&key){return Probe{found:dense,slot:start,stop:true};}
+      }
+   }
+   let initial=self.probe_batch(key,cap,start,0,cap);
+   if initial.stop||cap<=8{return initial;}
+   self.probe_group5(key,cap,start,8,initial.slot)
+ }
+ pub fn get(&self,key:K)->Option<V>{let p=self.probe(key);if p.found>=self.len||p.found>=self.values.len(){return None;}Option::Some(self.values[p.found])}
+ pub fn values(&self)->&[V]{let n=if self.len<=self.values.len(){self.len}else{self.values.len()};self.values[0..n]}
+ pub fn values_view(&self)->&[V]{let n=if self.len<=self.values.len(){self.len}else{self.values.len()};self.values[0..n]}
+ pub fn keys_view(&self)->&[K]{let n=if self.len<=self.keys.len(){self.len}else{self.keys.len()};self.keys[0..n]}
+ pub fn keys(&self)->&[K]{let n=if self.len<=self.keys.len(){self.len}else{self.keys.len()};self.keys[0..n]}
+ pub fn remove(mut self,key:K)->MapRemoved<K,V>{
+     let p=self.probe(key);let i=p.found;
+     if i>=self.len||i>=self.values.len()||i>=self.keys.len()||p.slot>=self.buckets.len()||self.len==0{return MapRemoved{map:self,previous:None};}
+     let last=self.len-1;if last>=self.values.len()||last>=self.keys.len(){return MapRemoved{map:self,previous:None};}
+     let old=self.values[i];
+     if i!=last {
+         let moved_key=self.keys[last];let moved=self.probe(moved_key);
+         if moved.found!=last||moved.slot>=self.buckets.len()||moved.slot==p.slot||i>=1048576{return MapRemoved{map:self,previous:None};}
+         self.keys[i]=moved_key;self.values[i]=self.values[last];self.buckets[moved.slot]=i+1;
+     }
+     self.buckets[p.slot]=2097153;self.len=last;MapRemoved{map:self,previous:Option::Some(old)}
+ }
+ fn insert_into(mut self,key:K,value:V)->MapChange<K,V>{
+     let p=self.probe(key);let idx=p.found;
+     if idx<self.len&&idx<self.values.len(){self.values[idx]=value;return MapChange{map:self,ok:true};}
+     let i=self.len;if i>=self.keys.len()||i>=self.values.len()||i>=1048576||p.slot>=self.buckets.len(){return MapChange{map:self,ok:false};}
+     self.keys[i]=key;self.values[i]=value;self.buckets[p.slot]=i+1;self.len=i+1;MapChange{map:self,ok:true}
+ }
+ @fn reserve(self,cap:usize,key:K,value:V)->MapChange<K,V>{
+    if cap==0||cap>1048576||cap<self.len{return MapChange{map:self,ok:false};}
+    if cap<=self.keys.len(){return MapChange{map:self,ok:true};}
+    let keys=try_filled_array@(cap,key);if keys==None{return MapChange{map:self,ok:false};}
+    let vals=try_filled_array@(cap,value);if vals==None{return MapChange{map:self,ok:false};}
+    let bins=try_filled_array@(cap*2,usize(0));if bins==None{return MapChange{map:self,ok:false};}
+    let mut new_keys=keys.inner();let mut new_values=vals.inner();let mut new_bins=bins.inner();
+    let len=self.len;if len>self.keys.len()||len>self.values.len()||len>new_keys.len()||len>new_values.len(){return MapChange{map:self,ok:false};}
+    copy_slice(self.keys[0..len],new_keys[0..len]);copy_slice(self.values[0..len],new_values[0..len]);
+    let replacement=Map{keys:new_keys,values:new_values,buckets:new_bins,len:len};
+    let MapChange{map:replacement,ok}=replacement.rebuild();if !ok{return MapChange{map:self,ok:false};}
+    MapChange{map:replacement,ok:true}
+ }
+ pub @fn try_insert(self,key:K,value:V)->MapChange<K,V>{
+    if self.len<self.keys.len(){return self.insert_into(key,value);}
+    let existing=self.probe(key);if existing.found<self.len{return self.insert_into(key,value);}
+    let cap=self.keys.len();if cap>=1048576{return MapChange{map:self,ok:false};}
+    let wanted:usize=if cap==0 {4}else{cap*2};if wanted>1048576{return MapChange{map:self,ok:false};}
+    let r=self.reserve@(wanted,key,value);let MapChange{map:next,ok}=r;if !ok{return MapChange{map:next,ok:false};}
+    next.insert_into(key,value)
+ }
+
+}

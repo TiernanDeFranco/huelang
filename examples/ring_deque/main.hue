@@ -1,0 +1,36 @@
+use std::collections::ring::{empty, try_push_back, try_push_front, pop_back, pop_front, get};
+
+fn main()->i32 {
+    let mut data:[Option<i32>;3]=[None,None,None];
+    let mut cursor=empty(3);
+    if !cursor.is_empty() || cursor.is_full() {return 1;}
+    let next=try_push_back(&mut data,cursor,10); if next==None{return 2;} cursor=next.inner();
+    let next=try_push_front(&mut data,cursor,20); if next==None{return 3;} cursor=next.inner();
+    let next=try_push_back(&mut data,cursor,30); if next==None{return 4;} cursor=next.inner();
+    let full_result=try_push_back(&mut data,cursor,99);
+    if !cursor.is_full() || full_result!=None {return 5;}
+    if (get(&data,cursor,0)??0)!=20 || (get(&data,cursor,1)??0)!=10 || (get(&data,cursor,2)??0)!=30 || get(&data,cursor,3)!=None {return 6;}
+    let first=pop_front(&mut data,cursor); if (first.value??0)!=20{return 7;} cursor=first.cursor;
+    let last=pop_back(&mut data,cursor); if (last.value??0)!=30{return 8;} cursor=last.cursor;
+    let next=try_push_front(&mut data,cursor,40); if next==None{return 9;} cursor=next.inner();
+    let next=try_push_back(&mut data,cursor,50); if next==None{return 10;} cursor=next.inner();
+    let last=pop_back(&mut data,cursor); if (last.value??0)!=50{return 11;} cursor=last.cursor;
+    let first=pop_front(&mut data,cursor); if (first.value??0)!=40{return 12;} cursor=first.cursor;
+    let first=pop_front(&mut data,cursor); if (first.value??0)!=10{return 13;} cursor=first.cursor;
+    let empty_front=pop_front(&mut data,cursor);let empty_back=pop_back(&mut data,cursor);
+    if !cursor.is_empty() || empty_front.value!=None || empty_back.value!=None {return 14;}
+    if data[0]!=None || data[1]!=None || data[2]!=None {return 15;}
+    let mismatch=empty(2);
+    let mismatched=try_push_back(&mut data,mismatch,1);
+    if mismatched!=None || get(&data,mismatch,0)!=None {return 16;}
+    let mut occupied:[Option<u8>;1]=[7]; let occupied_cursor=empty(1);
+    let occupied_result=try_push_front(&mut occupied,occupied_cursor,8);
+    if occupied_result!=None || (occupied[0]??0)!=7 {return 17;}
+    let mut zero:[Option<u8>;0]=[]; let zero_cursor=empty(0);
+    let zero_result=try_push_back(&mut zero,zero_cursor,1);
+    if !zero_cursor.is_empty() || !zero_cursor.is_full() || zero_result!=None {return 18;}
+    let empty_zero=pop_back(&mut zero,zero_cursor);
+    if empty_zero.value!=None {return 19;}
+    0
+}
+

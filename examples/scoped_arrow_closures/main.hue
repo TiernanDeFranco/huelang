@@ -1,0 +1,14 @@
+
+macro apply {
+    ($value: expr, $callback: expr) => { ($callback)($value) }
+}
+struct Counter { hits: i32 }
+fn main() -> i32 {
+    let bonus = 2;
+    let x = 40;
+    let result = ((x, y) => x + y)(bonus, x);
+    let mut counter = Counter { hits: 0 };
+    #apply[&mut counter, (s: &mut Counter) => { (*s).hits = result; }];
+    let actual = #apply[&counter, (s) => (*s).hits];
+    if actual == 42 && x == 40 { 0 } else { 1 }
+}

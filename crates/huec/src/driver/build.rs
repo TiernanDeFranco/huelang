@@ -35,6 +35,9 @@ mod c_cache;
 #[path = "firmware.rs"]
 mod firmware;
 
+#[path = "external.rs"]
+mod external;
+
 #[cfg(windows)]
 #[path = "windows_link.rs"]
 mod windows_link;
@@ -59,6 +62,11 @@ impl Backend {
 pub(super) struct Options {
     pub huelibs: huelib_consumer::Dependencies,
     pub backend: Backend,
+    pub external: Option<super::toolchain::Target>,
+    pub package_target: bool,
+    pub deploy: bool,
+    pub emit_header: bool,
+    bridge: Option<String>,
     pub firmware: Option<FirmwareTarget>,
     pub ape: bool,
     pub install_ape: bool,
@@ -76,6 +84,7 @@ pub(super) struct Options {
     pub c_library_paths: Vec<PathBuf>,
     pub c_defines: Vec<OsString>,
     pub c_cache: bool,
+    pub shared_cache: Option<PathBuf>,
     pub deny_trusted_c: bool,
     pub allow_trusted_c: Vec<String>,
     pub allow_c_interfaces: Vec<String>,
@@ -163,7 +172,12 @@ fn audit_trust(check: &mut Check, options: &Options) -> (Vec<(String, Span)>, Ve
         }
         interfaces.push(json!({"name": name, "location": check.sources.location(function.span)}));
     }
-    let trusted_sites = trusted_sites(check, &active, options.deny_trusted_c);
+    let mut trusted_sites = trusted_sites(check, &active, options.deny_trusted_c);
+    if let Some(ext) = &options.external
+        && ext.has_native_inputs()
+    {
+        trusted_sites.push((format!("target::{}", ext.name), Span::default()));
+    }
     if options.deny_trusted_c {
         for (module, span) in &trusted_sites {
             if !options.allow_trusted_c.contains(module) {
@@ -264,6 +278,13 @@ pub(super) fn run(
                 .collect::<Vec<_>>()
         });
         let (mut trusted_sites, mut interfaces) = audit_trust(&mut check, &options);
+        if options.emit_header && check.diagnostics.is_empty() {
+            let vendor_main = options.external.as_ref().filter(|target| target.vendor_main).and_then(|target| target.vendor_entry.as_deref());
+            match native::c_bridge_header_for_entry(&check, vendor_main) {
+                Ok(header) => options.bridge = Some(header),
+                Err(error) => check.diagnostics.push(error),
+            }
+        }
         let alternate = alternate.map(|other| {
             for (module, span) in other.sites {
                 if !trusted_sites.iter().any(|(existing, location)| {
@@ -295,41 +316,57 @@ pub(super) fn run(
             .flat_map(|module| module.headers.iter().cloned())
             .collect();
         let start = Instant::now();
-        let generated =
-            check
-                .diagnostics
-                .is_empty()
-                .then(|| match (options.backend, options.library) {
-                    (Backend::C, false) if options.ape => emit_ape(&check, &options)
-                        .and_then(|source| {
-                            ape::combine(source, alternate, check.project.source_os, entry)
+        let generated = check.diagnostics.is_empty().then(|| {
+            match (options.backend, options.library) {
+                (Backend::C, false) if options.external.is_some() => {
+                    let target = options.external.as_ref().unwrap();
+                    if target.vendor_main {
+                        native::emit_c_vendor_main(&check, options.optimizations, target.vendor_entry.as_deref().expect("validated entry")).map(Generated::C)
+                    } else if let Some(symbol) = &target.vendor_entry {
+                        native::emit_c_archive(&check, options.optimizations).and_then(|source| {
+                            if source.exports.contains(symbol) {
+                                Ok(Generated::C(source))
+                            } else {
+                                Err(Diagnostic::error(
+                                    "HUE-N001",
+                                    format!(
+                                        "vendor entry '{symbol}' must name a Hue ffi export fn"
+                                    ),
+                                    entry,
+                                ))
+                            }
                         })
-                        .map(Generated::C),
-                    (Backend::C, false) => native::emit_c(
-                        &check,
-                        options.jobs.unwrap_or_else(|| {
-                            thread::available_parallelism().map_or(1, usize::from)
-                        }),
-                        options.optimizations,
-                    )
-                    .map(Generated::C),
-                    (Backend::Cranelift, false) => native::emit_cranelift_with_options(
-                        &check,
-                        options.release,
-                        false,
-                        options.optimizations,
-                    )
-                    .map(Generated::Cranelift),
-                    (Backend::C, true) => {
-                        native::emit_c_archive(&check, options.optimizations).map(Generated::C)
+                    } else {
+                        native::emit_c(&check, 1, options.optimizations).map(Generated::C)
                     }
-                    (Backend::Cranelift, true) => native::emit_cranelift_archive(
-                        &check,
-                        options.release,
-                        options.optimizations,
-                    )
-                    .map(Generated::Cranelift),
-                });
+                }
+                (Backend::C, false) if options.ape => emit_ape(&check, &options)
+                    .and_then(|source| {
+                        ape::combine(source, alternate, check.project.source_os, entry)
+                    })
+                    .map(Generated::C),
+                (Backend::C, false) => native::emit_c(
+                    &check,
+                    options
+                        .jobs
+                        .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from)),
+                    options.optimizations,
+                )
+                .map(Generated::C),
+                (Backend::Cranelift, archive) => native::emit_cranelift_build(
+                    &check,
+                    options.release,
+                    options.optimizations,
+                    archive,
+                    options.shared_cache.as_deref(),
+                    options.jobs.unwrap_or_else(||thread::available_parallelism().map_or(1,usize::from)),
+                )
+                .map(Generated::Cranelift),
+                (Backend::C, true) => {
+                    native::emit_c_archive(&check, options.optimizations).map(Generated::C)
+                }
+            }
+        });
         (
             entry,
             check.sources,
@@ -348,6 +385,11 @@ pub(super) fn run(
     let mut phases = Value::Null;
     if let Some(generated) = generated {
         let result = generated.and_then(|generated| {
+            let cranelift_cache_hit = matches!(&generated, Generated::Cranelift(plan) if plan.code.cache_hit);
+            let native_body_copy_workers=match &generated{Generated::Cranelift(plan)=>plan.body_copy_workers,_=>1};
+            let object_cache_times=match &generated{Generated::Cranelift(plan)=>(plan.object_cache_key_ms,plan.object_cache_lookup_ms,plan.object_cache_publish_ms),_=>(0.0,0.0,0.0)};
+            let native_codegen_workers=match &generated{Generated::Cranelift(plan)=>plan.code.codegen_workers,_=>0};
+            let stencil_stats=match &generated {Generated::Cranelift(plan)=>(plan.code.function_cache_hits,plan.code.function_cache_misses,plan.code.function_cache_read_ms,plan.code.function_cache_publish_ms),_=>(0,0,0.0,0.0)};
             let (generated, object, optimize_ms, lower_ms, machine_codegen_ms, object_ms) = match &generated {
                 Generated::C(source) => (source, None, source.optimization_ms, 0.0, 0.0, 0.0),
                 Generated::Cranelift(plan) => (&plan.foreign, Some(plan.code.bytes.as_slice()), plan.optimization_ms, plan.code.lower_ms, plan.code.codegen_ms, plan.code.object_ms),
@@ -381,10 +423,22 @@ pub(super) fn run(
                 "emit_ms": emit_ms,
                 "optimize_ms": optimize_ms,
                 "storage_elision": options.optimizations.storage_elision,
+                "instrument_trust": options.optimizations.instrument_trust,
+                "instrumented_postconditions": generated.instrumented_postconditions.iter().map(|span| sources.location(*span)).collect::<Vec<_>>(),
+                "instrumented_local_trust": generated.instrumented_local_trust.iter().map(|site| json!({
+                    "location": sources.location(site.span),
+                    "reason": site.reason,
+                })).collect::<Vec<_>>(),
                 "promoted_storage": generated.promoted_storage,
                 "shared_count_pairs_elided": generated.shared_count_pairs_elided,
                 "lower_ms": lower_ms,
                 "machine_codegen_ms": machine_codegen_ms,
+                "cranelift_cache_hit": cranelift_cache_hit,
+                "cranelift_codegen_workers": native_codegen_workers,
+                "cranelift_function_cache_hits": stencil_stats.0,
+                "cranelift_function_cache_misses": stencil_stats.1,
+                "cranelift_function_cache_read_ms": stencil_stats.2,
+                "cranelift_function_cache_publish_ms": stencil_stats.3,
                 "object_ms": object_ms + built.object_write_ms,
                 "object_write_ms": built.object_write_ms,
                 "c_compile_ms": built.c_compile_ms,
@@ -401,14 +455,32 @@ pub(super) fn run(
                     + built.output_bytes + built.debug_artifact_bytes + built.link_map_bytes,
                 "toolchain": built.toolchain,
                 "linker": built.linker,
-                "link_driver": if options.library { "archiver" } else if cfg!(windows) && object.is_some() { "direct" } else { "c-driver" },
+                "link_driver": if options.library { "archiver" } else if direct_host_link(&options,generated,object.is_some()) { "direct" } else { "c-driver" },
                 "functions": generated.functions,
                 "exports": generated.exports,
                 "units": generated.units.len() + usize::from(object.is_some()),
                 "c_units": generated.foreign_units.len() + generated.c_sources.len(),
                 "c_cache_hits": built.c_cache_hits,
                 "profile": if options.release { "release" } else { "development" },
+                "target_cpu": if options.optimizations.target_cpu==native::TargetCpu::Native {"native"}else{"baseline"},
+                "cpu_features": options.optimizations.target_cpu.features().into_iter().map(|(feature,_)|feature).collect::<Vec<_>>(),
             });
+            phases["native_body_copy_workers"] = json!(native_body_copy_workers);
+            phases["object_cache_key_ms"] = json!(object_cache_times.0);
+            phases["object_cache_lookup_ms"] = json!(object_cache_times.1);
+            phases["object_cache_publish_ms"] = json!(object_cache_times.2);
+            if options.emit_header {
+                phases["header"] = json!(external::output_dir(output).join(external::BRIDGE));
+            }
+            if let Some(ext) = &options.external {
+                phases["target"] = ext.summary();
+                phases["link_driver"] = json!("external");
+                phases["adapters"] = json!(ext.tools.sources.len());
+                phases["checked_objects"] = json!(built.c_compile_invocations + ext.tools.startup.len());
+                phases["generated_dir"] = json!(external::output_dir(output));
+                phases["packaged"] = json!(options.package_target);
+                phases["deployed"] = json!(options.deploy);
+            }
             if options.ape {
                 phases["target"] = json!("ape");
                 phases["hosts"] = json!(["windows", "linux"]);
@@ -459,6 +531,25 @@ pub(super) fn run(
         }
         if ok {
             println!("Built {}", output.display());
+            if options.emit_header {
+                println!(
+                    "Header {}",
+                    external::output_dir(output)
+                        .join(external::BRIDGE)
+                        .display()
+                );
+            }
+            if options.optimizations.instrument_trust {
+                println!(
+                    "Instrumented {} foreign result postcondition(s) and {} local trust premise(s).",
+                    phases["instrumented_postconditions"]
+                        .as_array()
+                        .map_or(0, Vec::len),
+                    phases["instrumented_local_trust"]
+                        .as_array()
+                        .map_or(0, Vec::len)
+                );
+            }
             if !trusted_sites.is_empty() {
                 eprintln!(
                     "Build includes {} trusted foreign site(s).",
@@ -974,6 +1065,8 @@ fn clear_run(dir: &Path) -> io::Result<()> {
             "program.com",
             "program.com.dbg",
             "opaque.h",
+            external::BRIDGE,
+            external::ABI,
             "hue_libraries.c",
             "hue_libraries.h",
         ]
@@ -1086,6 +1179,9 @@ fn compile(
     object: Option<&[u8]>,
     headers: &[(PathBuf, Span)],
 ) -> Result<Built, BuildFailure> {
+    if options.optimizations.target_cpu==native::TargetCpu::Native && (!options.optimizations.target_cpu.supported() || options.external.is_some() || options.ape || options.firmware.is_some()){
+        return Err("native CPU specialization requires a hosted x86-64 Windows or Linux target".into());
+    }
     if options.library && (options.debug_artifact.is_some() || options.link_map.is_some()) {
         return Err("debug artifacts and link maps require an executable target".into());
     }
@@ -1159,7 +1255,7 @@ fn compile(
     let c_count = source.units.len() + source.foreign_units.len() + source.c_sources.len();
     let object = object.filter(|_| !options.library || source.functions != 0);
     let empty_archive = options.library && c_count == 0 && object.is_none();
-    let toolchain = (!empty_archive)
+    let toolchain = (!empty_archive && options.external.is_none())
         .then(|| Toolchain::select(options, c_count != 0 || object.is_none()))
         .transpose()?;
     if let Some(Linker::Override(path)) = toolchain.as_ref().and_then(|tools| tools.linker.as_ref())
@@ -1235,6 +1331,24 @@ fn compile(
         });
     }
     let mut flags = ForeignFlags::resolve(options)?;
+    if let Some(header) = &options.bridge {
+        fs::write(workspace.dir.join(external::BRIDGE), header)
+            .map_err(|error| error.to_string())?;
+        source_bytes += header.len() as u64;
+    }
+    if let Some(ext) = &options.external {
+        return external::compile(
+            ext,
+            options,
+            &output,
+            sources,
+            source,
+            &workspace,
+            &flags,
+            units,
+            source_bytes,
+        );
+    }
     if !options.library {
         flags.binaries = huelib_consumer::LinkInputs::prepare(
             &options.huelibs,
@@ -1243,15 +1357,35 @@ fn compile(
             &outputs,
         )?;
     }
-    let object_cache = (options.c_cache && units.iter().any(|unit| unit.foreign.is_some()))
-        .then(|| {
+    // Central native caching is supported for the bundled Windows compiler.
+    // Other targets still share eligible verification results, but compile fresh.
+    let jobs = options
+        .jobs
+        .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
+    let shared_objects = cfg!(windows) && options.shared_cache.is_some() && !units.is_empty();
+    let object_cache = if shared_objects {
+        let root = options.shared_cache.as_deref().unwrap();
+        fs::create_dir_all(root)
+            .and_then(|()| {
+                c_cache::ObjectCache::open_shared(
+                    root,
+                    Path::new(&toolchain.as_ref().expect("tools for C units").driver),
+                    jobs,
+                )
+            })
+            .ok()
+    } else if options.c_cache && units.iter().any(|unit| unit.foreign.is_some()) {
+        Some(
             c_cache::ObjectCache::open(
                 &workspace.root,
                 Path::new(&toolchain.as_ref().expect("tools for C units").driver),
+                jobs,
             )
-        })
-        .transpose()
-        .map_err(|error| format!("cannot open the C object cache: {error}"))?;
+            .map_err(|error| format!("cannot open the C object cache: {error}"))?,
+        )
+    } else {
+        None
+    };
     let compile_unit = |(index, unit): (usize, &Unit)| {
         codegen(
             toolchain.as_ref().expect("tools for C units"),
@@ -1261,16 +1395,15 @@ fn compile(
             unit,
             options,
             &flags,
-            object_cache.as_ref(),
+            object_cache
+                .as_ref()
+                .filter(|_| shared_objects || unit.foreign.is_some()),
         )
         .map_err(|message| BuildFailure {
             message,
             origin: unit.foreign,
         })
     };
-    let jobs = options
-        .jobs
-        .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
     let mut c_cache_hits = 0;
     for (batch, group) in units.chunks(jobs).enumerate() {
         if let [unit] = group {
@@ -1298,7 +1431,10 @@ fn compile(
     };
     let c_compile_invocations = units.len() - c_cache_hits
         + if object_cache.is_some() {
-            units.iter().filter(|unit| unit.foreign.is_some()).count()
+            units
+                .iter()
+                .filter(|unit| shared_objects || unit.foreign.is_some())
+                .count()
         } else {
             0
         };
@@ -1343,7 +1479,7 @@ fn compile(
                 &source.exports,
                 &flags,
                 LinkOptions {
-                    direct: object.is_some(),
+                    direct: direct_host_link(options,source,object.is_some()),
                     strip,
                     map,
                     debug_twin: debug_artifact.is_some(),
@@ -1390,6 +1526,9 @@ fn compile(
     }
     if let Some(path) = link_map {
         publish_file(&staging_map, &path)?;
+    }
+    if options.emit_header {
+        external::publish_sources(&workspace.dir, &output, &[external::BRIDGE.into()])?;
     }
     flags.binaries.publish()?;
     publish_file(&binary, &output)?;
@@ -1521,6 +1660,15 @@ impl LinkOptions {
     }
 }
 
+// The generated-only C path uses the same bundled x64 C ABI and runtime as
+// directly emitted objects. Foreign C/library/adapter input retains the C driver.
+fn direct_host_link(options:&Options, source:&native::NativeSource, direct_object:bool)->bool{
+    cfg!(windows) && (direct_object || (options.external.is_none() && !options.ape
+        && options.huelibs.is_empty()
+        && options.c_includes.is_empty() && options.c_defines.is_empty() && options.c_library_paths.is_empty()
+        && source.foreign_units.is_empty() && source.c_sources.is_empty() && source.links.is_empty()))
+}
+
 fn link_command(
     toolchain: &Toolchain,
     dir: &Path,
@@ -1585,7 +1733,7 @@ fn codegen(
     flags: &ForeignFlags,
     cache: Option<&c_cache::ObjectCache>,
 ) -> Result<bool, String> {
-    let input = if let (Some(cache), Some(origin)) = (cache, unit.foreign) {
+    let input = if let Some(cache) = cache {
         let path = PathBuf::from(format!("unit{index}.i"));
         let absolute = dir.join(&path);
         let mut preprocess = toolchain.command(dir);
@@ -1594,20 +1742,25 @@ fn codegen(
             .arg(&unit.path)
             .arg("-o")
             .arg(&path);
-        configure_profile(&mut preprocess, options.release);
-        configure_c_flags(&mut preprocess, dir, sources, origin, options, flags);
-        invoke(preprocess, toolchain.name(), "C preprocessing")?;
-        let key = cache
-            .key(&absolute, options.release)
-            .map_err(|error| error.to_string())?;
-        let output = dir.join(object_name(index));
-        if cache
-            .restore(&key, &output)
-            .map_err(|error| error.to_string())?
-        {
-            return Ok(true);
+        configure_profile(&mut preprocess, options.release, unit.foreign.is_none());
+        configure_cpu(&mut preprocess, options.optimizations.target_cpu, unit.foreign.is_none());
+        if let Some(origin) = unit.foreign {
+            configure_c_flags(&mut preprocess, dir, sources, origin, options, flags);
         }
-        Some((key, path))
+        invoke(preprocess, toolchain.name(), "C preprocessing")?;
+        match cache.key(&absolute, options.release, unit.foreign.is_some(),options.optimizations.target_cpu) {
+            Ok(key) => {
+                let output = dir.join(object_name(index));
+                match cache.restore(&key, &output) {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => Some((key, path)),
+                    Err(_) if options.shared_cache.is_some() => None,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Err(_) if options.shared_cache.is_some() => None,
+            Err(error) => return Err(error.to_string()),
+        }
     } else {
         None
     };
@@ -1622,7 +1775,8 @@ fn codegen(
     {
         configure_c_flags(&mut codegen, dir, sources, origin, options, flags);
     }
-    configure_profile(&mut codegen, options.release);
+    configure_profile(&mut codegen, options.release, unit.foreign.is_none());
+    configure_cpu(&mut codegen, options.optimizations.target_cpu, unit.foreign.is_none());
     // Hue's generated units are already pruned. Splitting them triples
     // intermediate object bytes on the modular workload without a size win.
     if unit.foreign.is_some() && cfg!(any(windows, target_os = "linux")) {
@@ -1630,16 +1784,29 @@ fn codegen(
     }
     invoke(codegen, toolchain.name(), "code generation")?;
     if let (Some(cache), Some((key, preprocessed))) = (cache, input) {
-        cache
-            .store(&key, &dir.join(object_name(index)), &dir.join(preprocessed))
-            .map_err(|error| error.to_string())?;
+        if let Err(error) =
+            cache.store(&key, &dir.join(object_name(index)), &dir.join(preprocessed))
+            && options.shared_cache.is_none()
+        {
+            return Err(error.to_string());
+        }
     }
     Ok(false)
 }
 
-fn configure_profile(command: &mut Command, release: bool) {
+fn configure_cpu(command:&mut Command,cpu:native::TargetCpu,generated:bool){
+    for (_,flag) in cpu.features(){command.arg(flag);}
+    if generated && cpu==native::TargetCpu::Native {command.arg("-ffp-contract=off");}
+}
+
+fn configure_profile(command: &mut Command, release: bool, generated: bool) {
     if release {
-        command.args(["-O2", "-fno-inline"]);
+        command.arg("-O2");
+        // Allow Clang to optimize verified Hue helpers across local call edges.
+        // Preserve the historical profile of foreign and vendor translation units.
+        if !generated {
+            command.arg("-fno-inline");
+        }
     } else {
         command.arg("-O0");
     }
@@ -1670,6 +1837,24 @@ fn configure_c_flags(
     }
 }
 
+// An explicitly named static archive is a link input, not a search name.
+// Resolve the complete host path and pass it as one argv element. Do not
+// interpret a path as a linker option or silently fall back to a named lib.
+fn explicit_static_archive(name: &str, kind: LinkKind) -> Result<Option<PathBuf>, String> {
+    let path = Path::new(name);
+    if !path.is_absolute() { return Ok(None); }
+    if kind != LinkKind::Static || !path.extension().and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("a") || ext.eq_ignore_ascii_case("lib")) {
+        return Err(format!("Explicit FFI library path must name a static .a or .lib archive: {name}"));
+    }
+    let path = fs::canonicalize(path).map_err(|err| format!("Static archive {name}: {err}"))?;
+    if !path.is_file() { return Err(format!("Static archive {name} is not a regular file")); }
+    let mut magic = [0u8; 8];
+    File::open(&path).and_then(|mut file| file.read_exact(&mut magic))
+        .map_err(|err| format!("Static archive {name}: {err}"))?;
+    if &magic != b"!<arch>\n" { return Err(format!("Static archive {name} is not a regular ar archive")); }
+    Ok(Some(path))
+}
 fn configure_libraries(
     link: &mut Command,
     libraries: &[native::NativeLibrary],
@@ -1684,6 +1869,10 @@ fn configure_libraries(
     }
     for library in libraries {
         let name = &library.name;
+        if let Some(path) = explicit_static_archive(name, library.kind).map_err(|err| BuildFailure::for_c(err,library.span))? {
+            link.arg(tool_path(&path).as_ref());
+            continue;
+        }
         if name.starts_with('-')
             || !name.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+' | b'.')
@@ -1693,6 +1882,19 @@ fn configure_libraries(
                 format!("Invalid FFI library name '{name}'"),
                 library.span,
             ));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(framework) = name.strip_suffix(".framework") {
+            if framework.is_empty() || library.kind != LinkKind::Dynamic {
+                return Err(BuildFailure::for_c("frameworks require a nonempty dynamic name".into(), library.span));
+            }
+            link.arg("-framework").arg(framework);
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if library.kind == LinkKind::Dynamic {
+            link.arg(format!("-l{name}"));
+            continue;
         }
         #[cfg(windows)]
         if let Some(dll) = &library.dll_name
@@ -1709,12 +1911,12 @@ fn configure_libraries(
         };
         link.arg(selection).arg(format!("-l{name}"));
     }
-    link.arg(match (direct, cfg!(windows)) {
+    if !cfg!(target_os = "macos") { link.arg(match (direct, cfg!(windows)) {
         (true, true) => "-Bstatic",
         (true, false) => "-Bdynamic",
         (false, true) => "-Wl,-Bstatic",
         (false, false) => "-Wl,-Bdynamic",
-    });
+    }); }
     Ok(())
 }
 
@@ -1917,6 +2119,26 @@ mod workspace_tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn explicit_static_archive_requires_real_regular_archive_and_static_selection() {
+        let nonce = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = env::temp_dir().join(format!("Hue archive {} {nonce}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let good = dir.join("engine library.a");
+        let bad = dir.join("not archive.a");
+        let ext = dir.join("not archive.txt");
+        fs::write(&good, b"!<arch>\n").unwrap();
+        fs::write(&bad, b"!<thin>\n").unwrap();
+        fs::write(&ext, b"!<arch>\n").unwrap();
+        assert_eq!(explicit_static_archive(good.to_str().unwrap(), LinkKind::Static).unwrap(), Some(fs::canonicalize(&good).unwrap()));
+        assert!(explicit_static_archive(good.to_str().unwrap(), LinkKind::Dynamic).is_err());
+        assert!(explicit_static_archive(bad.to_str().unwrap(), LinkKind::Static).is_err());
+        assert!(explicit_static_archive(ext.to_str().unwrap(), LinkKind::Static).is_err());
+        assert!(explicit_static_archive(dir.join("missing.a").to_str().unwrap(), LinkKind::Static).is_err());
+        assert_eq!(explicit_static_archive("engine", LinkKind::Static).unwrap(), None);
+        for path in [good, bad, ext] { fs::remove_file(path).unwrap(); }
+        fs::remove_dir(dir).unwrap();
+    }
     #[test]
     fn windows_build_uses_only_the_bundled_driver_and_linker() {
         let nonce = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();

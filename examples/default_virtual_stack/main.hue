@@ -1,0 +1,9 @@
+fn main()->i32 {
+    let mut bytes:[u8]=[];
+    if bytes.capacity()!=2147483648{return 1;}
+    for i in 0..65 {if !bytes.try_push(u8(i)){return 2;}}
+    if bytes.len()!=65||bytes[64]!=64{return 3;}
+    let mut fixed:[u8]=data_stack(1);
+    if !fixed.try_push(9)||fixed.try_push(10){return 4;}
+    0
+}

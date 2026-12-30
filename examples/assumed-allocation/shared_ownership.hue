@@ -20,7 +20,7 @@ use std::memory::Atomic;
     let answer = *alias;
     ~recovered;
     let expired = observer.upgrade();
-    #assert[expired == None];
+    #[assert(expired == None)];
     answer
 }
 
@@ -31,13 +31,13 @@ use std::memory::Atomic;
     match acquired {
         Some(recovered) => {
             let view = recovered.borrow();
-            #assert[*view];
+            #[assert(*view)];
         },
         None => {},
     }
     ~owner;
     let expired = observer.upgrade();
-    #assert[expired == None];
+    #[assert(expired == None)];
 }
 
 @fn payload_cleanup() {
@@ -47,6 +47,6 @@ use std::memory::Atomic;
     ~owner;
     // The nested unique allocation was destroyed, but the observer is live.
     let expired = observer.upgrade();
-    #assert[expired == None];
+    #[assert(expired == None)];
     ~observer;
 }

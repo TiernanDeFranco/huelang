@@ -6,14 +6,14 @@ Hue supports two built-in provider selections and user-defined fixed-slot polici
 use std::alloc::Heap;
 use std::alloc::Refuse;
 
-#allocator[Refuse]
+#[allocator(Refuse)]
 
 @fn make(value: i32) -> Option<@i32> {
     try_alloc@(value)
 }
 
 @fn attempt() -> Option<@i32> {
-    #allocator[Heap]
+    #[allocator(Heap)]
     make@(42)
 }
 ```
@@ -29,7 +29,7 @@ A block directive is its first statement. Leaving the block restores the enclosi
 
 `try_alloc@(value)` evaluates its initializer exactly once and yields `Option<@T>`. A refusal issues no allocation. The hosted provider allocates suitably aligned storage for a self-contained initialized scalar, fixed array or record in the native layout subset. The owner carries the original release responsibility across scopes and calls. Hosted-only cleanup uses direct `free` with no provider tag or dispatch table. Ordinary reference copies leave that responsibility unchanged.
 
-Inherited hosted function bodies are checked against both success and refusal. An explicit `Refuse` scope proves a local `try_alloc@` returns `None`. The `@` call marker acknowledges a may-allocate interface. The checker records the effect of the reached request; ordinary Hue code does not need a separate `Alloc` permission clause. Trusted foreign interfaces still use audited effect metadata. The legacy hosted-success premise cannot justify an infallible operation in a `Refuse` scope or in an inherited scope that can receive that provider. Both native backends specialize direct calls before emission. Allocation-capable indirect calls under `Refuse` are diagnosed during native lowering. The fixed suite covers restored selections, refused allocation, and allocation and release on different sides of a scope boundary. [Scoped program](../examples/scoped_allocation/)
+Inherited hosted function bodies are checked against both success and refusal. An explicit `Refuse` scope proves a local `try_alloc@` returns `None`. The `@` call marker acknowledges a may-allocate interface. The checker records the effect of the reached request; ordinary Hue code does not need a separate `Alloc` permission clause. Trusted foreign interfaces still use audited effect metadata; their allocation permission is derived from `@fn`. The legacy hosted-success premise cannot justify an infallible operation in a `Refuse` scope or in an inherited scope that can receive that provider. Both native backends specialize direct calls before emission. Allocation-capable indirect calls under `Refuse` are diagnosed during native lowering. The fixed suite covers restored selections, refused allocation, and allocation and release on different sides of a scope boundary. [Scoped program](../examples/scoped_allocation/)
 
 For fixed-size owned storage, request a larger initialized value before releasing the original. Refusal preserves the original allocation, initialized values, and existing views. On success, destroying the original invalidates its views. The [buffer growth example](../examples/owned_buffer_growth/) uses both paths.
 
@@ -46,7 +46,7 @@ an index from 0 through 63 or any larger value to refuse the request. It has no
 preconditions, foreign calls, global state access or allocation. The first
 implementation accepts local scalar computations and control flow.
 
-    #allocator[choose_slot]
+    #[allocator(choose_slot)]
 
     fn choose_slot(bytes: u64, alignment: u64, occupied: u64) -> u64 {
         if bytes > 16 || alignment > 8 { return 64; }

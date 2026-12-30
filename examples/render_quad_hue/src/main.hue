@@ -1,0 +1,108 @@
+#[link(dynamic("vulkan-1"))]
+use C "demo_io.c";
+
+use pkg::shaders::quad;
+use std::ffi::CStr;
+use std::os::sleep_millis;
+use std::render;
+use std::render::transform;
+use std::render::vulkan;
+use std::window;
+
+trusted ffi fn render_demo_force_fallback() -> u32 effects: [];
+trusted ffi fn render_demo_frame_limit() -> u32 effects: [];
+trusted ffi fn render_demo_last_frame(remaining: &mut u32) -> u32
+    effects: [Read(remaining), Write(remaining)];
+trusted ffi @fn render_demo_report(stage: &CStr, status: i32)
+    effects: [Alloc, Dealloc, Read(stage)];
+
+@fn main() -> i32 {
+    let mut status: i32 = 0;
+    let window = window::create@(CStr::literal("Hue Vulkan quad"), 800, 600, &mut status);
+    if window.is_null() { return 2; }
+    let device = vulkan::open@(window, render_demo_force_fallback(), 1, &mut status);
+    if device.is_null() {
+        window::close(window);
+        render_demo_report@(CStr::literal("Open Vulkan device"), status);
+        return 3;
+    }
+
+    let vertices: [f32; 24] = [
+        -1.0, -1.0, 0.0, 0.0,   1.0, -1.0, 1.0, 0.0,   1.0, 1.0, 1.0, 1.0,
+        -1.0, -1.0, 0.0, 0.0,   1.0,  1.0, 1.0, 1.0,  -1.0, 1.0, 0.0, 1.0,
+    ];
+    let pixels: [u8; 64] = [
+        235, 209, 124, 255,  48, 85, 130, 255,  235, 209, 124, 255,  48, 85, 130, 255,
+        48, 85, 130, 255,  235, 209, 124, 255,  48, 85, 130, 255,  235, 209, 124, 255,
+        235, 209, 124, 255,  48, 85, 130, 255,  235, 209, 124, 255,  48, 85, 130, 255,
+        48, 85, 130, 255,  235, 209, 124, 255,  48, 85, 130, 255,  235, 209, 124, 255,
+    ];
+    let mut buffer: render::Buffer = 0;
+    let mut image: render::Texture = 0;
+    let mut sampler: render::Sampler = 0;
+    let mut pipeline: render::Pipeline = 0;
+    status = render::create_float_buffer@(device, &vertices, &mut buffer);
+    if status == render::ok() {
+        status = render::create_texture@(device, 4, 4, &pixels, &mut image);
+    }
+    if status == render::ok() {
+        status = render::create_sampler@(device, render::nearest(), render::clamp(), &mut sampler);
+    }
+    if status == render::ok() {
+        let shader = quad::program();
+        status = #render::pipeline[device, shader, &mut pipeline];
+    }
+    if status != render::ok() {
+        render::shutdown(device);
+        window::close(window);
+        render_demo_report@(CStr::literal("Create quad resources"), status);
+        return 4;
+    }
+
+    if render::is_bindless(device) == 1 {
+        render_demo_report@(CStr::literal("Rendering in bindless mode"), 0);
+    } else {
+        render_demo_report@(CStr::literal("Rendering in fallback mode"), 0);
+    }
+    let mut event = window::WindowEvent { kind: 0, key: 0, width: 0, height: 0 };
+    let draw = quad::Draw {
+        vertices: quad::buffer(buffer),
+        image: quad::texture(image),
+        filtering: quad::sampler(sampler),
+        mvp: transform::identity4(),
+    };
+    let packed = quad::pack(draw);
+    let mut remaining = render_demo_frame_limit();
+    while true {
+        if window::poll(window, &mut event) != 0 &&
+           (event.kind == window::closed() || (event.kind == window::key_down() && event.key == 27)) {
+            render::shutdown(device);
+            window::close(window);
+            return 0;
+        }
+        let frame = render::begin_frame@(device);
+        if frame == render::skip_frame() {
+            let _ = sleep_millis(16);
+        } else {
+            let mut result = frame;
+            if result == 0 { result = render::begin_pass(device, 0.02, 0.03, 0.05, 1.0); }
+            if result == 0 { result = render::set_pipeline(device, pipeline); }
+            if result == 0 { result = render::push_constants(device, &packed); }
+            if result == 0 { result = render::draw(device, 6, 0); }
+            if result == 0 { result = render::end_pass(device); }
+            if result == 0 { result = render::end_frame(device); }
+            if result != 0 {
+                render::shutdown(device);
+                window::close(window);
+                render_demo_report@(CStr::literal("Render frame failed"), result);
+                return 5;
+            }
+            if render_demo_last_frame(&mut remaining) != 0 {
+                render::shutdown(device);
+                window::close(window);
+                return 0;
+            }
+        }
+    }
+    0
+}

@@ -15,6 +15,7 @@ pub struct RecordShape<'a> {
     pub visibility: crate::syntax::Visibility,
     pub fields: Vec<FieldShape<'a>>,
     pub c_layout: Option<&'a crate::ffi::CLayout>,
+    pub has_invariants: bool,
 }
 
 #[derive(Debug)]
@@ -25,6 +26,7 @@ pub struct FieldShape<'a> {
     pub visibility: crate::syntax::Visibility,
     pub ty: &'a Type,
     pub serialization: Serialization<'a>,
+    pub default: Option<&'a crate::syntax::Expr>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -113,6 +115,7 @@ impl RecordTypes {
                         type_span: source.ty.span,
                         visibility: field.visibility,
                         ty: &field.ty,
+                        default: source.default.as_ref(),
                         serialization: Serialization {
                             skipped: wire_name.is_none(),
                             wire_name,
@@ -122,6 +125,7 @@ impl RecordTypes {
                 })
                 .collect(),
             c_layout: record.c_layout.as_ref(),
+            has_invariants: !source.declaration.invariants.is_empty(),
         })
     }
 

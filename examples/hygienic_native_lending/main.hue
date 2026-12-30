@@ -1,0 +1,35 @@
+use C "lender.c";
+#[abi(C)]
+struct State { hits: i32 }
+#[abi(C)]
+struct Environment { amount: i32, observed: i32 }
+
+trusted ffi fn lend(cb: fn(&mut State, &mut Environment) -> i32, env: &mut Environment) -> i32
+    effects: [Read(env), Write(env), Lend(cb, env)];
+
+fn update(state: &mut State, env: &mut Environment) -> i32 req: [Disjoint(state, 1, env, 1)] {
+    let amount = (*env).amount;
+    if (*state).hits == 40 && amount == 2 {
+        (*state).hits = 42;
+    };
+    (*env).observed = (*state).hits;
+    (*state).hits
+}
+
+fn make_environment(amount:i32)->Environment { Environment { amount:amount, observed:0 } }
+macro visit {
+    ($amount:expr,$callback:expr) => {{
+        let mut temporary=make_environment($amount);
+        lend($callback,&mut temporary)
+    }}
+}
+fn main() -> i32 {
+    let temporary = 2;
+    let result = #visit[temporary, (state, env) => {
+    let amount = (*env).amount;
+    if (*state).hits == 40 && amount == 2 { (*state).hits = 42; };
+    (*env).observed = (*state).hits;
+    (*state).hits
+}];
+    if result == 42 && temporary == 2 { 0 } else { 1 }
+}

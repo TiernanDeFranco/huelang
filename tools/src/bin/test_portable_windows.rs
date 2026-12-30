@@ -19,6 +19,9 @@ struct Args {
     archive: PathBuf,
     #[arg(long)]
     alternate_linker: Option<PathBuf>,
+    /// Run just the native crypto and dead-code smoke test.
+    #[arg(long)]
+    crypto_only: bool,
 }
 struct Smoke {
     install: PathBuf,
@@ -129,10 +132,49 @@ values = "deps/values"
         println!("modules: verified and ran a locked package with file-qualified imports");
         Ok(())
     }
+    fn crypto(&self) -> Result<()> {
+        let baseline = self.work.join("baseline.hue");
+        let unused = self.work.join("unused_crypto.hue");
+        let active = self.work.join("active_crypto.hue");
+        fs::write(&baseline, "fn main()->i32 {0}\n")?;
+        fs::write(&unused, "use std::crypto::{sha256,blake2b};fn main()->i32{0}\n")?;
+        fs::write(&active, r#"use std::crypto::{sha256,blake2b};
+@fn main()->i32{
+    let msg:[u8;3]=[97,98,99];let z:u8=0;let mut b:[u8;32]=[z;32];
+    let expected_sha:[u8;32]=[186,120,22,191,143,1,207,234,65,65,64,222,93,174,34,35,176,3,97,163,150,23,122,156,180,16,255,97,242,0,21,173];
+    let expected_b:[u8;32]=[189,221,129,60,99,66,57,114,49,113,239,63,238,152,87,155,148,150,78,59,177,203,62,66,114,98,200,192,104,213,35,25];
+    let s=sha256@(&msg);if s==None{return 1;}let a=s.inner();
+    if !blake2b(&msg,&mut b){return 2;}
+    for i in 0..32{if a[i]!=expected_sha[i]||b[i]!=expected_b[i]{return 3;}}
+    0
+}"#)?;
+        for backend in ["c", "cranelift"] {
+            let flags = ["--release".as_ref(), "--backend".as_ref(), backend.as_ref()];
+            let base_exe = self.work.join(format!("crypto-base-{backend}.exe"));
+            let unused_exe = self.work.join(format!("crypto-unused-{backend}.exe"));
+            let active_exe = self.work.join(format!("crypto-active-{backend}.exe"));
+            for (source, exe) in [(&baseline,&base_exe),(&unused,&unused_exe),(&active,&active_exe)] {
+                self.build(source,exe,&flags,0)?;
+                self.execute(exe)?;
+            }
+            let base = fs::read(&base_exe)?;
+            let unused = fs::read(&unused_exe)?;
+            let active = fs::read(&active_exe)?;
+            let base_imports = pe_imports(&base)?;
+            let unused_imports = pe_imports(&unused)?;
+            let active_imports = pe_imports(&active)?;
+            if base.len()!=unused.len() || base_imports!=unused_imports || unused_imports.contains("bcrypt.dll") || !active_imports.contains("bcrypt.dll") {
+                return Err(format!("crypto isolation failed: {backend}, base={}B unused={}B base imports={base_imports:?} unused imports={unused_imports:?} active imports={active_imports:?}",base.len(),unused.len()).into());
+            }
+            println!("crypto {backend}: baseline and unused import {} bytes, known-answer CNG and portable C provider pass",base.len());
+        }
+        Ok(())
+    }
     fn run(&self, alternate_linker: Option<PathBuf>) -> Result<()> {
         self.example("hello", &[])?;
         println!("quick start: built and ran the example shipped in the ZIP");
         self.modules()?;
+        self.crypto()?;
         for name in ["file_io", "binary_io", "compression", "packed_animation"] {
             self.example(name, &["--backend".as_ref(), "cranelift".as_ref()])?;
         }
@@ -151,7 +193,7 @@ values = "deps/values"
 fn main() -> i32 {
     let values = [7, 11, 19];
     let result = get_i32(&values, 1);
-    #assert result == 11;
+    #[assert(result == 11)];
     if result == 11 { 0 } else { 1 }
 }
 "#,
@@ -236,10 +278,8 @@ fn main() -> i32 {
             return Err("Portable bindgen did not produce the expected FFI declaration".into());
         }
         println!("bindgen: parsed a header with bundled platform headers");
-        fs::rename(
-            self.install.join("std/src/lib.hue"),
-            self.install.join("std/src/lib.test-missing"),
-        )?;
+        let std_dir = checked_std_dir(&self.install)?;
+        fs::rename(std_dir.join("lib.hue"), std_dir.join("lib.test-missing"))?;
         let failed =
             decode(&self.hue(&["check".as_ref(), main.as_os_str(), "--json".as_ref()], 1)?)?;
         if !diagnostic(&failed, "", "bundled standard library is missing") {
@@ -256,6 +296,43 @@ fn main() -> i32 {
             expected,
         )?)
     }
+}
+// Read only the Windows PE32+ import table; no external inspection tool needed.
+fn pe_imports(bytes:&[u8])->Result<std::collections::BTreeSet<String>>{
+    fn u16_at(b:&[u8],o:usize)->Option<u16>{Some(u16::from_le_bytes(b.get(o..o.checked_add(2)?)?.try_into().ok()?))}
+    fn u32_at(b:&[u8],o:usize)->Option<u32>{Some(u32::from_le_bytes(b.get(o..o.checked_add(4)?)?.try_into().ok()?))}
+    let pe=u32_at(bytes,0x3c).ok_or("PE header offset missing")? as usize;
+    if bytes.get(pe..pe.checked_add(4).ok_or("PE offset overflow")?)!=Some(b"PE\0\0") {return Err("not PE".into());}
+    let sections=u16_at(bytes,pe+6).ok_or("missing section count")? as usize;
+    let optional_len=u16_at(bytes,pe+20).ok_or("missing optional header length")? as usize;
+    let opt=pe+24;
+    if optional_len<128 || u16_at(bytes,opt)!=Some(0x20b){return Err("not PE32+".into());}
+    let rva=u32_at(bytes,opt+120).ok_or("missing import table RVA")?;
+    let size=u32_at(bytes,opt+124).ok_or("missing import table size")? as usize;
+    let mut result=std::collections::BTreeSet::new();
+    if rva==0{return Ok(result);}
+    let section_start=opt+optional_len;
+    let file_offset=|r:u32|->Option<usize>{
+        for i in 0..sections{
+            let s=section_start.checked_add(i.checked_mul(40)?)?;
+            let va=u32_at(bytes,s+12)?;
+            let raw_len=u32_at(bytes,s+16)?;
+            let raw=u32_at(bytes,s+20)?;
+            if r>=va&&r-va<raw_len{return usize::try_from(raw.checked_add(r-va)?).ok();}
+        }
+        None
+    };
+    let start=file_offset(rva).ok_or("unmapped PE imports")?;
+    for i in 0..(size/20){
+        let desc=start.checked_add(i.checked_mul(20).ok_or("import offset overflow")?).ok_or("import offset overflow")?;
+        let record=bytes.get(desc..desc+20).ok_or("truncated PE import descriptor")?;
+        if record.iter().all(|&x|x==0){return Ok(result);}
+        let name=file_offset(u32_at(bytes,desc+12).ok_or("missing import name")?).ok_or("unmapped import name")?;
+        let rest=bytes.get(name..).ok_or("invalid import name")?;
+        let len=rest.iter().position(|&x|x==0).ok_or("unterminated import name")?;
+        result.insert(std::str::from_utf8(&rest[..len])?.to_ascii_lowercase());
+    }
+    Err("unterminated PE import table".into())
 }
 fn decode(bytes: &[u8]) -> Result<Value> {
     Ok(serde_json::from_slice(bytes)?)
@@ -292,10 +369,6 @@ fn main() -> Result<()> {
             "+--missing-compiler-option".into(),
         ),
     ]);
-    Smoke {
-        install,
-        work,
-        settings,
-    }
-    .run(args.alternate_linker)
+    let smoke = Smoke { install, work, settings };
+    if args.crypto_only { smoke.crypto() } else { smoke.run(args.alternate_linker) }
 }

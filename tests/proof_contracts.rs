@@ -185,7 +185,7 @@ fn changing_an_imported_predicate_rechecks_only_affected_proofs() {
         "main.hue",
         r"
 use facts::Positive;
-fn user() { [#assert: { Positive(1) }] }
+fn user() { #[assert(Positive(1))] }
 fn unchanged() -> i32 { 7 }
 ",
     );
@@ -205,7 +205,7 @@ fn unchanged() -> i32 { 7 }
     assert_eq!(error.code, "HUE-M009");
     assert_eq!(
         edited.sources.location(error.span)["source_line"],
-        "fn user() { [#assert: { Positive(1) }] }"
+        "fn user() { #[assert(Positive(1))] }"
     );
 }
 
@@ -221,7 +221,7 @@ contract Bridge(a: i32, b: i32, c: i32)
     req: [Ordered(a, b), Ordered(b, c)]
     ens: [Ordered(a, c)]
 {
-    #assert a <= c;
+    #[assert(a <= c)];
 }
 contract Forward(a: i32, b: i32, c: i32)
     req: [Ordered(a, b), Ordered(b, c)]
@@ -232,8 +232,8 @@ contract Forward(a: i32, b: i32, c: i32)
 fn ordered(a: i32, b: i32, c: i32, d: i32) -> bool
     req: [Ordered(a, b), Ordered(b, c), Ordered(c, d)]
 {
-    #assert Forward(a, b, c);
-    #assert a <= d;
+    #[assert(Forward(a, b, c))];
+    #[assert(a <= d)];
     if a <= d { true } else { false }
 }
 fn main() -> i32 {
@@ -258,7 +258,7 @@ fn main() -> i32 {
     assert!(!emitted.header.contains("hue_f0("));
     assert!(!emitted.header.contains("hue_f1("));
     let source = fs::read_to_string(&entry).unwrap();
-    project.write("main.hue", &source.replace("#assert Forward(a, b, c);", ""));
+    project.write("main.hue", &source.replace("#[assert(Forward(a, b, c))];", ""));
     let unproven = Session::one_shot().check(&entry, Settings::default());
     assert!(
         unproven
@@ -286,7 +286,7 @@ fn proofs_require_verified_guarantees_and_live_caller_facts() {
             "HUE-M098",
         ),
         (
-            "contract No(n: i32) req: [n > 0] ens: [n > 0] {} fn f() { #assert No(0); }",
+            "contract No(n: i32) req: [n > 0] ens: [n > 0] {} fn f() { #[assert(No(0))]; }",
             "HUE-M009",
         ),
         (
@@ -298,15 +298,15 @@ fn proofs_require_verified_guarantees_and_live_caller_facts() {
             "HUE-T012",
         ),
         (
-            "spec fn Model(n: i32) -> i32 = n; fn bad() -> i32 { #Model(1) }",
+            "spec fn Model(n: i32) -> i32 = n; fn bad() -> i32 { #Model[1] }",
             "HUE-T002",
         ),
         (
-            "spec fn Divide(n: i32) -> i32 = 8 / n; fn bad() { #assert Divide(0) == 0; }",
+            "spec fn Divide(n: i32) -> i32 = 8 / n; fn bad() { #[assert(Divide(0) == 0)]; }",
             "HUE-M007",
         ),
         (
-            "contract Positive(n: i32) req: [n > 0] ens: [n > 0] {} fn runtime(n: i32) -> i32 req: [n > 0] { #assert Positive(n); n } fn staged() -> i32 { #runtime(1) }",
+            "contract Positive(n: i32) req: [n > 0] ens: [n > 0] {} fn runtime(n: i32) -> i32 req: [n > 0] { #[assert(Positive(n))]; n } fn staged() -> i32 { #runtime[1] }",
             "HUE-C002",
         ),
         (
@@ -318,15 +318,15 @@ fn proofs_require_verified_guarantees_and_live_caller_facts() {
             contract Keep(n: i32) ens: [n == n] {}
             fn bad() -> i32 {
                 let mut count = Counter { value: 0 };
-                #assert Keep((&mut count).len());
+                #[assert(Keep((&mut count).len()))];
                 count.value
             }"#,
             "HUE-T012",
         ),
         (
-            r#"contract Small(x: &i32) req: [*x <= 9] ens: [*x <= 9] { #assert *x <= 9; }
+            r#"contract Small(x: &i32) req: [*x <= 9] ens: [*x <= 9] { #[assert(*x <= 9)]; }
            fn f() { let mut a = 1; let out = &mut a; let input = &a;
-                    #assert Small(input); *out = 10; #assert *input <= 9; }"#,
+                    #[assert(Small(input))]; *out = 10; #[assert(*input <= 9)]; }"#,
             "HUE-M009",
         ),
     ] {
@@ -377,8 +377,8 @@ fn changed_named_guarantee_invalidates_a_cross_module_application() {
         r#"
 use facts::Bridge;
 fn f(a: i32, b: i32, c: i32, d: i32) req: [a <= b, b <= c, c <= d] {
-    #assert Bridge(a, b, c);
-    #assert a <= d;
+    #[assert(Bridge(a, b, c))];
+    #[assert(a <= d)];
 }
 fn unrelated() -> i32 { 7 }
 "#,
@@ -422,7 +422,7 @@ fn contract_obligations_on_calls_returns_and_continue_edges() {
                 i += 1;
                 continue;
             }
-            #assert i == 2;
+            #[assert(i == 2)];
         }
     "#;
     let project = Project::new();
@@ -486,12 +486,12 @@ fn relay(x: i8, y: i8) -> i8
 {{ sum(x, y) }}
 fn check(i: i8, j: i8) req: [i >= -64, i <= 63, j >= -64, j <= 64] {{
     let direct = sum(i, j);
-    #assert[direct == i + j];
+    #[assert(direct == i + j)];
     let via = relay(i, j);
-    #assert[via == i + j];
-    #assert[via == direct];
+    #[assert(via == i + j)];
+    #[assert(via == direct)];
     let fixed = sum(i, 1);
-    #assert[fixed == i + 1];
+    #[assert(fixed == i + 1)];
 }}
 "#
         )
@@ -529,8 +529,8 @@ fn check(i: i8, j: i8) req: [i >= -64, i <= 63, j >= -64, j <= 64] {{
     let x = sum(left, right);
     let y = sum(left, reset(&mut left));
     reset(&mut right);
-    #assert[x == i + j];
-    #assert[y == i + 1];
+    #[assert(x == i + j)];
+    #[assert(y == i + 1)];
 }}
 "#
     );
@@ -563,7 +563,7 @@ fn integer_result_terms_preserve_requirements_effects_and_checked_widths() {
         r#"{BOUNDED_SUM}
 fn check(i: i8, j: i8) req: [i >= -64, i <= 63, j >= -64, j <= 64] {{
     let x = sum(i, j);
-    #assert[x == i + j];
+    #[assert(x == i + j)];
 }}
 "#
     );
@@ -573,15 +573,15 @@ fn sub(a: u8, b: u8) -> u8 req: [b <= a] ens: [result == a - b] { a - b }
 fn check(i: u8, j: u8) req: [i <= 200, j <= 55, j <= i] {
     let x = add(i, j);
     let y = sub(i, j);
-    #assert[x == i + j];
-    #assert[y == i - j];
+    #[assert(x == i + j)];
+    #[assert(y == i - j)];
 }
 "#;
     let index = r#"
 fn index(a: usize, b: usize) -> usize req: [a <= 2, b <= 1] ens: [result == a + b] { a + b }
 fn read(i: usize, j: usize) -> i32 req: [i <= 2, j <= 1] {
     let k = index(i, j);
-    #assert[k == i + j];
+    #[assert(k == i + j)];
     let values = [10, 20, 30, 40];
     values[k]
 }
@@ -645,7 +645,7 @@ fn relay(x: i32, y: i32) -> i32 req: [x >= 0, x <= 10, y >= 0, y <= 10]
     ens: [result == x + y] { add(x, y) }
 fn check(i: i32, j: i32) req: [i >= 0, i <= 10, j >= 0, j <= 10] {
     let x = relay(i, j);
-    #assert[x == i + j];
+    #[assert(x == i + j)];
 }
 "#;
     project.write("main.hue", source);

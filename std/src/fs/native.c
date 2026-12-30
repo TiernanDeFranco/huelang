@@ -1,11 +1,17 @@
 /* Borrowed byte buffers and opened resources for std::fs. */
 #ifndef _WIN32
+#ifdef __linux__
+#define _GNU_SOURCE
+#elif defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #define _FILE_OFFSET_BITS 64
 #endif
 
 #include "opaque.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -25,6 +31,10 @@ _Static_assert(sizeof(size_t) == sizeof(uint64_t), "std::fs uses the x64 Hue ABI
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <linux/fs.h>
+#endif
 #endif
 
 /* Keep these stable across the two host ABIs. */
@@ -36,7 +46,9 @@ enum {
     HUE_FS_NO_MEMORY = 4,
     HUE_FS_IO = 5,
     HUE_FS_LIMIT = 6,
-    HUE_FS_END = 7
+    HUE_FS_END = 7,
+    HUE_FS_EXISTS = 8, HUE_FS_NOT_EMPTY = 9,
+    HUE_FS_UNSUPPORTED = 10, HUE_FS_CROSS_DEVICE = 11
 };
 
 struct HueFsFile {
@@ -70,6 +82,7 @@ struct HueFsDirectory {
 static int32_t hue_fs_errno(int error) {
     switch (error) {
     case ENOENT: return HUE_FS_NOT_FOUND;
+    case EEXIST: return HUE_FS_EXISTS;
     case EACCES:
     case EPERM: return HUE_FS_PERMISSION;
     case EINVAL:
@@ -82,6 +95,8 @@ static int32_t hue_fs_errno(int error) {
 #ifdef _WIN32
 static int32_t hue_fs_windows_error(DWORD error) {
     switch (error) {
+    case ERROR_ALREADY_EXISTS:
+    case ERROR_FILE_EXISTS: return HUE_FS_EXISTS;
     case ERROR_FILE_NOT_FOUND:
     case ERROR_PATH_NOT_FOUND: return HUE_FS_NOT_FOUND;
     case ERROR_ACCESS_DENIED:
@@ -162,6 +177,94 @@ void *hue_fs_create(const char *path, int32_t buffered, int32_t *status) {
     return hue_fs_make_file(path, buffered, 1, status);
 }
 
+/* Atomic exclusive opening, never a check followed by truncation. */
+void *hue_fs_create_new(const char *path, int32_t buffered, int32_t *status) {
+    if (!*path || (buffered != 0 && buffered != 1)) {
+        *status = HUE_FS_INVALID;
+        return NULL;
+    }
+    File *out = malloc(sizeof(*out));
+    if (!out) {
+        *status = HUE_FS_NO_MEMORY;
+        return NULL;
+    }
+#ifdef _WIN32
+    wchar_t *wide = hue_fs_wide_path(path, 0, status);
+    if (!wide) { free(out); return NULL; }
+    HANDLE handle = CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD error = GetLastError();
+    free(wide);
+    if (handle == INVALID_HANDLE_VALUE) {
+        *status = hue_fs_windows_error(error);
+        free(out);
+        return NULL;
+    }
+    int fd = _open_osfhandle((intptr_t)handle, _O_BINARY | _O_WRONLY);
+    if (fd < 0) {
+        *status = hue_fs_errno(errno);
+        CloseHandle(handle);
+        free(out);
+        return NULL;
+    }
+    FILE *stream = _fdopen(fd, "wb");
+    if (!stream) {
+        *status = hue_fs_errno(errno);
+        _close(fd);
+        free(out);
+        return NULL;
+    }
+#else
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        *status = hue_fs_errno(errno);
+        free(out);
+        return NULL;
+    }
+    FILE *stream = fdopen(fd, "wb");
+    if (!stream) {
+        *status = hue_fs_errno(errno);
+        close(fd);
+        free(out);
+        return NULL;
+    }
+#endif
+    if (!buffered && setvbuf(stream, NULL, _IONBF, 0) != 0) {
+        fclose(stream);
+        *status = HUE_FS_IO;
+        free(out);
+        return NULL;
+    }
+    out->stream = stream;
+    out->writing = 1;
+    *status = HUE_FS_OK;
+    return out;
+}
+
+/* Convert bounded byte paths to a call-local C string. No interior NUL,
+   no truncation, and no heap allocation solely for the terminator. */
+#define HUE_PATH_MAX 4096
+static int hue_fs_path_bytes(const uint8_t *path,uint64_t len,char *out,int32_t *status){
+    if(!len){*status=HUE_FS_INVALID;return 0;}
+    if(len>HUE_PATH_MAX){*status=HUE_FS_LIMIT;return 0;}
+    if(memchr(path,0,(size_t)len)){*status=HUE_FS_INVALID;return 0;}
+    memcpy(out,path,(size_t)len);out[len]=0;return 1;
+}
+void *hue_fs_open_path(const uint8_t *path,uint64_t len,int32_t mode,int32_t *status){
+    char name[HUE_PATH_MAX+1];
+    if(!hue_fs_path_bytes(path,len,name,status))return NULL;
+    return hue_fs_open(name,mode,status);
+}
+void *hue_fs_create_path(const uint8_t *path,uint64_t len,int32_t mode,int32_t *status){
+    char name[HUE_PATH_MAX+1];
+    if(!hue_fs_path_bytes(path,len,name,status))return NULL;
+    return hue_fs_create(name,mode,status);
+}
+void *hue_fs_create_new_path(const uint8_t *path,uint64_t len,int32_t mode,int32_t *status){
+    char name[HUE_PATH_MAX+1];
+    if(!hue_fs_path_bytes(path,len,name,status))return NULL;
+    return hue_fs_create_new(name,mode,status);
+}
 void hue_fs_close(void *handle) {
     File *file = handle;
     if (file->stream) fclose(file->stream);
@@ -297,9 +400,50 @@ uint64_t hue_fs_read_all_into(void *handle, uint8_t *out, uint64_t cap, int32_t 
     return total;
 }
 
+/* Consume at most cap bytes, with no lookahead past the requested extent. */
+uint64_t hue_fs_read_exact(void *handle, uint8_t *out, uint64_t cap, int32_t *status) {
+    const File *file = handle;
+    *status = HUE_FS_OK;
+    if (file->writing) { *status = HUE_FS_INVALID; return 0; }
+    uint64_t total = 0;
+    while (total < cap) {
+        const uint64_t count = hue_fs_read(handle, out + total, cap - total, status);
+        total += count;
+        if (*status == HUE_FS_END && total == cap) *status = HUE_FS_OK;
+        if (*status != HUE_FS_OK) return total;
+        if (!count) { *status = HUE_FS_IO; return total; }
+    }
+    return total;
+}
+
+/* Consume through the first delimiter, inclusive, or stop at capacity/EOF.
+   Do not probe beyond the supplied buffer: the next read resumes exactly there. */
+uint64_t hue_fs_read_until(void *handle, uint8_t delimiter, uint8_t *out, uint64_t cap, int32_t *status) {
+    const File *file = handle;
+    *status = HUE_FS_OK;
+    if (file->writing) { *status = HUE_FS_INVALID; return 0; }
+    if (!cap) { *status = HUE_FS_LIMIT; return 0; }
+    FILE *stream = file->stream;
+    clearerr(stream);
+    uint64_t total = 0;
+    while (total < cap) {
+        const int byte = fgetc(stream);
+        if (byte == EOF) {
+            *status = ferror(stream) ? hue_fs_errno(errno) : HUE_FS_END;
+            return total;
+        }
+        out[total++] = (uint8_t)byte;
+        if ((uint8_t)byte == delimiter) return total;
+    }
+    *status = HUE_FS_LIMIT;
+    return total;
+}
+
 uint64_t hue_fs_write_all_bytes(void *handle, const uint8_t *data, uint64_t len, int32_t *status) {
+    const File *file = handle;
     uint64_t total = 0;
     *status = HUE_FS_OK;
+    if (!file->writing) { *status = HUE_FS_INVALID; return 0; }
     while (total < len) {
         total += hue_fs_write(handle, data + total, len - total, status);
         if (*status != HUE_FS_OK) return total;
@@ -436,3 +580,152 @@ uint64_t hue_fs_next_entry(void *handle, uint8_t *out, uint64_t cap, int32_t *st
     }
 #endif
 }
+
+/* Path-level operations, never recursive. Only the explicitly named
+   directory or file is affected by mutating calls. */
+#ifdef _WIN32
+static int32_t hue_fs_path_error(DWORD error){
+    switch(error){
+    case ERROR_ALREADY_EXISTS:case ERROR_FILE_EXISTS:return HUE_FS_EXISTS;
+    case ERROR_DIR_NOT_EMPTY:return HUE_FS_NOT_EMPTY;
+    case ERROR_NOT_SAME_DEVICE:return HUE_FS_CROSS_DEVICE;
+    case ERROR_NOT_SUPPORTED:return HUE_FS_UNSUPPORTED;
+    case ERROR_DIRECTORY:return HUE_FS_INVALID;
+    default:return hue_fs_windows_error(error);
+    }
+}
+#else
+static int32_t hue_fs_path_error(int error){
+    switch(error){
+    case EEXIST:return HUE_FS_EXISTS;
+    case ENOTEMPTY:return HUE_FS_NOT_EMPTY;
+    case EXDEV:return HUE_FS_CROSS_DEVICE;
+    case ENOSYS:return HUE_FS_UNSUPPORTED;
+#ifdef EOPNOTSUPP
+    case EOPNOTSUPP:return HUE_FS_UNSUPPORTED;
+#endif
+    case EISDIR:return HUE_FS_INVALID;
+    default:return hue_fs_errno(error);
+    }
+}
+#endif
+
+int32_t hue_fs_path_metadata(const char *path,struct FileMetadata *out){
+    memset(out,0,sizeof(*out));
+#ifdef _WIN32
+    int32_t status=0;
+    wchar_t *wide=hue_fs_wide_path(path,0,&status);
+    if(!wide)return status;
+    struct _stati64 info;
+    int rc=_wstati64(wide,&info);int error=errno;free(wide);
+    if(rc!=0)return hue_fs_errno(error);
+    const int mode=info.st_mode&_S_IFMT;
+    out->kind=mode==_S_IFREG?1:mode==_S_IFDIR?2:0;
+#else
+    struct stat info;
+    if(stat(path,&info)!=0)return hue_fs_path_error(errno);
+    out->kind=S_ISREG(info.st_mode)?1:S_ISDIR(info.st_mode)?2:0;
+#endif
+    if(info.st_size<0){memset(out,0,sizeof(*out));return HUE_FS_IO;}
+    out->bytes=(int64_t)info.st_size;
+    out->modified_seconds=(int64_t)info.st_mtime;
+    return HUE_FS_OK;
+}
+int32_t hue_fs_create_directory(const char *path){
+#ifdef _WIN32
+    int32_t status=0;wchar_t *wide=hue_fs_wide_path(path,0,&status);
+    if(!wide)return status;
+    BOOL result=CreateDirectoryW(wide,NULL);
+    DWORD error=GetLastError();free(wide);
+    return result?HUE_FS_OK:hue_fs_path_error(error);
+#else
+    return mkdir(path,0777)==0?HUE_FS_OK:hue_fs_path_error(errno);
+#endif
+}
+int32_t hue_fs_remove_empty_directory(const char *path){
+#ifdef _WIN32
+    int32_t status=0;wchar_t *wide=hue_fs_wide_path(path,0,&status);
+    if(!wide)return status;
+    BOOL result=RemoveDirectoryW(wide);
+    DWORD error=GetLastError();free(wide);
+    return result?HUE_FS_OK:hue_fs_path_error(error);
+#else
+    if(rmdir(path)==0)return HUE_FS_OK;
+    if(errno==EEXIST)return HUE_FS_NOT_EMPTY;
+    return hue_fs_path_error(errno);
+#endif
+}
+int32_t hue_fs_remove_file(const char *path){
+#ifdef _WIN32
+    int32_t status=0;wchar_t *wide=hue_fs_wide_path(path,0,&status);
+    if(!wide)return status;
+    BOOL result=DeleteFileW(wide);
+    DWORD error=GetLastError();free(wide);
+    return result?HUE_FS_OK:hue_fs_path_error(error);
+#else
+    return unlink(path)==0?HUE_FS_OK:hue_fs_path_error(errno);
+#endif
+}
+
+/* Rename exactly the named path. No cross-volume copy/delete fallback and
+   no check-then-rename race for the no-replace policy. */
+static int32_t hue_fs_rename(const char *source,const char *destination,int replace){
+    if(!*source || !*destination)return HUE_FS_INVALID;
+#ifdef _WIN32
+    int32_t status=0;
+    wchar_t *from=hue_fs_wide_path(source,0,&status);
+    if(!from)return status;
+    wchar_t *to=hue_fs_wide_path(destination,0,&status);
+    if(!to){free(from);return status;}
+    BOOL result=MoveFileExW(from,to,replace?MOVEFILE_REPLACE_EXISTING:0);
+    DWORD error=GetLastError();free(to);free(from);
+    return result?HUE_FS_OK:hue_fs_path_error(error);
+#else
+    if(replace)return rename(source,destination)==0?HUE_FS_OK:hue_fs_path_error(errno);
+#if defined(__linux__) && defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
+    return syscall(SYS_renameat2,AT_FDCWD,source,AT_FDCWD,destination,RENAME_NOREPLACE)==0?HUE_FS_OK:hue_fs_path_error(errno);
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+    return renamex_np(source,destination,RENAME_EXCL)==0?HUE_FS_OK:hue_fs_path_error(errno);
+#else
+    return HUE_FS_UNSUPPORTED;
+#endif
+#endif
+}
+int32_t hue_fs_rename_no_replace(const char *source,const char *destination){return hue_fs_rename(source,destination,0);}
+int32_t hue_fs_rename_replace(const char *source,const char *destination){return hue_fs_rename(source,destination,1);}
+
+/* The dynamic path variants use the same host policies as CStr operations.
+   Validate both rename names before the OS can observe either. */
+void *hue_fs_open_directory_path(const uint8_t *path,uint64_t len,int32_t *status){
+    char name[HUE_PATH_MAX+1];
+    if(!hue_fs_path_bytes(path,len,name,status))return NULL;
+    return hue_fs_open_directory(name,status);
+}
+int32_t hue_fs_path_metadata_bytes(const uint8_t *path,uint64_t len,struct FileMetadata *out){
+    char name[HUE_PATH_MAX+1];int32_t status=0;
+    memset(out,0,sizeof(*out));
+    if(!hue_fs_path_bytes(path,len,name,&status))return status;
+    return hue_fs_path_metadata(name,out);
+}
+int32_t hue_fs_create_directory_path(const uint8_t *path,uint64_t len){
+    char name[HUE_PATH_MAX+1];int32_t status=0;
+    if(!hue_fs_path_bytes(path,len,name,&status))return status;
+    return hue_fs_create_directory(name);
+}
+int32_t hue_fs_remove_empty_directory_path(const uint8_t *path,uint64_t len){
+    char name[HUE_PATH_MAX+1];int32_t status=0;
+    if(!hue_fs_path_bytes(path,len,name,&status))return status;
+    return hue_fs_remove_empty_directory(name);
+}
+int32_t hue_fs_remove_file_path(const uint8_t *path,uint64_t len){
+    char name[HUE_PATH_MAX+1];int32_t status=0;
+    if(!hue_fs_path_bytes(path,len,name,&status))return status;
+    return hue_fs_remove_file(name);
+}
+static int32_t hue_fs_rename_paths(const uint8_t *src,uint64_t slen,const uint8_t *dst,uint64_t dlen,int replace){
+    char source[HUE_PATH_MAX+1],destination[HUE_PATH_MAX+1];int32_t status=0;
+    if(!hue_fs_path_bytes(src,slen,source,&status)||!hue_fs_path_bytes(dst,dlen,destination,&status))return status;
+    return hue_fs_rename(source,destination,replace);
+}
+int32_t hue_fs_rename_no_replace_path(const uint8_t *src,uint64_t slen,const uint8_t *dst,uint64_t dlen){return hue_fs_rename_paths(src,slen,dst,dlen,0);}
+int32_t hue_fs_rename_replace_path(const uint8_t *src,uint64_t slen,const uint8_t *dst,uint64_t dlen){return hue_fs_rename_paths(src,slen,dst,dlen,1);}

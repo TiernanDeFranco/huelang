@@ -9,8 +9,37 @@ pub struct InlineString<; N> {}
 
 /// Up to 32 bytes in place. Use inline_string_32 for checked bytes
 /// or inline_string_32_from for a string view. Both fail on overflow.
-#inline_string[inline_string_32]
+#[inline_string(inline_string_32)]
 pub struct InlineString32 {
     bytes: [u8; 32],
     used: usize,
 }
+use std::collections::key::{MapKey,combine_hash};
+/// Inline UTF-8 keys hash only the initialized bytes; capacity and unused
+/// padding are never part of the key. No allocation or native provider.
+/// Constructors establish UTF-8; key operations read only the proven initialized
+/// prefix rather than revalidate the same immutable bytes on every lookup.
+impl<;N> MapKey for InlineString<;N>{
+    fn hash(&self)->u64{
+        let used=if self.used<=N {self.used}else{0};
+        let bytes=self.bytes[0..used];
+        let mut h:u64=14695981039346656037;
+        for b in bytes{h=h.bit_xor(u64(b)).wrapping_mul(1099511628211);}
+        combine_hash(0,h)
+    }
+    fn equal(&self,other:&Self)->bool{
+        let left=if self.used<=N{self.used}else{0};
+        let right=if other.used<=N{other.used}else{0};
+        let a=self.bytes[0..left];
+        let b=other.bytes[0..right];
+        if a.len()!=b.len(){return false;}
+        let mut i:usize=0;
+        while i<a.len() inv:[i<=a.len(),a.len()==b.len()] {
+            if a[i]!=b[i]{return false;}
+            i+=1;
+        }
+        true
+    }
+}
+
+

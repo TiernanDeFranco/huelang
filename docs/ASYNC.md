@@ -35,7 +35,7 @@ fn main() -> i32 {
 | Complete | Return `Poll::Ready(value)` once. A later poll returns `Poll::Finished`. |
 | Cancelled | An explicit `.cancel()` returns true when it stops a scheduled or pending task. A later poll returns `Poll::Cancelled`. Cancelling a terminal handle returns false. |
 
-A scheduled handle is affine. Moving it invalidates the old binding. Inline timer and child frames have no retained addresses or external work, so they can move with their owner. Dropping a live handle discards its inline children safely. Explicit cancellation cancels children before checking the parent's invariant at the cancellation checkpoint.
+A scheduled handle is affine. Moving it invalidates the old binding. Generic `T: Copy` helpers can copy a cold recipe. They reject a scheduled handle, including a handle inside a fixed array or selected through `std::array::get`. Inline timer and child frames have no retained addresses or external work, so they can move with their owner. Dropping a live handle discards its inline children safely. Explicit cancellation cancels children before checking the parent's invariant at the cancellation checkpoint.
 
 The compiler uses one private layout per declaration. It lowers each step to ordinary checked Hue code and both native backends emit direct calls. Task construction and scheduling require no allocator. An `async @fn` may allocate in its completion body. Its direct poll uses `.poll@(tick)`, and allocations still use Hue's existing provider and failure rules.
 

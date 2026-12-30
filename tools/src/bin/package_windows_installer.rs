@@ -26,11 +26,54 @@ struct Args {
 const REQUIRED: &[&str] = &[
     "hue.exe",
     "hue-portable.json",
-    "std/src/lib.hue",
     "examples/hello/main.hue",
     "libexec/llvm-mingw/bin/clang.exe",
     "libexec/llvm-mingw/bin/ld.lld.exe",
 ];
+
+#[test]
+fn installer_checks_payload_bytes_and_rejects_malformed_std_ids() -> Result<()> {
+    let staging = tempfile::tempdir()?;
+    let root = staging.path();
+    let src = root.join("stage");
+    fs::create_dir_all(src.join("collections"))?;
+    fs::write(src.join("lib.hue"), "// std")?;
+    fs::write(
+        src.join("collections/key.hue"),
+        "pub struct Key { pub slot: usize }",
+    )?;
+    fs::write(src.join("native.c"), "int value(void) { return 0; }")?;
+    let (id, _) = std_bundle::snapshot(&src)?;
+    let dir = root.join("std").join(&id);
+    fs::create_dir_all(&dir)?;
+    fs::rename(&src, dir.join("src"))?;
+    let marker = root.join("hue-portable.json");
+    let select = |name: &str| {
+        fs::write(
+            &marker,
+            serde_json::json!({
+                "format": 2, "std_sha256": name
+            })
+            .to_string(),
+        )
+    };
+    select(&id)?;
+    let selected = checked_std_dir(root)?;
+    assert_eq!(selected, dir.join("src"));
+    select("../stage")?;
+    assert!(checked_std_dir(root).is_err());
+    select(&id)?;
+    for name in ["collections/key.hue", "native.c", "lib.hue"] {
+        let path = selected.join(name);
+        let saved = fs::read(&path)?;
+        fs::write(&path, "wrong revision")?;
+        assert!(checked_std_dir(root).is_err(), "{name}");
+        fs::write(&path, saved)?;
+        checked_std_dir(root)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     windows_only()?;
@@ -87,6 +130,12 @@ fn main() -> Result<()> {
         return Err(format!("Incomplete Hue package: {missing:?}").into());
     }
     extract_package(&mut zip, &payload)?;
+    checked_std_dir(&payload)?;
+    let bundled: serde_json::Value =
+        serde_json::from_slice(&fs::read(payload.join("hue-portable.json"))?)?;
+    if bundled["version"] != version {
+        return Err("Compiler package version does not match the installer version".into());
+    }
     let mut command = Command::new(compiler);
     command.current_dir(scratch.path()).args([
         "/Q",

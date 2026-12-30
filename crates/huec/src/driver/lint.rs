@@ -1,5 +1,5 @@
 use hue::{
-    Check, VerificationStatus,
+    Check,
     diag::{Diagnostic, Related, Span},
     ir::{Expr, ExprKind as E, Function, InstrKind as I, MemoryPredicate, Terminator, Type},
     syntax::{AssignOp, BinOp, TokenKind, TypeKind, lex},
@@ -111,11 +111,7 @@ fn collect(check: &Check) -> Vec<Warning> {
     let mut warnings = Vec::new();
     for (function, summary) in check.functions.iter().zip(&check.summaries) {
         let entry = &check.project.functions[function.id];
-        if !check.project.is_entry_package(entry.module)
-            || summary.status != VerificationStatus::Verified
-            || summary.assumes_allocation_success
-            || summary.assumes_foreign_contracts
-        {
+        if !check.project.is_entry_package(entry.module) || !summary.independently_verified() {
             continue;
         }
         let report = &check.reports[function.id];
@@ -287,7 +283,7 @@ fn repeated_assertions(check: &Check, function: &Function, warnings: &mut Vec<Wa
                 .text
                 .get(span.start..span.end)
                 .filter(|source| {
-                    (source.starts_with("#assert[") || source.starts_with("#assert "))
+                    (source.starts_with("#[assert(") || source.starts_with("#assert[") || source.starts_with("#assert "))
                         && source.ends_with(';')
                 })
                 .map(|_| Edit {
@@ -532,10 +528,7 @@ fn reference_parameters(check: &Check, warnings: &mut Vec<Warning>) {
 }
 
 fn strictly_verified(check: &Check, id: usize) -> bool {
-    let summary = &check.summaries[id];
-    summary.status == VerificationStatus::Verified
-        && !summary.assumes_allocation_success
-        && !summary.assumes_foreign_contracts
+    check.summaries[id].independently_verified()
 }
 
 fn reference_edit(check: &Check, local: &AddressLocal) -> Option<Edit> {
@@ -599,6 +592,8 @@ fn visit_body_expressions(function: &Function, visit: &mut impl FnMut(&Expr, Use
                 | I::Eval(expr)
                 | I::Assert(expr)
                 | I::AssertProof(expr)
+                | I::Trust(expr, _)
+                | I::UncheckedRead(_, expr, _)
                 | I::Destroy(expr) => walk(expr),
                 I::Store { place, value, .. } => {
                     walk(place);
@@ -646,10 +641,12 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         | E::Len(value)
         | E::DataCapacity(value)
         | E::DataPop(value)
+        | E::DataClear(value)
         | E::Inner(value)
         | E::Shared(_, value)
         | E::Comptime(value)
         | E::Slice(value)
+        | E::CopySlice(value)
         | E::StringFromBytes(value) => visit_expression(value, exposing_address, visit),
         E::RawInit {
             pointer: left,
@@ -660,10 +657,13 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
             item: right,
             ..
         }
+        | E::FillArray(left,right)
         | E::Binary(_, left, right)
         | E::IntBits(_, left, right)
         | E::ArithmeticFits(_, left, right)
         | E::Index(left, right)
+        | E::DataTruncate(left,right)
+        | E::DataRemove(left,right)
         | E::Push(left, right)
         | E::TryPush(left, right)
         | E::PushWithinCapacity(left, right) => {
@@ -688,6 +688,7 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         | E::HashMap(_, values)
         | E::OwnedString(_, values)
         | E::Slots(_, values)
+        | E::Simd(_, values)
         | E::MemoryPredicate(_, values) => {
             for value in values {
                 visit_expression(value, exposing_address, visit);

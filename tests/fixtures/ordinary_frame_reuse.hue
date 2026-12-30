@@ -1,0 +1,34 @@
+struct Wide { data:[u32;8], tag:u32 }
+fn seq(seed:u32,i:usize)->u64 req:[seed<=100,i<8] {
+ let mut sum:u64=0;
+ {let a:[u32;8]=[seed,2,3,4,5,6,7,8];sum+=u64(a[i]);}
+ {let b:[u32;8]=[seed+1,9,10,11,12,13,14,15];sum+=u64(b[i]);}
+ sum
+}
+fn concurrent(seed:u32,i:usize)->u64 req:[seed<=100,i<8] {
+ let a:[u32;8]=[seed,2,3,4,5,6,7,8];
+ let b:[u32;8]=[seed+1,9,10,11,12,13,14,15];
+ u64(a[i])+u64(b[i])
+}
+fn exposed(seed:u32,i:usize)->u64 req:[seed<=100,i<8] {
+ let mut sum:u64=0;
+ {let a:[u32;8]=[seed,2,3,4,5,6,7,8];let v=&a;sum+=u64((*v)[i]);}
+ {let b:[u32;8]=[seed+1,9,10,11,12,13,14,15];sum+=u64(b[i]);}
+ sum
+}
+fn records(seed:u32,i:usize)->u64 req:[seed<=100,i<8] {
+ let mut sum:u64=0;
+ {let a=Wide{data:[seed,2,3,4,5,6,7,8],tag:9};sum+=u64(a.data[i])+u64(a.tag);}
+ {let b=Wide{data:[seed+1,9,10,11,12,13,14,15],tag:10};sum+=u64(b.data[i])+u64(b.tag);}
+ sum
+}
+fn choice(flag:bool,seed:u32,i:usize)->u64 req:[seed<=100,i<8] {
+ let mut out:u64=0;
+ if flag {let a:[u32;8]=[seed,2,3,4,5,6,7,8];out=u64(a[i]);}
+ else {let b:[u32;8]=[seed+1,9,10,11,12,13,14,15];out=u64(b[i]);}
+ out
+}
+fn main()->i32{
+ if seq(11,0)!=23||seq(11,7)!=23||concurrent(11,2)!=13||exposed(11,0)!=23||records(11,0)!=42||records(11,7)!=42||choice(true,11,7)!=8||choice(false,11,7)!=15{return 1;}
+ 0
+}

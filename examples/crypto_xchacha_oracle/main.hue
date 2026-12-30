@@ -1,0 +1,347 @@
+use std::crypto::aead::{xchacha20_poly1305_seal,xchacha20_poly1305_open}; use std::crypto::blake2b;
+fn same(a:&[u8],b:&[u8])->bool{if a.len()!=b.len(){return false;}let z:u8=0;let mut x:[u8;32]=[z;32];let mut y:[u8;32]=[z;32];if !blake2b(a,&mut x)||!blake2b(b,&mut y){return false;}for i in 0..32{if x[i]!=y[i]{return false;}}true}
+fn guarded(a:&[u8],eh:&[u8;32])->bool{let z:u8=0;let mut x:[u8;32]=[z;32];if !blake2b(a,&mut x){return false;}for i in 0..32{if x[i]!=eh[i]{return false;}}true}
+fn case_0()->bool {
+    let key:[u8;32]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154];let nonce:[u8;24]=[5,46,87,128,169,210,251,36,77,118,159,200,241,26,67,108,149,190,231,16,57,98,139,180];
+    let data:[u8;1]=[0];let aad:[u8;1]=[0];
+    let expected:[u8;16]=[157,113,198,31,82,132,235,148,64,29,3,147,105,5,205,136];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[94,122,54,8,8,121,136,209,25,151,233,44,93,229,57,233,109,190,149,204,209,139,12,61,58,48,18,138,135,177,218,160];
+    let short_hash:[u8;32]=[96,235,216,79,240,250,115,73,100,237,251,82,124,156,107,56,212,51,155,201,205,11,172,250,239,188,133,73,70,132,8,178];
+    let mut sealed:[u8;16]=[guard;16];let mut opened:[u8;1]=[guard;1];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..0],data[0..0],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..0],&sealed,opened[0..0]){return false;}
+    if !same(opened[0..0],data[0..0]){return false;}
+    let mut rejected:[u8;1]=[guard;1];
+    let mut bad=sealed;bad[0]=bad[0].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..0],&bad,rejected[0..0]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..0],&sealed,rejected[0..0])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..0],&sealed,rejected[0..0]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..0],&sealed,rejected[0..0])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..0],&sealed,rejected[0..0]){return false;}
+    
+    
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;15]=[guard;15];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..0],data[0..0],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_1()->bool {
+    let key:[u8;32]=[36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183];let nonce:[u8;24]=[12,53,94,135,176,217,2,43,84,125,166,207,248,33,74,115,156,197,238,23,64,105,146,187];
+    let data:[u8;1]=[0];let aad:[u8;13]=[1,18,35,52,69,86,103,120,137,154,171,188,205];
+    let expected:[u8;16]=[78,67,186,26,159,40,29,140,67,27,166,27,86,52,13,124];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[94,122,54,8,8,121,136,209,25,151,233,44,93,229,57,233,109,190,149,204,209,139,12,61,58,48,18,138,135,177,218,160];
+    let short_hash:[u8;32]=[96,235,216,79,240,250,115,73,100,237,251,82,124,156,107,56,212,51,155,201,205,11,172,250,239,188,133,73,70,132,8,178];
+    let mut sealed:[u8;16]=[guard;16];let mut opened:[u8;1]=[guard;1];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..13],data[0..0],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..13],&sealed,opened[0..0]){return false;}
+    if !same(opened[0..0],data[0..0]){return false;}
+    let mut rejected:[u8;1]=[guard;1];
+    let mut bad=sealed;bad[1]=bad[1].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..13],&bad,rejected[0..0]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..13],&sealed,rejected[0..0])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..13],&sealed,rejected[0..0]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..13],&sealed,rejected[0..0])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..13],&sealed,rejected[0..0]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..0]){return false;}
+    
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;15]=[guard;15];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..13],data[0..0],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_2()->bool {
+    let key:[u8;32]=[65,78,91,104,117,130,143,156,169,182,195,208,221,234,247,4,17,30,43,56,69,82,95,108,121,134,147,160,173,186,199,212];let nonce:[u8;24]=[19,60,101,142,183,224,9,50,91,132,173,214,255,40,81,122,163,204,245,30,71,112,153,194];
+    let data:[u8;1]=[11];let aad:[u8;1]=[0];
+    let expected:[u8;17]=[133,244,213,251,143,246,221,123,229,137,44,123,194,24,106,6,186];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[94,122,54,8,8,121,136,209,25,151,233,44,93,229,57,233,109,190,149,204,209,139,12,61,58,48,18,138,135,177,218,160];
+    let short_hash:[u8;32]=[113,54,223,7,197,73,206,108,2,167,223,0,154,106,54,214,161,89,112,186,63,88,21,241,248,32,214,251,70,162,202,247];
+    let mut sealed:[u8;17]=[guard;17];let mut opened:[u8;1]=[guard;1];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..0],data[0..1],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..0],&sealed,opened[0..1]){return false;}
+    if !same(opened[0..1],data[0..1]){return false;}
+    let mut rejected:[u8;1]=[guard;1];
+    let mut bad=sealed;bad[3]=bad[3].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..0],&bad,rejected[0..1]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..0],&sealed,rejected[0..1])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..0],&sealed,rejected[0..1]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..0],&sealed,rejected[0..1])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..0],&sealed,rejected[0..1]){return false;}
+    
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..0],&wrong_cipher,rejected[0..1]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;16]=[guard;16];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..0],data[0..1],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_3()->bool {
+    let key:[u8;32]=[94,107,120,133,146,159,172,185,198,211,224,237,250,7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241];let nonce:[u8;24]=[26,67,108,149,190,231,16,57,98,139,180,221,6,47,88,129,170,211,252,37,78,119,160,201];
+    let data:[u8;15]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237];let aad:[u8;13]=[3,20,37,54,71,88,105,122,139,156,173,190,207];
+    let expected:[u8;31]=[115,247,22,94,243,95,212,40,110,229,229,118,251,230,131,170,229,38,237,210,39,31,168,21,98,10,232,215,121,67,224];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[96,235,216,79,240,250,115,73,100,237,251,82,124,156,107,56,212,51,155,201,205,11,172,250,239,188,133,73,70,132,8,178];
+    let short_hash:[u8;32]=[214,64,121,102,135,172,170,177,37,181,172,202,239,156,107,192,118,225,176,6,218,240,248,59,79,3,193,38,89,114,68,56];
+    let mut sealed:[u8;31]=[guard;31];let mut opened:[u8;15]=[guard;15];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..13],data[0..15],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..13],&sealed,opened[0..15]){return false;}
+    if !same(opened[0..15],data[0..15]){return false;}
+    let mut rejected:[u8;15]=[guard;15];
+    let mut bad=sealed;bad[18]=bad[18].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..13],&bad,rejected[0..15]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..13],&sealed,rejected[0..15])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..13],&sealed,rejected[0..15]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..13],&sealed,rejected[0..15])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..13],&sealed,rejected[0..15]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..15]){return false;}
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..13],&wrong_cipher,rejected[0..15]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;30]=[guard;30];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..13],data[0..15],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_4()->bool {
+    let key:[u8;32]=[123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14];let nonce:[u8;24]=[33,74,115,156,197,238,23,64,105,146,187,228,13,54,95,136,177,218,3,44,85,126,167,208];
+    let data:[u8;16]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52];let aad:[u8;16]=[4,21,38,55,72,89,106,123,140,157,174,191,208,225,242,3];
+    let expected:[u8;32]=[108,69,137,160,53,222,74,148,151,131,61,127,242,126,37,122,140,6,179,47,40,251,240,130,213,104,32,125,19,147,147,69];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[113,54,223,7,197,73,206,108,2,167,223,0,154,106,54,214,161,89,112,186,63,88,21,241,248,32,214,251,70,162,202,247];
+    let short_hash:[u8;32]=[210,55,95,234,13,158,197,7,246,143,102,70,131,80,245,133,123,42,137,176,121,32,205,240,243,82,217,127,83,143,34,253];
+    let mut sealed:[u8;32]=[guard;32];let mut opened:[u8;16]=[guard;16];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..16],data[0..16],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..16],&sealed,opened[0..16]){return false;}
+    if !same(opened[0..16],data[0..16]){return false;}
+    let mut rejected:[u8;16]=[guard;16];
+    let mut bad=sealed;bad[20]=bad[20].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..16],&bad,rejected[0..16]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..16],&sealed,rejected[0..16])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..16],&sealed,rejected[0..16]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..16],&sealed,rejected[0..16])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..16],&sealed,rejected[0..16]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..16]){return false;}
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..16],&wrong_cipher,rejected[0..16]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;31]=[guard;31];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..16],data[0..16],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_5()->bool {
+    let key:[u8;32]=[152,165,178,191,204,217,230,243,0,13,26,39,52,65,78,91,104,117,130,143,156,169,182,195,208,221,234,247,4,17,30,43];let nonce:[u8;24]=[40,81,122,163,204,245,30,71,112,153,194,235,20,61,102,143,184,225,10,51,92,133,174,215];
+    let data:[u8;17]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123];let aad:[u8;17]=[5,22,39,56,73,90,107,124,141,158,175,192,209,226,243,4,21];
+    let expected:[u8;33]=[87,88,134,234,83,207,221,101,117,241,168,250,31,39,75,94,36,180,101,226,177,22,144,22,236,91,155,105,237,172,122,108,182];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[88,132,215,21,96,214,77,223,187,94,244,174,118,81,4,74,143,152,34,12,248,187,229,192,134,26,170,189,93,179,137,223];
+    let short_hash:[u8;32]=[241,101,174,200,234,104,33,177,43,127,60,20,218,241,56,146,83,95,136,44,60,62,35,169,213,159,91,65,149,99,123,213];
+    let mut sealed:[u8;33]=[guard;33];let mut opened:[u8;17]=[guard;17];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..17],data[0..17],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..17],&sealed,opened[0..17]){return false;}
+    if !same(opened[0..17],data[0..17]){return false;}
+    let mut rejected:[u8;17]=[guard;17];
+    let mut bad=sealed;bad[22]=bad[22].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..17],&bad,rejected[0..17]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..17],&sealed,rejected[0..17])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..17],&sealed,rejected[0..17]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..17],&sealed,rejected[0..17])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..17],&sealed,rejected[0..17]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..17]){return false;}
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..17],&wrong_cipher,rejected[0..17]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;32]=[guard;32];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..17],data[0..17],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_6()->bool {
+    let key:[u8;32]=[181,194,207,220,233,246,3,16,29,42,55,68,81,94,107,120,133,146,159,172,185,198,211,224,237,250,7,20,33,46,59,72];let nonce:[u8;24]=[47,88,129,170,211,252,37,78,119,160,201,242,27,68,109,150,191,232,17,58,99,140,181,222];
+    let data:[u8;63]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61];let aad:[u8;1]=[6];
+    let expected:[u8;79]=[99,156,26,110,131,123,103,140,16,91,28,158,137,218,207,64,216,188,115,45,172,181,170,97,202,65,3,249,219,198,51,9,167,221,198,60,74,106,102,49,84,226,219,11,234,30,101,119,105,169,152,212,183,133,103,122,53,248,183,118,4,232,241,41,221,134,172,162,110,94,236,225,232,106,136,60,98,198,22];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[172,246,178,245,111,247,35,181,148,49,27,139,251,43,17,145,87,191,162,55,28,56,189,69,76,13,119,27,160,134,120,115];
+    let short_hash:[u8;32]=[139,142,204,243,252,38,198,55,123,22,88,131,3,120,57,19,195,106,154,213,155,181,169,219,7,113,201,131,31,125,71,63];
+    let mut sealed:[u8;79]=[guard;79];let mut opened:[u8;63]=[guard;63];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..1],data[0..63],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..1],&sealed,opened[0..63]){return false;}
+    if !same(opened[0..63],data[0..63]){return false;}
+    let mut rejected:[u8;63]=[guard;63];
+    let mut bad=sealed;bad[69]=bad[69].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..1],&bad,rejected[0..63]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..1],&sealed,rejected[0..63])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..1],&sealed,rejected[0..63]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..1],&sealed,rejected[0..63])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..1],&sealed,rejected[0..63]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..63]){return false;}
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..1],&wrong_cipher,rejected[0..63]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;78]=[guard;78];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..1],data[0..63],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_7()->bool {
+    let key:[u8;32]=[210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101];let nonce:[u8;24]=[54,95,136,177,218,3,44,85,126,167,208,249,34,75,116,157,198,239,24,65,106,147,188,229];
+    let data:[u8;64]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132];let aad:[u8;16]=[7,24,41,58,75,92,109,126,143,160,177,194,211,228,245,6];
+    let expected:[u8;80]=[204,240,130,61,113,186,44,255,79,127,85,22,137,191,53,22,121,89,203,111,219,226,200,225,0,33,60,113,44,221,230,111,83,133,207,246,128,190,180,230,178,17,31,44,213,0,252,4,225,241,42,44,213,240,47,80,29,221,26,207,48,104,1,86,252,21,107,235,122,169,100,56,182,230,166,30,99,221,118,45];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[240,40,186,137,183,246,233,140,76,235,52,79,109,145,129,160,29,17,108,161,5,253,76,10,68,33,46,32,144,62,30,159];
+    let short_hash:[u8;32]=[97,146,216,92,125,161,186,145,219,18,58,223,168,181,0,188,90,146,24,158,10,198,207,101,201,205,241,57,99,232,188,236];
+    let mut sealed:[u8;80]=[guard;80];let mut opened:[u8;64]=[guard;64];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..16],data[0..64],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..16],&sealed,opened[0..64]){return false;}
+    if !same(opened[0..64],data[0..64]){return false;}
+    let mut rejected:[u8;64]=[guard;64];
+    let mut bad=sealed;bad[71]=bad[71].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..16],&bad,rejected[0..64]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..16],&sealed,rejected[0..64])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..16],&sealed,rejected[0..64]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..16],&sealed,rejected[0..64])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..16],&sealed,rejected[0..64]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..64]){return false;}
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..16],&wrong_cipher,rejected[0..64]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;79]=[guard;79];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..16],data[0..64],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_8()->bool {
+    let key:[u8;32]=[239,252,9,22,35,48,61,74,87,100,113,126,139,152,165,178,191,204,217,230,243,0,13,26,39,52,65,78,91,104,117,130];let nonce:[u8;24]=[61,102,143,184,225,10,51,92,133,174,215,0,41,82,123,164,205,246,31,72,113,154,195,236];
+    let data:[u8;65]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203];let aad:[u8;17]=[8,25,42,59,76,93,110,127,144,161,178,195,212,229,246,7,24];
+    let expected:[u8;81]=[63,136,86,205,106,25,73,30,107,23,174,14,123,101,117,113,254,135,7,132,17,22,50,130,28,24,80,26,148,24,48,206,163,167,251,217,26,182,57,89,222,31,248,111,181,197,146,84,139,207,86,236,78,119,175,255,93,92,66,94,233,184,18,4,78,12,231,174,235,119,137,251,29,251,15,141,91,155,104,62,187];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[19,217,200,178,71,19,56,51,13,46,167,24,35,115,106,68,96,122,141,168,50,78,255,220,32,206,175,253,243,137,243,242];
+    let short_hash:[u8;32]=[19,94,97,222,8,32,184,37,13,99,36,55,249,251,19,59,7,166,191,60,168,237,198,252,27,204,171,47,64,214,12,187];
+    let mut sealed:[u8;81]=[guard;81];let mut opened:[u8;65]=[guard;65];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..17],data[0..65],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..17],&sealed,opened[0..65]){return false;}
+    if !same(opened[0..65],data[0..65]){return false;}
+    let mut rejected:[u8;65]=[guard;65];
+    let mut bad=sealed;bad[73]=bad[73].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..17],&bad,rejected[0..65]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..17],&sealed,rejected[0..65])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..17],&sealed,rejected[0..65]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..17],&sealed,rejected[0..65])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..17],&sealed,rejected[0..65]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..65]){return false;}
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..17],&wrong_cipher,rejected[0..65]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;80]=[guard;80];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..17],data[0..65],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_9()->bool {
+    let key:[u8;32]=[12,25,38,51,64,77,90,103,116,129,142,155,168,181,194,207,220,233,246,3,16,29,42,55,68,81,94,107,120,133,146,159];let nonce:[u8;24]=[68,109,150,191,232,17,58,99,140,181,222,7,48,89,130,171,212,253,38,79,120,161,202,243];
+    let data:[u8;256]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196];let aad:[u8;31]=[9,26,43,60,77,94,111,128,145,162,179,196,213,230,247,8,25,42,59,76,93,110,127,144,161,178,195,212,229,246,7];
+    let expected:[u8;272]=[206,170,154,101,12,200,154,47,123,37,107,112,59,224,11,26,95,252,226,225,201,81,124,137,98,254,176,24,6,83,92,16,192,149,62,250,21,120,201,54,56,109,191,219,122,43,216,30,143,143,119,255,19,218,23,234,54,137,222,181,76,34,232,232,76,230,43,144,179,245,84,72,127,7,82,92,215,79,236,140,227,83,62,250,85,57,241,57,154,140,1,67,115,125,127,4,58,208,89,196,0,224,47,196,115,100,78,16,19,56,7,95,27,31,62,66,63,80,184,137,65,53,203,54,230,90,54,47,122,113,65,245,82,90,91,194,66,200,177,173,218,51,109,27,143,125,104,11,54,182,239,0,238,222,192,184,66,151,225,19,244,83,38,171,241,86,2,220,109,164,193,196,192,161,197,222,115,119,203,133,137,203,201,113,112,208,41,218,240,43,241,154,59,168,19,202,125,121,22,37,148,104,161,134,116,168,212,193,91,233,48,222,61,83,166,1,173,207,67,31,3,240,141,127,65,219,141,39,157,95,227,132,195,132,67,196,87,7,50,51,14,197,178,225,185,192,30,166,209,16,144,173,215,68,71,245,212,170,118,21,182,32,139,54,37,139,174,33,88,162,31,116];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[29,204,132,172,78,158,22,9,65,80,244,49,152,70,157,95,243,121,146,51,216,150,228,204,30,113,7,199,95,222,65,127];
+    let short_hash:[u8;32]=[4,41,43,100,234,230,43,91,247,16,20,209,182,48,88,134,129,131,125,175,148,124,34,84,9,25,175,203,6,95,26,174];
+    let mut sealed:[u8;272]=[guard;272];let mut opened:[u8;256]=[guard;256];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..31],data[0..256],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..31],&sealed,opened[0..256]){return false;}
+    if !same(opened[0..256],data[0..256]){return false;}
+    let mut rejected:[u8;256]=[guard;256];
+    let mut bad=sealed;bad[265]=bad[265].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..31],&bad,rejected[0..256]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..31],&sealed,rejected[0..256])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..31],&sealed,rejected[0..256]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..31],&sealed,rejected[0..256])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..31],&sealed,rejected[0..256]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..256]){return false;}
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..31],&wrong_cipher,rejected[0..256]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;271]=[guard;271];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..31],data[0..256],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn case_10()->bool {
+    let key:[u8;32]=[41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188];let nonce:[u8;24]=[75,116,157,198,239,24,65,106,147,188,229,14,55,96,137,178,219,4,45,86,127,168,209,250];
+    let data:[u8;1024]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196];let aad:[u8;64]=[10,27,44,61,78,95,112,129,146,163,180,197,214,231,248,9,26,43,60,77,94,111,128,145,162,179,196,213,230,247,8,25,42,59,76,93,110,127,144,161,178,195,212,229,246,7,24,41,58,75,92,109,126,143,160,177,194,211,228,245,6,23,40,57];
+    let expected:[u8;1040]=[131,20,117,99,75,159,161,244,249,140,239,60,208,97,241,92,244,168,104,227,252,2,20,26,5,241,203,179,242,182,9,76,213,173,96,84,144,1,38,52,250,208,35,12,232,110,31,44,241,90,65,83,157,191,128,127,203,22,115,105,107,150,131,42,155,208,63,177,94,57,152,222,170,170,59,128,47,171,166,134,32,132,250,125,195,45,183,77,229,17,59,8,160,117,14,114,53,79,216,114,238,57,135,222,128,152,165,93,221,230,86,119,18,239,85,161,203,115,220,89,155,214,185,94,170,101,56,39,246,123,18,115,141,99,83,27,10,172,131,126,18,246,221,183,117,142,36,205,55,240,127,181,214,250,163,244,124,81,193,25,83,31,91,163,240,87,162,221,224,213,169,104,167,52,245,27,51,84,142,58,112,125,232,186,186,26,136,164,185,127,196,208,97,89,24,59,57,136,244,104,107,174,84,228,250,38,135,182,180,36,117,127,14,116,196,148,212,115,173,114,10,48,166,30,228,41,141,31,195,59,62,83,91,52,126,110,9,170,145,140,211,78,190,22,242,5,104,6,43,107,190,166,195,182,63,129,148,171,239,213,175,239,249,104,78,59,194,26,177,25,38,209,115,24,176,230,94,3,149,198,160,12,255,167,126,176,8,46,97,12,231,114,128,178,60,30,191,100,18,112,50,153,75,44,0,193,245,135,57,182,86,26,5,235,6,52,181,165,37,53,104,101,128,0,217,127,187,123,241,130,45,246,80,133,44,227,215,232,78,167,66,189,135,248,74,40,167,112,100,101,41,175,0,234,38,149,114,234,167,68,2,32,54,174,171,90,238,139,110,46,109,108,208,70,81,230,73,161,200,236,144,186,76,58,162,61,37,84,184,123,98,70,224,58,77,83,209,10,209,175,146,59,238,153,182,57,109,220,84,21,3,181,1,116,122,235,55,114,193,244,21,59,189,140,183,89,171,147,5,17,182,122,246,72,214,109,82,25,228,19,134,199,9,228,44,147,157,195,31,199,9,191,47,174,133,117,36,65,210,162,20,52,140,215,76,45,171,98,60,252,203,157,2,162,192,52,47,11,75,18,115,85,47,156,153,204,103,83,128,180,58,155,153,39,163,184,155,163,24,69,175,76,7,162,3,81,171,227,92,159,57,202,164,32,156,149,13,255,131,133,221,70,247,160,32,69,175,163,206,216,136,77,165,54,67,122,7,157,130,48,247,237,203,249,19,184,53,167,83,127,198,126,172,151,239,98,200,124,85,123,131,176,36,171,236,249,128,66,242,74,242,178,21,8,218,35,190,215,141,80,78,2,100,30,243,249,176,28,246,112,93,14,7,2,152,19,215,139,165,14,54,19,196,58,226,97,9,153,231,28,34,238,147,233,66,210,140,68,218,161,84,60,46,213,182,218,42,65,187,148,188,42,202,155,139,247,251,102,65,168,6,119,63,185,147,189,113,49,61,48,216,203,45,187,100,90,72,5,206,251,112,220,194,14,24,154,51,133,238,234,35,85,158,118,237,237,113,38,245,157,209,10,224,160,28,25,218,158,132,235,17,218,133,47,28,58,91,179,253,199,29,218,101,107,173,33,37,26,163,216,23,165,206,252,106,129,19,37,60,187,252,24,174,113,192,99,117,22,128,191,65,223,238,130,141,214,167,63,24,198,198,152,212,119,91,12,83,185,70,249,89,175,93,181,79,164,143,203,34,94,189,232,13,130,224,120,219,43,125,207,111,136,3,241,119,198,58,196,3,185,30,166,246,110,193,186,227,25,247,175,108,4,5,140,113,115,51,147,171,7,53,117,78,145,62,185,202,78,232,237,58,194,72,51,216,206,212,125,56,17,21,33,173,22,37,139,154,45,76,238,153,109,88,172,211,59,98,125,246,239,95,184,20,98,244,205,15,154,88,166,111,253,241,86,75,216,231,89,0,229,99,48,81,122,184,211,250,145,208,108,144,171,253,229,68,202,84,63,104,216,132,163,62,252,20,148,150,15,155,54,253,21,70,236,245,121,201,119,135,67,165,87,159,244,87,136,207,221,148,100,15,255,176,128,172,223,60,242,130,147,190,11,167,102,106,180,1,132,42,168,124,181,55,35,241,176,158,164,101,220,21,78,213,56,184,88,88,251,98,176,10,16,123,62,177,159,156,217,199,179,9,132,225,126,17,16,188,168,195,162,12,209,82,193,114,38,73,194,120,52,252,47,174,255,188,151,113,137,10,165,165,70,142,170,38,208,234,149,43,191,2,42,126,129,18,172,116,68,80,113,166,221,154,25,141,102,0,102,228,61,13,48,169,146,188,98,123,15,109,183,113,206,179,198,25,184,136,109,215,157];
+    let guard:u8=165;
+    let rejected_hash:[u8;32]=[160,18,2,98,6,1,62,117,97,204,197,62,201,15,92,144,75,48,68,9,212,253,1,148,220,182,226,197,160,191,176,249];
+    let short_hash:[u8;32]=[186,1,128,254,128,63,15,43,86,77,53,11,220,58,164,80,198,15,54,119,249,138,38,37,70,89,159,171,39,171,7,129];
+    let mut sealed:[u8;1040]=[guard;1040];let mut opened:[u8;1024]=[guard;1024];
+    if !xchacha20_poly1305_seal(&key,&nonce,aad[0..64],data[0..1024],&mut sealed){return false;}
+    if !same(&sealed,&expected){return false;}
+    if !xchacha20_poly1305_open(&key,&nonce,aad[0..64],&sealed,opened[0..1024]){return false;}
+    if !same(opened[0..1024],data[0..1024]){return false;}
+    let mut rejected:[u8;1024]=[guard;1024];
+    let mut bad=sealed;bad[1034]=bad[1034].bit_xor(1);
+    if xchacha20_poly1305_open(&key,&nonce,aad[0..64],&bad,rejected[0..1024]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut wrong_key=key;wrong_key[0]=wrong_key[0].bit_xor(1);
+    let mut wrong_nonce=nonce;wrong_nonce[0]=wrong_nonce[0].bit_xor(1);
+    if xchacha20_poly1305_open(&wrong_key,&nonce,aad[0..64],&sealed,rejected[0..1024])||
+        xchacha20_poly1305_open(&key,&wrong_nonce,aad[0..64],&sealed,rejected[0..1024]){return false;}
+    if xchacha20_poly1305_open(key[0..31],&nonce,aad[0..64],&sealed,rejected[0..1024])||
+        xchacha20_poly1305_open(&key,nonce[0..23],aad[0..64],&sealed,rejected[0..1024]){return false;}
+    let mut wrong_aad=aad;wrong_aad[0]=wrong_aad[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,&wrong_aad,&sealed,rejected[0..1024]){return false;}
+    let mut wrong_cipher=sealed;wrong_cipher[0]=wrong_cipher[0].bit_xor(1);if xchacha20_poly1305_open(&key,&nonce,aad[0..64],&wrong_cipher,rejected[0..1024]){return false;}
+    if !guarded(&rejected,&rejected_hash){return false;}
+    let mut too_short:[u8;1039]=[guard;1039];
+    if xchacha20_poly1305_seal(&key,&nonce,aad[0..64],data[0..1024],&mut too_short){return false;}
+    if !guarded(&too_short,&short_hash){return false;}
+    true
+}
+fn main()->i32{
+    if !case_0(){return 1;}
+    if !case_1(){return 2;}
+    if !case_2(){return 3;}
+    if !case_3(){return 4;}
+    if !case_4(){return 5;}
+    if !case_5(){return 6;}
+    if !case_6(){return 7;}
+    if !case_7(){return 8;}
+    if !case_8(){return 9;}
+    if !case_9(){return 10;}
+    if !case_10(){return 11;}
+    0
+}

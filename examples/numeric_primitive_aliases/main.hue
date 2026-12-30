@@ -1,0 +1,21 @@
+fn same<T:Copy>(x:T)->T{x}
+fn accept(a:u128)->std::num::U128{a}
+fn main()->i32{
+    #[assert(size_of::<u128>()==16&&size_of::<i128>()==16)];
+    #[assert(size_of::<f16>()==2&&size_of::<bf16>()==2)];
+    #[assert(size_of::<f8e5m2>()==1&&size_of::<f8e4m3fn>()==1)];
+    #[assert(size_of::<unorm8>()==1&&size_of::<unorm16>()==2)];
+    #[assert(size_of::<snorm8>()==1&&size_of::<snorm16>()==2)];
+    let x:u128=u128::from_words(1,0);
+    let a=accept(same(x));if a.hi!=1||a.lo!=0{return 1;}
+    let y:i128=i128::from_i64(-3);if !y.is_negative(){return 2;}
+    let f:f16=f16::from_f32(1.5);if f.to_bits()!=15872{return 3;}
+    let b:bf16=bf16::from_f32(1.5);if b.to_bits()!=16320{return 4;}
+    let p:f8e5m2=f8e5m2::from_f32(1.5);if p.to_bits()!=62{return 5;}
+    let q:f8e4m3fn=f8e4m3fn::from_f32(1.5);if q.to_bits()!=60{return 6;}
+    let c:unorm8=unorm8::from_f32_clamped(0.5);if c.raw()!=128{return 7;}
+    let d:unorm16=unorm16::from_f32_clamped(0.5);if d.raw()!=32768{return 8;}
+    let e:snorm8=snorm8::from_f32_clamped(-0.5);if e.raw()!=-64{return 9;}
+    let g:snorm16=snorm16::from_f32_clamped(-0.5);if g.raw()!=-16384{return 10;}
+    0
+}

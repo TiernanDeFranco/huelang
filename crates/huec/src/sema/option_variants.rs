@@ -16,7 +16,7 @@ fn exact_variant(ty: &Type) -> Option<(&Type, bool)> {
         return None;
     };
     let (parent, tag) = record.enum_variant.as_ref()?;
-    let [payload] = record.enum_args.as_slice() else {
+    let [payload] = record.type_args.as_slice() else {
         return None;
     };
     (parent == OPTION_PARENT).then_some((payload, *tag != 0))
@@ -56,6 +56,7 @@ pub(super) fn option_variant_type(
     }
     let fields = if present {
         vec![ir::RecordField {
+            forward: false,
             name: "0".into(),
             visibility: Visibility::Export,
             ty: payload.clone(),
@@ -64,6 +65,7 @@ pub(super) fn option_variant_type(
         // Keeping the absent option in an inaccessible field makes narrowing
         // and widening evaluate their operand once, including effectful calls.
         vec![ir::RecordField {
+            forward: false,
             name: "<absent option>".into(),
             visibility: Visibility::Private,
             ty: Type::Option(Box::new(payload.clone())),
@@ -73,13 +75,15 @@ pub(super) fn option_variant_type(
         ir::RecordDefinition {
             module: usize::MAX,
             name: path.join("::"),
+            invariants: Vec::new(),
+            prefix: None,
             private_layout: crate::layout::record(&fields, 1),
             c_layout: None,
             minimum_align: None,
             unit_enum: false,
             enum_payloads: None,
             enum_variant: Some((OPTION_PARENT.into(), usize::from(present))),
-            enum_args: vec![payload],
+            type_args: vec![payload],
             tuple: false,
             scheduled_task: false,
             cost: record_cost(&fields[0].ty),

@@ -1,0 +1,21 @@
+trait Read {type Item;pub fn read(&self)->Item;}
+struct Boxed<T>{value:T}
+impl<T> Read for Boxed<T>{type Item=T;fn read(&self)->T{self.value}}
+struct Wrapper<T>{payload:T,tag:u8}
+struct Direct{payload:Boxed<i32>}
+enum Message<A,B>{One(A),Two{item:B,tag:u8}}
+fn collect<T:Read>(b:&T)->T::Item{b.read()}
+fn wrapped()->Wrapper<Boxed<u16>> {Wrapper{payload:Boxed{value:42},tag:7}}
+fn message(first:bool)->Message<Boxed<u32>,Boxed<u64>> {
+    if first {Message::One(Boxed{value:1234})} else {Message::Two{item:Boxed{value:987654321},tag:9}}
+}
+fn evaluate(m:Message<Boxed<u32>,Boxed<u64>>)->bool {
+    match m {Message::One(data)=>collect(&data)==1234,Message::Two{item:data,tag}=>collect(&data)==987654321 && tag==9}
+}
+fn main()->i32 {
+    let Wrapper{payload:local,tag}=wrapped();
+    let a=collect(&local);
+    let holder=Direct{payload:Boxed{value:17}};
+    let b=collect(&holder.payload);
+    if a==42 && b==17 && tag==7 && evaluate(message(true)) && evaluate(message(false)){0}else{1}
+}

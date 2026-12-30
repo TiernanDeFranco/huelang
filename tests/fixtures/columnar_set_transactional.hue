@@ -1,0 +1,20 @@
+use std::collections::{MapKey,Set,SetChange,SetRemoved};
+struct Key{id:u64}
+impl MapKey for Key{fn hash(&self)->u64{18446744073709551615}fn equal(&self,other:&Key)->bool{self.id==other.id}}
+fn key(i:u64)->Key{Key{id:i}}
+@fn main()->i32{
+ let m=Set::<Key>::new();if !m.is_empty(){return 1;}
+ let SetChange{set:m,ok}=m.try_insert@(key(1));
+ if !ok{if !m.is_empty()||m.contains(key(1)){return 2;}return 0;}
+ let SetChange{set:m,ok}=m.try_insert@(key(2));if !ok{return 3;}
+ let SetChange{set:m,ok}=m.try_insert@(key(3));if !ok{return 4;}
+ let SetChange{set:m,ok}=m.try_insert@(key(4));if !ok{return 5;}
+ let SetChange{set:m,ok}=m.try_insert@(key(3));if !ok||m.len()!=4{return 6;}
+ let SetChange{set:m,ok}=m.try_insert@(key(5));
+ if !m.contains(key(1))||!m.contains(key(2))||!m.contains(key(3))||!m.contains(key(4)){return 7;}
+ if !ok{if m.len()!=4||m.capacity()!=4||m.contains(key(5)){return 8;}return 0;}
+ if m.len()!=5||m.capacity()!=8{return 9;}
+ let SetRemoved{set:m,removed}=m.remove(key(1));if !removed||m.contains(key(1))||!m.contains(key(5)){return 10;}
+ let SetChange{set:m,ok}=m.try_insert@(key(6));if !ok||m.len()!=5||!m.contains(key(6)){return 11;}
+ 0
+}

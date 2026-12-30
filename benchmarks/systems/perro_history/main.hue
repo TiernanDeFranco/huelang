@@ -1,0 +1,22 @@
+use C "history.c";
+#[abi(C)]
+struct Vec3 {x:f32,y:f32,z:f32}
+#[abi(C)]
+struct Frame {position:[Vec3;8192],previous:[Vec3;8192]}
+// Synthetic node position history update and previous-position capture for a frame.
+fn advance(position:&mut [Vec3],previous:&mut [Vec3])
+ req:[position.len()==previous.len(),Disjoint(position,position.len(),previous,previous.len())] {
+ for i in 0..position.len() {
+  let old=position[i];
+  position[i]=Vec3{x:old.x+0.125,y:old.y,z:old.z};
+  previous[i]=old;
+ }
+}
+trusted ffi export fn hue_history(p:^mut Frame,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192] {
+ let f=p.as_mut();
+ advance((*f).position[0..count],(*f).previous[0..count]);
+}
+trusted ffi fn run_history()->i32 effects:[];
+fn main()->i32{run_history()}
+
+

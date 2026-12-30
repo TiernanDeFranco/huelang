@@ -26,7 +26,7 @@ Put `//! ` comments at the start of an external module file. Use an adjacent blo
 /// fn example() {
 ///     let values = [3, 5, 8];
 ///     let answer = get_i32(&values, 1);
-///     #assert[answer == 5];
+///     #[assert(answer == 5)];
 /// }
 /// ```
 pub fn read(items: &[i32], i: usize) -> i32
@@ -38,7 +38,7 @@ pub fn read(items: &[i32], i: usize) -> i32
 
 The example fence opts in to checking with `--test`. Put a complete standalone Hue source file in each fence. The checker isolates it from other examples and loads std normally. An unmarked `hue` fence illustrates usage without running a check. Documentation prose supplies no proof facts.
 
-The example check runs the frontend only. Proof obligations such as `#assert[condition];` must pass, and the documentation command returns a failure exit code if an example fails. If `--assume-allocation-success` is requested and used, the example is labeled conditional. Example reports include the original documentation location and diagnostics relative to the example body.
+The example check runs the frontend only. Proof obligations such as `#[assert(condition)];` must pass, and the documentation command returns a failure exit code if an example fails. If `--assume-allocation-success` is requested and used, the example is labeled conditional. Example reports include the original documentation location and diagnostics relative to the example body.
 
 Use a `hue,check,assume-allocation-success` fence to opt one hosted example into the explicit heap premise. Its result is `CONDITIONAL` if it reaches allocation. Other examples continue to use the command's verification settings.
 

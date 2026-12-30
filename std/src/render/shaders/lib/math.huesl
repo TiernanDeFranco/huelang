@@ -1,0 +1,10 @@
+pub const fn saturate(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
+pub const fn remap(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
+    return c + (x - a) * (d - c) / (b - a);
+}
+pub const fn radians_from_degrees(x: f32) -> f32 { return x * 0.017453292519943295; }
+pub fn rotate2(p: vec2f, angle: f32) -> vec2f {
+    let c = cos(angle);
+    let s = sin(angle);
+    return mat2x2f(c, s, -s, c) * p;
+}

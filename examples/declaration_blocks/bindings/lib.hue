@@ -1,0 +1,7 @@
+use std::syntax::*;
+pub macro fn StateRecord(item: StructSyntax) -> DeclListSyntax {
+    std::syntax::concat_declarations(std::syntax::default_constructor(item), std::syntax::c_repr_record(item))
+}
+pub macro fn State(block: DeclListSyntax) -> DeclListSyntax {
+    std::syntax::annotate_record(block.single_struct(), pkg::lib::StateRecord)
+}

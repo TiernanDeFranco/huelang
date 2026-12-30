@@ -1,0 +1,158 @@
+//! Growable typed set with dense key column and hash index. No dummy value allocation.
+use std::collections::key::MapKey;
+use std::collections::dense_index::{DenseIndex,Probe};
+use std::clone::copy_slice;
+pub struct Set<K>{keys:@[K],buckets:@[usize],len:usize}
+pub struct SetChange<K>{pub set:Set<K>,pub ok:bool}
+pub struct SetRemoved<K>{pub set:Set<K>,pub removed:bool}
+impl<K> Set<K>{
+ fn rebuild_batch(mut self,first:usize,count:usize)->SetChange<K>{
+   if first>1048576||count>8{return SetChange{set:self,ok:false};}
+   for i in 0..8{
+      if i>=count{break;}
+      let at=first+i;if at>=self.keys.len(){return SetChange{set:self,ok:false};}
+      let key=self.keys[at];let hash=(&key).hash();
+      if !DenseIndex::<K>::insert_slot(&mut self.buckets,hash,at){return SetChange{set:self,ok:false};}
+   }
+   SetChange{set:self,ok:true}
+ }
+ fn rebuild_group0(mut self,first:usize,count:usize)->SetChange<K>{
+   if first>1048576||count>64{return SetChange{set:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return SetChange{set:self,ok:true};}if offset>count{return SetChange{set:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>8{8}else{remaining};
+      if step>count-offset{return SetChange{set:self,ok:false};}
+      let SetChange{set:next,ok}=self.rebuild_batch(first+offset,step);self=next;
+      if !ok{return SetChange{set:self,ok:false};}
+      offset+=step;
+   }
+   SetChange{set:self,ok:offset==count}
+ }
+ fn rebuild_group1(mut self,first:usize,count:usize)->SetChange<K>{
+   if first>1048576||count>512{return SetChange{set:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return SetChange{set:self,ok:true};}if offset>count{return SetChange{set:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>64{64}else{remaining};
+      if step>count-offset{return SetChange{set:self,ok:false};}
+      let SetChange{set:next,ok}=self.rebuild_group0(first+offset,step);self=next;
+      if !ok{return SetChange{set:self,ok:false};}
+      offset+=step;
+   }
+   SetChange{set:self,ok:offset==count}
+ }
+ fn rebuild_group2(mut self,first:usize,count:usize)->SetChange<K>{
+   if first>1048576||count>4096{return SetChange{set:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return SetChange{set:self,ok:true};}if offset>count{return SetChange{set:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>512{512}else{remaining};
+      if step>count-offset{return SetChange{set:self,ok:false};}
+      let SetChange{set:next,ok}=self.rebuild_group1(first+offset,step);self=next;
+      if !ok{return SetChange{set:self,ok:false};}
+      offset+=step;
+   }
+   SetChange{set:self,ok:offset==count}
+ }
+ fn rebuild_group3(mut self,first:usize,count:usize)->SetChange<K>{
+   if first>1048576||count>32768{return SetChange{set:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return SetChange{set:self,ok:true};}if offset>count{return SetChange{set:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>4096{4096}else{remaining};
+      if step>count-offset{return SetChange{set:self,ok:false};}
+      let SetChange{set:next,ok}=self.rebuild_group2(first+offset,step);self=next;
+      if !ok{return SetChange{set:self,ok:false};}
+      offset+=step;
+   }
+   SetChange{set:self,ok:offset==count}
+ }
+ fn rebuild_group4(mut self,first:usize,count:usize)->SetChange<K>{
+   if first>1048576||count>262144{return SetChange{set:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return SetChange{set:self,ok:true};}if offset>count{return SetChange{set:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>32768{32768}else{remaining};
+      if step>count-offset{return SetChange{set:self,ok:false};}
+      let SetChange{set:next,ok}=self.rebuild_group3(first+offset,step);self=next;
+      if !ok{return SetChange{set:self,ok:false};}
+      offset+=step;
+   }
+   SetChange{set:self,ok:offset==count}
+ }
+ fn rebuild_group5(mut self,first:usize,count:usize)->SetChange<K>{
+   if first>1048576||count>2097152{return SetChange{set:self,ok:false};}
+   let mut offset:usize=0;
+   for group in 0..8{
+      if offset==count{return SetChange{set:self,ok:true};}if offset>count{return SetChange{set:self,ok:false};}
+      let remaining=count-offset;let step:usize=if remaining>262144{262144}else{remaining};
+      if step>count-offset{return SetChange{set:self,ok:false};}
+      let SetChange{set:next,ok}=self.rebuild_group4(first+offset,step);self=next;
+      if !ok{return SetChange{set:self,ok:false};}
+      offset+=step;
+   }
+   SetChange{set:self,ok:offset==count}
+ }
+ fn rebuild(self)->SetChange<K>{
+ let n=self.len;if n>1048576||n>self.keys.len(){return SetChange{set:self,ok:false};}
+ self.rebuild_group5(0,n)
+ }
+ pub fn new()->Self{Set{keys:@[],buckets:@[],len:0}}
+ pub fn len(&self)->usize{self.len}
+ pub fn capacity(&self)->usize{self.keys.len()}
+ pub fn is_empty(&self)->bool{self.len==0}
+ pub fn contains(&self,key:K)->bool{let p=self.probe(key);p.found<self.len}
+ fn probe(&self,key:K)->Probe{
+   let cap=self.buckets.len();if cap==0||cap>2097152{return Probe{found:2097153,slot:cap,stop:true};}
+   let hash=(&key).hash();let mask=cap-1;
+   let start=if cap.bit_and(mask)==0 {usize(hash.bit_and(u64(mask)))}else{usize(hash%u64(cap))};
+   if start<cap&&start<self.buckets.len(){
+      let entry=self.buckets[start];
+      if entry==0{return Probe{found:2097153,slot:start,stop:true};}
+      if entry!=2097153{
+         let dense=entry-1;
+         if dense<self.keys.len()&&dense<self.len&&(&self.keys[dense]).equal(&key){return Probe{found:dense,slot:start,stop:true};}
+      }
+   }
+   DenseIndex::<K>::probe_from(&self.keys,&self.buckets,self.len,key,cap,start)
+ }
+ pub fn keys(&self)->&[K]{let n=if self.len<=self.keys.len(){self.len}else{self.keys.len()};self.keys[0..n]}
+ pub fn remove(mut self,key:K)->SetRemoved<K>{
+     let p=self.probe(key);let i=p.found;
+     if i>=self.len||i>=self.keys.len()||p.slot>=self.buckets.len()||self.len==0{return SetRemoved{set:self,removed:false};}
+     let last=self.len-1;if last>=self.keys.len(){return SetRemoved{set:self,removed:false};}
+     if i!=last {
+         let moved_key=self.keys[last];let moved=self.probe(moved_key);
+         if moved.found!=last||moved.slot>=self.buckets.len()||moved.slot==p.slot||i>=1048576{return SetRemoved{set:self,removed:false};}
+         self.keys[i]=moved_key;self.buckets[moved.slot]=i+1;
+     }
+     self.buckets[p.slot]=2097153;self.len=last;SetRemoved{set:self,removed:true}
+ }
+ fn insert_into(mut self,key:K)->SetChange<K>{
+     let p=self.probe(key);let idx=p.found;
+     if idx<self.len{return SetChange{set:self,ok:true};}
+     let i=self.len;if i>=self.keys.len()||i>=1048576||p.slot>=self.buckets.len(){return SetChange{set:self,ok:false};}
+     self.keys[i]=key;self.buckets[p.slot]=i+1;self.len=i+1;SetChange{set:self,ok:true}
+ }
+ @fn reserve(self,cap:usize,key:K)->SetChange<K>{
+    if cap==0||cap>1048576||cap<self.len{return SetChange{set:self,ok:false};}
+    if cap<=self.keys.len(){return SetChange{set:self,ok:true};}
+    let keys=try_filled_array@(cap,key);if keys==None{return SetChange{set:self,ok:false};}
+    let bins=try_filled_array@(cap*2,usize(0));if bins==None{return SetChange{set:self,ok:false};}
+    let mut new_keys=keys.inner();let new_bins=bins.inner();
+    let len=self.len;if len>self.keys.len()||len>new_keys.len(){return SetChange{set:self,ok:false};}
+    copy_slice(self.keys[0..len],new_keys[0..len]);
+    let replacement=Set{keys:new_keys,buckets:new_bins,len:len};
+    let SetChange{set:replacement,ok}=replacement.rebuild();if !ok{return SetChange{set:self,ok:false};}
+    SetChange{set:replacement,ok:true}
+ }
+ pub @fn try_insert(self,key:K)->SetChange<K>{
+    if self.len<self.keys.len(){return self.insert_into(key);}
+    let existing=self.probe(key);if existing.found<self.len{return self.insert_into(key);}
+    let cap=self.keys.len();if cap>=1048576{return SetChange{set:self,ok:false};}
+    let wanted:usize=if cap==0 {4}else{cap*2};if wanted>1048576{return SetChange{set:self,ok:false};}
+    let r=self.reserve@(wanted,key);let SetChange{set:next,ok}=r;if !ok{return SetChange{set:next,ok:false};}
+    next.insert_into(key)
+ }
+}

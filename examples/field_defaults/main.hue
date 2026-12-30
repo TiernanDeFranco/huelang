@@ -1,0 +1,21 @@
+use std::syntax::Defaults;
+
+#[Defaults]
+struct Counter {
+    #[default(5)]
+    points: i32,
+    #[default(2 + 7)]
+    bonus: i32,
+    hidden: i32,
+    ready: bool,
+    speed: f32,
+    #[default([1, 2])]
+    weights: [i32; 2],
+}
+
+fn main() -> i32 {
+    let c = default_Counter();
+    if c.points == 5 && c.bonus == 9 && c.hidden == 0 && !c.ready
+        && c.speed == 0.0 && c.weights[0] == 1 && c.weights[1] == 2 { 0 }
+    else { 1 }
+}

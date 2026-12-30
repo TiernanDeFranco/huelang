@@ -9,7 +9,7 @@ macro fn script(item: StructSyntax) -> DeclListSyntax {
     };
 }
 
-#script[]
+#[script]
 struct Player {
     health: i32,
 }

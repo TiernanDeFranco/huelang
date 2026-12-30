@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fmt::Write,
-    io::{self, Read},
+    io::{self, Read, Write as IoWrite},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -39,7 +39,7 @@ pub struct Binding {
 #[serde(rename_all = "snake_case")]
 pub enum BindingKind {
     Record,
-    OpaqueRecord { tag: String },
+    OpaqueRecord { tag: String, is_union: bool },
     Function,
     TypeAlias,
     Constant { value: i128, ty: String },
@@ -55,17 +55,71 @@ pub struct Unsupported {
     pub message: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeaderOptions {
+    /// Explicit reviewed clauses for generated prototypes, keyed by C symbol.
+    pub contracts: std::collections::BTreeMap<String, String>,
     pub include_dirs: Vec<PathBuf>,
     pub defines: Vec<OsString>,
     pub release: bool,
     pub clang: Option<PathBuf>,
+    /// Settings for a vendor-selected C parser.  A custom parser is always
+    /// explicit so a host Clang or the bundled Windows tools cannot silently
+    /// parse a header with a different target ABI.
+    pub external: Option<ExternalParser>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MacroDefinition {
+    name: String,
+    line: usize,
+    value: Option<(i128, String)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExternalParser {
+    /// Clang target triple supplied by the vendor toolchain definition.
+    pub triple: String,
+    /// Optional SDK/sysroot root.  This path remains a local build setting.
+    pub sysroot: Option<PathBuf>,
+    /// Additional vendor compiler flags.  Language and target selection flags
+    /// are rejected below because Hue owns those parts of the ABI contract.
+    pub flags: Vec<String>,
+}
+
+impl ExternalParser {
+    fn validate(&self) -> Result<(), String> {
+        if self.triple.trim().is_empty() {
+            return Err("external C header parser requires a non-empty target triple".into());
+        }
+        for flag in &self.flags {
+            let normalized = flag.to_ascii_lowercase();
+            if normalized == "-x"
+                || normalized.starts_with("-x=")
+                || normalized == "--target"
+                || normalized.starts_with("--target=")
+                || normalized == "-target"
+                || normalized.starts_with("-target=")
+                || normalized == "--sysroot"
+                || normalized.starts_with("--sysroot=")
+                || normalized == "-std"
+                || normalized.starts_with("-std=")
+                || normalized == "--std"
+                || normalized.starts_with("--std=")
+            {
+                return Err(format!(
+                    "external C header parser flag '{flag}' cannot override Hue's C language or target ABI"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn clang_ast(clang: &Path, header: &Path, abi: CAbi) -> Result<Vec<u8>, String> {
     let target = match abi {
         CAbi::Sysv64 => "x86_64-unknown-linux-gnu",
+        CAbi::Aapcs64 => "aarch64-unknown-linux-gnu",
         CAbi::Win64 => "x86_64-pc-windows-msvc",
     };
     read_ast(
@@ -79,16 +133,15 @@ pub fn clang_ast(clang: &Path, header: &Path, abi: CAbi) -> Result<Vec<u8>, Stri
 
 #[cfg(windows)]
 pub fn bundled_ast(header: &Path, abi: CAbi) -> Result<Vec<u8>, String> {
-    read_bundled_ast(header, abi, &HeaderOptions::default(), None)
+    let (cmd, target) = bundled_parser(abi, None)?;
+    read_ast(cmd, header, target, &HeaderOptions::default(), false)
 }
 
 #[cfg(windows)]
-fn read_bundled_ast(
-    header: &Path,
+fn bundled_parser(
     abi: CAbi,
-    options: &HeaderOptions,
     firmware: Option<FirmwareTarget>,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Command, &'static str), String> {
     use crate::installation::{WINDOWS_C_TARGET, bundled_native_tools, configure_native_tool};
 
     let tools = bundled_native_tools()?;
@@ -117,8 +170,9 @@ fn read_bundled_ast(
             WINDOWS_C_TARGET
         }
         (None, CAbi::Sysv64) => "x86_64-unknown-linux-gnu",
+        (None, CAbi::Aapcs64) => "aarch64-unknown-linux-gnu",
     };
-    read_ast(command, header, target, options, firmware.is_some())
+    Ok((command, target))
 }
 
 pub fn imported_ast(header: &Path, abi: CAbi, options: &HeaderOptions) -> Result<Vec<u8>, String> {
@@ -131,27 +185,39 @@ pub(crate) fn imported_ast_for_target(
     options: &HeaderOptions,
     firmware: Option<FirmwareTarget>,
 ) -> Result<Vec<u8>, String> {
+    let (cmd, target) = parser_command(options, abi, firmware)?;
+    read_ast(cmd, header, target, options, firmware.is_some())
+}
+
+fn parser_command(
+    options: &HeaderOptions,
+    abi: CAbi,
+    firmware: Option<FirmwareTarget>,
+) -> Result<(Command, &str), String> {
+    if let Some(external) = &options.external {
+        external.validate()?;
+        let clang = options
+            .clang
+            .as_deref()
+            .ok_or("external header imports require [toolchain].header_clang and header_target")?;
+        return Ok((Command::new(clang), &external.triple));
+    }
     #[cfg(windows)]
     if crate::installation::portable_root().is_some()
         || firmware.is_some()
             && options.clang.is_none()
             && crate::installation::bundled_native_tools().is_ok()
     {
-        return read_bundled_ast(header, abi, options, firmware);
+        return bundled_parser(abi, firmware);
     }
     let clang = options.clang.as_deref().unwrap_or(Path::new("clang"));
     let target = match (firmware, abi) {
         (Some(firmware), _) => firmware.clang_triple(),
         (None, CAbi::Sysv64) => "x86_64-unknown-linux-gnu",
+        (None, CAbi::Aapcs64) => "aarch64-unknown-linux-gnu",
         (None, CAbi::Win64) => "x86_64-w64-windows-gnu",
     };
-    read_ast(
-        Command::new(clang),
-        header,
-        target,
-        options,
-        firmware.is_some(),
-    )
+    Ok((Command::new(clang), target))
 }
 
 fn read_ast(
@@ -162,6 +228,27 @@ fn read_ast(
     freestanding: bool,
 ) -> Result<Vec<u8>, String> {
     let header = header.canonicalize().map_err(|error| error.to_string())?;
+    configure_parser_command(&mut command, target, options, freestanding);
+    command
+        .args(["-fsyntax-only", "-Xclang", "-ast-dump=json", "--"])
+        .arg(c_path(&header));
+    capture_ast(&mut command, None)
+}
+
+fn configure_parser_command(
+    command: &mut Command,
+    target: &str,
+    options: &HeaderOptions,
+    freestanding: bool,
+) {
+    if let Some(external) = &options.external {
+        if let Some(sysroot) = &external.sysroot {
+            command.arg(format!("--sysroot={}", c_path(sysroot).display()));
+        }
+        for flag in &external.flags {
+            command.arg(flag);
+        }
+    }
     for directory in &options.include_dirs {
         command.arg("-I").arg(c_path(directory));
     }
@@ -178,27 +265,23 @@ fn read_ast(
     if freestanding {
         command.args(["-ffreestanding", "-mno-red-zone"]);
     }
-    command
-        .args([
-            "-x",
-            "c",
-            "-std=c11",
-            "-target",
-            target,
-            "-fsigned-char",
-            "-fno-color-diagnostics",
-            "-fsyntax-only",
-            "-Xclang",
-            "-ast-dump=json",
-            "--",
-        ])
-        .arg(c_path(&header));
-    capture_ast(&mut command)
+    command.args([
+        "-x",
+        "c",
+        "-std=c11",
+        "-target",
+        target,
+        "-fsigned-char",
+        "-fno-color-diagnostics",
+    ]);
 }
 
-fn capture_ast(command: &mut Command) -> Result<Vec<u8>, String> {
+fn capture_ast(command: &mut Command, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     const AST_LIMIT: u64 = 32 * 1024 * 1024;
     const DIAGNOSTIC_LIMIT: u64 = 128 * 1024;
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -206,7 +289,15 @@ fn capture_ast(command: &mut Command) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("could not launch the C header parser: {error}"))?;
     let stdout = child.stdout.take().expect("configured Clang stdout pipe");
     let mut stderr = child.stderr.take().expect("configured Clang stderr pipe");
+    let stdin = child.stdin.take();
     thread::scope(|scope| {
+        // Clang can fill its diagnostic pipe while reading a long probe.
+        let writer = scope.spawn(move || {
+            if let (Some(mut pipe), Some(bytes)) = (stdin, input) {
+                pipe.write_all(bytes)?;
+            }
+            Ok::<_, io::Error>(())
+        });
         let read_diagnostics = scope.spawn(move || -> io::Result<Vec<u8>> {
             let mut bytes = Vec::new();
             stderr
@@ -230,6 +321,10 @@ fn capture_ast(command: &mut Command) -> Result<Vec<u8>, String> {
         }
         read.map_err(|error| format!("could not read the C header AST: {error}"))?;
         if status.success() {
+            writer
+                .join()
+                .expect("Clang input writer")
+                .map_err(|e| format!("could not write C probe: {e}"))?;
             Ok(bytes)
         } else {
             let diagnostics = read_diagnostics
@@ -257,8 +352,181 @@ fn c_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+fn preprocess_macros(
+    header: &Path,
+    abi: CAbi,
+    options: &HeaderOptions,
+) -> Result<Vec<MacroDefinition>, String> {
+    let canonical_path = header.canonicalize().map_err(|error| error.to_string())?;
+    let (mut command, target) = parser_command(options, abi, None)?;
+    configure_parser_command(&mut command, target, options, false);
+    command
+        .args(["-E", "-dD", "--"])
+        .arg(c_path(&canonical_path));
+    let bytes = capture_ast(&mut command, None)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| format!("C preprocessor output was not UTF-8: {e}"))?;
+    // Clang has already joined continuations, selected conditional branches,
+    // and removed comments. Honor line markers, redefinitions and #undefs.
+    let mut local = false;
+    let mut source_line = 1usize;
+    let mut active = BTreeMap::new();
+    let canonical = c_path(&canonical_path);
+    for line in text.lines() {
+        if let Some(marker) = line.strip_prefix("# ")
+            && let Some((number, tail)) = marker.split_once(" \"")
+            && let Ok(number) = number.parse()
+            && let Some((file, _)) = tail.split_once('"')
+        {
+            source_line = number;
+            let file = file.replace("\\\\", "\\");
+            local = Path::new(&file) == canonical;
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("#undef ") {
+            active.remove(name.trim());
+        } else if let Some((name, replacement)) = parse_object_macro(line) {
+            active.remove(&name);
+            if local && checked_name(&name).is_ok() && integral_macro_text(&replacement) {
+                active.insert(name, source_line);
+            }
+        }
+        source_line += 1;
+    }
+    let mut result: Vec<_> = active
+        .into_iter()
+        .map(|(name, line)| MacroDefinition {
+            name,
+            line,
+            value: None,
+        })
+        .collect();
+    if !result.is_empty() {
+        probe_macro_values(&canonical_path, abi, options, &mut result)?;
+    }
+    Ok(result)
+}
+
+fn parse_object_macro(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix("#define")?;
+    let rest = rest.strip_prefix(' ').or_else(|| rest.strip_prefix('\t'))?;
+    let mut end = 0;
+    for (index, byte) in rest.bytes().enumerate() {
+        if !(byte == b'_' || byte.is_ascii_alphanumeric()) {
+            end = index;
+            break;
+        }
+    }
+    if end == 0 {
+        end = rest.len();
+    }
+    let name = &rest[..end];
+    if name.is_empty() || rest.as_bytes().get(end) == Some(&b'(') {
+        return None;
+    }
+    Some((name.to_owned(), rest[end..].trim().to_owned()))
+}
+
+fn integral_macro_text(text: &str) -> bool {
+    // Only integer tokens and operators. Never evaluate arbitrary replacement
+    // code, identifiers (including time-dependent builtins), or C function calls.
+    text.bytes().any(|c| c.is_ascii_digit())
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() || b"xXuUlL \t()+-*/%~&|^!<>=?:".contains(&c))
+        && !text.contains("++")
+        && !text.contains("--")
+}
+
+fn probe_macro_values(
+    header: &Path,
+    abi: CAbi,
+    options: &HeaderOptions,
+    macros: &mut [MacroDefinition],
+) -> Result<(), String> {
+    let (mut command, target) = parser_command(options, abi, None)?;
+    configure_parser_command(&mut command, target, options, false);
+    command
+        .args([
+            "-fsyntax-only",
+            "-Xclang",
+            "-ast-dump=json",
+            "-Wno-pragma-once-outside-header",
+            "-Wno-fixed-enum-extension",
+            "-Werror=integer-overflow",
+            "-include",
+        ])
+        .arg(c_path(header))
+        .args(["--", "-"]);
+    let mut source = String::new();
+    for (index, definition) in macros.iter().enumerate() {
+        // Clang's fixed-underlying-type extension forces evaluation using
+        // the expression's precise type, including C promotions and wrapping.
+        writeln!(
+            source,
+            "enum : __typeof__(({0})) {{ __hue_macro_{index} = ({0}) }};",
+            definition.name
+        )
+        .unwrap();
+    }
+    let bytes = capture_ast(&mut command, Some(source.as_bytes())).map_err(|e| {
+        format!("cannot evaluate C integer macros; use a smaller wrapper header: {e}")
+    })?;
+    let ast: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("invalid C macro constant AST: {e}"))?;
+    for decl in children(&ast).filter(|n| n["kind"] == "EnumDecl") {
+        let Some(node) = children(decl).next() else {
+            continue;
+        };
+        if let Some(index) = node["name"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("__hue_macro_"))
+            .and_then(|s| s.parse::<usize>().ok())
+            && let Some(definition) = macros.get_mut(index)
+            && let Some(value) = constant_integer(node)
+            && let Ok(ty) = qualified_type(node)
+        {
+            definition.value = Some((value, ty.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+fn collect_macros(
+    macros: &[MacroDefinition],
+    types: &Types<'_>,
+    provenance: &Provenance<'_>,
+    generated: &mut Generated,
+    names: &mut BTreeMap<String, usize>,
+) {
+    for definition in macros {
+        let Some((value, c_type)) = definition.value.as_ref() else {
+            continue;
+        };
+        let Ok(value) = types.integer(*value, c_type) else {
+            continue;
+        };
+        let Ok(ty) = types.map(c_type, false, 0) else {
+            continue;
+        };
+        insert(
+            generated,
+            names,
+            Binding {
+                name: definition.name.clone(),
+                source: value.to_string(),
+                path: provenance.path.into(),
+                line: definition.line,
+                column: 1,
+                kind: BindingKind::Constant { value, ty },
+            },
+            true,
+        );
+    }
+}
+
 pub fn generate(input: &[u8], header: &Path, text: &str, abi: CAbi) -> Result<Generated, String> {
-    collect(input, header, text, abi, true)
+    collect(input, header, text, abi, true, &[])
 }
 
 pub fn generate_import(
@@ -267,7 +535,28 @@ pub fn generate_import(
     text: &str,
     abi: CAbi,
 ) -> Result<Generated, String> {
-    collect(input, header, text, abi, false)
+    collect(input, header, text, abi, false, &[])
+}
+
+/// Generate bindings and import integral object-like macros from the selected
+/// C parser. Macro extraction is intentionally opt-in through this API so the
+/// existing AST-only bindgen path stays deterministic for saved AST files.
+pub fn generate_import_with_options(
+    input: &[u8],
+    header: &Path,
+    text: &str,
+    abi: CAbi,
+    options: &HeaderOptions,
+) -> Result<Generated, String> {
+    if !text.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix('#')
+            .is_some_and(|s| s.trim_start().starts_with("define"))
+    }) {
+        return generate_import(input, header, text, abi);
+    }
+    let macros = preprocess_macros(header, abi, options)?;
+    collect(input, header, text, abi, false, &macros)
 }
 
 fn collect(
@@ -276,6 +565,7 @@ fn collect(
     text: &str,
     abi: CAbi,
     std_names: bool,
+    macros: &[MacroDefinition],
 ) -> Result<Generated, String> {
     let ast: Value =
         serde_json::from_slice(input).map_err(|error| format!("invalid Clang AST: {error}"))?;
@@ -285,7 +575,7 @@ fn collect(
     let path = header.display().to_string();
     let provenance = Provenance { path: &path, text };
     let mut generated = Generated {
-        source: format!("#c_abi[{}]\n\n", abi.name()),
+        source: format!("#[c_abi({})]\n\n", abi.name()),
         diagnostics: Vec::new(),
         declarations: Vec::new(),
     };
@@ -306,7 +596,7 @@ fn collect(
         .collect();
     let opaque = declarations
         .iter()
-        .filter(|decl| named_struct(decl) && !complete_struct(decl))
+        .filter(|decl| named_record(decl) && !complete_struct(decl))
         .filter_map(|decl| decl["name"].as_str())
         .filter(|name| !complete.contains(name) && checked_type_name(name).is_ok())
         .collect();
@@ -403,6 +693,7 @@ fn collect(
         )
         .unwrap();
     }
+    collect_macros(macros, &types, &provenance, &mut generated, &mut names);
     Ok(generated)
 }
 
@@ -543,6 +834,14 @@ fn named_struct(decl: &Value) -> bool {
     decl["kind"] == "RecordDecl" && decl["tagUsed"] == "struct" && decl["name"].is_string()
 }
 
+fn named_union(decl: &Value) -> bool {
+    decl["kind"] == "RecordDecl" && decl["tagUsed"] == "union" && decl["name"].is_string()
+}
+
+fn named_record(decl: &Value) -> bool {
+    named_struct(decl) || named_union(decl)
+}
+
 fn function_parts(signature: &str) -> Result<(&str, &str), String> {
     let malformed = || "unsupported C function declarator".to_owned();
     let (result, parameters) = signature
@@ -565,7 +864,7 @@ fn function_parts(signature: &str) -> Result<(&str, &str), String> {
 
 fn record(decl: &Value, types: &Types<'_>) -> Result<String, String> {
     let name = checked_type_name(decl["name"].as_str().unwrap_or(""))?;
-    let mut code = format!("#abi[C]\npub struct {name} {{\n");
+    let mut code = format!("#[abi(C)]\npub struct {name} {{\n");
     let mut fields = 0;
     for member in children(decl) {
         if member["kind"] != "FieldDecl" || member["isBitfield"] == true {
@@ -606,7 +905,23 @@ fn render(decl: &Value, types: &Types<'_>) -> Result<Option<(BindingKind, String
                 return Ok(None);
             }
             let tag = checked_type_name(name)?.to_owned();
-            (BindingKind::OpaqueRecord { tag }, format!("struct {name}"))
+            (
+                BindingKind::OpaqueRecord {
+                    tag,
+                    is_union: false,
+                },
+                format!("struct {name}"),
+            )
+        }
+        "RecordDecl" if named_union(decl) => {
+            let tag = checked_type_name(name)?.to_owned();
+            (
+                BindingKind::OpaqueRecord {
+                    tag,
+                    is_union: true,
+                },
+                format!("union {name}"),
+            )
         }
         "FunctionDecl" => {
             let name = checked_name(name)?;
@@ -758,6 +1073,9 @@ fn pooled_integer(value: &Value) -> Option<i128> {
 fn literal_integer(value: &Value, types: &Types<'_>) -> Option<i128> {
     let integer = match value["kind"].as_str()? {
         "IntegerLiteral" => pooled_integer(value),
+        "ConstantExpr" => {
+            pooled_integer(value).or_else(|| literal_integer(children(value).next()?, types))
+        }
         "ImplicitCastExpr" | "ParenExpr" => literal_integer(children(value).next()?, types),
         "UnaryOperator" if value["opcode"] == "-" => {
             literal_integer(children(value).next()?, types)?.checked_neg()
@@ -862,7 +1180,7 @@ impl Types<'_> {
             "void" => result,
             "signed char" | "unsigned char" | "short" | "unsigned short" | "int"
             | "unsigned int" | "float" | "double" => true,
-            "long" | "unsigned long" => self.abi == CAbi::Sysv64,
+            "long" | "unsigned long" => self.abi != CAbi::Win64,
             "long long" | "unsigned long long" => self.abi == CAbi::Win64,
             _ => false,
         };
@@ -942,6 +1260,17 @@ impl Types<'_> {
                 ))
             };
         }
+        if let Some(name) = ty.strip_prefix("union ") {
+            return if self.opaque.contains(name) {
+                if !allow_opaque {
+                    return Err(format!("incomplete C union '{name}' needs a pointer"));
+                }
+                self.uses_opaque.set(true);
+                Ok(name.into())
+            } else {
+                Err(format!("C union '{name}' needs an opaque pointer binding"))
+            };
+        }
         if let Some(name) = ty.strip_prefix("enum ") {
             let underlying = self.enums.get(name).ok_or_else(|| {
                 format!("C enum '{name}' needs an explicitly resolved underlying ABI type")
@@ -1015,6 +1344,91 @@ impl Types<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn external_parser_requires_a_target_and_keeps_c_abi_owned_by_hue() {
+        let empty = ExternalParser::default();
+        assert!(empty.validate().unwrap_err().contains("target triple"));
+
+        for flag in ["-x", "--target=x86_64-pc-windows-msvc", "-std=gnu++17"] {
+            let parser = ExternalParser {
+                triple: "x86_64-pc-windows-msvc".into(),
+                sysroot: None,
+                flags: vec![flag.into()],
+            };
+            let error = parser.validate().unwrap_err();
+            assert!(error.contains(flag), "{error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires clang on PATH or HUE_TEST_EXTERNAL_CLANG"]
+    fn external_header_imports_integral_object_macros_through_clang() {
+        let root = std::env::temp_dir().join(format!(
+            "hue-bindgen-macro-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let header = root.join("macro.h");
+        let text = "#define HUE_NUMBER (1u << 4)\n#define HUE_UNSIGNED (~0u >> 1)\n#define HUE_GONE 42\n#undef HUE_GONE\n#define HUE_TEXT \"skip\"\nint hue_macro(void);\n";
+        std::fs::write(&header, text).unwrap();
+        let clang = PathBuf::from(
+            std::env::var_os("HUE_TEST_EXTERNAL_CLANG").unwrap_or_else(|| "clang".into()),
+        );
+        let options = HeaderOptions {
+            clang: Some(clang),
+            ..HeaderOptions::default()
+        };
+        let ast = imported_ast_for_target(&header, CAbi::Win64, &options, None).unwrap();
+        let generated =
+            generate_import_with_options(&ast, &header, text, CAbi::Win64, &options).unwrap();
+        assert!(
+            generated
+                .declarations
+                .iter()
+                .any(|binding| binding.name == "HUE_NUMBER" && binding.source == "16")
+        );
+        assert!(
+            !generated
+                .declarations
+                .iter()
+                .any(|binding| matches!(binding.name.as_str(), "HUE_TEXT" | "HUE_GONE"))
+        );
+        assert!(
+            generated
+                .declarations
+                .iter()
+                .any(|binding| binding.name == "HUE_UNSIGNED"
+                    && binding.source == "2147483647"
+                    && binding.line == 2)
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn complete_c_unions_are_opaque_and_pointer_only() {
+        let loc = json!({"offset": 0, "line": 1, "col": 1});
+        let declarations = [
+            json!({"kind":"RecordDecl", "loc":loc, "name":"Payload", "tagUsed":"union", "completeDefinition":true,
+                "inner":[{"kind":"FieldDecl", "name":"value", "type":{"qualType":"int"}}]}),
+            json!({"kind":"FunctionDecl", "loc":loc, "name":"read_payload", "type":{"qualType":"int (union Payload *)"},
+                "inner":[{"kind":"ParmVarDecl", "type":{"qualType":"union Payload *"}}]}),
+        ];
+        let output = import(&declarations, CAbi::Win64);
+        assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+        assert_eq!(
+            output.declarations[0].kind,
+            BindingKind::OpaqueRecord {
+                tag: "Payload".into(),
+                is_union: true
+            }
+        );
+        assert!(output.declarations[1].source.contains("^mut Payload"));
+    }
 
     fn import(declarations: &[Value], abi: CAbi) -> Generated {
         let ast = json!({"kind":"TranslationUnitDecl", "inner": declarations});
@@ -1177,7 +1591,8 @@ mod tests {
         assert_eq!(
             output.declarations[0].kind,
             BindingKind::OpaqueRecord {
-                tag: "Image".into()
+                tag: "Image".into(),
+                is_union: false
             }
         );
         assert_eq!(output.declarations[1].source, "Image");

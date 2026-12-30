@@ -37,7 +37,7 @@ fn paired_reads_verify_without_unrolling_runtime_lengths() {
 fn paired_reads_reject_the_missing_fact_at_the_access() {
     for (edited, access) in [
         (
-            SOURCE.replace("    if left.len() != right.len() { return None; }\n", ""),
+            SOURCE.replace("if left.len() != right.len() { return None; }", ""),
             "right[i]",
         ),
         (
@@ -101,7 +101,8 @@ fn paired_reads_have_no_extra_branches_in_cranelift() {
 
 #[test]
 fn writes_require_the_length_guard_and_disjoint_views() {
-    let unmatched = SOURCE.replace("    if dst.len() != src.len() { return false; }\n", "");
+    let unmatched = SOURCE.replace("if dst.len() != src.len() { return false; }", "");
+    assert_ne!(unmatched, SOURCE);
     let check_missing = check(&unmatched);
     assert!(
         check_missing
@@ -161,7 +162,7 @@ fn paired_loops_have_only_source_branches_in_generated_c() {
 
 #[test]
 fn window_diagnostic_reports_only_the_missing_bound() {
-    let edited = SOURCE.replace("    if offset > left.len() { return None; }\n", "");
+    let edited = SOURCE.replace("if offset > left.len() { return None; }", "");
     assert_ne!(edited, SOURCE);
     let result = check(&edited);
     let diagnostic = result

@@ -1,0 +1,11 @@
+//! Portable SIMD values. The compiler owns representation and lowering.
+//! Numeric lane counts are 1 through 64; full native blocks and scalar tails
+//! preserve exact lane values regardless of the machine's vector width.
+//! No foreign vector ABI.
+/// A portable numeric vector. Integer operations use explicit wrapping_add,
+/// wrapping_sub, wrapping_mul, bit_and, bit_or and bit_xor. Floating point
+/// vectors use lane-wise +, -, *, and /.
+pub struct Simd<T; N> {}
+
+/// Comparison mask with the same lane shape as a portable vector.
+pub struct Mask<T; N> {}

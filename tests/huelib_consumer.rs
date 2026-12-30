@@ -190,7 +190,7 @@ fn transitive_binary_closure_is_linked_and_host_boundary_checked() {
     p.run(&["run"], true);
     p.write(
         "main.hue",
-        "#target[freestanding]\nfn main() -> i32 { 0 }\n",
+        "#[target(freestanding)]\nfn main() -> i32 { 0 }\n",
     );
     assert!(p.run(&["check"], false).contains("freestanding"));
     p.write(

@@ -3,7 +3,7 @@
 
     // Checking the tag leaves the allocation owned by maybe.
     if maybe != None {
-        #assert[maybe != None];
+        #[assert(maybe != None)];
         let selected = maybe.inner();
         return *selected;
     }

@@ -10,14 +10,14 @@ fn dispatch(pending: Option<@Job>, cancel: bool) -> Option<@Job> {
     if slot == None { return None; }
     let mut active = slot.inner();
     slot = None; // A moved binding is inaccessible. Make the vacancy observable.
-    #assert[slot == None];
+    #[assert(slot == None)];
     run(&mut *active);
     if cancel {
         // The still-live local active is released on this path.
         return slot;
     }
     slot = active; // Moves into a proven vacant binding, never overwrites.
-    #assert[slot != None];
+    #[assert(slot != None)];
     slot
 }
 

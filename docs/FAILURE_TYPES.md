@@ -35,10 +35,10 @@ hue run examples/failure_types/memory_disjoint_fixed.hue --out memory_disjoint_f
 hue run examples/failure_types/memory_lifetime_fixed.hue --out memory_lifetime_fixed.exe
 ```
 
-Use `#assert_fail[: { ... }]` to discover the failure code. One diagnostic
+Use `#[assert_fail({ ... })]` to discover the failure code. One diagnostic
 inside the block yields `FAILURE_FOUND`; its code is available in
 `tests[].actual_code` in JSON. Zero or multiple diagnostics fail discovery.
-Pin the result with `#assert_fail["HUE-M001": { ... }]` for a stable regression
+Pin the result with `#[assert_fail("HUE-M001", { ... })]` for a stable regression
 and add a `//` comment explaining the violated obligation. The command
 checks these blocks without building or executing the bad code.
 

@@ -4,7 +4,7 @@ trait Shape {
 
 struct Circle { radius: u8 }
 
-#align[16]
+#[align(16)]
 struct Rectangle { width: u8 }
 
 impl Shape for Circle {

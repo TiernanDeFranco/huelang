@@ -9,7 +9,7 @@ fn tick(script: &Script, state: &mut State)
     req: [SameInstance(&(*script).state, state)]
 {
     (*state).ticks = 8;
-    #assert[(*script).state.ticks == 8];
+    #[assert((*script).state.ticks == 8)];
 }
 
 fn dispatch(script: &Script, state: &mut State)

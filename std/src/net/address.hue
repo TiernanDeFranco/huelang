@@ -1,0 +1,279 @@
+//! Numeric ASCII IP addresses. No DNS, allocation, OS calls or implicit scope.
+use std::net::{Ipv4Endpoint,Ipv6Endpoint};
+pub struct Ipv6Address {pub bytes:[u8;16]}
+struct Octet {value:u32,next:usize,valid:bool}
+fn octet(bytes:&[u8],start:usize)->Octet
+    req:[start<=bytes.len()]
+    ens:[result.next<=bytes.len(),result.value<=255]
+{
+    if start>=bytes.len(){return Octet{value:0,next:start,valid:false};}
+    let first=bytes[start];
+    if first<48 || first>57{return Octet{value:0,next:start,valid:false};}
+    let mut value=u32(first-48);
+    let mut i=start+1;
+    let mut count:u32=1;
+    while count<3 && i<bytes.len() {
+        let ch=bytes[i];
+        if ch<48 || ch>57{break;}
+        if first==48{return Octet{value:0,next:i,valid:false};}
+        if value>25{return Octet{value:0,next:i,valid:false};}
+        let next=value*10+u32(ch-48);
+        if next>255{return Octet{value:0,next:i,valid:false};}
+        value=next;
+        i+=1;count+=1;
+    }
+    Octet{value:value,next:i,valid:true}
+}
+/// Strict dotted decimal. Leading zeroes, whitespace, ports and partial
+/// addresses are rejected. Host-order result matches Ipv4Endpoint.address.
+pub fn parse_ipv4(bytes:&[u8])->Option<u32>{
+    if bytes.len()<7 || bytes.len()>15{return None;}
+    let a=octet(bytes,0);
+    if !a.valid || a.next>=bytes.len(){return None;}
+    if bytes[a.next]!=46{return None;}
+    let b=octet(bytes,a.next+1);
+    if !b.valid || b.next>=bytes.len(){return None;}
+    if bytes[b.next]!=46{return None;}
+    let c=octet(bytes,b.next+1);
+    if !c.valid || c.next>=bytes.len(){return None;}
+    if bytes[c.next]!=46{return None;}
+    let d=octet(bytes,c.next+1);
+    if !d.valid || d.next!=bytes.len(){return None;}
+    a.value.shl(24).bit_or(b.value.shl(16)).bit_or(c.value.shl(8)).bit_or(d.value)
+}
+struct Hex {value:u16,next:usize,valid:bool}
+fn hexdigit(ch:u8)->Option<u16> {
+    if ch>=48 && ch<=57{return u16(ch-48);}
+    if ch>=65 && ch<=70{return u16(ch-65)+10;}
+    if ch>=97 && ch<=102{return u16(ch-97)+10;}
+    None
+}
+fn hextet(bytes:&[u8],start:usize)->Hex
+    req:[start<=bytes.len()]
+    ens:[result.next<=bytes.len()]
+{
+    let mut i=start;
+    let mut digits:usize=0;
+    let mut value:u32=0;
+    while digits<4 && i<bytes.len() inv:[value<=65535,digits<=4] {
+        let ch=hexdigit(bytes[i]);
+        if ch==None{break;}
+        if value>4095{return Hex{value:0,next:i,valid:false};}
+        let n=ch.inner();
+        if n>15{return Hex{value:0,next:i,valid:false};}
+        value=value*16+u32(n);
+        i+=1;digits+=1;
+    }
+    Hex{value:u16(value),next:i,valid:digits!=0}
+}
+struct Step {a:u16,b:u16,count:usize,next:usize,valid:bool}
+fn step(bytes:&[u8],start:usize,allow_v4:bool)->Step
+    req:[start<=bytes.len()]
+    ens:[result.next<=bytes.len(),result.count<=2]
+{
+    let h=hextet(bytes,start);
+    if !h.valid{return Step{a:0,b:0,count:0,next:start,valid:false};}
+    if h.next==bytes.len(){return Step{a:h.value,b:0,count:1,next:h.next,valid:true};}
+    if h.next>=bytes.len(){return Step{a:0,b:0,count:0,next:start,valid:false};}
+    let ch=bytes[h.next];
+    if ch==46 && allow_v4 {
+        let v4=parse_ipv4(bytes[start..bytes.len()]);
+        if v4!=None {
+            let number=v4.inner();
+            return Step{a:u16(number.shr(16)),b:u16(number.bit_and(65535)),count:2,next:bytes.len(),valid:true};
+        }
+    }
+    if ch==58 {
+        let next=h.next+1;
+        if next<bytes.len(){return Step{a:h.value,b:0,count:1,next:next,valid:true};}
+    }
+    Step{a:0,b:0,count:0,next:start,valid:false}
+}
+
+#[invariant(count<=8)]
+struct Part{words:[u16;8],count:usize,valid:bool}
+fn blank_part()->Part{Part{words:[0,0,0,0,0,0,0,0],count:0,valid:false}}
+fn part(bytes:&[u8],allow_v4:bool)->Part{
+    let mut words:[u16;8]=[0,0,0,0,0,0,0,0];
+    let mut used:usize=0;let mut i:usize=0;
+    while i<bytes.len() && used<8 inv:[used<=8] {
+        let tok=step(bytes,i,allow_v4);
+        if !tok.valid{return blank_part();}
+        if tok.count==2 {
+            if used>6 || tok.next!=bytes.len(){return blank_part();}
+            words[used]=tok.a;words[used+1]=tok.b;used+=2;
+            return Part{words:words,count:used,valid:true};
+        }
+        if tok.count!=1{return blank_part();}
+        words[used]=tok.a;used+=1;i=tok.next;
+    }
+    Part{words:words,count:used,valid:i==bytes.len()}
+}
+
+fn gap(bytes:&[u8])->Option<usize>
+    ens:[result==None || result.inner()<bytes.len()]
+{
+    if bytes.len()<2 || bytes.len()>45{return None;}
+    let mut i:usize=0;
+    while i<bytes.len()-1 && i<44{
+        if bytes[i]==58 && bytes[i+1]==58{return i;}
+        i+=1;
+    }
+    None
+}
+fn assemble(left:Part,right:Part,compressed:bool)->Option<Ipv6Address>{
+    if !left.valid || !right.valid{return None;}
+    let total=left.count+right.count;
+    if compressed {if total>=8{return None;}}
+    else{if total!=8{return None;}}
+    let mut out:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let mut i:usize=0;
+    while i<left.count {
+        let value=left.words[i];
+        out[i*2]=u8(value.shr(8));out[i*2+1]=u8(value.bit_and(255));i+=1;
+    }
+    let mut i:usize=0;
+    while i<right.count {
+        let index=8-right.count+i;
+        if index>=8{return None;}
+        let value=right.words[i];
+        out[index*2]=u8(value.shr(8));out[index*2+1]=u8(value.bit_and(255));i+=1;
+    }
+    Ipv6Address{bytes:out}
+}
+/// Strict hexadecimal IPv6 with at most one compressed run, including
+/// an optional trailing dotted-decimal IPv4 component. Zones and ports
+/// are separate endpoint fields.
+pub fn parse_ipv6(bytes:&[u8])->Option<Ipv6Address>{
+    if bytes.len()<2 || bytes.len()>45{return None;}
+    let compressed=gap(bytes);
+    if compressed==None {
+        let left=part(bytes,true);
+        return assemble(left,Part{words:[0,0,0,0,0,0,0,0],count:0,valid:true},false);
+    }
+    let split=compressed.inner();
+    if split>bytes.len()-2{return None;}
+    let left=part(bytes[0..split],false);
+    let right=part(bytes[split+2..bytes.len()],true);
+    assemble(left,right,true)
+}
+
+
+/// Inline dotted-decimal output, with no allocation or NUL terminator.
+/// Read the first len bytes; the unused tail is zero.
+#[invariant(len<=15)]
+pub struct Ipv4Text {pub bytes:[u8;15],pub len:usize}
+fn emit_octet(out:&mut [u8;15],offset:usize,value:u32)->usize
+    req:[offset<=12,value<=255]
+    ens:[result>=1,result<=3]
+{
+    if value>=100 {
+        out[offset]=u8(value/100)+48;
+        out[offset+1]=u8((value/10)%10)+48;
+        out[offset+2]=u8(value%10)+48;
+        return 3;
+    }
+    if value>=10 {
+        out[offset]=u8(value/10)+48;
+        out[offset+1]=u8(value%10)+48;
+        return 2;
+    }
+    out[offset]=u8(value)+48;
+    1
+}
+pub fn format_ipv4(address:u32)->Ipv4Text {
+    let mut out:[u8;15]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let a=emit_octet(&mut out,0,address.shr(24));
+    out[a]=46;
+    let bn=emit_octet(&mut out,a+1,address.shr(16).bit_and(255));let b=a+1+bn;
+    out[b]=46;
+    let cn=emit_octet(&mut out,b+1,address.shr(8).bit_and(255));let c=b+1+cn;
+    out[c]=46;
+    let dn=emit_octet(&mut out,c+1,address.bit_and(255));let d=c+1+dn;
+    Ipv4Text{bytes:out,len:d}
+}
+fn hex_ascii(n:u8)->u8 req:[n<=15] {
+    if n<10{return n+48;}
+    n-10+97
+}
+/// Fixed 39-byte lowercase hexadecimal IPv6 representation. This is
+/// intentionally expanded, not the shortest compressed representation.
+pub fn format_ipv6_expanded(address:Ipv6Address)->[u8;39] {
+    let mut out:[u8;39]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let mut i:usize=0;
+    while i<8{
+        let a=address.bytes[i*2];let b=address.bytes[i*2+1];
+        let base=i*5;
+        out[base]=hex_ascii(a.shr(4));
+        out[base+1]=hex_ascii(a.bit_and(15));
+        out[base+2]=hex_ascii(b.shr(4));
+        out[base+3]=hex_ascii(b.bit_and(15));
+        if i<7{out[base+4]=58;}
+        i+=1;
+    }
+    out
+}
+
+
+/// Inline shortest lowercase hexadecimal output. Compresses the longest
+/// run of at least two zero words (leftmost on ties); never a single zero.
+/// IPv4-mapped addresses remain hexadecimal; zones/ports are not included.
+#[invariant(len<=39)]
+pub struct Ipv6Text{pub bytes:[u8;39],pub len:usize}
+fn emit_word(out:&mut [u8;39],offset:usize,a:u8,b:u8)->usize
+    req:[offset<=35]
+    ens:[result>=1,result<=4]
+{
+    if a>=16{
+        out[offset]=hex_ascii(a.shr(4));out[offset+1]=hex_ascii(a.bit_and(15));
+        out[offset+2]=hex_ascii(b.shr(4));out[offset+3]=hex_ascii(b.bit_and(15));return 4;
+    }
+    if a!=0{
+        out[offset]=hex_ascii(a);out[offset+1]=hex_ascii(b.shr(4));out[offset+2]=hex_ascii(b.bit_and(15));return 3;
+    }
+    if b>=16{out[offset]=hex_ascii(b.shr(4));out[offset+1]=hex_ascii(b.bit_and(15));return 2;}
+    out[offset]=hex_ascii(b);1
+}
+#[invariant(start<=end)]
+#[invariant(end<=8)]
+struct ZeroRun{start:usize,end:usize}
+fn longest_zero_run(address:Ipv6Address)->ZeroRun{
+    let mut best_start:usize=0;let mut best_end:usize=0;
+    let mut run_start:usize=0;let mut i:usize=0;
+    while i<8 inv:[i<=8,run_start<=i,best_start<=best_end,best_end<=i] {
+        if address.bytes[i*2]==0 && address.bytes[i*2+1]==0 {
+            let end=i+1;
+            if end-run_start>=2 && end-run_start>best_end-best_start {best_start=run_start;best_end=end;}
+        }else{run_start=i+1;}
+        i+=1;
+    }
+    if best_end==best_start{best_start=8;best_end=8;}
+    ZeroRun{start:best_start,end:best_end}
+}
+pub fn format_ipv6(address:Ipv6Address)->Ipv6Text{
+    let run=longest_zero_run(address);let best_start=run.start;let best_end=run.end;
+    let mut out:[u8;39]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let mut i:usize=0;let mut pos:usize=0;
+    while i<8 inv:[i<=8,pos<=39,pos<=5*i,best_start<=best_end,best_end<=8]{
+        if i==best_start && best_end>=i+2{
+            out[pos]=58;out[pos+1]=58;pos+=2;i=best_end;continue;
+        }
+        let written=emit_word(&mut out,pos,address.bytes[i*2],address.bytes[i*2+1]);
+        pos+=written;
+        if i<7 && i+1!=best_start{out[pos]=58;pos+=1;}
+        i+=1;
+    }
+    Ipv6Text{bytes:out,len:pos}
+}
+
+/// Numeric endpoint construction without DNS or socket creation.
+pub fn ipv4_endpoint(bytes:&[u8],port:u16)->Option<Ipv4Endpoint>{
+    let address=parse_ipv4(bytes);
+    if address==None{return None;}
+    Ipv4Endpoint{address:address.inner(),port:port}
+}
+pub fn ipv6_endpoint(bytes:&[u8],port:u16,scope:u32)->Option<Ipv6Endpoint>{
+    let address=parse_ipv6(bytes);
+    if address==None{return None;}let address=address.inner();
+    Ipv6Endpoint{address:address.bytes,port:port,scope:scope}
+}

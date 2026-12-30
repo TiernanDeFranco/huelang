@@ -1,0 +1,13 @@
+use C "driver.c";
+#[abi(C)]
+struct Frame { values:[u32;1024] }
+fn narrow_byte(values:&mut[u32],gain:u8){for i in 0..values.len(){values[i]=(values[i]%32768)*u32(gain);}}
+fn narrow_two_masks(values:&mut[u32],gain:u16){for i in 0..values.len(){values[i]=(values[i]%32768)*(u32(gain)%32768);}}
+fn wide_refusal(values:&mut[u32],gain:u16){for i in 0..values.len(){values[i]=(values[i]%65536)*u32(gain);}}
+fn carry_refusal(values:&mut[u32],gain:u16){for i in 0..values.len(){values[i]=(values[i]%32768+1)*(u32(gain)%32768);}}
+trusted ffi export fn call_narrow_byte(p:^mut Frame,n:usize,gain:u8) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();narrow_byte((*f).values[0..n],gain);}
+trusted ffi export fn call_narrow_two_masks(p:^mut Frame,n:usize,gain:u16) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();narrow_two_masks((*f).values[0..n],gain);}
+trusted ffi export fn call_wide_refusal(p:^mut Frame,n:usize,gain:u16) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();wide_refusal((*f).values[0..n],gain);}
+trusted ffi export fn call_carry_refusal(p:^mut Frame,n:usize,gain:u16) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();carry_refusal((*f).values[0..n],gain);}
+trusted ffi fn oracle()->i32 effects:[];
+fn main()->i32 {oracle()}

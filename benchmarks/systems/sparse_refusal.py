@@ -1,0 +1,95 @@
+"""Compare public removal proofs with a bounds-only caller on Windows x64."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from read_cost import pe_text
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def stationary_grid():
+    """Replay the stationary observer against the existing all-survivors oracle."""
+    fixtures = ROOT / "tests/fixtures"
+    observer = (fixtures / "std_stress_sparse_stationary.hue").read_text(encoding="utf-8")
+    model = (fixtures / "std_stress_sparse_keyed.hue").read_text(encoding="utf-8")
+    setup = model[model.index("fn slot("):model.index("    if store.remove(Key")]
+    helpers, case = setup.split("fn run_case(")
+    case = case.replace("req: [", "req: [watch < 4, ", 1)
+    setup = helpers + "fn run_case(watch: usize, " + case
+    return observer[:observer.index("fn main(")] + setup + """
+    let keep = Key { slot: slot(layout, watch), generation: generation(layout, watch) };
+    let retained = observe(&mut store, victim_key, keep);
+    if retained == None || retained.inner() != value(layout, watch) { return false; }
+    check_survivors(&store, layout, count, victim)
+}
+
+fn main() -> i32 {
+    let mut trials: usize = 0;
+    for layout in 0..4 {
+        for count in 2..5 {
+            for victim in 0..4 {
+                for watch in 0..3 {
+                    if victim < count && watch + 1 < count && watch != victim {
+                        if !run_case(watch, layout, count, victim) { return 39; }
+                        if trials >= 56 { return 40; }
+                        trials += 1;
+                    }
+                }
+            }
+        }
+    }
+    if trials != 56 { return 40; }
+    0
+}
+"""
+
+
+def compare(cli, project, scenario="refusal"):
+    for module in ("model.hue", "ops.hue"):
+        shutil.copyfile(ROOT / "examples/sparse_store" / module, project / module)
+    removed = {"refusal": 5, "stationary": 3, "grid": 3}[scenario]
+    if scenario == "grid":
+        source = stationary_grid()
+    else:
+        source = (ROOT / f"tests/fixtures/std_stress_sparse_{scenario}.hue").read_text(encoding="utf-8")
+    # Keep the local length and index proofs needed to read the returned cell.
+    control = "\n".join(line for line in source.splitlines()
+                        if "#[assert(" not in line or ".len ==" in line or "watch <" in line)
+    if source.count("#[assert(") - control.count("#[assert(") != removed:
+        raise ValueError("Review the control after assertion edits")
+    entry = project / "main.hue"
+    result = {}
+    reference = {}
+    for label, text in (("observer", source), ("bounds", control)):
+        entry.write_text(text, encoding="utf-8")
+        report = json.loads(subprocess.check_output([
+            cli, "verify", entry, "--audit", "--deny-trust", "--deny-unchecked", "--clean", "--json",
+        ]))
+        if report["status"] != "VERIFIED" or report["diagnostics"]:
+            raise ValueError(report["diagnostics"])
+        row = result[label] = {"obligations": report["audit"]["summary"]["proven_obligations"]}
+        for backend in ("c", "cranelift"):
+            exe = project / f"{backend}.exe"
+            subprocess.check_output([
+                cli, "build", entry, "--clean", "--release", "--backend", backend, "--out", exe,
+            ])
+            subprocess.run([exe], cwd=project, check=True, timeout=10)
+            code = pe_text(exe)
+            if code != reference.setdefault(backend, code):
+                raise ValueError(f"Different {backend} code with observer assertions")
+            row[backend] = dict(exit=0, image_bytes=exe.stat().st_size,
+                                text_bytes=len(code), text_sha256=sha256(code).hexdigest())
+    return result
+
+
+if __name__ == "__main__":
+    compiler = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="hue-refusal-") as path:
+        scenario = sys.argv[2] if len(sys.argv) > 2 else "refusal"
+        print(json.dumps(compare(compiler, Path(path), scenario), indent=2))

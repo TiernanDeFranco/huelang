@@ -1,0 +1,15 @@
+use C "driver.c";
+#[abi(C)]
+struct ScanData { values:[u64;65536] }
+fn count(values:&[u64],threshold:u64)->usize ens:[result<=values.len()] {
+ let mut n:usize=0;
+ for value in values { if value>=threshold {n+=1;} }
+ n
+}
+trusted ffi export fn hue_count(p:^ScanData,n:usize,threshold:u64)->usize
+ req:[Readable(p,1),Initialized(p,1),n<=65536] {
+ let borrowed=p.as_ref();
+ count((*borrowed).values[0..n],threshold)
+}
+trusted ffi fn run()->i32 effects:[];
+fn main()->i32{run()}

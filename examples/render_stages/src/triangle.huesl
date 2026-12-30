@@ -1,0 +1,39 @@
+enable wgpu_mesh_shader;
+@draw var<storage, read> positions: array<vec4f>;
+@draw var transform: mat4x4f;
+@draw var ink: vec4f;
+
+struct Vertex {
+    @builtin(position) position: vec4f,
+}
+struct Triangle {
+    @builtin(triangle_indices) indices: vec3u,
+}
+struct Output {
+    @builtin(vertex_count) vertex_count: u32,
+    @builtin(primitive_count) primitive_count: u32,
+    @builtin(vertices) vertices: array<Vertex, 3>,
+    @builtin(primitives) triangles: array<Triangle, 1>,
+}
+
+var<workgroup> geometry: Output;
+
+fn pull(i: u32) -> Vertex {
+    return Vertex(transform * positions[i]);
+}
+
+@vertex
+fn vertex(@builtin(vertex_index) i: u32) -> Vertex { return pull(i); }
+
+@mesh(geometry) @workgroup_size(1)
+fn mesh_main(@builtin(workgroup_id) id: vec3u) {
+    geometry.vertex_count = 3u;
+    geometry.primitive_count = 1u;
+    geometry.vertices[0] = pull(3u * id.x);
+    geometry.vertices[1] = pull(3u * id.x + 1u);
+    geometry.vertices[2] = pull(3u * id.x + 2u);
+    geometry.triangles[0] = Triangle(vec3u(0u,1u,2u));
+}
+
+@fragment
+fn fragment() -> @location(0) vec4f { return ink; }

@@ -1,0 +1,35 @@
+use std::simd::Simd;
+fn read(v:&Simd<i32;5>)->i32{
+    let s=Simd::as_slice(v);
+    #[assert(s.len()==5)];
+    s[2]
+}
+fn mutate(v:&mut Simd<i32;5>){
+    let s=Simd::as_mut_slice(v);
+    #[assert(s.len()==5)];
+    s[2]=71;
+}
+fn opaque(v:Simd<f64;5>)->f64{
+    let mut v=v;
+    let s=Simd::as_mut_slice(&mut v);
+    s[0]=3.5;
+    Simd::extract(v,0)
+}
+fn main()->i32{
+    let mut v:Simd<i32;5> = Simd::from_array([1,2,3,4,5]);
+    if read(&v)!=3{return 1;}
+    let s=Simd::as_mut_slice(&mut v);
+    s[4]=99;
+    #[assert(Simd::extract(v,4)==99)];
+    if Simd::extract(v,4)!=99{return 2;}
+    mutate(&mut v);
+    if read(&v)!=71{return 3;}
+    let mut p:Simd<u8;3> = Simd::from_array([1,2,3]);
+    let s=Simd::as_mut_slice(&mut p);
+    #[assert(s.len()==3)];
+    s[2]=255;
+    if Simd::extract(p,2)!=255{return 4;}
+    let f:Simd<f64;5> = Simd::splat(2.0);
+    if opaque(f)!=3.5{return 5;}
+    0
+}

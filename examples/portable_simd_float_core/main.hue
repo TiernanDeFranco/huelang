@@ -1,0 +1,32 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn classify(v: Simd<f32;7>) -> Mask<f32;7> { Simd::is_finite(v) }
+fn fmin(a: Simd<f32;4>, b:Simd<f32;4>) -> Simd<f32;4>{Simd::min(a,b)}
+fn fmax(a: Simd<f32;4>, b:Simd<f32;4>) -> Simd<f32;4>{Simd::max(a,b)}
+fn sum(a:Simd<f32;3>)->f32{Simd::reduce_sum(a)}
+fn main()->i32{
+    let raw:Simd<u32;7> = Simd::from_array([2147483648,0,2143289345,2139095040,4286578688,1,3227516928]);
+    let v=Simd::from_bits(raw);
+    if Mask::to_bitmask(classify(v))!=99 || Mask::to_bitmask(Simd::is_nan(v))!=4 || Mask::to_bitmask(Simd::is_infinite(v))!=24 {return 1;}
+    if Mask::to_bitmask(Simd::is_sign_negative(v))!=81 || Mask::to_bitmask(Simd::is_sign_positive(v))!=46 || Mask::to_bitmask(Simd::is_normal(v))!=64 || Mask::to_bitmask(Simd::is_subnormal(v))!=32 || Mask::to_bitmask(Simd::is_zero(v))!=3{return 2;}
+    let a=Simd::to_array(Simd::to_bits(Simd::abs(v)));
+    let b=Simd::to_array(Simd::to_bits(Simd::neg(v)));
+    if a[0]!=0||a[4]!=2139095040||a[6]!=1080033280||b[0]!=0||b[1]!=2147483648||b[2]!=4290772993{return 3;}
+    let signs:Simd<f32;7> = Simd::splat(-1.0);
+    let copied=Simd::to_array(Simd::to_bits(Simd::copysign(v,signs)));
+    if copied[1]!=2147483648 || copied[2]!=4290772993 || copied[3]!=4286578688{return 4;}
+    let r=Simd::to_array(Simd::to_bits(Simd::recip(v)));
+    if r[0]!=4286578688 || r[1]!=2139095040 || r[3]!=0 || r[4]!=2147483648{return 5;}
+    let pbits:Simd<u32;4> = Simd::from_array([2147483648,0,2143289345,1065353216]);
+    let qbits:Simd<u32;4> = Simd::from_array([0,2147483648,1073741824,2143289346]);
+    let p=Simd::from_bits(pbits);let q=Simd::from_bits(qbits);
+    let mn=Simd::to_array(Simd::to_bits(fmin(p,q)));
+    let mx=Simd::to_array(Simd::to_bits(fmax(p,q)));
+    if mn[0]!=2147483648 || mn[1]!=2147483648 || mn[2]!=1073741824 || mn[3]!=1065353216{return 6;}
+    if mx[0]!=0 || mx[1]!=0 || mx[2]!=1073741824 || mx[3]!=1065353216{return 7;}
+    let s:Simd<f32;3> = Simd::from_array([100000000000000000000.0,-100000000000000000000.0,3.0]);
+    if sum(s)!=3.0{return 8;}
+    let product:Simd<f64;3> = Simd::from_array([2.0,3.0,-4.0]);
+    if Simd::reduce_product(product)!=-24.0 || Simd::reduce_min(product)!=-4.0||Simd::reduce_max(product)!=3.0{return 9;}
+    0
+}

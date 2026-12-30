@@ -1,0 +1,473 @@
+use std::collections::dense_fixed_u64_map::DenseFixedU64Map;
+fn sum<;N>(map:&DenseFixedU64Map<u64;N>)->u64{let values=map.values();let n=values.len();let mut total:u64=0;let mut i:usize=0;while i<n inv:[i<=n]{total=total.wrapping_add(values[i]);i+=1;}total}
+fn distinct<;N>(map:&DenseFixedU64Map<u64;N>)->bool{let keys=map.keys();let values=map.values();let n=keys.len();if values.len()!=n{return false;}let mut i:usize=0;while i<n inv:[i<=n]{let key=keys[i];let value=values[i];let got=map.get(key);if got==None || got.inner()!=value{return false;}let mut j:usize=0;while j<i inv:[j<=i]{if keys[j]==key{return false;}j+=1;}i+=1;}true}
+fn c0()->bool{let mut map=DenseFixedU64Map::<u64;1>::new(0);
+if map.insert(3,1915)!=true{return false;}
+if map.insert(0,1376)!=false{return false;}
+if map.insert(2,3880)!=false{return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.insert(3,7595)!=true{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.insert(3,4094)!=true{return false;}
+let gone=map.remove(3);if (gone??0)!=4094{return false;}
+if map.len()!=0 || sum::<1>(&map)!=0 || !distinct::<1>(&map){return false;}
+if map.insert(0,8439)!=true{return false;}
+if map.insert(2,9117)!=false{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.insert(0,8325)!=true{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+if map.insert(3,2738)!=false{return false;}
+if map.len()!=1 || sum::<1>(&map)!=8325 || !distinct::<1>(&map){return false;}
+if map.insert(3,2688)!=false{return false;}
+if map.insert(1,2364)!=false{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+if map.insert(1,5004)!=false{return false;}
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+if map.insert(0,2906)!=true{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+if map.insert(3,673)!=false{return false;}
+if map.len()!=1 || sum::<1>(&map)!=2906 || !distinct::<1>(&map){return false;}
+if map.insert(2,8125)!=false{return false;}
+if map.insert(3,7798)!=false{return false;}
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+if map.insert(2,4507)!=false{return false;}
+if map.insert(1,6822)!=false{return false;}
+if map.insert(0,8681)!=true{return false;}
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+if map.len()!=1 || sum::<1>(&map)!=8681 || !distinct::<1>(&map){return false;}
+true}
+fn c1()->bool{let mut map=DenseFixedU64Map::<u64;3>::new(0);
+if map.insert(4,3137)!=true{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+let gone=map.remove(4);if (gone??0)!=3137{return false;}
+let gone=map.remove(5);if (gone??0)!=0{return false;}
+if map.insert(1,6476)!=true{return false;}
+if map.insert(4,623)!=true{return false;}
+if map.insert(1,5194)!=true{return false;}
+if map.insert(7,1086)!=true{return false;}
+if map.len()!=3 || sum::<3>(&map)!=6903 || !distinct::<3>(&map){return false;}
+let gone=map.remove(1);if (gone??0)!=5194{return false;}
+if map.insert(1,6499)!=true{return false;}
+if map.insert(7,8201)!=true{return false;}
+if map.insert(5,3361)!=false{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+if map.insert(3,4945)!=false{return false;}
+if map.insert(5,8755)!=false{return false;}
+if map.insert(7,5469)!=true{return false;}
+if map.len()!=3 || sum::<3>(&map)!=12591 || !distinct::<3>(&map){return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.insert(1,5330)!=true{return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.insert(2,3556)!=false{return false;}
+if map.insert(6,5316)!=false{return false;}
+if map.insert(6,4589)!=false{return false;}
+if map.insert(4,6915)!=true{return false;}
+if map.insert(2,8727)!=false{return false;}
+if map.len()!=3 || sum::<3>(&map)!=17714 || !distinct::<3>(&map){return false;}
+if map.insert(4,4556)!=true{return false;}
+if map.insert(4,8615)!=true{return false;}
+if map.insert(6,4493)!=false{return false;}
+if map.insert(6,861)!=false{return false;}
+let gone=map.remove(7);if (gone??0)!=5469{return false;}
+if map.insert(2,6235)!=true{return false;}
+if map.insert(1,7868)!=true{return false;}
+if map.insert(6,7858)!=false{return false;}
+if map.len()!=3 || sum::<3>(&map)!=22718 || !distinct::<3>(&map){return false;}
+true}
+fn c2()->bool{let mut map=DenseFixedU64Map::<u64;7>::new(0);
+if map.insert(15,2576)!=true{return false;}
+if map.insert(11,9839)!=true{return false;}
+let gone=map.remove(5);if (gone??0)!=0{return false;}
+let gone=map.remove(14);if (gone??0)!=0{return false;}
+if map.insert(14,1700)!=true{return false;}
+let gone=map.remove(15);if (gone??0)!=2576{return false;}
+let gone=map.remove(10);if (gone??0)!=0{return false;}
+let gone=map.remove(9);if (gone??0)!=0{return false;}
+if map.len()!=2 || sum::<7>(&map)!=11539 || !distinct::<7>(&map){return false;}
+let gone=map.remove(10);if (gone??0)!=0{return false;}
+if map.insert(9,9217)!=true{return false;}
+if map.insert(8,1188)!=true{return false;}
+if map.insert(6,5565)!=true{return false;}
+if map.insert(10,7505)!=true{return false;}
+if map.insert(3,4019)!=true{return false;}
+if map.insert(4,465)!=false{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.len()!=7 || sum::<7>(&map)!=39033 || !distinct::<7>(&map){return false;}
+if map.insert(10,8449)!=true{return false;}
+if map.insert(2,5000)!=false{return false;}
+if map.insert(15,9500)!=false{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+if map.insert(10,9244)!=true{return false;}
+let gone=map.remove(15);if (gone??0)!=0{return false;}
+let gone=map.remove(4);if (gone??0)!=0{return false;}
+if map.insert(2,2385)!=false{return false;}
+if map.len()!=7 || sum::<7>(&map)!=40772 || !distinct::<7>(&map){return false;}
+let gone=map.remove(7);if (gone??0)!=0{return false;}
+if map.insert(12,5350)!=false{return false;}
+if map.insert(14,670)!=true{return false;}
+let gone=map.remove(11);if (gone??0)!=9839{return false;}
+if map.insert(2,5148)!=true{return false;}
+let gone=map.remove(6);if (gone??0)!=5565{return false;}
+if map.insert(12,9664)!=true{return false;}
+if map.insert(1,489)!=false{return false;}
+if map.len()!=7 || sum::<7>(&map)!=39150 || !distinct::<7>(&map){return false;}
+true}
+fn c3()->bool{let mut map=DenseFixedU64Map::<u64;64>::new(0);
+if map.insert(20,4804)!=true{return false;}
+if map.insert(87,2424)!=true{return false;}
+let gone=map.remove(61);if (gone??0)!=0{return false;}
+if map.insert(91,9691)!=true{return false;}
+let gone=map.remove(44);if (gone??0)!=0{return false;}
+let gone=map.remove(54);if (gone??0)!=0{return false;}
+let gone=map.remove(36);if (gone??0)!=0{return false;}
+let gone=map.remove(65);if (gone??0)!=0{return false;}
+if map.len()!=3 || sum::<64>(&map)!=16919{return false;}
+if map.insert(119,5924)!=true{return false;}
+if map.insert(95,4726)!=true{return false;}
+if map.insert(94,3837)!=true{return false;}
+let gone=map.remove(80);if (gone??0)!=0{return false;}
+if map.insert(30,8917)!=true{return false;}
+if map.insert(55,8749)!=true{return false;}
+if map.insert(94,8802)!=true{return false;}
+let gone=map.remove(74);if (gone??0)!=0{return false;}
+if map.len()!=8 || sum::<64>(&map)!=54037{return false;}
+if map.insert(69,2889)!=true{return false;}
+let gone=map.remove(43);if (gone??0)!=0{return false;}
+if map.insert(104,3917)!=true{return false;}
+if map.insert(69,2855)!=true{return false;}
+if map.insert(104,8686)!=true{return false;}
+if map.insert(123,7868)!=true{return false;}
+let gone=map.remove(95);if (gone??0)!=4726{return false;}
+if map.insert(102,9504)!=true{return false;}
+if map.len()!=11 || sum::<64>(&map)!=78224{return false;}
+if map.insert(120,7998)!=true{return false;}
+if map.insert(33,4193)!=true{return false;}
+if map.insert(18,5494)!=true{return false;}
+if map.insert(75,8556)!=true{return false;}
+if map.insert(48,9921)!=true{return false;}
+let gone=map.remove(119);if (gone??0)!=5924{return false;}
+let gone=map.remove(27);if (gone??0)!=0{return false;}
+if map.insert(118,1407)!=true{return false;}
+if map.len()!=16 || sum::<64>(&map)!=109869{return false;}
+true}
+fn c4()->bool{let mut map=DenseFixedU64Map::<u64;1>::new(0);
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.insert(1,6190)!=true{return false;}
+if map.insert(1,4335)!=true{return false;}
+if map.insert(2,9866)!=false{return false;}
+if map.insert(0,4266)!=false{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+let gone=map.remove(1);if (gone??0)!=4335{return false;}
+if map.len()!=0 || sum::<1>(&map)!=0 || !distinct::<1>(&map){return false;}
+if map.insert(0,4737)!=true{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.insert(1,9996)!=false{return false;}
+if map.insert(3,6841)!=false{return false;}
+if map.insert(2,8571)!=false{return false;}
+if map.insert(3,6419)!=false{return false;}
+if map.insert(3,5164)!=false{return false;}
+if map.len()!=1 || sum::<1>(&map)!=4737 || !distinct::<1>(&map){return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+if map.insert(3,2583)!=false{return false;}
+if map.insert(2,8911)!=false{return false;}
+if map.insert(3,397)!=false{return false;}
+if map.insert(0,1034)!=true{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.len()!=1 || sum::<1>(&map)!=1034 || !distinct::<1>(&map){return false;}
+if map.insert(2,8510)!=false{return false;}
+let gone=map.remove(0);if (gone??0)!=1034{return false;}
+if map.insert(0,8210)!=true{return false;}
+if map.insert(1,6152)!=false{return false;}
+if map.insert(1,4938)!=false{return false;}
+if map.insert(2,9849)!=false{return false;}
+if map.insert(3,7734)!=false{return false;}
+if map.insert(2,2745)!=false{return false;}
+if map.len()!=1 || sum::<1>(&map)!=8210 || !distinct::<1>(&map){return false;}
+true}
+fn c5()->bool{let mut map=DenseFixedU64Map::<u64;3>::new(0);
+if map.insert(7,3773)!=true{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+let gone=map.remove(4);if (gone??0)!=0{return false;}
+if map.insert(3,3295)!=true{return false;}
+if map.insert(2,3475)!=true{return false;}
+if map.insert(6,31)!=false{return false;}
+let gone=map.remove(5);if (gone??0)!=0{return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.len()!=3 || sum::<3>(&map)!=10543 || !distinct::<3>(&map){return false;}
+let gone=map.remove(7);if (gone??0)!=3773{return false;}
+if map.insert(0,6789)!=true{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+let gone=map.remove(3);if (gone??0)!=3295{return false;}
+if map.insert(7,5005)!=true{return false;}
+if map.insert(0,331)!=true{return false;}
+if map.insert(1,7411)!=false{return false;}
+if map.insert(3,6476)!=false{return false;}
+if map.len()!=3 || sum::<3>(&map)!=8811 || !distinct::<3>(&map){return false;}
+if map.insert(0,7067)!=true{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.insert(3,1037)!=false{return false;}
+if map.insert(0,2081)!=true{return false;}
+if map.insert(0,5654)!=true{return false;}
+if map.insert(4,8483)!=false{return false;}
+let gone=map.remove(0);if (gone??0)!=5654{return false;}
+if map.len()!=2 || sum::<3>(&map)!=8480 || !distinct::<3>(&map){return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.insert(3,8028)!=true{return false;}
+if map.insert(4,3988)!=false{return false;}
+if map.insert(2,4315)!=true{return false;}
+let gone=map.remove(4);if (gone??0)!=0{return false;}
+let gone=map.remove(4);if (gone??0)!=0{return false;}
+let gone=map.remove(3);if (gone??0)!=8028{return false;}
+if map.insert(4,9931)!=true{return false;}
+if map.len()!=3 || sum::<3>(&map)!=19251 || !distinct::<3>(&map){return false;}
+true}
+fn c6()->bool{let mut map=DenseFixedU64Map::<u64;7>::new(0);
+if map.insert(0,6960)!=true{return false;}
+let gone=map.remove(10);if (gone??0)!=0{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+let gone=map.remove(10);if (gone??0)!=0{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.insert(5,6650)!=true{return false;}
+if map.insert(10,9628)!=true{return false;}
+if map.insert(6,8483)!=true{return false;}
+if map.len()!=4 || sum::<7>(&map)!=31721 || !distinct::<7>(&map){return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+let gone=map.remove(4);if (gone??0)!=0{return false;}
+if map.insert(10,7896)!=true{return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+if map.insert(14,173)!=true{return false;}
+let gone=map.remove(6);if (gone??0)!=8483{return false;}
+if map.insert(14,9037)!=true{return false;}
+if map.insert(1,4372)!=true{return false;}
+if map.len()!=5 || sum::<7>(&map)!=34915 || !distinct::<7>(&map){return false;}
+if map.insert(12,5087)!=true{return false;}
+let gone=map.remove(1);if (gone??0)!=4372{return false;}
+if map.insert(10,3482)!=true{return false;}
+let gone=map.remove(7);if (gone??0)!=0{return false;}
+if map.insert(0,1120)!=true{return false;}
+let gone=map.remove(9);if (gone??0)!=0{return false;}
+let gone=map.remove(13);if (gone??0)!=0{return false;}
+if map.insert(12,7467)!=true{return false;}
+if map.len()!=5 || sum::<7>(&map)!=27756 || !distinct::<7>(&map){return false;}
+let gone=map.remove(2);if (gone??0)!=0{return false;}
+if map.insert(11,6362)!=true{return false;}
+if map.insert(3,512)!=true{return false;}
+let gone=map.remove(14);if (gone??0)!=9037{return false;}
+if map.insert(4,1580)!=true{return false;}
+let gone=map.remove(5);if (gone??0)!=6650{return false;}
+if map.insert(15,9802)!=true{return false;}
+let gone=map.remove(13);if (gone??0)!=0{return false;}
+if map.len()!=7 || sum::<7>(&map)!=30325 || !distinct::<7>(&map){return false;}
+true}
+fn c7()->bool{let mut map=DenseFixedU64Map::<u64;64>::new(0);
+if map.insert(107,5159)!=true{return false;}
+if map.insert(42,9413)!=true{return false;}
+let gone=map.remove(108);if (gone??0)!=0{return false;}
+if map.insert(127,2289)!=true{return false;}
+if map.insert(121,9433)!=true{return false;}
+if map.insert(70,4256)!=true{return false;}
+let gone=map.remove(33);if (gone??0)!=0{return false;}
+if map.insert(63,4839)!=true{return false;}
+if map.len()!=6 || sum::<64>(&map)!=35389{return false;}
+if map.insert(116,960)!=true{return false;}
+let gone=map.remove(94);if (gone??0)!=0{return false;}
+if map.insert(2,8305)!=true{return false;}
+if map.insert(78,3105)!=true{return false;}
+if map.insert(99,4625)!=true{return false;}
+if map.insert(98,6811)!=true{return false;}
+if map.insert(114,8504)!=true{return false;}
+if map.insert(85,4211)!=true{return false;}
+if map.len()!=13 || sum::<64>(&map)!=71910{return false;}
+if map.insert(80,1554)!=true{return false;}
+if map.insert(93,5974)!=true{return false;}
+let gone=map.remove(99);if (gone??0)!=4625{return false;}
+if map.insert(65,9955)!=true{return false;}
+if map.insert(91,3292)!=true{return false;}
+if map.insert(46,1020)!=true{return false;}
+let gone=map.remove(116);if (gone??0)!=960{return false;}
+if map.insert(33,3884)!=true{return false;}
+if map.len()!=17 || sum::<64>(&map)!=92004{return false;}
+let gone=map.remove(95);if (gone??0)!=0{return false;}
+if map.insert(65,3660)!=true{return false;}
+let gone=map.remove(113);if (gone??0)!=0{return false;}
+let gone=map.remove(31);if (gone??0)!=0{return false;}
+if map.insert(64,2889)!=true{return false;}
+if map.insert(66,4534)!=true{return false;}
+if map.insert(42,8566)!=true{return false;}
+if map.insert(125,784)!=true{return false;}
+if map.len()!=20 || sum::<64>(&map)!=93069{return false;}
+true}
+fn c8()->bool{let mut map=DenseFixedU64Map::<u64;1>::new(0);
+if map.insert(2,3472)!=true{return false;}
+if map.insert(3,9491)!=false{return false;}
+if map.insert(1,4745)!=false{return false;}
+if map.insert(2,2961)!=true{return false;}
+if map.insert(3,7695)!=false{return false;}
+if map.insert(1,9434)!=false{return false;}
+if map.insert(3,6406)!=false{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.len()!=1 || sum::<1>(&map)!=2961 || !distinct::<1>(&map){return false;}
+if map.insert(0,1597)!=false{return false;}
+if map.insert(1,2033)!=false{return false;}
+if map.insert(0,9214)!=false{return false;}
+if map.insert(1,2210)!=false{return false;}
+let gone=map.remove(2);if (gone??0)!=2961{return false;}
+if map.insert(2,5893)!=true{return false;}
+if map.insert(0,5140)!=false{return false;}
+if map.insert(2,6580)!=true{return false;}
+if map.len()!=1 || sum::<1>(&map)!=6580 || !distinct::<1>(&map){return false;}
+if map.insert(3,4999)!=false{return false;}
+if map.insert(1,3033)!=false{return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.insert(2,5915)!=true{return false;}
+if map.insert(0,7166)!=false{return false;}
+if map.insert(2,6840)!=true{return false;}
+if map.insert(0,5304)!=false{return false;}
+if map.insert(3,4398)!=false{return false;}
+if map.len()!=1 || sum::<1>(&map)!=6840 || !distinct::<1>(&map){return false;}
+if map.insert(0,6171)!=false{return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.insert(0,9545)!=false{return false;}
+let gone=map.remove(2);if (gone??0)!=6840{return false;}
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+if map.insert(0,6306)!=true{return false;}
+if map.len()!=1 || sum::<1>(&map)!=6306 || !distinct::<1>(&map){return false;}
+true}
+fn c9()->bool{let mut map=DenseFixedU64Map::<u64;3>::new(0);
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+let gone=map.remove(4);if (gone??0)!=0{return false;}
+if map.insert(5,6950)!=true{return false;}
+if map.insert(0,7477)!=true{return false;}
+if map.insert(5,3470)!=true{return false;}
+if map.insert(3,4465)!=true{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+if map.len()!=3 || sum::<3>(&map)!=15412 || !distinct::<3>(&map){return false;}
+if map.insert(0,7680)!=true{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+let gone=map.remove(0);if (gone??0)!=7680{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+let gone=map.remove(7);if (gone??0)!=0{return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.insert(4,140)!=true{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+if map.len()!=3 || sum::<3>(&map)!=8075 || !distinct::<3>(&map){return false;}
+let gone=map.remove(0);if (gone??0)!=0{return false;}
+if map.insert(1,5540)!=false{return false;}
+if map.insert(1,1512)!=false{return false;}
+if map.insert(7,519)!=false{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+if map.insert(5,948)!=true{return false;}
+if map.insert(6,8914)!=false{return false;}
+if map.insert(3,7285)!=true{return false;}
+if map.len()!=3 || sum::<3>(&map)!=8373 || !distinct::<3>(&map){return false;}
+let gone=map.remove(7);if (gone??0)!=0{return false;}
+if map.insert(5,9276)!=true{return false;}
+if map.insert(1,8385)!=false{return false;}
+if map.insert(5,7667)!=true{return false;}
+if map.insert(1,2372)!=false{return false;}
+if map.insert(1,4493)!=false{return false;}
+if map.insert(4,7462)!=true{return false;}
+if map.insert(4,4461)!=true{return false;}
+if map.len()!=3 || sum::<3>(&map)!=19413 || !distinct::<3>(&map){return false;}
+true}
+fn c10()->bool{let mut map=DenseFixedU64Map::<u64;7>::new(0);
+let gone=map.remove(1);if (gone??0)!=0{return false;}
+let gone=map.remove(14);if (gone??0)!=0{return false;}
+if map.insert(1,4050)!=true{return false;}
+if map.insert(2,1573)!=true{return false;}
+let gone=map.remove(12);if (gone??0)!=0{return false;}
+let gone=map.remove(3);if (gone??0)!=0{return false;}
+let gone=map.remove(6);if (gone??0)!=0{return false;}
+if map.insert(4,5715)!=true{return false;}
+if map.len()!=3 || sum::<7>(&map)!=11338 || !distinct::<7>(&map){return false;}
+if map.insert(15,668)!=true{return false;}
+if map.insert(1,6968)!=true{return false;}
+if map.insert(3,4884)!=true{return false;}
+let gone=map.remove(13);if (gone??0)!=0{return false;}
+if map.insert(5,4769)!=true{return false;}
+let gone=map.remove(2);if (gone??0)!=1573{return false;}
+if map.insert(2,3207)!=true{return false;}
+if map.insert(3,7557)!=true{return false;}
+if map.len()!=6 || sum::<7>(&map)!=28884 || !distinct::<7>(&map){return false;}
+if map.insert(15,8156)!=true{return false;}
+if map.insert(9,4769)!=true{return false;}
+if map.insert(7,565)!=false{return false;}
+if map.insert(9,2490)!=true{return false;}
+let gone=map.remove(15);if (gone??0)!=8156{return false;}
+if map.insert(7,4061)!=true{return false;}
+let gone=map.remove(3);if (gone??0)!=7557{return false;}
+if map.insert(2,3326)!=true{return false;}
+if map.len()!=6 || sum::<7>(&map)!=27329 || !distinct::<7>(&map){return false;}
+if map.insert(12,4982)!=true{return false;}
+if map.insert(5,3110)!=true{return false;}
+let gone=map.remove(7);if (gone??0)!=4061{return false;}
+if map.insert(0,4943)!=true{return false;}
+if map.insert(6,2131)!=false{return false;}
+if map.insert(9,6376)!=true{return false;}
+if map.insert(14,3898)!=false{return false;}
+let gone=map.remove(4);if (gone??0)!=5715{return false;}
+if map.len()!=6 || sum::<7>(&map)!=29705 || !distinct::<7>(&map){return false;}
+true}
+fn c11()->bool{let mut map=DenseFixedU64Map::<u64;64>::new(0);
+let gone=map.remove(126);if (gone??0)!=0{return false;}
+if map.insert(43,2269)!=true{return false;}
+if map.insert(115,5422)!=true{return false;}
+if map.insert(58,3429)!=true{return false;}
+let gone=map.remove(92);if (gone??0)!=0{return false;}
+let gone=map.remove(72);if (gone??0)!=0{return false;}
+if map.insert(100,1322)!=true{return false;}
+if map.insert(101,6369)!=true{return false;}
+if map.len()!=5 || sum::<64>(&map)!=18811{return false;}
+if map.insert(91,4189)!=true{return false;}
+let gone=map.remove(35);if (gone??0)!=0{return false;}
+if map.insert(116,4475)!=true{return false;}
+if map.insert(100,6421)!=true{return false;}
+let gone=map.remove(80);if (gone??0)!=0{return false;}
+if map.insert(13,755)!=true{return false;}
+if map.insert(5,1115)!=true{return false;}
+if map.insert(66,3773)!=true{return false;}
+if map.len()!=10 || sum::<64>(&map)!=38217{return false;}
+if map.insert(24,1254)!=true{return false;}
+if map.insert(87,9559)!=true{return false;}
+if map.insert(77,2296)!=true{return false;}
+if map.insert(25,6959)!=true{return false;}
+if map.insert(122,2700)!=true{return false;}
+if map.insert(35,5736)!=true{return false;}
+let gone=map.remove(5);if (gone??0)!=1115{return false;}
+let gone=map.remove(128);if (gone??0)!=0{return false;}
+if map.len()!=15 || sum::<64>(&map)!=65606{return false;}
+if map.insert(6,2092)!=true{return false;}
+let gone=map.remove(41);if (gone??0)!=0{return false;}
+let gone=map.remove(60);if (gone??0)!=0{return false;}
+if map.insert(54,1328)!=true{return false;}
+if map.insert(86,6424)!=true{return false;}
+let gone=map.remove(65);if (gone??0)!=0{return false;}
+let gone=map.remove(91);if (gone??0)!=4189{return false;}
+if map.insert(21,521)!=true{return false;}
+if map.len()!=18 || sum::<64>(&map)!=71782{return false;}
+true}
+fn main()->i32{
+if !c0(){return 1;}
+if !c1(){return 2;}
+if !c2(){return 3;}
+if !c3(){return 4;}
+if !c4(){return 5;}
+if !c5(){return 6;}
+if !c6(){return 7;}
+if !c7(){return 8;}
+if !c8(){return 9;}
+if !c9(){return 10;}
+if !c10(){return 11;}
+if !c11(){return 12;}
+0}

@@ -1,0 +1,32 @@
+use std::simd::Simd;
+fn counts(v: Simd<i8;17>) -> Simd<u32;17> {
+    Simd::count_ones(v)
+}
+fn reverse(v: Simd<u64;3>) -> Simd<u64;3> {
+    Simd::reverse_bits(v)
+}
+fn sum(v: Simd<i64;3>) -> i64 {
+    Simd::reduce_sum(v)
+}
+fn main() -> i32 {
+    let a: Simd<i8;17> = Simd::from_array([0,-1,-128,127,1,2,3,4,5,6,7,8,9,10,11,12,15]);
+    let c=Simd::to_array(counts(a));
+    if c[0]!=0 || c[1]!=8 || c[2]!=1 || c[3]!=7 || c[16]!=4{return 1;}
+    let lz=Simd::leading_zeros(a);
+    let tz=Simd::trailing_zeros(a);
+    let lo=Simd::leading_ones(a);
+    #[assert(Simd::extract(lz,0)==8 && Simd::extract(tz,0)==8 && Simd::extract(lo,1)==8)];
+    let r: Simd<u64;3> = Simd::from_array([1,0,18446744073709551615]);
+    let b=Simd::to_array(reverse(r));
+    if b[0]!=9223372036854775808 || b[1]!=0 || b[2]!=18446744073709551615{return 2;}
+    let s: Simd<i64;3> = Simd::from_array([9223372036854775807,1,0]);
+    if sum(s)!=-9223372036854775808{return 3;}
+    let q: Simd<u16;3> = Simd::from_array([258,0,65535]);
+    let swapped=Simd::swap_bytes(q);
+    #[assert(Simd::extract(swapped,0)==513)];
+    let p: Simd<u8;3> = Simd::from_array([200,2,3]);
+    let product=Simd::reduce_product(p);
+    #[assert(product==176)];
+    if Simd::reduce_min(p)!=2 || Simd::reduce_max(p)!=200 || Simd::reduce_or(p)!=203 || Simd::reduce_and(p)!=0 || Simd::reduce_xor(p)!=201{return 4;}
+    0
+}

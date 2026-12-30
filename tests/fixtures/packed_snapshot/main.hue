@@ -1,0 +1,36 @@
+use C "driver.c";
+#[abi(C)]
+struct Key {slot:u64,generation:u32}
+#[abi(C)]
+struct Mixed {a:u16,b:i16,c:f32,d:f64}
+#[abi(C)]
+struct State {source:Key,target:Key,mixed:Mixed,mixed_target:Mixed,output:[u32;4]}
+trusted ffi export fn capture(p:^mut State)->i32 req:[Writable(p,1),Initialized(p,1)] {
+    let s=p.as_mut();
+    let old=(*s).source;
+    if old.generation>=4 {return 5;};
+    (*s).source.slot=99;
+    (*s).source.generation=0;
+    (*s).target=old;
+    (*s).output[usize(old.generation)]=123;
+    if old.slot!=1200 {return 6;}
+    let snapshot=(*s).mixed;
+    (*s).mixed.a=0;
+    (*s).mixed.b=0;
+    (*s).mixed.c=0.0;
+    (*s).mixed.d=0.0;
+    (*s).mixed_target=snapshot;
+    if snapshot.a!=65000 || snapshot.b!=-12345 || snapshot.c!=-2.5 || snapshot.d!=3.25 {return 7;}
+    0
+}
+trusted ffi export fn borrow_capture(p:^mut State)->i32 req:[Writable(p,1),Initialized(p,1)] {
+    let s=p.as_mut();
+    let old=(*s).source;
+    let field=&old.slot;
+    (*s).source.slot=88;
+    (*s).target=old;
+    if *field==99 {0}else{8}
+}
+trusted ffi fn check_snapshots()->i32 effects:[];
+fn main()->i32 {check_snapshots()}
+

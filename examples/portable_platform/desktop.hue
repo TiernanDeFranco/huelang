@@ -1,0 +1,24 @@
+use protocol::Platform;
+use protocol::Actions;
+pub struct TargetPlatform { pub token: i32 }
+pub struct DesktopWindow { handle: i32 }
+pub struct KeyboardMouse { pub space: bool, pub right: bool, pub mouse_x: i32 }
+pub struct DesktopGamepad { pub jump_button: bool, pub stick_x: i16 }
+pub fn keyboard_mouse(window: DesktopWindow) -> KeyboardMouse {
+    KeyboardMouse { space: true, right: window.handle == 17, mouse_x: 36 }
+}
+pub fn gamepad(window: DesktopWindow) -> DesktopGamepad {
+    let axis: i16 = if window.handle == 17 { 127 } else { 0 };
+    DesktopGamepad { jump_button: false, stick_x: axis }
+}
+pub type Window = Platform<TargetPlatform>::Window;
+impl Platform for TargetPlatform {
+    type Window = DesktopWindow;
+    fn create(self) -> DesktopWindow { DesktopWindow { handle: 17 } }
+    fn poll_actions(self, window: DesktopWindow) -> Actions {
+        let keyboard = keyboard_mouse(window);
+        let controller = gamepad(window);
+        let movement = if keyboard.right || controller.stick_x > 80 { 1 } else { 0 };
+        Actions { jump: keyboard.space || controller.jump_button, move_x: movement }
+    }
+}

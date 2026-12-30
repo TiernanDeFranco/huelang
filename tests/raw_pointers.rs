@@ -80,10 +80,10 @@ fn raw_addresses_are_copyable_and_keep_provenance_until_storage_changes() {
             let copied = address;
             let a = &mut *address;
             *copied = 21;
-            [#assert: { *a == 21 }]
+            #[assert(*a == 21)]
             let ref_view = &*copied;
             let raw_view: ^i32 = ^*ref_view;
-            [#assert: { *raw_view == 21 }]
+            #[assert(*raw_view == 21)]
         }
 
         @fn heap() {
@@ -91,7 +91,7 @@ fn raw_addresses_are_copyable_and_keep_provenance_until_storage_changes() {
             let p = ^mut *owner;
             let moved = owner;
             *p = 42;
-            [#assert: { *moved == 42 }]
+            #[assert(*moved == 42)]
             ~moved;
         }
     ",
@@ -111,7 +111,7 @@ fn unknown_raw_addresses_are_not_dereferenceable() {
     let file = Fixture::new();
     file.write(
         r#"
-        ffi { [#trust: { scalar_noalloc }] fn address() -> ^i32; }
+        ffi { #[trust(scalar_noalloc)] fn address() -> ^i32; }
         fn bad() -> i32 {
             let raw = address();
             if !raw.is_null() {
@@ -167,15 +167,15 @@ fn reference_first_examples_and_local_raw_links_verify() {
         fn through_link() {
             let mut value: i32;
             let raw = ^mut value;
-            #assert Writable(raw, 1) && Uninitialized(raw, 1) && !Readable(raw, 1);
+            #[assert(Writable(raw, 1) && Uninitialized(raw, 1) && !Readable(raw, 1))];
             init(raw, 41);
             let link = Link { target: ^value };
             let observed = link.target.as_ref();
             let writer = raw.as_mut();
-            #assert *observed == 41;
+            #[assert(*observed == 41)];
             *writer = 42;
-            #assert *observed == 42;
-            #assert Initialized(raw, 1) && !Uninitialized(raw, 1);
+            #[assert(*observed == 42)];
+            #[assert(Initialized(raw, 1) && !Uninitialized(raw, 1))];
         }
     ",
     );
@@ -433,7 +433,7 @@ fn checked_updates_agree_with_concrete_signed_arithmetic() {
                 )
                 .unwrap();
                 if let Some(value) = exact {
-                    write!(source, " [#assert: {{ n == {value} }}]").unwrap();
+                    write!(source, " #[assert(n == {value})]").unwrap();
                 } else {
                     overflow_lines.push(line);
                 }
@@ -468,8 +468,8 @@ fn edits_recheck_writable_effects_and_owned_return_facts() {
     let source = r"
         fn add(target: &mut i32, v: i32) { *target += v; }
         @fn make() -> @i32 { @42 }
-        fn update() { let mut value = 7; add(&mut value, 1); [#assert: {value == 8}] }
-        @fn payload() { let n = make@(); [#assert: {*n == 42}] }
+        fn update() { let mut value = 7; add(&mut value, 1); #[assert(value == 8)] }
+        @fn payload() { let n = make@(); #[assert(*n == 42)] }
         fn unaffected() {}
     ";
     file.write(source);

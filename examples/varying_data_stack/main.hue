@@ -1,0 +1,18 @@
+fn fill(count:usize)->i32 req:[count<=100000] {
+    let mut bytes:[u8]=[];
+    for i in 0..count {bytes.push(u8(i%256));}
+    let mut words:[u32]=[];
+    for i in 0..count {words.push(u32(i*3+1));}
+    if bytes.len()!=count || words.len()!=count {return 1;}
+    if count==0{return 0;}
+    if bytes[count-1]!=u8((count-1)%256){return 2;}
+    if words[count-1]!=u32((count-1)*3+1){return 3;}
+    0
+}
+fn main()->i32 {
+    if fill(0)!=0{return 10;}
+    if fill(1)!=0{return 11;}
+    if fill(65537)!=0{return 12;}
+    if fill(100000)!=0{return 13;}
+    0
+}

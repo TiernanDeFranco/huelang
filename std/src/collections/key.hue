@@ -1,0 +1,99 @@
+//! Equality and hashing contract for typed collections. Different keys may collide;
+//! equal keys must always produce the same deterministic hash. Implementations
+//! must be stable for the time a key is stored in a collection.
+/// Static key policy: no runtime type erasure, vtable, or owning allocation.
+pub trait MapKey {
+    pub fn hash(&self) -> u64;
+    pub fn equal(&self, other: &Self) -> bool;
+}
+
+// SplitMix-style word finalizer, shared by built-in scalar key implementations.
+fn mix_word(word: u64) -> u64 {
+    let z = word.bit_xor(word.shr(30)).wrapping_mul(13787848793156543929);
+    let z = z.bit_xor(z.shr(27)).wrapping_mul(10723151780598845931);
+    z.bit_xor(z.shr(31))
+}
+
+// Zig-zag representation covers the entire signed 64-bit domain without
+// potentially overflowing negation or narrowing a negative number to unsigned.
+fn signed_word(value: i64) -> u64 {
+    if value >= 0 { return u64(value).wrapping_mul(2); }
+    u64(-(value + 1)).wrapping_mul(2).bit_or(1)
+}
+
+impl MapKey for u8 {
+    fn hash(&self)->u64 { mix_word(u64(*self)) }
+    fn equal(&self,other:&u8)->bool { *self==*other }
+}
+impl MapKey for u16 {
+    fn hash(&self)->u64 { mix_word(u64(*self)) }
+    fn equal(&self,other:&u16)->bool { *self==*other }
+}
+impl MapKey for u32 {
+    fn hash(&self)->u64 { mix_word(u64(*self)) }
+    fn equal(&self,other:&u32)->bool { *self==*other }
+}
+impl MapKey for u64 {
+    fn hash(&self)->u64 { mix_word(*self) }
+    fn equal(&self,other:&u64)->bool { *self==*other }
+}
+impl MapKey for i8 {
+    fn hash(&self)->u64 { mix_word(signed_word(i64(*self))) }
+    fn equal(&self,other:&i8)->bool { *self==*other }
+}
+impl MapKey for i16 {
+    fn hash(&self)->u64 { mix_word(signed_word(i64(*self))) }
+    fn equal(&self,other:&i16)->bool { *self==*other }
+}
+impl MapKey for i32 {
+    fn hash(&self)->u64 { mix_word(signed_word(i64(*self))) }
+    fn equal(&self,other:&i32)->bool { *self==*other }
+}
+impl MapKey for i64 {
+    fn hash(&self)->u64 { mix_word(signed_word(*self)) }
+    fn equal(&self,other:&i64)->bool { *self==*other }
+}
+impl MapKey for bool {
+    fn hash(&self)->u64 { if *self { mix_word(1) } else { mix_word(0) } }
+    fn equal(&self,other:&bool)->bool { *self==*other }
+}
+impl MapKey for char {
+    fn hash(&self)->u64 { mix_word(u64(u32(*self))) }
+    fn equal(&self,other:&char)->bool { *self==*other }
+}
+
+/// Call the statically selected key policy, for user-defined numeric or record keys.
+pub fn hash<K: MapKey>(key: &K) -> u64 { key.hash() }
+pub fn equal<K: MapKey>(key: &K, other: &K) -> bool { key.equal(other) }
+/// Mix one field's stable hash into an ordered record-key hash.
+/// Used by the source derive; never hashes padding or pointer identity.
+pub fn combine_hash(state:u64,field:u64)->u64 {
+    mix_word(state.bit_xor(field).wrapping_add(11400714819323198485))
+}
+
+use std::syntax::{StructSyntax,DeclListSyntax};
+/// Generate ordinary static MapKey methods from the record's typed fields.
+/// Each field must itself implement MapKey; no runtime reflection or allocator.
+pub macro fn derive_MapKey(item:StructSyntax)->DeclListSyntax {
+    let record=item.name();
+    let api=std::syntax::definition_module();
+    let hashes=std::syntax::for_fields(item,i,quote {
+        state=$(api)::combine_hash(state,$(api)::hash(&self.$(item.field_name(i))));
+    });
+    let equals=std::syntax::for_fields(item,i,quote {
+        if !$(api)::equal(&self.$(item.field_name(i)),&other.$(item.field_name(i))){return false;}
+    });
+    std::syntax::quote_in_target(quote{
+        impl $(api)::MapKey for $(record) {
+            fn hash(&self)->u64{
+                let mut state:u64=14695981039346656037;
+                $(hashes)
+                state
+            }
+            fn equal(&self,other:&$(record))->bool{
+                $(equals)
+                true
+            }
+        }
+    })
+}

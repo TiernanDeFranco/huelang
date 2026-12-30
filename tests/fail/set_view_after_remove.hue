@@ -1,0 +1,10 @@
+use std::collections::{Set,SetChange,SetRemoved};
+@fn main()->i32 {
+ let s=Set::<u64>::new();let SetChange{set:s,ok}=s.try_insert@(2);
+ if !ok{return 1;}
+ let v=s.keys();
+ let SetRemoved{set:s,removed}=s.remove(2);
+ if !removed{return 2;}
+ if v.len()>0{if v[0]==2{return 0;}}
+ 1
+}

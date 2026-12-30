@@ -75,7 +75,9 @@ impl Lower<'_> {
             return None;
         }
         for scope in self.scopes.iter().rev() {
-            if scope.names.contains_key(name) || scope.stage_fields.contains_key(name) {
+            if scope.names.find(&self.locals, name).is_some()
+                || scope.stage_fields.contains_key(name)
+            {
                 return None;
             }
             if let Some(index) = scope.stage_indices.get(name) {
@@ -92,6 +94,7 @@ impl Lower<'_> {
             E::Bool(value) => Some(Bool(*value)),
             E::Layout(query, ty) => match self.layout_query(query, ty, expr.span).kind {
                 K::Int(value) => Some(Int(i128::try_from(value).ok()?)),
+                K::Bool(value) => Some(Bool(value)),
                 K::Error => None,
                 _ => unreachable!("layout query returns a constant"),
             },
@@ -114,6 +117,18 @@ impl Lower<'_> {
                 match definition.initial {
                     ir::ScalarStatic::Int(value) => Some(Int(value)),
                     ir::ScalarStatic::Bool(value) => Some(Bool(value)),
+                    _ => None,
+                }
+            }
+            E::Method(receiver, name, args, ast::AllocationEffect::Free)
+                if matches!(name.as_str(), "index" | "is_copy" | "needs_drop") && args.is_empty() =>
+            {
+                let E::Path(path) = &receiver.kind else { return None };
+                let field = self.stage_field(path)?;
+                match name.as_str() {
+                    "index" => Some(Int(field.index as i128)),
+                    "is_copy" => Some(Bool(field.ty.is_copy())),
+                    "needs_drop" => Some(Bool(field.ty.needs_drop())),
                     _ => None,
                 }
             }
@@ -178,6 +193,8 @@ impl Lower<'_> {
 pub(super) struct Field {
     owner: Type,
     name: String,
+    index: usize,
+    ty: Type,
 }
 
 impl Lower<'_> {
@@ -189,13 +206,15 @@ impl Lower<'_> {
         let Some(record) = self.reflected_record(&owner, source.span) else {
             return;
         };
-        for field in &record.fields {
+        for (index, field) in record.fields.iter().enumerate() {
             if !self.spend_stage_iteration(body.span) {
                 return;
             }
             let field = Field {
                 owner: owner.clone(),
                 name: field.name.clone(),
+                index,
+                ty: field.ty.clone(),
             };
             self.enter();
             self.scopes
@@ -233,7 +252,11 @@ impl Lower<'_> {
         }
         let scope = self.proof_scope_module();
         for field in &record.fields {
-            if !self.project.visible(scope, record.module, field.visibility) {
+            let allowed = self.project.visible(scope, record.module, field.visibility);
+            if !field.visibility.is_exported() {
+                self.restricted_fields.insert((scope, record.module, field.visibility, allowed));
+            }
+            if !allowed {
                 self.error(
                     "HUE-C002",
                     format!(
@@ -259,7 +282,9 @@ impl Lower<'_> {
             return None;
         }
         for scope in self.scopes.iter().rev() {
-            if scope.names.contains_key(name) || scope.stage_indices.contains_key(name) {
+            if scope.names.find(&self.locals, name).is_some()
+                || scope.stage_indices.contains_key(name)
+            {
                 return None;
             }
             if let Some(field) = scope.stage_fields.get(name) {
@@ -267,6 +292,29 @@ impl Lower<'_> {
             }
         }
         None
+    }
+
+    /// A field's type is a stage-only type operand, never a runtime value.
+    /// Expose the reflected field's concrete type in type positions, e.g.
+    /// Marker<field::Type>. This is scoped to the staged loop, including
+    /// ordinary lexical shadowing; no runtime type descriptor is emitted.
+    pub(super) fn staged_type_paths(&self)->std::collections::BTreeMap<String,Type>{
+        self.scopes.iter().flat_map(|scope|scope.stage_fields.keys())
+            .filter_map(|name|self.stage_field(std::slice::from_ref(name))
+                .map(|field|(name.clone(),field.ty.clone())))
+            .collect()
+    }
+    pub(super) fn staged_field_type(&self, expr: &ast::Expr) -> Option<Type> {
+        let E::Method(receiver, name, args, ast::AllocationEffect::Free) = &expr.kind else {
+            return None;
+        };
+        if name != "type_of" || !args.is_empty() {
+            return None;
+        }
+        let E::Path(path) = &receiver.kind else {
+            return None;
+        };
+        self.stage_field(path).map(|field| field.ty.clone())
     }
 
     pub(super) fn staged_projection(
@@ -277,10 +325,26 @@ impl Lower<'_> {
         marker: ast::AllocationEffect,
         span: super::Span,
     ) -> super::Expr {
+        if marker == ast::AllocationEffect::Free && args.is_empty() {
+            if name == "type_of" {
+                self.error("HUE-C002", "field.type_of() is a compile-time type operand; use #if field.type_of() == Type", span);
+                return super::error_expr(span);
+            }
+            let value = match name {
+                "name" => Some((K::Text(field.name.clone()), Type::String)),
+                "index" => Some((K::Int(field.index as u128), Type::USIZE)),
+                "is_copy" => Some((K::Bool(field.ty.is_copy()), Type::Bool)),
+                "needs_drop" => Some((K::Bool(field.ty.needs_drop()), Type::Bool)),
+                _ => None,
+            };
+            if let Some((kind, ty)) = value {
+                return super::ex(kind, ty, span);
+            }
+        }
         let [base] = args else {
             self.error(
                 "HUE-C002",
-                "a reflected field needs field.get(record)",
+                "use field.get(record), field.name(), field.index(), field.is_copy(), or field.needs_drop()",
                 span,
             );
             return super::error_expr(span);

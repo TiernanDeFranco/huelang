@@ -39,13 +39,13 @@ fn ghost_bindings_observe_runtime_storage_and_do_not_reach_codegen() {
         fn main() -> i32 {
             let data = [2, 3];
             let observed = 5;
-            [#assert: {
+            #[assert({
                 let observed = data[0];
                 let ghost_only = 9123456;
                 observed < ghost_only && Nonempty(&data)
-            }]
-            [#assert: { for i in 0..2 { { let current = data[i]; current > 0 } } }]
-            [#assert: { observed == 5 }]
+            })]
+            #[assert(for i in 0..2 { { let current = data[i]; current > 0 } })]
+            #[assert(observed == 5)]
             observed
         }
         "#,
@@ -67,7 +67,7 @@ fn ghost_bindings_observe_runtime_storage_and_do_not_reach_codegen() {
 fn ghost_binding_initializers_are_checked_even_if_unused() {
     for (initializer, code) in [("items[3]", "HUE-M001"), ("1 / 0", "HUE-M007")] {
         let source = Source::new(&format!(
-            "fn main() {{ let items = [1, 2]; [#assert: {{ let unused = {initializer}; true }}] }}"
+            "fn main() {{ let items = [1, 2]; #[assert({{ let unused = {initializer}; true }})] }}"
         ));
         let check = source.check();
         let error = &check.diagnostics[0];
@@ -80,20 +80,20 @@ fn ghost_binding_initializers_are_checked_even_if_unused() {
 fn rejects_ghost_mutation_allocation_and_runtime_leaks() {
     for (source, code) in [
         (
-            "fn main() { [#assert: { let mut g = 0; g == 0 }] }",
+            "fn main() { #[assert({ let mut g = 0; g == 0 })] }",
             "HUE-T012",
         ),
-        ("fn main() { [#assert: { let g = @1; true }] }", "HUE-T012"),
+        ("fn main() { #[assert({ let g = @1; true })] }", "HUE-T012"),
         (
-            "fn main() { [#assert: { let g = 1; let p = &g; true }] }",
+            "fn main() { #[assert({ let g = 1; let p = &g; true })] }",
             "HUE-T012",
         ),
         (
-            "fn main() -> i32 { [#assert: { let g = 1; g == 1 }] g }",
+            "fn main() -> i32 { #[assert({ let g = 1; g == 1 })] g }",
             "HUE-T002",
         ),
         (
-            "fn main() { [#assert: { let g = 1; g = 2; true }] }",
+            "fn main() { #[assert({ let g = 1; g = 2; true })] }",
             "HUE-T012",
         ),
     ] {

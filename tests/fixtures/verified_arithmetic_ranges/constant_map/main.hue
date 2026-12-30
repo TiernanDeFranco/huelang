@@ -1,0 +1,45 @@
+use C "driver.c";
+#[invariant(d==16)]
+struct Scale {d:u64}
+#[abi(C)]
+struct Frame {values:[u64;8192]}
+fn divide(values:&mut[u64],p:Scale){
+ let d=p.d;
+ for i in 0..values.len(){values[i]=values[i]/d;}
+}
+fn remainder(values:&mut[u64],p:Scale){
+ let d=p.d;
+ for i in 0..values.len(){values[i]=values[i]%d;}
+}
+trusted ffi export fn hue_divide(f:^mut Frame,n:usize,d:u64)
+ req:[Writable(f,1),Initialized(f,1),n<=8192]{
+ if d!=16{return;}
+ let frame=f.as_mut();
+ divide((*frame).values[0..n],Scale{d:d});
+}
+trusted ffi export fn hue_remainder(f:^mut Frame,n:usize,d:u64)
+ req:[Writable(f,1),Initialized(f,1),n<=8192]{
+ if d!=16{return;}
+ let frame=f.as_mut();
+ remainder((*frame).values[0..n],Scale{d:d});
+}
+fn divide_direct(values:&mut[u64],p:Scale){
+ for i in 0..values.len(){values[i]=values[i]/p.d;}
+}
+struct Mixed { gain:u16,pad:u8,mask:u64 }
+fn mixed(values:&mut[u64],p:Mixed,extra:u64){
+ for i in 0..values.len(){values[i]=values[i].bit_xor(u64(p.gain)).bit_xor(u64(p.pad)).bit_xor(p.mask).bit_xor(extra);}
+}
+trusted ffi export fn hue_divide_direct(f:^mut Frame,n:usize,d:u64)
+ req:[Writable(f,1),Initialized(f,1),n<=8192]{
+ if d!=16{return;}
+ let frame=f.as_mut();
+ divide_direct((*frame).values[0..n],Scale{d:d});
+}
+trusted ffi export fn hue_mixed(f:^mut Frame,n:usize,gain:u16,pad:u8,mask:u64,extra:u64)
+ req:[Writable(f,1),Initialized(f,1),n<=8192]{
+ let frame=f.as_mut();
+ mixed((*frame).values[0..n],Mixed{gain:gain,pad:pad,mask:mask},extra);
+}
+trusted ffi fn run_benchmark()->i32 effects:[];
+fn main()->i32{run_benchmark()}

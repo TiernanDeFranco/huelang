@@ -1,0 +1,30 @@
+use std::collections::inline_vec::InlineVec;
+struct Row{key:u8,value:i32}
+fn main()->i32 {
+    let mut a:InlineVec<i32;3>;
+    a.len=0;
+    let e=a.pop();
+    if !a.is_empty() || a.capacity()!=3 || e!=None {return 1;}
+    let p=a.try_push(10); let q=a.try_push(20); let r=a.try_push(30);
+    if !p || !q || !r {return 2;}
+    let overflow=a.try_push(40);
+    if !a.is_full() || overflow || a.len()!=3 {return 3;}
+    if (a.get(0)??0)!=10 || a.get(3)!=None {return 4;}
+    let prev=a.replace(1,21); let invalid=a.replace(3,9);
+    if (prev??0)!=20 || invalid!=None {return 5;}
+    let removed=a.swap_remove(0);
+    if (removed??0)!=10 || (a.get(0)??0)!=30 || a.len()!=2 {return 6;}
+    let p1=a.pop(); let p2=a.pop(); let p3=a.pop();
+    if (p1??0)!=21 || (p2??0)!=30 || p3!=None {return 7;}
+    let mut b:InlineVec<Row;4>;
+    b.len=0;
+    b.push(Row{key:7,value:-11});
+    b.push(Row{key:8,value:23});
+    let first=b.at(0); let second=b.at(1);
+    if first.key!=7 || second.value!=23 {return 8;}
+    let grow=b.truncate(3); let shrink=b.truncate(1);
+    if grow || !shrink || b.get(1)!=None {return 9;}
+    b.clear();
+    if !b.is_empty() || b.get(0)!=None {return 10;}
+    0
+}

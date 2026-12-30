@@ -1,0 +1,157 @@
+//! Hosted window, event and input surface.
+//!
+//! Native providers expose the same event and input ABI, leaving rendering
+//! to the application.
+
+#[target(Windows)]
+use C "window/native.c";
+#[target(Linux)]
+use C "window/x11.c";
+#[target(MacOS)]
+use C "window/cocoa.m";
+
+use std::ffi::CStr;
+
+/// A native window handle. The handle is released by `close`.
+pub type Window = ^mut ();
+
+/// Events produced by `poll`.
+#[abi(C)]
+pub struct WindowEvent {
+    pub kind: u32,
+    pub key: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn no_event() -> u32 { 0 }
+pub fn key_down() -> u32 { 1 }
+pub fn resized() -> u32 { 2 }
+pub fn closed() -> u32 { 3 }
+
+pub trusted ffi @fn create(title: &CStr, width: u32, height: u32, status: &mut i32) -> Window
+    symbol: "hue_window_create"
+    effects: [Read(title), Write(status), Acquire(close)];
+
+pub trusted ffi fn hue_window_poll(window: Window, event: &mut WindowEvent) -> u8
+    effects: [BorrowHandle(window, close), Write(event)];
+
+/// Pump pending native messages and return 1 when `event` was filled.
+pub use hue_window_poll as poll;
+
+pub trusted ffi fn hue_window_wait_event(window: Window, event: &mut WindowEvent) -> u8
+    effects: [BorrowHandle(window, close), Write(event)];
+
+/// Block until the next native message produces an event.
+pub use hue_window_wait_event as wait_event;
+
+pub trusted ffi fn set_title(window: Window, title: &CStr) -> u8
+    symbol: "hue_window_set_title"
+    effects: [BorrowHandle(window, close), Read(title)];
+
+pub trusted ffi fn close(window: Window)
+    symbol: "hue_window_close"
+    effects: [Release(window)];
+
+/// Complete per-window event interface. Legacy WindowEvent keeps its
+/// four-field layout; use InputEvent for new applications.
+#[abi(C)]
+pub struct InputEvent {
+    pub kind: u32,
+    pub key: u32,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub scroll_x: i32,
+    pub scroll_y: i32,
+    pub codepoint: u32,
+    pub flags: u32,
+}
+#[abi(C)]
+pub struct MousePosition { pub x: i32, pub y: i32 }
+#[abi(C)]
+pub struct WindowSize { pub width: u32, pub height: u32 }
+
+pub fn key_up() -> u32 { 4 }
+pub fn focus_gained() -> u32 { 5 }
+pub fn focus_lost() -> u32 { 6 }
+pub fn mouse_moved() -> u32 { 7 }
+pub fn mouse_down() -> u32 { 8 }
+pub fn mouse_up() -> u32 { 9 }
+pub fn scrolled() -> u32 { 10 }
+pub fn text_input() -> u32 { 11 }
+pub fn mouse_entered() -> u32 { 12 }
+pub fn mouse_left() -> u32 { 13 }
+/// Focus loss cancels current interactions; never treat it as a release.
+pub fn input_cancelled() -> u32 { 14 }
+/// Native mouse capture was revoked while a button was held.
+pub fn capture_cancelled() -> u32 { 15 }
+pub fn repeat_flag() -> u32 { 1 }
+pub fn overflow_flag() -> u32 { 2 }
+/// Detailed InputEvent key codes. Legacy WindowEvent normalizes modifiers
+/// to their unsided codes and keypad Enter to ordinary Enter.
+pub fn left_shift_key()->u32{160}
+pub fn right_shift_key()->u32{161}
+pub fn left_control_key()->u32{162}
+pub fn right_control_key()->u32{163}
+pub fn left_alt_key()->u32{164}
+pub fn right_alt_key()->u32{165}
+pub fn numpad_enter_key()->u32{256}
+pub fn escape_key() -> u32 { 27 }
+pub fn left_key() -> u32 { 37 }
+pub fn up_key() -> u32 { 38 }
+pub fn right_key() -> u32 { 39 }
+pub fn down_key() -> u32 { 40 }
+pub fn left_button() -> u32 { 1 }
+pub fn right_button() -> u32 { 2 }
+pub fn middle_button() -> u32 { 3 }
+
+/// Pump pending native events and return the next complete event or zero.
+/// Do not mix this with legacy polling on the same window.
+pub trusted ffi fn poll_input(window: Window, event: &mut InputEvent) -> u8
+    symbol: "hue_window_poll_input"
+    effects: [BorrowHandle(window, close), Write(event)];
+
+pub trusted ffi fn wait_input(window: Window, event: &mut InputEvent) -> u8
+    symbol: "hue_window_wait_input"
+    effects: [BorrowHandle(window, close), Write(event)];
+
+/// State reflects events pumped on the GUI thread, not global keyboard state.
+pub trusted ffi fn key_held(window: Window, key: u32) -> u8
+    symbol: "hue_window_key_held"
+    effects: [BorrowHandle(window, close)];
+pub trusted ffi fn mouse_held(window: Window, button: u32) -> u8
+    symbol: "hue_window_mouse_held"
+    effects: [BorrowHandle(window, close)];
+pub trusted ffi fn mouse_position(window: Window, out: &mut MousePosition) -> u8
+    symbol: "hue_window_mouse_position"
+    effects: [BorrowHandle(window, close), Write(out)];
+pub trusted ffi fn focused(window: Window) -> u8
+    symbol: "hue_window_focused"
+    effects: [BorrowHandle(window, close)];
+pub trusted ffi fn visible(window: Window) -> u8
+    symbol: "hue_window_visible"
+    effects: [BorrowHandle(window, close)];
+pub trusted ffi fn client_size(window: Window, out: &mut WindowSize) -> u8
+    symbol: "hue_window_client_size"
+    effects: [BorrowHandle(window, close), Write(out)];
+pub trusted ffi fn set_size(window: Window, width: u32, height: u32) -> u8
+    symbol: "hue_window_set_size"
+    effects: [BorrowHandle(window, close)];
+pub trusted ffi fn set_visible(window: Window, show: u8) -> u8
+    symbol: "hue_window_set_visible"
+    effects: [BorrowHandle(window, close)];
+pub trusted ffi fn request_close(window: Window) -> u8
+    symbol: "hue_window_request_close"
+    effects: [BorrowHandle(window, close)];
+
+/// Platform handle bits for renderer integration. Not a reference or owned
+/// resource; validity ends when the native window closes.
+pub trusted ffi fn native_window(window: Window) -> u64
+    symbol: "hue_window_native_window"
+    effects: [BorrowHandle(window, close)];
+/// Platform display connection bits (X11), zero where not applicable.
+pub trusted ffi fn native_display(window: Window) -> u64
+    symbol: "hue_window_native_display"
+    effects: [BorrowHandle(window, close)];

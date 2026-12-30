@@ -1,0 +1,25 @@
+fn local(seed:u32,n:usize)->u32 req:[seed<=100, n<=5] {
+ let mut a:[u32]=data_stack(8);
+ a.push(seed);a.push(seed+1);a.push(seed+2);
+ a.truncate(n);
+ if a.len()>=2 {return a[1];}
+ a.clear();a.push(seed+3);a[0]
+}
+fn retained()->u32 {
+ let mut a:[u32]=[11,13,17];
+ let v=a[0..2];
+ a.truncate(9);
+ v[1]
+}
+@fn owned()->u32 {
+ let mut a:@[u32]=@[];
+ if !a.try_push@(7){return 0;} if !a.try_push@(11){return 0;} if !a.try_push@(13){return 0;} if !a.try_push@(17){return 0;}
+ a.truncate(2);
+ if a.len()!=2{return 1;}
+ let v=a[0..2];a.truncate(9);
+ v[0]+v[1]
+}
+@fn main()->i32 {
+ if local(11,2)!=12||local(11,0)!=14||local(11,5)!=12||retained()!=13||owned@()!=18{return 1;}
+ 0
+}

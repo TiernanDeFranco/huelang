@@ -1,0 +1,90 @@
+//! Allocation-free color helpers for renderers and shaders.
+//!
+//! Values use linear-light components unless a function name says `srgb`.
+
+use std::render::batch::Color;
+use std::math::{Vec4, pow as host_pow};
+
+pub struct Rgb { pub red: f32, pub green: f32, pub blue: f32 }
+pub struct Rgba { pub red: f32, pub green: f32, pub blue: f32, pub alpha: f32 }
+
+pub fn rgb(red: f32, green: f32, blue: f32) -> Rgb {
+    Rgb { red: red, green: green, blue: blue }
+}
+pub fn rgba(red: f32, green: f32, blue: f32, alpha: f32) -> Rgba {
+    Rgba { red: red, green: green, blue: blue, alpha: alpha }
+}
+pub fn opaque(value: Rgb) -> Rgba {
+    Rgba { red: value.red, green: value.green, blue: value.blue, alpha: 1.0 }
+}
+pub fn with_alpha(value: Rgb, alpha: f32) -> Rgba {
+    Rgba { red: value.red, green: value.green, blue: value.blue, alpha: alpha }
+}
+pub fn to_batch(value: Rgba) -> Color {
+    Color { red: value.red, green: value.green, blue: value.blue, alpha: value.alpha }
+}
+pub fn to_vec4(value: Rgba) -> Vec4 {
+    Vec4 { x: value.red, y: value.green, z: value.blue, w: value.alpha }
+}
+pub fn clamp01(value: f32) -> f32 {
+    if value < 0.0 { return 0.0; }
+    if value > 1.0 { return 1.0; }
+    value
+}
+pub fn add(a: Rgba, b: Rgba) -> Rgba {
+    Rgba { red: a.red + b.red, green: a.green + b.green, blue: a.blue + b.blue, alpha: a.alpha + b.alpha }
+}
+pub fn multiply(a: Rgba, b: Rgba) -> Rgba {
+    Rgba { red: a.red * b.red, green: a.green * b.green, blue: a.blue * b.blue, alpha: a.alpha * b.alpha }
+}
+pub fn scale(value: Rgba, amount: f32) -> Rgba {
+    Rgba { red: value.red * amount, green: value.green * amount, blue: value.blue * amount, alpha: value.alpha }
+}
+pub fn lerp(a: Rgba, b: Rgba, amount: f32) -> Rgba {
+    let t = clamp01(amount);
+    Rgba { red: a.red + (b.red - a.red) * t, green: a.green + (b.green - a.green) * t,
+        blue: a.blue + (b.blue - a.blue) * t, alpha: a.alpha + (b.alpha - a.alpha) * t }
+}
+pub fn over(background: Rgba, foreground: Rgba) -> Rgba {
+    let a = clamp01(foreground.alpha);
+    let out_alpha = a + background.alpha * (1.0 - a);
+    if out_alpha <= 0.0 { return Rgba { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 }; }
+    Rgba { red: (foreground.red * a + background.red * background.alpha * (1.0 - a)) / out_alpha,
+        green: (foreground.green * a + background.green * background.alpha * (1.0 - a)) / out_alpha,
+        blue: (foreground.blue * a + background.blue * background.alpha * (1.0 - a)) / out_alpha,
+        alpha: out_alpha }
+}
+
+pub fn srgb_to_linear(value: f32) -> f32 {
+    let v = clamp01(value);
+    if v <= 0.04045 { return v / 12.92; }
+    host_pow((v + 0.055) / 1.055, 2.4)
+}
+pub fn linear_to_srgb(value: f32) -> f32 {
+    let v = clamp01(value);
+    if v <= 0.0031308 { return clamp01(v * 12.92); }
+    clamp01(1.055 * host_pow(v, 1.0 / 2.4) - 0.055)
+}
+pub fn srgb(value: Rgba) -> Rgba {
+    Rgba { red: srgb_to_linear(value.red), green: srgb_to_linear(value.green), blue: srgb_to_linear(value.blue), alpha: value.alpha }
+}
+pub fn to_linear(value: Rgba) -> Rgba { srgb(value) }
+pub fn to_srgb(value: Rgba) -> Rgba {
+    Rgba { red: linear_to_srgb(value.red), green: linear_to_srgb(value.green), blue: linear_to_srgb(value.blue), alpha: value.alpha }
+}
+pub fn from_linear(value: Rgba) -> Rgba { to_srgb(value) }
+/// Build a color from hue, saturation and value in the [0, 1] range.
+pub fn hsv(hue: f32, saturation: f32, value: f32) -> Rgb {
+    let h0 = if hue < 0.0 { hue + 1.0 } else if hue > 1.0 { hue - 1.0 } else { hue };
+    let h = h0 * 6.0;
+    let s = clamp01(saturation); let v = clamp01(value); let c = v * s;
+    let q = if h < 2.0 { h } else if h < 4.0 { h - 2.0 } else { h - 4.0 };
+    let ramp = if q <= 1.0 { q } else { 2.0 - q };
+    let x = c * ramp; let m = v - c;
+    if h < 1.0 { return Rgb { red: c + m, green: x + m, blue: m }; }
+    if h < 2.0 { return Rgb { red: x + m, green: c + m, blue: m }; }
+    if h < 3.0 { return Rgb { red: m, green: c + m, blue: x + m }; }
+    if h < 4.0 { return Rgb { red: m, green: x + m, blue: c + m }; }
+    if h < 5.0 { return Rgb { red: x + m, green: m, blue: c + m }; }
+    Rgb { red: c + m, green: m, blue: x + m }
+}

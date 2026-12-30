@@ -1,0 +1,13 @@
+fn fill<T: Copy; N>(value:T)->[T;N] { [value;N] }
+fn twice<T: Copy; N>(value:T)->[T;N*2] { fill::<T;N*2>(value) }
+fn extent_with_type<T: Copy; N,M>()->usize { N*M }
+fn first<T:Copy; N>(data:[T;N])->T {data[0]}
+fn main()->i32 {
+    let a=fill::<u16;3>(7);
+    let b=twice::<u8;2>(9);
+    if size_of::<[u16;3]>()!=6 || a[2]!=7 || b[3]!=9 {return 1;}
+    let v=first::<[i32;2];2>([[1,2],[3,4]]);
+    if v[0]!=1 || v[1]!=2 {return 2;}
+    if extent_with_type::<u32;2,3>()!=6 {return 3;}
+    0
+}

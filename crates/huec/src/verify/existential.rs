@@ -195,6 +195,10 @@ impl Checker<'_> {
                 values.push(value);
             }
         }
+        if state.active_native_loan().is_some() {
+            self.unsupported(state, expr.span, "A scoped native loan must end before dynamic dispatch.");
+            return Err(());
+        }
         self.check_trait_reads(state, &origins, expr.span)?;
         let result = unknown(&expr.ty).expect("verified scalar or unit method result");
         if !has_contract {

@@ -1,5 +1,5 @@
-#target[freestanding]
-#allocator[slots]
+#[target(freestanding)]
+#[allocator(slots)]
 
 use std::collections::HashMap;
 use std::string::String;
@@ -12,7 +12,7 @@ fn slots(bytes: u64, alignment: u64, occupied: u64) -> u64 {
     64
 }
 
-#static_map[i32, ("ready", 5)]
+#[static_map(i32, ("ready", 5))]
 struct Codes { marker: bool }
 
 @fn main() -> i32 {

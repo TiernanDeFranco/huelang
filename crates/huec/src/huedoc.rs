@@ -44,6 +44,7 @@ pub struct ApiItem {
     pub verified: Option<VerificationStatus>,
     pub assumes_allocation_success: bool,
     pub assumes_foreign_contracts: bool,
+    pub assumes_local_trust: bool,
 }
 
 #[derive(Serialize)]
@@ -224,6 +225,7 @@ fn collect_api(check: &Check, native_library: bool) -> Result<Documentation, Str
             item.verified = Some(summary.status);
             item.assumes_allocation_success = summary.assumes_allocation_success;
             item.assumes_foreign_contracts = summary.assumes_foreign_contracts;
+            item.assumes_local_trust = summary.assumes_local_trust;
         }
         item.inferred_requires = check.inferred_requirements.get(id).cloned().flatten();
         item.inferred_ensures = check.inferred_contracts.get(id).cloned().flatten();
@@ -422,6 +424,7 @@ impl ApiItem {
             verified: None,
             assumes_allocation_success: false,
             assumes_foreign_contracts: false,
+            assumes_local_trust: false,
         }
     }
 
@@ -581,6 +584,9 @@ impl Documentation {
                 };
                 writeln!(output, "\n{label}.").unwrap();
             }
+            if item.assumes_local_trust {
+                writeln!(output, "\nVerification uses a local trusted premise.").unwrap();
+            }
             if item.assumes_foreign_contracts {
                 writeln!(output, "\nVerification uses a trusted foreign contract.").unwrap();
             }
@@ -675,7 +681,10 @@ impl Documentation {
                     }
                 } else if !diagnostics.is_empty() {
                     "REJECTED"
+                } else if check.has_unchecked_operations() {
+                    "UNVERIFIED"
                 } else if check.assumes_foreign_contracts()
+                    || check.assumes_local_trust()
                     || check
                         .summaries
                         .iter()

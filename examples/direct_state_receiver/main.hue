@@ -1,0 +1,30 @@
+use std::syntax::*;
+use C "peer.c";
+#[abi(C)]
+struct State { hits:i32 }
+trusted ffi fn peer_read(state:&State, token:u64)->i32 effects:[Read(state)];
+trusted ffi fn peer_change(state:&mut State, token:u64)->i32 effects:[Read(state),Write(state)];
+macro fn Methods(block: DeclListSyntax)->DeclListSyntax {
+    std::syntax::inherent_methods(block,"State","mut")
+}
+#Methods[{
+    pub fn tick(token:u64)->i32 {
+        if self.hits == 0 { self.hits = 1; };
+        let seen = peer_read(&*self,token);
+        let peer = peer_change(self,token);
+        let after = self.hits;
+        if seen == 1 && peer == 7 && after == 7 { 0 } else { 1 }
+    }
+}]
+trusted ffi export fn owner(state:^mut State, token:u64)->i32
+    req:[Writable(state,1),Initialized(state,1)]
+{
+    let s=state.as_mut();
+    s.tick(token)
+}
+fn main()->i32 {
+    let mut first=State {hits:0};
+    let mut second=State {hits:0};
+    let result=owner(^mut first,1);
+    if result == 0 && first.hits == 7 && second.hits == 0 {0} else {1}
+}

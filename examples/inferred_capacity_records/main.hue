@@ -1,0 +1,16 @@
+struct Buf<T;N>{data:[T;N]}
+struct V<;N>{tag:usize}
+struct Wrap<T>{data:T}
+fn last<T:Copy; N>(b:&Buf<T;N>)->T{b.data[N-1]}
+fn half<T:Copy; N>(b:&Buf<T;N*2>)->usize{N}
+fn nested<T:Copy; N,M>(b:&Buf<Buf<T;N>;M>)->usize{N*M}
+fn wrapped<T:Copy; N>(w:&Wrap<Buf<T;N>>)->usize{N}
+fn size<;N>(b:&V<;N>)->usize{N}
+fn main()->i32 {
+    let a:Buf<i32;4>=Buf{data:[1,2,3,4]};
+    let b:Buf<Buf<i32;4>;2>=Buf{data:[a,a]};
+    let v:V<5>=V{tag:7};
+    let w:Wrap<Buf<i32;4>>=Wrap{data:a};
+    if last(&a)!=4 || half(&a)!=2 || nested(&b)!=8 || size(&v)!=5 || wrapped(&w)!=4 {return 1;}
+    0
+}

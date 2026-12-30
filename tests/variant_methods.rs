@@ -68,7 +68,7 @@ fn all_forms_admit_generic_inherent_methods_and_real_receivers() {
             moved.update_x(5.0);
             let list: [Event<i32>::Data; 1] = [value];
             let stopped = terminal(&stop);
-            #assert stopped;
+            #[assert(stopped)];
             if extract(list[0]) == 7 && moved.x() == 5.0 { 0 } else { 1 }
         }
     "

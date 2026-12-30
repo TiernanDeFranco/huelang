@@ -26,7 +26,7 @@ struct Record { code: i32, padding: i32 }
 const INLINE_TRAITS: &str = r#"
 trait Shape { fn measure(self: &Self) -> i32; }
 struct Dot { radius: i32 }
-[#align: { 16 }]
+#[align(16)]
 struct Rectangle { width: i32 }
 impl Shape for Dot { fn measure(self: &Dot) -> i32 { (*self).radius } }
 impl Shape for Rectangle { fn measure(self: &Rectangle) -> i32 { (*self).width } }

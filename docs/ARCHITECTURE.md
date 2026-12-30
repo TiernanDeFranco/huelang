@@ -52,7 +52,125 @@ Record attributes have an earlier declaration pass. It resolves existing imports
 
 Root asset declarations load bounded, project-relative byte snapshots before expansion. Staged byte and length queries become ordinary literals before typed-body fingerprinting. Compiler JSON exposes the asset digest for build tooling. Unchanged observed values can keep existing proofs.
 
+## Native trust instrumentation
+
+The [shared native plan](../crates/huec/src/native/plan.rs) accepts a
+restricted tree of comparisons for an instrumented foreign call. Capture
+inputs by source parameter position before the C ABI flattens slice
+arguments. The C emitter saves input scalars and view descriptors.
+Cranelift uses the evaluated SSA values. Each backend checks the result
+before use. Leaves are total, side-effect-free comparisons, so evaluating
+both sides in Cranelift cannot trigger an extra load or call. Reject an
+unsupported leaf even inside a disjunction. Keep this representation
+separate from executable Hue expressions and proof summaries.
+
+In ordinary Hue expressions `&&` and `||` retain short-circuit effects.
+The C emitter walks a left-associated chain iteratively and emits the
+right side inside each guard. This bounds compiler stack use for long
+chains without changing which calls execute.
+
 ## Verifier
+
+[Slice copies](CONTRACTS.md#slice-element-snapshots) use the ordinary
+typed index evaluator at entry after requirements. The checker retains
+immutable entry samples alongside invalidatable current samples. A key
+includes the backing root, the child and array field identities for
+[paired storage](RECORD_INVARIANTS.md#paired-columns), and an exact or
+symbolic index after applying the view offset. Equal numeric indices do
+not merge columns. Both tables participate in root compaction. A Copy
+token records an observed generic value independently of the storage's
+current instance. It never establishes inequality or access permission.
+
+[`verify/lookup.rs`](../crates/huec/src/verify/lookup.rs) recognizes
+[guarded cell equalities](CONTRACTS.md#successful-lookups) in checked
+read-only calls. A pending sample shares the result payload's snapshot
+and captures the input view's extent. Only the matching present branch
+activates it. Pending cells cannot answer a read, become entry samples
+or survive via preservation of a different coordinate. Alias invalidation
+and root compaction use the same tables as ordinary cell observations.
+Direct indexed comparisons consume the operands already checked during
+evaluation. Accessing one field of a flat integer record still checks
+that field's permission and records its read footprint.
+
+[`verify/option_writes.rs`](../crates/huec/src/verify/option_writes.rs)
+tracks parameter writes before footprint deduplication. Follow both
+successors from each writing block. A reachable possible absence, unknown
+footprint or summarized loop prevents publishing `only_on_some`. This bit
+participates in caller cache identity. For an independently verified call
+with one tracked writable inline record, guard prior element observations
+with the returned option's identity in the usual 64-entry read table.
+Compaction discards guards with dead identities. Retain up to 32 additional
+relations between visible caller symbols per outcome of a writable call.
+These limits can lose proofs. They cannot grant access to a cell.
+
+For [stationary observers](CONTRACTS.md#observing-a-stationary-key-after-success),
+`WriteFootprint.indexed` lists necessary conditions on the entry state
+for writes to nested columns of the first mutable record argument.
+Collect the complete set of projected writes of the first delegated
+update on each path **before** havoc. Scalar metadata still takes the
+normal write path. Describe the index itself, or a sampled integer or
+integer field at that same index in another column, by equality to an
+immutable argument field or the checked predecessor of a prefix length.
+Merge all possible write cases across paths. If any array effect lacks
+such evidence, discard the refinement. Direct stores, alias translation,
+a second writing call on one path or exceeding 64 cases also disable it.
+
+Callers use only evaluated arguments and active entry samples of the same
+backing. Keep an observed cell across the ordinary call effects only if
+each possible case for that column is contradicted at its coordinate.
+No conclusion follows from a different symbol alone. Cache comparison
+includes the indexed effects even when the coarser field paths match.
+
+For [key removal](CONTRACTS.md#preserving-a-key-across-removal), unequal
+current values in one nested column imply different coordinates.
+Compare flat integer keys when a successful lookup activates its sample.
+Before checking call requirements or applying write limits also compare
+observed integers. Separation does not depend on callee guarantees.
+Exclude pending lookups, old values, opaque tokens and other columns.
+When a present lookup separates two coordinates, check whether both
+already equal a common integer witness. Require non-strict bounds in
+both directions for each equality. A contradiction eliminates only that
+present branch. The absent branch must still verify independently.
+Prefer the exact observation when a branch establishes that two
+previously sampled coordinates coincide. An inverse-indexed `CopiedFrom`
+destination is checked in the callee at exit. Skip it during transfer
+because its entry coordinate could name a different row.
+
+Install [slice write limits](../crates/huec/src/verify/slice_writes.rs)
+after entry requirements and checked element and parameter snapshots.
+Check each reached write against the evaluated backing coordinate,
+including writes forwarded through calls. A limit can retain a literal
+or parameter identity directly. For an inline append or a projected
+[entry key](CONTRACTS.md#entry-fields-as-slot-indices), keep the length
+path or typed observation and resolve it against the compacted snapshots.
+For a guarded integer inequality in a requirement the checker can split
+once at entry. It retains both alternatives, including the path where
+the positions might coincide. An equality with a checked entry length
+plus or minus a constant can preserve up to eight incident order facts
+on the new length before compaction. Losing a fact reduces precision.
+At a verified call, capture visible source values and instantiate limits
+from evaluated arguments before invalidating the inferred writes.
+Keep exact projections. Narrow broad slice effects only when the complete
+set of allowed cells can be mapped. Retain samples proven disjoint from
+each affected cell. Match the array field before the element coordinate.
+The entry and exit lengths may differ. Reapply a guarded `CopiedFrom`
+only after the exit bound is established for the captured input index.
+Keep result slots and proof-local symbols out of entry bindings.
+When a checked equality relates a new value to an entry snapshot plus
+or minus a positive literal, keep the direct order of the two visible
+values. The intermediate arithmetic identity belongs to the call and
+cannot be exported. Reuse the ordinary bounded order graph for callers.
+Intersect ranges along direct reciprocal non-strict order edges, considering
+up to eight outgoing candidates. Retain up to sixteen distinct pairs of
+evaluated integer symbols per path. Drop a pair when either symbol is
+lost during compaction. Losing a fact only reduces proof precision.
+Direct reciprocal bounds allow substitution in a distinct pair.
+For a checked integer subtraction, `i < n` implies `i <= n - 1`.
+Strengthen the latter to strict only with separate evidence of inequality.
+Follow [the transfer implementation](../crates/huec/src/verify/element_copies.rs)
+and [mutation tests](../tests/copy_snapshots.rs) when extending the model.
+Generic inference checks nominal Copy eligibility before inspecting
+payload shape, including for synthesized scheduled frames.
 
 Specification declarations share lexical resolution and type checking with executable functions. A predicate contributes its braced body's Boolean tail to obligations. A `spec fn` contributes a typed model expression. A named `contract` with guarantees contributes a checked proof body. At a proof-use site the verifier establishes the requirements before importing verified facts. The native backend erases proof operations and retains ordinary guards that still have both possible outcomes. Staged evaluation runs with concrete inputs and cannot substitute for symbolic verification of a function's obligations.
 
@@ -102,9 +220,63 @@ A retained session can reuse the verified standard-library package across differ
 
 Forward verification records unresolved bounds and presence obligations at operations and reached call arguments. A backward step translates supported obligations to typed predicates over immutable entry parameters. Call forwarding substitutes actual arguments into the originating predicate. The session retries the full local proof with candidate requirements, so intervening effects and control flow must still establish the operation. It publishes only strictly verified summaries to later layers. Concrete violations, unrelated verification failures and vacuous inferred conditions block publication. Recursive components retain their declared preconditions for their internal calls. The cache records inference eligibility as well, so adding or removing callers cannot reuse a proof under a different entry policy. Verify JSON lists inferred requirements separately and keeps their source provenance. See [the language rules](SPEC.md#inferred-call-requirements).
 
-Source, macro, staging and typed-body caches are process-local and follow the current project, with one portable std snapshot. A one-shot CLI check and all native builds skip retaining this state for a later invocation. Proof summaries remain live while callers verify within that check. `--repeat` explicitly chooses a reusable session. No machine-code cache, disk proof cache or IR dump is written by default. `--timings` reports cache entry counts and the logical bytes of parser-retained source text.
+Retained source text, macro expansion, staging and typed bodies follow the
+current project in process, with one portable std snapshot. `--repeat`
+selects a reusable session. `--timings` reports entry counts and the logical
+bytes of retained source text.
 
-Persistent proof keys hash typed content and resolved dependency interfaces using SHA-256, seeded with the compiler build identity and verification configuration. A snapshot holds at most one current proof per indexed function. The byte budget caps the committed file. Atomic writes use one bounded staging slot. A process facing an active writer verifies independently. `hue cache stats FILE` reports size and entries. `hue cache prune FILE` removes a recognized snapshot and recovers its staging slot. See [native builds and artifact ownership](NATIVE_BUILD.md).
+Installed compilers also discover a [per-user cache](BUILD_CACHE.md).
+The [shared std proof key](../crates/huec/src/session/persistent/standard.rs)
+uses the same closed library layout as the session. It numbers library
+files and functions by position within the package. A temporary copy of
+the lowered body and each completed callee interface uses those positions.
+The live verifier keeps the original IR. Reached calls and source spans in
+stored reports use the same relative numbering. Restoration maps them back,
+checks source ranges and current callee membership and rebuilds branch
+evidence from live blocks. A separate hash domain keeps these entries apart
+from ordinary project proofs in the same bounded snapshot.
+
+Large source modules can reuse a parsed tree between independent processes.
+The loader checks current source bytes, projection and span identity first.
+It restores the same discovery requests and staging metadata as a fresh
+parse. Current paths, dependencies, typed operations and policy remain
+inputs to later phases. Syntax and Cranelift objects share a bounded blob
+store with separate versioned directories. Each layer checks its own key.
+
+The [pattern snapshot](../crates/huec/src/resolve/staging/pattern_store.rs)
+binds emitted text and token origins to ordered source contents, compiler
+identity, target, source OS, C ABI and qualified pattern declarations.
+The resolver reconnects each site to a live declaration and checks the
+current invocation span, resolved declaration, prefix and token arguments.
+Only matching and substitution can be skipped. Recursive expansion,
+budget accounting and expression parsing run even on hits. Sessions keep
+using their own incremental expansion map.
+
+For call-heavy modules [typed storage](../crates/huec/src/sema/typed_store.rs)
+uses a third directory. A batch binds the compiler, target projection,
+module numbering, expanded declarations and fresh signatures. Each entry
+contains locals, blocks, the optional iteration bound and the same
+dependency observations used by the retained session. Restore current
+signatures and recompute effects, calls and staging flags. Recheck the
+dependencies before accepting a body. Fold staged expressions and check
+contracts afterwards. No proof status is inferred from typed reuse.
+
+Persistent proof keys hash typed content and resolved dependency interfaces
+using SHA-256, seeded with the compiler build identity and verification
+configuration. Private snapshots index one proof per function. Shared
+snapshots retain variants by fingerprint. A truncated key indexes the
+entry and a full fingerprint match is required to use it.
+
+An unchanged shared reader compares the complete candidate entries with
+the validated read snapshot. Writers recheck the latest snapshot under
+lock. Admission uses the same bounded JSON encoder as private caches.
+Current proofs precede older variants for admission. Byte ranges allow
+the writer to restore numeric key order for the checksum without encoding
+the selected entries again. Atomic writes use one bounded staging slot.
+A process facing an active writer at open verifies independently.
+`hue cache stats FILE` reports size and entries. `hue cache prune FILE`
+removes a recognized snapshot and recovers its staging slot. See
+[native builds and artifact ownership](NATIVE_BUILD.md).
 
 ## Host executable builds
 

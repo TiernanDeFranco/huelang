@@ -1,0 +1,7 @@
+#[target(freestanding)]
+fn main()->i32{
+    let a:unorm16=0.25;let b:unorm16=0.5;let p=a*b;let q=a/b;
+    if p.raw()!=8192||q.raw()!=32768{return 1;}
+    let x:snorm16=-0.5;let y:snorm16=0.25;let z=x+y;if z.raw()!=-8192{return 2;}
+    0
+}

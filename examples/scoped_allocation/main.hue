@@ -1,7 +1,7 @@
 use std::alloc::Heap;
 use std::alloc::Refuse;
 
-#allocator[Refuse]
+#[allocator(Refuse)]
 
 pkg @fn allocate(value: i32) -> Option<@i32> {
     try_alloc@(value)
@@ -10,9 +10,9 @@ pkg @fn allocate(value: i32) -> Option<@i32> {
 @fn explicit_refusal() -> Option<@i32>
     ens: [result == None]
 {
-    #allocator[Refuse]
+    #[allocator(Refuse)]
     let result = try_alloc@(7);
-    #assert[result == None];
+    #[assert(result == None)];
     result
 }
 
@@ -31,7 +31,7 @@ fn initialize(observed: &mut i32) -> i32
     if try_alloc@(initialize(&mut observed)) != None || observed != 1 { return 6; }
 
     let saved = {
-        #allocator[Heap]
+        #[allocator(Heap)]
         allocate@(42)
     };
     if saved != None {

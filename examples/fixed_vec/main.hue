@@ -1,0 +1,32 @@
+use std::collections::fixed_vec::FixedVec;
+use std::collections::fixed_vec::empty;
+use std::collections::fixed_vec::from_array;
+fn main()->i32 {
+    let mut a=empty::<i32;3>(0);
+    let e=a.pop();
+    if !a.is_empty() || a.capacity()!=3 || e!=None {return 1;}
+    let p=a.try_push(10); let q=a.try_push(20); let r=a.try_push(30);
+    if !p || !q || !r {return 2;}
+    let overflow=a.try_push(40);
+    if !a.is_full() || overflow || a.len()!=3 {return 3;}
+    if (a.get(0) ?? 0)!=10 || a.get(3)!=None {return 4;}
+    let prev=a.replace(1,21); let invalid=a.replace(3,9);
+    if (prev ?? 0)!=20 || invalid!=None {return 5;}
+    let removed=a.swap_remove(0);
+    if (removed ?? 0)!=10 || (a.get(0) ?? 0)!=30 || a.len()!=2 {return 6;}
+    let pop1=a.pop(); let pop2=a.pop(); let pop3=a.pop();
+    if (pop1 ?? 0)!=21 || (pop2 ?? 0)!=30 || pop3!=None {return 7;}
+    let mut b:FixedVec<u8;4>=from_array::<u8;4>([4,5,6,7],2);
+    let before=b.get(1); let outside=b.get(2);
+    let grow=b.truncate(3); let shrink=b.truncate(1);
+    if (before ?? 0)!=5 || outside!=None || grow || !shrink {return 8;}
+    let pushed=b.try_push(9);
+    if !pushed || (b.get(1) ?? 0)!=9 {return 9;}
+    b.clear();
+    if !b.is_empty() || b.get(0)!=None {return 10;}
+    let mut c=empty::<i32;2>(0);
+    c.push(13);
+    c.push(17);
+    if c.at(1)!=17 {return 11;}
+    0
+}

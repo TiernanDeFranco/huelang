@@ -1,0 +1,172 @@
+/* Included in the RHI implementation. No extension callbacks are required. */
+#include "rhi_texture_chain.h"
+
+const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi)
+{
+    return rhi && rhi->backend &&
+           (rhi->backend->abi_version == RHI_BACKEND_LEGACY_EXT_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_TEXTURE_CHAIN_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_INDEXED_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_EXT_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_TARGET_FORMAT_ABI_VERSION)
+        ? (const rhi_backend_ext_t *)rhi->backend : NULL;
+}
+
+rhi_result_t rhi_create_texture_chain(rhi_t *rhi, uint32_t width, uint32_t height,
+                                      uint32_t format, uint32_t levels, const void *data,
+                                      size_t size, rhi_texture_t *out)
+{
+    const rhi_backend_ext_t *ext;
+    rhi_result_t result;
+    size_t required;
+    if (out) *out = 0;
+    if (!rhi || !out || !data) return RHI_ERROR_INVALID_ARGUMENT;
+    if (rhi->recording != RHI_STATE_IDLE) return RHI_ERROR_INVALID_STATE;
+    result = rhi_texture_chain_layout(width, height, format, levels, NULL, &required);
+    if (result != RHI_OK) return result;
+    if (size != required) return RHI_ERROR_INVALID_ARGUMENT;
+    if (format == RHI_TEXTURE_RGBA8_SRGB && levels == 1u) {
+        const rhi_texture_desc_t desc = {width, height, data};
+        return rhi_create_texture(rhi, &desc, out);
+    }
+    ext = rhi_extensions(rhi);
+    if (!ext || rhi->backend->abi_version < RHI_BACKEND_TEXTURE_CHAIN_ABI_VERSION || !ext->texture_chain)
+        return RHI_ERROR_UNSUPPORTED;
+    return ext->texture_chain(rhi->state, width, height, format, levels, data, size, out);
+}
+
+rhi_result_t rhi_capabilities(const rhi_t *rhi, rhi_capabilities_t *out)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    if (!rhi || !out) return RHI_ERROR_INVALID_ARGUMENT;
+    *out = (rhi_capabilities_t){0};
+    out->bindless = rhi_is_bindless(rhi);
+    if (ext && ext->capabilities) ext->capabilities(rhi->state, out);
+    return RHI_OK;
+}
+
+rhi_result_t rhi_stats(const rhi_t *rhi, rhi_stats_t *out)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    if (!rhi || !out) return RHI_ERROR_INVALID_ARGUMENT;
+    *out = rhi->stats;
+    if (ext && ext->stats) ext->stats(rhi->state, out);
+    return RHI_OK;
+}
+
+rhi_result_t rhi_update_buffer(rhi_t *rhi,rhi_buffer_t handle,size_t offset,const void *data,size_t size)
+{
+    const rhi_backend_ext_t *ext=rhi_extensions(rhi);
+    if(!rhi||!data||!size||(offset&3u)||(size&3u))return RHI_ERROR_INVALID_ARGUMENT;
+    if(rhi->recording!=RHI_STATE_FRAME)return RHI_ERROR_INVALID_STATE;
+    if(!ext||rhi->backend->abi_version<RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION||!ext->update_buffer)
+        return RHI_ERROR_UNSUPPORTED;
+    rhi_result_t result=ext->update_buffer(rhi->state,handle,offset,data,size);
+    if(result==RHI_OK){rhi->stats.uploaded_bytes+=size;++rhi->stats.uploads;}
+    else if(result==RHI_ERROR_LIMIT)++rhi->stats.limit_hits;
+    return result;
+}
+
+rhi_result_t rhi_name(rhi_t *rhi, uint32_t type, uint32_t handle, const char *name)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    if (!rhi || !name || !handle || type > RHI_RESOURCE_PIPELINE) return RHI_ERROR_INVALID_ARGUMENT;
+    if (!ext || !ext->name) return RHI_ERROR_UNSUPPORTED;
+    return ext->name(rhi->state, type, handle, name);
+}
+
+rhi_result_t rhi_marker(rhi_t *rhi, const char *name)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    if (!rhi || !name) return RHI_ERROR_INVALID_ARGUMENT;
+    if (rhi->recording == RHI_STATE_IDLE) return RHI_ERROR_INVALID_STATE;
+    if (!ext || !ext->marker) return RHI_ERROR_UNSUPPORTED;
+    return ext->marker(rhi->state, name);
+}
+
+/* One input and one output u32 per invocation. Idle-only synchronous dispatch
+ * permits a bounded mapped pair of buffers to be reused without allocating. */
+rhi_result_t rhi_create_compute(rhi_t *rhi, const uint32_t *words, size_t bytes,
+                                uint32_t width, uint32_t capacity, uint32_t *out)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    if (out) *out = 0;
+    if (!rhi || !words || bytes < 20 || (bytes & 3u) || !width || !capacity || !out)
+        return RHI_ERROR_INVALID_ARGUMENT;
+    if (rhi->recording != RHI_STATE_IDLE) return RHI_ERROR_INVALID_STATE;
+    if (!ext || !ext->compute_create || !ext->compute_run || !ext->compute_destroy)
+        return RHI_ERROR_UNSUPPORTED;
+    return ext->compute_create(rhi->state, words, bytes, width, capacity, out);
+}
+
+rhi_result_t rhi_run_compute(rhi_t *rhi, uint32_t handle, const uint32_t *in, uint32_t *out,
+                             uint32_t count)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    if (!rhi || !handle || (count && (!in || !out))) return RHI_ERROR_INVALID_ARGUMENT;
+    if (rhi->recording != RHI_STATE_IDLE) return RHI_ERROR_INVALID_STATE;
+    if (!ext || !ext->compute_run) return RHI_ERROR_UNSUPPORTED;
+    return ext->compute_run(rhi->state, handle, in, out, count);
+}
+
+rhi_result_t rhi_destroy_compute(rhi_t *rhi, uint32_t handle)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    if (!rhi || !handle) return RHI_ERROR_INVALID_ARGUMENT;
+    if (rhi->recording != RHI_STATE_IDLE) return RHI_ERROR_INVALID_STATE;
+    if (!ext || !ext->compute_destroy) return RHI_ERROR_UNSUPPORTED;
+    return ext->compute_destroy(rhi->state, handle);
+}
+
+rhi_result_t rhi_create_mesh_pipeline(rhi_t *rhi, const rhi_pipeline_desc_t *graphics,
+                                      const rhi_shader_desc_t *mesh, rhi_pipeline_t *out)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    if (out) *out = 0;
+    if (!rhi || !graphics || !out) return RHI_ERROR_INVALID_ARGUMENT;
+    if (mesh && ext && ext->mesh_create && ext->mesh_draw) {
+        rhi_pipeline_desc_t pipeline = *graphics;
+        rhi_result_t result;
+        pipeline.vertex = *mesh;
+        result = rhi_build_pipeline(rhi, &pipeline, out, 1, NULL, UINT32_MAX);
+        if (result != RHI_ERROR_UNSUPPORTED) return result;
+    }
+    return rhi_create_pipeline(rhi, graphics, out);
+}
+
+rhi_result_t rhi_draw_mesh(rhi_t *rhi, uint32_t groups, uint32_t fallback_vertices)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    rhi_result_t result;
+    if (!rhi || !groups || !fallback_vertices) return RHI_ERROR_INVALID_ARGUMENT;
+    if (rhi->recording != RHI_STATE_PASS || !rhi->pipeline_bound) return RHI_ERROR_INVALID_STATE;
+    if (!ext || !ext->mesh_draw || !ext->mesh_create) return rhi_draw(rhi, fallback_vertices, 0);
+    result = ext->mesh_draw(rhi->state, groups, fallback_vertices);
+    if (result == RHI_OK) {
+        ++rhi->stats.draws;
+        rhi->stats.triangles += fallback_vertices / 3u;
+    } else if (result == RHI_ERROR_LIMIT) ++rhi->stats.limit_hits;
+    return result;
+}
+
+rhi_result_t rhi_draw_indexed(rhi_t *rhi, rhi_buffer_t indices, uint32_t index_count,
+                              uint32_t first_index, int32_t base_vertex,
+                              uint32_t instance_count, uint32_t first_instance)
+{
+    const rhi_backend_ext_t *ext = rhi_extensions(rhi);
+    rhi_result_t result;
+    if (!rhi || !indices || !index_count || !instance_count)
+        return RHI_ERROR_INVALID_ARGUMENT;
+    if (rhi->recording != RHI_STATE_PASS || !rhi->pipeline_bound)
+        return RHI_ERROR_INVALID_STATE;
+    if (!ext || rhi->backend->abi_version < RHI_BACKEND_INDEXED_ABI_VERSION || !ext->draw_indexed)
+        return RHI_ERROR_UNSUPPORTED;
+    result = ext->draw_indexed(rhi->state, indices, index_count, first_index,
+                               base_vertex, instance_count, first_instance);
+    if (result == RHI_OK) {
+        ++rhi->stats.draws;
+        rhi->stats.triangles += (uint64_t)(index_count / 3u) * instance_count;
+    } else if (result == RHI_ERROR_LIMIT) ++rhi->stats.limit_hits;
+    return result;
+}

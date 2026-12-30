@@ -52,9 +52,9 @@ fn update(storage: &mut Storage) {
 fn main() {
     let mut storage = Storage { bytes: [1, 2, 3, 4], capacity: 4 };
     let byte = &storage.bytes[0];
-    #assert *byte == 1;
+    #[assert(*byte == 1)];
     update(&mut storage);
-    #assert storage.capacity == 4;
+    #[assert(storage.capacity == 4)];
 }
 "#;
     let mut session = Session::default();
@@ -63,7 +63,7 @@ fn main() {
     assert!(session.check(&path, settings).diagnostics.is_empty());
     fs::write(
         &path,
-        source.replace("#assert storage.capacity == 4;", "#assert *byte == 1;"),
+        source.replace("#[assert(storage.capacity == 4)];", "#[assert(*byte == 1)];"),
     )
     .unwrap();
     let warm = session.check(&path, settings);
@@ -142,6 +142,81 @@ fn fixed_buffer_slice_escape_reports_the_backing_and_view_lifetimes() {
 }
 
 #[test]
+fn public_storage_coordinates_expose_only_proved_scalar_ranges() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("main.hue");
+    let source = r#"
+use std::alloc::{Reservation, length, start};
+use std::alloc::scratch;
+fn inspect(r: Reservation, s: scratch::Region) {
+    #[assert(start(r) < 64)];
+    #[assert(length(r) > 0)];
+    #[assert(length(r) <= 64)];
+    #[assert(scratch::len(s) > 0)];
+}
+"#;
+    fs::write(&path, source).unwrap();
+    let check = Session::one_shot().check(&path, Settings::default());
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    fs::write(&path, source.replace("length(r) <= 64", "length(r) < 64")).unwrap();
+    let check = Session::one_shot().check(&path, Settings::default());
+    assert!(
+        check.diagnostics.iter().any(|d| d.code == "HUE-M009"),
+        "{:#?}",
+        check.diagnostics
+    );
+}
+
+#[test]
+fn malformed_reservation_and_lease_constructors_are_rejected_at_source() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("main.hue");
+    for (source, from, to) in [
+        (
+            include_str!("../std/src/alloc.hue"),
+            "offset: start * 16,",
+            "offset: 64,",
+        ),
+        (
+            include_str!("../std/src/alloc.hue"),
+            "bytes: bytes,",
+            "bytes: 0,",
+        ),
+        (
+            include_str!("../std/src/alloc/pool.hue"),
+            "slot: index,",
+            "slot: 4,",
+        ),
+        (
+            include_str!("../std/src/alloc/scratch.hue"),
+            "size: size,",
+            "size: 0,",
+        ),
+    ] {
+        let local = source.replace("pub use pool::Pool;", "");
+        fs::write(&path, &local).unwrap();
+        let mut session = Session::default();
+        let check = session.check(&path, Settings::default());
+        assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+        let broken = local.replace(from, to);
+        assert_ne!(broken, local);
+        fs::write(&path, broken).unwrap();
+        let check = session.check(&path, Settings::default());
+        assert!(
+            check
+                .diagnostics
+                .iter()
+                // The comparison is contradictory even when the path to
+                // the constructor has only been explored symbolically.
+                .any(|d| d.code == "HUE-M024" && d.contradiction && !d.known.is_empty()),
+            "{from} {:#?}",
+            check.diagnostics
+        );
+        assert!(native::emit(&check).is_err());
+    }
+}
+
+#[test]
 fn pool_release_rejects_an_arena_coordinate() {
     let fixture = Fixture::new();
     let path = fixture.0.join("main.hue");
@@ -183,7 +258,7 @@ fn bounded_storage_edges_execute_on_both_backends() {
     let fixture = Fixture::new();
     let entry = fixture.0.join("main.hue");
     let body = include_str!("pass/std_freestanding_scratch.hue")
-        .strip_prefix("[#target: { freestanding }]")
+        .strip_prefix("#[target(freestanding)]")
         .unwrap();
     fs::write(&entry, body).unwrap();
     execute_storage_example(entry);

@@ -30,13 +30,31 @@ pub(super) struct Instances {
     queue: Vec<Instance>,
 }
 
+fn generic_owning_shape(ty: &Type) -> bool {
+    match ty {
+        Type::Ptr {inner, ..} | Type::RawPtr {inner, ..} => generic_owning_shape(inner),
+        _ => ty.needs_drop() && generics::substitute(ty, &|_| None).is_none(),
+    }
+}
+
+fn valid_array_owner_shapes(ty: &Type) -> bool {
+    match ty {
+        Type::HeapArray(item) => item.growable_element()
+            && crate::layout::value(item).is_some_and(|layout| layout.size > 0 && layout.align <= 16),
+        Type::Ptr {inner,..} | Type::RawPtr {inner,..} | Type::Owner(inner)
+        | Type::Option(inner) | Type::Inline(inner, _) => valid_array_owner_shapes(inner),
+        Type::Record(record) => record.fields.iter().all(|field| valid_array_owner_shapes(&field.ty)),
+        _ => true,
+    }
+}
+
 impl Instances {
-    pub(super) fn new(project: &Project) -> Self {
+    pub(super) fn new(project: &Project, signatures: &[Signature]) -> Self {
         let templates = project
             .functions
             .iter()
             .enumerate()
-            .filter(|(_, entry)| {
+            .filter(|(id, entry)| {
                 let f = &entry.function;
                 if f.generics.is_empty()
                     || f.kind != ast::FunctionKind::Runtime
@@ -45,6 +63,16 @@ impl Instances {
                     || entry.bound_instance.is_some()
                 {
                     return false;
+                }
+                // Owner representation and buffer geometry depend on the exact
+                // Copy element layout. Verify the concrete body, just as for
+                // explicit compile-time reflection, rather than inventing an
+                // abstract native layout for T.
+                let signature = &signatures[*id];
+                if generic_owning_shape(&signature.ret)
+                    || signature.params.iter().any(|p| generic_owning_shape(&p.ty))
+                {
+                    return true;
                 }
                 let mut f = f.clone();
                 let mut staged = false;
@@ -126,6 +154,12 @@ pub(super) fn lower_instances(
         source_entry.function.copy_generics.clear();
         source_entry.visibility = ast::Visibility::Private;
         let error_count = errors.len();
+        if !valid_array_owner_shapes(&physical.ret)
+            || physical.params.iter().any(|p| !valid_array_owner_shapes(&p.ty))
+        {
+            errors.push(Diagnostic::error("HUE-T015",
+                "generic owner specialization requires a closed nonempty Copy array element with native alignment at most 16", instance.requested_at));
+        }
         let mut cx = Lower::with_frame(
             project,
             signatures,
@@ -189,24 +223,35 @@ pub(super) fn lower_instances(
 
 impl Lower<'_> {
     pub(super) fn stage_type_comparison(&mut self, a: &ast::Expr, b: &ast::Expr) -> Option<bool> {
-        let (E::Path(left), E::Path(right)) = (&a.kind, &b.kind) else {
-            return None;
-        };
-        if self.type_arguments.is_empty() {
-            return None;
+        let left_field = self.staged_field_type(a);
+        let right_field = self.staged_field_type(b);
+        if left_field.is_none() && right_field.is_none() {
+            let (E::Path(left), E::Path(right)) = (&a.kind, &b.kind) else {
+                return None;
+            };
+            if self.type_arguments.is_empty() {
+                return None;
+            }
+            let params = &self.project.functions[self.id].function.generics;
+            let is_parameter = |path: &[String]| matches!(path, [name] if params.contains(name));
+            if !is_parameter(left) && !is_parameter(right) {
+                return None;
+            }
         }
-        let params = &self.project.functions[self.id].function.generics;
-        let is_parameter = |path: &[String]| matches!(path, [name] if params.contains(name));
-        if !is_parameter(left) && !is_parameter(right) {
-            return None;
-        }
-        let as_ty = |expr: &ast::Expr, path: &[String]| ast::Type {
-            span: expr.span,
-            kind: ast::TypeKind::Named(path.to_vec()),
-        };
         let module = self.proof_scope_module();
-        let left = self.type_in_body(&as_ty(a, left), module);
-        let right = self.type_in_body(&as_ty(b, right), module);
+        let mut operand = |expr: &ast::Expr, reflected: Option<Type>| {
+            if let Some(ty) = reflected {
+                return Some(ty);
+            }
+            let E::Path(path) = &expr.kind else { return None };
+            let ty = ast::Type {
+                span: expr.span,
+                kind: ast::TypeKind::Named(path.to_vec()),
+            };
+            Some(self.type_in_body(&ty, module))
+        };
+        let left = operand(a, left_field)?;
+        let right = operand(b, right_field)?;
         (left != Type::Error && right != Type::Error).then(|| left == right)
     }
 }

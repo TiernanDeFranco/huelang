@@ -1,0 +1,22 @@
+pub fn duplicate<T: Copy; N>(input: [T; N]) -> [T; N * 2] {
+    let first = input[0];
+    let mut out = [first; N * 2];
+    if N <= 4 {
+        for i in 0..N {
+            out[i] = input[i];
+            out[i + N] = input[i];
+        }
+    } else {
+        for i in 0..N { out[i] = input[i]; }
+        for i in 0..N { out[i + N] = input[i]; }
+    }
+    out
+}
+
+pub fn at<T: Copy; N>(input: &[T; N], index: usize) -> T
+req: [index < N]
+{
+    input[index]
+}
+
+pub fn extent<; N>() -> usize { N * 2 }

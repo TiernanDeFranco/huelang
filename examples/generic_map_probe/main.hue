@@ -1,0 +1,68 @@
+use std::collections::MapKey;
+struct Probe { found:usize, vacant:usize, stop:bool, valid:bool }
+fn inspect_slot<K:MapKey>(key:&K,keys:&[K],dense:&[usize],tags:&[u8],slot:usize)->u8
+    req:[slot<dense.len(),slot<tags.len()] ens:[result<=4] {
+    let tag=tags[slot];if tag==0{return 0;}if tag==2{return 2;}if tag!=1{return 4;}
+    let index=dense[slot];if index>=keys.len(){return 4;}
+    if key.equal(&keys[index]) {1}else{3}
+}
+fn scan_small<K:MapKey>(key:&K,keys:&[K],dense:&[usize],tags:&[u8],start:usize,begin:usize,end:usize,prior:usize)->Probe
+    req:[tags.len()>0,tags.len()<=9223372036854775775,dense.len()==tags.len(),start<tags.len(),begin<=end,begin<=9223372036854775775,end<=9223372036854775775,end<=tags.len(),prior<=tags.len()]
+    ens:[result.found<=tags.len(),result.vacant<=tags.len()] {
+    let cap=tags.len();let mut vacant=prior;let mut i:usize=0;
+    while i<8 inv:[i<=8,vacant<=cap] {
+        let probe=begin+i;if probe>=end{break;}
+        let slot=(start+probe)%cap;
+        let status=inspect_slot(key,keys,dense,tags,slot);
+        if status==4{return Probe{found:cap,vacant:cap,stop:true,valid:false};}
+        if status==1{return Probe{found:slot,vacant:vacant,stop:true,valid:true};}
+        if vacant==cap && status!=3 {vacant=slot;}
+        if status==0{return Probe{found:cap,vacant:vacant,stop:true,valid:true};}
+        i+=1;
+    }
+    Probe{found:cap,vacant:vacant,stop:false,valid:true}
+}
+fn scan_range<K:MapKey>(key:&K,keys:&[K],dense:&[usize],tags:&[u8],start:usize,begin:usize,end:usize,prior:usize)->Probe
+    req:[tags.len()>0,tags.len()<=9223372036854775775,dense.len()==tags.len(),start<tags.len(),begin<=end,begin<=9223372036854775775,end<=9223372036854775775,end<=tags.len(),prior<=tags.len()]
+    ens:[result.found<=tags.len(),result.vacant<=tags.len()] {
+    let cap=tags.len();let len=end-begin;
+    if len<=8 {return scan_small(key,keys,dense,tags,start,begin,end,prior);}
+    let mid=(begin+end)/2;
+    if mid<=begin || mid>=end{return Probe{found:cap,vacant:cap,stop:true,valid:false};}
+    let first=scan_range(key,keys,dense,tags,start,begin,mid,prior);
+    if first.found>cap||first.vacant>cap{return Probe{found:cap,vacant:cap,stop:true,valid:false};}
+    if first.stop{return first;}
+    let second=scan_range(key,keys,dense,tags,start,mid,end,first.vacant);
+    if second.found>cap||second.vacant>cap{return Probe{found:cap,vacant:cap,stop:true,valid:false};}second
+}
+fn scan<K:MapKey>(key:&K,keys:&[K],dense:&[usize],tags:&[u8])->Probe {
+    let cap=tags.len();if cap==0||cap>9223372036854775775||dense.len()!=cap{return Probe{found:cap,vacant:cap,stop:true,valid:false};}
+    let start=usize(key.hash()%u64(cap));let end=if cap<8 {cap}else{8};let first=scan_small(key,keys,dense,tags,start,0,end,cap);if first.stop||end==cap{return first;}scan_range(key,keys,dense,tags,start,end,cap,first.vacant)
+}
+fn lookup<K:MapKey,V:Copy>(key:&K,keys:&[K],values:&[V],dense:&[usize],tags:&[u8])->Option<V> {
+    if keys.len()!=values.len(){return None;}
+    let p=scan(key,keys,dense,tags);
+    if !p.valid||p.found>=tags.len()||p.found>=dense.len(){return None;}
+    let index=dense[p.found];
+    if index>=values.len(){return None;}
+    Option::Some(values[index])
+}
+fn find_index<K:MapKey>(key:&K,keys:&[K],dense:&[usize],tags:&[u8])->Option<usize> {
+    let p=scan(key,keys,dense,tags);
+    if !p.valid||p.found>=tags.len()||p.found>=dense.len(){return None;}
+    let index=dense[p.found];if index>=keys.len(){return None;}
+    Option::Some(index)
+}
+fn replace_at<V:Copy>(values:&mut [V],index:usize,value:V)->Option<V> {
+    if index>=values.len(){return None;}
+    let old=values[index];values[index]=value;Option::Some(old)
+}
+fn main()->i32{
+    let key:u64=42;let keys:[u64;1]=[42];let dense:[usize;1]=[0];let tags:[u8;1]=[1];
+    let r=scan(&key,&keys,&dense,&tags); if !r.valid || r.found!=0 {return 1;}0
+}
+
+
+
+
+

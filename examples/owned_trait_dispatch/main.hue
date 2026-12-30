@@ -1,0 +1,14 @@
+use std::string::String;
+trait Take {fn take(self)->usize;}
+impl Take for @String {fn take(self)->usize {let result=self.len();~self;result}}
+impl Take for @[u8] {fn take(self)->usize {let result=self.len();~self;result}}
+struct Foo{value:usize}
+impl Take for @Foo {fn take(self)->usize {let result=(*self).value;~self;result}}
+fn go<T:Take>(x:T)->usize{x.take()}
+@fn main()->i32 {
+    let p=try_alloc@(Foo{value:7});if p==None{return 1;}if go(p.inner())!=7{return 2;}
+    let x=String::from@("state");if x==None{return 3;}if go(x.inner())!=5{return 4;}
+    let mut y:@[u8]=@[];if !y.try_push@(1){return 8;}if !y.try_push@(2){return 8;}if !y.try_push@(3){return 8;}if go(y)!=3{return 5;}
+    let z=String::from@("direct");if z==None{return 6;}let t=z.inner();if t.take()!=6{return 7;}
+    0
+}

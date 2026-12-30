@@ -1,0 +1,60 @@
+use std::collections::{Map,MapChange};
+@fn fill(n:usize)->Map<u64,u64> {
+    let mut m=Map::<u64,u64>::new();
+    if n>65536{return m;}
+    let mut i:usize=0;
+    while i<n inv:[i<=n,n<=65536] {
+      let change=m.try_insert@(u64(i),u64(i));
+      let MapChange{map:next,ok}=change;
+      m=next;
+      if !ok{return m;}
+      i+=1;
+    }
+    m
+}
+use std::time::clock::now;
+use std::fmt;
+use std::io::stdio;
+
+fn count(values:&[u64],threshold:u64)->usize ens:[result<=values.len()]{
+    let mut n:usize=0;
+    for value in values {if value>=threshold{n+=1;}}
+    n
+}
+fn line(value:u64)->i32 {
+    let d=fmt::u64_decimal(value);
+    let w=stdio::write_all(d.bytes[d.start..21]);
+    if w.status!=0{return w.status;}
+    let result=stdio::write_text("\n");result.status
+}
+fn scan16(values:&[u64],base:u64)->u64 {
+    if base>1008{return 0;}
+    let mut total:u64=0;
+    for r in 0..16 {let n=count(values,32000+base+u64(r));total=total.wrapping_add(u64(n));}
+    total
+}
+fn scan128(values:&[u64],base:u64)->u64{
+    if base>896{return 0;}
+    let mut total:u64=0;
+    for group in 0..8 {total=total.wrapping_add(scan16(values,base+u64(group)*16));}
+    total
+}
+fn scan_values(values:&[u64])->u64 {
+    let mut total:u64=0;
+    for group in 0..8 {total=total.wrapping_add(scan128(values,u64(group)*128));}
+    total
+}
+@fn main()->i32{
+    let a=now();if a==None{return 1;}
+    let m=fill@(65536);
+    let b=now();if b==None||m.len()!=65536{return 2;}
+    let values=m.values_view();
+    if values.len()!=65536{return 3;}
+    let total=scan_values(values);
+    let c=now();if c==None{return 4;}
+    let b=b.inner();let build=b.duration_since(a.inner());let scan=c.inner().duration_since(b);
+    if build==None||scan==None||total!=33817088{return 5;}
+    let build=build.inner();if line(build.as_nanos())!=0{return 6;}
+    let scan=scan.inner();if line(scan.as_nanos())!=0{return 7;}
+    line(total)
+}

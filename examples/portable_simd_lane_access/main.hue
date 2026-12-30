@@ -1,0 +1,68 @@
+use std::simd::Mask;
+use std::simd::Simd;
+
+fn extract(v: Simd<f32; 4>, i: usize) -> f32
+    req: [i < 4]
+{
+    Simd::extract(v,i)
+}
+fn replace(v: Simd<i32; 5>, i: usize, value: i32) -> Simd<i32; 5>
+    req: [i < 5]
+{
+    Simd::replace(v,i,value)
+}
+fn set(v: &mut Simd<u8; 17>, i: usize, value: u8)
+    req: [i < 17]
+{
+    Simd::set(v,i,value);
+}
+fn test_mask(mask: Mask<f32; 4>, i: usize) -> bool
+    req: [i < 4]
+{
+    Mask::test(mask,i)
+}
+fn gather_dynamic(src: &[i32], idx: Simd<usize; 2>) -> Simd<i32; 2>
+    req: [Simd::extract(idx,0) < src.len(), Simd::extract(idx,1) < src.len()]
+{
+    Simd::gather_proven(src,idx)
+}
+fn requires_mask(mask: Mask<i32; 2>)
+    req: [Mask::test(mask,0)]
+{
+    #[assert(Mask::test(mask,0))];
+}
+fn main() -> i32 {
+    let v: Simd<f32; 4> = Simd::from_array([1.0,2.0,3.0,4.0]);
+    if extract(v,3) != 4.0 { return 1; }
+    if Simd::extract_or(v,18446744073709551615,99.0) != 99.0 { return 2; }
+    let a: Simd<i32; 5> = Simd::from_array([1,2,3,4,5]);
+    let b = replace(a,4,99);
+    if Simd::extract(b,4) != 99 || Simd::extract(a,4) != 5 { return 3; }
+    #[assert(Simd::extract(a,0) == 1)];
+    let c = Simd::replace(a,2,88);
+    #[assert(Simd::extract(c,0) == 1 && Simd::extract(c,2) == 88)];
+    let d = Simd::replace_if_in_bounds(c,99,55);
+    #[assert(Simd::extract(d,2) == 88)];
+    let mut u: Simd<u8; 17> = Simd::splat(7);
+    set(&mut u,16,255);
+    if Simd::extract(u,16) != 255 || Simd::extract(u,0) != 7 { return 4; }
+    Simd::set(&mut u,0,42);
+    #[assert(Simd::extract(u,0) == 42)];
+    Simd::set_if_in_bounds(&mut u,99,6);
+    #[assert(Simd::extract(u,0) == 42)];
+    let m: Mask<f32; 4> = Mask::from_array([true,false,true,false]);
+    if !test_mask(m,2) || test_mask(m,3) || Mask::test_or(m,99,false) { return 5; }
+    let mut m2 = Mask::replace(m,1,true);
+    #[assert(Mask::test(m2,1))];
+    Mask::set(&mut m2,0,false);
+    #[assert(!Mask::test(m2,0) && Mask::test(m2,1))];
+    Mask::set_if_in_bounds(&mut m2,99,false);
+    if Mask::to_bitmask(m2) != 6 || Mask::to_bitmask(m) != 5 { return 6; }
+    let src: [i32; 3] = [7,8,9];
+    let idx: Simd<usize; 2> = Simd::from_array([2,0]);
+    let g = gather_dynamic(&src,idx);
+    if Simd::extract(g,0) != 9 || Simd::extract(g,1) != 7 { return 7; }
+    let req_mask: Mask<i32; 2> = Mask::from_array([true,false]);
+    requires_mask(req_mask);
+    0
+}

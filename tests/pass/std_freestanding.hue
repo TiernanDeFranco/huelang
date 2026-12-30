@@ -1,4 +1,4 @@
-[#target: { freestanding }]
+#[target(freestanding)]
 
 use std::array::all_nonnegative3_i32;
 use std::array::get_i32;

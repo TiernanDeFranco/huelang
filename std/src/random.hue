@@ -1,0 +1,38 @@
+//! Deterministic, allocation-free SplitMix64 for simulations, tests and games.
+//! Not a cryptographic random generator. Every u64 seed is valid, including 0.
+pub struct SplitMix64 { state:u64 }
+
+pub fn splitmix64(seed:u64)->SplitMix64 {SplitMix64{state:seed}}
+
+impl SplitMix64 {
+    pub fn state(&self)->u64 {self.state}
+
+    /// One full-width sample. Arithmetic is explicitly modulo 2^64.
+    pub fn next_u64(&mut self)->u64 {
+        let advanced=self.state.wrapping_add(11400714819323198485);
+        self.state=advanced;
+        let mut z=advanced;
+        z=z.bit_xor(z.shr(30)).wrapping_mul(13787848793156543929);
+        z=z.bit_xor(z.shr(27)).wrapping_mul(10723151780598845931);
+        z.bit_xor(z.shr(31))
+    }
+
+    /// High 32 bits of the next full-width sample.
+    pub fn next_u32(&mut self)->u32 {u32(self.next_u64().shr(32))}
+
+    /// Uniform rejection sampling over [0,bound). None for zero or exhaustion
+    /// of the 128-draw limit. Rejected samples advance the stream.
+    pub fn below(&mut self,bound:u64)->Option<u64>
+        ens: [result==None || result.inner()<bound]
+    {
+        if bound==0{return None;}
+        let threshold=u64(0).wrapping_sub(bound)%bound;
+        let mut attempts:u32=0;
+        while attempts<128 {
+            let sample=self.next_u64();
+            if sample>=threshold{return sample%bound;}
+            attempts+=1;
+        }
+        None
+    }
+}

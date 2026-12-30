@@ -1,0 +1,23 @@
+struct Columns<K,V;N>{keys:[K;N],values:[V;N]}
+struct Payload { number:i32,flag:bool }
+struct Envelope<K,V;N>{columns:Columns<K,V;N*2>}
+impl<V,K;N> Columns<K,V;N>{
+    fn filled(key:K,value:V)->Self {Columns{keys:[key;N],values:[value;N]}}
+    fn key(&self,index:usize)->K req:[index<N]{self.keys[index]}
+    fn get(&self,index:usize)->V req:[index<N]{self.values[index]}
+    fn capacity(&self)->usize{N}
+    fn set(&mut self,index:usize,value:V)->bool {
+        if index>=N{return false;}self.values[index]=value;true
+    }
+}
+fn double<K:Copy,V:Copy;N>(key:K,value:V)->Columns<K,V;N*2>{Columns::<K,V;N*2>::filled(key,value)}
+fn infer<K:Copy,V:Copy;N>(columns:&Columns<K,V;N>)->usize{columns.capacity()}
+fn wrap<K:Copy,V:Copy;N>(k:K,v:V)->Envelope<K,V;N>{Envelope{columns:double::<K,V;N>(k,v)}}
+fn main()->i32{
+    let mut columns=Columns::<u64,Payload;3>::filled(42,Payload{number:7,flag:true});
+    if !columns.set(2,Payload{number:19,flag:false})||columns.set(3,Payload{number:1,flag:true}){return 1;}
+    let v=columns.get(2);if v.number!=19||v.flag||columns.key(1)!=42{return 2;}
+    let made=double::<u16,u8;5>(9,7);if made.capacity()!=10||infer(&made)!=10||made.key(9)!=9||made.get(8)!=7{return 3;}
+    let nested=wrap::<u64,Payload;4>(21,Payload{number:13,flag:true});
+    let x=nested.columns.get(7);if nested.columns.capacity()!=8||x.number!=13||!x.flag{return 4;}0
+}

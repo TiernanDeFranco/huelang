@@ -175,7 +175,7 @@ fn main() -> Result<()> {
             let mut source = generate(ext, kind, opts.depth)?;
             let explicit_heap = opts.explicit_heap && kind == Kind::Heap && ext == "hue";
             if explicit_heap {
-                source.insert_str(0, "[#allocator: { std::alloc::Heap }]\n");
+                source.insert_str(0, "#[allocator(std::alloc::Heap)]\n");
             }
             let file = PathBuf::from(format!("main.{ext}"));
             let executable = temporary.path().join("app.exe");

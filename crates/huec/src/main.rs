@@ -12,8 +12,14 @@ use std::{
 
 #[path = "driver/assert_tests.rs"]
 mod assert_tests;
+#[path = "driver/audit.rs"]
+mod audit;
+#[path = "driver/audit_policy.rs"]
+mod audit_policy;
 #[path = "driver/build.rs"]
 mod build;
+#[path = "driver/cache_inventory.rs"]
+mod cache_inventory;
 #[path = "driver/huelib_cli.rs"]
 mod huelib_cli;
 #[path = "driver/huelib_producer.rs"]
@@ -24,13 +30,19 @@ mod lint;
 mod package;
 #[path = "driver/schedule.rs"]
 mod schedule;
+#[path = "driver/shader.rs"]
+mod shader;
 #[path = "driver/size.rs"]
 mod size;
+#[path = "driver/toolchain.rs"]
+mod toolchain;
 
 const USAGE: &str = "Hue compiler
 Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue <lex|parse> FILE [options]
        hue highlight <file.hue|->
+       hue shader FILE.huesl [--root SOURCE_DIR] [--out FILE.hsp|FILE.spv]
+       hue shader FILE.huesl --backend d3d12 --dxc FILE --out FILE.hdx|FILE.hue
        hue test FILE.hue [--json]
        hue lint <file-or-project> [--fix] [options]
        hue query <file-or-project> <name> [options]
@@ -41,13 +53,17 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue lib <build|pack|inspect|extract> [options] (see hue lib --help)
        hue lock [project-or-hue.toml] [--json]
        hue cache <stats|prune> FILE [--json]
+       hue cache <inventory|audit> [DIR] [--json]
        hue bindgen <header.h> [--abi sysv64|win64] [--ast ast.json] [--json]
   --events                     Stream versioned compiler events as JSON lines (check/verify)
   --json                       Emit structured JSON
+  --symbols-prefix PREFIX      List only qualified symbols with this prefix
   --library                    Analyze FILE.hue as for lib build (check, verify, symbols, doc, lint)
   --memory                     Report source-level storage reservations (check or verify)
   --timings                    Report phase times and verification cache counts
   --repeat N                   Check N times in one session
+  --shared-cache DIR           Override the installed per-user proof and object cache
+                               (or set HUE_CACHE_DIR to a trusted local directory)
   --proof-cache FILE           Reuse verified proofs from a trusted local file
   --proof-cache-budget BYTES   Set the proof snapshot budget (0..16777216)
   --cache-explain              Report each function's verification cache decision
@@ -60,13 +76,21 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --debug-artifact FILE        Save an unstripped copy of the release image
   --link-map FILE              Save the native link map
   --deny-trusted-c              Deny trusted C at build time
+  --instrument-trust            Trap on false local premises or unsigned FFI result comparisons (build or ir --cranelift)
   --allow-trusted-c MODULE      Permit this exact Hue module under a deny-by-default build policy
   --allow-c-interface NAME    Restrict explicit trusted C declarations to listed Hue names
   --extern NAME=FILE           Load a separate Hue package (repeatable)
   --locked                     Require the local manifest graph to match hue.lock
   --package NAME               Select a package from an explicit or current project
   --all                        Build every package in dependency order
+  --target-cpu baseline|native  Opt in to detected host CPU features (portable default: baseline)
   --backend c|cranelift        Override the backend (Cranelift on x64 Windows/Linux, C for ape and firmware)
+  --shader-backend vulkan|d3d12 Select native bytecode for .huesl imports
+  --dxc FILE                   Explicit SDK compiler for D3D12 shader imports
+  --emit-header                Generate a C/C++ bridge header with a host build
+  --target NAME|FILE           Select a project [targets] name or external C toolchain TOML
+  --package-target             Run the selected target's packaging steps after linking
+  --deploy                     Run the selected target's deployment steps after linking
   --install-ape                Allow a missing portable compiler SDK to be downloaded and installed
   --firmware x86_64-qemu      Link a freestanding Multiboot image (C backend; explicit --out)
   --release                    Build with the release profile
@@ -78,6 +102,11 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --cranelift                  Show lowered Cranelift IR (ir only)
   --no-storage-elision         Keep eligible local addresses in native IR for comparison
   --assume-allocation-success  Verify allocation's normal path under this build assumption
+  --audit                      Emit a verification trust and assumption audit (verify only)
+  --audit-baseline FILE        Reject new or changed trust and expanded dependencies
+  --audit-diff FILE            Report proof/effect/guard differences without authorizing trust
+  --deny-trust                 Reject verify when the audit finds conditional trust
+  --deny-unchecked             Reject verify for explicit unchecked operations
 
 Optional developer tools are separate from the compiler. From a source checkout:
   cargo run --manifest-path tools/Cargo.toml --bin hue-tools";
@@ -114,7 +143,18 @@ fn run() -> Result<bool, String> {
         return Ok(true);
     }
     if command == "--version" {
-        println!("hue {}", env!("CARGO_PKG_VERSION"));
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--json")) {
+            println!(
+                "{}",
+                json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "compiler_build": env!("HUE_PROOF_BUILD"),
+                    "std_sha256": env!("HUE_STD_SHA256"),
+                })
+            );
+        } else {
+            println!("hue {}", env!("CARGO_PKG_VERSION"));
+        }
         return Ok(true);
     }
     if command == "bindgen" {
@@ -134,6 +174,9 @@ fn run() -> Result<bool, String> {
     }
     if command == "size" {
         return size::run(args);
+    }
+    if command == "shader" {
+        return shader::run(args);
     }
     if command == "highlight" {
         let input = args.next().ok_or("highlight expects a Hue file or '-'")?;
@@ -177,6 +220,7 @@ fn run() -> Result<bool, String> {
     let mut all = false;
     let mut program_args = Vec::new();
     let mut query = None;
+    let mut symbols_prefix: Option<String> = None;
     let mut json = false;
     let mut library = false;
     let mut fix = false;
@@ -187,10 +231,18 @@ fn run() -> Result<bool, String> {
     let mut timings = false;
     let mut events = false;
     let mut memory = false;
+    let mut audit = false;
+    let mut audit_baseline = None;
+    let mut audit_diff = None;
+    let mut deny_trust = false;
+    let mut deny_unchecked = false;
     let mut test_docs = false;
     let mut proof_cache = None;
     let mut proof_budget = None;
     let mut native = build::Options::default();
+    let mut external_path = None;
+    let mut shader_backend = None;
+    let mut shader_dxc = None;
     let mut c_clang = None;
     let mut explain_cache = false;
     let mut clean = false;
@@ -206,6 +258,23 @@ fn run() -> Result<bool, String> {
                 break;
             }
             Some("--all") => all = true,
+            Some("--shader-backend") if shader_backend.is_none() => {
+                shader_backend=Some(args.next().ok_or("--shader-backend expects vulkan or d3d12")?);
+            }
+            Some("--dxc") if shader_dxc.is_none() => {
+                shader_dxc=Some(PathBuf::from(args.next().ok_or("--dxc expects an absolute executable path")?));
+            }
+            Some("--target") => {
+                if external_path.is_some() {
+                    return Err("select one --target NAME|FILE".into());
+                }
+                external_path = Some(PathBuf::from(
+                    args.next().ok_or("--target needs a declared name or TOML file")?,
+                ));
+            }
+            Some("--emit-header") => native.emit_header = true,
+            Some("--package-target") => native.package_target = true,
+            Some("--deploy") => native.deploy = true,
             Some("--install-ape") => native.install_ape = true,
             Some("--package") => {
                 if selected_package.is_some() {
@@ -218,6 +287,14 @@ fn run() -> Result<bool, String> {
                         .ok_or("--package needs a package name")?,
                 );
             }
+            Some("--symbols-prefix") => {
+                if command != "symbols" || symbols_prefix.is_some() {
+                    return Err("--symbols-prefix applies once to the symbols command".into());
+                }
+                symbols_prefix = Some(args.next().and_then(|value| value.into_string().ok())
+                    .filter(|prefix| !prefix.is_empty())
+                    .ok_or("--symbols-prefix needs a nonempty qualified name prefix")?);
+            }
             Some("--json") => json = true,
             Some("--events") => events = true,
             Some("--library") => library = true,
@@ -226,6 +303,13 @@ fn run() -> Result<bool, String> {
             Some("--optimized") => optimized_ir = true,
             Some("--cranelift") => cranelift_ir = true,
             Some("--no-storage-elision") => native.optimizations.storage_elision = false,
+            Some("--target-cpu")=>{
+                native.optimizations.target_cpu=match args.next().as_deref().and_then(std::ffi::OsStr::to_str){
+                    Some("baseline")=>hue::native::TargetCpu::Baseline,
+                    Some("native")=>hue::native::TargetCpu::Native,
+                    _=>return Err("--target-cpu expects baseline or native".into()),
+                };
+            }
             Some("--backend") => {
                 selected_backend = true;
                 native.backend = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
@@ -236,7 +320,32 @@ fn run() -> Result<bool, String> {
             }
             Some("--timings") => timings = true,
             Some("--memory") => memory = true,
+            Some("--audit") => audit = true,
+            Some("--audit-baseline") => {
+                if audit_baseline.is_some() {
+                    return Err("choose one --audit-baseline FILE".into());
+                }
+                audit_baseline = Some(PathBuf::from(
+                    args.next().ok_or("--audit-baseline needs a JSON file")?,
+                ));
+                audit = true;
+            }
+            Some("--audit-diff") => {
+                if audit_diff.is_some() {return Err("choose one --audit-diff FILE".into());}
+                audit_diff=Some(PathBuf::from(args.next().ok_or("--audit-diff needs a JSON file")?));
+                audit=true;
+            }
+            Some("--deny-trust") => deny_trust = true,
+            Some("--deny-unchecked") => deny_unchecked = true,
             Some("--test") => test_docs = true,
+            Some("--shared-cache") => {
+                if native.shared_cache.is_some() {
+                    return Err("choose one --shared-cache DIR".into());
+                }
+                native.shared_cache = Some(PathBuf::from(
+                    args.next().ok_or("--shared-cache needs a directory")?,
+                ));
+            }
             Some("--proof-cache") => {
                 proof_cache = Some(PathBuf::from(
                     args.next().ok_or("--proof-cache needs a file path")?,
@@ -310,6 +419,7 @@ fn run() -> Result<bool, String> {
             }
             Some("--c-cache") => native.c_cache = true,
             Some("--deny-trusted-c") => native.deny_trusted_c = true,
+            Some("--instrument-trust") => native.optimizations.instrument_trust = true,
             Some("--allow-trusted-c") => {
                 let module = args
                     .next()
@@ -368,6 +478,100 @@ fn run() -> Result<bool, String> {
             _ => return Err("expected one entry file or project directory".into()),
         }
     }
+    if native.emit_header && (!building || bundle || native.firmware.is_some()) {
+        return Err("--emit-header requires a hosted build".into());
+    }
+    if (native.package_target || native.deploy) && (command != "build" || external_path.is_none()) {
+        return Err("--package-target and --deploy require build --target NAME|FILE".into());
+    }
+    if let Some(file) = external_path {
+        if all
+            || bundle
+            || library
+            || native.firmware.is_some()
+            || native.install_ape
+            || matches!(command, "lex" | "parse")
+            || cranelift_ir
+            || selected_backend && native.backend != build::Backend::C
+            || native.cc.is_some()
+            || native.linker.is_some()
+            || native.c_cache
+            || native.debug_artifact.is_some()
+            || native.link_map.is_some()
+            || c_clang.is_some()
+        {
+            return Err("--target requires one C project executable; configure tools in the target, without other backend, cache, debug or linker options".into());
+        }
+        let mut alias = None;
+        let file = if let Some(name) = file.to_str().filter(|name| package::target_label(name)) {
+            // Mirror the project's existing shorthand: an omitted path or a
+            // bare package name uses the nearest workspace manifest.
+            let current = env::current_dir().map_err(|error| error.to_string())?;
+            let project = match path.as_ref() {
+                Some(p) if p.is_dir() && p.join(hue::resolve::PACKAGE_MANIFEST).is_file() => Some(p.clone()),
+                Some(p) if p.file_name().is_some_and(|n| n == hue::resolve::PACKAGE_MANIFEST) => Some(p.clone()),
+                None => package::nearest_manifest(&current),
+                Some(p) if selected_package.is_none() && p.extension().is_none()
+                    && p.components().count() == 1
+                    && matches!(p.components().next(), Some(std::path::Component::Normal(_))) => package::nearest_manifest(&current),
+                _ => None,
+            };
+            let Some(project) = project else {
+                return Err("named targets require a hue.toml project; use --target ./file.toml instead".into());
+            };
+            alias = Some(name.to_owned());
+            match package::named_target(&project, name) {
+                Ok(path) => path,
+                Err(error) => return Ok(error.report(json)),
+            }
+        } else { file };
+        let external = match toolchain::Target::load(&file).and_then(|target| {
+            if let Some(alias) = &alias && alias != &target.name {
+                return Err(format!("target alias '{alias}' must match manifest name '{}' to keep artifact namespaces unambiguous", target.name));
+            }
+            Ok(target)
+        }) {
+            Ok(t) => t,
+            Err(message) => {
+                if json {
+                    println!(
+                        "{}",
+                        json!({"ok":false,"status":"REJECTED","diagnostics":[{"code":"HUE-TARGET001","path":file,"message":message}]})
+                    );
+                } else {
+                    eprintln!("error[HUE-TARGET001]: {}: {message}", file.display());
+                }
+                return Ok(false);
+            }
+        };
+        if command == "run"
+            && (external.os != hue::target::SourceOs::default()
+                || external.os == hue::target::SourceOs::Other
+                || external.frontend.abi.architecture() != env::consts::ARCH)
+        {
+            return Err("cannot run this external target on the build host; use build".into());
+        }
+        if native.package_target && external.package.is_empty()
+            || native.deploy && external.deploy.is_empty()
+        {
+            return Err(
+                "the selected target has no steps for the requested packaging or deployment action"
+                    .into(),
+            );
+        }
+        native
+            .c_includes
+            .extend(external.tools.includes.iter().map(PathBuf::from));
+        if building {
+            native
+                .c_library_paths
+                .extend(external.tools.library_paths.iter().map(PathBuf::from));
+        }
+        c_clang = external.tools.header_clang.as_ref().map(PathBuf::from);
+        native.external = Some(external);
+        native.emit_header = true;
+        selected_backend = building;
+    }
     let library = if library {
         if !matches!(command, "check" | "verify" | "symbols" | "doc" | "lint") {
             return Err("--library requires check, verify, symbols, doc or lint. Use hue lib build to publish a native library".into());
@@ -415,6 +619,9 @@ fn run() -> Result<bool, String> {
     if native.firmware.is_some() && (command != "build" || native.output.is_none()) {
         return Err("--firmware requires build with an explicit --out path".into());
     }
+    if events && (audit || deny_trust || deny_unchecked) {
+        return Err("use verify --json for audit policies instead of --events".into());
+    }
     if events
         && (!matches!(command, "check" | "verify")
             || json
@@ -454,12 +661,47 @@ fn run() -> Result<bool, String> {
             "native output, toolchain, C flags and trust policy options require build".into(),
         );
     }
-    if proof_budget.is_some() && proof_cache.is_none() {
-        return Err("--proof-cache-budget requires --proof-cache FILE".into());
+    if native.shared_cache.is_some() && proof_cache.is_some() {
+        return Err("choose --shared-cache DIR or --proof-cache FILE".into());
+    }
+    if native.shared_cache.is_none() && proof_cache.is_none() && !matches!(command, "lex" | "parse")
+    {
+        native.shared_cache = match env::var_os("HUE_CACHE_DIR") {
+            Some(path) => (!path.is_empty()).then(|| PathBuf::from(path)),
+            None if !clean && matches!(command, "build" | "run" | "check" | "verify" | "ir") => {
+                hue::installation::installed_cache_root()
+            }
+            None => None,
+        };
+    }
+    if proof_budget.is_some() && proof_cache.is_none() && native.shared_cache.is_none() {
+        return Err(
+            "--proof-cache-budget requires --proof-cache FILE or --shared-cache DIR".into(),
+        );
+    }
+    if clean {
+        native.shared_cache = None;
+    }
+    if native.shared_cache.is_some(){
+        if let Some(cap)=hue::cache_limits::configured()?{
+            let budget=hue::cache_limits::allocate(hue::cache_limits::PROOFS,cap) as usize;
+            proof_budget=Some(proof_budget.unwrap_or(hue::DEFAULT_PROOF_CACHE_BYTES).min(budget));
+        }
     }
     if memory && !matches!(command, "check" | "verify") {
         return Err("--memory requires check or verify".into());
     }
+    if audit_diff.is_some() && audit_baseline.is_some() { return Err("choose --audit-diff or --audit-baseline".into()); }
+    if audit && command != "verify" {
+        return Err("--audit requires verify".into());
+    }
+    if deny_trust && command != "verify" {
+        return Err("--deny-trust requires verify".into());
+    }
+    if deny_unchecked && command != "verify" {
+        return Err("--deny-unchecked requires verify".into());
+    }
+    audit |= deny_trust || deny_unchecked;
     if test_docs && command != "doc" {
         return Err("--test requires doc".into());
     }
@@ -468,6 +710,14 @@ fn run() -> Result<bool, String> {
     }
     if (optimized_ir || cranelift_ir) && (command != "ir" || dot || optimized_ir && cranelift_ir) {
         return Err("choose one of --dot, --optimized or --cranelift with ir".into());
+    }
+    if native.optimizations.target_cpu==hue::native::TargetCpu::Native {
+        if !(building || command=="ir" && cranelift_ir) || !native.optimizations.target_cpu.supported() || native.external.is_some() || native.ape || native.firmware.is_some(){
+            return Err("--target-cpu native requires hosted x86-64 Windows/Linux build, run or ir --cranelift".into());
+        }
+    }
+    if native.optimizations.instrument_trust && !(building || command == "ir" && cranelift_ir) {
+        return Err("--instrument-trust requires build, run or ir --cranelift".into());
     }
     if !native.optimizations.storage_elision
         && !building
@@ -497,6 +747,7 @@ fn run() -> Result<bool, String> {
             || repeat != 1
             || settings.assume_allocation_success
             || proof_cache.is_some()
+            || native.shared_cache.is_some()
             || explain_cache
             || clean
         {
@@ -573,14 +824,27 @@ fn run() -> Result<bool, String> {
         (Some(path), None) => path,
         (None, None) => return Err("no hue.toml found in this directory or its parents".into()),
     };
-    let project = match package::Project::load(&path, locked) {
+    let source_os = native.external.as_ref().map(|t| t.os).unwrap_or_default();
+    let project = match package::Project::load_for(&path, locked, source_os) {
         Ok(project) => project,
         Err(error) => return Ok(error.report(json)),
     };
+    let shader_backend=match shader_backend.as_deref().map(|v|v.to_str().ok_or("shader backend must be UTF-8")).transpose()?.unwrap_or("vulkan") {
+        "vulkan" if shader_dxc.is_none()=>hue::ShaderBackend::Vulkan,
+        "vulkan"=>return Err("--dxc requires --shader-backend d3d12".into()),
+        "d3d12"=>{
+            let dxc=shader_dxc.ok_or("--shader-backend d3d12 requires --dxc <absolute executable path>")?;
+            if !dxc.is_absolute()||!dxc.is_file(){return Err("explicit absolute path to DXC required".into());}
+            hue::ShaderBackend::D3d12{dxc}
+        }
+        _=>return Err("--shader-backend expects vulkan or d3d12".into()),
+    };
     let request = TargetCommand {
+        shader_backend,
         command,
         library,
         query: query.as_deref(),
+        symbols_prefix: symbols_prefix.as_deref(),
         json,
         fix,
         dot,
@@ -589,6 +853,11 @@ fn run() -> Result<bool, String> {
         timings,
         events,
         memory,
+        audit,
+        audit_baseline,
+        audit_diff,
+        deny_trust,
+        deny_unchecked,
         test_docs,
         proof_budget,
         c_clang,
@@ -601,6 +870,17 @@ fn run() -> Result<bool, String> {
 
     let available_jobs = || std::thread::available_parallelism().map_or(1, usize::from);
     let Some(project) = project else {
+        if let Some(ext) = &native.external {
+            // Generated SDK entry files may use the same explicit external
+            // source dependencies as normal loose-source builds. Named
+            // profiles, packaging/deploy and workspace locks still need a project.
+            if locked || native.package_target || native.deploy || path.is_dir()
+                || (building && native.output.is_none())
+            {
+                return Err("a loose --target entry requires one .hue file, explicit --out for builds, and no project-only options".into());
+            }
+            if let Some(output) = &native.output { ext.protect(output)?; }
+        }
         if bundle || native.install_ape {
             return Err("bundle and --install-ape require a hue.toml executable project".into());
         }
@@ -637,6 +917,9 @@ fn run() -> Result<bool, String> {
             }
             native.jobs = Some(native.jobs.unwrap_or_else(available_jobs));
         }
+        if let Some(root) = &native.shared_cache {
+            proof_cache = Some(root.join("proofs-v1.json"));
+        }
         request.validate_build(&mut native, proof_cache.as_deref())?;
         if default_output {
             create_parent(native.output.as_deref().expect("default source output"))?;
@@ -660,6 +943,20 @@ fn run() -> Result<bool, String> {
         Ok(targets) => targets,
         Err(error) => return Ok(error.report(json)),
     };
+    if let Some(ext) = &native.external {
+        let target = &mut targets[0];
+        if target.kind != hue::resolve::PackageKind::Exe
+            || target.build.firmware.is_some()
+            || target.build.ape
+            || target.build.environment == Some(hue::resolve::TargetKind::Freestanding)
+            || !target.build.huelibs.is_empty()
+        {
+            return Err("external targets require a hosted executable without prebuilt host .huelib dependencies".into());
+        }
+        target.packages.target = Some(hue::resolve::TargetKind::Hosted);
+        target.packages.forbid_heap |= !ext.frontend.capabilities.contains("heap");
+        target.build.c_cache = Some(false);
+    }
     if bundle {
         targets[0].select_bundle()?;
     }
@@ -694,7 +991,12 @@ fn run() -> Result<bool, String> {
     for target in &targets {
         let mut options = native.clone();
         apply_build_defaults(&mut options, &target.build, selected_backend);
-        let mut cache = proof_cache.clone();
+        let mut cache = proof_cache.clone().or_else(|| {
+            options
+                .shared_cache
+                .as_ref()
+                .map(|root| root.join("proofs-v1.json"))
+        });
         if building {
             options.jobs = Some(options.jobs.unwrap_or(jobs));
             options.library = target.kind == hue::resolve::PackageKind::Lib;
@@ -712,15 +1014,34 @@ fn run() -> Result<bool, String> {
             }
             if options.output.is_none() {
                 options.package_workspace = true;
-                let (dir, artifact) = if options.library {
-                    (project.output_dir(), format!("lib{}.a", target.name))
+                let (dir, artifact) = if let Some(ext) = &options.external {
+                    let suffix = if ext.frontend.abi == hue::ffi::CAbi::Win64 {
+                        ".exe"
+                    } else {
+                        ""
+                    };
+                    (
+                        project.executable_dir().join(&ext.name),
+                        format!("{}{suffix}", target.name),
+                    )
+                } else if options.library {
+                    (
+                        project.output_dir().to_owned(),
+                        format!("lib{}.a", target.name),
+                    )
                 } else if options.ape {
-                    (project.output_dir(), format!("{}.com", target.name))
+                    (
+                        project.output_dir().to_owned(),
+                        format!("{}.com", target.name),
+                    )
                 } else if options.firmware.is_some() {
-                    (project.output_dir(), format!("{}.bin", target.name))
+                    (
+                        project.output_dir().to_owned(),
+                        format!("{}.bin", target.name),
+                    )
                 } else {
                     (
-                        project.executable_dir(),
+                        project.executable_dir().to_owned(),
                         format!("{}{}", target.name, env::consts::EXE_SUFFIX),
                     )
                 };
@@ -747,6 +1068,9 @@ fn run() -> Result<bool, String> {
             {
                 return Ok(error.report(json));
             }
+            if let Some(ext) = &options.external {
+                ext.protect(output)?;
+            }
             if let Err(error) = project.protect(output) {
                 return Ok(error.report(json));
             }
@@ -766,6 +1090,7 @@ fn run() -> Result<bool, String> {
         }
         if !clean
             && proof_cache.is_none()
+            && options.shared_cache.is_none()
             && let Some(cache) = &cache
         {
             create_parent(cache)?;
@@ -916,9 +1241,11 @@ fn run_program(
 }
 
 struct TargetCommand<'a> {
+    shader_backend: hue::ShaderBackend,
     command: &'a str,
     library: Option<hue::resolve::PackageGraph>,
     query: Option<&'a str>,
+    symbols_prefix: Option<&'a str>,
     json: bool,
     fix: bool,
     dot: bool,
@@ -927,6 +1254,11 @@ struct TargetCommand<'a> {
     timings: bool,
     events: bool,
     memory: bool,
+    audit: bool,
+    audit_baseline: Option<PathBuf>,
+    audit_diff: Option<PathBuf>,
+    deny_trust: bool,
+    deny_unchecked: bool,
     test_docs: bool,
     proof_budget: Option<usize>,
     c_clang: Option<PathBuf>,
@@ -943,6 +1275,14 @@ impl TargetCommand<'_> {
         options: &mut build::Options,
         cache: Option<&Path>,
     ) -> Result<(), String> {
+        if options.emit_header
+            && (options.ape || options.firmware.is_some() || options.library || options.c_cache)
+        {
+            return Err(
+                "--emit-header requires a hosted executable without the foreign object cache"
+                    .into(),
+            );
+        }
         if options.ape {
             options.validate_ape()?;
             if self.c_clang.is_some() {
@@ -978,10 +1318,10 @@ fn apply_build_defaults(
     options.firmware = options.firmware.or(defaults.firmware);
     options.ape = defaults.ape;
     options.huelibs = defaults.huelibs.clone();
+    options.release |= defaults.release.unwrap_or(false);
     if !selected_backend && defaults.backend.is_none() {
         options.select_default_backend();
     }
-    options.release |= defaults.release.unwrap_or(false);
     options.jobs = options.jobs.or(defaults.jobs);
     options.c_cache |= defaults.c_cache.unwrap_or(false);
     options
@@ -1005,9 +1345,11 @@ fn run_target(
     build_report: Option<&mut Value>,
 ) -> Result<bool, String> {
     let TargetCommand {
+        ref shader_backend,
         command,
         ref library,
         query,
+        symbols_prefix,
         json,
         fix,
         dot,
@@ -1016,6 +1358,11 @@ fn run_target(
         timings,
         events,
         memory,
+        audit,
+        ref audit_baseline,
+        ref audit_diff,
+        deny_trust,
+        deny_unchecked,
         test_docs,
         proof_budget,
         ref c_clang,
@@ -1030,6 +1377,11 @@ fn run_target(
     // Library analysis validates the in-memory header and contract table without
     // invoking a native compiler or publishing any of the producer's artifacts.
     let analyze = |session: &mut Session, edit: Option<String>| {
+        session.set_shader_backend(shader_backend.clone());
+        if let Some(ext) = &native.external {
+            session.set_source_os(ext.os);
+            session.set_external_target(ext.frontend.clone());
+        }
         if let Some(graph) = library {
             let mut checked = session.check_native_library_source(graph, edit);
             if checked.diagnostics.is_empty()
@@ -1053,23 +1405,33 @@ fn run_target(
     };
     let cache_mode = if clean {
         "clean"
+    } else if native.shared_cache.is_some() && proof_cache.is_some() {
+        "shared"
     } else if proof_cache.is_some() {
         "persistent"
     } else {
         "session"
     };
     if !clean && let Some(proof_cache) = proof_cache {
-        session.set_proof_cache_path(proof_cache);
+        if native.shared_cache.is_some() {
+            session.set_shared_proof_cache_path(proof_cache);
+        } else {
+            session.set_proof_cache_path(proof_cache);
+        }
         if let Some(bytes) = proof_budget {
             session.set_proof_cache_budget(bytes);
         }
     }
     let mut measurements = Vec::new();
     let c_options = hue::ffi::bindgen::HeaderOptions {
+        contracts: target
+            .map(|t| t.build.c_contracts.clone())
+            .unwrap_or_default(),
         include_dirs: native.c_includes.clone(),
         defines: native.c_defines.clone(),
         release: native.release,
         clang: c_clang.clone(),
+        external: native.external.as_ref().map(toolchain::Target::parser),
     };
     let mut last = None;
     for pass in 1..=repeat {
@@ -1119,12 +1481,13 @@ fn run_target(
             measured["cache_inventory"] = json!(inventory);
             if !json {
                 eprintln!(
-                    "cache entries  parsed {} ({} source bytes)  typed {}  proof {}  std {}  macro {}  staged {}",
+                    "cache entries  parsed {} ({} source bytes)  typed {}  proof {}  std {} (relocated {})  macro {}  staged {}",
                     inventory.parsed_files,
                     inventory.parsed_source_bytes,
                     inventory.typed_bodies,
                     inventory.function_reports,
                     inventory.portable_std_reports,
+                    inventory.portable_std_relocated_reports,
                     inventory.macro_entries,
                     inventory.staged_expressions,
                 );
@@ -1274,23 +1637,80 @@ fn run_target(
             Err(diagnostic) => result.diagnostics.push(diagnostic),
         }
     }
+    let (mut audit_output, audit_locations) = if audit {
+        let (mut manifest, locations) = audit::manifest(&result, native.external.as_ref());
+        if let Some(ext) = &native.external {
+            manifest["target"]["external"] = ext.summary();
+        }
+        (Some(manifest), locations)
+    } else {
+        (None, audit::Locations::default())
+    };
+    if let (Some(path), Some(manifest)) = (audit_baseline, audit_output.as_mut())
+        && result.diagnostics.is_empty()
+        && let Some(diagnostic) = audit_policy::enforce(&result, manifest, &audit_locations, path)
+    {
+        result.diagnostics.push(diagnostic);
+    }
+    if let (Some(path),Some(manifest))=(audit_diff,audit_output.as_mut())
+        && result.diagnostics.is_empty()
+        && let Some(diagnostic)=audit_policy::report_diff(manifest,path)
+    {
+        result.diagnostics.push(diagnostic);
+    }
+    if deny_trust && let Some(span) = audit_locations.first {
+        result.diagnostics.push(hue::diag::Diagnostic::error(
+            "HUE-V015",
+            "verification audit found conditional trust or external-code assumptions; --deny-trust rejects this build",
+            span,
+        ));
+        if let Some(audit) = audit_output.as_mut() {
+            audit["status"] = Value::String("REJECTED".into());
+            audit["policy"]["denied"] = Value::Bool(true);
+            audit["policy"]["diagnostic"] = Value::String("HUE-V015".into());
+            audit["policy"]["first_offending_location"] = result.sources.location(span);
+        }
+    }
+    if deny_unchecked && let Some(span) = audit_locations.first_unchecked {
+        result.diagnostics.push(hue::diag::Diagnostic::error(
+            "HUE-V018",
+            "verification audit found an unchecked operation prohibited by --deny-unchecked",
+            span,
+        ));
+        if let Some(audit) = audit_output.as_mut() {
+            audit["status"] = json!("REJECTED");
+            audit["policy"]["denied"] = json!(true);
+            audit["policy"]["diagnostic"] = json!("HUE-V018");
+            audit["policy"]["first_unchecked_location"] = result.sources.location(span);
+        }
+    }
     let ok = result.diagnostics.is_empty();
     let relies_on_allocation = result
         .summaries
         .iter()
         .any(|summary| summary.assumes_allocation_success);
-    let uses_foreign_trust = result.assumes_foreign_contracts();
+    let uses_foreign_trust = result.assumes_foreign_contracts()
+        || native
+            .external
+            .as_ref()
+            .is_some_and(toolchain::Target::has_native_inputs);
+    let uses_local_trust = result.assumes_local_trust();
+    let has_unchecked = result.has_unchecked_operations();
     let status = if !ok {
         "REJECTED"
-    } else if relies_on_allocation || uses_foreign_trust {
+    } else if has_unchecked {
+        "UNVERIFIED"
+    } else if relies_on_allocation || uses_foreign_trust || uses_local_trust {
         "CONDITIONAL"
     } else {
         "VERIFIED"
     };
-    let verification: Vec<_> = result.reports.iter().enumerate().map(|(id, report)| {
+    let verification: Vec<_> = result.reports.iter().enumerate().filter(|(id, _)| symbols_prefix.is_none_or(|prefix| qualified_name(&result, *id).starts_with(prefix))).map(|(id, report)| {
         let mut entry = json!({"function": qualified_name(&result, id),  "proven":report.proven,"states":report.states,
             "errors": report.diagnostics.len(), "summary": result.summaries[id],"direct_effects":result.functions[id].effects,"callees":result.functions[id].callees.iter().map(|&callee| qualified_name(&result, callee)).collect::<Vec<_>>()});
         entry["trusted_c"] = json!(report.trusted_c.iter().map(|&span| result.sources.location(span)).collect::<Vec<_>>());
+        entry["local_trust"] = json!(report.local_trust.iter().map(|&span| result.sources.location(span)).collect::<Vec<_>>());
+        entry["unchecked_bounds"] = json!(report.unchecked_bounds.iter().map(|&span| result.sources.location(span)).collect::<Vec<_>>());
         if command == "verify" {
             entry["proof_only"] = json!(result.project.functions[id].function.kind == hue::syntax::FunctionKind::Lemma);
             entry["proven_sites"] = json!(report.proven_sites);
@@ -1298,6 +1718,8 @@ fn run_target(
             entry["body_allocation"] = json!(result.functions[id].signature.body_allocation);
             if result.functions[id].signature.foreign.is_some() {
                 entry["foreign_effects"] = json!(result.functions[id].signature.permission_frame);
+            } else if result.functions[id].signature.permission_frame.is_some() {
+                entry["checked_effects"] = json!(result.functions[id].signature.permission_frame);
             }
             entry["read_footprint"] = json!(report.read_footprint);
             entry["iteration_bound"] = json!(result.functions[id].iteration_bound);
@@ -1336,17 +1758,46 @@ fn run_target(
                     "storage_valid_for_call": true,
                     "no_conflicting_concurrent_access": true,
                 });
+                if signature.allocation == hue::syntax::AllocationEffect::MayAllocate
+                    && signature.params.iter().all(|p| matches!(p.ty, hue::ir::Type::Int(_) | hue::ir::Type::CFloat(_)))
+                    && matches!(signature.ret, hue::ir::Type::Int(_) | hue::ir::Type::CFloat(_) | hue::ir::Type::Unit)
+                {
+                    entry["native_caller_assumptions"]["private_allocating_scalar_contract"]=json!(
+                        "Executable-internal scalar entry; normal verified allocation/cleanup obligations apply. The hosted allocator must support concurrent calls. No public library/header contract is emitted.");
+                }
+                let spans=signature.params.iter().enumerate()
+                    .filter_map(|(index,p)|p.ty.is_native_byte_span().then_some(index)).collect::<Vec<_>>();
+                if !spans.is_empty() {
+                    entry["native_caller_assumptions"]["byte_span_parameters"]=json!(spans);
+                    entry["native_caller_assumptions"]["byte_span_contract"]=json!("Executable-internal read-only data and u64 byte length. Native caller must provide a valid initialized contiguous byte extent, kept alive and immutable for the entire call; no public C header contract is emitted.");
+                }
+                let owners=signature.params.iter().enumerate()
+                    .filter_map(|(index,p)|p.ty.is_opaque_owner_transfer().then_some(index))
+                    .collect::<Vec<_>>();
+                let returns_owner=signature.ret.is_opaque_owner_transfer();
+                let borrowed_owners = signature.params.iter().enumerate()
+                    .filter_map(|(index,p)|p.ty.is_opaque_owner_borrow().then_some(index))
+                    .collect::<Vec<_>>();
+                if !borrowed_owners.is_empty() {
+                    entry["native_caller_assumptions"]["opaque_borrow_parameters"]=json!(borrowed_owners);
+                    entry["native_caller_assumptions"]["opaque_borrow_contract"]=json!("The native pointer names a live initialized Hue-owned record; its complete transitive storage is read-only and remains alive throughout this call. Native code must not interpret the private layout.");
+                }
+                if !owners.is_empty() || returns_owner {
+                    entry["native_caller_assumptions"]["opaque_owner_parameters"]=json!(owners);
+                    entry["native_caller_assumptions"]["opaque_owner_return"]=json!(returns_owner);
+                    entry["native_caller_assumptions"]["opaque_owner_contract"]=json!("A non-null transferred owner is live, unique and uses the same Hue allocator. Native code must transfer it exactly once, never copy or interpret its private payload.");
+                }
             }
             entry["requires"] = if signature.inferred_requirement { json!([]) } else { json!(predicates(&signature.requires)) };
             entry["inferred_requires"] = json!(result.inferred_requirements[id].as_slice());
             entry["inferred_ensures"] = json!(result.inferred_contracts[id].as_slice());
             let summary = result.summaries[id];
-            entry["verified_ensures"] = if summary.status == hue::VerificationStatus::Verified && !summary.assumes_foreign_contracts {
+            entry["verified_ensures"] = if summary.independently_verified() {
                 json!(predicates(&signature.ensures))
             } else {
                 Value::Array(Vec::new())
             };
-            entry["conditional_ensures"] = if summary.status == hue::VerificationStatus::Verified && summary.assumes_foreign_contracts {
+            entry["conditional_ensures"] = if summary.status == hue::VerificationStatus::Verified && summary.has_assumptions() {
                 json!(predicates(&signature.ensures))
             } else { json!([]) };
         }
@@ -1388,6 +1839,9 @@ fn run_target(
         if library.is_some() {
             response["configuration"]["native_library"] = json!(true);
         }
+        if let Some(ext) = &native.external {
+            response["configuration"]["build_target"] = ext.summary();
+        }
         if result.project.ape {
             response["configuration"]["build_target"] = json!("ape");
         }
@@ -1403,6 +1857,8 @@ fn run_target(
             response["memory"] = memory_report(&result);
         }
         response["assumes_foreign_contracts"] = json!(uses_foreign_trust);
+        response["assumes_local_trust"] = json!(uses_local_trust);
+        response["has_unchecked_operations"] = json!(has_unchecked);
         response["c_modules"] = json!(result.project.c_modules.iter().map(|(&id, module)| json!({
             "module": result.project.qualified_module(id),
             "sources": module.sources.iter().map(|(path, span)| json!({"path": path, "location":result.sources.location(*span)})).collect::<Vec<_>>(),
@@ -1435,6 +1891,9 @@ fn run_target(
                 .collect();
             response["verification_layers"] = json!(layers);
         }
+        if audit {
+            response["audit"] = audit_output.take().expect("audit output requested");
+        }
         if command == "expand" {
             let expansions: Vec<_> = result
                 .project
@@ -1453,7 +1912,7 @@ fn run_target(
             response["expansions"] = json!(expansions);
         }
         if command == "symbols" {
-            response["symbols"] = json!(project_symbols(&result, |_| true));
+            response["symbols"] = json!(project_symbols(&result, |name| symbols_prefix.is_none_or(|prefix| name.starts_with(prefix))));
             response["enum_layouts"] = json!(hue::adt_layout::enum_layouts(
                 &result.project,
                 &result.functions
@@ -1508,7 +1967,7 @@ fn run_target(
                 println!("{}\n{}", generated.path.display(), generated.text);
             }
         } else if command == "symbols" {
-            for item in project_symbols(&result, |_| true) {
+            for item in project_symbols(&result, |name| symbols_prefix.is_none_or(|prefix| name.starts_with(prefix))) {
                 println!(
                     "{} {}",
                     item["kind"].as_str().unwrap(),
@@ -1544,8 +2003,21 @@ fn run_target(
                 println!("{}\n{function:#?}", qualified_name(&result, function.id));
             }
         } else if command == "verify" {
+            if audit && let Some(manifest) = &audit_output {
+                audit::print(manifest);
+            }
             if relies_on_allocation {
                 println!("Assumption: the hosted allocator succeeds at reached allocation sites.");
+            }
+            if has_unchecked {
+                println!(
+                    "Unverified operations are present. Use --audit for the exact sites and affected callers."
+                );
+            }
+            if uses_local_trust {
+                println!(
+                    "Assumption: reached local #trust premises hold. Use --audit for scope and reasons."
+                );
             }
             if uses_foreign_trust {
                 println!(
@@ -1558,6 +2030,8 @@ fn run_target(
                     "REJECTED"
                 } else if result.functions[id].signature.foreign.is_some() {
                     "FOREIGN DECLARATION"
+                } else if result.summaries[id].status == hue::VerificationStatus::Unverified {
+                    "UNVERIFIED"
                 } else if result.summaries[id].status == hue::VerificationStatus::Declared {
                     "DEFERRED GENERIC BODY"
                 } else if result.functions[id]
@@ -1567,6 +2041,8 @@ fn run_target(
                     .is_some_and(|ffi| ffi.trusted_caller)
                 {
                     "NATIVE CALLER CONTRACT"
+                } else if result.summaries[id].assumes_local_trust {
+                    "LOCAL TRUST ASSUMPTION"
                 } else if result.summaries[id].assumes_foreign_contracts {
                     "FOREIGN CONTRACT ASSUMPTION"
                 } else if result.summaries[id].assumes_allocation_success {
@@ -1618,31 +2094,55 @@ fn run_target(
 }
 
 fn run_cache(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<bool, String> {
-    let operation = args.next().ok_or("cache needs stats or prune")?;
+    let operation = args.next().ok_or("cache needs stats, prune, inventory or audit")?;
+    if operation == "inventory" || operation == "audit" {
+        let rest=args.collect::<Vec<_>>();
+        let (path,json)=match rest.as_slice(){
+            []=>(None,false),[flag] if flag=="--json"=>(None,true),
+            [path]=>(Some(PathBuf::from(path)),false),
+            [path,flag] if flag=="--json"=>(Some(PathBuf::from(path)),true),
+            _=>return Err("usage: hue cache <inventory|audit> [DIR] [--json]".into()),
+        };
+        let path=path.or_else(||match env::var_os("HUE_CACHE_DIR"){
+            Some(x)=>(!x.is_empty()).then(||PathBuf::from(x)),
+            None=>hue::installation::installed_cache_root(),
+        }).ok_or("no installed shared cache is configured; specify DIR")?;
+        return show_cache_inventory(&path,json,operation=="audit");
+    }
     let path = PathBuf::from(args.next().ok_or("cache needs a proof cache file")?);
     let json = match args.next() {
         None => false,
         Some(flag) if flag == "--json" && args.next().is_none() => true,
         _ => return Err("usage: hue cache <stats|prune> FILE [--json]".into()),
     };
+    if operation=="stats" && fs::symlink_metadata(&path).is_ok_and(|m|m.is_dir()){
+        return show_cache_inventory(&path,json,false);
+    }
     let inventory = match operation.to_str() {
         Some("stats") => hue::inspect_proof_cache(&path),
         Some("prune") => hue::prune_proof_cache(&path),
-        _ => return Err("cache needs stats or prune".into()),
+        _ => return Err("cache needs stats, prune, inventory or audit".into()),
     }
     .map_err(|error| format!("{}: {error}", path.display()))?;
-    if json {
-        println!("{}", json!(inventory));
-    } else {
-        println!(
-            "{}  {}  {} bytes  {} entries",
-            path.display(),
-            inventory.status,
-            inventory.bytes,
-            inventory.entries
-        );
-    }
+    if json {println!("{}", json!(inventory));}
+    else {println!("{}  {}  {} bytes  {} entries",path.display(),inventory.status,inventory.bytes,inventory.entries);}
     Ok(true)
+}
+fn show_cache_inventory(path:&Path,json:bool,deep:bool)->Result<bool,String>{
+    hue::cache_limits::configured()?;
+    let inventory=cache_inventory::inspect(path,deep).map_err(|e|format!("{}: {e}",path.display()))?;
+    let ok=!deep || (inventory.skipped_redirects==0 && inventory.layers.iter().all(|l|!matches!(l.status,"not_directory"|"not_file")&&l.audit.as_ref().is_none_or(|a|a.invalid_files==0&&a.unavailable_files==0)));
+    if json {println!("{}",json!(inventory));}
+    else {
+        println!("{}  {}  {} stored bytes ({} files)",path.display(),inventory.status,inventory.stored_bytes,inventory.artifact_files);
+        for layer in &inventory.layers {
+            println!("  {:26} {:13} {:>12} bytes  {:>5} files",layer.name,layer.status,layer.stored_bytes,layer.artifact_files);
+            if let Some(a)=&layer.audit{println!("    checked {}: {} valid, {} stale, {} invalid, {} unavailable, {} vanished; {} decoded bytes",a.checked_files,a.valid_files,a.stale_files,a.invalid_files,a.unavailable_files,a.vanished_files,a.decoded_bytes);for issue in &a.issues{println!("    {}: {}",issue.file,issue.status);}}
+        }
+        println!("  staging {} bytes; locks {} bytes; {} ignored entries; {} skipped redirects",inventory.staging_bytes,inventory.lock_bytes,inventory.ignored_entries,inventory.skipped_redirects);
+        println!("  publication budget {} bytes across layers",inventory.publication_budget_bytes);
+    }
+    Ok(ok)
 }
 
 fn ms(duration: std::time::Duration) -> f64 {
@@ -1684,8 +2184,8 @@ fn c_header_diagnostics(result: &Check) -> Value {
 
 fn measure(result: &Check) -> Value {
     let t = result.timings;
-    json!({"load_ms":ms(t.load),"c_header_ms":ms(result.project.c_header_time),"std_discovery_ms":ms(t.std_discovery),"cache_ms":ms(t.cache),"diagnostics_ms":ms(t.diagnostics),"lex_ms":ms(t.lex),"parse_ms":ms(t.parse),"resolve_ms":ms(t.resolve),
-        "type_ms":ms(t.types),"verify_ms":ms(t.verify),"cache_hits":result.cache.hits,"cache_misses":result.cache.misses,"parse_cache_hits":result.project.parse_cache_hits,"parse_cache_misses":result.project.parse_cache_misses,"type_cache_hits":result.type_cache.hits,"type_cache_misses":result.type_cache.misses,"expansion_cache_hits":result.project.expansion_cache_hits,"expansion_cache_misses":result.project.expansion_cache_misses,"std_verify_hits":result.std_cache.hits,"std_verify_misses":result.std_cache.misses,"std_portable_hits":result.std_portable_hits,"persistent_cache":result.persistent_cache})
+    json!({"load_ms":ms(t.load),"c_header_ms":ms(result.project.c_header_time),"std_discovery_ms":ms(t.std_discovery),"cache_ms":ms(t.cache),"diagnostics_ms":ms(t.diagnostics),"lex_ms":ms(t.lex),"parse_ms":ms(t.parse),"syntax_cache_ms":ms(result.project.syntax_cache_time),"persistent_parse_hits":result.project.persistent_parse_hits,"resolve_ms":ms(t.resolve),
+        "type_ms":ms(t.types),"body_lowering_workers":result.body_lowering_workers,"verify_ms":ms(t.verify),"cache_hits":result.cache.hits,"cache_misses":result.cache.misses,"parse_cache_hits":result.project.parse_cache_hits,"parse_cache_misses":result.project.parse_cache_misses,"type_cache_hits":result.type_cache.hits,"persistent_type_hits":result.persistent_type_hits,"type_cache_misses":result.type_cache.misses,"expansion_cache_hits":result.project.expansion_cache_hits,"persistent_expansion_hits":result.project.persistent_expansion_hits,"expansion_cache_misses":result.project.expansion_cache_misses,"std_verify_hits":result.std_cache.hits,"std_verify_misses":result.std_cache.misses,"std_portable_hits":result.std_portable_hits,"persistent_cache":result.persistent_cache})
 }
 
 fn cache_output(result: &Check, mode: &str) -> Value {
@@ -1750,7 +2250,7 @@ fn run_doc(
             print!("{}", documentation.markdown());
         }
         for example in &examples {
-            if matches!(example.status, "CONDITIONAL" | "REJECTED") {
+            if matches!(example.status, "CONDITIONAL" | "UNVERIFIED" | "REJECTED") {
                 eprintln!(
                     "{} {} ({}:{})",
                     example.status,
@@ -1780,11 +2280,12 @@ fn run_doc(
                     .count()
             };
             eprintln!(
-                "Documentation examples: {} verified, {} expected failures, {} conditional, {} rejected.",
+                "Documentation examples: {} verified, {} expected failures, {} conditional, {} rejected, {} unverified.",
                 count("VERIFIED"),
                 count("EXPECTED_FAILURE"),
                 count("CONDITIONAL"),
-                count("REJECTED")
+                count("REJECTED"),
+                count("UNVERIFIED")
             );
         }
     }
@@ -1860,6 +2361,8 @@ fn run_query(result: &Check, name: &str, timings: Option<Vec<Value>>) -> bool {
 
                 if function.signature.foreign.is_some() {
                     found["foreign_effects"] = json!(function.signature.permission_frame);
+                } else if function.signature.permission_frame.is_some() {
+                    found["checked_effects"] = json!(function.signature.permission_frame);
                 }
                 found["iteration_bound"] = json!(function.iteration_bound);
                 if let Some(report) = result.reports.get(id) {
@@ -1930,6 +2433,9 @@ fn run_query(result: &Check, name: &str, timings: Option<Vec<Value>>) -> bool {
 
 fn project_symbols(result: &Check, matches: impl Fn(&str) -> bool) -> Vec<Value> {
     let sources = &result.sources;
+    let markers = |span| result.project.declaration_markers.get(&span).into_iter().flatten()
+        .map(|marker| json!({"name": marker.name, "definition": sources.location(marker.definition), "location": sources.location(marker.invocation)}))
+        .collect::<Vec<_>>();
     let (types, _) = hue::reflection::RecordTypes::resolve(&result.project);
     let records = types
         .records(&result.project)
@@ -1946,6 +2452,7 @@ fn project_symbols(result: &Check, matches: impl Fn(&str) -> bool) -> Vec<Value>
                         "visibility": field.visibility,
                         "type_syntax": &sources.files[ty.file].text[ty.start..ty.end],
                         "serialization": field.serialization,
+                        "default": field.default.map(|expr| &sources.files[expr.span.file].text[expr.span.start..expr.span.end]),
                         "type": field.ty.to_string(),
                         "location": sources.location(field.span),
                     })
@@ -1958,6 +2465,7 @@ fn project_symbols(result: &Check, matches: impl Fn(&str) -> bool) -> Vec<Value>
                         "visibility": record.visibility,
                 "location": sources.location(record.span),
                 "fields": fields,
+                "markers": markers(record.span),
                 "c_layout": record.c_layout,
             })
         });
@@ -1979,8 +2487,13 @@ fn project_symbols(result: &Check, matches: impl Fn(&str) -> bool) -> Vec<Value>
             "kind": "function",
             "name": name,
 
-                        "visibility": entry.visibility,
+            "visibility": entry.visibility,
+            "declared_method_visibility": result.project.declared_method_visibility(id),
+            "generated_by": result.project.generated_origin(entry.span).map(|(name, expansion)| json!({
+                "name": name, "definition": sources.location(expansion.definition), "location": sources.location(expansion.invocation)
+            })),
             "location": sources.location(entry.span),
+            "markers": markers(entry.span),
             "parameters": typed.map(|function| bindings(&function.signature.params)),
             "locals": typed.map(|function| bindings(&function.locals[function.signature.params.len()..])),
             "return": typed.map(|function| function.signature.ret.to_string()),
@@ -2010,7 +2523,8 @@ fn run_bindgen(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<boo
                 abi = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
                     Some("win64") => CAbi::Win64,
                     Some("sysv64") => CAbi::Sysv64,
-                    _ => return Err("--abi expects sysv64 or win64".into()),
+                    Some("aapcs64") => CAbi::Aapcs64,
+                    _ => return Err("--abi expects sysv64, win64 or aapcs64".into()),
                 }
             }
             Some("--ast") => {
@@ -2117,6 +2631,7 @@ fn memory_report(result: &Check) -> Value {
         "recursive_call_components": recursive_components,
         "may_allocate_heap": entry_summary.map(|summary| summary.effects.may_allocate),
         "entry_assumes_foreign_contracts": entry_summary.map(|summary| summary.assumes_foreign_contracts),
+        "entry_assumes_local_trust": entry_summary.map(|summary| summary.assumes_local_trust),
         "verification_passed": result.diagnostics.is_empty(),
     })
 }

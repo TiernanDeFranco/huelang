@@ -1,0 +1,115 @@
+//! Dense, allocation-free, in-place vector with an initialized-prefix proof.
+//! Initialize the public live length to zero on a fresh local record. The
+//! remaining storage is not initialized or read until a value is written.
+//! Changing length directly is checked against the initialized-prefix invariant.
+use std::clone::copy_within;
+
+#[invariant(Initialized(data, len))]
+pub struct InlineVec<T; N> {
+    pub data: [T; N],
+    pub len: usize,
+}
+
+impl<T; N> InlineVec<T; N> {
+    pub fn capacity(&self) -> usize { N }
+    pub fn len(&self) -> usize ens:[result == (*self).len] { (*self).len }
+    /// A read-only view of only the initialized elements, without copying.
+    pub fn as_slice(&self) -> &[T] ens:[result.len()==self.len] { self.data[0..self.len] }
+    /// Writable view of the initialized prefix; no allocation or copying.
+    pub fn as_mut_slice(&mut self) -> &mut [T] ens:[result.len()==self.len] { self.data[0..self.len] }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn is_full(&self) -> bool { self.len == N }
+
+    /// Append without a dynamic capacity test when the caller proves a free slot.
+    pub fn push(&mut self, value: T)
+        req: [(*self).len < N]
+        ens: [(*self).len == old((*self).len) + 1,
+              WritesOnly((*self).data, old((*self).len)),
+              CopiedFrom((*self).data[old((*self).len)], old(value))]
+    {
+        (*self).data[(*self).len] = value;
+        (*self).len += 1;
+    }
+
+    /// Refuse a full vector and otherwise initialize precisely one slot.
+    pub fn try_push(&mut self, value: T) -> bool {
+        if self.len >= N { return false; }
+        self.data[self.len] = value;
+        self.len += 1;
+        true
+    }
+
+    pub fn at(&self, index: usize) -> T
+        req: [index < (*self).len]
+        ens: [CopiedFrom(result, old((*self).data[index]))]
+    {
+        (*self).data[index]
+    }
+
+    pub fn get(&self, index: usize) -> Option<T> {
+        if index >= self.len { return None; }
+        self.data[index]
+    }
+
+    pub fn replace(&mut self, index: usize, value: T) -> Option<T> {
+        if index >= self.len { return None; }
+        let previous = self.data[index];
+        self.data[index] = value;
+        previous
+    }
+
+    pub fn pop(&mut self) -> Option<T> {
+        if self.len == 0 { return None; }
+        let last = self.len - 1;
+        let value = self.data[last];
+        self.len = last;
+        value
+    }
+
+    pub fn swap_remove(&mut self, index: usize) -> Option<T> {
+        if index >= self.len { return None; }
+        let value = self.data[index];
+        let last = self.len - 1;
+        self.data[index] = self.data[last];
+        self.len = last;
+        value
+    }
+
+    /// Insert while preserving order and the initialized-prefix invariant.
+    pub fn try_insert(&mut self,index:usize,value:T)->bool {
+        let len=self.len;
+        if len>=N || index>len{return false;}
+        if index>=len{return self.try_push(value);}
+        let last=self.data[len-1];
+        self.push(last);
+        let after=index+1;
+        // push already placed the former last element at its destination.
+        if after<len {
+            if !copy_within(self.data[0..self.len],index,after,len-after){self.len=len;return false;}
+        }
+        self.data[index]=value;
+        true
+    }
+
+    /// Remove a live index while preserving order and the initialized prefix.
+    pub fn remove(&mut self,index:usize)->Option<T>{
+        let len=self.len;
+        if index>=len{return None;}
+        let previous=self.data[index];
+        let after=index+1;
+        if after<len {
+            if !copy_within(self.data[0..self.len],after,index,len-after){return None;}
+        }
+        self.len=len-1;
+        previous
+    }
+
+    pub fn truncate(&mut self, len: usize) -> bool {
+        if len > self.len { return false; }
+        self.len = len;
+        true
+    }
+
+    pub fn clear(&mut self) { self.len = 0; }
+}
+

@@ -1,0 +1,18 @@
+use std::collections::{FixedVec,InlineVec};
+struct Item {x:u64,y:u32}
+fn main()->i32{
+ let mut f=FixedVec::<Item;4>::new(Item{x:0,y:0});
+ if !f.try_push(Item{x:10,y:1})||!f.try_push(Item{x:20,y:2}){return 1;}
+ let a=f.as_slice();
+ if a.len()!=2 || a[1].x!=20{return 2;}
+ let changed=f.replace(1,Item{x:21,y:5});if changed==None||a[1].x!=21{return 4;}
+ f.clear();if a.len()!=2||a[1].y!=5{return 5;}
+ let mut v:InlineVec<Item;4>;
+ v.len=0;
+ v.push(Item{x:30,y:3});v.push(Item{x:40,y:4});
+ let b=v.as_slice();
+ if b.len()!=2 || b[0].x!=30 || b[1].y!=4{return 3;}
+ let old=v.replace(0,Item{x:31,y:6});if old==None||b[0].x!=31{return 6;}
+ v.clear();if b.len()!=2||b[1].y!=4{return 7;}
+ 0
+}

@@ -13,17 +13,22 @@ name = "hue"
 path = "crates/huec/src/main.rs"
 
 [dependencies]
+bincode = "1.3"
 blake3 = { version = "1.8", features = ["pure"] }
-cranelift-codegen = { version = "0.138", default-features = false, features = ["std", "x86"] }
+lz4_flex = { version = "0.13.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+cranelift-codegen = { version = "0.138", default-features = false, features = ["std", "x86", "incremental-cache"] }
 cranelift-frontend = "0.138"
 cranelift-module = "0.138"
 cranelift-object = { version = "0.138", default-features = false }
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in", "spv-out", "hlsl-out"] }
 object = { version = "0.40", default-features = false, features = ["read_core", "archive", "pe", "elf", "macho", "std", "unaligned"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
+num-bigint = "0.4.6"
 target-lexicon = "0.13"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+unicode-ident = "1"
 
 [dev-dependencies]
 object = { version = "0.40", default-features = false, features = ["write"] }
@@ -42,3 +47,7 @@ harness = false
 [[bench]]
 name = "obligations"
 harness = false
+
+[[example]]
+name = "std_session_probe"
+path = "benchmarks/systems/std_session_probe.rs"

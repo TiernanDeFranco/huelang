@@ -1,0 +1,131 @@
+//! Model-based stress for overlapping range copies.
+//!
+//! The byte matrix covers every from, to and count value in 0..10. Values 8
+//! and 9 exercise the one-past endpoint and a start beyond the storage.
+use std::clone::{copy_slice, copy_within};
+
+struct Padded {
+    tag: u8,
+    payload: u64,
+    active: bool,
+}
+
+fn seed_bytes() -> [u8; 8] {
+    [3, 20, 37, 54, 71, 88, 105, 122]
+}
+
+fn same_bytes(left: &[u8; 8], right: &[u8; 8]) -> bool {
+    for index in 0..8 {
+        if left[index] != right[index] { return false; }
+    }
+    true
+}
+
+fn move_case(from: usize, to: usize, count: usize) -> bool {
+    let mut actual = seed_bytes();
+    let before = actual;
+
+    // Invalid requests must report false and preserve every element.
+    if from > 8 || to > 8 {
+        if copy_within(&mut actual, from, to, count) { return false; }
+        return same_bytes(&actual, &before);
+    }
+    if count > 8 - from || count > 8 - to {
+        if copy_within(&mut actual, from, to, count) { return false; }
+        return same_bytes(&actual, &before);
+    }
+
+    // Build the result from the pre-copy snapshot. This catches overlap
+    // direction errors that a comparison with the mutated source would miss.
+    if !copy_within(&mut actual, from, to, count) { return false; }
+    let mut expected = before;
+    for index in 0..count {
+        let write_index = to + index;
+        let read_index = from + index;
+        if write_index >= 8 || read_index >= 8 { return false; }
+        expected[write_index] = before[read_index];
+    }
+    same_bytes(&actual, &expected)
+}
+
+fn range_row(from: usize, to: usize) -> bool {
+    for count in 0..10 {
+        if !move_case(from, to, count) { return false; }
+    }
+    true
+}
+
+fn all_byte_ranges() -> bool {
+    for from in 0..10 {
+        for to in 0..10 {
+            if !range_row(from, to) { return false; }
+        }
+    }
+
+    // A huge input must fail before any subtraction or write.
+    let max: usize = 18446744073709551615;
+    if !move_case(max, 0, 1) { return false; }
+    if !move_case(0, max, 1) { return false; }
+    if !move_case(0, 0, max) { return false; }
+    true
+}
+
+fn record(tag: u8, payload: u64, active: bool) -> Padded {
+    Padded { tag: tag, payload: payload, active: active }
+}
+
+fn same_record(left: Padded, right: Padded) -> bool {
+    left.tag == right.tag
+        && left.payload == right.payload
+        && left.active == right.active
+}
+
+fn record_ranges() -> bool {
+    let mut rows: [Padded; 8] = [
+        record(3, 9000000000, false),
+        record(20, 9000000007, true),
+        record(37, 9000000014, false),
+        record(54, 9000000021, true),
+        record(71, 9000000028, false),
+        record(88, 9000000035, true),
+        record(105, 9000000042, false),
+        record(122, 9000000049, true),
+    ];
+    let before = rows;
+    if !copy_within(&mut rows, 0, 3, 5) { return false; }
+    for index in 0..5 {
+        if !same_record(rows[3 + index], before[index]) { return false; }
+    }
+    for index in 0..3 {
+        if !same_record(rows[index], before[index]) { return false; }
+    }
+
+    let source: [Padded; 8] = before;
+    let mut destination: [Padded; 8] = [
+        record(0, 0, false), record(0, 0, false), record(0, 0, false),
+        record(0, 0, false), record(0, 0, false), record(0, 0, false),
+        record(0, 0, false), record(0, 0, false),
+    ];
+    copy_slice(&source, &mut destination);
+    for index in 0..8 {
+        if !same_record(destination[index], source[index]) { return false; }
+    }
+    true
+}
+
+fn distinct_copy() -> bool {
+    let source: [u32; 8] = [11, 22, 33, 44, 55, 66, 77, 88];
+    let mut destination: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    copy_slice(&source, &mut destination);
+    for index in 0..8 {
+        if destination[index] != source[index] { return false; }
+    }
+    true
+}
+
+fn main() -> i32 {
+    if !all_byte_ranges() { return 1; }
+    if !record_ranges() { return 2; }
+    if !distinct_copy() { return 3; }
+    0
+}

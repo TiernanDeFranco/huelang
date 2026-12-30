@@ -15,7 +15,7 @@ fn increment()
 fn main() {
     increment();
     increment();
-    #assert[counter == 2];
+    #[assert(counter == 2)];
 }
 ```
 

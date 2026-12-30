@@ -1,12 +1,23 @@
 use hue::{Session, Settings};
-use std::{env, fs, path::PathBuf, time::SystemTime};
+use std::{
+    env, fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+    time::SystemTime,
+};
+
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
         let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let root = env::temp_dir().join(format!("hue-static-{}-{stamp}", std::process::id()));
+        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let root = env::temp_dir().join(format!(
+            "hue-static-{}-{stamp}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -49,9 +60,9 @@ fn static_identity_contracts_and_effects_compose_across_modules() {
         fn main() {
             step();
             state::increment();
-            #assert count == 2;
-            #assert state::untouched == 7;
-            #assert MAX_LEVEL == 36;
+            #[assert(count == 2)];
+            #[assert(state::untouched == 7)];
+            #[assert(MAX_LEVEL == 36)];
         }
     "#,
     );
@@ -78,7 +89,7 @@ fn static_storage_rejects_unproved_effects_and_state() {
         ("static n: u8 = 250 + 9; fn main() {}", "HUE-T045"),
         ("static n: i8 = -128 % -1; fn main() {}", "HUE-T045"),
         (
-            "static mut c: u32 = 0; contract main() ens: [c == 0] { #assert c == 0; }",
+            "static mut c: u32 = 0; contract main() ens: [c == 0] { #[assert(c == 0)]; }",
             "HUE-M009",
         ),
         (
@@ -90,11 +101,11 @@ fn static_storage_rejects_unproved_effects_and_state() {
             "HUE-T045",
         ),
         (
-            "static mut n: u32 = 0; fn f() { #assert n == 0; } fn main() {}",
+            "static mut n: u32 = 0; fn f() { #[assert(n == 0)]; } fn main() {}",
             "HUE-M009",
         ),
         (
-            "static mut n: u32 = 0; fn update(v: u32) { n = v; } fn main() { #assert n == 0; update(2); #assert n == 0; }",
+            "static mut n: u32 = 0; fn update(v: u32) { n = v; } fn main() { #[assert(n == 0)]; update(2); #[assert(n == 0)]; }",
             "HUE-M009",
         ),
         (
@@ -121,7 +132,7 @@ fn initializer_edit_rechecks_dependent_module() {
     let fixture = Fixture::new();
     fixture.write(
         "main.hue",
-        "fn unrelated() -> bool { true } fn main() { #assert state::n == 3; }",
+        "fn unrelated() -> bool { true } fn main() { #[assert(state::n == 3)]; }",
     );
     fixture.write("state.hue", "pub static mut n: u32 = 3;");
     let root = fixture.0.join("main.hue");
@@ -172,7 +183,7 @@ fn warm_callers_invalidate_when_a_callee_switches_static_targets() {
     let fixture = Fixture::new();
     fixture.write(
         "main.hue",
-        "fn main() { state::touch(); #assert state::n == 0; }",
+        "fn main() { state::touch(); #[assert(state::n == 0)]; }",
     );
     let module = "pub static mut n: u32 = 0; static mut m: u32 = 0; pub fn touch() { m = 4; }";
     fixture.write("state.hue", module);

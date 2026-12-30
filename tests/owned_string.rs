@@ -68,19 +68,19 @@ fn constructors_check_utf8_capacity_and_allocation_effects() {
         @fn main() {
             let invalid: [u8; 4] = [240, 128, 128, 128];
             let unchecked = String::from_bytes@(&invalid);
-            #assert[unchecked == None];
+            #[assert(unchecked == None)];
             let too_large = String::with_capacity@(18446744073709551615);
-            #assert[too_large == None];
+            #[assert(too_large == None)];
             {
-                #allocator[Refuse]
+                #[allocator(Refuse)]
                 let refused = String::with_capacity@(1);
-                #assert[refused == None];
+                #[assert(refused == None)];
                 let empty = String::with_capacity@(0);
-                #assert[empty != None];
+                #[assert(empty != None)];
                 let owner = empty.inner();
                 let length = owner.len();
                 let capacity = owner.capacity();
-                #assert[length == 0 && capacity == 0];
+                #[assert(length == 0 && capacity == 0)];
             }
         }
     "#;

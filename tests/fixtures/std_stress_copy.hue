@@ -1,0 +1,228 @@
+// Model-based stress for std::memory::copy_prefix.
+//
+// Matrix per payload: 20 source start/end rows into a fresh zero-based destination.
+// Payloads: u8, i16, u32, u64, and a padded record.
+// Row lengths sum to 141 per payload: 100 copy_prefix calls and 705 element checks.
+// Padded rows also compare tag, payload, and active on each copied record.
+use std::memory::copy_prefix;
+
+struct Padded {
+    tag: u8,
+    payload: u64,
+    active: bool,
+}
+
+fn copy_u8(source: &[u8]) -> bool
+    req: [source.len() <= 16]
+{
+    let mut destination: [u8; 16];
+    let copied = copy_prefix(source, destination[0..source.len()]);
+    if copied != source.len() { return false; }
+    for i in 0..source.len() {
+        if destination[i] != source[i] { return false; }
+    }
+    true
+}
+
+fn copy_i16(source: &[i16]) -> bool
+    req: [source.len() <= 16]
+{
+    let mut destination: [i16; 16];
+    let copied = copy_prefix(source, destination[0..source.len()]);
+    if copied != source.len() { return false; }
+    for i in 0..source.len() {
+        if destination[i] != source[i] { return false; }
+    }
+    true
+}
+
+fn copy_u32(source: &[u32]) -> bool
+    req: [source.len() <= 16]
+{
+    let mut destination: [u32; 16];
+    let copied = copy_prefix(source, destination[0..source.len()]);
+    if copied != source.len() { return false; }
+    for i in 0..source.len() {
+        if destination[i] != source[i] { return false; }
+    }
+    true
+}
+
+fn copy_u64(source: &[u64]) -> bool
+    req: [source.len() <= 16]
+{
+    let mut destination: [u64; 16];
+    let copied = copy_prefix(source, destination[0..source.len()]);
+    if copied != source.len() { return false; }
+    for i in 0..source.len() {
+        if destination[i] != source[i] { return false; }
+    }
+    true
+}
+
+fn copy_padded(source: &[Padded]) -> bool
+    req: [source.len() <= 16]
+{
+    let mut destination: [Padded; 16];
+    let copied = copy_prefix(source, destination[0..source.len()]);
+    if copied != source.len() { return false; }
+    for i in 0..source.len() {
+        let left = destination[i];
+        let right = source[i];
+        if left.tag != right.tag || left.payload != right.payload || left.active != right.active {
+            return false;
+        }
+    }
+    true
+}
+
+fn matrix_u8(source: &[u8; 16]) -> bool {
+    if !copy_u8(source[0..0]) { return false; }
+    if !copy_u8(source[7..7]) { return false; }
+    if !copy_u8(source[0..1]) { return false; }
+    if !copy_u8(source[15..16]) { return false; }
+    if !copy_u8(source[1..3]) { return false; }
+    if !copy_u8(source[3..6]) { return false; }
+    if !copy_u8(source[5..9]) { return false; }
+    if !copy_u8(source[0..5]) { return false; }
+    if !copy_u8(source[2..8]) { return false; }
+    if !copy_u8(source[4..11]) { return false; }
+    if !copy_u8(source[8..16]) { return false; }
+    if !copy_u8(source[1..10]) { return false; }
+    if !copy_u8(source[0..10]) { return false; }
+    if !copy_u8(source[3..14]) { return false; }
+    if !copy_u8(source[4..16]) { return false; }
+    if !copy_u8(source[0..13]) { return false; }
+    if !copy_u8(source[2..16]) { return false; }
+    if !copy_u8(source[0..15]) { return false; }
+    if !copy_u8(source[0..16]) { return false; }
+    if !copy_u8(source[10..14]) { return false; }
+    true
+}
+
+fn matrix_i16(source: &[i16; 16]) -> bool {
+    if !copy_i16(source[0..0]) { return false; }
+    if !copy_i16(source[7..7]) { return false; }
+    if !copy_i16(source[0..1]) { return false; }
+    if !copy_i16(source[15..16]) { return false; }
+    if !copy_i16(source[1..3]) { return false; }
+    if !copy_i16(source[3..6]) { return false; }
+    if !copy_i16(source[5..9]) { return false; }
+    if !copy_i16(source[0..5]) { return false; }
+    if !copy_i16(source[2..8]) { return false; }
+    if !copy_i16(source[4..11]) { return false; }
+    if !copy_i16(source[8..16]) { return false; }
+    if !copy_i16(source[1..10]) { return false; }
+    if !copy_i16(source[0..10]) { return false; }
+    if !copy_i16(source[3..14]) { return false; }
+    if !copy_i16(source[4..16]) { return false; }
+    if !copy_i16(source[0..13]) { return false; }
+    if !copy_i16(source[2..16]) { return false; }
+    if !copy_i16(source[0..15]) { return false; }
+    if !copy_i16(source[0..16]) { return false; }
+    if !copy_i16(source[10..14]) { return false; }
+    true
+}
+
+fn matrix_u32(source: &[u32; 16]) -> bool {
+    if !copy_u32(source[0..0]) { return false; }
+    if !copy_u32(source[7..7]) { return false; }
+    if !copy_u32(source[0..1]) { return false; }
+    if !copy_u32(source[15..16]) { return false; }
+    if !copy_u32(source[1..3]) { return false; }
+    if !copy_u32(source[3..6]) { return false; }
+    if !copy_u32(source[5..9]) { return false; }
+    if !copy_u32(source[0..5]) { return false; }
+    if !copy_u32(source[2..8]) { return false; }
+    if !copy_u32(source[4..11]) { return false; }
+    if !copy_u32(source[8..16]) { return false; }
+    if !copy_u32(source[1..10]) { return false; }
+    if !copy_u32(source[0..10]) { return false; }
+    if !copy_u32(source[3..14]) { return false; }
+    if !copy_u32(source[4..16]) { return false; }
+    if !copy_u32(source[0..13]) { return false; }
+    if !copy_u32(source[2..16]) { return false; }
+    if !copy_u32(source[0..15]) { return false; }
+    if !copy_u32(source[0..16]) { return false; }
+    if !copy_u32(source[10..14]) { return false; }
+    true
+}
+
+fn matrix_u64(source: &[u64; 16]) -> bool {
+    if !copy_u64(source[0..0]) { return false; }
+    if !copy_u64(source[7..7]) { return false; }
+    if !copy_u64(source[0..1]) { return false; }
+    if !copy_u64(source[15..16]) { return false; }
+    if !copy_u64(source[1..3]) { return false; }
+    if !copy_u64(source[3..6]) { return false; }
+    if !copy_u64(source[5..9]) { return false; }
+    if !copy_u64(source[0..5]) { return false; }
+    if !copy_u64(source[2..8]) { return false; }
+    if !copy_u64(source[4..11]) { return false; }
+    if !copy_u64(source[8..16]) { return false; }
+    if !copy_u64(source[1..10]) { return false; }
+    if !copy_u64(source[0..10]) { return false; }
+    if !copy_u64(source[3..14]) { return false; }
+    if !copy_u64(source[4..16]) { return false; }
+    if !copy_u64(source[0..13]) { return false; }
+    if !copy_u64(source[2..16]) { return false; }
+    if !copy_u64(source[0..15]) { return false; }
+    if !copy_u64(source[0..16]) { return false; }
+    if !copy_u64(source[10..14]) { return false; }
+    true
+}
+
+fn matrix_padded(source: &[Padded; 16]) -> bool {
+    if !copy_padded(source[0..0]) { return false; }
+    if !copy_padded(source[7..7]) { return false; }
+    if !copy_padded(source[0..1]) { return false; }
+    if !copy_padded(source[15..16]) { return false; }
+    if !copy_padded(source[1..3]) { return false; }
+    if !copy_padded(source[3..6]) { return false; }
+    if !copy_padded(source[5..9]) { return false; }
+    if !copy_padded(source[0..5]) { return false; }
+    if !copy_padded(source[2..8]) { return false; }
+    if !copy_padded(source[4..11]) { return false; }
+    if !copy_padded(source[8..16]) { return false; }
+    if !copy_padded(source[1..10]) { return false; }
+    if !copy_padded(source[0..10]) { return false; }
+    if !copy_padded(source[3..14]) { return false; }
+    if !copy_padded(source[4..16]) { return false; }
+    if !copy_padded(source[0..13]) { return false; }
+    if !copy_padded(source[2..16]) { return false; }
+    if !copy_padded(source[0..15]) { return false; }
+    if !copy_padded(source[0..16]) { return false; }
+    if !copy_padded(source[10..14]) { return false; }
+    true
+}
+
+fn main() -> i32 {
+    let bytes: [u8; 16] = [3, 10, 17, 24, 31, 38, 45, 52, 59, 66, 73, 80, 87, 94, 101, 108];
+    let signed: [i16; 16] = [-17, -10, -3, 4, 11, 18, 25, 32, 39, 46, 53, 60, 67, 74, 81, 88];
+    let words: [u32; 16] = [100, 107, 114, 121, 128, 135, 142, 149, 156, 163, 170, 177, 184, 191, 198, 205];
+    let wide: [u64; 16] = [10000000000, 10000000007, 10000000014, 10000000021, 10000000028, 10000000035, 10000000042, 10000000049, 10000000056, 10000000063, 10000000070, 10000000077, 10000000084, 10000000091, 10000000098, 10000000105];
+    let records: [Padded; 16] = [
+        Padded { tag: 3, payload: 9000000000, active: false },
+        Padded { tag: 10, payload: 9000000007, active: true },
+        Padded { tag: 17, payload: 9000000014, active: false },
+        Padded { tag: 24, payload: 9000000021, active: true },
+        Padded { tag: 31, payload: 9000000028, active: false },
+        Padded { tag: 38, payload: 9000000035, active: true },
+        Padded { tag: 45, payload: 9000000042, active: false },
+        Padded { tag: 52, payload: 9000000049, active: true },
+        Padded { tag: 59, payload: 9000000056, active: false },
+        Padded { tag: 66, payload: 9000000063, active: true },
+        Padded { tag: 73, payload: 9000000070, active: false },
+        Padded { tag: 80, payload: 9000000077, active: true },
+        Padded { tag: 87, payload: 9000000084, active: false },
+        Padded { tag: 94, payload: 9000000091, active: true },
+        Padded { tag: 101, payload: 9000000098, active: false },
+        Padded { tag: 108, payload: 9000000105, active: true },
+    ];
+    if !matrix_u8(&bytes) { return 1; }
+    if !matrix_i16(&signed) { return 2; }
+    if !matrix_u32(&words) { return 3; }
+    if !matrix_u64(&wide) { return 4; }
+    if !matrix_padded(&records) { return 5; }
+    0
+}

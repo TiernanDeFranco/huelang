@@ -5,7 +5,7 @@ use super::{
 };
 use crate::ir::Expr;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) enum Step {
     IntoIter,
     Next,

@@ -11,9 +11,11 @@ use std::{
     sync::Arc,
 };
 
+pub(crate) mod arithmetic_ranges;
 mod branches;
 mod ctfe;
 mod data_stack;
+mod element_copies;
 mod existential;
 mod frames;
 mod ghost;
@@ -21,11 +23,16 @@ mod growth;
 mod hash_map;
 mod identity;
 mod induction;
+mod inline_prefix;
+mod invariants;
+mod lookup;
 mod memory_predicates;
+mod option_writes;
 mod owned_string;
 mod permissions;
 mod prefix;
 mod quantified;
+mod slice_writes;
 mod statics;
 mod text;
 mod trait_owner;
@@ -33,6 +40,7 @@ mod variant_facts;
 
 use permissions::ResourcePermission;
 
+pub use arithmetic_ranges::ArithmeticRangeFact;
 pub use branches::ProvenBranch;
 pub(crate) use ctfe::{StageCache, fold_staged};
 
@@ -44,6 +52,8 @@ const MAX_ARITHMETIC_TERMS: usize = 16;
 pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     pub allocation_assumptions: Vec<Span>,
+    pub local_trust: Vec<Span>,
+    pub unchecked_bounds: Vec<Span>,
     pub allocation_origin: Option<Span>,
     pub reached_allocating_call: bool,
     pub assumes_foreign_contracts: bool,
@@ -55,16 +65,25 @@ pub struct Report {
     pub states: usize,
     pub reached_calls: Vec<ReachedCall>,
     pub proven_branches: Vec<ProvenBranch>,
+    pub(crate) arithmetic_ranges: Vec<arithmetic_ranges::ArithmeticRangeFact>,
     pub write_footprint: WriteFootprint,
     pub read_footprint: ReadFootprint,
     pub(crate) static_effects: crate::ir::StaticEffects,
     pub(crate) return_facts: Option<ReturnFacts>,
     pub(crate) text_return: Option<crate::ir::TextReturn>,
+    pub(crate) slice_return: Option<crate::ir::SliceReturn>,
     pub(crate) requirement_gaps: Vec<RequirementGap>,
     pub(crate) inference_blocked: bool,
 }
 
 impl Report {
+    /// Operand bounds observed by verification at original runtime arithmetic
+    /// sites. Only *independently verified* function summaries can authorize
+    /// native optimizations from this evidence.
+    pub fn arithmetic_ranges(&self) -> &[ArithmeticRangeFact] {
+        &self.arithmetic_ranges
+    }
+
     pub fn static_reads(&self) -> impl Iterator<Item = &str> {
         self.static_effects
             .reads
@@ -138,10 +157,11 @@ enum Value {
     Int(Number),
     Bool(Option<bool>),
     Char(Option<char>),
-    OpaqueCopy,
+    // A generic Copy value with an optional verifier-only identity.
+    OpaqueCopy(Option<usize>),
     RawPointer(Option<Pointer>),
     ForeignHandle(usize),
-    ForeignFloat,
+    ForeignFloat(Option<u64>),
     Text(Option<usize>),
     Unit,
     Function(usize),
@@ -191,6 +211,8 @@ impl Slot {
 struct PresentPayload {
     value: Value,
     bounds: Vec<Relation>,
+    absent_bounds: Vec<Relation>,
+    absent_token: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,18 +237,26 @@ struct Place {
 struct Selector {
     first: usize,
     last: usize,
+    // Kept in the selector vector rather than enlarging every Value/Pointer.
+    tag: Option<usize>,
 }
+
+// Distinguish a built-in Some payload from ordinary enum variant ordinals.
+// The projection is valid only while the same option storage is live and Some.
+const OPTION_PAYLOAD_TAG: usize = usize::MAX;
 
 impl Selector {
     const UNKNOWN: Self = Self {
         first: 0,
         last: usize::MAX,
+        tag: None,
     };
 
     fn at(index: usize) -> Self {
         Self {
             first: index,
             last: index,
+            tag: None,
         }
     }
 
@@ -238,7 +268,7 @@ impl Selector {
             return Self::UNKNOWN;
         };
         if first <= last {
-            Self { first, last }
+            Self { first, last, tag: None }
         } else {
             Self::UNKNOWN
         }
@@ -266,6 +296,34 @@ impl Place {
             selectors: Vec::new(),
             window: None,
         }
+    }
+
+    fn variant_guard(&self) -> Option<usize> { self.selectors.iter().find_map(|s| s.tag) }
+    fn variant_is_live(&self, state: &State) -> bool {
+        let Some(last_guard) = self.selectors.iter().rposition(|s| s.tag.is_some()) else { return true; };
+        let Contents::Live(root) = &state.roots[self.root].contents else { return false; };
+        let mut value = root;
+        // Check each guarded projection at the actual containing value.
+        // Ordinary enum guards still only originate at root-union borrows.
+        for (depth, selector) in self.selectors.iter().enumerate() {
+            if selector.tag == Some(OPTION_PAYLOAD_TAG) {
+                let Value::Some(payload) = value else { return false; };
+                if depth == last_guard { return true; }
+                value = payload;
+                continue;
+            }
+            if let Some(tag) = selector.tag {
+                let Value::Record(fields) = value else { return false; };
+                let Some(Value::Int(current)) = fields.first() else { return false; };
+                if state.narrowed(current).singleton() != Some(tag as i128) { return false; }
+                if depth == last_guard { return true; }
+            }
+            let Some(index) = selector.exact() else { return false; };
+            let (Value::Record(fields) | Value::Array(fields)) = value else { return false; };
+            let Some(next) = fields.get(index) else { return false; };
+            value = next;
+        }
+        true
     }
 
     fn array_len(&self, state: &State) -> Option<Number> {
@@ -317,11 +375,15 @@ struct Storage {
     growable_capacity: Option<std::num::NonZeroUsize>,
     may_alias_external: bool,
     entry_parameter: Option<std::num::NonZeroUsize>,
+    // Unique by-value graph origin, for effects only; never a borrowed-return source.
+    owned_parameter: Option<usize>,
     last_write: Option<Span>,
     text_backing: Option<Box<[Place]>>,
+    text_origin_only: bool,
     text_entry: bool,
     may_be_literal: bool,
     stable_reads: bool,
+    track_elements: bool,
     shared: Option<Box<SharedCounts>>,
     handle: Option<Box<ForeignHandle>>,
 }
@@ -343,6 +405,9 @@ enum HandleStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ForeignHandle {
     closer: usize,
+    loan: bool,
+    // A verified ordinary wrapper borrows an existing caller-owned handle.
+    borrowed: bool,
     status: HandleStatus,
 }
 
@@ -382,9 +447,15 @@ struct Relation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ReadIndex {
+enum ReadPosition {
     Exact(i128),
     Symbol(Symbol),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReadIndex {
+    column: Option<(usize, usize)>,
+    position: ReadPosition,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -392,6 +463,9 @@ struct SliceRead {
     array: usize,
     index: ReadIndex,
     value: usize,
+    // A conditional postcondition waits for this exact returned Option.
+    // Keep the sample with ordinary reads so every write can invalidate it.
+    pending_outcome: Option<Box<lookup::Guard>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,14 +475,19 @@ struct State {
     old_parameters: Vec<ghost::OldSnapshot>,
     proof_locals: Vec<(usize, usize)>,
     roots: Vec<Storage>,
-    disjoint_entry_views: [Option<(usize, usize)>; 2],
+    native_loan_active: bool,
+    disjoint_entry_views: Vec<(usize, usize)>,
     write_alias: Option<Box<identity::Pair>>,
+    wrote_parameter: bool,
     instances: Vec<(usize, Place)>,
     upper_bounds: Vec<Relation>,
+    distinct: Vec<(Symbol, Symbol)>,
     ranges: Vec<(Symbol, Number)>,
     variant_facts: variant_facts::VariantFacts,
     feasible: bool,
     reads: Vec<SliceRead>,
+    // Immutable coordinates for pre-state copies, separate from current reads.
+    entry_reads: Vec<SliceRead>,
     arithmetic_guard: Option<Box<ArithmeticGuard>>,
     arithmetic_terms: Option<Vec<ArithmeticTerm>>,
 }
@@ -437,6 +516,13 @@ struct ArithmeticKey {
 }
 
 impl ArithmeticKey {
+    fn guard_survives_compaction(&self) -> bool {
+        matches!(self.op, BinOp::Add | BinOp::Sub)
+            || self.op == BinOp::Div && !self.ty.signed
+                && (matches!(self.right, ArithmeticOperand::Constant(n) if n > 0)
+                    || matches!(self.left, ArithmeticOperand::Constant(n) if n >= 0))
+    }
+
     fn from_numbers(op: BinOp, ty: Int, left: &Number, right: &Number) -> Option<Self> {
         Some(Self {
             op,
@@ -465,6 +551,7 @@ impl ArithmeticKey {
             {
                 Some((base, *n))
             }
+            (Value(base), Constant(n)) if self.op == BinOp::Sub && *n > 0 => Some((base, -*n)),
             _ => None,
         }
     }
@@ -521,17 +608,26 @@ impl State {
             old_parameters: Vec::new(),
             proof_locals: Vec::new(),
             roots: Vec::new(),
-            disjoint_entry_views: [None; 2],
+            native_loan_active: false,
+            disjoint_entry_views: Vec::new(),
             write_alias: None,
+            wrote_parameter: false,
             instances: Vec::new(),
             upper_bounds: Vec::new(),
+            distinct: Vec::new(),
             ranges: Vec::new(),
             variant_facts: variant_facts::VariantFacts::default(),
             feasible: true,
             reads: Vec::new(),
+            entry_reads: Vec::new(),
             arithmetic_guard: None,
             arithmetic_terms: None,
         }
+    }
+
+    fn active_native_loan(&self) -> Option<&ForeignHandle> {
+        if !self.native_loan_active { return None; }
+        self.roots.iter().filter_map(|root| root.handle.as_deref()).find(|h| h.loan && matches!(h.status, HandleStatus::Live | HandleStatus::MaybeNull))
     }
 
     fn allocate(&mut self, created: Span, contents: Contents) -> usize {
@@ -544,11 +640,14 @@ impl State {
             growable_capacity: None,
             may_alias_external: false,
             entry_parameter: None,
+            owned_parameter: None,
             last_write: None,
             text_backing: None,
+            text_origin_only: false,
             text_entry: false,
             may_be_literal: false,
             stable_reads: false,
+            track_elements: false,
             shared: None,
             handle: None,
         });
@@ -598,24 +697,47 @@ impl State {
     }
 
     fn narrow(&mut self, number: &Number, min: i128, max: i128) -> bool {
+        let number = self.narrowed(number);
         let min = number.min.max(min);
         let max = number.max.min(max);
         if min > max {
             return false;
         }
-        if let Some(symbol) = &number.symbol {
-            let Some((min, max)) = self.variant_facts.restrict_bounds(symbol, min, max) else {
+        if let Some(symbol) = number.symbol.clone() {
+            let Some((min, max)) = self.variant_facts.restrict_bounds(&symbol, min, max) else {
                 return false;
             };
+            // Equal entry snapshots can be refined by a later requirement
+            // on either one. Intersect only direct, reciprocal <= edges
+            // between evaluated values. Never look up a field by its name.
+            for edge in self
+                .upper_bounds
+                .iter()
+                .filter(|edge| !edge.strict && edge.left == symbol)
+                .take(8)
+            {
+                if let Some((_, range)) = self.ranges.iter_mut().find(|(key, _)| key == &edge.right)
+                    && (range.min < min || range.max > max)
+                    && self.upper_bounds.iter().any(|other| {
+                        !other.strict && other.left == edge.right && other.right == symbol
+                    })
+                {
+                    if range.min > max || range.max < min {
+                        return false;
+                    }
+                    range.min = range.min.max(min);
+                    range.max = range.max.min(max);
+                }
+            }
             let narrowed = Number {
                 min,
                 max,
                 symbol: Some(symbol.clone()),
             };
-            if let Some((_, old)) = self.ranges.iter_mut().find(|(key, _)| key == symbol) {
+            if let Some((_, old)) = self.ranges.iter_mut().find(|(key, _)| *key == symbol) {
                 *old = narrowed;
             } else {
-                self.ranges.push((symbol.clone(), narrowed));
+                self.ranges.push((symbol, narrowed));
             }
         }
         true
@@ -656,7 +778,37 @@ impl State {
     }
 
     fn strictly_less(&self, left: &Number, right: &Number) -> bool {
-        left.max < right.min || self.ordered_symbols(left, right, true)
+        left.max < right.min
+            || self.ordered_symbols(left, right, true)
+            || (!self.distinct.is_empty()
+                && self.less_or_equal(left, right)
+                && self.known_distinct(left, right))
+    }
+
+    // Equivalent integer identities require both non-strict directions.
+    // One-sided bounds and overlapping intervals are insufficient.
+    fn same_symbol(&self, x: &Symbol, y: &Symbol) -> bool {
+        x == y
+            || (self
+                .upper_bounds
+                .iter()
+                .any(|r| &r.left == x && &r.right == y && !r.strict)
+                && self
+                    .upper_bounds
+                    .iter()
+                    .any(|r| &r.left == y && &r.right == x && !r.strict))
+    }
+
+    fn known_distinct(&self, left: &Number, right: &Number) -> bool {
+        let (Some(left), Some(right)) = (&left.symbol, &right.symbol) else {
+            return false;
+        };
+        !self.distinct.is_empty()
+            && !self.same_symbol(left, right)
+            && self.distinct.iter().any(|(a, b)| {
+                (self.same_symbol(left, a) && self.same_symbol(right, b))
+                    || (self.same_symbol(left, b) && self.same_symbol(right, a))
+            })
     }
 
     fn less_or_equal(&self, left: &Number, right: &Number) -> bool {
@@ -771,7 +923,28 @@ impl State {
         right: &Number,
         ty: &Int,
     ) -> Option<(i128, i128, Vec<SumBound>)> {
-        let (mut min, mut max) = arithmetic_range(op, left, right, ty)?;
+        // For checked unsigned division by a nonzero value, x <= L / y
+        // implies x*y <= L. Keep the identity of y, not its storage slot.
+        // An independent interval product can exceed i128 for u64 operands.
+        let product_limit = if op == BinOp::Mul && !ty.signed {
+            let operand_limit = |count: &Number, factor: &Number| -> Option<i128> {
+                let factor = ArithmeticOperand::known(factor)?;
+                self.arithmetic_terms.as_ref()?.iter().filter_map(|term| {
+                    if term.key.op != BinOp::Div || term.key.ty != *ty
+                        || term.key.right != factor { return None; }
+                    let ArithmeticOperand::Constant(limit) = term.key.left else { return None; };
+                    let room = self.narrowed(&Number {
+                        min: 0, max: limit, symbol: Some(term.result.clone()),
+                    }).clone();
+                    self.less_or_equal(count, &room).then_some(limit)
+                }).min()
+            };
+            [operand_limit(left, right), operand_limit(right, left)].into_iter().flatten().min()
+        } else { None };
+        let (mut min, mut max) = match arithmetic_range(op, left, right, ty) {
+            Some((min, max)) => (min, product_limit.map_or(max, |limit| max.min(limit))),
+            None => (0, product_limit?),
+        };
         let mut bounds = Vec::new();
         if !ty.signed {
             if op == BinOp::Sub && min < 0 && self.less_or_equal(right, left) {
@@ -831,7 +1004,9 @@ impl State {
             return Some(term.result.clone());
         }
         // Independent calls keep distinct snapshots. Only a direct equality
-        // in this state lets us substitute the base of the same checked +N.
+        // in this state lets us substitute the base of the same checked
+        // offset. The sign distinguishes x - N from x + N. N - x has no
+        // such base, even when both operands are known to fit.
         let (base, offset) = key.base_and_offset()?;
         let le = |a: &Symbol, b: &Symbol| {
             self.upper_bounds
@@ -914,9 +1089,11 @@ impl State {
                 || storage.heap && matches!(storage.contents, Contents::Live(_)))
             .then_some(id)
         }));
-        for sample in &self.reads {
+        for sample in self.reads.iter().chain(&self.entry_reads) {
             pending.extend([sample.array, sample.value]);
-            if let ReadIndex::Symbol(Symbol::Length(root) | Symbol::Snapshot(root)) = sample.index {
+            if let ReadPosition::Symbol(Symbol::Length(root) | Symbol::Snapshot(root)) =
+                sample.index.position
+            {
                 pending.push(root);
             }
         }
@@ -951,7 +1128,7 @@ impl State {
             for (slot, term) in guarded.iter_mut().zip(terms) {
                 if let Symbol::Snapshot(root) = term.result
                     && !keep[root]
-                    && matches!(term.key.op, BinOp::Add | BinOp::Sub)
+                    && term.key.guard_survives_compaction()
                     && operand_live(&term.key.left)
                     && operand_live(&term.key.right)
                     && self.upper_bounds.iter().any(|edge| {
@@ -981,10 +1158,14 @@ impl State {
         for snapshot in &mut self.old_parameters {
             remap_value(&mut snapshot.value, &remap);
         }
-        for sample in &mut self.reads {
+        self.reads.retain(|sample| !matches!(sample.pending_outcome.as_deref(), Some(lookup::Guard::Absent(token)) if remap[*token].is_none()));
+        for sample in self.reads.iter_mut().chain(&mut self.entry_reads) {
             sample.array = remap[sample.array].unwrap();
             sample.value = remap[sample.value].unwrap();
-            if let ReadIndex::Symbol(symbol) = &mut sample.index {
+            if let Some(guard) = &mut sample.pending_outcome {
+                guard.remap(&remap);
+            }
+            if let ReadPosition::Symbol(symbol) = &mut sample.index.position {
                 assert!(remap_symbol(symbol, &remap));
             }
         }
@@ -1002,7 +1183,7 @@ impl State {
                 ArithmeticOperand::Value(symbol) => remap_symbol(symbol, &remap),
             };
             terms.retain_mut(|term| {
-                matches!(term.key.op, BinOp::Add | BinOp::Sub)
+                term.key.guard_survives_compaction()
                     && remap_operand(&mut term.key.left)
                     && remap_operand(&mut term.key.right)
                     && remap_symbol(&mut term.result, &remap)
@@ -1011,6 +1192,8 @@ impl State {
         self.upper_bounds.retain_mut(|relation| {
             remap_symbol(&mut relation.left, &remap) && remap_symbol(&mut relation.right, &remap)
         });
+        self.distinct
+            .retain_mut(|(a, b)| remap_symbol(a, &remap) && remap_symbol(b, &remap));
         self.instances.retain_mut(|(token, place)| {
             let (Some(next), Some(root)) = (remap[*token], remap[place.root]) else {
                 return false;
@@ -1043,6 +1226,7 @@ impl State {
 
 fn referenced_roots(value: &Value, output: &mut Vec<usize>) {
     match value {
+        Value::OpaqueCopy(Some(id)) => output.push(*id),
         Value::Owned(id) | Value::Shared(id) | Value::Watch(id) | Value::ForeignHandle(id) => {
             output.push(*id)
         }
@@ -1055,7 +1239,10 @@ fn referenced_roots(value: &Value, output: &mut Vec<usize>) {
             }
         }
         Value::Some(value) => referenced_roots(value, output),
-        Value::Maybe(Some(payload)) => referenced_roots(&payload.value, output),
+        Value::Maybe(Some(payload)) => {
+            output.extend(payload.absent_token);
+            referenced_roots(&payload.value, output);
+        }
         Value::Record(values) | Value::Array(values) => values
             .iter()
             .for_each(|value| referenced_roots(value, output)),
@@ -1096,6 +1283,7 @@ fn remap_symbol(symbol: &mut Symbol, remap: &[Option<usize>]) -> bool {
 
 fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
     match value {
+        Value::OpaqueCopy(Some(id)) => *id = remap[*id].unwrap(),
         Value::Owned(id) | Value::Shared(id) | Value::Watch(id) | Value::ForeignHandle(id) => {
             *id = remap[*id].unwrap()
         }
@@ -1110,9 +1298,15 @@ fn remap_value(value: &mut Value, remap: &[Option<usize>]) {
         Value::Some(value) => remap_value(value, remap),
         Value::Maybe(Some(payload)) => {
             remap_value(&mut payload.value, remap);
-            payload.bounds.retain_mut(|relation| {
-                remap_symbol(&mut relation.left, remap) && remap_symbol(&mut relation.right, remap)
-            });
+            if let Some(token) = &mut payload.absent_token {
+                *token = remap[*token].expect("live option outcome");
+            }
+            for bounds in [&mut payload.bounds, &mut payload.absent_bounds] {
+                bounds.retain_mut(|relation| {
+                    remap_symbol(&mut relation.left, remap)
+                        && remap_symbol(&mut relation.right, remap)
+                });
+            }
         }
 
         Value::Record(values) | Value::Array(values) => values
@@ -1151,13 +1345,14 @@ fn writable_scalar(ty: &Type) -> bool {
     match ty {
         Type::Int(_)
         | Type::CFloat(_)
+        | Type::SimdMask(..)
         | Type::Bool
         | Type::Char
         | Type::Unit
         | Type::SlotKey
         | Type::SlotMap(..)
         | Type::TypeParam(_) => true,
-        Type::Inline(inner, _) | Type::Option(inner) => writable_scalar(inner),
+        Type::Inline(inner, _) | Type::Option(inner) | Type::Simd(inner,_) => writable_scalar(inner),
         Type::Record(record) => record.fields.iter().all(|field| writable_scalar(&field.ty)),
         _ => false,
     }
@@ -1174,10 +1369,13 @@ fn raw_boundary_value(ty: &Type) -> bool {
     match ty {
         Type::Bool | Type::Char | Type::Int(_) | Type::Unit | Type::CFloat(_) => true,
         Type::Inline(inner, _) | Type::Option(inner) => raw_boundary_value(inner),
-        Type::Record(record) => record
-            .fields
-            .iter()
-            .all(|field| raw_boundary_value(&field.ty)),
+        Type::Record(record) => {
+            record.invariants.is_empty()
+                && record
+                    .fields
+                    .iter()
+                    .all(|field| raw_boundary_value(&field.ty))
+        }
         _ => false,
     }
 }
@@ -1203,65 +1401,99 @@ fn requires_one(clauses: &[Expr], predicate: MemoryPredicate, parameter: usize) 
 
 // A raw address is opaque at entry unless the caller must establish this
 // complete shape. No result can return the synthetic identity to the caller.
-fn raw_entry(signature: &Signature) -> Option<RawEntry> {
-    let (index, parameter) = signature
-        .params
-        .iter()
-        .enumerate()
-        .find(|(_, param)| matches!(param.ty, Type::RawPtr { .. }))?;
-    let Type::RawPtr { mutable, inner } = &parameter.ty else {
-        unreachable!()
-    };
-    if parameter.mutable
-        || signature.type_params != 0
-        || signature.foreign.is_some()
-        || signature.declared_ensures.is_some()
-        || !matches!(
-            inner.as_ref(),
-            Type::Int(_) | Type::Bool | Type::Char | Type::CFloat(_) | Type::Record(_)
-        )
-        || !raw_boundary_value(inner)
-        || !raw_boundary_value(&signature.ret)
-        || signature
-            .params
-            .iter()
-            .enumerate()
-            .any(|(id, param)| id != index && !raw_boundary_value(&param.ty))
-    {
+fn raw_entries(signature: &Signature) -> Option<Vec<RawEntry>> {
+    if signature.type_params != 0 || signature.foreign.is_some()
+        || signature.declared_ensures.is_some() || !raw_boundary_value(&signature.ret)
+    { return None; }
+    let opaque = signature.params.iter().any(|param| param.ty.is_opaque_owner_borrow());
+    if opaque && !(signature.ffi.as_ref().is_some_and(|ffi| ffi.export && ffi.trusted_caller)
+        && matches!(signature.ret, Type::Int(_) | Type::CFloat(_) | Type::Unit)
+        && signature.params.iter().filter(|param| param.ty.is_opaque_owner_borrow()).count() == 1
+        && signature.params.iter().all(|param| param.ty.is_opaque_owner_borrow()
+            || matches!(param.ty, Type::Int(_) | Type::CFloat(_)))) {
         return None;
     }
-    let requires = |predicate| requires_one(&signature.requires, predicate, index);
-    let initialized = requires(MemoryPredicate::Readable) || requires(MemoryPredicate::Initialized);
-    if !mutable && initialized {
-        Some(RawEntry::Read(index))
-    } else if *mutable && requires(MemoryPredicate::Writable) && initialized {
-        Some(RawEntry::Write(index))
-    } else if *mutable
-        && signature.ret == Type::Unit
-        && requires(MemoryPredicate::Writable)
-        && requires(MemoryPredicate::Uninitialized)
-        && requires_one(&signature.ensures, MemoryPredicate::Initialized, index)
-    {
-        Some(RawEntry::Initialize(index))
-    } else {
-        None
+    let mut entries = Vec::new();
+    for (index, parameter) in signature.params.iter().enumerate() {
+        let Type::RawPtr { mutable, inner } = &parameter.ty else {
+            if !raw_boundary_value(&parameter.ty) { return None; }
+            continue;
+        };
+        if parameter.mutable || !matches!(inner.as_ref(),
+            Type::Int(_) | Type::Bool | Type::Char | Type::CFloat(_) | Type::Record(_))
+            || (!raw_boundary_value(inner) && !parameter.ty.is_opaque_owner_borrow()) { return None; }
+        let requires = |predicate| requires_one(&signature.requires, predicate, index);
+        let initialized = requires(MemoryPredicate::Readable) || requires(MemoryPredicate::Initialized);
+        let entry = if !mutable && initialized {
+            RawEntry::Read(index)
+        } else if *mutable && requires(MemoryPredicate::Writable) && initialized {
+            RawEntry::Write(index)
+        } else if *mutable && signature.ret == Type::Unit
+            && requires(MemoryPredicate::Writable) && requires(MemoryPredicate::Uninitialized)
+            && requires_one(&signature.ensures, MemoryPredicate::Initialized, index) {
+            RawEntry::Initialize(index)
+        } else { return None; };
+        entries.push(entry);
+    }
+    match entries.as_slice() {
+        [_] => {},
+        [first, second] => {
+            // Two already-initialized whole objects only. No partial ranges,
+            // initializing writes, hidden provenance or unproven alias pairs.
+            if matches!(first, RawEntry::Initialize(_)) || matches!(second, RawEntry::Initialize(_)) {
+                return None;
+            }
+            let (a, b) = (first.parameter(), second.parameter());
+            for index in [a,b] {
+                let Type::RawPtr { inner, .. } = &signature.params[index].ty else { unreachable!() };
+                if !crate::ffi::c_lent_object(inner) || !memory_predicates::nonzero_size(inner) { return None; }
+            }
+            if !signature.requires.iter().any(|r| requires_disjoint_objects(r,a,b)) { return None; }
+        },
+        _ => return None,
+    }
+    Some(entries)
+}
+
+impl RawEntry {
+    fn parameter(self) -> usize {
+        match self { Self::Read(p) | Self::Write(p) | Self::Initialize(p) => p }
     }
 }
 
-pub(crate) fn raw_boundary_parameter(signature: &Signature) -> Option<usize> {
-    match raw_entry(signature)? {
-        RawEntry::Read(parameter)
-        | RawEntry::Write(parameter)
-        | RawEntry::Initialize(parameter) => Some(parameter),
-    }
+pub(crate) fn raw_boundary_parameters(signature: &Signature) -> Vec<usize> {
+    raw_entries(signature).unwrap_or_default().into_iter().map(RawEntry::parameter).collect()
 }
 
-/// Returns the parameter checked by a recognized whole-object raw read boundary.
+/// Returns the parameter checked by a recognized single whole-object raw read boundary.
 pub fn raw_read_parameter(signature: &Signature) -> Option<usize> {
-    match raw_entry(signature)? {
-        RawEntry::Read(parameter) => Some(parameter),
-        RawEntry::Write(_) | RawEntry::Initialize(_) => None,
+    match raw_entries(signature)?.as_slice() {
+        [RawEntry::Read(parameter)] => Some(*parameter),
+        _ => None,
     }
+}
+
+// A transferred owner may accompany a single ordinary reference to plain
+// Copy storage. Every ordinary caller proves separation from the entire
+// transferred owning graph. Keep raw/descriptor and multiple-pointer shapes
+// outside this deliberately narrow rule.
+fn owner_interface_supported(signature: &Signature) -> bool {
+    let mut pointers = 0;
+    for param in &signature.params {
+        match &param.ty {
+            Type::Ptr { inner, .. } if inner.is_copy() && inner.heap_payload() => {
+                if signature.ffi.is_some() || signature.foreign.is_some() {
+                    return false;
+                }
+                pointers += 1;
+            }
+            Type::Ptr { .. } | Type::RawPtr { .. } => return false,
+            ty if (text::is_text(ty) && *ty != Type::String)
+                || existential::uses_descriptor_parameter(ty) => return false,
+            _ => {}
+        }
+    }
+    pointers <= 1
 }
 
 fn supported_pointer_parameters(signature: &Signature) -> bool {
@@ -1281,11 +1513,11 @@ fn supported_pointer_parameters(signature: &Signature) -> bool {
     };
     if !first_mutable {
         return pointers.all(|(mutable, _)| !mutable)
-            || disjoint_entry_pairs(signature)[0].is_some()
+            || !disjoint_entry_pairs(signature).is_empty()
             || identity::entry_pair(signature).is_some();
     }
     if pointers.next().is_some() {
-        return disjoint_entry_pairs(signature)[0].is_some()
+        return !disjoint_entry_pairs(signature).is_empty()
             || identity::entry_pair(signature).is_some();
     }
     match first_inner {
@@ -1326,26 +1558,177 @@ fn disjoint_slice_parameters(signature: &Signature) -> Option<(usize, usize)> {
         .then_some((first, second))
 }
 
-// One writer can use two borrowed f32 inputs provided the writer is
-// separated from each complete view. Read/read overlap is unrestricted.
-fn disjoint_entry_pairs(signature: &Signature) -> [Option<(usize, usize)>; 2] {
-    if let Some(pair) = disjoint_slice_parameters(signature) {
-        return [Some(pair), None];
+// One writer can use two borrowed scalar/flat-f32-or-f64-record inputs when
+// separated from each complete read view. Read/read overlap is unrestricted.
+// The optional by-value same-width float argument introduces no memory provenance.
+fn requires_disjoint_objects(requirement: &Expr, first: usize, second: usize) -> bool {
+    let ExprKind::MemoryPredicate(MemoryPredicate::Disjoint, args) = &requirement.kind else { return false; };
+    let [a, a_len, b, b_len] = args.as_slice() else { return false; };
+    let covers = |address: &Expr, count: &Expr, index| {
+        matches!(address.kind, ExprKind::Local(id) if id == index)
+            && matches!(count.kind, ExprKind::Int(1))
+    };
+    (covers(a, a_len, first) && covers(b, b_len, second))
+        || (covers(a, a_len, second) && covers(b, b_len, first))
+}
+
+fn disjoint_object_parameters(signature: &Signature) -> Option<(usize, usize)> {
+    let mut pointers = signature.params.iter().enumerate().filter_map(|(index, parameter)| {
+        match &parameter.ty {
+            Type::Ptr { mutable, inner } if !crate::ffi::c_str_view(&parameter.ty) =>
+                Some((index, *mutable, crate::ffi::c_lent_object(inner))),
+            _ => None,
+        }
+    });
+    let (a, am, true) = pointers.next()? else { return None; };
+    let (b, bm, true) = pointers.next()? else { return None; };
+    if !(am || bm) || pointers.next().is_some() { return None; }
+    signature.requires.iter().any(|req| requires_disjoint_objects(req, a, b)).then_some((a,b))
+}
+
+/// A closed, initialized object and a complete slice can have independently
+/// modeled entry roots only when their exact full extents are a caller
+/// obligation. No opaque ownership, prefix storage, or embedded provenance.
+fn disjoint_object_slice_parameters(signature:&Signature)->Option<(usize,usize)> {
+    fn closed(ty:&Type)->bool {
+        match ty {
+            Type::Int(_) | Type::Bool | Type::Char | Type::CFloat(_) => true,
+            Type::Inline(element,n) => *n>0 && closed(element),
+            Type::Record(record) => record.prefix.is_none()
+                && record.enum_payloads.is_none() && record.enum_variant.is_none()
+                && !record.unit_enum && !record.fields.is_empty()
+                && record.fields.iter().all(|f|closed(&f.ty)),
+            _=>false,
+        }
     }
-    let classify = || {
-        if signature.params.len() != 3 {
+    let mut object=None;
+    let mut slice=None;
+    let mut writable=false;
+    for (index,param) in signature.params.iter().enumerate() {
+        let Type::Ptr{mutable,inner}=&param.ty else {
+            // No other pointer/owner authority in this first mixed domain.
+            if !closed(&param.ty) && param.ty!=Type::Unit {return None;}
+            continue;
+        };
+        if crate::ffi::c_str_view(&param.ty) {return None;}
+        writable|=*mutable;
+        match inner.as_ref() {
+            Type::Slice(element) if closed(element) && memory_predicates::nonzero_size(element) => {
+                if slice.replace(index).is_some(){return None;}
+            }
+            // Direct object count is one, not the number of elements of an
+            // inline-array referent (its range uses array coordinates).
+            Type::Record(_) | Type::Int(_) | Type::Bool | Type::Char | Type::CFloat(_)
+                if closed(inner) && memory_predicates::nonzero_size(inner) => {
+                if object.replace(index).is_some(){return None;}
+            }
+            _=>return None,
+        }
+    }
+    let (object,slice)=(object?,slice?);
+    if !writable{return None;}
+    if !(closed(&signature.ret) || signature.ret==Type::Unit
+        || matches!(&signature.ret,Type::Option(inner) if closed(inner))) {
+        return None;
+    }
+    signature.requires.iter().any(|req|{
+        let ExprKind::MemoryPredicate(MemoryPredicate::Disjoint,args)=&req.kind else{return false;};
+        let [a,alen,b,blen]=args.as_slice() else{return false;};
+        let full_object=|address:&Expr,count:&Expr| matches!(address.kind,ExprKind::Local(id) if id==object)&&matches!(count.kind,ExprKind::Int(1));
+        let full_slice=|address:&Expr,count:&Expr| matches!(address.kind,ExprKind::Local(id) if id==slice)
+            && matches!(&count.kind,ExprKind::Len(view) if matches!(view.kind,ExprKind::Local(id) if id==slice));
+        (full_object(a,alen)&&full_slice(b,blen))||(full_object(b,blen)&&full_slice(a,alen))
+    }).then_some((object,slice))
+}
+
+fn disjoint_entry_pairs(signature: &Signature) -> Vec<(usize, usize)> {
+    if signature.ffi.is_none() && signature.foreign.is_none() && owner_interface_supported(signature) {
+        let owners: Vec<_> = signature.params.iter().enumerate()
+            .filter(|(_, p)| can_transfer_owner(&p.ty)).map(|(i, _)| i).collect();
+        if !owners.is_empty() {
+            let mut pairs = Vec::new();
+            for &owner in &owners {
+                // Every ordinary call has already verified an independent
+                // complete owning graph and the accompanying reference/text.
+                for (other, param) in signature.params.iter().enumerate() {
+                    if other != owner && (matches!(param.ty, Type::Ptr { .. } | Type::String)
+                        || (other > owner && owners.contains(&other))) {
+                        pairs.push((owner, other));
+                    }
+                }
+            }
+            return pairs;
+        }
+    }
+    if let Some(entries) = raw_entries(signature)
+        && let [a,b] = entries.as_slice() {
+        return vec![(a.parameter(), b.parameter())];
+    }
+    if let Some(pair) = disjoint_slice_parameters(signature).or_else(|| disjoint_object_parameters(signature)).or_else(||disjoint_object_slice_parameters(signature)) {
+        return vec![pair];
+    }
+    // One scalar-slice writer and any number of scalar-slice readers may use independent
+    // synthetic roots precisely when all complete writer/reader pairs are
+    // proven disjoint. The readers may overlap (or be identical); the only
+    // other authority admitted here is a separately checked opaque borrowed
+    // handle. By-value closed C records introduce no embedded provenance.
+    let plain = || {
+        let mut writer = None;
+        let mut readers = Vec::new();
+        for (id, param) in signature.params.iter().enumerate() {
+            match &param.ty {
+                Type::Ptr { mutable, inner } => {
+                    if !matches!(inner.as_ref(), Type::Slice(element)
+                        if matches!(element.as_ref(), Type::Int(_) | Type::Bool | Type::Char | Type::CFloat(32 | 64))) {
+                        return None;
+                    }
+                    if *mutable {
+                        if writer.replace(id).is_some() { return None; }
+                    } else {
+                        readers.push(id);
+                    }
+                }
+                Type::Int(_) | Type::Bool | Type::Char | Type::CFloat(32 | 64) | Type::Unit => {}
+                Type::Record(record) if record.unit_enum => {}
+                // By-value closed C records have no embedded reference
+                // authority. A separately tracked BorrowHandle has only
+                // its declared native protocol, never arbitrary raw memory.
+                Type::Record(_) if crate::ffi::c_lent_object(&param.ty) => {}
+                Type::RawPtr { .. } if signature.permission_frame.as_ref().is_some_and(|frame|
+                    frame.handle_borrows.iter().any(|borrow| borrow.parameter == id)) => {}
+                _ => return None,
+            }
+        }
+        if readers.len()<2 {return None;}
+        let out = writer?;
+        readers.iter().all(|&input| signature.requires.iter()
+            .any(|req| requires_disjoint_views(req,input,out)))
+            .then(|| readers.into_iter().map(|input|(input,out)).collect::<Vec<_>>())
+    };
+    if let Some(pairs) = plain() { return pairs; }
+    let classify = |width| {
+        let optional_scalar = signature.params.len() == 4
+            && signature.params[0].ty == Type::CFloat(width);
+        if signature.params.len() != 3 && !optional_scalar {
             return None;
         }
+        let plain_float = |element: &Type| {
+            element == &Type::CFloat(width) ||
+                matches!(element, Type::Record(r) if r.invariants.is_empty()
+                    && r.enum_payloads.is_none() && r.enum_variant.is_none()
+                    && (2..=4).contains(&r.fields.len())
+                    && r.fields.iter().all(|field| field.ty == Type::CFloat(width)))
+        };
         let mut writer = None;
         let mut readers = [None; 2];
         for (id, param) in signature.params.iter().enumerate() {
-            let Type::Ptr { mutable, inner } = &param.ty else {
-                continue;
-            };
-            if crate::ffi::c_str_view(&param.ty) {
+            if optional_scalar && id == 0 {
                 continue;
             }
-            if !matches!(inner.as_ref(), Type::Slice(element) if **element == Type::CFloat(32)) {
+            let Type::Ptr { mutable, inner } = &param.ty else {
+                return None;
+            };
+            if !matches!(inner.as_ref(), Type::Slice(element) if plain_float(element)) {
                 return None;
             }
             if *mutable {
@@ -1368,9 +1751,9 @@ fn disjoint_entry_pairs(signature: &Signature) -> [Option<(usize, usize)>; 2] {
                     .iter()
                     .any(|req| requires_disjoint_views(req, input, out))
             })
-            .then_some([Some((a, out)), Some((b, out))])
+            .then_some(vec![(a, out), (b, out)])
     };
-    classify().unwrap_or([None; 2])
+    classify(32).or_else(|| classify(64)).unwrap_or_default()
 }
 
 fn requires_disjoint_views(requirement: &Expr, first: usize, second: usize) -> bool {
@@ -1405,8 +1788,10 @@ fn unknown(ty: &Type) -> Option<Value> {
         Type::Bool => Some(Value::Bool(None)),
         Type::Char => Some(Value::Char(None)),
         Type::RawPtr { .. } => Some(Value::RawPointer(None)),
-        Type::CFloat(_) => Some(Value::ForeignFloat),
-        Type::TypeParam(_) => Some(Value::OpaqueCopy),
+        Type::CFloat(_) => Some(Value::ForeignFloat(None)),
+        Type::Simd(lane,n) if matches!(lane.as_ref(),Type::RawPtr{..}) => Some(Value::Array(vec![Value::RawPointer(None);*n])),
+        Type::Simd(..) | Type::SimdMask(..) => Some(Value::OpaqueCopy(None)),
+        Type::TypeParam(_) => Some(Value::OpaqueCopy(None)),
         Type::Str | Type::CStr => Some(Value::Text(None)),
         Type::Unit | Type::TraitInline(_) => Some(Value::Unit),
         Type::SlotMap(..) => Some(Value::Slots(None)),
@@ -1441,6 +1826,9 @@ fn unknown(ty: &Type) -> Option<Value> {
     }
 }
 fn can_transfer_owner(ty: &Type) -> bool {
+    if matches!(ty, Type::HeapArray(item) if item.is_copy() && item.growable_element() && unknown(item).is_some()) {
+        return true;
+    }
     if owned_string::is_transfer(ty) || hash_map::is_transfer(ty) {
         return true;
     }
@@ -1450,7 +1838,7 @@ fn can_transfer_owner(ty: &Type) -> bool {
     if let Type::Record(record) = ty
         && ty.needs_drop()
         && record.native_layout().is_some()
-        && record.enum_payloads.is_none()
+        && record.enum_payloads.as_ref().is_none_or(|variants| variants.iter().all(Option::is_some))
     {
         return record.fields.iter().all(|field| {
             can_transfer_owner(&field.ty) || field.ty.is_copy() && unknown(&field.ty).is_some()
@@ -1462,6 +1850,9 @@ fn can_transfer_owner(ty: &Type) -> bool {
     let Type::Owner(inner) = ty else {
         return false;
     };
+    if inner.unique_heap_payload() && inner.needs_drop() {
+        return can_transfer_owner(inner);
+    }
     let mut leaf = inner.as_ref();
     while let Type::Owner(next) = leaf {
         leaf = next;
@@ -1472,14 +1863,40 @@ fn can_transfer_owner(ty: &Type) -> bool {
 /// Materialize the initialized shape supplied by a verified by-value boundary.
 /// This creates abstract identities without claiming a new allocation event.
 fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
+    // Integer lane identities let caller/callee contracts bound individual
+    // dynamic indices without trusting a vector's entire contents.
+    if let Type::Simd(lane, n) = ty
+        && matches!(lane.as_ref(), Type::Int(_))
+    {
+        let mut lanes = Vec::with_capacity(*n);
+        for _ in 0..*n {
+            let mut v = unknown(lane)?;
+            state.track_number(span, &mut v);
+            lanes.push(v);
+        }
+        return Some(Value::Array(lanes));
+    }
+    if let Type::SimdMask(_, n) = ty {
+        return Some(Value::Array(vec![Value::Bool(None); *n]));
+    }
     if owned_string::is_transfer(ty) {
         return Some(owned_string::boundary(state, ty, span));
     }
     if hash_map::is_transfer(ty) {
         return Some(hash_map::boundary(state, ty, span));
     }
+    if let Type::HeapArray(item)=ty && can_transfer_owner(ty) {
+        // Unknown initialized prefix, but the incoming owner is unique. No
+        // allocation occurs at transfer. Physical size bounds the logical length.
+        let size=crate::layout::value(item)?.size;
+        if size==0{return None;}
+        let mut value=Value::Int(Number {min:0,max:(i64::MAX as u64/size) as i128,symbol:None});
+        state.track_number(span,&mut value);
+        let Value::Int(length)=value else { unreachable!() };
+        return Some(Value::Owned(state.heap(span,Value::AbstractArray(length))));
+    }
     if let Some(payload) = ty.optional_boxed_payload() {
-        let value = unknown(payload)?;
+        let value = boundary_value(state, payload, span)?;
         return Some(maybe_owner(state.heap(span, value)));
     }
     if let Type::Owner(inner) = ty {
@@ -1489,11 +1906,21 @@ fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
     if ty.needs_drop() && can_transfer_owner(ty) {
         match ty {
             Type::Record(record) => {
-                let fields = record
+                let mut fields = record
                     .fields
                     .iter()
                     .map(|field| boundary_value(state, &field.ty, span))
                     .collect::<Option<Vec<_>>>()?;
+                if let Some(variants) = &record.enum_payloads {
+                    // Each payload identity is hypothetical until a checked
+                    // tag establishes its presence. No allocation is claimed.
+                    fields[0] = Value::Int(Number {
+                        min: 0,
+                        max: variants.len().checked_sub(1)? as i128,
+                        symbol: None,
+                    });
+                    state.track_number(span, &mut fields[0]);
+                }
                 return Some(Value::Record(fields));
             }
             Type::Option(payload) => {
@@ -1501,12 +1928,49 @@ fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
                 return Some(Value::Maybe(Some(Box::new(PresentPayload {
                     value,
                     bounds: Vec::new(),
+                    absent_bounds: Vec::new(),
+                    absent_token: None,
                 }))));
             }
             _ => {}
         }
     }
     unknown(ty)
+}
+
+// Shared owning values are read-only; a callee cannot
+// consume the backing roots that are borrowed from its caller.
+fn closed_borrowable_record(ty:&Type)->bool {
+    match ty {
+        Type::HeapArray(item) => item.is_copy() && item.heap_payload() && can_transfer_owner(ty),
+        Type::OwnedString => true,
+        Type::Option(payload) => closed_borrowable_record(payload) && can_transfer_owner(ty),
+        Type::Record(record) => record.c_layout.is_none() && record.prefix.is_none()
+            && record.invariants.is_empty() && !record.is_enum_type() && !record.scheduled_task
+            && record.fields.iter().all(|f| f.ty.heap_payload() || closed_borrowable_record(&f.ty)),
+        _ => ty.heap_payload(),
+    }
+}
+fn borrowable_owning_value(ty: &Type) -> bool {
+    // Ordinary closed owning records and owned UTF-8 can use the same
+    // read-only, externally aliased backing model as existing owning enums.
+    matches!(ty,Type::OwnedString)
+        || matches!(ty,Type::Option(payload) if borrowable_owning_value(payload) && can_transfer_owner(ty))
+        || matches!(ty,Type::HeapArray(item) if item.is_copy() && item.heap_payload() && can_transfer_owner(ty))
+        || (matches!(ty, Type::Record(record) if record.is_enum_type()
+            || (record.c_layout.is_none() && (ty.unique_heap_payload() || closed_borrowable_record(ty))))
+            && can_transfer_owner(ty))
+}
+
+fn borrowed_owner_value(state: &mut State, ty: &Type, span: Span, backing: &mut Vec<usize>) -> Option<Value> {
+    let value = boundary_value(state, ty, span)?;
+    if !owned_roots(state, &value, backing) { return None; }
+    for &root in backing.iter() {
+        state.roots[root].heap = false;
+        state.roots[root].may_alias_external = true;
+        state.roots[root].stable_reads = true;
+    }
+    Some(value)
 }
 
 fn owned_roots(state: &State, value: &Value, roots: &mut Vec<usize>) -> bool {
@@ -1535,6 +1999,8 @@ fn maybe_owner(root: usize) -> Value {
     Value::Maybe(Some(Box::new(PresentPayload {
         value: Value::Owned(root),
         bounds: Vec::new(),
+        absent_bounds: Vec::new(),
+        absent_token: None,
     })))
 }
 
@@ -1577,6 +2043,7 @@ pub(crate) fn verify_with_callees(
         assume_allocation_success,
         verified_callees,
         HeapPolicy::Hosted,
+        true,
     )
 }
 
@@ -1586,6 +2053,7 @@ pub(crate) fn verify_in_project(
     assume_allocation_success: bool,
     verified_callees: &[bool],
     heap: HeapPolicy,
+    track_statics: bool,
 ) -> Report {
     verify_project_body(
         function,
@@ -1594,6 +2062,7 @@ pub(crate) fn verify_in_project(
         verified_callees,
         heap,
         false,
+        track_statics,
     )
 }
 
@@ -1603,6 +2072,7 @@ pub(crate) fn verify_against_interfaces(
     assume_allocation_success: bool,
     verified_callees: &[bool],
     heap: HeapPolicy,
+    track_statics: bool,
 ) -> Report {
     verify_project_body(
         function,
@@ -1611,6 +2081,7 @@ pub(crate) fn verify_against_interfaces(
         verified_callees,
         heap,
         true,
+        track_statics,
     )
 }
 
@@ -1621,11 +2092,13 @@ fn verify_project_body(
     verified_callees: &[bool],
     heap: HeapPolicy,
     declared_interfaces: bool,
+    track_statics:bool,
 ) -> Report {
     let mut checker = Checker {
         signatures,
         verified_callees,
         declared_interfaces,
+        track_statics,
         assume_allocation_success,
         heap,
         allocator: crate::ir::AllocatorMode::Inherit,
@@ -1633,16 +2106,31 @@ fn verify_project_body(
         declaration: function.signature.declaration,
         locals: &function.locals,
         permission_frame: function.signature.permission_frame.as_deref(),
+        write_limits: Vec::new(),
+        write_paths: option_writes::Paths::new(function),
         report: Report::default(),
         emitted: BTreeSet::new(),
         established: BTreeSet::new(),
         reached_calls: BTreeSet::new(),
+        range_observer: arithmetic_ranges::Observer::new(function),
         proving_assertion: false,
         quantified_steps: 0,
         quantified_counterexample: None,
         stage: None,
     };
     checker.function(function);
+    if checker.report.diagnostics.is_empty() {
+        if let Some(observer) = checker.range_observer.take() {
+            checker.report.arithmetic_ranges = observer.finish();
+        }
+    }
+    if let Some(paths) = checker.write_paths.take()
+        && checker.report.diagnostics.is_empty()
+        && !checker.report.write_footprint.unknown
+        && !checker.report.write_footprint.writes.is_empty()
+    {
+        paths.publish(function, &mut checker.report.write_footprint);
+    }
     if let Some(frame) = checker.permission_frame
         && checker.report.diagnostics.is_empty()
     {
@@ -1660,6 +2148,16 @@ fn verify_project_body(
     let assumptions = &mut checker.report.allocation_assumptions;
     assumptions.sort_unstable_by_key(|span| (span.file, span.start, span.end));
     assumptions.dedup();
+    checker
+        .report
+        .local_trust
+        .sort_unstable_by_key(|span| (span.file, span.start, span.end));
+    checker.report.local_trust.dedup();
+    checker
+        .report
+        .unchecked_bounds
+        .sort_unstable_by_key(|s| (s.file, s.start, s.end));
+    checker.report.unchecked_bounds.dedup();
     checker.report.reached_calls = checker
         .reached_calls
         .into_iter()
@@ -1675,6 +2173,7 @@ struct Checker<'a> {
     signatures: &'a [Signature],
     verified_callees: &'a [bool],
     declared_interfaces: bool,
+    track_statics: bool,
     assume_allocation_success: bool,
     heap: HeapPolicy,
     allocator: crate::ir::AllocatorMode,
@@ -1684,10 +2183,13 @@ struct Checker<'a> {
     // The compiler requires timer expressions to have no external effects.
     // Access authority is checked independently by the storage model.
     permission_frame: Option<&'a PermissionFrame>,
+    write_limits: Vec<slice_writes::Limit>,
+    write_paths: Option<Box<option_writes::Paths>>,
     report: Report,
     emitted: BTreeSet<(&'static str, usize, usize, usize, &'static str)>,
     established: BTreeSet<(&'static str, usize, usize, usize)>,
     reached_calls: BTreeSet<(usize, usize, usize, usize)>,
+    range_observer: Option<arithmetic_ranges::Observer>,
     proving_assertion: bool,
     quantified_steps: usize,
     quantified_counterexample: Option<(Span, i128)>,
@@ -1985,6 +2487,11 @@ impl Checker<'_> {
     }
 
     fn function(&mut self, function: &Function) {
+        if !inline_prefix::valid_positions(function) {
+            self.unsupported(&State::new(0), function.signature.declaration,
+                "Keep inline prefix records in named storage and pass a typed Hue borrow. By-value arguments, returns, nested storage and foreign interfaces cannot carry a partial array.");
+            return;
+        }
         if function.signature.foreign.is_some()
             || function.signature.params.iter().any(|parameter| {
                 matches!(&parameter.ty, Type::Record(record)
@@ -2007,22 +2514,61 @@ impl Checker<'_> {
             .params
             .iter()
             .any(|param| can_transfer_owner(&param.ty))
-            && function.signature.params.iter().any(|param| {
-                matches!(param.ty, Type::Ptr { .. })
-                    || text::is_text(&param.ty)
-                    || existential::uses_descriptor_parameter(&param.ty)
-            })
+            && !owner_interface_supported(&function.signature)
         {
             self.unsupported(&initial, function.signature.declaration,
-                "An ownership-taking interface cannot also accept borrowed pointers until cross-argument alias effects are supported.");
+                "An ownership-taking interface supports independent immutable text and one ordinary reference to plain Copy data.");
             return;
+        }
+        let borrowed_owning = function.signature.params.iter().any(|parameter| {
+            matches!(&parameter.ty, Type::Ptr { mutable: false, inner } if borrowable_owning_value(inner))
+        });
+        if borrowed_owning && function.signature.params.iter().filter(|parameter| {
+            matches!(parameter.ty, Type::Ptr { .. } | Type::RawPtr { .. }) || text::is_text(&parameter.ty)
+                || existential::uses_descriptor_parameter(&parameter.ty)
+        }).count() != 1 {
+            // A closed read-only scalar operation can inspect multiple shared
+            // owning enum views (which may alias) and/or validated text, never
+            // combine them with writable/opaque authority or return a view.
+            // All synthetic roots remain externally aliasable.
+            let shared_scalar = function.signature.allocation == AllocationEffect::Free
+                && matches!(function.signature.ret,Type::Bool|Type::Char|Type::Int(_)|Type::CFloat(_)|Type::Unit)
+                && function.signature.params.iter().all(|p| match &p.ty {
+                    Type::Ptr{mutable:false,inner} => borrowable_owning_value(inner),
+                    Type::String|Type::Bool|Type::Char|Type::Int(_)|Type::CFloat(_)|Type::Unit=>true,
+                    _=>false,
+                });
+            // An independently checked opaque native resource may be used as
+            // a sink while reading a unique owner's fields. It grants no typed
+            // write authority or arbitrary raw-memory access; the declared
+            // provider protocol must honor its effects, just like other FFI.
+            let read_to_handle = matches!(function.signature.ret,Type::Bool|Type::Char|Type::Int(_)|Type::CFloat(_)|Type::Unit)
+                && function.signature.permission_frame.as_ref().is_some_and(|frame| {
+                    frame.handle.is_none() && frame.handle_borrows.len()==1
+                    && frame.writes.is_empty() && frame.static_writes.is_empty()
+                    && frame.callbacks.is_empty() && frame.spawned_callbacks.is_empty()
+                    && frame.spawned_partitions.is_empty() && frame.lent_callbacks.is_empty()
+                    && frame.started_callbacks.is_empty()
+                    && function.signature.params.iter().enumerate().all(|(id,p)| match &p.ty {
+                        Type::Ptr{mutable:false,inner} => borrowable_owning_value(inner),
+                        Type::RawPtr{..} => frame.handle_borrows.iter().any(|borrow|borrow.parameter==id),
+                        Type::Bool|Type::Char|Type::Int(_)|Type::CFloat(_)|Type::Unit=>true,
+                        Type::Record(record) => p.ty.is_copy() && record.fields.iter().all(|field|matches!(&field.ty,Type::Bool|Type::Char|Type::Int(_)|Type::CFloat(_)|Type::Unit)),
+                        _=>false,
+                    })
+                });
+            if !shared_scalar && !read_to_handle {
+                self.unsupported(&initial, function.signature.span,
+                    "Multiple borrowed owning inputs need a shared scalar interface or an explicitly tracked native sink with no writable memory authority.");
+                return;
+            }
         }
         if !supported_pointer_parameters(&function.signature) {
             self.unsupported(&initial, function.signature.span,
-                "A writable call needs one writable Copy view, two Copy slices with a Disjoint precondition for their full extents, or a SamePlace or SameInstance precondition tying a writable view to one read-only view.");
+                "A writable call needs one writable Copy view, two Copy slices or closed C-layout objects, or a closed object and a Copy slice, with a Disjoint precondition for their full extents, one writer with two plain scalar or supported flat float-record readers each proved disjoint from the writer, or a SamePlace or SameInstance precondition tying a writable view to one read-only view.");
             return;
         }
-        let raw = raw_entry(&function.signature);
+        let raw = raw_entries(&function.signature);
         let output = prefix::output_parameter(&function.signature);
         let output_clause = prefix::has_uninitialized_output_clause(&function.signature);
         if (output.is_some() || output_clause)
@@ -2033,27 +2579,61 @@ impl Checker<'_> {
             return;
         }
         for (id, parameter) in function.signature.params.iter().enumerate() {
+            let handle_borrow = function.signature.permission_frame.as_ref()
+                .and_then(|frame| frame.handle_borrows.iter().find(|borrow| borrow.parameter == id));
             let value = match &parameter.ty {
+                Type::RawPtr { .. } if handle_borrow.is_some() => {
+                    let root = initial.allocate(parameter.span, Contents::Live(Value::Unit));
+                    // Distinct abstract IDs are protocol tokens, not a
+                    // claim that opaque addresses or resources are disjoint.
+                    initial.roots[root].may_alias_external = true;
+                    initial.roots[root].handle = Some(Box::new(ForeignHandle {
+                        closer: handle_borrow.unwrap().closer,
+                        loan: false,
+                        borrowed: true,
+                        status: HandleStatus::Live,
+                    }));
+                    Value::ForeignHandle(root)
+                }
                 Type::TraitRef(_) => existential::parameter(&mut initial, id, parameter.span),
                 Type::String => text::entry(&mut initial, id, parameter.span),
                 Type::Option(inner) if **inner == Type::String => {
                     Value::Maybe(Some(Box::new(PresentPayload {
                         value: text::entry(&mut initial, id, parameter.span),
                         bounds: Vec::new(),
+                        absent_bounds: Vec::new(),
+                        absent_token: None,
                     })))
                 }
-                Type::RawPtr { mutable, inner } if matches!(raw, Some(RawEntry::Read(parameter) | RawEntry::Write(parameter) | RawEntry::Initialize(parameter)) if parameter == id) =>
+                Type::RawPtr { mutable, inner } if raw.as_ref().is_some_and(|entries| entries.iter().any(|entry| entry.parameter() == id)) =>
                 {
-                    let contents = if raw == Some(RawEntry::Initialize(id)) {
+                    let mut borrowed_backing = Vec::new();
+                    let contents = if raw.as_ref().is_some_and(|entries| entries.contains(&RawEntry::Initialize(id))) {
                         Contents::Uninitialized(parameter.span)
                     } else {
-                        let mut value = unknown(inner).expect("supported raw entry object");
+                        let value = if parameter.ty.is_opaque_owner_borrow() {
+                            borrowed_owner_value(&mut initial, inner, parameter.span, &mut borrowed_backing)
+                        } else { unknown(inner) };
+                        let Some(mut value) = value else {
+                            self.unsupported(&initial, parameter.span, "The native entry needs an initialized whole-object backing.");
+                            return;
+                        };
                         initial.track_number(parameter.span, &mut value);
                         Contents::Live(value)
                     };
                     let root = initial.allocate(parameter.span, contents);
                     initial.roots[root].may_alias_external = true;
                     initial.roots[root].entry_parameter = std::num::NonZeroUsize::new(id + 1);
+                    if parameter.ty.is_opaque_owner_borrow() {
+                        initial.roots[root].stable_reads = true;
+                        // Model all owned leaves as externally backed, borrowed
+                        // from this entire object. No caller contents move into Hue.
+                        for backing in borrowed_backing {
+                            initial.roots[backing].entry_parameter = std::num::NonZeroUsize::new(id + 1);
+                            initial.roots[backing].text_backing = Some(Box::new([Place::root(root)]));
+                            initial.roots[backing].text_origin_only = true;
+                        }
+                    }
                     Value::RawPointer(Some(Pointer {
                         instance: None,
                         place: Place::root(root),
@@ -2063,6 +2643,7 @@ impl Checker<'_> {
                 }
                 Type::Ptr { mutable, inner } => {
                     let target = initial.roots.len();
+                    let mut borrowed_backing = Vec::new();
                     let mut contents = match inner.as_ref() {
                         Type::Slice(element)
                             if unknown(element).is_some()
@@ -2075,6 +2656,7 @@ impl Checker<'_> {
                             })
                         }
                         ty => match unknown(ty)
+                            .or_else(|| (!*mutable && borrowable_owning_value(ty)).then(|| borrowed_owner_value(&mut initial, ty, parameter.span, &mut borrowed_backing)).flatten())
                             .or_else(|| (!*mutable).then(|| existential::fixed_array(ty)).flatten())
                         {
                             Some(value) => value,
@@ -2087,8 +2669,27 @@ impl Checker<'_> {
                     };
                     initial.track_number(parameter.span, &mut contents);
                     let target = initial.allocate(parameter.span, Contents::Live(contents));
+                    // A read-only borrowed string's heap address may escape as a view,
+                    // but its lifetime is tied to the entire caller-owned enum.
+                    for root in borrowed_backing {
+                        if matches!(initial.roots[root].contents, Contents::Live(Value::AbstractArray(_))) {
+                            initial.roots[root].text_backing = Some(Box::new([Place::root(target)]));
+                            initial.roots[root].text_origin_only = true;
+                        }
+                    }
                     if output == Some(id) {
                         initial.roots[target].initialization = prefix::Initialization::Output;
+                    } else if let Type::Record(record) = inner.as_ref()
+                        && record.in_place()
+                    {
+                        initial.roots[target].initialization =
+                            inline_prefix::initialization(record);
+                        initial.roots[target].track_elements = true;
+                    } else if !*mutable
+                        && matches!(inner.as_ref(), Type::Slice(element)
+                        if matches!(element.as_ref(), Type::Record(_)) && lookup::key_type(element))
+                    {
+                        initial.roots[target].track_elements = true;
                     }
                     initial.roots[target].stable_reads = !*mutable;
                     initial.roots[target].may_alias_external = true;
@@ -2105,11 +2706,24 @@ impl Checker<'_> {
                         number.symbol = Some(Symbol::Parameter(id));
                         Value::Int(number)
                     }
+                    Some(Value::OpaqueCopy(None)) => Value::OpaqueCopy(Some(
+                        initial.allocate(parameter.span, Contents::Live(Value::Unit)),
+                    )),
                     Some(value) if can_transfer_owner(ty) => {
                         let mut owned = Vec::new();
                         owned_roots(&initial, &value, &mut owned);
                         for root in owned {
                             initial.roots[root].may_alias_external = true;
+                            if function.signature.ffi.is_none() && function.signature.foreign.is_none() {
+                                initial.roots[root].owned_parameter = Some(id);
+                            }
+                            // Trusted native ownership transfer explicitly grants an
+                            // entire unique owner graph. Keep its footprint relative
+                            // to that parameter rather than labeling it unknown.
+                            if ty.is_opaque_owner_transfer() && function.signature.ffi.as_ref()
+                                .is_some_and(|ffi| ffi.export && ffi.trusted_caller) {
+                                initial.roots[root].entry_parameter = std::num::NonZeroUsize::new(id + 1);
+                            }
                         }
                         value
                     }
@@ -2126,6 +2740,7 @@ impl Checker<'_> {
                 },
             };
             initial.bind(id, parameter.span, Contents::Live(value));
+            invariants::entry(&mut initial, id, &parameter.ty);
         }
         for requirement in &function.signature.requires {
             if !is_read_only(requirement) || !expression_has_no_calls(requirement) {
@@ -2163,7 +2778,19 @@ impl Checker<'_> {
             pair.install(&mut initial);
         }
         if !function.signature.ensures.is_empty() {
+            if self
+                .snapshot_entry_elements(&mut initial, &function.signature)
+                .is_err()
+            {
+                return;
+            }
             initial.snapshot_parameters(&function.signature);
+            if self
+                .install_write_limits(&initial, &function.signature)
+                .is_err()
+            {
+                return;
+            }
             let count = function.signature.params.len();
             let snapshots = initial.locals[..count]
                 .iter()
@@ -2179,22 +2806,56 @@ impl Checker<'_> {
         {
             self.allocator = block.allocator;
             self.report.states = 1;
-            if block
-                .instructions
-                .iter()
-                .all(|instruction| self.instruction(&mut initial, instruction).is_ok())
+            if self.instructions(&mut initial, &block.instructions).is_ok()
                 && let Ok(value) = self.eval(&mut initial, result)
             {
                 self.return_value(&mut initial, function, result, value);
             }
             return;
         }
-        let mut queue = VecDeque::from([(0, initial)]);
+        // A guarded separation requirement can authorize a second store
+        // only on one control-flow edge. Split once, while all operands
+        // still denote their checked entry values. Keep *both* paths,
+        // including the one on which the slots may coincide. No predicate
+        // is re-evaluated against mutated storage. Bound the cost to two
+        // initial states regardless of the number of declarations.
+        let mut queue = VecDeque::new();
+        for clause in &function.signature.requires {
+            let ExprKind::Binary(BinOp::Or, guard, distinct) = &clause.kind else {
+                continue;
+            };
+            if !matches!(&distinct.kind, ExprKind::Binary(BinOp::Ne, a, _) if matches!(a.ty, Type::Int(_)))
+                || peek_bool(&initial, guard).is_some()
+                || peek_bool(&initial, distinct).is_some()
+            {
+                continue;
+            }
+            let mut bypass = initial.clone();
+            let mut active = initial.clone();
+            if self.assume(&mut bypass, guard, true)
+                && self.assume(&mut active, guard, false)
+                && self.assume(&mut active, distinct, true)
+                && active.distinct.len() > initial.distinct.len()
+            {
+                queue.push_back((0, bypass));
+                initial = active;
+                break;
+            }
+        }
+        queue.push_back((0, initial));
         let mut visited = vec![Vec::<State>::new(); function.blocks.len()];
         let mut branches = vec![branches::Observation::default(); function.blocks.len()];
         while let Some((id, mut state)) = queue.pop_front() {
+            if let Some(paths) = &mut self.write_paths {
+                paths.block = id;
+            }
             self.allocator = function.blocks[id].allocator;
             state.compact();
+            if induction::widen_local_owner_loop(function,id,&mut state) {
+                // Only the conservative widened header feeds the ordinary
+                // verifier and branch optimizer; no concrete iteration facts.
+                if let Some(observer)=&mut self.range_observer { observer.exclude_header(id); }
+            }
             if visited[id].contains(&state) {
                 continue;
             }
@@ -2218,20 +2879,31 @@ impl Checker<'_> {
             }
             visited[id].push(state.clone());
             self.report.states += 1;
-            if let Some(transition) =
-                induction::summarize(self, function, id, &mut state, &mut branches[id])
+            let transition = if let Some(transition) =
+                induction::summarize_data_stack_fill(self,function,id,&mut state,&mut branches[id])
+                .or_else(||induction::summarize_filter(self, function, id, &mut state, &mut branches))
             {
+                // The filtered-compaction summary has not yet opted into
+                // publishing operand evidence across its synthesized paths.
+                self.range_observer = None;
+                Some(transition)
+            } else {
+                let transition = induction::summarize(self, function, id, &mut state, &mut branches[id]);
+                if transition.is_some() && let Some(observer) = &mut self.range_observer {
+                    observer.exclude_header(id);
+                }
+                transition
+            };
+            if let Some(transition) = transition {
+                // The loop proof can summarize writes outside this block.
+                self.write_paths = None;
                 if let induction::Transition::Exit(next) = transition {
                     queue.push_back((next, state));
                 }
                 continue;
             }
             let block = &function.blocks[id];
-            if block
-                .instructions
-                .iter()
-                .any(|instruction| self.instruction(&mut state, instruction).is_err())
-            {
+            if self.instructions(&mut state, &block.instructions).is_err() {
                 continue;
             }
             match &block.end {
@@ -2286,6 +2958,8 @@ impl Checker<'_> {
         }
         if self.report.diagnostics.is_empty()
             && self.report.allocation_assumptions.is_empty()
+            && self.report.local_trust.is_empty()
+            && self.report.unchecked_bounds.is_empty()
             && !self.report.assumes_foreign_contracts
         {
             self.report.proven_branches = branches
@@ -2298,9 +2972,9 @@ impl Checker<'_> {
 }
 impl Checker<'_> {
     /// A checked call's result exists only on the edge that evaluated it.
-    /// Split read-only conjunctions containing calls in evaluation order.
-    /// Each false edge leaves immediately with its own effects and facts.
-    /// The true edge continues with the already evaluated comparison.
+    /// Split lazy conditions that have effects in evaluation order.
+    /// Each skipped or evaluated edge retains its own storage and facts.
+    /// Pure conjunctions retain the existing cheaper comparison path.
     fn enqueue_branch(
         &mut self,
         mut state: State,
@@ -2310,6 +2984,35 @@ impl Checker<'_> {
         queue: &mut VecDeque<(usize, State)>,
     ) -> Option<bool> {
         let can_reuse = is_read_only(condition);
+        if self.stage.is_none()
+            && matches!(
+                condition.kind,
+                ExprKind::Binary(BinOp::And | BinOp::Or, ..) | ExprKind::Not(_)
+            )
+            && (!can_reuse
+                || self.track_statics
+                    && expression_may_write_statics(condition,self.signatures))
+        {
+            let mut budget = MAX_FUNCTION_STATES;
+            let mut outcomes = Vec::new();
+            if self
+                .lazy_branch_paths(state, condition, &mut budget, &mut outcomes)
+                .is_err()
+            {
+                return None;
+            }
+            let mut seen = 0u8;
+            for (truth, path) in outcomes {
+                seen |= if truth { 2 } else { 1 };
+                queue.push_back((if truth { yes } else { no }, path));
+            }
+            return match seen {
+                1 => Some(false),
+                2 => Some(true),
+                _ => None,
+            };
+        }
+
         let split = can_reuse
             && self.stage.is_none()
             && matches!(condition.kind, ExprKind::Binary(BinOp::And, ..))
@@ -2345,9 +3048,9 @@ impl Checker<'_> {
                     true
                 } else if let Some((op, left, right)) = &comparison {
                     assume_order(path, *op, left, right, truth)
-                } else {
+                } else if !self.track_statics || !expression_may_write_statics(condition,self.signatures) {
                     self.assume(path, condition, truth)
-                }
+                } else { true }
             };
             if value != Some(true) {
                 let mut failed = state.clone();
@@ -2369,6 +3072,91 @@ impl Checker<'_> {
         }
     }
 
+    fn lazy_branch_paths(
+        &mut self,
+        mut state: State,
+        condition: &Expr,
+        budget: &mut usize,
+        out: &mut Vec<(bool, State)>,
+    ) -> Checked<()> {
+        if *budget == 0 || out.len() >= MAX_BLOCK_STATES {
+            self.fail(&state,"HUE-M091",condition.span,"Lazy Boolean verification budget exhausted",false,
+                "too many conditional evaluation paths".into(),"a bounded set of evaluated Boolean paths",
+                "The checker must preserve every possible short-circuit state rather than merge away effects.",
+                "Split this condition into several explicit branches.",vec![]);
+            return Err(());
+        }
+        *budget -= 1;
+        match &condition.kind {
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), left, right) => {
+                let needed = *op == BinOp::And;
+                let mut left_paths = Vec::new();
+                self.lazy_branch_paths(state, left, budget, &mut left_paths)?;
+                for (truth, path) in left_paths {
+                    if truth == needed {
+                        self.lazy_branch_paths(path, right, budget, out)?;
+                    } else {
+                        if out.len() >= MAX_BLOCK_STATES {
+                            self.fail(&path,"HUE-M091",condition.span,"Lazy Boolean verification budget exhausted",false,"too many conditional evaluation paths".into(),"a bounded set of evaluated Boolean paths","The checker must preserve every possible short-circuit state rather than merge away effects.","Split this condition into several explicit branches.",vec![]);
+                            return Err(());
+                        }
+                        out.push((truth, path));
+                    }
+                }
+                return Ok(());
+            }
+            ExprKind::Not(inner) => {
+                let mut paths = Vec::new();
+                self.lazy_branch_paths(state, inner, budget, &mut paths)?;
+                for (truth, path) in paths {
+                    if out.len() >= MAX_BLOCK_STATES {
+                        self.fail(&path,"HUE-M091",condition.span,"Lazy Boolean verification budget exhausted",false,"too many conditional evaluation paths".into(),"a bounded set of evaluated Boolean paths","The checker must preserve every possible short-circuit state rather than merge away effects.","Split this condition into several explicit branches.",vec![]);
+                        return Err(());
+                    }
+                    out.push((!truth, path));
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let can_reuse = is_read_only(condition);
+        if can_reuse
+            && matches!(&condition.kind,ExprKind::Binary(BinOp::Lt|BinOp::Le|BinOp::Gt|BinOp::Ge,left,right)if [left,right].iter().any(|expr|matches!(expr.kind,ExprKind::Binary(BinOp::Add|BinOp::Sub,..))))
+        {
+            state.arithmetic_terms.get_or_insert_with(Vec::new);
+        }
+        let mut comparison = None;
+        let Value::Bool(value) = self.eval_branch(&mut state, condition, &mut comparison)? else {
+            unreachable!()
+        };
+        if value.is_none() {
+            state.feasible = false;
+        }
+        for truth in [false, true] {
+            if value == Some(!truth) {
+                continue;
+            }
+            let mut path = state.clone();
+            let possible = if !can_reuse {
+                true
+            } else if let Some((op, left, right)) = &comparison {
+                assume_order(&mut path, *op, left, right, truth)
+            } else if !expression_may_write_statics(condition, self.signatures) {
+                self.assume(&mut path, condition, truth)
+            } else {
+                true
+            };
+            if possible {
+                if out.len() >= MAX_BLOCK_STATES {
+                    self.fail(&path,"HUE-M091",condition.span,"Lazy Boolean verification budget exhausted",false,"too many conditional evaluation paths".into(),"a bounded set of evaluated Boolean paths","The checker must preserve every possible short-circuit state rather than merge away effects.","Split this condition into several explicit branches.",vec![]);
+                    return Err(());
+                }
+                out.push((truth, path));
+            }
+        }
+        Ok(())
+    }
+
     fn local_place(&mut self, state: &State, id: usize, span: Span) -> Checked<Place> {
         if let Some(root) = local_root(state, id) {
             return Ok(Place::root(root));
@@ -2386,6 +3174,42 @@ impl Checker<'_> {
             vec![],
         );
         Err(())
+    }
+
+    fn new_copy_array(&mut self,state:&mut State,ty:&Type,mut length:Number,at:Span)->Checked<Value>{
+        let originally_empty=length.max==0;
+        let Type::Option(array) = ty else { unreachable!() };
+        let Type::HeapArray(item) = array.as_ref() else { unreachable!() };
+        let layout = crate::layout::value(item).filter(|l| l.size > 0 && l.align <= 16);
+        if !can_transfer_owner(array) || layout.is_none() {
+            self.unsupported(state, at, "Copy element must have an independently transferable closed nonempty native value");
+            return Err(());
+        }
+        let size = layout.unwrap().size as i128;
+        let limit = if matches!(self.allocation_policy(), HeapPolicy::SlotProvider) {
+            crate::ir::CUSTOM_SLOT_BYTES as i128 / size
+        } else { i64::MAX as i128 / size };
+        if length.min > limit { return Ok(Value::None); }
+        if length.max > 0 && matches!(self.allocation_policy(), HeapPolicy::Refuse) {
+            if length.min > 0 { return Ok(Value::None); }
+            length = Number::exact(0);
+        } else if length.max > 0 {
+            if !self.allocation_provider(state, at, false, true)? { return Err(()); }
+            if length.max > limit { length.max = limit; length.symbol = None; }
+        }
+        let capacity = length.singleton().and_then(|n| usize::try_from(n).ok())
+            .and_then(|n| n.checked_add(1)).and_then(std::num::NonZeroUsize::new);
+        let empty = originally_empty;
+        // Preserve an identity for the successful allocation's dynamic length.
+        // Otherwise two reads of a computed count (e.g. n*2) have only equal
+        // intervals, not an equality proof, and even its full initialized view
+        // cannot establish Disjoint against another independent allocation.
+        let mut tracked = Value::Int(length);
+        state.track_number(at, &mut tracked);
+        let Value::Int(length) = tracked else { unreachable!() };
+        let root = state.heap(at, Value::AbstractArray(length));
+        state.roots[root].growable_capacity = capacity;
+        Ok(if empty { Value::Some(Box::new(Value::Owned(root))) } else { maybe_owner(root) })
     }
 
     fn live_storage<'a>(
@@ -2410,6 +3234,10 @@ impl Checker<'_> {
                 )
             }
             Contents::Live(value) => {
+                if !place.variant_is_live(state) {
+                    self.unsupported(state, span, "Borrowed enum payload is no longer proven active. Obtain a fresh reference after checking its tag.");
+                    return Err(());
+                }
                 if let Some(backing) = &storage.text_backing {
                     for source in backing {
                         self.live_storage(state, source, span, created)?;
@@ -2482,7 +3310,19 @@ impl Checker<'_> {
         span: Span,
     ) -> Checked<Value> {
         let mut value = self.live_storage(state, place, span, None)?;
+        if inline_prefix::in_place(ty) {
+            self.unsupported(
+                state,
+                span,
+                "An inline buffer stays in place. Borrow it or copy a checked range.",
+            );
+            return Err(());
+        }
         for selector in &place.selectors {
+            if selector.tag == Some(OPTION_PAYLOAD_TAG) && let Value::Some(payload) = value {
+                value = payload;
+                continue;
+            }
             if let (Some(index), Value::Array(elements) | Value::Record(elements)) =
                 (selector.exact(), value)
             {
@@ -2548,9 +3388,45 @@ impl Checker<'_> {
             ExprKind::Local(id) => self.local_place(state, *id, expr.span),
             ExprKind::Static(definition) => self.static_place(state, definition, expr.span),
             ExprKind::Deref(base) => self.deref_place(state, base, expr.span, writing),
+            ExprKind::Inner(base) if !writing && matches!(&base.kind, ExprKind::Deref(pointer)
+                if matches!(pointer.ty, Type::Ptr { mutable: false, .. })) => {
+                let mut place = self.place(state, base, false)?;
+                if place.window.is_some() || place.variant_guard().is_some() || place.selectors.iter().any(|s| s.exact().is_none()) {
+                    self.unsupported(state, expr.span, "Optional payload borrowing requires a shared exact option field.");
+                    return Err(());
+                }
+                if !matches!(self.inspect_place(state, &place, &base.ty, expr.span)?, Value::Some(_)) {
+                    self.fail(state, "HUE-M006", expr.span, "Optional payload must be present", false,
+                        String::new(), "a proven Some option", "The optional payload may be absent.",
+                        "Check the option before taking its payload reference.", vec![]);
+                    return Err(());
+                }
+                self.record_read(state, &place, expr.span, None)?;
+                self.prove("HUE-M006", expr.span);
+                place.selectors.push(Selector { first: 0, last: 0, tag: Some(OPTION_PAYLOAD_TAG) });
+                Ok(place)
+            }
             ExprKind::Field(base, field) => {
-                if matches!(&base.ty, Type::Record(record) if record.enum_payloads.is_some()) {
-                    self.unsupported(state, expr.span, "An enum payload is a Copy value when narrowed. Bind it before borrowing or modifying it.");
+                if let Type::Record(record) = &base.ty
+                    && let Some(variants) = &record.enum_payloads
+                {
+                    // This stage permits only a shared, root-union projection.
+                    // The retained tag guard is checked again on every access.
+                    if !writing && base.ty.needs_drop() && *field != 0
+                        && matches!(&base.kind, ExprKind::Deref(pointer) if matches!(pointer.ty, Type::Ptr { mutable: false, .. }))
+                        && let Some(tag) = variants.iter().position(|entry| *entry == Some(*field))
+                    {
+                        let mut place = self.place(state, base, false)?;
+                        if place.selectors.is_empty() && place.window.is_none() && place.variant_guard().is_none() {
+                            let Value::Record(fields) = self.inspect_place(state, &place, &base.ty, expr.span)? else { unreachable!() };
+                            let Value::Int(discriminant) = &fields[0] else { unreachable!() };
+                            self.require_variant(state, discriminant, tag, &expr.ty, expr.span)?;
+                            self.record_read(state, &place, expr.span, None)?;
+                            place.selectors.push(Selector { first: *field, last: *field, tag: Some(tag) });
+                            return Ok(place);
+                        }
+                    }
+                    self.unsupported(state, expr.span, "Enum payload borrowing requires a proven shared root variant; mutable and nested projections are not supported.");
                     return Err(());
                 }
                 let mut place = self.place(state, base, writing)?;
@@ -2580,7 +3456,7 @@ impl Checker<'_> {
         writing: bool,
     ) -> Checked<(Place, Number)> {
         let partial = prefix::view(state, base);
-        let needs_prefix = partial.is_some();
+        let needs_prefix = partial.is_some() || inline_prefix::data(base).is_some();
         let (mut place, len) = match partial {
             Some(view) => view,
             None => self.array_place(state, base, writing)?,
@@ -2597,7 +3473,8 @@ impl Checker<'_> {
                     describe_number(&format!("initialized elements of {array}"), &len),
                     &format!("0 <= {lower} and {lower} < initialized count"),
                     "The fixed capacity does not establish a value in every slot.",
-                    "Guard the index with the returned count, or index a view of the initialized prefix.", vec![]);
+                    "Guard the index with the initialized count, or index a view of the initialized prefix.",
+                    inline_prefix::data(base).map(|p| Related { span: p.span, message: "Initialized prefix declared here".into() }).into_iter().collect());
                 return Err(());
             }
             let mut required = format!("0 <= {lower} and {lower} < {array}.len()");
@@ -2789,6 +3666,10 @@ impl Checker<'_> {
         match self.eval(state, expr)? {
             Value::Pointer(pointer) | Value::RawPointer(Some(pointer)) => Ok(pointer),
             Value::ForeignHandle(id) => {
+                let handle = state.roots[id].handle.as_ref().unwrap();
+                if handle.loan && handle.status == HandleStatus::Live && !initializing {
+                    return Ok(Pointer { instance: None, place: Place::root(id), mutable: true, created: expr.span });
+                }
                 self.fail(
                     state, "HUE-F014", span, "Opaque C handle cannot be dereferenced", false,
                     "the pointer is a C resource identity, not tracked Hue storage".into(),
@@ -2898,6 +3779,9 @@ impl Checker<'_> {
         expr: &Expr,
         writing: bool,
     ) -> Checked<(Place, Number)> {
+        if let Some(p) = inline_prefix::data(expr) {
+            return self.inline_view(state, expr, writing, p);
+        }
         let mut place = match expr.ty {
             Type::Ptr { .. } => self.deref_place(state, expr, expr.span, writing)?,
             _ => self.place(state, expr, writing)?,
@@ -2927,6 +3811,1354 @@ impl Checker<'_> {
         Ok((place, len))
     }
 
+    fn simd_borrow(
+        &mut self,
+        state: &mut State,
+        mut pointer: Pointer,
+        lane: &Type,
+        n: usize,
+        mutable: bool,
+        span: Span,
+    ) -> Checked<Value> {
+        pointer.mutable = pointer.mutable && mutable;
+        self.check_pointer_permission(state, &pointer, mutable, span)?;
+        self.live_storage(state, &pointer.place, span, Some(pointer.created))?;
+        if let Some(value) = peek_place_mut(state, &pointer.place) {
+            if matches!(value, Value::OpaqueCopy(_)) {
+                *value = Value::Array(vec![unknown(lane).ok_or(())?; n]);
+            }
+            if matches!(value,Value::Array(v) if v.len()==n) {
+                return Ok(Value::Pointer(pointer));
+            }
+        }
+        self.unsupported(
+            state,
+            span,
+            "SIMD array backing identity or initialized lane payload is unavailable.",
+        );
+        Err(())
+    }
+    fn simd_bytes(&mut self,state:&mut State,encode:bool,order:crate::ir::SimdByteOrder,args:&[Expr],expr:&Expr)->Checked<Value>{
+        use crate::ir::SimdByteOrder;
+        let input=self.eval(state,&args[0])?;
+        let (Type::Simd(src,n)|Type::Inline(src,n))=&args[0].ty else{return Err(());};
+        let (Type::Simd(dst,m)|Type::Inline(dst,m))=&expr.ty else{return Err(());};
+        let (numeric,lanes)=if encode{(src.as_ref(),*n)}else{(dst.as_ref(),*m)};
+        let width=match numeric{Type::Int(i)=>usize::from(i.bits/8),Type::CFloat(w)=>usize::from(*w/8),_=>return Err(())};
+        // Native order is target-dependent; do not publish host-derived byte
+        // facts for a relocatable/external target. Byte-width identity is safe.
+        let known_order=order!=SimdByteOrder::Native||width==1;
+        let values=if let Value::Array(v)=input{v}else{vec![unknown(src).ok_or(())?;*n]};
+        let bits=|v:&Value|match v{Value::Int(x)=>state.narrowed(x).singleton().map(|v|v as u64),Value::ForeignFloat(b)=>*b,_=>None};
+        let mut out=Vec::new();
+        let byte_shift=|i:usize|if order==SimdByteOrder::Big{(width-1-i)*8}else{i*8};
+        if encode{
+            for v in values.iter(){let raw=bits(v).filter(|_|known_order);for i in 0..width{out.push(if let Some(b)=raw{Value::Int(Number::exact(((b>>byte_shift(i))&255) as i128))}else{unknown(dst).ok_or(())?});}}
+        }else{
+            for lane in 0..lanes{
+                let mut raw=Some(0u64);
+                for j in 0..width{raw=raw.zip(bits(&values[lane*width+j])).map(|(a,b)|a|((b&255)<<byte_shift(j)));}
+                let raw=raw.filter(|_|known_order);
+                out.push(match (numeric,raw){(Type::CFloat(_),v)=>Value::ForeignFloat(v),(Type::Int(i),Some(v))=>{let signed=i.signed && (v & (1u64<<(i.bits-1)))!=0;Value::Int(Number::exact(if signed{v as i128-(1i128<<i.bits)}else{v as i128}))},_=>unknown(dst).ok_or(())?});
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn simd_cast(
+        &mut self,
+        state: &mut State,
+        op: crate::ir::SimdOp,
+        args: &[Expr],
+        expr: &Expr,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let input = self.eval(state, &args[0])?;
+        if op == SimdOp::MaskToSimd {
+            let Type::Simd(_, n) = &expr.ty else {
+                return Err(());
+            };
+            let lanes = if let Value::Array(lanes) = input {
+                lanes
+            } else {
+                vec![Value::Bool(None); *n]
+            };
+            return Ok(Value::Array(
+                lanes
+                    .into_iter()
+                    .map(|v| {
+                        Value::Int(match v {
+                            Value::Bool(Some(true)) => Number::exact(-1),
+                            Value::Bool(Some(false)) => Number::exact(0),
+                            _ => Number {
+                                min: -1,
+                                max: 0,
+                                symbol: None,
+                            },
+                        })
+                    })
+                    .collect(),
+            ));
+        }
+        if matches!(op, SimdOp::MaskFromSimd | SimdOp::MaskFromNonzero) {
+            let Type::SimdMask(_, n) = &expr.ty else {
+                return Err(());
+            };
+            let Type::Simd(l, _) = &args[0].ty else {
+                return Err(());
+            };
+            let values = if let Value::Array(v) = input {
+                v
+            } else {
+                vec![unknown(l).ok_or(())?; *n]
+            };
+            let mut result = Vec::new();
+            for (i, v) in values.iter().enumerate() {
+                let Value::Int(num) = v else { return Err(()) };
+                let num = state.narrowed(num);
+                if op == SimdOp::MaskFromSimd {
+                    if num.min < -1 || num.max > 0 {
+                        self.fail(state,"HUE-M007",expr.span,"Mask lane is not proven canonical",num.min>0||num.max< -1,format!("lane {i}"),"signed integer lane is -1 or 0","Only all-zero or all-one lanes are valid masks.","Use from_nonzero for arbitrary integer values, or prove -1 <= lane <= 0.",vec![]);
+                        return Err(());
+                    }
+                    self.prove("HUE-M007", expr.span);
+                }
+                result.push(Value::Bool(if num.min > 0 || num.max < 0 {
+                    Some(true)
+                } else if num.min == 0 && num.max == 0 {
+                    Some(false)
+                } else {
+                    None
+                }));
+            }
+            return Ok(Value::Array(result));
+        }
+        if op == SimdOp::MaskCast {
+            return if let Value::Array(lanes) = input {
+                Ok(Value::Array(lanes))
+            } else {
+                unknown(&expr.ty).ok_or(())
+            };
+        }
+        let Type::Simd(target, n) = &expr.ty else {
+            return Err(());
+        };
+        let Type::Simd(source, _) = &args[0].ty else {
+            return Err(());
+        };
+        if op == SimdOp::FloatToIntProven {
+            let (Type::CFloat(w), Type::Int(dest)) = (source.as_ref(), target.as_ref()) else {
+                return Err(());
+            };
+            let values = if let Value::Array(v) = input {
+                v
+            } else {
+                vec![Value::ForeignFloat(None); *n]
+            };
+            let upper = 2f64.powi((dest.bits - u8::from(dest.signed)) as i32);
+            let lower = if dest.signed { -upper } else { 0.0 };
+            let mut out = Vec::new();
+            for (i, v) in values.into_iter().enumerate() {
+                let x = if let Value::ForeignFloat(Some(bits)) = v {
+                    Some(if *w == 32 {
+                        f32::from_bits(bits as u32) as f64
+                    } else {
+                        f64::from_bits(bits)
+                    })
+                } else {
+                    None
+                };
+                let good = x.map(|x| x.is_finite() && x.trunc() >= lower && x.trunc() < upper);
+                if good != Some(true) {
+                    self.fail(
+                        state,
+                        "HUE-M007",
+                        expr.span,
+                        "Floating SIMD conversion is not proven representable",
+                        good == Some(false),
+                        format!("lane {i}"),
+                        "finite value whose truncation fits the integer destination",
+                        "Unchecked native conversion may trap or overflow outside this range.",
+                        "Use exact proven values or the saturating Simd::cast.",
+                        vec![],
+                    );
+                    return Err(());
+                }
+                self.prove("HUE-M007", expr.span);
+                out.push(Value::Int(Number::exact(x.unwrap().trunc() as i128)));
+            }
+            return Ok(Value::Array(out));
+        }
+        if op == SimdOp::FromBits {
+            let values = if let Value::Array(v) = input {
+                v
+            } else {
+                vec![unknown(source).ok_or(())?; *n]
+            };
+            return Ok(Value::Array(
+                values
+                    .into_iter()
+                    .map(|v| {
+                        Value::ForeignFloat(if let Value::Int(num) = v {
+                            state.narrowed(&num).singleton().map(|x| x as u64)
+                        } else {
+                            None
+                        })
+                    })
+                    .collect(),
+            ));
+        }
+        if op == SimdOp::ToBits {
+            let Type::Int(dest) = target.as_ref() else {
+                return Err(());
+            };
+            let values = if let Value::Array(v) = input {
+                v
+            } else {
+                vec![Value::ForeignFloat(None); *n]
+            };
+            return Ok(Value::Array(
+                values
+                    .into_iter()
+                    .map(|v| {
+                        Value::Int(if let Value::ForeignFloat(Some(bits)) = v {
+                            Number::exact(bits as i128)
+                        } else {
+                            Number::full(dest)
+                        })
+                    })
+                    .collect(),
+            ));
+        }
+        let (Type::Int(_), Type::Int(dest)) = (source.as_ref(), target.as_ref()) else {
+            return unknown(&expr.ty).ok_or(());
+        };
+        let (min, max) = dest.limits();
+        let values = if let Value::Array(v) = input {
+            v
+        } else {
+            vec![unknown(source).ok_or(())?; *n]
+        };
+        let mut result = Vec::new();
+        for v in values {
+            let Value::Int(number) = v else {
+                return Err(());
+            };
+            let number = state.narrowed(&number).clone();
+            if op == SimdOp::ProvenCast && (number.min < min || number.max > max) {
+                self.fail(
+                    state,
+                    "HUE-M007",
+                    expr.span,
+                    "SIMD lane conversion cannot be proven to preserve value",
+                    number.max < min || number.min > max,
+                    describe_number("source lane", &number),
+                    &format!("{min} <= lane <= {max}"),
+                    "Every lane of a proved cast must fit the destination.",
+                    "Prove the range or use the explicit wrapping/saturating numeric cast.",
+                    vec![],
+                );
+                return Err(());
+            }
+            if op == SimdOp::ProvenCast {
+                self.prove("HUE-M007", expr.span);
+            }
+            if number.min >= min && number.max <= max {
+                result.push(Value::Int(number));
+            } else if let Some(v) = number.singleton() {
+                let bits = (v as u128) & ((1u128 << dest.bits) - 1);
+                let v = if dest.signed && bits & (1u128 << (dest.bits - 1)) != 0 {
+                    bits as i128 - (1i128 << dest.bits)
+                } else {
+                    bits as i128
+                };
+                result.push(Value::Int(Number::exact(v)));
+            } else {
+                result.push(Value::Int(Number::full(dest)));
+            }
+        }
+        Ok(Value::Array(result))
+    }
+
+    fn simd_proven_arithmetic(
+        &mut self,
+        state: &mut State,
+        op: crate::ir::SimdOp,
+        args: &[Expr],
+        expr: &Expr,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let Type::Simd(l, n) = &expr.ty else {
+            return Err(());
+        };
+        let Type::Int(int) = l.as_ref() else {
+            return Err(());
+        };
+        let mut values = Vec::new();
+        for arg in args {
+            let v = self.eval(state, arg)?;
+            values.push(if let Value::Array(v) = v {
+                v
+            } else {
+                vec![unknown(l).ok_or(())?; *n]
+            });
+        }
+        let binary = match op {
+            SimdOp::ProvenAdd | SimdOp::AddOr => BinOp::Add,
+            SimdOp::ProvenSub | SimdOp::SubOr => BinOp::Sub,
+            SimdOp::ProvenMul | SimdOp::MulOr => BinOp::Mul,
+            SimdOp::ProvenDiv | SimdOp::DivOr => BinOp::Div,
+            _ => BinOp::Rem,
+        };
+        let mut out = Vec::new();
+        for i in 0..*n {
+            let Value::Int(a) = &values[0][i] else {
+                return Err(());
+            };
+            let Value::Int(b) = &values[1][i] else {
+                return Err(());
+            };
+            let a = state.narrowed(a).clone();
+            let b = state.narrowed(b).clone();
+            if matches!(op, SimdOp::IntClamp | SimdOp::ClampOr) {
+                let Value::Int(c) = &values[2][i] else {
+                    return Err(());
+                };
+                let c = state.narrowed(c).clone();
+                if !state.less_or_equal(&b, &c) {
+                    if op == SimdOp::ClampOr {
+                        out.push(if state.strictly_less(&c, &b) {
+                            values[3][i].clone()
+                        } else {
+                            unknown(l).ok_or(())?
+                        });
+                        continue;
+                    }
+                    self.fail(
+                        state,
+                        "HUE-M007",
+                        expr.span,
+                        "SIMD clamp bounds are not proven ordered",
+                        state.strictly_less(&c, &b),
+                        format!(
+                            "{}; {}",
+                            describe_number("lower lane", &b),
+                            describe_number("upper lane", &c)
+                        ),
+                        "lower <= upper",
+                        "Every clamp lane requires ordered limits.",
+                        "Prove lower <= upper for each lane.",
+                        vec![],
+                    );
+                    return Err(());
+                }
+                self.prove("HUE-M007", expr.span);
+                let result = if let (Some(x), Some(lo), Some(hi)) =
+                    (a.singleton(), b.singleton(), c.singleton())
+                {
+                    Number::exact(x.clamp(lo, hi))
+                } else {
+                    Number {
+                        min: b.min,
+                        max: c.max,
+                        symbol: None,
+                    }
+                };
+                out.push(Value::Int(result));
+                continue;
+            }
+            if matches!(op, SimdOp::AddOr | SimdOp::SubOr | SimdOp::MulOr) {
+                let (min, max) = int.limits();
+                if let (Some(a), Some(b)) = (a.singleton(), b.singleton()) {
+                    let result = match op {
+                        SimdOp::AddOr => a.checked_add(b),
+                        SimdOp::SubOr => a.checked_sub(b),
+                        _ => a.checked_mul(b),
+                    };
+                    out.push(if let Some(v) = result.filter(|v| *v >= min && *v <= max) {
+                        Value::Int(Number::exact(v))
+                    } else {
+                        values[2][i].clone()
+                    });
+                } else {
+                    out.push(unknown(l).ok_or(())?);
+                }
+            } else if matches!(op, SimdOp::DivOr | SimdOp::RemOr) {
+                let (min, _) = int.limits();
+                let invalid = b.singleton() == Some(0)
+                    || (int.signed && a.singleton() == Some(min) && b.singleton() == Some(-1));
+                if invalid {
+                    out.push(values[2][i].clone());
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (a.singleton(), b.singleton()) {
+                    out.push(Value::Int(Number::exact(if binary == BinOp::Div {
+                        a / b
+                    } else {
+                        a % b
+                    })));
+                } else {
+                    out.push(unknown(l).ok_or(())?);
+                }
+            } else {
+                out.push(Value::Int(
+                    self.arithmetic(state, binary, &a, &b, int, expr.span, None)?,
+                ));
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn simd_bit_reduce(
+        &mut self,
+        state: &mut State,
+        op: crate::ir::SimdOp,
+        args: &[Expr],
+        expr: &Expr,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let Type::Simd(lane, n) = &args[0].ty else {
+            return Err(());
+        };
+        let Type::Int(int) = lane.as_ref() else {
+            return Err(());
+        };
+        let values = self.eval(state, &args[0])?;
+        let source = if let Value::Array(v) = values {
+            v
+        } else {
+            vec![unknown(lane).ok_or(())?; *n]
+        };
+        let width = int.bits as u32;
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        let exact = |v: &Value| {
+            if let Value::Int(v) = v {
+                state.narrowed(v).singleton()
+            } else {
+                None
+            }
+        };
+        if op.is_reduce_integer() {
+            let Some(values) = source.iter().map(exact).collect::<Option<Vec<_>>>() else {
+                return unknown(&expr.ty).ok_or(());
+            };
+            let result = values
+                .into_iter()
+                .reduce(|a, b| {
+                    let x = a as u64;
+                    let y = b as u64;
+                    let raw = match op {
+                        SimdOp::ReduceSum => x.wrapping_add(y),
+                        SimdOp::ReduceProduct => x.wrapping_mul(y),
+                        SimdOp::ReduceMin => return a.min(b),
+                        SimdOp::ReduceMax => return a.max(b),
+                        SimdOp::ReduceAnd => x & y,
+                        SimdOp::ReduceOr => x | y,
+                        SimdOp::ReduceXor => x ^ y,
+                        _ => unreachable!(),
+                    } & mask;
+                    if int.signed && raw & (1u64 << (width - 1)) != 0 {
+                        raw as i128 - (1i128 << width)
+                    } else {
+                        raw as i128
+                    }
+                })
+                .ok_or(())?;
+            return Ok(Value::Int(Number::exact(result)));
+        }
+        let mut out = Vec::new();
+        for v in &source {
+            let result = if let Some(v) = exact(v) {
+                let bits = (v as u64) & mask;
+                let raw = match op {
+                    SimdOp::CountOnes => bits.count_ones() as u64,
+                    SimdOp::CountZeros => (width - bits.count_ones()) as u64,
+                    SimdOp::LeadingZeros => (bits.leading_zeros() - (64 - width)) as u64,
+                    SimdOp::TrailingZeros => bits.trailing_zeros().min(width) as u64,
+                    SimdOp::LeadingOnes => ((!bits & mask).leading_zeros() - (64 - width)) as u64,
+                    SimdOp::TrailingOnes => (!bits & mask).trailing_zeros().min(width) as u64,
+                    SimdOp::ReverseBits => bits.reverse_bits() >> (64 - width),
+                    SimdOp::SwapBytes => bits.swap_bytes() >> (64 - width),
+                    _ => return Err(()),
+                };
+                let result = if !op.is_bit_count() && int.signed && raw & (1u64 << (width - 1)) != 0
+                {
+                    raw as i128 - (1i128 << width)
+                } else {
+                    raw as i128
+                };
+                Value::Int(Number::exact(result))
+            } else if op.is_bit_count() {
+                Value::Int(Number {
+                    min: 0,
+                    max: width as i128,
+                    symbol: None,
+                })
+            } else {
+                unknown(lane).ok_or(())?
+            };
+            out.push(result);
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn simd_integer_facts(
+        &self,
+        state: &State,
+        op: crate::ir::SimdOp,
+        a: &[Value],
+        b: Option<&Vec<Value>>,
+        ty: &Type,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let Type::Simd(lane, _) = ty else {
+            return Err(());
+        };
+        let Type::Int(int) = lane.as_ref() else {
+            return Err(());
+        };
+        let (min, max) = int.limits();
+        let mask = (1u128 << int.bits) - 1;
+        let mut result = Vec::new();
+        for (i, a) in a.iter().enumerate() {
+            let value = if let Value::Int(a) = a {
+                state.narrowed(a).singleton()
+            } else {
+                None
+            };
+            let rhs = b.and_then(|b| match &b[i] {
+                Value::Int(v) => state.narrowed(v).singleton(),
+                _ => None,
+            });
+            let v = value
+                .and_then(|a| {
+                    let x = (a as u128) & mask;
+                    let k = if matches!(
+                        op,
+                        SimdOp::WrappingShl
+                            | SimdOp::WrappingShr
+                            | SimdOp::BitRotateLeft
+                            | SimdOp::BitRotateRight
+                    ) {
+                        (rhs? as u128 & (int.bits as u128 - 1)) as u32
+                    } else {
+                        0
+                    };
+                    let raw = match op {
+                        SimdOp::BitNot => (!x) as i128,
+                        SimdOp::WrappingNeg => -a,
+                        SimdOp::WrappingAbs => a.abs(),
+                        SimdOp::IntAbsDiff => (a - rhs?).abs(),
+                        SimdOp::IntSignum => a.signum(),
+                        SimdOp::SaturatingNeg => (-a).clamp(min, max),
+                        SimdOp::SaturatingAbs => a.abs().clamp(min, max),
+                        SimdOp::SaturatingAdd => (a + rhs?).clamp(min, max),
+                        SimdOp::SaturatingSub => (a - rhs?).clamp(min, max),
+                        SimdOp::IntMin => a.min(rhs?),
+                        SimdOp::IntMax => a.max(rhs?),
+                        SimdOp::WrappingShl => ((x << k) & mask) as i128,
+                        SimdOp::WrappingShr => {
+                            if int.signed {
+                                a >> k
+                            } else {
+                                (x >> k) as i128
+                            }
+                        }
+                        SimdOp::BitRotateLeft => {
+                            ((x << k) | (x >> ((int.bits as u32 - k) & (int.bits as u32 - 1))))
+                                as i128
+                        }
+                        SimdOp::BitRotateRight => {
+                            ((x >> k) | (x << ((int.bits as u32 - k) & (int.bits as u32 - 1))))
+                                as i128
+                        }
+                        _ => return None,
+                    };
+                    let raw = (raw as u128) & mask;
+                    let signed = if int.signed && raw & (1u128 << (int.bits - 1)) != 0 {
+                        raw as i128 - (1i128 << int.bits)
+                    } else {
+                        raw as i128
+                    };
+                    Some(Value::Int(Number::exact(signed)))
+                })
+                .unwrap_or_else(|| {
+                    if op == SimdOp::IntSignum {
+                        if let Value::Int(num) = a {
+                            let num = state.narrowed(num);
+                            return Value::Int(Number {
+                                min: num.min.signum(),
+                                max: num.max.signum(),
+                                symbol: None,
+                            });
+                        }
+                        return Value::Int(Number {
+                            min: -1,
+                            max: 1,
+                            symbol: None,
+                        });
+                    }
+                    Value::Int(Number::full(int))
+                });
+            result.push(v);
+        }
+        Ok(Value::Array(result))
+    }
+
+    fn simd_rotate(
+        &mut self,
+        state: &mut State,
+        op: crate::ir::SimdOp,
+        args: &[Expr],
+        expr: &Expr,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let shift = matches!(op, SimdOp::ShiftLanesLeft | SimdOp::ShiftLanesRight);
+        let left = matches!(op, SimdOp::RotateLanesLeft | SimdOp::ShiftLanesLeft);
+        let (lane, n) = match &expr.ty {
+            Type::Simd(l, n) => (l.as_ref().clone(), *n),
+            Type::SimdMask(_, n) => (Type::Bool, *n),
+            _ => return Err(()),
+        };
+        let v = self.eval(state, &args[0])?;
+        let Value::Int(count) = self.eval(state, &args[1])? else {
+            return Err(());
+        };
+        let fill = if shift {
+            Some(self.eval(state, &args[2])?)
+        } else {
+            None
+        };
+        let count = state.narrowed(&count).clone();
+        let source = if let Value::Array(lanes) = v {
+            lanes
+        } else {
+            vec![unknown(&lane).ok_or(())?; n]
+        };
+        let count = if let Some(k) = count.singleton() {
+            Some(if shift {
+                k.min(n as i128) as usize
+            } else {
+                (k % n as i128) as usize
+            })
+        } else if shift && count.min >= n as i128 {
+            Some(n)
+        } else {
+            None
+        };
+        let mut result = Vec::new();
+        for i in 0..n {
+            let v = if let Some(k) = count {
+                if shift {
+                    if left && i + k < n {
+                        source[i + k].clone()
+                    } else if !left && i >= k {
+                        source[i - k].clone()
+                    } else {
+                        fill.as_ref().unwrap().clone()
+                    }
+                } else {
+                    source[if left { (i + k) % n } else { (i + n - k) % n }].clone()
+                }
+            } else {
+                unknown(&lane).ok_or(())?
+            };
+            result.push(v);
+        }
+        Ok(Value::Array(result))
+    }
+
+    fn simd_permute(
+        &mut self,
+        state: &mut State,
+        op: crate::ir::SimdOp,
+        args: &[Expr],
+        expr: &Expr,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let two = matches!(op, SimdOp::Shuffle | SimdOp::ShuffleOr);
+        let checked = matches!(op, SimdOp::SwizzleOr | SimdOp::ShuffleOr);
+        let (lane, n) = match &args[0].ty {
+            Type::Simd(l, n) => (l.as_ref().clone(), *n),
+            Type::SimdMask(_, n) => (Type::Bool, *n),
+            _ => return Err(()),
+        };
+        let output_n = match &expr.ty {
+            Type::Simd(_, n) | Type::SimdMask(_, n) => *n,
+            _ => return Err(()),
+        };
+        let mut source = Vec::new();
+        for arg in &args[..1 + usize::from(two)] {
+            let v = self.eval(state, arg)?;
+            source.extend(if let Value::Array(lanes) = v {
+                lanes
+            } else {
+                vec![unknown(&lane).ok_or(())?; n]
+            });
+        }
+        let index = self.eval(state, &args[1 + usize::from(two)])?;
+        let fallback = if checked {
+            Some(self.eval(state, args.last().unwrap())?)
+        } else {
+            None
+        };
+        let bound = source.len() as i128;
+        let mut lanes = Vec::new();
+        for i in 0..output_n {
+            let number = match &index {
+                Value::Array(indices) => match &indices[i] {
+                    Value::Int(n) => state.narrowed(n).clone(),
+                    _ => Number {
+                        min: 0,
+                        max: u64::MAX as i128,
+                        symbol: None,
+                    },
+                },
+                _ => Number {
+                    min: 0,
+                    max: u64::MAX as i128,
+                    symbol: None,
+                },
+            };
+            let fits = number.min >= 0 && number.max < bound;
+            if !checked && !fits {
+                self.fail(
+                    state,
+                    "HUE-M001",
+                    expr.span,
+                    "SIMD permutation index is not proven in bounds",
+                    number.min >= bound,
+                    describe_number(&format!("index lane {i}"), &number),
+                    &format!("0 <= index < {bound}"),
+                    "Each output lane selects one source lane.",
+                    "Prove every index or use the explicit fallback form.",
+                    vec![],
+                );
+                return Err(());
+            }
+            if !checked {
+                self.prove("HUE-M001", expr.span);
+            }
+            let v = if fits && let Some(j) = number.singleton() {
+                source[j as usize].clone()
+            } else if number.min >= bound
+                && let Some(Value::Array(f)) = &fallback
+            {
+                f[i].clone()
+            } else {
+                unknown(&lane).ok_or(())?
+            };
+            lanes.push(v);
+        }
+        Ok(Value::Array(lanes))
+    }
+
+    fn simd_lane(
+        &mut self,
+        state: &mut State,
+        op: crate::ir::SimdOp,
+        args: &[Expr],
+        expr: &Expr,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let writing = matches!(op, SimdOp::LaneSet | SimdOp::LaneSetChecked);
+        let replacing = writing || matches!(op, SimdOp::LaneReplace | SimdOp::LaneReplaceChecked);
+        let checked = matches!(
+            op,
+            SimdOp::LaneExtractOr | SimdOp::LaneReplaceChecked | SimdOp::LaneSetChecked
+        );
+        let vector_ty = if writing {
+            let Type::Ptr { inner, .. } = &args[0].ty else {
+                return Err(());
+            };
+            inner.as_ref()
+        } else {
+            &args[0].ty
+        };
+        let (lane, n) = match vector_ty {
+            Type::Simd(lane, n) => (lane.as_ref().clone(), *n),
+            Type::SimdMask(_, n) => (Type::Bool, *n),
+            _ => return Err(()),
+        };
+        let (place, before, input) = if writing {
+            let place = self.deref_place(state, &args[0], expr.span, true)?;
+            let value = self.inspect_place(state, &place, vector_ty, expr.span)?;
+            let before = state.roots[place.root].clone();
+            (Some(place), Some(before), value)
+        } else {
+            (None, None, self.eval(state, &args[0])?)
+        };
+        let Value::Int(index) = self.eval(state, &args[1])? else {
+            return Err(());
+        };
+        let fallback_or_replacement = if args.len() == 3 {
+            Some(self.eval(state, &args[2])?)
+        } else {
+            None
+        };
+        if let Some(place) = &place {
+            self.live_storage(state, place, expr.span, None)?;
+            if before
+                .as_ref()
+                .is_some_and(|before| before != &state.roots[place.root])
+            {
+                self.fail(
+                    state,
+                    "HUE-M003",
+                    expr.span,
+                    "A later operand changes the selected SIMD backing",
+                    false,
+                    "the captured vector may have changed".into(),
+                    "unchanged live vector backing",
+                    "In-place lane updates use one captured destination.",
+                    "Evaluate index and value before borrowing the destination.",
+                    vec![],
+                );
+                return Err(());
+            }
+        }
+        let index = state.narrowed(&index).clone();
+        let in_bounds = index.min >= 0 && index.max < n as i128;
+        let out_of_bounds = index.min >= n as i128 || index.max < 0;
+        if !checked {
+            if !in_bounds {
+                self.fail(
+                    state,
+                    "HUE-M001",
+                    expr.span,
+                    "SIMD lane index is not proven in bounds",
+                    out_of_bounds,
+                    describe_number("lane index", &index),
+                    &format!("0 <= index < {n}"),
+                    "A proved lane operation emits no runtime guard.",
+                    "Guard the index or use an explicit checked lane operation.",
+                    vec![],
+                );
+                return Err(());
+            }
+            self.prove("HUE-M001", expr.span);
+        }
+        if !replacing {
+            if out_of_bounds && checked {
+                return fallback_or_replacement.ok_or(());
+            }
+            if in_bounds
+                && let Some(i) = index.singleton()
+                && let Value::Array(lanes) = &input
+            {
+                return Ok(lanes[i as usize].clone());
+            }
+            return unknown(&lane).ok_or(());
+        }
+        if out_of_bounds && checked {
+            return if writing { Ok(Value::Unit) } else { Ok(input) };
+        }
+        let mut lanes = if let Value::Array(lanes) = input {
+            lanes
+        } else {
+            vec![unknown(&lane).ok_or(())?; n]
+        };
+        if in_bounds && let Some(i) = index.singleton() {
+            lanes[i as usize] = fallback_or_replacement.ok_or(())?;
+        } else {
+            let start = index.min.max(0).min(n as i128) as usize;
+            let end = (index.max + 1).max(0).min(n as i128) as usize;
+            for value in &mut lanes[start..end] {
+                *value = unknown(&lane).ok_or(())?;
+            }
+        }
+        let result = Value::Array(lanes);
+        if let Some(place) = place {
+            // Treat a vector as a single typed Copy storage object for effects.
+            // Known nonselected lanes retain their value facts.
+            let target = Expr {
+                ty: vector_ty.clone(),
+                span: expr.span,
+                kind: ExprKind::Deref(Box::new(args[0].clone())),
+            };
+            self.store_at(state, place, &target, result, expr.span, None)?;
+            Ok(Value::Unit)
+        } else {
+            Ok(result)
+        }
+    }
+
+    fn simd_indexed(
+        &mut self,
+        state: &mut State,
+        op: crate::ir::SimdOp,
+        args: &[Expr],
+        expr: &Expr,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let writing = matches!(
+            op,
+            SimdOp::Scatter
+                | SimdOp::ScatterSelect
+                | SimdOp::ScatterProven
+                | SimdOp::ScatterSelectProven
+        );
+        let masked = matches!(
+            op,
+            SimdOp::GatherSelect
+                | SimdOp::ScatterSelect
+                | SimdOp::GatherSelectProven
+                | SimdOp::ScatterSelectProven
+        );
+        let proven = matches!(
+            op,
+            SimdOp::GatherProven
+                | SimdOp::ScatterProven
+                | SimdOp::GatherSelectProven
+                | SimdOp::ScatterSelectProven
+        );
+        let base_position = usize::from(writing);
+        let vec_ty = if writing { &args[0].ty } else { &expr.ty };
+        let Type::Simd(lane, n) = vec_ty else {
+            return Err(());
+        };
+        if writing {
+            self.eval(state, &args[0])?;
+        }
+        let base = &args[base_position];
+        let (mut place, len) = self.array_place(state, base, writing)?;
+        let backing_before = state.roots[place.root].clone();
+        let mask = if masked {
+            Some(self.eval(state, &args[base_position + 1])?)
+        } else {
+            None
+        };
+        let index_position = base_position + 1 + usize::from(masked);
+        let indices = self.eval(state, &args[index_position])?;
+        if index_position + 1 < args.len() {
+            self.eval(state, &args[index_position + 1])?;
+        }
+        self.live_storage(state, &place, expr.span, None)?;
+        if backing_before != state.roots[place.root] {
+            self.fail(
+                state,
+                "HUE-M003",
+                expr.span,
+                "A later SIMD operand changes the selected backing",
+                false,
+                "the captured slice may have changed".into(),
+                "a live unchanged backing",
+                "Index bounds describe the captured view.",
+                "Evaluate the other operands before selecting this slice.",
+                vec![],
+            );
+            return Err(());
+        }
+        let len = state.narrowed(&len).clone();
+        let base_offset = place
+            .window
+            .take()
+            .map(|w| state.narrowed(&w.start).clone());
+        for i in 0..*n {
+            if matches!(&mask, Some(Value::Array(lanes)) if matches!(lanes.get(i), Some(Value::Bool(Some(false)))))
+            {
+                continue;
+            }
+            let relative = if let Value::Array(lanes) = &indices {
+                match lanes.get(i) {
+                    Some(Value::Int(index)) => state.narrowed(index).clone(),
+                    _ => Number::full(&match Type::USIZE {
+                        Type::Int(int) => int,
+                        _ => unreachable!(),
+                    }),
+                }
+            } else {
+                Number::full(&match Type::USIZE {
+                    Type::Int(int) => int,
+                    _ => unreachable!(),
+                })
+            };
+            let in_bounds = relative.min >= 0 && state.strictly_less(&relative, &len);
+            if proven && !in_bounds {
+                self.fail(state, "HUE-M001", expr.span, "SIMD indexed lane is not proven in bounds", false,
+                    describe_number(&format!("index lane {i}"), &relative), "0 <= index < slice.len()",
+                    "Every selected lane of a proven gather/scatter requires an independent bound.",
+                    "Use checked gather/scatter, or prove each index before constructing the vector.", vec![]);
+                return Err(());
+            }
+            if proven {
+                self.prove("HUE-M001", expr.span);
+            }
+            if !proven && (len.max <= 0 || relative.min >= len.max) {
+                continue;
+            }
+            let relative = if in_bounds {
+                relative
+            } else {
+                Number {
+                    min: relative.min.max(0),
+                    max: relative.max.min(len.max - 1),
+                    symbol: None,
+                }
+            };
+            let index = base_offset
+                .as_ref()
+                .map_or_else(|| relative.clone(), |start| add_offsets(start, &relative));
+            let mut selected = place.clone();
+            selected.selectors.push(Selector::from_number(&index));
+            if writing {
+                let target = Expr {
+                    ty: lane.as_ref().clone(),
+                    span: expr.span,
+                    kind: ExprKind::Index(
+                        Box::new(base.clone()),
+                        Box::new(Expr {
+                            kind: ExprKind::Int(0),
+                            ty: Type::USIZE,
+                            span: expr.span,
+                        }),
+                    ),
+                };
+                self.store_at(
+                    state,
+                    selected,
+                    &target,
+                    unknown(lane).ok_or(())?,
+                    expr.span,
+                    Some(&index),
+                )?;
+            } else {
+                self.take(state, &selected, lane, expr.span)?;
+            }
+        }
+        if writing {
+            Ok(Value::Unit)
+        } else {
+            unknown(&expr.ty).ok_or(())
+        }
+    }
+
+    fn simd_ptrs_from_slice(&mut self,state:&mut State,op:crate::ir::SimdOp,args:&[Expr],expr:&Expr)->Checked<Value>{
+        let Type::Simd(lane,n)=&expr.ty else{return Err(());};
+        let Type::RawPtr{mutable,inner}=lane.as_ref() else{return Err(());};
+        let (mut place,len)=self.array_place(state,&args[0],*mutable)?;
+        let before=state.roots[place.root].clone();
+        let indices=self.eval(state,&args[1])?;
+        let selected=op==crate::ir::SimdOp::PtrsFromSliceSelect;
+        let mask=if selected{Some(self.eval(state,&args[2])?)}else{None};
+        let fallback=if selected{Some(self.eval(state,&args[3])?)}else{None};
+        self.live_storage(state,&place,expr.span,None)?;
+        if before!=state.roots[place.root]{
+            self.fail(state,"HUE-M003",expr.span,"Pointer-vector operands change the captured backing",false,"the backing changed".into(),"live unchanged slice","Indices describe the originally captured view.","Evaluate indices and mask before taking the slice.",vec![]);
+            return Err(());
+        }
+        let len=state.narrowed(&len).clone();
+        let base=place.window.take().map(|w|state.narrowed(&w.start).clone());
+        let mut values=match fallback{Some(Value::Array(values))=>values,_=>vec![Value::RawPointer(None);*n]};
+        for i in 0..*n{
+            let enabled=match &mask{None=>Some(true),Some(Value::Array(lanes))=>match lanes.get(i){Some(Value::Bool(v))=>*v,_=>None},_=>None};
+            if enabled==Some(false){continue;}
+            let index=match &indices{
+                Value::Array(v)=>match v.get(i){Some(Value::Int(index))=>state.narrowed(index).clone(),_=>return Err(())},
+                _=>{let Type::Int(int)=Type::USIZE else{unreachable!()};Number::full(&int)}
+            };
+            if index.min<0 || !state.strictly_less(&index,&len){
+                self.fail(state,"HUE-M001",expr.span,"Pointer-vector index is not proven in bounds",false,describe_number(&format!("lane {i}"),&index),"every potentially enabled index < slice.len()","A raw pointer may never gain verified provenance from an out-of-range index.","Prove each active index or disable that lane.",vec![]);
+                return Err(());
+            }
+            self.prove("HUE-M001",expr.span);
+            let coordinate=base.as_ref().map_or_else(||index.clone(),|b|add_offsets(b,&index));
+            let mut target=place.clone();target.selectors.push(Selector::from_number(&coordinate));
+            self.inspect_place(state,&target,inner,expr.span)?;
+            values[i]=if enabled==Some(true){Value::RawPointer(Some(Pointer{instance:None,place:target,mutable:*mutable,created:expr.span}))}else{Value::RawPointer(None)};
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn simd_pointer_memory(&mut self, state: &mut State, op: crate::ir::SimdOp, args: &[Expr], expr: &Expr) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let writing = matches!(op,SimdOp::ScatterPointers|SimdOp::ScatterPointersSelect);
+        let masked = matches!(op,SimdOp::GatherPointersSelect|SimdOp::ScatterPointersSelect);
+        let source = if writing { Some(self.eval(state,&args[0])?) } else { None };
+        let vector_ty = if writing { &args[0].ty } else { &expr.ty };
+        let Type::Simd(lane,n) = vector_ty else {return Err(());};
+        let base=&args[usize::from(writing)];
+        let contiguous=matches!(&base.ty,Type::RawPtr{inner,..} if matches!(inner.as_ref(),Type::Inline(item,count) if item==lane && count==n));
+        let pointers=self.eval(state,base)?;
+        let mask=if masked {Some(self.eval(state,&args[usize::from(writing)+1])?)}else{None};
+        let fallback=if masked && !writing {Some(self.eval(state,&args[2])?)}else{None};
+        let mut values=match fallback {
+            Some(Value::Array(values))=>values,
+            _=>vec![unknown(lane).ok_or(())?;*n],
+        };
+        for i in 0..*n {
+            let enabled=match &mask {
+                None=>Some(true),
+                Some(Value::Array(lanes))=>match lanes.get(i) {Some(Value::Bool(value))=>*value,_=>None},
+                _=>None,
+            };
+            if enabled==Some(false){continue;}
+            let pointer=match &pointers {
+                Value::RawPointer(Some(pointer)) if contiguous && pointer.place.window.is_none()=>{
+                    let mut pointer=pointer.clone();
+                    pointer.place.selectors.push(Selector::from_number(&Number::exact(i as i128)));
+                    pointer
+                }
+                Value::Array(values)=>match values.get(i){
+                    Some(Value::Pointer(pointer)|Value::RawPointer(Some(pointer)))=>pointer.clone(),
+                    _=>{
+                        self.fail(state,"HUE-M021",expr.span,"SIMD pointer lane lacks verified provenance",false,
+                            format!("potentially enabled lane {i}"),"live typed initialized pointee with required permission",
+                            "A pointer value or non-null address does not establish a valid storage identity.",
+                            "Use tracked references or raw pointers formed from verified places; mask invalid lanes off.",vec![]);
+                        return Err(());
+                    }
+                },
+                _=>{
+                    self.fail(state,"HUE-M021",expr.span,"SIMD pointer lane lacks verified provenance",false,
+                        format!("pointer input has no tracked lane {i}"),"a tracked pointer for every potentially enabled lane",
+                        "An opaque array does not supply independent pointee identities.",
+                        "Use an inline array of tracked pointers or mask all unproved lanes off.",vec![]);
+                    return Err(());
+                }
+            };
+            self.check_pointer_permission(state,&pointer,writing,expr.span)?;
+            self.live_storage(state,&pointer.place,expr.span,Some(pointer.created))?;
+            if writing {
+                // Conditional scatter may not initialize an object on a skipped lane.
+                self.inspect_place(state,&pointer.place,lane,expr.span)?;
+                let value=if enabled==Some(true) {
+                    match &source {Some(Value::Array(lanes))=>lanes.get(i).cloned().ok_or(())?,_=>unknown(lane).ok_or(())?}
+                }else{unknown(lane).ok_or(())?};
+                let target=Expr{ty:lane.as_ref().clone(),span:expr.span,kind:ExprKind::Deref(Box::new(base.clone()))};
+                self.store_at(state,pointer.place,&target,value,expr.span,None)?;
+            }else{
+                let value=self.take(state,&pointer.place,lane,expr.span)?;
+                values[i]=if enabled==Some(true){value}else{unknown(lane).ok_or(())?};
+            }
+            self.prove("HUE-M021",expr.span);
+        }
+        if writing{Ok(Value::Unit)}else{Ok(Value::Array(values))}
+    }
+
+    fn simd_chunk_memory(&mut self, state: &mut State, op: crate::ir::SimdOp, args: &[Expr], expr: &Expr) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let writing = matches!(op, SimdOp::StoreChunkProven | SimdOp::StoreChunkIfPresent);
+        let guarded = matches!(op, SimdOp::LoadChunkOr | SimdOp::StoreChunkIfPresent);
+        let vector_ty = if writing {
+            self.eval(state, &args[0])?;
+            &args[0].ty
+        } else { &expr.ty };
+        let Type::Simd(lane, n) = vector_ty else { return Err(()); };
+        let base = &args[usize::from(writing)];
+        let (mut place, len) = self.array_place(state, base, writing)?;
+        let before = state.roots[place.root].clone();
+        let Value::Int(index) = self.eval(state, &args[usize::from(writing)+1])? else { return Err(()); };
+        let fallback = if op == SimdOp::LoadChunkOr { Some(self.eval(state, &args[2])?) } else { None };
+        self.live_storage(state, &place, expr.span, None)?;
+        if before != state.roots[place.root] {
+            self.fail(state, "HUE-M003", expr.span, "Chunk operand evaluation changes the selected backing", false,
+                "captured slice backing changed".into(), "live unchanged captured view", "Chunk selection uses the original slice.", "Evaluate the index before selecting the slice.", vec![]);
+            return Err(());
+        }
+        let len = state.narrowed(&len).clone();
+        let index = state.narrowed(&index).clone();
+        let divisor = Number::exact(*n as i128);
+        let Type::Int(int) = Type::USIZE else { unreachable!() };
+        let chunks = self.arithmetic(state, BinOp::Div, &len, &divisor, &int, expr.span, None)?;
+        let guaranteed = state.strictly_less(&index, &chunks);
+        if !guarded && !guaranteed {
+            self.fail(state, "HUE-M001", expr.span, "SIMD chunk is not proven in bounds", false,
+                describe_number("chunk", &index), &format!("chunk < slice.len() / {n}"),
+                "Only complete vectors may be transferred; the trailing scalar lanes remain untouched.",
+                "Guard or require the chunk index against the number of complete chunks.", vec![]);
+            return Err(());
+        }
+        if guarded && state.less_or_equal(&chunks, &index) {
+            return if writing { Ok(Value::Unit) } else { fallback.ok_or(()) };
+        }
+        if guaranteed { self.prove("HUE-M001", expr.span); }
+        let max = index.max.min(len.max / *n as i128 - 1);
+        let start = Number { min: index.min * *n as i128, max: max * *n as i128, symbol: None };
+        let offset = place.window.take().map(|w| state.narrowed(&w.start).clone());
+        for i in 0..*n {
+            let relative = add_offsets(&start, &Number::exact(i as i128));
+            let position = offset.as_ref().map_or_else(|| relative.clone(), |o| add_offsets(o, &relative));
+            let mut selected = place.clone();
+            selected.selectors.push(Selector::from_number(&position));
+            if writing {
+                // A conditional store cannot establish initialization on the
+                // branch where no write happens. Require the possibly touched
+                // lanes already live, without recording a runtime read.
+                if guarded && !guaranteed { self.inspect_place(state, &selected, lane, expr.span)?; }
+                let target = Expr { ty: lane.as_ref().clone(), span: expr.span, kind: ExprKind::Index(Box::new(base.clone()), Box::new(Expr { kind: ExprKind::Int(i as u128), ty: Type::USIZE, span: expr.span })) };
+                self.store_at(state, selected, &target, unknown(lane).ok_or(())?, expr.span, Some(&position))?;
+            } else { self.take(state, &selected, lane, expr.span)?; }
+        }
+        if writing { Ok(Value::Unit) } else { unknown(&expr.ty).ok_or(()) }
+    }
+
+    fn simd_slice(
+        &mut self,
+        state: &mut State,
+        op: crate::ir::SimdOp,
+        args: &[Expr],
+        expr: &Expr,
+    ) -> Checked<Value> {
+        use crate::ir::SimdOp;
+        let (base, lane, n, writing) = match (op, args) {
+            (SimdOp::FromSlice | SimdOp::LoadOrDefault, [base])
+            | (SimdOp::LoadOr | SimdOp::LoadSelect | SimdOp::LoadSelectProven, [base, ..]) => {
+                let Type::Simd(lane, n) = &expr.ty else {
+                    return Err(());
+                };
+                (base, lane.as_ref(), *n, false)
+            }
+            (SimdOp::CopyToSlice, [vector, base])
+            | (SimdOp::StoreSelect | SimdOp::StoreSelectProven, [vector, base, _]) => {
+                // Snapshot the source vector before evaluating the destination.
+                self.eval(state, vector)?;
+                let Type::Simd(lane, n) = &vector.ty else {
+                    return Err(());
+                };
+                (base, lane.as_ref(), *n, true)
+            }
+            _ => return Err(()),
+        };
+        let (mut place, len) = self.array_place(state, base, writing)?;
+        let guarded = matches!(
+            op,
+            SimdOp::LoadOrDefault | SimdOp::LoadOr | SimdOp::LoadSelect | SimdOp::StoreSelect
+        );
+        let proven_mask = matches!(op, SimdOp::LoadSelectProven | SimdOp::StoreSelectProven);
+        let mut known_mask = None;
+        if guarded || proven_mask {
+            let start = if writing { 2 } else { 1 };
+            // Snapshot the selected backing as well as its extent. The runtime
+            // has already captured the slice data/length at this point. A later
+            // operand may modify unrelated storage, but cannot silently replace
+            // this backing, shorten its initialized prefix or invalidate it.
+            let backing_before = if start < args.len() {
+                Some(state.roots[place.root].clone())
+            } else {
+                None
+            };
+            for (i, arg) in args[start..].iter().enumerate() {
+                let value = self.eval(state, arg)?;
+                if i == 0
+                    && matches!(
+                        op,
+                        SimdOp::LoadSelect
+                            | SimdOp::StoreSelect
+                            | SimdOp::LoadSelectProven
+                            | SimdOp::StoreSelectProven
+                    )
+                {
+                    known_mask = Some(value);
+                }
+            }
+            self.live_storage(state, &place, expr.span, None)?;
+            if backing_before
+                .as_ref()
+                .is_some_and(|before| before != &state.roots[place.root])
+            {
+                self.fail(
+                    state, "HUE-M003", expr.span,
+                    "A later SIMD operand changes the selected backing",
+                    false, "the captured slice may no longer describe the same initialized storage".into(),
+                    "a live, unchanged backing through all SIMD operand evaluation",
+                    "Checked lane bounds describe the captured view, not a replacement or resized backing.",
+                    "Evaluate the mask and fallback before selecting the slice, or modify unrelated storage.",
+                    vec![],
+                );
+                return Err(());
+            }
+            // The checked operation guards every actual access with the captured
+            // slice extent. Its abstract footprint includes every potentially
+            // enabled, in-range lane, excluding independently known false bits.
+        }
+        let required = Number::exact(n as i128);
+        let len = state.narrowed(&len).clone();
+        if !guarded && !proven_mask && !state.less_or_equal(&required, &len) {
+            let name = expression_name(base, self.locals);
+            self.fail(
+                state,
+                "HUE-M001",
+                expr.span,
+                "SIMD lane range is not proven in bounds",
+                state.strictly_less(&len, &required),
+                describe_number(&format!("{name}.len()"), &len),
+                &format!("{name}.len() >= {n}"),
+                "The full vector payload must fit within the selected live slice.",
+                "Guard the slice length or require the complete lane count from the caller.",
+                vec![],
+            );
+            return Err(());
+        }
+        if !guarded && !proven_mask {
+            self.prove("HUE-M001", expr.span);
+        }
+        let base_offset = place
+            .window
+            .take()
+            .map(|window| state.narrowed(&window.start).clone());
+        for i in 0..n {
+            if guarded && i as i128 >= len.max {
+                break;
+            }
+            if matches!(&known_mask, Some(Value::Array(lanes)) if matches!(lanes.get(i), Some(Value::Bool(Some(false)))))
+            {
+                continue;
+            }
+            let relative = Number::exact(i as i128);
+            if proven_mask {
+                if !state.strictly_less(&relative, &len) {
+                    self.fail(
+                        state,
+                        "HUE-M001",
+                        expr.span,
+                        "Selected SIMD lane is not proven in bounds",
+                        false,
+                        format!("potentially enabled lane {i}"),
+                        "lane < slice.len()",
+                        "Every potentially enabled lane needs an independent bound.",
+                        "Prove the selected lanes fit, or use checked load_select/store_select.",
+                        vec![],
+                    );
+                    return Err(());
+                }
+                self.prove("HUE-M001", expr.span);
+            }
+            let index = base_offset
+                .as_ref()
+                .map_or_else(|| relative.clone(), |start| add_offsets(start, &relative));
+            let mut selected = place.clone();
+            selected.selectors.push(Selector::from_number(&index));
+            if writing {
+                let target = Expr {
+                    ty: lane.clone(),
+                    span: expr.span,
+                    kind: ExprKind::Index(
+                        Box::new(base.clone()),
+                        Box::new(Expr {
+                            kind: ExprKind::Int(i as u128),
+                            ty: Type::USIZE,
+                            span: expr.span,
+                        }),
+                    ),
+                };
+                let value = unknown(lane).ok_or(())?;
+                self.store_at(state, selected, &target, value, expr.span, Some(&index))?;
+            } else {
+                self.take(state, &selected, lane, expr.span)?;
+            }
+        }
+        if writing {
+            Ok(Value::Unit)
+        } else {
+            unknown(&expr.ty).ok_or(())
+        }
+    }
+
     fn subslice(
         &mut self,
         state: &mut State,
@@ -2939,7 +5171,7 @@ impl Checker<'_> {
             unreachable!("subslice has a view type");
         };
         let partial = prefix::view(state, base);
-        let needs_prefix = partial.is_some();
+        let needs_prefix = partial.is_some() || inline_prefix::data(base).is_some();
         let (mut place, len) = match partial {
             Some(view) => view,
             None => self.array_place(state, base, mutable)?,
@@ -2955,14 +5187,14 @@ impl Checker<'_> {
         self.live_storage(state, &place, expr.span, None)?;
         let first = state.narrowed(&first).clone();
         let last = state.narrowed(&last).clone();
-        let len = state.narrowed(&len);
+        let len = state.narrowed(&len).clone();
         let nonnegative = first.min >= 0;
         let ordered = state.less_or_equal(&first, &last);
-        let fits = state.less_or_equal(&last, len);
+        let fits = state.less_or_equal(&last, &len);
         if !nonnegative || !ordered || !fits {
             let definite = first.max < 0
                 || state.strictly_less(&last, &first)
-                || state.strictly_less(len, &last);
+                || state.strictly_less(&len, &last);
             let array = expression_name(base, self.locals);
             let lower = expression_name(start, self.locals);
             let upper = expression_name(end, self.locals);
@@ -2980,7 +5212,7 @@ impl Checker<'_> {
                 else { "Slice range cannot be proven in bounds" },
                 definite,
                 format!("{}; {}; {}", describe_number(&lower, &first),
-                    describe_number(&upper, &last), describe_number(&length, len)),
+                    describe_number(&upper, &last), describe_number(&length, &len)),
                 &[
                     (!nonnegative).then(|| format!("0 <= {lower}")),
                     (!ordered).then(|| format!("{lower} <= {upper}")),
@@ -2999,7 +5231,7 @@ impl Checker<'_> {
             return Err(());
         }
         self.prove("HUE-M001", expr.span);
-        let length = if first.singleton() == Some(0) {
+        let mut length = if first.singleton() == Some(0) {
             last
         } else if first.symbol.is_some() && first.symbol == last.symbol {
             Number::exact(0)
@@ -3010,6 +5242,10 @@ impl Checker<'_> {
                 symbol: None,
             }
         };
+        // The three checked endpoint facts imply 0 <= end - start <=
+        // len. Keep this value relation rather than making every caller
+        // recheck that a view cannot be larger than its backing.
+        length.max = length.max.min(len.max);
         let offset = place.window.take().map_or_else(
             || first.clone(),
             |window| add_offsets(state.narrowed(&window.start), &first),
@@ -3019,6 +5255,11 @@ impl Checker<'_> {
         let Value::Int(length) = length else {
             unreachable!()
         };
+        if let (Some(left),Some(right)) = (&length.symbol,&len.symbol)
+            && left != right
+        {
+            state.add_bounds([Relation {left:left.clone(),right:right.clone(),strict:false}]);
+        }
         place.window = Some(Box::new(SliceWindow {
             start: offset,
             len: length,
@@ -3035,6 +5276,11 @@ impl Checker<'_> {
         let value = self.inspect_place(state, place, ty, span)?;
         self.record_read(state, place, span, None)?;
         if !ty.is_copy() {
+            if native_loan_root(state, &value).is_some()
+                || state.roots[place.root].handle.as_deref().is_some_and(|h|h.loan) {
+                self.unsupported(state, span, "An owned native loan field cannot be moved or destroyed; the lender retains its complete graph.");
+                return Err(());
+            }
             if !place.selectors.is_empty() {
                 self.unsupported(
                     state,
@@ -3061,12 +5307,19 @@ impl Checker<'_> {
                         self.resource_permission(state, span, ResourcePermission::Deallocate, None);
                 }
                 if state.roots[root].may_alias_external {
-                    let _ = self.opaque_write(
-                        state,
-                        span,
-                        "Cleanup releases storage that existed at function entry.",
-                        None,
-                    );
+                    let owner_parameter = state.roots[root].entry_parameter
+                        .and_then(|parameter| self.locals.get(parameter.get() - 1))
+                        .is_some_and(|parameter| parameter.ty.is_opaque_owner_transfer());
+                    if owner_parameter || state.roots[root].owned_parameter.is_some() {
+                        let _ = self.record_write(state, &Place::root(root), span, None);
+                    } else {
+                        let _ = self.opaque_write(
+                            state,
+                            span,
+                            "Cleanup releases storage that existed at function entry.",
+                            None,
+                        );
+                    }
                 }
                 let storage = &mut state.roots[root];
                 let created = storage.created;
@@ -3124,11 +5377,28 @@ impl Checker<'_> {
         state: &mut State,
         place: Place,
         target: &Expr,
-        mut value: Value,
+        value: Value,
         span: Span,
     ) -> Checked<()> {
+        self.store_at(state, place, target, value, span, None)
+    }
+
+    fn store_at(
+        &mut self,
+        state: &mut State,
+        place: Place,
+        target: &Expr,
+        mut value: Value,
+        span: Span,
+        index: Option<&Number>,
+    ) -> Checked<()> {
         self.check_handle_local(state, &value, span)?;
-        self.record_write(state, &place, span, None)?;
+        if !target.ty.is_copy() && state.roots[place.root].handle.as_deref().is_some_and(|h| h.loan) {
+            self.unsupported(state, span, "Replacing an owned field of a native lender requires ownership-preserving mutation support.");
+            return Err(());
+        }
+        self.check_record_transfer(state, &target.ty, &value, span)?;
+        self.record_write_at(state, &place, span, None, index)?;
         state.forget_instances(&place);
         state.track_number(span, &mut value);
         let root = place.root;
@@ -3192,7 +5462,12 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn instruction(&mut self, state: &mut State, instruction: &Instr) -> Checked<()> {
+    fn instruction_inner(
+        &mut self,
+        state: &mut State,
+        instruction: &Instr,
+        pending: &mut Vec<invariants::Pending>,
+    ) -> Checked<()> {
         let span = instruction.span;
         match &instruction.kind {
             InstrKind::Live(id, initial) => {
@@ -3211,7 +5486,44 @@ impl Checker<'_> {
                 value,
                 op,
             } => {
-                let place = self.place(state, target, true)?;
+                if inline_prefix::data(target).is_some() || inline_prefix::in_place(&target.ty) {
+                    self.unsupported(state,span,"Update initialized elements or append one slot. A whole replacement could overwrite storage behind a live prefix view.");
+                    return Err(());
+                }
+                // Capture the evaluated backing index before the RHS. It may
+                // have a different value by the time we commit the write.
+                let (place, coordinate) = if let ExprKind::Index(base, index) = &target.kind {
+                    let (place, index) = self.index_place(state, target, base, index, true)?;
+                    (place, Some(index))
+                } else {
+                    (self.place(state, target, true)?, None)
+                };
+                if target.owner_unbox(*op,value) {
+                    if !matches!(state.roots[place.root].contents,Contents::Uninitialized(_)|Contents::Invalid(..)) {
+                        self.unsupported(state,span,"take_owned requires a vacant local destination.");
+                        return Err(());
+                    }
+                    let ExprKind::Deref(boxed)=&value.kind else {unreachable!()};
+                    let Value::Owned(root)=self.eval(state,boxed)? else {return Err(())};
+                    if !state.roots[root].heap || state.roots[root].handle.is_some() {
+                        self.unsupported(state,span,"take_owned requires the exact live unique boxed allocation.");return Err(());
+                    }
+                    self.live_storage(state,&Place::root(root),span,None)?;
+                    self.record_read(state,&Place::root(root),span,None)?;
+                    let Contents::Live(payload)=std::mem::replace(&mut state.roots[root].contents,Contents::Live(Value::Unit)) else {unreachable!()};
+                    self.drop_value(state,Value::Owned(root),span);
+                    self.store(state,place,target,payload,span)?;
+                    return Ok(());
+                }
+                if target.owner_projection_replace(*op,value) {
+                    if !state.roots[place.root].heap || place.selectors.is_empty()
+                        || place.selectors.iter().any(|selector|selector.exact().is_none())
+                        || state.roots[place.root].handle.as_deref().is_some_and(|h|h.loan) {
+                        self.unsupported(state,span,"Replacing an owner requires the exact live storage of a unique boxed record.");
+                        return Err(());
+                    }
+                    self.inspect_place(state,&place,&target.ty,target.span)?;
+                }
                 // Do not turn this into replacement or an implicit drop. Check
                 // before evaluating the move, including a self-assignment.
                 if target.owner_refill(*op, value) {
@@ -3252,7 +5564,9 @@ impl Checker<'_> {
                         Some((target, value)),
                     )?;
                 }
-                self.store(state, place, target, result, span)?;
+                self.check_length_store(state, &place, target, &result)?;
+                invariants::record_write(pending, &place, target, span);
+                self.store_element(state, place, target, result, span, coordinate.as_ref())?;
             }
             InstrKind::Destroy(expr) => {
                 let ExprKind::Local(_) = expr.kind else {
@@ -3282,6 +5596,11 @@ impl Checker<'_> {
                         Contents::Live(_) | Contents::Uninitialized(_)
                     )
                 {
+                    // A dead local buffer cannot be read through a retained
+                    // view. Release its samples before CFG compaction.
+                    if state.roots[root].track_elements {
+                        state.reads.retain(|read| read.array != root);
+                    }
                     let prior = std::mem::replace(
                         &mut state.roots[root].contents,
                         Contents::Invalid(span, "Binding left its lexical scope here"),
@@ -3304,6 +5623,78 @@ impl Checker<'_> {
                     vec![],
                 );
                 return Err(());
+            }
+            InstrKind::UncheckedRead(id, read, _) => {
+                if self.stage.is_some() {
+                    self.stage_error(
+                        "HUE-C002",
+                        "compile-time evaluation cannot skip bounds verification",
+                        span,
+                    );
+                    return Err(());
+                }
+                self.report.unchecked_bounds.push(span);
+                let Some((base, index, length)) = read.unchecked_array_read() else {
+                    self.unsupported(
+                        state,
+                        span,
+                        "Unchecked reads require fixed integer arrays and a local usize index.",
+                    );
+                    return Err(());
+                };
+                let (place, extent) = self.array_place(state, base, false)?;
+                if state.roots[place.root].initialization != prefix::Initialization::Ordinary
+                    || place.window.is_some()
+                    || extent.singleton() != Some(length as i128)
+                {
+                    self.unsupported(
+                        state,
+                        span,
+                        "Unchecked bounds cannot bypass full array initialization or extent.",
+                    );
+                    return Err(());
+                }
+                // Evaluate the index normally and charge an access to the
+                // whole array. Never insert an inequality, narrow the index,
+                // attach an element identity or infer a value from storage.
+                self.eval(state, index)?;
+                self.record_read(state, &place, read.span, None)?;
+                state.bind(
+                    *id,
+                    span,
+                    Contents::Live(unknown(&read.ty).expect("integer load")),
+                );
+            }
+            InstrKind::Trust(condition, _) => {
+                if self.stage.is_some() {
+                    self.stage_error(
+                        "HUE-C002",
+                        "compile-time evaluation cannot introduce a trust premise",
+                        span,
+                    );
+                    return Err(());
+                }
+                self.report.local_trust.push(span);
+                // Check every operand against the incoming state. A premise
+                // never discharges the safety of evaluating itself.
+                let Value::Bool(known) = self.eval_proof(state, condition)? else {
+                    unreachable!("trust conditions are comparisons")
+                };
+                if known == Some(false) || !self.assume(state, condition, true) {
+                    self.fail(
+                        state,
+                        "HUE-M101",
+                        span,
+                        "Trusted premise contradicts the current path",
+                        true,
+                        "the premise cannot hold on this path".into(),
+                        &expression_name(condition, self.locals),
+                        "The established scalar facts contradict this assumption.",
+                        "Correct the premise or handle the failing case before this statement.",
+                        vec![],
+                    );
+                    return Err(());
+                }
             }
             InstrKind::Assert(condition) | InstrKind::AssertProof(condition) => {
                 let message = if matches!(instruction.kind, InstrKind::AssertProof(_)) {
@@ -3491,15 +5882,29 @@ fn expression_name(expr: &Expr, locals: &[crate::ir::Local]) -> String {
         ExprKind::Int(value) => value.to_string(),
         ExprKind::Bool(value) => value.to_string(),
         ExprKind::None => "None".into(),
+        ExprKind::Local(usize::MAX) => "result".into(),
         ExprKind::Local(id) => locals
             .get(*id)
             .map_or_else(|| "binding".into(), |local| local.name.clone()),
         ExprKind::Static(definition) => definition.name.clone(),
         ExprKind::OldStatic(definition) => format!("old({})", definition.name),
         ExprKind::Old {
+            element: Some(item),
+            fields,
+            ..
+        } => {
+            let mut name = expression_name(item, locals);
+            if let ([field], Type::Record(row)) = (fields.as_slice(), &item.ty) {
+                name.push('.');
+                name.push_str(&row.fields[*field].name);
+            }
+            format!("old({name})")
+        }
+        ExprKind::Old {
             parameter,
             deref,
             fields,
+            ..
         } => ghost::old_name(locals, *parameter, *deref, fields),
         ExprKind::MemoryPredicate(op, operands) => {
             let names: Vec<_> = operands
@@ -3579,14 +5984,22 @@ impl Checker<'_> {
         expr: &Expr,
         comparison: &mut Option<(BinOp, Number, Number)>,
     ) -> Checked<Value> {
+        // Indexed operands have already been evaluated against a particular
+        // backing. A second lookup through peek_value can lose their identity.
+        let indexed = |e: &Expr| {
+            matches!(&e.kind, ExprKind::Index(..))
+                || matches!(&e.kind, ExprKind::Field(base, _) if matches!(base.kind, ExprKind::Index(..)))
+        };
         if self.stage.is_none()
             && let ExprKind::Binary(
-                op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge),
+                op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
                 left,
                 right,
             ) = &expr.kind
             && matches!(left.ty, Type::Int(_))
-            && !expression_has_no_calls(expr)
+            && (indexed(left)
+                || indexed(right)
+                || !matches!(op, BinOp::Eq | BinOp::Ne) && !expression_has_no_calls(expr))
         {
             let Value::Int(left) = self.eval(state, left)? else {
                 unreachable!()
@@ -3601,13 +6014,521 @@ impl Checker<'_> {
         self.eval(state, expr)
     }
 
+    // Keep SIMD-specific temporaries off recursive scalar/CTFE evaluation frames.
+    #[inline(never)]
+    fn eval_simd(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
+        let at = expr.span;
+        match &expr.kind {
+            ExprKind::Simd(op,args) if args.len()==1 && matches!(expr.ty,Type::CFloat(_) | Type::Bool) && matches!(args[0].ty,Type::CFloat(_)) => {
+                use crate::ir::SimdOp::*;
+                let Type::CFloat(width)=args[0].ty else {unreachable!()};
+                let Value::ForeignFloat(raw)=self.eval(state,&args[0])? else {return Err(());};
+                let sign=1u64<<(width-1);
+                let magnitude=if width==32 {0x7fffffffu64} else {0x7fffffffffffffffu64};
+                let exponent=if width==32 {0x7f800000u64} else {0x7ff0000000000000u64};
+                match op {
+                    FloatAbs=>Ok(Value::ForeignFloat(raw.map(|v|v&magnitude))),
+                    // Ordinary runtime proofs still do not infer hardware floating results.
+                    FloatSqrt|FloatFract if self.stage.is_some()=>{
+                        if let Some(bits)=raw.and_then(|r|ctfe::float_sqrt_fract(width,r,*op==FloatSqrt)){Ok(Value::ForeignFloat(Some(bits)))}else{
+                            self.stage_error("HUE-C003","compile-time floating operation requires an exact non-NaN result",expr.span);Err(())
+                        }
+                    }
+                    FloatSqrt|FloatFract=>Ok(Value::ForeignFloat(None)),
+                    FloatTrunc|FloatFloor|FloatCeil|FloatRound|FloatRoundTiesEven=>Ok(Value::ForeignFloat(raw.map(|v|{
+                        if v&magnitude>=exponent{return v;}
+                        if width==32 {
+                            let x=f32::from_bits(v as u32);
+                            let y=match op{FloatTrunc=>x.trunc(),FloatFloor=>x.floor(),FloatCeil=>x.ceil(),FloatRound=>x.round(),_=>x.round_ties_even()};
+                            y.to_bits() as u64
+                        } else {
+                            let x=f64::from_bits(v);
+                            let y=match op{FloatTrunc=>x.trunc(),FloatFloor=>x.floor(),FloatCeil=>x.ceil(),FloatRound=>x.round(),_=>x.round_ties_even()};
+                            y.to_bits()
+                        }
+                    }))),
+                    FloatIsNan=>Ok(Value::Bool(raw.map(|v|v&magnitude>exponent))),
+                    FloatIsFinite=>Ok(Value::Bool(raw.map(|v|v&magnitude<exponent))),
+                    FloatIsInfinite=>Ok(Value::Bool(raw.map(|v|v&magnitude==exponent))),
+                    FloatIsSignPositive=>Ok(Value::Bool(raw.map(|v|v&sign==0))),
+                    FloatIsSignNegative=>Ok(Value::Bool(raw.map(|v|v&sign!=0))),
+                    _=>Err(()),
+                }
+            }
+            ExprKind::Simd(op @ (crate::ir::SimdOp::PtrsFromSlice | crate::ir::SimdOp::PtrsFromSliceSelect),args)=>self.simd_ptrs_from_slice(state,*op,args,expr),
+            ExprKind::Simd(op @ (crate::ir::SimdOp::GatherPointers | crate::ir::SimdOp::GatherPointersSelect | crate::ir::SimdOp::ScatterPointers | crate::ir::SimdOp::ScatterPointersSelect),args)=>self.simd_pointer_memory(state,*op,args,expr),
+            ExprKind::Simd(op @ (crate::ir::SimdOp::LoadChunkProven | crate::ir::SimdOp::StoreChunkProven | crate::ir::SimdOp::LoadChunkOr | crate::ir::SimdOp::StoreChunkIfPresent), args) => self.simd_chunk_memory(state, *op, args, expr),
+            ExprKind::Simd(
+                op @ (crate::ir::SimdOp::FromSlice
+                | crate::ir::SimdOp::CopyToSlice
+                | crate::ir::SimdOp::LoadOr
+                | crate::ir::SimdOp::LoadOrDefault
+                | crate::ir::SimdOp::LoadSelect
+                | crate::ir::SimdOp::StoreSelect
+                | crate::ir::SimdOp::LoadSelectProven
+                | crate::ir::SimdOp::StoreSelectProven),
+                args,
+            ) => self.simd_slice(state, *op, args, expr),
+            ExprKind::Simd(
+                op @ (crate::ir::SimdOp::GatherOr
+                | crate::ir::SimdOp::GatherOrDefault
+                | crate::ir::SimdOp::GatherSelect
+                | crate::ir::SimdOp::GatherProven
+                | crate::ir::SimdOp::Scatter
+                | crate::ir::SimdOp::ScatterSelect
+                | crate::ir::SimdOp::ScatterProven
+                | crate::ir::SimdOp::GatherSelectProven
+                | crate::ir::SimdOp::ScatterSelectProven),
+                args,
+            ) => self.simd_indexed(state, *op, args, expr),
+            ExprKind::Simd(
+                op @ (crate::ir::SimdOp::LaneExtract
+                | crate::ir::SimdOp::LaneExtractOr
+                | crate::ir::SimdOp::LaneReplace
+                | crate::ir::SimdOp::LaneReplaceChecked
+                | crate::ir::SimdOp::LaneSet
+                | crate::ir::SimdOp::LaneSetChecked),
+                args,
+            ) => self.simd_lane(state, *op, args, expr),
+            ExprKind::Simd(
+                op @ (crate::ir::SimdOp::Swizzle
+                | crate::ir::SimdOp::SwizzleOr
+                | crate::ir::SimdOp::Shuffle
+                | crate::ir::SimdOp::ShuffleOr),
+                args,
+            ) => self.simd_permute(state, *op, args, expr),
+            ExprKind::Simd(
+                op @ (crate::ir::SimdOp::RotateLanesLeft
+                | crate::ir::SimdOp::RotateLanesRight
+                | crate::ir::SimdOp::ShiftLanesLeft
+                | crate::ir::SimdOp::ShiftLanesRight),
+                args,
+            ) => self.simd_rotate(state, *op, args, expr),
+            ExprKind::Simd(
+                op @ (crate::ir::SimdOp::ProvenAdd
+                | crate::ir::SimdOp::ProvenSub
+                | crate::ir::SimdOp::ProvenMul
+                | crate::ir::SimdOp::ProvenDiv
+                | crate::ir::SimdOp::ProvenRem
+                | crate::ir::SimdOp::DivOr
+                | crate::ir::SimdOp::RemOr
+                | crate::ir::SimdOp::IntClamp
+                | crate::ir::SimdOp::AddOr
+                | crate::ir::SimdOp::SubOr
+                | crate::ir::SimdOp::MulOr
+                | crate::ir::SimdOp::ClampOr),
+                args,
+            ) => self.simd_proven_arithmetic(state, *op, args, expr),
+            ExprKind::Simd(crate::ir::SimdOp::ByteReshape{encode,order},args)=>self.simd_bytes(state,*encode,*order,args,expr),
+            ExprKind::Simd(
+                op @ (crate::ir::SimdOp::NumericCast
+                | crate::ir::SimdOp::ProvenCast
+                | crate::ir::SimdOp::FloatToIntProven
+                | crate::ir::SimdOp::ToBits
+                | crate::ir::SimdOp::FromBits
+                | crate::ir::SimdOp::MaskCast
+                | crate::ir::SimdOp::MaskToSimd
+                | crate::ir::SimdOp::MaskFromSimd
+                | crate::ir::SimdOp::MaskFromNonzero),
+                args,
+            ) => self.simd_cast(state, *op, args, expr),
+            ExprKind::Simd(op @ (crate::ir::SimdOp::MaskClamp|crate::ir::SimdOp::MaskClampOr),args)=>{
+                use crate::ir::SimdOp;
+                let Type::SimdMask(_,n)=expr.ty else{return Err(());};
+                let mut values=Vec::new();
+                for arg in args { values.push(self.eval(state,arg)?); }
+                // A repeated direct local cannot change between the two reads.
+                if matches!((&args[1].kind,&args[2].kind),(ExprKind::Local(a),ExprKind::Local(b)) if a==b){
+                    if *op==SimdOp::MaskClamp {for _ in 0..n {self.prove("HUE-M007",expr.span);}}
+                    return Ok(values[1].clone());
+                }
+                let at=|j:usize,i:usize|match &values[j]{
+                    Value::Array(lanes)=>match lanes.get(i){Some(Value::Bool(b))=>*b,_=>None},
+                    _=>None
+                };
+                let mut lanes=Vec::new();
+                for i in 0..n {
+                    let (x,lo,hi)=(at(0,i),at(1,i),at(2,i));
+                    let ordered=lo==Some(false)||hi==Some(true);
+                    let invalid=lo==Some(true)&&hi==Some(false);
+                    if *op==SimdOp::MaskClamp {
+                        if !ordered{
+                            self.fail(state,"HUE-M007",expr.span,"SIMD mask clamp bounds are not proven ordered",invalid,format!("lane {i}"),"lower <= upper","Every mask clamp lane must have ordered false/true limits.","Use proven bounds or Mask::clamp_or with an explicit fallback.",vec![]);
+                            return Err(());
+                        }
+                        self.prove("HUE-M007",expr.span);
+                    }
+                    let mut results=[false;2];
+                    for a in [false,true] {for b in [false,true] {for c in [false,true] {
+                        if x.is_some_and(|v|v!=a)||lo.is_some_and(|v|v!=b)||hi.is_some_and(|v|v!=c){continue;}
+                        if b&&!c {
+                            match at(3,i){Some(v)=>results[v as usize]=true,None=>results=[true,true]}
+                        }else{results[((a||b)&&c) as usize]=true;}
+                    }}}
+                    lanes.push(Value::Bool(match results{[true,false]=>Some(false),[false,true]=>Some(true),_=>None}));
+                }
+                Ok(Value::Array(lanes))
+            }
+            ExprKind::Simd(crate::ir::SimdOp::FloatClamp, args) => {
+                let Type::Simd(l, n) = &expr.ty else {
+                    return Err(());
+                };
+                let Type::CFloat(width) = l.as_ref() else {
+                    return Err(());
+                };
+                self.eval(state, &args[0])?;
+                let low = self.eval(state, &args[1])?;
+                let high = self.eval(state, &args[2])?;
+                let value = |v: &Value, i: usize| match v {
+                    Value::Array(lanes) => match lanes.get(i) {
+                        Some(Value::ForeignFloat(Some(bits))) => Some(*bits),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                for i in 0..*n {
+                    let ordered = match (value(&low, i), value(&high, i)) {
+                        (Some(a), Some(b)) => Some(if *width == 32 {
+                            f32::from_bits(a as u32) <= f32::from_bits(b as u32)
+                        } else {
+                            f64::from_bits(a) <= f64::from_bits(b)
+                        }),
+                        _ => None,
+                    };
+                    if ordered != Some(true) {
+                        self.fail(state,"HUE-M007",expr.span,"Floating SIMD clamp bounds are not proven ordered",ordered==Some(false),format!("lane {i}"),"lower <= upper and neither bound NaN","The compiler cannot establish an ordered range for every floating lane.","Use exact known bounds or clamp_or with an explicit fallback.",vec![]);
+                        return Err(());
+                    }
+                    self.prove("HUE-M007", expr.span);
+                }
+                unknown(&expr.ty).ok_or(())
+            }
+            ExprKind::Simd(op, args) if op.is_bit_transform() || op.is_reduce_integer() => {
+                self.simd_bit_reduce(state, *op, args, expr)
+            }
+            ExprKind::Simd(crate::ir::SimdOp::ExtractRange, args) => {
+                let Type::Simd(l, n) = &args[0].ty else {
+                    return Err(());
+                };
+                let Type::Simd(_, m) = &expr.ty else {
+                    return Err(());
+                };
+                let input = self.eval(state, &args[0])?;
+                let Value::Int(start) = self.eval(state, &args[1])? else {
+                    return Err(());
+                };
+                let bound = Number::exact((*n - *m) as i128);
+                let start = state.narrowed(&start).clone();
+                if start.min < 0 || !state.less_or_equal(&start, &bound) {
+                    self.fail(
+                        state,
+                        "HUE-M001",
+                        at,
+                        "SIMD extraction range is not proven in bounds",
+                        start.min > bound.max,
+                        describe_number("first lane", &start),
+                        &format!("first lane <= {}", bound.max),
+                        "The entire output payload must fit inside the input vector.",
+                        "Prove the start is within the allowed range.",
+                        vec![],
+                    );
+                    return Err(());
+                }
+                self.prove("HUE-M001", at);
+                if let (Some(i), Value::Array(lanes)) = (start.singleton(), input) {
+                    Ok(Value::Array(lanes[i as usize..i as usize + *m].to_vec()))
+                } else {
+                    Ok(Value::Array(vec![unknown(l).ok_or(())?; *m]))
+                }
+            }
+            ExprKind::Simd(crate::ir::SimdOp::BorrowArray, args) => {
+                let Type::Ptr { inner: vector, .. } = &args[0].ty else {
+                    return Err(());
+                };
+                let Type::Simd(l, n) = vector.as_ref() else {
+                    return Err(());
+                };
+                let Type::Ptr { mutable, .. } = expr.ty else {
+                    return Err(());
+                };
+                let Value::Pointer(pointer) = self.eval(state, &args[0])? else {
+                    return Err(());
+                };
+                self.simd_borrow(state, pointer, l, *n, mutable, at)
+            }
+            ExprKind::Simd(op, args) => {
+                use crate::ir::SimdOp;
+                let mut values = Vec::new();
+                for arg in args {
+                    values.push(self.eval(state, arg)?);
+                }
+                match (op, values.as_slice()) {
+                    (SimdOp::InterleavePair | SimdOp::DeinterleavePair, [a, b]) => {
+                        let (lane, n) = match &args[0].ty {
+                            Type::Simd(l, n) => (l.as_ref().clone(), *n),
+                            Type::SimdMask(_, n) => (Type::Bool, *n),
+                            _ => return Err(()),
+                        };
+                        let materialize = |v: &Value| -> Checked<Vec<Value>> {
+                            if let Value::Array(lanes) = v {
+                                Ok(lanes.clone())
+                            } else {
+                                Ok(vec![unknown(&lane).ok_or(())?; n])
+                            }
+                        };
+                        let a = materialize(a)?;
+                        let b = materialize(b)?;
+                        let mut halves = Vec::new();
+                        for half in 0..2 {
+                            let mut result = Vec::new();
+                            for i in 0..n {
+                                let index = if *op == SimdOp::InterleavePair {
+                                    half * n + i
+                                } else {
+                                    i * 2 + half
+                                };
+                                let (which, idx) = if *op == SimdOp::InterleavePair {
+                                    (index % 2, index / 2)
+                                } else {
+                                    (index / n, index % n)
+                                };
+                                result.push(if which == 0 {
+                                    a[idx].clone()
+                                } else {
+                                    b[idx].clone()
+                                });
+                            }
+                            halves.push(Value::Array(result));
+                        }
+                        Ok(Value::Array(halves))
+                    }
+                    (SimdOp::LaneCount, [_]) => {
+                        let (Type::Simd(_, n) | Type::SimdMask(_, n)) = args[0].ty else {
+                            return Err(());
+                        };
+                        Ok(Value::Int(Number::exact(n as i128)))
+                    }
+                    (op, [Value::Array(a)]) if op.is_extended_integer() => {
+                        self.simd_integer_facts(state, *op, a, None, &expr.ty)
+                    }
+                    (op, [Value::Array(a), Value::Array(b)]) if op.is_extended_integer() => {
+                        self.simd_integer_facts(state, *op, a, Some(b), &expr.ty)
+                    }
+                    (SimdOp::FromArray | SimdOp::ToArray, [Value::Array(lanes)]) => {
+                        Ok(Value::Array(lanes.clone()))
+                    }
+                    (SimdOp::MaskFromArray | SimdOp::MaskToArray, [Value::Array(lanes)]) => {
+                        Ok(Value::Array(lanes.clone()))
+                    }
+                    (SimdOp::MaskSplat, [value]) => {
+                        let Type::SimdMask(_, n) = expr.ty else {
+                            unreachable!()
+                        };
+                        Ok(Value::Array(vec![value.clone(); n]))
+                    }
+                    (SimdOp::MaskFromBitmask, [Value::Int(bits)]) => {
+                        let Type::SimdMask(_, n) = expr.ty else {
+                            unreachable!()
+                        };
+                        let known = state.narrowed(bits).singleton();
+                        Ok(Value::Array(
+                            (0..n)
+                                .map(|i| Value::Bool(known.map(|bits| bits & (1i128 << i) != 0)))
+                                .collect(),
+                        ))
+                    }
+                    (SimdOp::MaskFirstSet | SimdOp::MaskLastSet, [mask]) => {
+                        let Type::SimdMask(_, n) = args[0].ty else {
+                            return Err(());
+                        };
+                        let lanes = if let Value::Array(lanes) = mask {
+                            lanes.clone()
+                        } else {
+                            vec![Value::Bool(None); n]
+                        };
+                        let indices = if *op == SimdOp::MaskFirstSet {
+                            (0..n).collect::<Vec<_>>()
+                        } else {
+                            (0..n).rev().collect::<Vec<_>>()
+                        };
+                        let mut possible = Vec::new();
+                        let mut guaranteed = false;
+                        for i in indices {
+                            if !matches!(lanes[i], Value::Bool(Some(false))) {
+                                possible.push(i);
+                            }
+                            if matches!(lanes[i], Value::Bool(Some(true))) {
+                                guaranteed = true;
+                                break;
+                            }
+                        }
+                        if possible.is_empty() {
+                            Ok(Value::None)
+                        } else {
+                            let value = Value::Int(Number {
+                                min: *possible.iter().min().unwrap() as i128,
+                                max: *possible.iter().max().unwrap() as i128,
+                                symbol: None,
+                            });
+                            if guaranteed {
+                                Ok(Value::Some(Box::new(value)))
+                            } else {
+                                Ok(Value::Maybe(Some(Box::new(PresentPayload {
+                                    value,
+                                    bounds: vec![],
+                                    absent_bounds: vec![],
+                                    absent_token: None,
+                                }))))
+                            }
+                        }
+                    }
+                    (SimdOp::MaskSelect, [Value::Array(m), Value::Array(a), Value::Array(b)]) => {
+                        let lane = match &expr.ty {
+                            Type::Simd(l, _) => l.as_ref().clone(),
+                            Type::SimdMask(..) => Type::Bool,
+                            _ => return Err(()),
+                        };
+                        Ok(Value::Array(
+                            m.iter()
+                                .zip(a)
+                                .zip(b)
+                                .map(|((m, a), b)| match m {
+                                    Value::Bool(Some(true)) => Ok(a.clone()),
+                                    Value::Bool(Some(false)) => Ok(b.clone()),
+                                    _ => unknown(&lane).ok_or(()),
+                                })
+                                .collect::<Checked<Vec<_>>>()?,
+                        ))
+                    }
+                    (SimdOp::MaskToBitmask, [Value::Array(lanes)]) => {
+                        let mut low = 0i128;
+                        let mut high = 0i128;
+                        for (i, lane) in lanes.iter().enumerate() {
+                            if !matches!(lane, Value::Bool(Some(false))) {
+                                high |= 1i128 << i;
+                            }
+                            if matches!(lane, Value::Bool(Some(true))) {
+                                low |= 1i128 << i;
+                            }
+                        }
+                        Ok(Value::Int(Number {
+                            min: low,
+                            max: high,
+                            symbol: None,
+                        }))
+                    }
+                    (SimdOp::MaskAny | SimdOp::MaskAll, [Value::Array(lanes)]) => {
+                        let all = *op == SimdOp::MaskAll;
+                        let decisive = lanes
+                            .iter()
+                            .any(|v| matches!(v,Value::Bool(Some(value)) if *value != all));
+                        let complete = lanes.iter().all(|v| matches!(v, Value::Bool(Some(_))));
+                        Ok(Value::Bool(if decisive {
+                            Some(!all)
+                        } else if complete {
+                            Some(all)
+                        } else {
+                            None
+                        }))
+                    }
+                    (SimdOp::MaskNot, [Value::Array(lanes)]) => Ok(Value::Array(
+                        lanes
+                            .iter()
+                            .map(|v| {
+                                Value::Bool(if let Value::Bool(b) = v {
+                                    b.map(|b| !b)
+                                } else {
+                                    None
+                                })
+                            })
+                            .collect(),
+                    )),
+                    (
+                        SimdOp::MaskAnd | SimdOp::MaskOr | SimdOp::MaskXor,
+                        [Value::Array(a), Value::Array(b)],
+                    ) => Ok(Value::Array(
+                        a.iter()
+                            .zip(b)
+                            .map(|(a, b)| {
+                                let a = if let Value::Bool(a) = a { *a } else { None };
+                                let b = if let Value::Bool(b) = b { *b } else { None };
+                                let v = match (op, a, b) {
+                                    (SimdOp::MaskAnd, Some(false), _)
+                                    | (SimdOp::MaskAnd, _, Some(false)) => Some(false),
+                                    (SimdOp::MaskOr, Some(true), _)
+                                    | (SimdOp::MaskOr, _, Some(true)) => Some(true),
+                                    (SimdOp::MaskAnd, Some(a), Some(b)) => Some(a && b),
+                                    (SimdOp::MaskOr, Some(a), Some(b)) => Some(a || b),
+                                    (SimdOp::MaskXor, Some(a), Some(b)) => Some(a ^ b),
+                                    _ => None,
+                                };
+                                Value::Bool(v)
+                            })
+                            .collect(),
+                    )),
+                    (SimdOp::Splat, [value]) if matches!(expr.ty, Type::Simd(..)) => {
+                        self.check_handle_local(state,value,at)?;
+                        let Type::Simd(_, n) = expr.ty else {
+                            unreachable!()
+                        };
+                        Ok(Value::Array(vec![value.clone(); n]))
+                    }
+                    (SimdOp::PtrAddr|SimdOp::PtrFromAddrUnproven,[_])=>unknown(&expr.ty).ok_or(()),
+                    (SimdOp::PtrWithAddrUnproven,[_,_])=>unknown(&expr.ty).ok_or(()),
+                    (SimdOp::PtrCast,[Value::Array(values)])=>{
+                        let Type::Simd(src,_)=&args[0].ty else{return Err(());};
+                        let Type::Simd(dst,_)=&expr.ty else{return Err(());};
+                        let (Type::RawPtr{inner:src,..},Type::RawPtr{inner:dst,mutable})=(src.as_ref(),dst.as_ref()) else{return Err(());};
+                        if src!=dst{return unknown(&expr.ty).ok_or(());}
+                        Ok(Value::Array(values.iter().map(|value|match value{
+                            Value::RawPointer(Some(pointer))=>{let mut pointer=pointer.clone();pointer.mutable &= *mutable;Value::RawPointer(Some(pointer))},
+                            _=>Value::RawPointer(None)
+                        }).collect()))
+                    }
+                    (SimdOp::PtrWrappingOffset{..},[Value::Array(pointers),Value::Array(offsets)])=>{
+                        Ok(Value::Array(pointers.iter().zip(offsets).map(|(p,o)|{
+                            if matches!(o,Value::Int(n) if state.narrowed(n).singleton()==Some(0)){p.clone()}else{Value::RawPointer(None)}
+                        }).collect()))
+                    }
+                    (SimdOp::PtrIsNull,[Value::Array(lanes)])=>Ok(Value::Array(lanes.iter().map(|v|Value::Bool(if matches!(v,Value::RawPointer(Some(_))){Some(false)}else{None})).collect())),
+                    (SimdOp::Compare(op), [Value::Array(a), Value::Array(b)]) => Ok(Value::Array(
+                        a.iter()
+                            .zip(b)
+                            .map(|(a, b)| {
+                                let known = if let (Value::Int(a), Value::Int(b)) = (a, b) {
+                                    compare_numbers(
+                                        state,
+                                        *op,
+                                        state.narrowed(a),
+                                        state.narrowed(b),
+                                    )
+                                    .flatten()
+                                } else {
+                                    None
+                                };
+                                Value::Bool(known)
+                            })
+                            .collect(),
+                    )),
+                    _ => unknown(&expr.ty).ok_or(()),
+                }
+            }
+            _ => unreachable!("SIMD evaluator receives SIMD expressions"),
+        }
+    }
     fn eval(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
         let at = expr.span;
+        if inline_prefix::in_place(&expr.ty) || inline_prefix::data(expr).is_some() {
+            self.unsupported(state, at, "The uninitialized tail of an inline buffer cannot be copied. Borrow the record or use a proven prefix view.");
+            return Err(());
+        }
         if self.stage.is_some() {
             self.check_staged_expression(state, expr)?;
         }
         match &expr.kind {
-            ExprKind::Int(_) if matches!(expr.ty, Type::CFloat(_)) => Ok(Value::ForeignFloat),
+            ExprKind::Int(bits) if matches!(expr.ty, Type::CFloat(_)) => {
+                Ok(Value::ForeignFloat(Some(*bits as u64)))
+            }
             ExprKind::Int(value) => {
                 let Type::Int(int) = &expr.ty else {
                     unreachable!()
@@ -3684,8 +6605,11 @@ impl Checker<'_> {
                 parameter,
                 deref,
                 fields,
+                element,
             } => {
-                if let Some(value) = ghost::peek_old(state, *parameter, *deref, fields) {
+                if let Some(value) =
+                    ghost::peek_old(state, *parameter, *deref, fields, element.as_deref())
+                {
                     return Ok(state.with_range(value.clone()));
                 }
                 self.unsupported(
@@ -3699,7 +6623,33 @@ impl Checker<'_> {
                 self.memory_predicate(state, *op, operands, at)
             }
             ExprKind::Slots(op, args) => self.slots(state, *op, args, at),
+            ExprKind::Simd(..) => self.eval_simd(state, expr),
             ExprKind::HashMap(op, args) => self.hash_map(state, *op, args, at),
+            ExprKind::FillArray(count,initializer) => {
+                self.require_allocation_effect(state,at,"Filling owned storage may allocate",None)?;
+                let Value::Int(length)=self.eval(state,count)? else {unreachable!("usize count checked")};
+                let _=self.eval(state,initializer)?;
+                let length=state.narrowed(&length).clone();
+                self.new_copy_array(state,&expr.ty,length,at)
+            }
+            ExprKind::CopySlice(source) => {
+                self.require_allocation_effect(state, at, "Copying into owned storage may allocate", None)?;
+                let Value::Pointer(pointer) = self.eval(state, source)? else {
+                    unreachable!("slice checked by sema")
+                };
+                let place = pointer.place;
+                if state.roots[place.root].initialization == prefix::Initialization::Output {
+                    self.unsupported(state, at, "Cannot copy from an uninitialized output view");
+                    return Err(());
+                }
+                self.live_storage(state, &place, at, Some(pointer.created))?;
+                self.record_read(state, &place, at, None)?;
+                let Some(length) = place.array_len(state) else {
+                    self.unsupported(state, at, "Copy needs an initialized slice with a known extent");
+                    return Err(());
+                };
+                self.new_copy_array(state,&expr.ty,length,at)
+            }
             ExprKind::OwnedString(op, args) => self.owned_string(state, *op, args, at),
             ExprKind::Shared(op, operand) => self.shared(state, *op, operand, at),
             ExprKind::InlineC(block) => {
@@ -3734,8 +6684,9 @@ impl Checker<'_> {
             }
             ExprKind::RawInit { pointer, value } => {
                 let pointer = self.pointer_value(state, pointer, at, true)?;
-                let value = self.eval(state, value)?;
-                self.initialize_place(state, &pointer, value, at, None)?;
+                let initial = self.eval(state, value)?;
+                self.check_record_transfer(state, &value.ty, &initial, at)?;
+                self.initialize_place(state, &pointer, initial, at, None)?;
                 Ok(Value::Unit)
             }
             ExprKind::RawIsNull(value) => match self.eval(state, value)? {
@@ -3752,10 +6703,16 @@ impl Checker<'_> {
             },
             ExprKind::Subslice { base, start, end } => self.subslice(state, expr, base, start, end),
             ExprKind::Index(base, index)
-                if matches!(expr.ty, Type::Int(_) | Type::Bool | Type::Unit) =>
+                if matches!(
+                    expr.ty,
+                    Type::Int(_) | Type::Bool | Type::Unit | Type::TypeParam(_)
+                ) || matches!(&expr.ty, Type::Record(_) if expr.ty.is_copy()) =>
             {
                 let (place, index) = self.index_place(state, expr, base, index, false)?;
                 let mut value = self.take(state, &place, &expr.ty, at)?;
+                if let Some(key) = element_copies::key(state, &place, &index) {
+                    return Ok(state.sample_element(place.root, key, value, at));
+                }
                 if let Value::Int(number) = &mut value
                     && place.selectors.len() == 1
                     && matches!(&state.roots[place.root].contents, Contents::Live(Value::AbstractArray(Number { symbol: Some(Symbol::Length(root)), .. })) if *root == place.root)
@@ -3763,8 +6720,12 @@ impl Checker<'_> {
                 {
                     let key = index
                         .singleton()
-                        .map(ReadIndex::Exact)
-                        .or_else(|| index.symbol.map(ReadIndex::Symbol));
+                        .map(ReadPosition::Exact)
+                        .or_else(|| index.symbol.map(ReadPosition::Symbol))
+                        .map(|position| ReadIndex {
+                            column: None,
+                            position,
+                        });
                     if let Some(key) = key {
                         let sample = state
                             .reads
@@ -3778,6 +6739,7 @@ impl Checker<'_> {
                                 array: place.root,
                                 index: key,
                                 value: id,
+                                pending_outcome: None,
                             });
                             id
                         };
@@ -3803,9 +6765,42 @@ impl Checker<'_> {
                     self.take(state, &place, &expr.ty, at)
                 }
             }
+            ExprKind::Field(row, field)
+                if matches!(row.kind, ExprKind::Index(..)) && lookup::key_type(&row.ty) =>
+            {
+                let ExprKind::Index(base, index) = &row.kind else {
+                    unreachable!()
+                };
+                let (place, coordinate) = self.index_place(state, row, base, index, false)?;
+                let mut selected = place.clone();
+                selected.selectors.push(Selector::at(*field));
+                // Keep the actual field's read permission and footprint. A
+                // sample never substitutes for checking the current access.
+                let observed = self.take(state, &selected, &expr.ty, at)?;
+                let Some(key) = element_copies::key(state, &place, &coordinate) else {
+                    return Ok(observed);
+                };
+                let record = self.inspect_place(state, &place, &row.ty, at)?;
+                let Value::Record(fields) = state.sample_element(place.root, key, record, at)
+                else {
+                    unreachable!("sampled integer record")
+                };
+                Ok(state.with_range(fields.into_iter().nth(*field).expect("valid key field")))
+            }
             ExprKind::Field(base, field) if matches!(&base.ty, Type::Record(record) if record.enum_payloads.is_some() || builtin_option_variant_record(record) || record.enum_variant.is_some() && record.fields[0].name == "<discriminant>") =>
             {
-                let Value::Record(values) = self.eval(state, base)? else {
+                // Inspect the discriminant of a stored owning enum without
+                // consuming its active payload. Variant extraction still
+                // requires an explicit ownership transfer.
+                let value = if *field == 0 && base.ty.needs_drop() {
+                    let place = self.place(state, base, false)?;
+                    let value=self.inspect_place(state,&place,&base.ty,at)?;
+                    self.record_read(state,&place,at,None)?;
+                    value
+                } else {
+                    self.eval(state,base)?
+                };
+                let Value::Record(values) = value else {
                     unreachable!("enum has record storage")
                 };
                 let Type::Record(record) = &base.ty else {
@@ -3823,8 +6818,36 @@ impl Checker<'_> {
                         unreachable!("enum tag is numeric")
                     };
                     self.require_variant(state, discriminant, tag, &expr.ty, at)?;
+                    if base.ty.needs_drop() {
+                        // A boundary sum carries hypothetical roots for every
+                        // potential owning payload. Consuming a proven variant
+                        // removes inactive identities, which never owned real
+                        // storage along this path. This is not a free effect.
+                        for index in record.enum_payloads.as_ref().unwrap().iter().flatten() {
+                            if index == field { continue; }
+                            let mut absent = Vec::new();
+                            if !owned_roots(state, &values[*index], &mut absent) {
+                                self.unsupported(state, at, "Inactive enum payload carries invalid ownership");
+                                return Err(());
+                            }
+                            for root in absent {
+                                state.roots[root].contents = Contents::Invalid(at, "Enum variant was not active");
+                            }
+                        }
+                    }
                 }
                 Ok(state.with_range(values.into_iter().nth(*field).expect("valid enum field")))
+            }
+            ExprKind::Field(base, field) if expr.ty.needs_drop()
+                && matches!(base.kind, ExprKind::Local(_))
+                && matches!(&base.ty, Type::Record(record) if record.enum_payloads.is_none()
+                    && record.fields[*field].ty.needs_drop()
+                    && record.fields.iter().enumerate().all(|(i,f)| i==*field || f.ty.is_copy() && unknown(&f.ty).is_some())) => {
+                // The sole owning field can consume the whole product. All
+                // remaining fields are Copy, so there is no other release
+                // obligation to abandon. Existing aliases to the parent end.
+                let Value::Record(fields) = self.eval(state, base)? else { unreachable!() };
+                Ok(fields.into_iter().nth(*field).expect("valid owning field"))
             }
             ExprKind::Local(_)
             | ExprKind::Deref(_)
@@ -3875,7 +6898,9 @@ impl Checker<'_> {
                     };
                     self.require_variant(state, &discriminant, 0, &expr.ty, at)?;
                 }
-                Ok(Value::Record(values))
+                let constructed = Value::Record(values);
+                self.check_record_transfer(state, &expr.ty, &constructed, at)?;
+                Ok(constructed)
             }
             ExprKind::Array(elements) | ExprKind::HeapArray(elements) => {
                 let elements = elements
@@ -3903,17 +6928,27 @@ impl Checker<'_> {
                         state,
                         at,
                         false,
-                        crate::layout::value(&inner.ty).is_some_and(|layout| {
+                        !inner.ty.needs_drop() && crate::layout::value(&inner.ty).is_some_and(|layout| {
                             layout.size <= crate::ir::CUSTOM_SLOT_BYTES && layout.align <= 16
                         }),
                     )? {
                         return Err(());
                     }
-                    return Ok(if matches!(self.allocation_policy(), HeapPolicy::Refuse) {
-                        Value::None
-                    } else {
-                        maybe_owner(state.heap(at, value))
-                    });
+                    if matches!(self.allocation_policy(), HeapPolicy::Refuse) {
+                        if inner.ty.needs_drop() {
+                            self.drop_value(state, value, at);
+                        }
+                        return Ok(Value::None);
+                    }
+                    // The initialized input has moved into the allocation operation.
+                    // If outer allocation fails, the backends destroy the input.
+                    // Check/report that failure effect without invalidating the
+                    // successful branch's nested allocations.
+                    if inner.ty.needs_drop() {
+                        let mut failure = state.clone();
+                        self.drop_value(&mut failure, value.clone(), at);
+                    }
+                    return Ok(maybe_owner(state.heap(at, value)));
                 }
                 self.check_handle_local(state, &value, inner.span)?;
                 if matches!(&expr.ty, Type::Owner(inner) if matches!(inner.as_ref(), Type::Str | Type::CStr))
@@ -3934,6 +6969,21 @@ impl Checker<'_> {
                 raw,
                 place,
             } => {
+                if inline_prefix::data(place).is_some()
+                    || *raw && inline_prefix::in_place(&place.ty)
+                {
+                    self.unsupported(
+                        state,
+                        at,
+                        "Use a typed buffer reference or a slice of its initialized prefix.",
+                    );
+                    return Err(());
+                }
+                if (*mutable || *raw) && invariants::protected_projection(place) {
+                    self.unsupported(state, at,
+                        "An address of an invariant field could bypass restoration. Borrow the whole record and update its fields directly.");
+                    return Err(());
+                }
                 let place_ty = &place.ty;
                 // A reborrow of the same target cannot renew a stale reference.
                 let reborrow = match &place.kind {
@@ -3949,6 +6999,10 @@ impl Checker<'_> {
                     _ => None,
                 };
                 let mut place = self.place(state, place, *mutable)?;
+                if place.variant_guard().is_some() && (*raw || *mutable) {
+                    self.unsupported(state, at, "An active-variant projection supports shared typed references only.");
+                    return Err(());
+                }
                 if !raw
                     && !mutable
                     && matches!(place_ty, Type::Owner(inner) if matches!(inner.as_ref(), Type::Str | Type::CStr))
@@ -3965,7 +7019,15 @@ impl Checker<'_> {
                     && matches!(state.roots[place.root].contents, Contents::Uninitialized(_));
                 if !uninitialized_local {
                     let value = self.live_storage(state, &place, at, None)?;
-                    self.check_handle_local(state, value, at)?;
+                    // A shared projection remains tied to the same scoped lender.
+                    // The pointer's provenance is checked on subsequent use,
+                    // calls, and returns. No raw or mutable projection escapes.
+                    let local_loan_projection = !*raw && !*mutable &&
+                        state.roots[place.root].handle.as_deref().is_some_and(|h|
+                            h.loan && h.status == HandleStatus::Live);
+                    if !local_loan_projection {
+                        self.check_handle_local(state, value, at)?;
+                    }
                     self.prove("HUE-M003", at);
                 }
                 let pointer = Pointer {
@@ -3986,8 +7048,15 @@ impl Checker<'_> {
                 })
             }
             ExprKind::Neg(inner) => {
-                if matches!(expr.ty, Type::CFloat(_)) {
-                    return self.eval(state, inner);
+                if let Type::CFloat(width) = expr.ty {
+                    let value = self.eval(state, inner)?;
+                    return Ok(Value::ForeignFloat(
+                        if let Value::ForeignFloat(bits) = value {
+                            bits.map(|x| x ^ (1u64 << (width - 1)))
+                        } else {
+                            None
+                        },
+                    ));
                 }
                 if let ExprKind::Int(value) = inner.kind
                     && let Type::Int(int) = &expr.ty
@@ -4052,8 +7121,11 @@ impl Checker<'_> {
                 Err(())
             }
             ExprKind::IntCast(inner) => {
-                let Value::Int(number) = self.eval(state, inner)? else {
-                    unreachable!("verified integer conversion operand")
+                let number = match self.eval(state, inner)? {
+                    Value::Int(number) => number,
+                    Value::Char(Some(ch)) => Number::exact(ch as u32 as i128),
+                    Value::Char(None) => Number {min:0,max:0x10ffff,symbol:None},
+                    _ => unreachable!("verified integer conversion operand"),
                 };
                 let Type::Int(int) = &expr.ty else {
                     unreachable!("verified integer conversion result")
@@ -4085,6 +7157,11 @@ impl Checker<'_> {
                 Ok(Value::Bool(value.map(|value| !value)))
             }
             ExprKind::Binary(op, left, right) => {
+                if matches!(expr.ty, Type::Simd(..)) {
+                    self.eval(state, left)?;
+                    self.eval(state, right)?;
+                    return Ok(Value::OpaqueCopy(None));
+                }
                 if let Some(option) = owning_option_tag_test(*op, left, right) {
                     let present = self.option_presence(state, option)?;
                     return Ok(Value::Bool(
@@ -4103,7 +7180,7 @@ impl Checker<'_> {
                         }
                         let mut conditional = state.clone();
                         conditional.feasible = false;
-                        if is_read_only(left) && !self.assume(&mut conditional, left, needed) {
+                        if is_read_only(left) && (!self.track_statics || !expression_may_write_statics(left,self.signatures)) && !self.assume(&mut conditional, left, needed) {
                             return Ok(Value::Bool(Some(!needed)));
                         }
                         let Value::Bool(value) = self.eval(&mut conditional, right)? else {
@@ -4113,6 +7190,9 @@ impl Checker<'_> {
                             self.unsupported(state, at, "The lazy Boolean operand changes state on only one control-flow edge.");
                             return Err(());
                         }
+                        // The lazy RHS executed only in the conditional state.
+                        // An allocation-free call may still write a mutable static.
+                        if self.track_statics {forget_conditional_static_writes(state, right, self.signatures, at);}
                         Ok(Value::Bool(value.filter(|value| *value != needed)))
                     }
                     (BinOp::Coalesce, Value::Some(value)) => Ok(*value),
@@ -4125,25 +7205,66 @@ impl Checker<'_> {
                             self.unsupported(state, at, "An unresolved optional fallback must preserve ownership and storage.");
                             return Err(());
                         }
+                        // For a tracked optional, validate the present and
+                        // fallback records independently. Keep only the
+                        // nominal invariant on the fresh joined value.
+                        let join_record = matches!(left.kind, ExprKind::Local(_))
+                            && matches!(&expr.ty, Type::Record(r) if invariants::carries(r));
                         let mut conditional = state.clone();
                         conditional.feasible = false;
                         if self.assume_absence(&mut conditional, left, true) {
-                            self.eval(&mut conditional, right)?;
+                            let fallback = self.eval(&mut conditional, right)?;
+                            if self.track_statics {forget_conditional_static_writes(state, right, self.signatures, at);}
+                            if join_record {
+                                self.check_record_transfer(
+                                    &conditional,
+                                    &expr.ty,
+                                    &fallback,
+                                    right.span,
+                                )?;
+                            }
                         }
-                        unknown(&expr.ty).ok_or_else(|| {
+                        let mut joined = unknown(&expr.ty).ok_or_else(|| {
                             self.unsupported(
                                 state,
                                 at,
                                 "The optional payload has no common abstract value.",
                             );
-                        })
+                        })?;
+                        if join_record {
+                            let mut present = state.clone();
+                            if self.assume_absence(&mut present, left, false)
+                                && let Some(Value::Some(payload)) = peek_value(&present, left)
+                            {
+                                self.check_record_transfer(&present, &expr.ty, payload, left.span)?;
+                                invariants::result(state, &expr.ty, &mut joined, at);
+                            }
+                        }
+                        Ok(joined)
                     }
                     (op, left_value) => {
                         let right_value = self.eval(state, right)?;
+                        if matches!(op, BinOp::Eq | BinOp::Ne) && left.ty == Type::String {
+                            // Evaluate both operands before checking the live backing:
+                            // the right operand could invalidate the left view.
+                            let a=self.check_string(state,&left_value,left.span)?.place.clone();
+                            let b=self.check_string(state,&right_value,right.span)?.place.clone();
+                            self.record_read(state,&a,at,None)?;
+                            self.record_read(state,&b,at,None)?;
+                            let equal=text::known_bytes(state,&a).zip(text::known_bytes(state,&b)).map(|(a,b)|a==b);
+                            self.prove("HUE-M003",at);
+                            return Ok(Value::Bool(equal.map(|equal|equal==(*op==BinOp::Eq))));
+                        }
                         if matches!(op, BinOp::Eq | BinOp::Ne) && matches!(left.ty, Type::Record(_))
                         {
                             let equal = equal_product(state, &left.ty, &left_value, &right_value);
                             return Ok(Value::Bool(equal.map(|equal| equal == (*op == BinOp::Eq))));
+                        }
+                        if self.stage.is_none() && !self.proving_assertion
+                            && let (Value::Int(l), Value::Int(r), Type::Int(int)) = (&left_value, &right_value, &expr.ty)
+                            && let Some(observer) = &mut self.range_observer
+                        {
+                            observer.observe(at, *op, *int, l, r);
                         }
                         self.binary(
                             state,
@@ -4215,6 +7336,9 @@ impl Checker<'_> {
                     return Ok(Value::Int(Number::exact(n as i128)));
                 }
                 let (_, len) = self.array_place(state, array, false)?;
+                if let Some(p) = inline_prefix::data(array) {
+                    return Ok(Value::Int(Number::exact(p.capacity as i128)));
+                }
                 Ok(Value::Int(len))
             }
             ExprKind::Inner(option) => {
@@ -4286,7 +7410,7 @@ impl Checker<'_> {
             }
             ExprKind::Call(id, args, allocation, types) => {
                 if self.stage.is_some() {
-                    self.call_staged(state, *id, args, at)
+                    self.call_staged(state, *id, args, types, at)
                 } else {
                     self.call(state, *id, args, *allocation, types, at)
                 }
@@ -4298,6 +7422,9 @@ impl Checker<'_> {
                 fallible,
             } => self.data_push(state, array, item, *fallible, at),
             ExprKind::DataPop(array) => self.data_pop(state, array, at),
+            ExprKind::DataClear(array) => self.data_clear(state, array, at),
+            ExprKind::DataTruncate(array,length)=>self.data_truncate(state,array,length,at),
+            ExprKind::DataRemove(array,index)=>self.data_remove(state,array,index,at),
             ExprKind::DataCapacity(array) => self.data_capacity(state, array),
             ExprKind::PushWithinCapacity(..) => {
                 unreachable!("spare capacity is lowered after verification")
@@ -4328,6 +7455,11 @@ impl Checker<'_> {
                     unreachable!()
                 };
                 pointer.mutable = pointer.mutable && *mutable;
+                if let Type::Ptr { inner: vector, .. } = &inner.ty
+                    && let Type::Simd(l, n) = vector.as_ref()
+                {
+                    return self.simd_borrow(state, pointer, l, *n, *mutable, at);
+                }
                 if pointer.place.window.is_some() {
                     self.live_storage(state, &pointer.place, at, Some(pointer.created))?;
                     return Ok(Value::Pointer(pointer));
@@ -4410,10 +7542,20 @@ impl Checker<'_> {
         span: Span,
         operands: Option<(&Expr, &Expr)>,
     ) -> Checked<Value> {
-        if matches!((&left, &right), (Value::ForeignFloat, Value::ForeignFloat)) {
+        if matches!(
+            (&left, &right),
+            (Value::ForeignFloat(_), Value::ForeignFloat(_))
+        ) {
+            if self.stage.is_some(){
+                let width=match operands.map(|(lhs,_)|&lhs.ty).unwrap_or(ty){Type::CFloat(w)=>Some(*w),_=>None};
+                if let (Some(width),Value::ForeignFloat(Some(a)),Value::ForeignFloat(Some(b)))=(width,&left,&right)
+                    && let Some(value)=ctfe::float_binary(op,width,*a,*b){return Ok(value);}
+                self.stage_error("HUE-C003","compile-time floating operation requires exact operands and a non-NaN arithmetic result",span);
+                return Err(());
+            }
             return Ok(
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
-                    Value::ForeignFloat
+                    Value::ForeignFloat(None)
                 } else {
                     Value::Bool(None)
                 },
@@ -4537,6 +7679,12 @@ impl Checker<'_> {
                 max,
                 symbol: None,
             };
+            // Stable constant-divisor counts support relational chunk proofs.
+            if op == BinOp::Div && !int.signed
+                && (right.singleton().is_some() && left.symbol.is_some()
+                    || left.singleton().is_some() && right.symbol.is_some()) {
+                state.arithmetic_terms.get_or_insert_with(Vec::new);
+            }
             let key = if state.arithmetic_terms.is_some() || op == BinOp::Sub && !int.signed {
                 ArithmeticKey::from_numbers(op, *int, left, right)
             } else {
@@ -4557,6 +7705,9 @@ impl Checker<'_> {
             }
             // Even a reused identity can gain order facts on this path.
             let ordered_operand = match op {
+                // For unsigned division by positive b, a % b < b.
+                BinOp::Rem if !int.signed && right.min > 0 => right
+                    .symbol.as_ref().map(|symbol| (symbol, true, true)),
                 BinOp::Sub if right.min >= 0 => left
                     .symbol
                     .as_ref()
@@ -4585,6 +7736,50 @@ impl Checker<'_> {
                     right,
                     strict,
                 }]);
+            }
+            // Dual rule for a checked integer predecessor, x < n implies
+            // x <= n - 1. Preserve only bounds on the exact old operand.
+            if op == BinOp::Sub
+                && right.singleton() == Some(1)
+                && let (Some(bound), Some(previous)) = (&left.symbol, &result.symbol)
+            {
+                let prior: Vec<_> = state
+                    .upper_bounds
+                    .iter()
+                    .filter(|edge| edge.strict && &edge.right == bound && &edge.left != previous)
+                    .map(|edge| Relation {
+                        left: edge.left.clone(),
+                        right: previous.clone(),
+                        strict: false,
+                    })
+                    .collect();
+                state.add_bounds(prior);
+            }
+            // For integers, x < bound implies x + 1 <= bound. Relate
+            // evaluated values only, after ruling out wrapping arithmetic.
+            if op == BinOp::Add
+                && let Some(next) = &result.symbol
+            {
+                let operand = if right.singleton() == Some(1) {
+                    left.symbol.as_ref()
+                } else if left.singleton() == Some(1) {
+                    right.symbol.as_ref()
+                } else {
+                    None
+                };
+                if let Some(operand) = operand {
+                    let successors: Vec<_> = state
+                        .upper_bounds
+                        .iter()
+                        .filter(|edge| edge.strict && &edge.left == operand)
+                        .map(|edge| Relation {
+                            left: next.clone(),
+                            right: edge.right.clone(),
+                            strict: false,
+                        })
+                        .collect();
+                    state.add_bounds(successors);
+                }
             }
             if !reused && let Some(key) = key {
                 state.record_new_term(key, &mut result, span);
@@ -4704,7 +7899,14 @@ impl Checker<'_> {
                     }
                     related.extend(observations);
                     required = expression_name(condition, self.locals);
-                    "Keep a live pointer derived from typed storage, establish the element bounds, and check the required initialization or write permission. For disjointness, use distinct backing storage or provably separate ranges."
+                    if matches!(
+                        condition.kind,
+                        ExprKind::MemoryPredicate(MemoryPredicate::CopiedFrom, _)
+                    ) {
+                        "Save the selected entry value before an overlapping write. Check the return and the source and destination indices."
+                    } else {
+                        "Keep a live pointer derived from typed storage, establish the element bounds, and check the required initialization or write permission. For disjointness, use distinct backing storage or provably separate ranges."
+                    }
                 } else if known == Some(false) {
                     "Correct the computation that falsifies the predicate. If the predicate expresses the wrong property, correct it and recheck dependent code."
                 } else {
@@ -4798,6 +8000,14 @@ fn int_bits_range(
     int: &Int,
 ) -> Option<(i128, i128)> {
     use crate::ir::IntBitsOp::*;
+    if op.is_wrapping() {
+        if int.signed {return None;}
+        if let (Some(a), Some(b)) = (left.singleton(), right.singleton()) {
+            let value = op.wrapped(a,b,int.bits)?;
+            return Some((value,value));
+        }
+        return Some(int.limits());
+    }
     let range = match op {
         Shl | Shr if right.max >= i128::from(int.bits) => return None,
         Shl => (left.min << right.min, left.max << right.max),
@@ -4816,6 +8026,7 @@ fn int_bits_range(
             let bits = i128::BITS - left.max.max(right.max).leading_zeros();
             (0, (1_i128 << bits) - 1)
         }
+        WrapAdd | WrapSub | WrapMul => unreachable!("handled wrapping"),
     };
     Some(range)
 }
@@ -4894,6 +8105,7 @@ fn compare_numbers(
             } else if state.strictly_less(left, right)
                 || state.strictly_less(right, left)
                 || state.variant_facts.disjoint(left, right)
+                || state.known_distinct(left, right)
             {
                 Some(false)
             } else if state.less_or_equal(left, right) && state.less_or_equal(right, left) {
@@ -4930,7 +8142,7 @@ fn owning_option_tag_test<'a>(op: BinOp, left: &'a Expr, right: &'a Expr) -> Opt
     (matches!(option.ty, Type::Option(_)) && !option.ty.is_copy()).then_some(option)
 }
 
-fn is_read_only(expr: &Expr) -> bool {
+pub(crate) fn is_read_only(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Int(_)
         | ExprKind::Bool(_)
@@ -4976,10 +8188,29 @@ fn is_read_only(expr: &Expr) -> bool {
             | crate::ir::HashMapOp::ContainsKey,
             args,
         ) => is_read_only_place(&args[0]) && args[1..].iter().all(is_read_only),
-        ExprKind::Array(items) | ExprKind::MemoryPredicate(_, items) => {
+        ExprKind::Simd(
+            crate::ir::SimdOp::CopyToSlice
+            | crate::ir::SimdOp::StoreChunkProven
+            | crate::ir::SimdOp::StoreChunkIfPresent
+            | crate::ir::SimdOp::ScatterPointers
+            | crate::ir::SimdOp::ScatterPointersSelect
+            | crate::ir::SimdOp::StoreSelect
+            | crate::ir::SimdOp::StoreSelectProven
+            | crate::ir::SimdOp::Scatter
+            | crate::ir::SimdOp::ScatterSelect
+            | crate::ir::SimdOp::ScatterProven
+            | crate::ir::SimdOp::ScatterSelectProven
+            | crate::ir::SimdOp::LaneSet
+            | crate::ir::SimdOp::LaneSetChecked,
+            _,
+        ) => false,
+        ExprKind::Array(items) | ExprKind::MemoryPredicate(_, items) | ExprKind::Simd(_, items) => {
             items.iter().all(is_read_only)
         }
         ExprKind::Record(fields) => fields.iter().all(|(_, value)| is_read_only(value)),
+        ExprKind::Field(base, 0) if base.ty.needs_drop() && matches!(&base.ty, Type::Record(record) if record.enum_payloads.is_some()) => {
+            is_read_only_place(base)
+        }
         ExprKind::Field(base, _) if matches!(&base.ty, Type::Record(record) if record.enum_payloads.is_some() || builtin_option_variant_record(record) || record.enum_variant.is_some() && record.fields[0].name == "<discriminant>") => {
             is_read_only(base)
         }
@@ -5057,6 +8288,7 @@ impl Checker<'_> {
                     let handle = state.roots[root].handle.as_mut().unwrap();
                     match handle.status {
                         HandleStatus::MaybeNull => {
+                            if truth && handle.loan { state.native_loan_active = false; }
                             handle.status = if truth {
                                 HandleStatus::Null
                             } else {
@@ -5088,7 +8320,10 @@ impl Checker<'_> {
                 true
             }
             ExprKind::Bool(value) => *value == truth,
-            ExprKind::Local(_) | ExprKind::Static(_) | ExprKind::Inner(_)
+            ExprKind::Local(_)
+            | ExprKind::Static(_)
+            | ExprKind::Inner(_)
+            | ExprKind::Simd(crate::ir::SimdOp::LaneExtract, _)
                 if condition.ty == Type::Bool =>
             {
                 let Some(Value::Bool(value)) = peek_value_mut(state, condition) else {
@@ -5153,13 +8388,20 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Binary(op, left, right) => {
-                let Some(left) = comparison_number(state, left) else {
+                let Some(a) = comparison_number(state, left) else {
                     return true;
                 };
-                let Some(right) = comparison_number(state, right) else {
+                let Some(b) = comparison_number(state, right) else {
                     return true;
                 };
-                assume_order(state, *op, &left, &right, truth)
+                if !assume_order(state, *op, &a, &b, truth) {
+                    return false;
+                }
+                if matches!((*op, truth), (BinOp::Eq, true) | (BinOp::Ne, false)) {
+                    record_snapshot_order(state, &a, right, &b);
+                    record_snapshot_order(state, &b, left, &a);
+                }
+                true
             }
             _ => true,
         }
@@ -5171,8 +8413,10 @@ impl Checker<'_> {
         };
         let Some(place) = (match &option.kind {
             ExprKind::Local(id) => local_root(state, *id).map(Place::root),
-            ExprKind::Deref(pointer) if option.ty.is_copy() => match peek_value(state, pointer) {
-                Some(Value::Pointer(pointer)) => Some(pointer.place.clone()),
+            ExprKind::Deref(pointer) if option.ty.is_copy() || borrowable_owning_value(&option.ty) => match peek_value(state, pointer) {
+                Some(Value::Pointer(pointer)) if option.ty.is_copy() || (!pointer.mutable
+                    && pointer.place.variant_guard().is_none() && pointer.place.selectors.iter().all(|s| s.exact().is_some())
+                    && pointer.place.window.is_none()) => Some(pointer.place.clone()),
                 _ => None,
             },
             _ => None,
@@ -5189,6 +8433,10 @@ impl Checker<'_> {
                 let payload = payload.take();
                 let replacement = if absent {
                     if let Some(payload) = payload {
+                        state.add_bounds(payload.absent_bounds);
+                        if let Some(token) = payload.absent_token {
+                            state.activate_absence(token);
+                        }
                         let mut absent_roots = Vec::new();
                         if let Value::Shared(heap) = payload.value {
                             absent_roots.push(heap);
@@ -5208,13 +8456,20 @@ impl Checker<'_> {
                     Value::None
                 } else {
                     match payload.map(|payload| *payload) {
-                        Some(PresentPayload { value, bounds }) => {
+                        Some(PresentPayload {
+                            mut value, bounds, ..
+                        }) => {
                             state.add_bounds(bounds);
+                            if !state.activate_lookup(&value) {
+                                return false;
+                            }
+                            invariants::result(state, inner, &mut value, option.span);
                             Value::Some(Box::new(value))
                         }
                         None => {
                             let mut value = unknown(inner).unwrap();
                             state.track_number(option.span, &mut value);
+                            invariants::result(state, inner, &mut value, option.span);
                             Value::Some(Box::new(value))
                         }
                     }
@@ -5238,6 +8493,10 @@ impl Checker<'_> {
     ) -> Checked<Value> {
         let signature = &self.signatures[id];
         if let Some(foreign) = signature.foreign {
+            if state.active_native_loan().is_some_and(|h| h.closer != id) {
+                self.unsupported(state, span, "A scoped native loan must end before invoking another foreign function.");
+                return Err(());
+            }
             return self.foreign_call(state, id, foreign, args, span);
         }
         let instantiated;
@@ -5273,15 +8532,23 @@ impl Checker<'_> {
         } else {
             allocation
         };
-        let raw = raw_entry(signature);
-        let writes = matches!(raw, Some(RawEntry::Initialize(_) | RawEntry::Write(_)))
+        let raw = raw_entries(signature);
+        let handle_borrows = signature.permission_frame.as_ref()
+            .map(|frame| frame.handle_borrows.as_slice()).unwrap_or_default();
+        if !handle_borrows.is_empty() && (declared.is_some()
+            || self.verified_callees.get(id) != Some(&true)) {
+            self.reached_calls.insert((span.file, span.start, span.end, id));
+            self.unsupported(state, span, "A borrowed native handle requires a completed verified ordinary callee.");
+            return Err(());
+        }
+        let writes = raw.as_ref().is_some_and(|entries| entries.iter().any(|entry| matches!(entry, RawEntry::Initialize(_) | RawEntry::Write(_))))
             || signature
                 .params
                 .iter()
                 .any(|param| is_writable_pointer(&param.ty));
         if !supported_pointer_parameters(signature) {
             self.unsupported(state, span,
-                "A writable call needs one writable Copy view, two Copy slices with a Disjoint precondition for their full extents, or a SamePlace or SameInstance precondition tying a writable view to one read-only view.");
+                "A writable call needs one writable Copy view, two Copy slices or closed C-layout objects, or a closed object and a Copy slice, with a Disjoint precondition for their full extents, one writer with two plain scalar or supported flat float-record readers each proved disjoint from the writer, or a SamePlace or SameInstance precondition tying a writable view to one read-only view.");
             return Err(());
         }
         if raw.is_some() && self.verified_callees.get(id) != Some(&true) {
@@ -5316,7 +8583,13 @@ impl Checker<'_> {
                 arguments.push(self.eval(state, argument)?);
             }
         }
-        let raw_initializer = if let Some(RawEntry::Initialize(parameter)) = raw
+        let within_loan = state.active_native_loan().is_some();
+        if within_loan && !(types.is_empty() && declared.is_none() && allocation == AllocationEffect::Free && loan_local_helper(signature)) {
+            self.reached_calls.insert((span.file, span.start, span.end, id));
+            self.unsupported(state, span, "A scoped native loan may call only independently verified allocation-free local helpers with closed arguments and result.");
+            return Err(());
+        }
+        let raw_initializer = if let Some(&RawEntry::Initialize(parameter)) = raw.as_ref().and_then(|entries| entries.iter().find(|entry| matches!(entry, RawEntry::Initialize(_))))
             && let Value::RawPointer(Some(pointer)) = &arguments[parameter]
         {
             let Type::RawPtr { inner, .. } = &signature.params[parameter].ty else {
@@ -5326,6 +8599,11 @@ impl Checker<'_> {
         } else {
             None
         };
+        // Arguments are checked together after evaluation. A later argument
+        // may have changed the storage referenced by an earlier one.
+        for ((arg, value), param) in args.iter().zip(&arguments).zip(&signature.params) {
+            self.check_record_transfer(state, &param.ty, value, arg.span)?;
+        }
         if allocation == AllocationEffect::MayAllocate {
             self.report.reached_allocating_call = true;
             if self
@@ -5364,14 +8642,9 @@ impl Checker<'_> {
             );
             return Err(());
         }
-        if takes_owner
-            && signature.params.iter().any(|param| {
-                matches!(param.ty, Type::Ptr { .. })
-                    || text::is_text(&param.ty)
-                    || existential::uses_descriptor_parameter(&param.ty)
-            })
+        if takes_owner && !owner_interface_supported(signature)
         {
-            self.unsupported(state, span, "A call cannot transfer heap ownership and pass borrowed pointers through the same interface.");
+            self.unsupported(state, span, "A call transferring heap ownership accepts only one independent plain Copy reference and independent immutable text.");
             return Err(());
         }
         let mut transferring = Vec::new();
@@ -5383,7 +8656,14 @@ impl Checker<'_> {
             .zip(&arguments)
             .enumerate()
         {
-            self.check_handle_local(state, value, argument.span)?;
+            if let Some(borrow) = handle_borrows.iter().find(|borrow| borrow.parameter == parameter_id) {
+                self.verify_c_handle_use(state, value, borrow.closer, argument.span, signature.declaration).ok_or(())?;
+                self.prove("HUE-F014", argument.span);
+                continue;
+            }
+            let lent_reference = within_loan && matches!(parameter.ty, Type::Ptr { .. })
+                && matches!(value, Value::Pointer(p) if state.roots[p.place.root].handle.as_ref().is_some_and(|h| h.loan && h.status == HandleStatus::Live));
+            if !lent_reference { self.check_handle_local(state, value, argument.span)?; }
             if existential::uses_descriptor_parameter(&parameter.ty) {
                 self.check_trait_argument(state, value, &parameter.ty, argument.span)?;
                 continue;
@@ -5397,7 +8677,7 @@ impl Checker<'_> {
             if let Type::Ptr { mutable, inner } = &parameter.ty {
                 if match inner.as_ref() {
                     Type::Slice(element) => unknown(element).is_none(),
-                    ty => unknown(ty).is_none(),
+                    ty => unknown(ty).is_none() && !(!*mutable && borrowable_owning_value(ty)),
                 } {
                     self.unsupported(
                         state,
@@ -5452,7 +8732,7 @@ impl Checker<'_> {
                         Some((parameter_id, pointer.place.clone(), inner.as_ref()));
                     target_count += 1;
                 }
-            } else if raw == Some(RawEntry::Write(parameter_id))
+            } else if raw.as_ref().is_some_and(|entries| entries.contains(&RawEntry::Write(parameter_id)))
                 && let (Type::RawPtr { inner, .. }, Value::RawPointer(Some(pointer))) =
                     (&parameter.ty, value)
             {
@@ -5482,26 +8762,150 @@ impl Checker<'_> {
             }
         }
 
+        // A caller may supply validated text or a plain reference alongside an
+        // owner only when it is provably independent of every transferred backing.
+        // Argument evaluation already rejects a view into moved inline storage.
+        if takes_owner {
+            for (parameter, value) in signature.params.iter().zip(&arguments) {
+                if parameter.ty != Type::String && !matches!(parameter.ty, Type::Ptr { .. }) { continue; }
+                let Value::Pointer(pointer) = value else { unreachable!("verified reference argument") };
+                if transferring.iter().any(|&root| !text::separate_backing(state, &pointer.place, &Place::root(root))) {
+                    self.unsupported(state, span, "A reference argument may alias storage transferred to this call. Pass independently live storage.");
+                    return Err(());
+                }
+            }
+        }
         if writes && footprint.is_none_or(|effects| !effects.is_empty()) {
             self.check_text_call_alias(state, signature, &arguments, &writable_targets, span)?;
         }
         let text_arguments = text::is_text(&signature.ret).then(|| arguments.clone());
+        let slice_result = call_memory.and_then(|m| m.slice_result)
+            .filter(|_| self.verified_callees.get(id) == Some(&true) && footprint.is_some())
+            .and_then(|summary| {
+                let Value::Pointer(pointer) = arguments.get(summary.parameter)? else { return None; };
+                let mut pointer = pointer.clone();
+                let mut prefix_field = false;
+                if let Some(field) = summary.field {
+                    // A direct field return must not write through any argument.
+                    // Recover the exact caller backing while preserving authority.
+                    let Type::Ptr { mutable: result_mutable, .. } = &signature.ret else { return None; };
+                    if pointer.mutable != *result_mutable || pointer.place.window.is_some()
+                        || !footprint.is_some_and(|f| f.is_empty()) { return None; }
+                    pointer.place.selectors.push(Selector::at(field));
+                    let Type::Ptr { mutable: parameter_mutable, inner } = &signature.params.get(summary.parameter)?.ty else { return None; };
+                    if *parameter_mutable != *result_mutable { return None; }
+                    let Type::Record(record) = inner.as_ref() else { return None; };
+                    match &record.fields.get(field)?.ty {
+                        Type::HeapArray(_) if !*result_mutable => {
+                            let Some(Value::Owned(root))=peek_place(state,&pointer.place) else{return None;};
+                            pointer.place=Place::root(*root);
+                            prefix_field=true;
+                        }
+                        Type::Inline(_,_) => prefix_field=true,
+                        _ => return None,
+                    }
+                    pointer.instance = None;
+                }
+                let resolve = |m: crate::ir::SliceMeasure| -> Option<Number> {
+                    match m {
+                        crate::ir::SliceMeasure::Constant(value) => Some(Number::exact(i128::from(value))),
+                        crate::ir::SliceMeasure::Argument(index) => match arguments.get(index)? {
+                            Value::Int(number) => {
+                                let number = state.narrowed(number);
+                                (number.min >= 0 && number.max <= u64::MAX as i128).then(|| number.clone())
+                            }
+                            _ => None,
+                        },
+                        crate::ir::SliceMeasure::RecordField(index, field) => {
+                            let Value::Pointer(record) = arguments.get(index)? else { return None; };
+                            if record.place.window.is_some() ||
+                                (record.mutable && !footprint.is_some_and(|f| f.is_empty())) { return None; }
+                            let mut place = record.place.clone();
+                            place.selectors.push(Selector::at(field));
+                            let Value::Int(number) = peek_place(state, &place)? else { return None; };
+                            let number = state.narrowed(number);
+                            (number.min >= 0 && number.max <= u64::MAX as i128).then(|| number.clone())
+                        }
+                        crate::ir::SliceMeasure::ActualPrefix if prefix_field => {
+                            let len = pointer.place.array_len(state)?;
+                            Some(Number { min: 0, max: state.narrowed(&len).max, symbol: None })
+                        }
+                        crate::ir::SliceMeasure::ActualPrefix => None,
+                    }
+                };
+                let window = match summary.window {
+                    None => None,
+                    Some((start, length)) => Some((resolve(start)?, resolve(length)?)),
+                };
+                Some((pointer, window))
+            });
+        let preserved = if signature.dispatch_ready
+            && target_count == 1
+            && raw.is_none()
+            && let Some(summary) = footprint.filter(|f| !f.indexed.is_empty())
+            && let Some((0, place, _)) = &writable_targets[0]
+        {
+            option_writes::preserved(state, place, &arguments, &summary.indexed)
+        } else {
+            Vec::new()
+        };
         self.record_call_reads(state, signature, &arguments, declared.is_some(), span)?;
         let scalar_update = call_memory.and_then(|summary| summary.scalar_update);
         let update_operand = scalar_update.map(|update| arguments[update.operand].clone());
         let mut result = unknown(&signature.ret);
         let post_write_ensures =
             writes && raw.is_none() && footprint.is_some_and(|effects| !effects.is_empty());
+        let copies = declared.is_none()
+            && raw.is_none()
+            && footprint.is_some()
+            && ensures.iter().any(element_copies::copy_clause);
         let use_postconditions = self.verified_callees.get(id) == Some(&true)
             && !ensures.is_empty()
             && !ensures.iter().any(statics::mentions_static)
             && (matches!(
                 result,
                 Some(Value::Int(_) | Value::Bool(_) | Value::Maybe(_) | Value::Record(_))
-            ) || post_write_ensures && matches!(result, Some(Value::Unit)))
+            ) || post_write_ensures && matches!(result, Some(Value::Unit))
+                || copies)
             && (!writes || raw.is_none() && footprint.is_some());
         let mut post_parameters = None;
-        if !signature.requires.is_empty() || use_postconditions {
+        let mut transfers = Vec::new();
+        let mut write_limits = Vec::new();
+        // A verified footprint can restrict the writes of a callee even
+        // when its return type has no supported scalar refinement.
+        let has_limits = post_write_ensures
+            && ensures.iter().any(|clause| {
+                matches!(
+                    clause.kind,
+                    ExprKind::MemoryPredicate(MemoryPredicate::WritesOnly, _)
+                )
+            });
+        // Separation follows from the caller's current observations.
+        // Prove requirements independently of any callee guarantees.
+        if !signature.requires.is_empty() || has_limits {
+            state.separate_observed_rows(None);
+        }
+        if !signature.requires.is_empty() || use_postconditions || has_limits {
+            let lookups: Vec<_> = if use_postconditions
+                && !writes
+                && raw.is_none()
+                && declared.is_none()
+                && allocation == AllocationEffect::Free
+                && footprint.is_some_and(WriteFootprint::is_empty)
+                && signature
+                    .static_effects
+                    .as_ref()
+                    .map_or(!signature.mutable_statics, |effects| effects.is_empty())
+                && matches!(&signature.ret, Type::Option(inner) if **inner == Type::USIZE)
+            {
+                ensures
+                    .iter()
+                    .filter_map(|clause| lookup::Sample::capture(state, clause, &arguments))
+                    .take(8)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let mut call_state = state.clone();
             call_state.locals = vec![None; arguments.len()];
             let post_arguments =
@@ -5619,8 +9023,20 @@ impl Checker<'_> {
                     self.assume(&mut call_state, requirement, true);
                 }
             }
-            if use_postconditions {
+            if use_postconditions || has_limits {
                 call_state.snapshot_parameters(signature);
+            }
+            if has_limits {
+                write_limits.extend(ensures.iter().filter_map(|clause| {
+                    slice_writes::capture(&call_state, clause, state.roots.len())
+                }));
+            }
+            if use_postconditions {
+                if copies {
+                    transfers.extend(ensures.iter().filter_map(|clause| {
+                        element_copies::Transfer::capture(&call_state, clause, state.roots.len())
+                    }));
+                }
                 if let Some(arguments) = post_arguments {
                     post_parameters = Some((arguments, call_state.old_parameters));
                 } else {
@@ -5635,20 +9051,21 @@ impl Checker<'_> {
                             CallFacts::Result(term),
                         )
                     });
+                    if let Some(value) = &mut result {
+                        for sample in lookups {
+                            sample.apply(state, value, span);
+                        }
+                    }
                 }
             }
         }
         self.apply_static_call(state, signature, declared.is_some(), span)?;
-        if transferring
-            .iter()
-            .any(|&root| state.roots[root].may_alias_external)
-        {
-            self.opaque_write(
-                state,
-                span,
-                "Transferring an entry owner can invalidate existing caller storage.",
-                Some(signature.declaration),
-            )?;
+        for &root in &transferring {
+            if state.roots[root].may_alias_external {
+                // Consumption invalidates caller-visible views into the complete
+                // moved graph. Parameter-relative owner effects remain conservative.
+                self.record_write(state, &Place::root(root), span, Some(signature.declaration))?;
+            }
         }
         for root in transferring {
             state.roots[root].contents =
@@ -5677,7 +9094,7 @@ impl Checker<'_> {
         let text_result = text_arguments
             .filter(|_| self.verified_callees.get(id) == Some(&true))
             .zip(call_memory.and_then(|memory| memory.text_result.as_ref()));
-        if result.is_none() && text_result.is_none() {
+        if result.is_none() && text_result.is_none() && slice_result.is_none() {
             self.unsupported(
                 state,
                 span,
@@ -5703,25 +9120,57 @@ impl Checker<'_> {
                 Some(signature.declaration),
             )?;
         }
+        let on_absence = if footprint.is_some_and(|f| f.only_on_some)
+            && signature.dispatch_ready
+            && target_count == 1
+            && raw.is_none()
+        {
+            option_writes::capture(state, &writable_targets[0].as_ref().unwrap().1)
+        } else {
+            Vec::new()
+        };
         for (parameter, place, ty) in writable_targets.into_iter().flatten() {
             let selected = footprint.map(|summary| {
-                summary
-                    .writes
-                    .iter()
-                    .filter(|write| write.parameter == parameter)
-                    .filter_map(|write| {
-                        Some((
-                            frames::project(state, &place, &write.projections)?,
-                            write
-                                .type_in(&signature.params)
-                                .expect("verified footprint matches the parameter type"),
-                        ))
-                    })
-                    .collect::<Vec<_>>()
+                // Refine just the covered array. Preserve writes to length
+                // and sibling metadata, and keep precise inferred paths.
+                let mut places = Vec::new();
+                for write in summary.writes.iter().filter(|w| w.parameter == parameter) {
+                    let Some(projected) = frames::project(state, &place, &write.projections) else {
+                        continue;
+                    };
+                    let selected_type = write
+                        .type_in(&signature.params)
+                        .expect("verified footprint matches the parameter type");
+                    if let Type::Slice(element) | Type::Inline(element, _) = selected_type
+                        && let Some(limit) = write_limits.iter().find(|limit| limit.covers(write))
+                    {
+                        for index in &limit.indices {
+                            let mut cell = projected.clone();
+                            cell.window = None;
+                            cell.selectors.push(Selector::from_number(index));
+                            places.push((cell, element.as_ref(), Some(index)));
+                        }
+                    } else {
+                        places.push((projected, selected_type, None));
+                    }
+                }
+                places
             });
             if let Some(places) = &selected {
-                for (selected_place, _) in places {
-                    self.record_write(state, selected_place, span, Some(signature.declaration))?;
+                if let Some(paths) = &mut self.write_paths {
+                    paths.entry_batch = !state.wrote_parameter;
+                }
+                for (selected_place, _, index) in places {
+                    self.record_write_at(
+                        state,
+                        selected_place,
+                        span,
+                        Some(signature.declaration),
+                        *index,
+                    )?;
+                }
+                if let Some(paths) = &mut self.write_paths {
+                    paths.entry_batch = false;
                 }
             }
             if let Some(places) = selected {
@@ -5746,14 +9195,19 @@ impl Checker<'_> {
                         ty: ty.clone(),
                         span,
                     };
-                    self.store(state, place, &target, value, span)?;
+                    self.store(state, place.clone(), &target, value, span)?;
                 } else {
-                    for (selected_place, selected_type) in places {
+                    for (selected_place, selected_type, index) in places {
+                        let saved = state.unaffected_cells(&selected_place, index);
                         self.havoc_writable_argument(state, &selected_place, selected_type, span)?;
+                        state.reads.extend(saved);
                     }
                 }
             } else {
                 self.havoc_writable_argument(state, &place, ty, span)?;
+            }
+            if footprint.is_some() {
+                invariants::after_write(state, &place, ty);
             }
         }
         if let Some(initialization) = pending {
@@ -5767,6 +9221,30 @@ impl Checker<'_> {
                 &arguments,
                 span,
             )?);
+        }
+        if let Some((mut pointer, window)) = slice_result {
+            // Copy only the descriptor; retain the caller's original backing and
+            // lifetime. Compose a proved argument-derived subrange relative to that
+            // exact argument, never to the enclosing allocation or callee root.
+            // Construct after all callee write effects.
+            self.live_storage(state, &pointer.place, span, Some(pointer.created))?;
+            if let Some((relative, length)) = window {
+                let start = pointer.place.window.as_ref().map_or_else(
+                    || relative.clone(),
+                    |outer| add_offsets(state.narrowed(&outer.start), &relative),
+                );
+                let mut length = Value::Int(length);
+                state.track_number(span, &mut length);
+                let Value::Int(length) = length else { unreachable!() };
+                pointer.place.window = Some(Box::new(SliceWindow {
+                    start,
+                    len: length,
+                }));
+            }
+            let Type::Ptr { mutable, .. } = &signature.ret else { unreachable!() };
+            pointer.mutable = *mutable;
+            pointer.created = span;
+            result = Some(Value::Pointer(pointer));
         }
         let mut value = result.expect("verified call result");
         if let Some((arguments, old_parameters)) = post_parameters {
@@ -5787,6 +9265,18 @@ impl Checker<'_> {
                 span,
                 CallFacts::AfterWrite,
             );
+        }
+        for transfer in transfers {
+            transfer.apply(state, &mut value, span);
+        }
+        for sample in preserved {
+            if state.reads.len() < 64 && !state.reads.contains(&sample) {
+                state.reads.push(sample);
+            }
+        }
+        option_writes::defer(state, &mut value, on_absence, span);
+        if self.verified_callees.get(id) == Some(&true) {
+            invariants::result(state, &signature.ret, &mut value, span);
         }
         self.reached_calls
             .insert((span.file, span.start, span.end, id));
@@ -5839,6 +9329,10 @@ impl Checker<'_> {
             .iter()
             .map(|arg| self.eval(state, arg))
             .collect::<Checked<Vec<_>>>()?;
+        if state.active_native_loan().is_some() {
+            self.unsupported(state, span, "A scoped native loan must end before invoking another foreign interface.");
+            return Err(());
+        }
         if let ForeignTrust::Read { pointer, count, .. } = trust {
             let (Value::Pointer(view), Value::Int(count)) = (&values[pointer], &values[count])
             else {
@@ -5922,6 +9416,10 @@ impl Checker<'_> {
             .as_deref()
             .expect("checked foreign effect metadata");
         use crate::ir::HandleEffect::*;
+        if state.active_native_loan().is_some_and(|h| Some(h.closer) != function || !matches!(frame.handle, Some(EndLoan { .. }))) {
+            self.unsupported(state, span, "A scoped native loan must end before invoking another foreign interface.");
+            return Err(());
+        }
         for borrow in &frame.handle_borrows {
             self.verify_c_handle_use(
                 state,
@@ -5933,7 +9431,7 @@ impl Checker<'_> {
             .ok_or(())?;
         }
         let released = match frame.handle {
-            Some(Release { parameter }) => Some(
+            Some(Release { parameter } | EndLoan { parameter }) => Some(
                 self.verify_c_handle_use(
                     state,
                     &values[parameter],
@@ -5945,6 +9443,41 @@ impl Checker<'_> {
             ),
             _ => None,
         };
+        if let Some(root) = released.filter(|&root| state.roots[root].handle.as_ref().unwrap().borrowed) {
+            self.fail(state, "HUE-F015", span, "Cannot release a borrowed C handle", true,
+                "the handle belongs to the caller".into(), "a handle acquired in the current function",
+                "BorrowHandle preserves the caller's release responsibility.",
+                "Release the handle only in its acquiring scope.",
+                vec![Related { span: state.roots[root].created, message: "Borrowed handle parameter".into() }]);
+            return Err(());
+        }
+        for lend in &frame.lent_callbacks {
+            let index = lend.callback;
+            let argument = &args[index];
+            let candidate = match &values[index] {
+                Value::Function(id) => Some((*id, &self.signatures[*id])),
+                _ => None,
+            };
+            let closed = |path: &crate::ir::WritePath| path.parameter < 2;
+            let Some((id, _)) = candidate.filter(|(_, target)| {
+                target.dispatch_ready && target.requires.len() == 1 && requires_disjoint_objects(&target.requires[0], 0, 1)
+                    && target.call_permissions.as_ref().is_some_and(|effects| !effects.reads.unknown
+                        && effects.reads.reads.iter().all(closed) && !effects.deallocates)
+                    && target.call_write_footprint.as_ref().is_some_and(|writes| !writes.unknown
+                        && writes.writes.iter().all(closed))
+            }) else {
+                self.fail(state, "HUE-F023", argument.span,
+                    "Synchronous lending callback lacks an independent isolation proof", false,
+                    "callback has unproven, conditional or external effects".into(),
+                    "a known verified allocation-free callback with only the whole-object Disjoint requirement and access confined to the lent object and environment",
+                    "The native lender establishes valid initialized disjoint references for the call, but cannot satisfy extra callback preconditions or permit storage escape.",
+                    "Use a named verified function with closed C-layout arguments and scalar or unit result.",
+                    vec![Related { span: frame.span, message: "Trusted synchronous Lend declared here".into() }]);
+                return Err(());
+            };
+            self.reached_calls.insert((argument.span.file, argument.span.start, argument.span.end, id));
+            self.prove("HUE-F023", argument.span);
+        }
         for (index, spawned, partitioned) in frame
             .callbacks
             .iter()
@@ -6048,8 +9581,8 @@ impl Checker<'_> {
             ));
             self.prove(code, argument.span);
         }
-        for (value, argument) in values.iter().zip(args) {
-            if crate::ffi::c_handle_type(&argument.ty) {
+        for (index, (value, argument)) in values.iter().zip(args).enumerate() {
+            if crate::ffi::c_handle_type(&argument.ty) || matches!(frame.handle, Some(EndLoan { parameter }) if parameter == index) {
                 continue;
             }
             if !matches!(argument.ty, Type::Ptr { .. } | Type::RawPtr { .. }) {
@@ -6161,12 +9694,69 @@ impl Checker<'_> {
             }
         }
         if let Some(root) = released {
-            state.roots[root].handle.as_mut().unwrap().status = HandleStatus::Released(span);
+            let storage = &mut state.roots[root];
+            let handle = storage.handle.as_mut().unwrap();
+            handle.status = HandleStatus::Released(span);
+            if handle.loan {
+                storage.contents = Contents::Invalid(span, "Scoped native loan ended");
+                state.native_loan_active = false;
+            }
         }
-        let fallback = if let Some(Acquire { closer }) = frame.handle {
-            let root = state.allocate(span, Contents::Live(Value::Unit));
+        let fallback = if let Some(Acquire { closer } | Loan { closer }) = frame.handle {
+            let loan = matches!(frame.handle, Some(Loan { .. }));
+            if loan { state.native_loan_active = true; }
+            let mut backing = Vec::new();
+            let content = if loan {
+                let ty = crate::ffi::c_scoped_loan(&signature.ret).expect("checked loan type");
+                if signature.ret.is_private_record_loan() && ty.needs_drop() {
+                    let Some(value) = borrowed_owner_value(state, ty, span, &mut backing) else {
+                        self.unsupported(state, span, "Private native loan needs an initialized closed Hue record graph.");
+                        return Err(());
+                    };
+                    value
+                } else { unknown(ty).expect("closed loan value") }
+            } else { Value::Unit };
+            let root = state.allocate(span, Contents::Live(content));
+            if !backing.is_empty() {
+                fn leaf_places(value: &Value, place: Place, optional_origin: bool, result: &mut Vec<(usize, Place)>) {
+                    match value {
+                        Value::Owned(leaf) => result.push((*leaf, place)),
+                        Value::Record(fields) | Value::Array(fields) => {
+                            for (index, field) in fields.iter().enumerate() {
+                                let mut child = place.clone();
+                                if !optional_origin {
+                                    child.selectors.push(Selector::at(index));
+                                }
+                                leaf_places(field, child, optional_origin, result);
+                            }
+                        }
+                        // The option tag may change. Conservatively tie every
+                        // possible payload backing to the entire option field,
+                        // not an unconditionally addressable payload slot.
+                        Value::Some(payload) => leaf_places(payload, place, true, result),
+                        Value::Maybe(Some(payload)) => leaf_places(&payload.value, place, true, result),
+                        _ => {}
+                    }
+                }
+                let mut places = Vec::new();
+                if let Contents::Live(value) = &state.roots[root].contents {
+                    leaf_places(value, Place::root(root), false, &mut places);
+                }
+                if places.len() != backing.len() || !backing.iter().all(|leaf| places.iter().any(|(id,_)| id==leaf)) {
+                    self.unsupported(state, span, "The native lender's owner graph requires precise field-relative backing.");
+                    return Err(());
+                }
+                for (leaf, place) in places {
+                    state.roots[leaf].text_backing = Some(Box::new([place]));
+                    // Exact field origins preserve unrelated scalar writes;
+                    // closing the parent still invalidates every nested view.
+                    state.roots[leaf].text_origin_only = false;
+                }
+            }
             state.roots[root].handle = Some(Box::new(ForeignHandle {
                 closer,
+                loan,
+                borrowed: false,
                 status: HandleStatus::MaybeNull,
             }));
             Value::ForeignHandle(root)
@@ -6348,7 +9938,11 @@ impl Checker<'_> {
         }
         state.roots[place.root].last_write = Some(span);
         state.roots[place.root].stable_reads = false;
-        state.reads.retain(|read| read.array != place.root);
+        // forget_instances already invalidated tracked cells, except for
+        // metadata writes disjoint from a record's inline data field.
+        if !state.roots[place.root].track_elements {
+            state.reads.retain(|read| read.array != place.root);
+        }
         Ok(())
     }
 
@@ -6399,6 +9993,35 @@ impl Checker<'_> {
             && let Type::Option(inner) = &signature.ret
             && let Some(mut payload) = unknown(inner)
         {
+            // A writable call may relate entry and exit values only on one
+            // outcome. Retain immutable identities visible before rehoming
+            // the payload, never a place to be read again at the branch.
+            let visible = caller.roots.len();
+            let delta = |branch: &State| {
+                branch
+                    .upper_bounds
+                    .iter()
+                    .filter(|edge| {
+                        symbol_is_visible(&edge.left, visible)
+                            && symbol_is_visible(&edge.right, visible)
+                            && !caller.upper_bounds.contains(edge)
+                    })
+                    .take(32)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let after_write = matches!(facts, CallFacts::AfterWrite);
+            let absent_bounds = if after_write {
+                let mut absent = call.clone();
+                absent.roots[result_root].contents = Contents::Live(Value::None);
+                if apply(self, &mut absent) {
+                    delta(&absent)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
             // Narrow the present case separately. These facts remain latent
             // until a caller proves presence, even though both cases are possible.
             call.track_number(span, &mut payload);
@@ -6409,8 +10032,15 @@ impl Checker<'_> {
             let Contents::Live(Value::Some(payload)) = &call.roots[result_root].contents else {
                 return fallback;
             };
-            let (value, bounds) = rehome_call_value(caller, call, *payload.clone(), span);
-            return Value::Maybe(Some(Box::new(PresentPayload { value, bounds })));
+            let present_bounds = if after_write { delta(call) } else { Vec::new() };
+            let (value, mut bounds) = rehome_call_value(caller, call, *payload.clone(), span);
+            bounds.extend(present_bounds);
+            return Value::Maybe(Some(Box::new(PresentPayload {
+                value,
+                bounds,
+                absent_bounds,
+                absent_token: None,
+            })));
         }
         let result = result.clone();
         let result = if matches!(result, Value::Some(_)) {
@@ -6435,10 +10065,140 @@ impl Checker<'_> {
     }
 
     fn return_value(&mut self, state: &mut State, function: &Function, expr: &Expr, value: Value) {
+        if !matches!(value, Value::Some(_))
+            && let Some(paths) = &mut self.write_paths
+        {
+            paths.record_possible_absence();
+        }
+        if self
+            .check_record_transfer(state, &function.signature.ret, &value, expr.span)
+            .is_err()
+        {
+            return;
+        }
         if self.check_handle_local(state, &value, expr.span).is_err() {
             return;
         }
-        if text::is_text(&function.signature.ret) {
+        let caller_slice = match (&function.signature.ret, &value) {
+            (Type::Ptr { mutable, inner }, Value::Pointer(pointer))
+                if matches!(inner.as_ref(), Type::Slice(element) if unknown(element).is_some())
+                    && pointer.mutable == *mutable && pointer.instance.is_none() =>
+            {
+                // A shared direct heap field has a synthetic root in the callee.
+                // Its unique caller-owned origin identifies the exact field. Only
+                // a proved zero-based prefix may escape through this rule; the
+                // actual returned descriptor supplies its unknown runtime length.
+                let backing = &state.roots[pointer.place.root];
+                let owning_prefix = (|| {
+                    if *mutable { return None; }
+                    let origins = backing.text_backing.as_deref()?;
+                    let [origin] = origins else { return None; };
+                    if !backing.text_origin_only || !backing.stable_reads
+                        || backing.last_write.is_some() || !pointer.place.selectors.is_empty()
+                        || origin.window.is_some() || !origin.selectors.is_empty()
+                        || function.signature.params.len() != 1 { return None; }
+                    let parent = &state.roots[origin.root];
+                    let parameter = parent.entry_parameter?.get() - 1;
+                    if !parent.stable_reads || parent.last_write.is_some() { return None; }
+                    let Type::Ptr { mutable: false, inner: parent_ty } = &function.signature.params.get(parameter)?.ty else { return None; };
+                    let Type::Record(record) = parent_ty.as_ref() else { return None; };
+                    let Contents::Live(Value::Record(fields)) = &parent.contents else { return None; };
+                    let index = fields.iter().position(|f| matches!(f, Value::Owned(root) if *root == pointer.place.root))?;
+                    let Type::HeapArray(item) = &record.fields.get(index)?.ty else { return None; };
+                    let Type::Slice(element) = inner.as_ref() else { return None; };
+                    if item != element || !item.is_copy() { return None; }
+                    if let Some(window) = &pointer.place.window
+                        && state.narrowed(&window.start).singleton() != Some(0) { return None; }
+                    Some(crate::ir::SliceReturn { parameter, field: Some(index),
+                        window: Some((crate::ir::SliceMeasure::Constant(0), crate::ir::SliceMeasure::ActualPrefix)) })
+                })();
+                if owning_prefix.is_some() { owning_prefix } else {
+                let parameter = state.roots[pointer.place.root].entry_parameter
+                    .map(|id| id.get() - 1);
+                parameter.and_then(|parameter| {
+                    let root = &state.roots[pointer.place.root];
+                    let parameter_type = &function.signature.params.get(parameter)?.ty;
+                    let field = match pointer.place.selectors.as_slice() {
+                        [] if !*mutable && parameter_type == &function.signature.ret => None,
+                        [selector] if selector.tag.is_none()
+                            && function.signature.params.len() == 1
+                            && (root.stable_reads || *mutable) && root.last_write.is_none() => {
+                            let Type::Ptr { mutable: parameter_mutable, inner: record } = parameter_type else { return None; };
+                            if *parameter_mutable != *mutable { return None; }
+                            let Type::Record(record) = record.as_ref() else { return None; };
+                            let index = selector.exact()?;
+                            let Type::Inline(item, _) = &record.fields.get(index)?.ty else { return None; };
+                            let Type::Slice(element) = inner.as_ref() else { return None; };
+                            if item != element { return None; }
+                            Some(index)
+                        }
+                        _ => return None,
+                    };
+                    // Never export a callee-local symbol. A singleton or a
+                    // nonnegative immutable scalar entry argument is expressible
+                    // relative to the caller. Arithmetic and local snapshots
+                    // require a richer summary and remain rejected.
+                    let measure = |number: &Number| -> Option<crate::ir::SliceMeasure> {
+                        use crate::ir::SliceMeasure;
+                        let number = state.narrowed(number);
+                        if let Some(n) = number.singleton() {
+                            return Some(SliceMeasure::Constant(u64::try_from(n).ok()?));
+                        }
+                        match &number.symbol {
+                            Some(Symbol::Parameter(index))
+                                if number.min >= 0 && number.max <= u64::MAX as i128
+                                    && matches!(function.signature.params.get(*index)?.ty, Type::Int(_)) =>
+                                Some(SliceMeasure::Argument(*index)),
+                            Some(symbol) if field.is_some() && number.min >= 0
+                                && number.max <= u64::MAX as i128 => {
+                                let Contents::Live(Value::Record(fields)) = &root.contents else { return None; };
+                                let (index, _) = fields.iter().enumerate().find(|(_, value)| {
+                                    matches!(value, Value::Int(n) if n.symbol.as_ref() == Some(symbol))
+                                })?;
+                                Some(SliceMeasure::RecordField(parameter, index))
+                            }
+                            _ => None,
+                        }
+                    };
+                    let window = match &pointer.place.window {
+                        None if field.is_none() => None,
+                        Some(w) => {
+                            let start=measure(&w.start)?;
+                            let length=measure(&w.len).or_else(|| {
+                                (field.is_some() && start==crate::ir::SliceMeasure::Constant(0))
+                                    .then_some(crate::ir::SliceMeasure::ActualPrefix)
+                            })?;
+                            Some((start,length))
+                        }
+                        _ => return None,
+                    };
+                    Some(crate::ir::SliceReturn { parameter, field, window })
+                })
+                }
+            }
+            _ => None,
+        };
+        if let Some(summary) = caller_slice {
+            let Value::Pointer(pointer) = &value else { unreachable!() };
+            if self.live_storage(state, &pointer.place, expr.span, Some(pointer.created)).is_err() {
+                return;
+            }
+            let summary=if let Some(old)=self.report.slice_return && old!=summary {
+                // A branch may choose a different proved prefix length of the
+                // same direct field. Keep its backing and offset exact, and
+                // carry only the actual runtime descriptor's bounded length.
+                use crate::ir::{SliceMeasure,SliceReturn};
+                if old.parameter==summary.parameter && old.field==summary.field && summary.field.is_some()
+                    && matches!(old.window,Some((SliceMeasure::Constant(0),_)))
+                    && matches!(summary.window,Some((SliceMeasure::Constant(0),_))) {
+                    SliceReturn{window:Some((SliceMeasure::Constant(0),SliceMeasure::ActualPrefix)),..summary}
+                }else{
+                    self.unsupported(state, expr.span, "A slice return must preserve the same caller argument and exact window on every return path.");
+                    return;
+                }
+            }else{summary};
+            self.report.slice_return = Some(summary);
+        } else if text::is_text(&function.signature.ret) {
             if self.record_text_result(state, &value, expr.span).is_err() {
                 return;
             }
@@ -6503,7 +10263,7 @@ impl Checker<'_> {
                 );
                 return;
             }
-        } else if !text::is_text(&function.signature.ret)
+        } else if caller_slice.is_none() && !text::is_text(&function.signature.ret)
             && unknown(&function.signature.ret).is_none()
         {
             self.unsupported(
@@ -6516,7 +10276,7 @@ impl Checker<'_> {
         for (id, storage) in state.roots.iter().enumerate() {
             if let Some(handle) = &storage.handle {
                 let definite = handle.status == HandleStatus::Live;
-                if definite || handle.status == HandleStatus::MaybeNull {
+                if !handle.borrowed && (definite || handle.status == HandleStatus::MaybeNull) {
                     self.fail(state, "HUE-F015", expr.span, "Return can leave a C handle live", definite,
                         if definite { "the handle is non-null and still live" } else { "the factory may have returned a live handle" }.into(),
                         "release every acquired non-null handle before returning",
@@ -6588,6 +10348,15 @@ impl Checker<'_> {
     }
 
     fn check_handle_local(&mut self, state: &State, value: &Value, span: Span) -> Checked<()> {
+        if let Some(root) = native_loan_root(state, value) {
+            self.fail(state, "HUE-F024", span, "Scoped native loan cannot escape its local borrow", false,
+                "the value contains an address into a scoped native loan".into(),
+                "a local reference used before EndLoan",
+                "The lender only promises validity until the matching close call.",
+                "Keep the reference in a local let binding; return only ordinary values from the closure.",
+                vec![Related { span: state.roots[root].created, message: "Loan acquired here".into() }]);
+            return Err(());
+        }
         let Value::ForeignHandle(root) = *value else {
             return Ok(());
         };
@@ -6600,6 +10369,38 @@ impl Checker<'_> {
             vec![Related { span: state.roots[root].created, message: "Handle acquired here".into() }],
         );
         Err(())
+    }
+}
+
+fn loan_local_helper(signature: &Signature) -> bool {
+    let closed = |ty: &Type| matches!(ty, Type::Unit | Type::Bool | Type::Char) || crate::ffi::c_lent_object(ty);
+    signature.dispatch_ready && closed(&signature.ret)
+        && signature.params.iter().all(|p| match &p.ty {
+            Type::Ptr { inner, .. } => closed(inner),
+            ty => closed(ty),
+        })
+        && signature.call_permissions.as_ref().is_some_and(|p| !p.reads.unknown && !p.deallocates)
+        && signature.call_write_footprint.as_ref().is_some_and(|w| !w.unknown)
+}
+
+fn native_loan_root(state: &State, value: &Value) -> Option<usize> {
+    // A view of an owned leaf is still tied to the native loan's complete
+    // graph. Backing links are already tracked for textual view lifetimes.
+    fn loan(state: &State, root: usize, depth: usize) -> Option<usize> {
+        let storage = state.roots.get(root)?;
+        if storage.handle.as_deref().is_some_and(|h| h.loan) { return Some(root); }
+        if depth >= state.roots.len() { return None; }
+        storage.text_backing.as_ref()?.iter().find_map(|p| loan(state,p.root,depth+1))
+    }
+    let loan = |root| loan(state, root, 0);
+    match value {
+        Value::ForeignHandle(root) | Value::Owned(root) => loan(*root),
+        Value::Pointer(pointer) | Value::RawPointer(Some(pointer)) => loan(pointer.place.root),
+        Value::TraitRef(origins) => origins.pointers().iter().find_map(|p| loan(p.place.root)),
+        Value::Some(value) => native_loan_root(state, value),
+        Value::Maybe(Some(payload)) => native_loan_root(state, &payload.value),
+        Value::Record(items) | Value::Array(items) => items.iter().find_map(|item| native_loan_root(state, item)),
+        _ => None,
     }
 }
 
@@ -6646,11 +10447,16 @@ fn local_root(state: &State, id: usize) -> Option<usize> {
 }
 
 fn peek_place<'a>(state: &'a State, place: &Place) -> Option<&'a Value> {
+    if !place.variant_is_live(state) { return None; }
     let Contents::Live(value_ref) = &state.roots[place.root].contents else {
         return None;
     };
     let mut value = value_ref;
     for selector in &place.selectors {
+        if selector.tag == Some(OPTION_PAYLOAD_TAG) && let Value::Some(payload) = value {
+            value = payload;
+            continue;
+        }
         let (Some(index), Value::Array(items) | Value::Record(items)) = (selector.exact(), value)
         else {
             return None;
@@ -6661,6 +10467,7 @@ fn peek_place<'a>(state: &'a State, place: &Place) -> Option<&'a Value> {
 }
 
 fn peek_place_mut<'a>(state: &'a mut State, place: &Place) -> Option<&'a mut Value> {
+    if place.variant_guard().is_some() { return None; }
     let Contents::Live(value) = &mut state.roots[place.root].contents else {
         return None;
     };
@@ -6881,7 +10688,25 @@ fn rehome_call_value(
     span: Span,
 ) -> (Value, Vec<Relation>) {
     let visible_roots = caller.roots.len();
-    rehome_call_value_with_visible_roots(caller, call, value, span, visible_roots)
+    let mut returned = Vec::new();
+    let (value, mut bounds) = rehome_call_value_with_visible_roots(
+        caller, call, value, span, visible_roots, &mut returned,
+    );
+    // A record may prove relations between two of its returned fields.
+    // Both identities must occur in the returned value; a proof-local
+    // temporary which is not returned must never escape this boundary.
+    for relation in &call.upper_bounds {
+        let left = returned.iter().find(|(old, _)| old == &relation.left);
+        let right = returned.iter().find(|(old, _)| old == &relation.right);
+        if let (Some((_, left)), Some((_, right))) = (left, right) {
+            bounds.push(Relation {
+                left: left.clone(),
+                right: right.clone(),
+                strict: relation.strict,
+            });
+        }
+    }
+    (value, bounds)
 }
 
 fn track_result_fields(state: &mut State, span: Span, value: &mut Value) {
@@ -6899,10 +10724,14 @@ fn rehome_call_value_with_visible_roots(
     value: Value,
     span: Span,
     visible_roots: usize,
+    returned: &mut Vec<(Symbol, Symbol)>,
 ) -> (Value, Vec<Relation>) {
     let mut result = call.with_range(value);
     let mut bounds = Vec::new();
     match &mut result {
+        Value::OpaqueCopy(Some(root)) if *root >= visible_roots => {
+            result = Value::OpaqueCopy(None);
+        }
         Value::Some(payload) => {
             let (inner, inner_bounds) = rehome_call_value_with_visible_roots(
                 caller,
@@ -6910,6 +10739,7 @@ fn rehome_call_value_with_visible_roots(
                 *payload.clone(),
                 span,
                 visible_roots,
+                returned,
             );
             **payload = inner;
             bounds = inner_bounds;
@@ -6922,6 +10752,7 @@ fn rehome_call_value_with_visible_roots(
                     field.clone(),
                     span,
                     visible_roots,
+                    returned,
                 );
                 *field = value;
                 bounds.extend(field_bounds);
@@ -6929,10 +10760,24 @@ fn rehome_call_value_with_visible_roots(
         }
         Value::Int(number) if number.symbol.is_some() => {
             let local_symbol = number.symbol.take().unwrap();
-            if let Some(mask) = call.variant_facts.mask(&local_symbol) {
-                let identity = caller.allocate(span, Contents::Live(Value::Unit));
-                let symbol = Symbol::Snapshot(identity);
-                caller.variant_facts.set(&symbol, mask);
+            let related_to_any = call.upper_bounds.iter().any(|relation| {
+                relation.left == local_symbol || relation.right == local_symbol
+            });
+            let mask = call.variant_facts.mask(&local_symbol);
+            if related_to_any || mask.is_some() {
+                let symbol = if let Some((_, symbol)) =
+                    returned.iter().find(|(old, _)| old == &local_symbol)
+                {
+                    symbol.clone()
+                } else {
+                    let identity = caller.allocate(span, Contents::Live(Value::Unit));
+                    let symbol = Symbol::Snapshot(identity);
+                    returned.push((local_symbol.clone(), symbol.clone()));
+                    symbol
+                };
+                if let Some(mask) = mask {
+                    caller.variant_facts.set(&symbol, mask);
+                }
                 number.symbol = Some(symbol);
             }
             let related = call.upper_bounds.iter().filter(|relation| {
@@ -6980,7 +10825,8 @@ fn peek_value<'a>(state: &'a State, expr: &Expr) -> Option<&'a Value> {
             parameter,
             deref,
             fields,
-        } => ghost::peek_old(state, *parameter, *deref, fields),
+            element,
+        } => ghost::peek_old(state, *parameter, *deref, fields, element.as_deref()),
         ExprKind::Local(id) => match &state.roots[local_root(state, *id)?].contents {
             Contents::Live(value) => Some(value),
             _ => None,
@@ -7018,7 +10864,22 @@ fn peek_value<'a>(state: &'a State, expr: &Expr) -> Option<&'a Value> {
             }
             values.get(*field)
         }
+        ExprKind::Simd(crate::ir::SimdOp::LaneExtract, args) => {
+            let [base, index] = args.as_slice() else {
+                return None;
+            };
+            let lane = usize::try_from(peek_number(state, index)?.singleton()?).ok()?;
+            let Value::Array(items) = peek_value(state, base)? else {
+                return None;
+            };
+            items.get(lane)
+        }
         ExprKind::Index(base, index) => {
+            // A direct checked element can be a symbolic row of an
+            // initialized prefix. Reuse its current sample for predicates.
+            if let Some(value) = element_copies::peek(state, expr) {
+                return Some(value);
+            }
             let mut index = peek_number(state, index)?;
             let (Value::Array(items), window) = peek_array_backing(state, base)? else {
                 return None;
@@ -7079,6 +10940,16 @@ fn peek_value_mut<'a>(state: &'a mut State, expr: &Expr) -> Option<&'a mut Value
                 Contents::Live(value) => Some(value),
                 _ => None,
             }
+        }
+        ExprKind::Simd(crate::ir::SimdOp::LaneExtract, args) => {
+            let [base, index] = args.as_slice() else {
+                return None;
+            };
+            let lane = usize::try_from(peek_number(state, index)?.singleton()?).ok()?;
+            let Value::Array(items) = peek_value_mut(state, base)? else {
+                return None;
+            };
+            items.get_mut(lane)
         }
         ExprKind::Inner(option) => match peek_value_mut(state, option)? {
             Value::Some(value) => Some(value),
@@ -7232,7 +11103,13 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
             Number::exact(value)
         }
         (ExprKind::IntCast(value), Type::Int(int)) => {
-            let number = peek_number(state, value)?;
+            let number = if value.ty == Type::Char {
+                match (&value.kind, peek_value(state, value)) {
+                    (ExprKind::Char(ch), _) | (_, Some(Value::Char(Some(ch)))) => Number::exact(*ch as u32 as i128),
+                    (_, Some(Value::Char(None))) => Number {min:0,max:0x10ffff,symbol:None},
+                    _ => return None,
+                }
+            } else { peek_number(state, value)? };
             let (min, max) = int.limits();
             if number.min < min || number.max > max {
                 return None;
@@ -7263,6 +11140,7 @@ fn peek_number(state: &State, expr: &Expr) -> Option<Number> {
             | ExprKind::Inner(_)
             | ExprKind::Deref(_)
             | ExprKind::Index(..)
+            | ExprKind::Simd(crate::ir::SimdOp::LaneExtract, _)
             | ExprKind::Field(..),
             Type::Int(_),
         ) => {
@@ -7335,15 +11213,79 @@ fn comparison_number(state: &mut State, expr: &Expr) -> Option<Number> {
     let mut number = peek_number(state, expr)?;
     if number.symbol.is_none()
         && number.singleton().is_none()
-        && let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b), Type::Int(ty)) =
+        && let (ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Div), a, b), Type::Int(ty)) =
             (&expr.kind, &expr.ty)
         && expression_has_no_calls(expr)
         && let (Some(a), Some(b)) = (peek_number(state, a), peek_number(state, b))
+        && (*op != BinOp::Div || !ty.signed && b.singleton().is_some_and(|n| n > 0))
         && let Some(key) = ArithmeticKey::from_numbers(*op, *ty, &a, &b)
     {
         state.record_new_term(key, &mut number, expr.span);
     }
     Some(number)
+}
+
+// An arithmetic temporary used by a callee's proof cannot escape the
+// call. For a checked equality x == old(y) +/- k, keep the direct order
+// between the two evaluated values instead. Both comparisons already
+// passed comparison_number's representability check.
+fn record_snapshot_order(state: &mut State, value: &Number, expr: &Expr, evaluated: &Number) {
+    let Some(symbol) = &value.symbol else { return };
+    let ExprKind::Binary(op, a, b) = &expr.kind else {
+        return;
+    };
+    let (saved, decrease) = match (op, &a.kind, &b.kind) {
+        (BinOp::Add, ExprKind::Old { .. }, ExprKind::Int(n)) if *n > 0 => (a, false),
+        (BinOp::Add, ExprKind::Int(n), ExprKind::Old { .. }) if *n > 0 => (b, false),
+        (BinOp::Sub, ExprKind::Old { .. }, ExprKind::Int(n)) if *n > 0 => (a, true),
+        _ => return,
+    };
+    let Some(Value::Int(Number {
+        symbol: Some(old), ..
+    })) = peek_value(state, saved)
+    else {
+        return;
+    };
+    let (left, right) = if decrease {
+        (symbol, old)
+    } else {
+        (old, symbol)
+    };
+    if left != right {
+        state.add_bounds([Relation {
+            left: left.clone(),
+            right: right.clone(),
+            strict: true,
+        }]);
+    }
+    // A guard may have established keep < len - 1 before the call.
+    // After len is overwritten, compaction can retire both the old base
+    // and the arithmetic temporary. Project only facts incident to that
+    // exact checked result onto its proven equal, preserving strictness.
+    if let Some(term) = &evaluated.symbol
+        && term != symbol
+    {
+        let prior: Vec<_> = state
+            .upper_bounds
+            .iter()
+            .filter_map(|edge| {
+                let (left, right) = if &edge.left == term && &edge.right != symbol {
+                    (symbol, &edge.right)
+                } else if &edge.right == term && &edge.left != symbol {
+                    (&edge.left, symbol)
+                } else {
+                    return None;
+                };
+                Some(Relation {
+                    left: left.clone(),
+                    right: right.clone(),
+                    strict: edge.strict,
+                })
+            })
+            .take(8)
+            .collect();
+        state.add_bounds(prior);
+    }
 }
 
 fn assume_order(state: &mut State, op: BinOp, left: &Number, right: &Number, truth: bool) -> bool {
@@ -7390,6 +11332,15 @@ fn assume_order(state: &mut State, op: BinOp, left: &Number, right: &Number, tru
             true
         }
         BinOp::Ne => {
+            // Keep the false edge for these evaluated integers. Inequality
+            // alone implies neither ordering nor storage identity.
+            if state.distinct.len() < 16
+                && let (Some(a), Some(b)) = (&left.symbol, &right.symbol)
+                && !state.same_symbol(a, b)
+                && !state.known_distinct(left, right)
+            {
+                state.distinct.push((a.clone(), b.clone()));
+            }
             if let Some(value) = right.singleton() {
                 if left.min == value {
                     return state.narrow(left, value + 1, left.max);
@@ -7431,6 +11382,51 @@ fn assume_less(state: &mut State, left: &Number, right: &Number, strict: i128) -
     true
 }
 
+/// Allocation-free calls can still write mutable statics. A lazy value context
+/// cannot retain the pre-call abstract static when the call may have executed.
+fn expression_may_write_statics(expr: &Expr, signatures: &[Signature]) -> bool {
+    let direct = match &expr.kind {
+        ExprKind::Call(id, _, _, _) => signatures
+            .get(*id)
+            .and_then(|s| s.static_effects.as_ref())
+            .is_none_or(|e| e.unknown || !e.writes.is_empty()),
+        ExprKind::CallIndirect(..) | ExprKind::InlineC(_) | ExprKind::CallTrait { .. } => true,
+        _ => false,
+    };
+    if direct {
+        return true;
+    }
+    crate::ir::runtime_children(expr, |child| {
+        if expression_may_write_statics(child, signatures) {
+            Err(())
+        } else {
+            Ok(())
+        }
+    })
+    .is_err()
+}
+
+// Forget only statics the conditional expression could actually write when
+// its completed callee interfaces provide exact effects. Unknown effects
+// invalidate the entire mutable-static state, including lazily loaded slots.
+fn forget_conditional_static_writes(state:&mut State,expr:&Expr,signatures:&[Signature],span:Span) {
+    fn gather(expr:&Expr,signatures:&[Signature],writes:&mut Vec<std::sync::Arc<crate::ir::Static>>)->Result<(),()> {
+        match &expr.kind {
+            ExprKind::Call(id,_,_,_)=>{
+                let effects=signatures.get(*id).and_then(|s|s.static_effects.as_ref()).ok_or(())?;
+                if effects.unknown{return Err(())}
+                for definition in &effects.writes {if !writes.iter().any(|d|d.id==definition.id){writes.push(definition.clone());}}
+            }
+            ExprKind::CallIndirect(..)|ExprKind::InlineC(_)|ExprKind::CallTrait{..}=>return Err(()),
+            _=>{}
+        }
+        crate::ir::runtime_children(expr,|child|gather(child,signatures,writes))
+    }
+    let mut writes=Vec::new();
+    if gather(expr,signatures,&mut writes).is_err(){state.forget_statics(span);return}
+    for definition in writes {state.forget_static_definition(&definition,span);}
+}
+
 fn expression_has_no_calls(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Call(..)
@@ -7438,9 +11434,14 @@ fn expression_has_no_calls(expr: &Expr) -> bool {
         | ExprKind::InlineC(_)
         | ExprKind::TryPush(..)
         | ExprKind::OwnedString(..)
+        | ExprKind::CopySlice(..)
+        | ExprKind::FillArray(..)
         | ExprKind::DataArray(_)
         | ExprKind::DataPush { .. }
         | ExprKind::DataPop(_)
+        | ExprKind::DataClear(_)
+        | ExprKind::DataTruncate(..)
+        | ExprKind::DataRemove(..)
         | ExprKind::PushWithinCapacity(..)
         | ExprKind::PackTraitRef { .. }
         | ExprKind::PackTraitOwner { .. }
@@ -7514,6 +11515,7 @@ fn expression_has_no_calls(expr: &Expr) -> bool {
         ExprKind::Array(items)
         | ExprKind::HeapArray(items)
         | ExprKind::Slots(_, items)
+        | ExprKind::Simd(_, items)
         | ExprKind::HashMap(_, items)
         | ExprKind::MemoryPredicate(_, items) => items.iter().all(expression_has_no_calls),
         ExprKind::Error | ExprKind::ComptimeBlock(_) => false,
@@ -7566,6 +11568,8 @@ impl Checker<'_> {
                 Value::Maybe(Some(Box::new(PresentPayload {
                     value,
                     bounds: Vec::new(),
+                    absent_bounds: Vec::new(),
+                    absent_token: None,
                 })))
             } else {
                 value
@@ -7838,12 +11842,38 @@ fn scalar_expression(value: Value, ty: &Type, span: Span) -> Option<Expr> {
             }
         }
         Value::Char(Some(value)) => ExprKind::Char(value),
+        Value::ForeignFloat(Some(bits)) if matches!(ty,Type::CFloat(32|64)) => ExprKind::Int(bits as u128),
         Value::Bool(Some(value)) => ExprKind::Bool(value),
         Value::None => ExprKind::None,
         Value::Unit => ExprKind::Unit,
         Value::Some(value) => {
             let Type::Option(inner) = ty else { return None };
             ExprKind::Some(Box::new(scalar_expression(*value, inner, span)?))
+        }
+        Value::Array(values) => {
+            let Type::Inline(inner, n) = ty else { return None };
+            if values.len() != *n { return None; }
+            ExprKind::Array(values.into_iter().map(|value| scalar_expression(value, inner, span)).collect::<Option<Vec<_>>>()?)
+        }
+        Value::Record(values) => {
+            let Type::Record(record) = ty else { return None };
+            if values.len() != record.fields.len() { return None; }
+            if let Some(variants)=&record.enum_payloads{
+                // A sum value contains placeholders for every inactive payload.
+                // Reify only its exact tag and active payload, just as ordinary
+                // enum construction does; never interpret inactive storage.
+                let Value::Int(tag)=values.first()? else{return None;};
+                let tag=usize::try_from(tag.singleton()?).ok()?;
+                let active=*variants.get(tag)?;
+                if active.is_some_and(|field|field==0||field>=values.len()){return None;}
+                let mut fields=Vec::with_capacity(if active.is_some(){2}else{1});
+                for (i,value) in values.into_iter().enumerate(){
+                    if i==0||Some(i)==active{fields.push((i,scalar_expression(value,&record.fields[i].ty,span)?));}
+                }
+                ExprKind::Record(fields)
+            }else{
+                ExprKind::Record(values.into_iter().zip(&record.fields).enumerate().map(|(i, (value, field))| Some((i, scalar_expression(value, &field.ty, span)?))).collect::<Option<Vec<_>>>()?)
+            }
         }
         _ => return None,
     };
@@ -7914,7 +11944,7 @@ mod tests {
     #[test]
     fn mutable_aliases_follow_the_same_owned_integer() {
         let source = "
-            [#ensures: { result == 15 }]
+            #[ensures(result == 15)]
             @fn calculate() -> i32
             {
                 let mut numbers = @[1, 2, 3];
@@ -7977,7 +12007,7 @@ mod tests {
                 let view: &mut [i32] = &mut items;
                 set(view, 1, 5);
                 items.push@(4);
-                [#assert: { items.len() == 4 }]
+                #[assert(items.len() == 4)]
         ";
         let valid = check(&format!("{shared} ~items; }}"), true);
         assert!(valid.diagnostics.is_empty(), "{:#?}", valid.diagnostics);
@@ -8002,7 +12032,7 @@ mod tests {
             fn caller() {
                 let mut value = 5;
                 inspect(&mut value);
-                [#assert: { value == 5 }]
+                #[assert(value == 5)]
             }
             ",
             false,
@@ -8018,7 +12048,7 @@ mod tests {
                 let mut values = [5];
                 let alias: &[i32] = &values;
                 overwrite(&mut values);
-                [#assert: { alias[0] == 5 }]
+                #[assert(alias[0] == 5)]
             }
         ";
         let result = check(source, false);
@@ -8041,26 +12071,21 @@ mod tests {
             fn caller(test: bool) {
                 let mut value = 5;
                 let ignored = test && overwrite(&mut value);
-                [#assert: { value == 5 }]
+                #[assert(value == 5)]
             }
             ",
             false,
         );
         assert_eq!(result.diagnostics.len(), 1, "{:#?}", result.diagnostics);
-        assert!(
-            result.diagnostics[0]
-                .reason
-                .iter()
-                .any(|reason| reason.contains("lazy Boolean operand")),
-            "{:#?}",
-            result.diagnostics
-        );
+        // The evaluated edge now reaches the assertion with the mutated
+        // storage, rather than rejecting the expression form up front.
+        assert_eq!(result.diagnostics[0].code, "HUE-M009", "{:#?}", result.diagnostics);
     }
 
     #[test]
     fn guards_and_caller_requires_prove_bounds() {
         let source = "
-            [#requires: { i < items.len() }]
+            #[requires(i < items.len())]
             fn get(items: &[i32], i: usize) -> i32
             { items[i] }
 
@@ -8119,10 +12144,10 @@ mod tests {
     fn composes_verified_option_payload_and_length_minus_one_bounds() {
         let result = check(
             "
-            [#requires: { i < items.len() }]
+            #[requires(i < items.len())]
             fn get(items: &[i32], i: usize) -> i32 { items[i] }
 
-            [#ensures: { result == None || result.inner() < items.len() }]
+            #[ensures(result == None || result.inner() < items.len())]
             fn first_index(items: &[i32]) -> Option<usize> {
                 if items.len() > 0 { return 0; }
                 None
@@ -8134,8 +12159,8 @@ mod tests {
                 None
             }
 
-            [#requires: { items.len() > 0 }]
-            [#ensures: { result < items.len() }]
+            #[requires(items.len() > 0)]
+            #[ensures(result < items.len())]
             fn last_index(items: &[i32]) -> usize { items.len() - 1 }
 
             fn last(items: &[i32]) -> Option<i32> {
@@ -8146,8 +12171,8 @@ mod tests {
                 None
             }
 
-            [#ensures: { result == None || result.inner() == 0 }]
-            [#ensures: { result != None }]
+            #[ensures(result == None || result.inner() == 0)]
+            #[ensures(result != None)]
             fn exactly_one() -> Option<usize> { 0 }
 
             fn explicit_exact() -> i32 {
@@ -8156,7 +12181,7 @@ mod tests {
                 items[index.inner()]
             }
 
-            [#ensures: { result == None || result.inner() }]
+            #[ensures(result == None || result.inner())]
             fn optional_bool(flag: bool) -> Option<bool> {
                 if flag { return true; }
                 None
@@ -8165,7 +12190,7 @@ mod tests {
             fn consume_bool(flag: bool) {
                 let option = optional_bool(flag);
                 if option != None {
-                    [#assert: { option.inner() }]
+                    #[assert(option.inner())]
                 };
             }
             ",
@@ -8178,7 +12203,7 @@ mod tests {
     fn a_rebound_slice_does_not_inherit_an_option_payload_bound() {
         let result = check(
             "
-            [#ensures: { result == None || result.inner() < items.len() }]
+            #[ensures(result == None || result.inner() < items.len())]
             fn first_index(items: &[i32]) -> Option<usize> {
                 if items.len() > 0 { return 0; }
                 None
@@ -8299,6 +12324,93 @@ mod tests {
     }
 
     #[test]
+    fn scalar_float_classification_and_abs_preserve_exact_bit_facts() {
+        let result=check(r"
+            fn class()->bool {
+                let n:f32=-0.0;
+                let p:f64=0.0;
+                let negative=n.is_sign_negative();
+                let positive=p.is_sign_positive();
+                let abs_positive=n.abs().is_sign_positive();
+                let finite=p.is_finite();let nan=p.is_nan();let infinite=p.is_infinite();
+                #[assert(negative && positive && abs_positive && finite && !nan && !infinite)];
+                true
+            }
+            fn sqrt(x:f64)->f64{x.sqrt()}
+        ",false);
+        assert!(result.diagnostics.is_empty(), "{:#?}",result.diagnostics);
+    }
+
+    #[test]
+    fn explicit_unsigned_wrap_is_total_and_exact_on_constants() {
+        let result = check(r"
+            fn a(x:u64,y:u64)->u64 { x.wrapping_mul(y).wrapping_add(y).wrapping_sub(x) }
+            fn b()->u64 {
+                #[assert(u64(18446744073709551615).wrapping_add(1)==0)];
+                #[assert(u64(0).wrapping_sub(1)==18446744073709551615)];
+                #[assert(u64(18446744073709551615).wrapping_mul(18446744073709551615)==1)];
+                #[assert(u8(255).wrapping_mul(255)==1)];
+                #[assert(u16(65535).wrapping_add(1)==0)];
+                #[assert(u32(0).wrapping_sub(1)==4294967295)];
+                0
+            }
+        ", false);
+        assert!(result.diagnostics.is_empty(), "{:#?}",result.diagnostics);
+    }
+
+    #[test]
+    fn explicit_wrap_does_not_relax_ordinary_overflow() {
+        let result=check(r"
+            fn bad(x:u64,y:u64)->u64{x+y}
+            fn badshift(x:u64)->u64{x.shl(1)}
+        ",false);
+        assert_eq!(result.diagnostics.iter().filter(|d|d.code=="HUE-M007").count(),2,
+            "{:#?}",result.diagnostics);
+    }
+
+    #[test]
+    fn unsigned_quotient_guard_proves_product_without_trust() {
+        let result = check(r"
+            fn mul(a:u64,b:u64)->Option<u64> {
+                if b==0 { return 0; }
+                if a>18446744073709551615/b {return None;}
+                a*b
+            }
+            fn reverse(a:u32,b:u32)->Option<u32> {
+                if b==0 {return 0;}
+                if a>1000/b {return None;}
+                b*a
+            }
+        ", false);
+        assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
+    }
+
+    #[test]
+    fn unsigned_quotient_guard_does_not_survive_different_operands() {
+        let result = check(r"
+            fn wrong(a:u64,b:u64,c:u64)->Option<u64> {
+                if b==0 {return 0;}
+                if a>18446744073709551615/b {return None;}
+                a*c
+            }
+            fn stale(a:u64,b:u64,c:u64)->Option<u64> {
+                let mut factor=b;
+                if factor==0 {return 0;}
+                if a>18446744073709551615/factor {return None;}
+                factor=c;
+                a*factor
+            }
+            fn wrong_direction(a:u64,b:u64)->Option<u64> {
+                if b==0 {return 0;}
+                if a<18446744073709551615/b {return None;}
+                a*b
+            }
+        ", false);
+        assert_eq!(result.diagnostics.iter().filter(|d|d.code=="HUE-M007").count(),3,
+            "{:#?}",result.diagnostics);
+    }
+
+    #[test]
     fn reports_arithmetic_failure_after_a_proven_read() {
         let source = "
             fn f() -> i32 {
@@ -8353,16 +12465,16 @@ mod tests {
             fn keep(value: &mut i32) {}
             fn through_interface() {
                 let result = read();
-                [#assert: { result >= 0 }]
+                #[assert(result >= 0)]
             }
             fn through_exact_impl() {
                 let result = read();
-                [#assert: { result == 7 }]
+                #[assert(result == 7)]
             }
             fn through_no_write_summary() {
                 let mut value = 7;
                 keep(&mut value);
-                [#assert: { value == 7 }]
+                #[assert(value == 7)]
             }
             ",
             false,
@@ -8385,6 +12497,7 @@ mod tests {
                 false,
                 &verified,
                 super::HeapPolicy::Hosted,
+                true,
             );
             assert!(direct.diagnostics.is_empty(), "{:?}", direct.diagnostics);
             let interface = super::verify_against_interfaces(
@@ -8393,6 +12506,7 @@ mod tests {
                 false,
                 &verified,
                 super::HeapPolicy::Hosted,
+                true,
             );
             assert_eq!(
                 interface.diagnostics.is_empty(),
@@ -8408,6 +12522,8 @@ mod tests {
             Some(std::sync::Arc::new(crate::ir::WriteFootprint {
                 unknown: true,
                 writes: vec![],
+                only_on_some: false,
+                indexed: Vec::new(),
             })),
         ] {
             signatures[1].call_write_footprint = footprint;
@@ -8417,6 +12533,7 @@ mod tests {
                 false,
                 &verified,
                 super::HeapPolicy::Hosted,
+                true,
             );
             assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
             assert_eq!(report.diagnostics[0].status.as_deref(), Some("UNPROVEN"));
@@ -8449,9 +12566,9 @@ mod tests {
                 let alias = &mut hud;
                 let score = set_score(alias, 9);
                 restore_shots(alias);
-                #assert score == 9 && hud.score == 9 && hud.shots_left == 4;
+                #[assert(score == 9 && hud.score == 9 && hud.shots_left == 4)];
                 let current_score = read_score(alias);
-                #assert current_score == 9;
+                #[assert(current_score == 9)];
             }
             "#;
         let checked = check(source, false);
@@ -8461,7 +12578,7 @@ mod tests {
             [1]
         );
         let stale = check(
-            &source.replace("#assert score == 9", "#assert score == 1"),
+            &source.replace("#[assert(score == 9", "#[assert(score == 1"),
             false,
         );
         assert_eq!(stale.diagnostics.len(), 1, "{:?}", stale.diagnostics);
@@ -8484,24 +12601,24 @@ mod tests {
     fn trusted_postconditions_supply_caller_bounds_boolean_and_option_facts() {
         let checked = check(
             "
-            [#requires: { i < a.len() }]
-            [#ensures: { result < a.len() }]
+            #[requires(i < a.len())]
+            #[ensures(result < a.len())]
             fn bounded(a: &[i32], i: usize) -> usize
             { i }
-            [#ensures: { result == true }] fn yes() -> bool { true }
-            [#ensures: { result != None }] fn present() -> Option<i32> { 7 }
+            #[ensures(result == true)] fn yes() -> bool { true }
+            #[ensures(result != None)] fn present() -> Option<i32> { 7 }
 
-            [#requires: { i < a.len() }]
+            #[requires(i < a.len())]
             fn caller(a: &[i32], i: usize) -> i32
             {
                 let j = bounded(a, i);
                 let ok = yes();
-                [#assert: { ok }]
+                #[assert(ok)]
                 present().inner();
                 a[j]
             }
 
-            [#requires: { i < a.len() }]
+            #[requires(i < a.len())]
             fn changed(mut a: &[i32], b: &[i32], i: usize) -> i32
             {
                 let j = bounded(a, i);
@@ -8534,7 +12651,7 @@ mod tests {
     fn an_unproven_precondition_rejects_a_call_with_postconditions() {
         let checked = check(
             "
-            [#requires: { i < 3 }] [#ensures: { result < 3 }] fn bounded(i: usize) -> usize { i }
+            #[requires(i < 3)] #[ensures(result < 3)] fn bounded(i: usize) -> usize { i }
             fn caller(i: usize) -> i32 {
                 let items = [7, 8, 9];
                 let j = bounded(i);
@@ -8557,7 +12674,7 @@ mod tests {
 
     #[test]
     fn unproven_assertions_reject_the_function() {
-        let result = check("fn f(flag: bool) { [#assert: { flag }] }", false);
+        let result = check("fn f(flag: bool) { #[assert(flag)] }", false);
         assert_eq!(result.diagnostics.len(), 1, "{:#?}", result.diagnostics);
         let error = &result.diagnostics[0];
         assert_eq!(error.code, "HUE-M009");

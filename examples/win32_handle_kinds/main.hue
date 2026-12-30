@@ -1,0 +1,68 @@
+use C "sdk.h";
+use C "sdk.c";
+
+trusted ffi @fn sdk_file_open(missing:i32)->^mut WinFile
+    effects:[Acquire(sdk_file_close)];
+trusted ffi @fn sdk_file_read_byte(file:^mut WinFile)->i32
+    effects:[BorrowHandle(file,sdk_file_close)];
+trusted ffi fn sdk_file_close(file:^mut WinFile)
+    effects:[Release(file)];
+trusted ffi @fn sdk_event_create()->^mut WinEvent
+    effects:[Acquire(sdk_event_close)];
+trusted ffi @fn sdk_event_signal(event:^mut WinEvent)->i32
+    effects:[BorrowHandle(event,sdk_event_close)];
+trusted ffi @fn sdk_event_is_signaled(event:^WinEvent)->i32
+    effects:[BorrowHandle(event,sdk_event_close)];
+trusted ffi fn sdk_event_close(event:^mut WinEvent)
+    effects:[Release(event)];
+
+@fn signal_event(event:^mut WinEvent)->i32
+    effects:[BorrowHandle(event,sdk_event_close)]
+{
+    sdk_event_signal@(event)
+}
+
+@fn both_signaled(a:^WinEvent,b:^WinEvent)->bool
+    effects:[BorrowHandle(a,sdk_event_close),BorrowHandle(b,sdk_event_close)]
+{
+    if sdk_event_is_signaled@(a)==1 && sdk_event_is_signaled@(b)==1 {
+        return true;
+    }
+    false
+}
+
+@fn tagged<T:Copy>(event:^WinEvent,tag:T)->T
+    effects:[BorrowHandle(event,sdk_event_close)]
+{
+    let _status=sdk_event_is_signaled@(event);
+    tag
+}
+
+@fn read_first_byte()->Option<i32>{
+    let file=sdk_file_open@(0);
+    if file.is_null(){return None;}
+    let byte=sdk_file_read_byte@(file);
+    sdk_file_close(file);
+    byte
+}
+
+@fn main()->i32 {
+    let missing=sdk_file_open@(1);
+    if !missing.is_null(){sdk_file_close(missing);return 1;}
+    let file=sdk_file_open@(0);
+    if file.is_null(){return 2;}
+    let event=sdk_event_create@();
+    if event.is_null(){sdk_file_close(file);return 3;}
+    let before=sdk_event_is_signaled@(event);
+    let before_both=both_signaled@(event,event);
+    let byte=sdk_file_read_byte@(file);
+    let signal=signal_event@(event);
+    let after=sdk_event_is_signaled@(event);
+    let both=both_signaled@(event,event);
+    let tag=tagged@(event,7);
+    sdk_event_close(event);
+    sdk_file_close(file);
+    let again=read_first_byte@();
+    if again==None {return 5;}
+    if byte==42 && before==0 && !before_both && signal==1 && after==1 && both && tag==7 && again.inner()==42 {0} else {4}
+}

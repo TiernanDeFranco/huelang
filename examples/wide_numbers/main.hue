@@ -1,0 +1,32 @@
+use std::num::{U128,I128};
+fn main()->i32{
+    #[assert(size_of::<U128>()==16 && size_of::<I128>()==16)];
+    let max=U128::max_value();let one=U128::from_u64(1);
+    let wrap=max.wrapping_add(one);if !wrap.is_zero()||max.checked_add(one)!=None{return 1;}
+    let carry=U128::from_words(0,18446744073709551615);
+    let sum=carry.wrapping_add(one);if sum.hi!=1||sum.lo!=0{return 2;}
+    let diff=sum.wrapping_sub(one);if !diff.equal(carry){return 3;}
+    let prod=carry.wrapping_mul(carry);if prod.hi!=18446744073709551614||prod.lo!=1{return 4;}
+    if max.checked_mul(U128::from_u64(2))!=None{return 5;}
+    let cross=U128::from_words(1,0);let shifted=one.shl(64);
+    if !shifted.equal(cross){return 6;}
+    let right=max.shr(65);if right.hi!=0||right.lo!=9223372036854775807{return 7;}
+    let neg=I128::from_i64(-1);let zero=I128::from_i64(0);
+    if !neg.is_negative()||!neg.less(zero){return 8;}
+    let neg2=I128::from_i64(-2);let negative=neg.wrapping_add(neg);
+    if !negative.equal(neg2){return 9;}
+    let signed_max=I128::from_bits(U128::from_words(9223372036854775807,18446744073709551615));
+    if signed_max.checked_add(I128::from_i64(1))!=None{return 10;}
+    let signed_min=I128::from_bits(U128::from_words(9223372036854775808,0));
+    if signed_min.checked_mul(neg)!=None{return 11;}
+    let valid=signed_min.checked_mul(I128::from_i64(1));if valid==None{return 12;}
+    let actual=valid.inner();if !actual.equal(signed_min){return 13;}
+    let quotient=max.div_rem(U128::from_u64(3));if quotient==None{return 14;}
+    let q=quotient.inner();
+    if q.quotient.hi!=6148914691236517205||q.quotient.lo!=6148914691236517205||!q.remainder.is_zero(){return 15;}
+    let division=I128::from_i64(-15).checked_div_rem(I128::from_i64(4));if division==None{return 16;}
+    let dr=division.inner();
+    if !dr.quotient.equal(I128::from_i64(-3))||!dr.remainder.equal(I128::from_i64(-3)){return 17;}
+    if signed_min.checked_div_rem(neg)!=None||max.div_rem(U128::zero())!=None{return 18;}
+    0
+}

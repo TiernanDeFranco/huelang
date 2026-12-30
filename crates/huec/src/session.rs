@@ -14,7 +14,7 @@ use crate::{
     resolve::{self, AllocatorSelection, ParseCache, Project, TargetKind},
     sema,
     summaries::{FunctionSummary, Summaries, VerificationStatus},
-    target::FirmwareTarget,
+    target::{ExternalTarget, FirmwareTarget},
     verify,
 };
 
@@ -64,6 +64,7 @@ pub struct CacheInventory {
     pub staged_expressions: usize,
     pub function_reports: usize,
     pub portable_std_reports: usize,
+    pub portable_std_relocated_reports: usize,
 }
 
 #[derive(Debug)]
@@ -83,6 +84,8 @@ pub struct Check {
     pub timings: Timings,
     pub cache: CacheStats,
     pub type_cache: CacheStats,
+    pub persistent_type_hits: usize,
+    pub body_lowering_workers: usize,
     pub std_cache: CacheStats,
     pub std_portable_hits: usize,
     pub persistent_cache: Option<PersistentCacheStats>,
@@ -153,6 +156,26 @@ impl Check {
         self.project.std_root == Some(0) || !self.project.is_std_module(module)
     }
 
+    pub fn has_unchecked_operations(&self) -> bool {
+        self.summaries
+            .iter()
+            .zip(&self.project.functions)
+            .any(|(summary, function)| {
+                summary.status == VerificationStatus::Unverified
+                    && self.is_trust_audit_root(function.module)
+            })
+    }
+
+    /// Reached scalar premises in the application and its dependencies.
+    pub fn assumes_local_trust(&self) -> bool {
+        self.summaries
+            .iter()
+            .zip(&self.project.functions)
+            .any(|(summary, function)| {
+                summary.assumes_local_trust && self.is_trust_audit_root(function.module)
+            })
+    }
+
     /// Foreign trust in the checked program, including transitive library calls.
     pub fn assumes_foreign_contracts(&self) -> bool {
         self.functions.iter().any(|function| {
@@ -186,12 +209,15 @@ pub struct Session {
     externs: BTreeMap<String, PathBuf>,
     packages: Option<resolve::PackageGraph>,
     firmware: Option<FirmwareTarget>,
+    external_target: Option<ExternalTarget>,
+    shader_backend: crate::shader::ShaderBackend,
     c_options: crate::ffi::bindgen::HeaderOptions,
     cache: HashMap<usize, Cached>,
     parsed: ParseCache,
     typed: sema::TypeCache,
     std_snapshot: Option<LibrarySnapshot>,
     proof_cache_path: Option<PathBuf>,
+    shared_proof_cache: bool,
     proof_cache_budget: Option<usize>,
     verification_jobs: Option<usize>,
     one_shot: bool,
@@ -210,6 +236,7 @@ struct Cached {
     call_memory: Option<Arc<crate::ir::CallMemory>>,
     requirements: Vec<LiftedRequirement>,
     can_infer: bool,
+    track_statics: bool,
 }
 
 impl Session {
@@ -226,19 +253,26 @@ impl Session {
         self.compiler_events = None;
     }
 
+    fn reset_frontend(&mut self) {
+        self.parsed = ParseCache::default();
+        self.typed = sema::TypeCache::default();
+        self.cache.clear();
+        self.std_snapshot = None;
+    }
+
     /// Select declarations for one APE projection without changing its ABI.
     pub fn set_source_os(&mut self, os: crate::target::SourceOs) {
         if self.source_os != os {
             self.source_os = os;
-            self.parsed = ParseCache::default();
-            self.typed = sema::TypeCache::default();
-            self.cache.clear();
-            self.std_snapshot = None;
+            self.reset_frontend();
         }
     }
 
     pub fn set_c_header_options(&mut self, options: crate::ffi::bindgen::HeaderOptions) {
-        self.c_options = options;
+        if self.c_options != options {
+            self.c_options = options;
+            self.reset_frontend();
+        }
     }
 
     /// Select the ABI of an explicit CLI firmware recipe. When unset, an
@@ -246,10 +280,32 @@ impl Session {
     pub fn set_firmware_target(&mut self, firmware: Option<FirmwareTarget>) {
         if self.firmware != firmware {
             self.firmware = firmware;
-            self.parsed = ParseCache::default();
-            self.typed = sema::TypeCache::default();
-            self.cache.clear();
-            self.std_snapshot = None;
+            self.reset_frontend();
+        }
+    }
+
+    /// Select a local external toolchain target. The target is part of source
+    /// resolution, ABI checking and cache identity, so changing it clears all
+    /// reusable frontend state before the next check.
+    pub fn set_external_target(&mut self, target: ExternalTarget) {
+        if self.external_target.as_ref() != Some(&target) {
+            self.external_target = Some(target);
+            self.reset_frontend();
+        }
+    }
+
+    /// Choose GPU bytecode for imports; C/Cranelift CPU selection is unrelated.
+    pub fn set_shader_backend(&mut self, backend: crate::shader::ShaderBackend) {
+        if self.shader_backend != backend {
+            self.shader_backend = backend;
+            self.reset_frontend();
+        }
+    }
+
+    /// Remove a previously selected local external target.
+    pub fn clear_external_target(&mut self) {
+        if self.external_target.take().is_some() {
+            self.reset_frontend();
         }
     }
 
@@ -264,13 +320,20 @@ impl Session {
     /// Use a trusted local file to persist unconditional verified proofs.
     pub fn set_proof_cache_path(&mut self, path: PathBuf) {
         self.proof_cache_path = Some(path);
+        self.shared_proof_cache = false;
+    }
+
+    /// Use a trusted shared cache snapshot instead of a project-local snapshot.
+    pub fn set_shared_proof_cache_path(&mut self, path: PathBuf) {
+        self.proof_cache_path = Some(path);
+        self.shared_proof_cache = true;
     }
 
     pub fn set_proof_cache_budget(&mut self, bytes: usize) {
         self.proof_cache_budget = Some(bytes);
     }
 
-    /// Limit the verification workers used by each layer of the call graph.
+    /// Limit independent body-lowering and verification workers.
     pub fn set_verification_jobs(&mut self, jobs: usize) {
         self.verification_jobs = Some(jobs.max(1));
     }
@@ -299,6 +362,7 @@ impl Session {
                 .std_snapshot
                 .as_ref()
                 .map_or(0, LibrarySnapshot::report_count),
+            portable_std_relocated_reports: self.std_snapshot.as_ref().map_or(0, LibrarySnapshot::relocated_report_count),
         }
     }
 
@@ -413,27 +477,29 @@ impl Session {
             emit(CompilerEvent::Started { entry: path });
         }
         let mut sources = Sources::default();
+        let shared = self
+            .proof_cache_path
+            .as_deref()
+            .filter(|_| self.shared_proof_cache)
+            .and_then(Path::parent);
+        let mut value_requests = BTreeSet::new();
         let (mut project, mut diagnostics) = resolve::load_cached_with_externs(
             path,
             &mut sources,
             (!self.one_shot).then_some(&mut self.parsed),
             externs,
             packages,
-            entry_text,
+            entry_text.clone(),
             resolve::LoadOptions {
+                value_requests: Some(&value_requests),
+                syntax_cache: shared,
                 os: self.source_os,
                 c_headers: Some(&self.c_options),
                 firmware: self.firmware,
+                external_target: self.external_target.as_ref(),
+                shader_backend: Some(&self.shader_backend),
             },
         );
-        if diagnostics.is_empty()
-            && let Some(emit) = &mut self.compiler_events
-        {
-            emit(CompilerEvent::Resolved {
-                project: &project,
-                sources: &sources,
-            });
-        }
         let mut timings = Timings {
             load: project.load_time,
             std_discovery: project.std_discovery_time,
@@ -446,10 +512,87 @@ impl Session {
         let mut verification = ProjectVerification::default();
 
         let mut type_cache = CacheStats::default();
+        let mut persistent_type_hits = 0;
+        let mut body_lowering_workers = 0;
         if diagnostics.is_empty() {
             let start = Instant::now();
-            let (signatures, lowered, errors, hits, staged) =
-                sema::lower_cached(&project, &mut self.typed, !self.one_shot);
+            // Request value specializations only after semantic argument types
+            // are known. Replay name resolution so generated instances pass
+            // through staging/associated lowering and every normal proof phase.
+            let mut replay_count = 0usize;
+            let mut replay_time = Duration::ZERO;
+            let (signatures, lowered, errors, hits, staged) = loop {
+                let result = sema::lower_cached(
+                    &project,
+                    &mut self.typed,
+                    !self.one_shot,
+                    shared,
+                    self.verification_jobs.unwrap_or(8).min(
+                        std::thread::available_parallelism().map_or(1, usize::from),
+                    ),
+                );
+                let requested = project.take_value_requests();
+                if requested.is_empty() {
+                    break result;
+                }
+                let old = value_requests.len();
+                value_requests.extend(requested);
+                replay_count += 1;
+                if value_requests.len() == old || value_requests.len() > 256 || replay_count > 32 {
+                    if let Some(d)=result.2.first() {
+                        diagnostics.push(Diagnostic::error(
+                            "HUE-T015",
+                            "inferred value specialization cannot progress or exceeds the 256 instance / 32 replay budget",
+                            d.span,
+                        ));
+                    }
+                    break result;
+                }
+                let replay_started = Instant::now();
+                let mut new_sources = Sources::default();
+                let (new_project, new_diagnostics) = resolve::load_cached_with_externs(
+                    path,
+                    &mut new_sources,
+                    (!self.one_shot).then_some(&mut self.parsed),
+                    externs,
+                    packages,
+                    entry_text.clone(),
+                    resolve::LoadOptions {
+                        value_requests: Some(&value_requests),
+                        syntax_cache: shared,
+                        os: self.source_os,
+                        c_headers: Some(&self.c_options),
+                        firmware: self.firmware,
+                        external_target: self.external_target.as_ref(),
+                shader_backend: Some(&self.shader_backend),
+                    },
+                );
+                replay_time += replay_started.elapsed();
+                if !new_diagnostics.is_empty() {
+                    // Retain diagnostic span identities from the replay while
+                    // preventing all partial IR from entering verification.
+                    sources = new_sources;
+                    project = new_project;
+                    diagnostics.extend(new_diagnostics);
+                    break (Vec::new(), Vec::new(), Vec::new(), 0, sema::empty_staged_metadata());
+                }
+                timings.load += new_project.load_time;
+                timings.std_discovery += new_project.std_discovery_time;
+                timings.lex += new_project.lex_time;
+                timings.parse += new_project.parse_time;
+                timings.resolve += new_project.resolution_time;
+                project = new_project;
+                sources = new_sources;
+            };
+            // Publish only the final consistent project (including inferred instances).
+            if diagnostics.is_empty() && let Some(emit) = &mut self.compiler_events {
+                emit(CompilerEvent::Resolved {
+                    project: &project,
+                    sources: &sources,
+                });
+            }
+            persistent_type_hits = self.typed.disk_hits;
+            body_lowering_workers = self.typed.body_lowering_workers;
             type_cache = CacheStats {
                 hits,
                 misses: lowered.len() - hits,
@@ -459,7 +602,7 @@ impl Session {
             diagnostics.extend(errors);
 
             if diagnostics.is_empty() {
-                timings.types = start.elapsed();
+                timings.types = start.elapsed().saturating_sub(replay_time);
                 if let Some(emit) = &mut self.compiler_events {
                     emit(CompilerEvent::Typed {
                         project: &project,
@@ -505,10 +648,11 @@ impl Session {
                         diagnostic
                     }));
                 }
-                diagnose_data_stack_reentry(&functions, &verification.layers, &mut diagnostics);
+                diagnose_data_stack_reentry(&functions, &verification.layers, project.native_virtual_data_stacks(), &mut diagnostics);
                 diagnose_native_exports(
                     &functions,
                     &verification,
+                    !project.library_entry(),
                     contract_library.then_some(&project),
                     &mut diagnostics,
                 );
@@ -543,7 +687,7 @@ impl Session {
                 }
                 timings.diagnostics += diagnostics_start.elapsed();
             } else {
-                timings.types = start.elapsed();
+                timings.types = start.elapsed().saturating_sub(replay_time);
             }
         }
         let diagnostics_start = Instant::now();
@@ -595,6 +739,8 @@ impl Session {
             timings,
             cache: verification.cache,
             type_cache,
+            persistent_type_hits,
+            body_lowering_workers,
             std_cache: verification.std_cache,
             std_portable_hits: verification.std_portable_hits,
             persistent_cache: verification.persistent_cache,
@@ -618,9 +764,12 @@ impl Session {
                 ));
             }
         }
-        if let Some(graph) = packages
-            && graph.forbid_heap
-            && let Some(diagnostic) = heap_policy::check(&check, graph.root.kind)
+        if (packages.is_some_and(|graph| graph.forbid_heap)
+            || self.external_target.as_ref().is_some_and(|target| !target.capabilities.contains("heap")))
+            && let Some(diagnostic) = heap_policy::check(
+                &check,
+                packages.map_or(resolve::PackageKind::Exe, |graph| graph.root.kind),
+            )
         {
             check.diagnostics.push(diagnostic);
         }
@@ -661,6 +810,7 @@ impl Session {
             }),
         });
         let policy = heap.policy();
+        let track_statics = project.statics.iter().any(|entry| entry.declaration.mutable);
         self.cache.retain(|id, _| *id < functions.len());
         let layers = call_graph::schedule(functions);
         let eligible = eligible_functions(project, functions, &layers);
@@ -675,15 +825,21 @@ impl Session {
             .as_deref()
             .filter(|_| project.statics.is_empty())
             .map(|path| {
-                DiskCache::open_with_budget(
-                    path,
-                    self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES),
-                )
+                let budget = self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES);
+                if self.shared_proof_cache {
+                    DiskCache::open_shared_jobs(path,budget,self.verification_jobs.unwrap_or(8))
+                } else {
+                    DiskCache::open_with_budget_jobs(path,budget,self.verification_jobs.unwrap_or(8))
+                }
             });
-        let fingerprint_configuration = disk
-            .as_ref()
-            .filter(|disk| disk.available())
-            .map(|_| FingerprintConfiguration::new(settings, &heap, &self.externs));
+        let fingerprint_configuration = disk.as_ref().filter(|disk| disk.available()).map(|_| {
+            let config = FingerprintConfiguration::new(settings, &heap, &self.externs);
+            if self.shared_proof_cache {
+                config.shared(project, sources, functions)
+            } else {
+                config
+            }
+        });
         let mut fingerprint_bytes = persistent::FingerprintBytes::default();
         let mut fingerprints = disk.as_ref().map(|_| vec![None; functions.len()]);
         let mut cache_decisions = if self.explain_cache {
@@ -700,40 +856,89 @@ impl Session {
         } else {
             LibraryLayout::discover(project, functions)
         };
-        let portable =
-            self.std_snapshot
-                .as_ref()
-                .zip(layout.as_ref())
-                .filter(|(snapshot, layout)| {
-                    snapshot.matches(layout, sources, settings, heap.as_ref())
-                });
+        let mut portable = self.std_snapshot.as_mut().zip(layout.as_ref())
+            .and_then(|(snapshot, layout)| snapshot.prepare_reuse(layout, sources, settings, heap.as_ref()));
         let mut std_portable_hits = 0;
         let mut cache_time = setup.elapsed();
         let mut std_cache = CacheStats::default();
+        let mut fingerprint_workers = usize::from(fingerprint_configuration.is_some());
         for layer in &layers {
             let lookup_start = Instant::now();
             let mut misses = Vec::new();
             let mut imported = Vec::new();
+            // Current signatures and completed dependency summaries remain
+            // immutable until the whole layer has been looked up and verified.
+            // Fingerprints do not access the mutable cache. Keep lookup and
+            // policy decisions in the original layer order.
+            let parallel_fingerprints = if max_threads > 1
+                && layer.iter().map(Vec::len).sum::<usize>() >= 256
+                && let Some(configuration) = fingerprint_configuration.as_ref()
+            {
+                let ids = layer.iter().flatten().copied().collect::<Vec<_>>();
+                let chunk = ids.len().div_ceil(max_threads.min(8));
+                fingerprint_workers = fingerprint_workers.max(ids.len().div_ceil(chunk));
+                let signatures = &signatures;
+                let summaries = &summaries.completed;
+                let eligible = &eligible;
+                Some(std::thread::scope(|scope| {
+                    let mut tasks = Vec::new();
+                    for group in ids.chunks(chunk) {
+                        tasks.push(scope.spawn(move || {
+                            let mut scratch = persistent::FingerprintBytes::default();
+                            group
+                                .iter()
+                                .map(|&id| {
+                                    if deferred.contains(&id) {
+                                        return None;
+                                    }
+                                    persistent::fingerprint(
+                                        &functions[id],
+                                        project,
+                                        signatures,
+                                        summaries,
+                                        configuration,
+                                        &mut scratch,
+                                        eligible[id],
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    let mut values = Vec::with_capacity(ids.len());
+                    for task in tasks {
+                        values.extend(task.join().expect("fingerprint worker completed"));
+                    }
+                    values.into_iter()
+                }))
+            } else {
+                None
+            };
+            let mut parallel_fingerprints = parallel_fingerprints;
             for &id in layer.iter().flatten() {
+                let precomputed = parallel_fingerprints
+                    .as_mut()
+                    .map(|values| values.next().expect("one fingerprint per layer member"));
                 if deferred.contains(&id) {
                     reports[id] = Some(Arc::new(verify::Report::default()));
                     self.cache.remove(&id);
                     continue;
                 }
                 let function = &functions[id];
-                let fingerprint = fingerprint_configuration
-                    .as_ref()
-                    .and_then(|configuration| {
-                        persistent::fingerprint(
-                            function,
-                            project,
-                            &signatures,
-                            &summaries.completed,
-                            configuration,
-                            &mut fingerprint_bytes,
-                            eligible[id],
-                        )
-                    });
+                let fingerprint = precomputed.unwrap_or_else(|| {
+                    fingerprint_configuration
+                        .as_ref()
+                        .and_then(|configuration| {
+                            persistent::fingerprint(
+                                function,
+                                project,
+                                &signatures,
+                                &summaries.completed,
+                                configuration,
+                                &mut fingerprint_bytes,
+                                eligible[id],
+                            )
+                        })
+                });
                 let previous = self.cache.get(&id);
                 let invalidation = previous.map_or(Some("cold"), |entry| {
                     cache_invalidation(
@@ -742,6 +947,7 @@ impl Session {
                         settings,
                         &heap,
                         eligible[id],
+                        track_statics,
                         &signatures,
                         &summaries.completed,
                     )
@@ -755,8 +961,8 @@ impl Session {
                     requirements[id].clone_from(&entry.requirements);
                     "memory_hit"
                 } else if in_std
-                    && let Some((snapshot, layout)) = portable
-                    && let Some(report) = snapshot.report(layout, id)
+                    && let Some(reuse) = portable.as_mut()
+                    && let Some(report) = reuse.report(id)
                 {
                     cache.hits += 1;
                     std_cache.hits += 1;
@@ -807,6 +1013,7 @@ impl Session {
                     &trusted_callees,
                     policy,
                     eligible[id],
+                    track_statics,
                 )
             });
             let commit_start = Instant::now();
@@ -846,6 +1053,7 @@ impl Session {
                         call_memory: call_memory(function, &report),
                         requirements: lifted.clone(),
                         can_infer: eligible[id],
+                        track_statics,
                     },
                 );
                 reports[id] = Some(report);
@@ -871,6 +1079,7 @@ impl Session {
                         let summary = summaries.completed[id].expect("completed summary");
                         signatures[id].dispatch_ready = persistent::trusted(summary)
                             && signatures[id].foreign.is_none()
+                            && signatures[id].permission_frame.as_ref().is_none_or(|frame| frame.handle_borrows.is_empty())
                             && signatures[id].allocation == crate::syntax::AllocationEffect::Free
                             && !summary.effects.may_allocate
                             && !summary.effects.may_deallocate
@@ -881,6 +1090,7 @@ impl Session {
                         }
                         if persistent::trusted(summary)
                             || (summary.assumes_foreign_contracts
+                                && !summary.assumes_local_trust
                                 && !summary.assumes_allocation_success
                                 && !report.read_footprint.unknown
                                 && !report.write_footprint.unknown)
@@ -929,6 +1139,12 @@ impl Session {
                             signatures[id].ensures.push(inferred.expression);
                             inferred_contracts[id] = Some(inferred.description);
                         }
+                    } else if summaries.completed[id]
+                        .is_some_and(|s| s.status == VerificationStatus::Unverified)
+                    {
+                        // Unchecked bodies can still owe ordinary preconditions.
+                        // Never publish inferred results or memory summaries.
+                        publish_requirements(&mut signatures[id], &requirements[id]);
                     } else {
                         requirements[id].clear();
                     }
@@ -956,6 +1172,7 @@ impl Session {
             self.std_snapshot = Some(snapshot);
         }
         let persistent_cache = disk.map(|mut disk| {
+            disk.stats.fingerprint_workers = fingerprint_workers;
             for (id, fingerprint) in fingerprints
                 .expect("configured proof fingerprints")
                 .into_iter()
@@ -998,6 +1215,7 @@ impl Session {
 fn diagnose_native_exports(
     functions: &[Arc<Function>],
     verification: &ProjectVerification,
+    executable: bool,
     contract_library: Option<&Project>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -1013,16 +1231,68 @@ fn diagnose_native_exports(
         let summary = &verification.summaries[id];
         let report = &verification.reports[id];
         let trusted = signature.ffi.as_ref().is_some_and(|ffi| ffi.trusted_caller);
-        let raw_parameter = trusted
-            .then(|| verify::raw_boundary_parameter(signature))
-            .flatten();
+        let raw_parameters = if trusted { verify::raw_boundary_parameters(signature) } else { Vec::new() };
+        // An executable-internal, explicitly trusted ownership bridge receives
+        // unique live initialized owners, not arbitrary C addresses. Its
+        // allocator must be the same thread-safe Hue allocator on both sides.
+        // Do not admit this private representation to a published C library.
+        let owner_parameters: Vec<usize> = signature.params.iter().enumerate()
+            .filter_map(|(index, param)| param.ty.is_opaque_owner_transfer().then_some(index))
+            .collect();
+        let has_opaque_borrow = signature.params.iter().any(|p| p.ty.is_opaque_owner_borrow());
+        let has_opaque_owners = !owner_parameters.is_empty() || signature.ret.is_opaque_owner_transfer();
+        let opaque_transfer = trusted && executable && contract_library.is_none()
+            && has_opaque_owners
+            && signature.requires.is_empty()
+            && !signature.inferred_requirement
+            && signature.params.iter().all(|param| {
+                param.ty.is_opaque_owner_transfer()
+                    || matches!(param.ty, crate::ir::Type::Int(_) | crate::ir::Type::Bool | crate::ir::Type::CFloat(_))
+            });
+        // The private executable can enter a verified scalar callback that
+        // allocates and retires local ownership using Hue's hosted allocator.
+        // No foreign caller pointers, owner transfers, or preconditions are
+        // admitted here. Public native libraries retain the original policy.
+        let private_allocating_scalar = trusted && executable && contract_library.is_none()
+            && signature.allocation == crate::syntax::AllocationEffect::MayAllocate
+            && !signature.inferred_requirement && signature.requires.is_empty()
+            && !has_opaque_owners && !has_opaque_borrow
+            && signature.params.iter().all(|param| matches!(param.ty, crate::ir::Type::Int(_) | crate::ir::Type::CFloat(_)))
+            && matches!(signature.ret, crate::ir::Type::Int(_) | crate::ir::Type::CFloat(_) | crate::ir::Type::Unit);
+        let span_parameters: Vec<usize> = signature.params.iter().enumerate()
+            .filter_map(|(index,param)| param.ty.is_native_byte_span().then_some(index)).collect();
+        let private_byte_span = trusted && executable && contract_library.is_none()
+            && span_parameters.len() == 1 && owner_parameters.is_empty() && !has_opaque_borrow
+            && !signature.inferred_requirement && signature.requires.is_empty()
+            && signature.params.iter().all(|param| param.ty.is_native_byte_span()
+                || matches!(param.ty, crate::ir::Type::Int(_) | crate::ir::Type::CFloat(_)))
+            && (signature.ret.is_opaque_owner_transfer() || matches!(signature.ret, crate::ir::Type::Int(_) | crate::ir::Type::CFloat(_) | crate::ir::Type::Unit));
+        let local_parameters = |index: usize| raw_parameters.contains(&index)
+            || private_byte_span && span_parameters.contains(&index)
+            || opaque_transfer && owner_parameters.contains(&index);
+        // Private read-only record exports may allocate only locally and
+        // use explicitly reviewed native resources, while their incoming
+        // owner graph remains live and immutable. Published libraries retain
+        // their stricter ABI. The common footprint gate below still applies.
+        let opaque_read = has_opaque_borrow && trusted && executable && contract_library.is_none()
+            && raw_parameters.len()==1 && !signature.inferred_requirement
+            && (summary.independently_verified() || (summary.assumes_foreign_contracts && crate::FunctionSummary {
+                assumes_foreign_contracts:false, ..*summary
+            }.independently_verified()))
+            && !report.write_footprint.unknown && report.write_footprint.writes.is_empty();
         let library_export = contract_library
             .filter(|project| project.is_entry_package(project.functions[id].module));
         let reason = if library_export
             .is_some_and(|project| project.projected_contract_exports.contains(&id))
         {
             "A CRepr adapter cannot carry the logical req or ens into a native contract table. Export a scalar wrapper instead."
-        } else if trusted && (raw_parameter.is_none() || signature.inferred_requirement) {
+        } else if has_opaque_borrow && !opaque_read {
+            "The opaque read bridge needs one shared, live initialized Hue record and independently verified read-only executable work."
+        } else if !span_parameters.is_empty() && !private_byte_span {
+            "A trusted byte-span bridge is restricted to one initialized read-only span and scalar inputs with a scalar or unique closed owner result."
+        } else if has_opaque_owners && !opaque_transfer && !private_byte_span {
+            "An opaque ownership bridge is restricted to trusted executable definitions with scalar and unique-owner inputs and no inferred or explicit preconditions."
+        } else if trusted && !opaque_transfer && !private_allocating_scalar && !private_byte_span && (raw_parameters.is_empty() || signature.inferred_requirement) {
             "The trusted caller boundary needs an explicit whole-object raw memory contract."
         } else if !trusted
             && !signature.requires.is_empty()
@@ -1034,13 +1304,22 @@ fn diagnose_native_exports(
             } else {
                 "Foreign callers can supply any ABI-valid arguments."
             }
-        } else if summary.status != VerificationStatus::Verified
-            || summary.assumes_foreign_contracts
-            || summary.assumes_allocation_success
+        } else if !summary.independently_verified()
+            && !(executable
+                && summary.assumes_foreign_contracts
+                && crate::FunctionSummary {
+                    assumes_foreign_contracts: false,
+                    ..*summary
+                }
+                .independently_verified())
         {
-            "The exported body and its reached calls need independent verification."
-        } else if signature.allocation != crate::syntax::AllocationEffect::Free
-            || summary.effects.may_deallocate
+            // Executable adapters may call reviewed native code, including a
+            // trusted whole-object caller boundary. The raw entry contract,
+            // allocation and exact memory footprint still must pass below.
+            // This relaxes admission only, never the proof or audit summary.
+            "The exported body must verify. Only executable exports may depend on reviewed foreign contracts."
+        } else if !opaque_transfer && !private_allocating_scalar && !private_byte_span && !opaque_read && (signature.allocation != crate::syntax::AllocationEffect::Free
+            || summary.effects.may_deallocate)
         {
             "Exports currently require allocation-free code with no deallocation."
         } else if report.static_effects.unknown
@@ -1056,12 +1335,12 @@ fn diagnose_native_exports(
                 .read_footprint
                 .reads
                 .iter()
-                .any(|place| Some(place.parameter) != raw_parameter)
+                .any(|place| !local_parameters(place.parameter))
             || report
                 .write_footprint
                 .writes
                 .iter()
-                .any(|place| Some(place.parameter) != raw_parameter)
+                .any(|place| !local_parameters(place.parameter))
         {
             "Foreign callers can enter concurrently, so the export needs a verified local memory footprint."
         } else {
@@ -1073,7 +1352,7 @@ fn diagnose_native_exports(
             signature.declaration,
         );
         error.reason.push(reason.into());
-        error.help.push("Handle invalid inputs inside the export and keep its reachable work independent of mutable global storage, foreign trust, and allocator state.".into());
+        error.help.push("Handle invalid inputs inside the export and keep its reachable work independent of mutable global storage and allocator state.".into());
         if contract_library.is_none()
             && !signature.requires.is_empty()
             && crate::huelib::producer_contracts::allows_preconditions(signature)
@@ -1084,13 +1363,14 @@ fn diagnose_native_exports(
     }
 }
 
-/// Each local region has one backing symbol per native function instance.
-/// Explicit direct calls cannot overlap that region unless they reenter the
-/// function. A function value could also run through an indirect call or
-/// a scoped foreign thread, so keep those entry paths outside this subset.
+/// Fixed global backing cannot have overlapping invocations. Hosted regions
+/// with an activation-private layout instead use a real frame or isolated
+/// virtual mapping and require no extra reentry restriction. The ordinary
+/// escape/lifetime and native entry contracts remain independently checked.
 fn diagnose_data_stack_reentry(
     functions: &[Arc<Function>],
     layers: &[Vec<Vec<usize>>],
+    activation_private:bool,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     use crate::ir::Type;
@@ -1099,7 +1379,8 @@ fn diagnose_data_stack_reentry(
         function
             .locals
             .iter()
-            .find(|local| matches!(local.ty, Type::DataArray(..)))
+            .find(|local| matches!(local.ty, Type::DataArray(..))
+                && !(activation_private && crate::layout::activation_data_stack(&local.ty).is_some()))
             .map(|local| local.span)
     };
     if !functions
@@ -1191,11 +1472,12 @@ fn call_memory(function: &Function, report: &verify::Report) -> Option<Arc<crate
         Some(inference::ReturnFacts::Owned(facts)) => Some(facts),
         _ => None,
     };
-    (scalar_update.is_some() || owner_result.is_some() || report.text_return.is_some()).then(|| {
+    (scalar_update.is_some() || owner_result.is_some() || report.text_return.is_some() || report.slice_return.is_some()).then(|| {
         Arc::new(crate::ir::CallMemory {
             scalar_update,
             owner_result,
             text_result: report.text_return.clone(),
+            slice_result: report.slice_return,
         })
     })
 }
@@ -1221,10 +1503,11 @@ fn cache_invalidation(
     settings: Settings,
     heap: &HeapConfiguration,
     can_infer: bool,
+    track_statics: bool,
     signatures: &[Signature],
     completed: &[Option<FunctionSummary>],
 ) -> Option<&'static str> {
-    if entry.settings != settings || entry.heap.as_ref() != heap {
+    if entry.settings != settings || entry.heap.as_ref() != heap || entry.track_statics != track_statics {
         Some("configuration_changed")
     } else if entry.function.as_ref() != function {
         Some("function_changed")
@@ -1368,6 +1651,7 @@ fn verify_with_requirements(
     trusted: &[bool],
     heap: verify::HeapPolicy,
     can_infer: bool,
+    track_statics: bool,
 ) -> FunctionProof {
     let verify = |body: &Function| {
         if body.trait_contract.is_none() && body.signature.declared_ensures.is_some() {
@@ -1377,6 +1661,7 @@ fn verify_with_requirements(
                 settings.assume_allocation_success,
                 trusted,
                 heap,
+                track_statics,
             );
             if !interface.diagnostics.is_empty() {
                 return interface;
@@ -1388,6 +1673,7 @@ fn verify_with_requirements(
             settings.assume_allocation_success,
             trusted,
             heap,
+            track_statics,
         )
     };
     let mut report = verify(function);

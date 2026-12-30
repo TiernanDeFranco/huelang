@@ -6,7 +6,7 @@ use hue::{
 use serde_json::json;
 use std::{collections::BTreeMap, ffi::OsString, fs, ops::Range, path::PathBuf};
 
-const USAGE: &str = "Usage: hue test FILE.hue [--json]\nChecks isolated #assert_fail[\"HUE-M001\": { ... }] blocks without building or running them. Omit the code to discover it.";
+const USAGE: &str = "Usage: hue test FILE.hue [--json]\nChecks isolated #[assert_fail(\"HUE-M001\", { ... })] blocks without building or running them. Omit the code to discover it.";
 
 struct Case {
     expected: Option<String>,
@@ -80,41 +80,20 @@ fn cases(source: &str, tokens: &[Token]) -> Result<Vec<Case>, Diagnostic> {
             Hash,
             "Expected a top-level #assert_fail block",
         )?;
-        let name = expect(tokens, &mut at, Ident, "Expected assert_fail after #")?;
-        if token_text(source, name) != "assert_fail" {
-            return Err(bad(
-                name.span,
-                "Only #assert_fail blocks are allowed in this test file",
-            ));
+        if tokens[at].kind != LBracket {
+            return Err(bad(hash.span,"Write #[assert_fail(\"HUE-M001\", { ... })] or #[assert_fail({ ... })]; macro invocations are separate."));
         }
-        let bracket = tokens[at].kind == LBracket;
-        let expected = if bracket {
-            at += 1;
-            let expected = if tokens[at].kind == Colon {
-                Option::None
-            } else {
-                Some(parse_expected(source, tokens, &mut at)?)
+        at+=1;
+        let name = expect(tokens, &mut at, Ident, "Expected assert_fail inside #[...]")?;
+        if token_text(source,name)!="assert_fail" {
+            return Err(bad(name.span,"Only #[assert_fail(...)] blocks are allowed in this test file"));
+        }
+        expect(tokens,&mut at,LParen,"Expected '(' after assert_fail")?;
+        let expected = if tokens[at].kind==LBrace {Option::None}
+            else { let code=parse_expected(source,tokens,&mut at)?;
+                expect(tokens,&mut at,Comma,"Expected comma before isolated test block")?;
+                Some(code)
             };
-            expect(
-                tokens,
-                &mut at,
-                Colon,
-                "Expected ':' before the isolated test block",
-            )?;
-            expected
-        } else if tokens[at].kind == LParen {
-            at += 1;
-            let expected = parse_expected(source, tokens, &mut at)?;
-            expect(
-                tokens,
-                &mut at,
-                RParen,
-                "Expected ')' after the diagnostic code",
-            )?;
-            Some(expected)
-        } else {
-            Option::None
-        };
         let open = expect(
             tokens,
             &mut at,
@@ -142,14 +121,8 @@ fn cases(source: &str, tokens: &[Token]) -> Result<Vec<Case>, Diagnostic> {
             header: hash.span.join(open.span),
             body: open.span.end..close.span.start,
         });
-        if bracket {
-            expect(
-                tokens,
-                &mut at,
-                RBracket,
-                "Expected ']' after the isolated test block",
-            )?;
-        }
+        expect(tokens,&mut at,RParen,"Expected ')' after isolated test block")?;
+        expect(tokens,&mut at,RBracket,"Expected ']' after assert_fail directive")?;
         if tokens[at].kind == Semi {
             at += 1;
         }

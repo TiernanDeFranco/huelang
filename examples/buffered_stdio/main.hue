@@ -1,0 +1,36 @@
+use std::io::buffer::empty;
+use std::io::buffered_stdio::{refill,flush};
+use std::io::stdio;
+fn main()->i32{
+    let mut bytes:[u8;4]=[99,99,99,99];
+    let mut stream=empty(4);
+    let mismatch=refill(&mut stream,bytes[0..3]);
+    if mismatch.buffer_ok||mismatch.bytes!=0||bytes[0]!=99{return 1;}
+    let mismatch=flush(&mut stream,bytes[0..3],false);
+    if mismatch.buffer_ok||mismatch.bytes!=0{return 2;}
+    let empty_write=flush(&mut stream,&bytes,false);
+    if !empty_write.buffer_ok||empty_write.status!=stdio::ok()||empty_write.bytes!=0{return 3;}
+    let mut full=empty(4);
+    if !full.commit(4){return 11;}
+    let no_space=refill(&mut full,&mut bytes);
+    if !no_space.buffer_ok||no_space.bytes!=0||no_space.status!=stdio::ok()||full.len()!=4||bytes[0]!=99{return 12;}
+    let mut i:usize=0;
+    while i<32 inv:[i<=32]{
+        let read=refill(&mut stream,&mut bytes);
+        if !read.buffer_ok{return 4;}
+        if read.status==stdio::end_of_input(){
+            if read.bytes!=0||!stream.is_empty(){return 5;}
+            let mut err=empty(4);
+            bytes[0]=69;bytes[1]=0;bytes[2]=10;bytes[3]=255;
+            if !err.commit(4){return 6;}
+            let wrote=flush(&mut err,&bytes,true);
+            if !wrote.buffer_ok||wrote.status!=stdio::ok()||wrote.bytes!=4||!err.is_empty(){return 7;}
+            return 0;
+        }
+        if read.status!=stdio::ok()||read.bytes==0{return 8;}
+        let wrote=flush(&mut stream,&bytes,false);
+        if !wrote.buffer_ok||wrote.status!=stdio::ok()||wrote.bytes!=read.bytes||!stream.is_empty(){return 9;}
+        i+=1;
+    }
+    10
+}

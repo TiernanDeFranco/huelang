@@ -1,0 +1,600 @@
+use std::collections::fixed_u64_map::{FixedU64Map,empty};
+fn case0()->i32 {
+    let mut map:FixedU64Map<i32;1>=empty::<i32;1>(0);
+    let b0=map.insert(0,1);if b0!=true{return 1;}
+    let b1=map.insert(1,2);if b1!=false{return 2;}
+    let r2=map.remove(0);if (r2??0)!=1{return 3;}
+    let r3=map.remove(2);if (r3??0)!=0{return 4;}
+    let r4=map.remove(11);if (r4??0)!=0{return 5;}
+    let b5=map.insert(0,118);if b5!=true{return 6;}
+    if (map.get(11)??0)!=0{return 7;}
+    let b7=map.insert(11,886);if b7!=false{return 8;}
+    if map.len()!=1{return 8;}
+    let b8=map.insert(3,476);if b8!=false{return 9;}
+    if map.contains(7)!=false{return 10;}
+    let b10=map.insert(10,551);if b10!=false{return 11;}
+    if map.contains(0)!=true{return 12;}
+    let b12=map.insert(2,806);if b12!=false{return 13;}
+    let b13=map.insert(6,498);if b13!=false{return 14;}
+    if (map.get(0)??0)!=118{return 15;}
+    if map.contains(7)!=false{return 16;}
+    if map.len()!=1{return 16;}
+    let b16=map.insert(4,160);if b16!=false{return 17;}
+    let b17=map.insert(3,812);if b17!=false{return 18;}
+    if (map.get(9)??0)!=0{return 19;}
+    let r19=map.remove(1);if (r19??0)!=0{return 20;}
+    if map.contains(18446744073709551615)!=false{return 21;}
+    if map.contains(7)!=false{return 22;}
+    if (map.get(7)??0)!=0{return 23;}
+    if (map.get(1)??0)!=0{return 24;}
+    if map.len()!=1{return 24;}
+    if (map.get(9)??0)!=0{return 25;}
+    if map.contains(2)!=false{return 26;}
+    let b26=map.insert(3,980);if b26!=false{return 27;}
+    let r27=map.remove(5);if (r27??0)!=0{return 28;}
+    let b28=map.insert(3,638);if b28!=false{return 29;}
+    if (map.get(0)??0)!=118{return 30;}
+    let b30=map.insert(4,322);if b30!=false{return 31;}
+    let b31=map.insert(7,383);if b31!=false{return 32;}
+    if map.len()!=1{return 32;}
+    if map.contains(2)!=false{return 33;}
+    let b33=map.insert(1,837);if b33!=false{return 34;}
+    if map.contains(3)!=false{return 35;}
+    let b35=map.insert(18446744073709551615,882);if b35!=false{return 36;}
+    let r36=map.remove(18446744073709551615);if (r36??0)!=0{return 37;}
+    if map.contains(18446744073709551615)!=false{return 38;}
+    let b38=map.insert(6,866);if b38!=false{return 39;}
+    let r39=map.remove(10);if (r39??0)!=0{return 40;}
+    if map.len()!=1{return 40;}
+    if map.contains(18446744073709551615)!=false{return 41;}
+    let r41=map.remove(11);if (r41??0)!=0{return 42;}
+    let b42=map.insert(9,148);if b42!=false{return 43;}
+    if (map.get(3)??0)!=0{return 44;}
+    let r44=map.remove(8);if (r44??0)!=0{return 45;}
+    if map.contains(2)!=false{return 46;}
+    let b46=map.insert(5,215);if b46!=false{return 47;}
+    if map.contains(6)!=false{return 48;}
+    if map.len()!=1{return 48;}
+    let b48=map.insert(5,637);if b48!=false{return 49;}
+    let r49=map.remove(7);if (r49??0)!=0{return 50;}
+    let b50=map.insert(0,964);if b50!=true{return 51;}
+    let r51=map.remove(0);if (r51??0)!=964{return 52;}
+    if (map.get(9)??0)!=0{return 53;}
+    if (map.get(9)??0)!=0{return 54;}
+    let b54=map.insert(18446744073709551615,917);if b54!=true{return 55;}
+    let r55=map.remove(8);if (r55??0)!=0{return 56;}
+    if map.len()!=1{return 56;}
+    let b56=map.insert(1,708);if b56!=false{return 57;}
+    if map.contains(0)!=false{return 58;}
+    let b58=map.insert(7,10);if b58!=false{return 59;}
+    if (map.get(18446744073709551615)??0)!=917{return 60;}
+    if (map.get(2)??0)!=0{return 61;}
+    if map.contains(8)!=false{return 62;}
+    if map.contains(8)!=false{return 63;}
+    let b63=map.insert(3,814);if b63!=false{return 64;}
+    if map.len()!=1{return 64;}
+    if (map.get(4)??0)!=0{return 65;}
+    let b65=map.insert(6,623);if b65!=false{return 66;}
+    let b66=map.insert(0,997);if b66!=false{return 67;}
+    if map.contains(2)!=false{return 68;}
+    if map.contains(0)!=false{return 69;}
+    let b69=map.insert(9,715);if b69!=false{return 70;}
+    if map.contains(8)!=false{return 71;}
+    let b71=map.insert(4,772);if b71!=false{return 72;}
+    if map.len()!=1{return 72;}
+    let b72=map.insert(8,200);if b72!=false{return 73;}
+    let r73=map.remove(10);if (r73??0)!=0{return 74;}
+    let b74=map.insert(0,322);if b74!=false{return 75;}
+    let r75=map.remove(6);if (r75??0)!=0{return 76;}
+    let b76=map.insert(1,332);if b76!=false{return 77;}
+    if (map.get(3)??0)!=0{return 78;}
+    let r78=map.remove(1);if (r78??0)!=0{return 79;}
+    let r79=map.remove(11);if (r79??0)!=0{return 80;}
+    if map.len()!=1{return 80;}
+    if (map.get(18446744073709551615)??0)!=917{return 81;}
+    let b81=map.insert(1,727);if b81!=false{return 82;}
+    if map.contains(9)!=false{return 83;}
+    if (map.get(9)??0)!=0{return 84;}
+    let b84=map.insert(11,494);if b84!=false{return 85;}
+    let b85=map.insert(7,900);if b85!=false{return 86;}
+    let b86=map.insert(8,414);if b86!=false{return 87;}
+    let r87=map.remove(0);if (r87??0)!=0{return 88;}
+    if map.len()!=1{return 88;}
+    let r88=map.remove(2);if (r88??0)!=0{return 89;}
+    let r89=map.remove(5);if (r89??0)!=0{return 90;}
+    if (map.get(4)??0)!=0{return 91;}
+    let r91=map.remove(5);if (r91??0)!=0{return 92;}
+    let r92=map.remove(7);if (r92??0)!=0{return 93;}
+    let r93=map.remove(10);if (r93??0)!=0{return 94;}
+    let b94=map.insert(18446744073709551615,774);if b94!=true{return 95;}
+    let b95=map.insert(2,899);if b95!=false{return 96;}
+    if map.len()!=1{return 96;}
+    let b96=map.insert(18446744073709551615,998);if b96!=true{return 97;}
+    let b97=map.insert(3,875);if b97!=false{return 98;}
+    if map.contains(4)!=false{return 99;}
+    if map.contains(6)!=false{return 100;}
+    let b100=map.insert(18446744073709551615,508);if b100!=true{return 101;}
+    let b101=map.insert(8,415);if b101!=false{return 102;}
+    if (map.get(2)??0)!=0{return 103;}
+    if (map.get(2)??0)!=0{return 104;}
+    if map.len()!=1{return 104;}
+    let r104=map.remove(3);if (r104??0)!=0{return 105;}
+    let b105=map.insert(11,895);if b105!=false{return 106;}
+    let b106=map.insert(4,253);if b106!=false{return 107;}
+    if map.contains(3)!=false{return 108;}
+    let b108=map.insert(5,823);if b108!=false{return 109;}
+    if map.contains(8)!=false{return 110;}
+    if (map.get(5)??0)!=0{return 111;}
+    let b111=map.insert(1,160);if b111!=false{return 112;}
+    if map.len()!=1{return 112;}
+    if (map.get(3)??0)!=0{return 113;}
+    if map.contains(8)!=false{return 114;}
+    let b114=map.insert(18446744073709551615,967);if b114!=true{return 115;}
+    let b115=map.insert(4,762);if b115!=false{return 116;}
+    if map.contains(7)!=false{return 117;}
+    if map.contains(11)!=false{return 118;}
+    let b118=map.insert(3,710);if b118!=false{return 119;}
+    if map.contains(9)!=false{return 120;}
+    if map.len()!=1{return 120;}
+    if map.contains(5)!=false{return 121;}
+    let r121=map.remove(8);if (r121??0)!=0{return 122;}
+    let b122=map.insert(11,577);if b122!=false{return 123;}
+    if map.contains(6)!=false{return 124;}
+    let r124=map.remove(10);if (r124??0)!=0{return 125;}
+    let r125=map.remove(3);if (r125??0)!=0{return 126;}
+    if (map.get(8)??0)!=0{return 127;}
+    if map.contains(7)!=false{return 128;}
+    if map.len()!=1{return 128;}
+    0
+}
+fn case1()->i32 {
+    let mut map:FixedU64Map<i32;3>=empty::<i32;3>(0);
+    let b0=map.insert(0,1);if b0!=true{return 1;}
+    let b1=map.insert(1,2);if b1!=true{return 2;}
+    let b2=map.insert(2,3);if b2!=true{return 3;}
+    let b3=map.insert(3,4);if b3!=false{return 4;}
+    let r4=map.remove(0);if (r4??0)!=1{return 5;}
+    let r5=map.remove(1);if (r5??0)!=2{return 6;}
+    let r6=map.remove(2);if (r6??0)!=3{return 7;}
+    let b7=map.insert(1,404);if b7!=true{return 8;}
+    if map.len()!=1{return 8;}
+    if map.contains(6)!=false{return 9;}
+    let b9=map.insert(0,312);if b9!=true{return 10;}
+    if (map.get(18446744073709551615)??0)!=0{return 11;}
+    let r11=map.remove(8);if (r11??0)!=0{return 12;}
+    let b12=map.insert(7,466);if b12!=true{return 13;}
+    let r13=map.remove(6);if (r13??0)!=0{return 14;}
+    if map.contains(8)!=false{return 15;}
+    if (map.get(1)??0)!=404{return 16;}
+    if map.len()!=3{return 16;}
+    if map.contains(7)!=true{return 17;}
+    if (map.get(8)??0)!=0{return 18;}
+    let b18=map.insert(3,850);if b18!=false{return 19;}
+    if map.contains(1)!=true{return 20;}
+    if (map.get(7)??0)!=466{return 21;}
+    if map.contains(0)!=true{return 22;}
+    if (map.get(3)??0)!=0{return 23;}
+    if map.contains(3)!=false{return 24;}
+    if map.len()!=3{return 24;}
+    let b24=map.insert(3,315);if b24!=false{return 25;}
+    if (map.get(8)??0)!=0{return 26;}
+    if map.contains(6)!=false{return 27;}
+    if map.contains(2)!=false{return 28;}
+    if map.contains(4)!=false{return 29;}
+    let r29=map.remove(1);if (r29??0)!=404{return 30;}
+    let b30=map.insert(7,673);if b30!=true{return 31;}
+    let r31=map.remove(1);if (r31??0)!=0{return 32;}
+    if map.len()!=2{return 32;}
+    if map.contains(2)!=false{return 33;}
+    if map.contains(8)!=false{return 34;}
+    if map.contains(2)!=false{return 35;}
+    if map.contains(6)!=false{return 36;}
+    let b36=map.insert(7,712);if b36!=true{return 37;}
+    let b37=map.insert(0,590);if b37!=true{return 38;}
+    let b38=map.insert(18446744073709551615,65);if b38!=true{return 39;}
+    let b39=map.insert(2,624);if b39!=false{return 40;}
+    if map.len()!=3{return 40;}
+    if (map.get(11)??0)!=0{return 41;}
+    if (map.get(18446744073709551615)??0)!=65{return 42;}
+    if map.contains(10)!=false{return 43;}
+    let b43=map.insert(18446744073709551615,949);if b43!=true{return 44;}
+    let r44=map.remove(3);if (r44??0)!=0{return 45;}
+    let b45=map.insert(3,701);if b45!=false{return 46;}
+    let b46=map.insert(7,396);if b46!=true{return 47;}
+    let r47=map.remove(8);if (r47??0)!=0{return 48;}
+    if map.len()!=3{return 48;}
+    let b48=map.insert(4,672);if b48!=false{return 49;}
+    if map.contains(2)!=false{return 50;}
+    if (map.get(6)??0)!=0{return 51;}
+    let b51=map.insert(8,727);if b51!=false{return 52;}
+    if map.contains(0)!=true{return 53;}
+    if (map.get(9)??0)!=0{return 54;}
+    let b54=map.insert(3,276);if b54!=false{return 55;}
+    if map.contains(2)!=false{return 56;}
+    if map.len()!=3{return 56;}
+    if map.contains(11)!=false{return 57;}
+    let r57=map.remove(1);if (r57??0)!=0{return 58;}
+    let b58=map.insert(2,332);if b58!=false{return 59;}
+    if (map.get(1)??0)!=0{return 60;}
+    let b60=map.insert(3,404);if b60!=false{return 61;}
+    let r61=map.remove(2);if (r61??0)!=0{return 62;}
+    let r62=map.remove(7);if (r62??0)!=396{return 63;}
+    let r63=map.remove(0);if (r63??0)!=590{return 64;}
+    if map.len()!=1{return 64;}
+    let b64=map.insert(9,250);if b64!=true{return 65;}
+    let b65=map.insert(5,628);if b65!=true{return 66;}
+    if map.contains(10)!=false{return 67;}
+    if map.contains(1)!=false{return 68;}
+    if (map.get(2)??0)!=0{return 69;}
+    if map.contains(7)!=false{return 70;}
+    let r70=map.remove(5);if (r70??0)!=628{return 71;}
+    let r71=map.remove(5);if (r71??0)!=0{return 72;}
+    if map.len()!=2{return 72;}
+    let r72=map.remove(11);if (r72??0)!=0{return 73;}
+    if map.contains(8)!=false{return 74;}
+    if map.contains(7)!=false{return 75;}
+    let b75=map.insert(11,264);if b75!=true{return 76;}
+    let r76=map.remove(1);if (r76??0)!=0{return 77;}
+    let b77=map.insert(6,264);if b77!=false{return 78;}
+    let b78=map.insert(1,118);if b78!=false{return 79;}
+    let b79=map.insert(7,618);if b79!=false{return 80;}
+    if map.len()!=3{return 80;}
+    if map.contains(10)!=false{return 81;}
+    if map.contains(7)!=false{return 82;}
+    let b82=map.insert(0,175);if b82!=false{return 83;}
+    if (map.get(9)??0)!=250{return 84;}
+    if (map.get(2)??0)!=0{return 85;}
+    let b85=map.insert(7,791);if b85!=false{return 86;}
+    if map.contains(0)!=false{return 87;}
+    let b87=map.insert(1,588);if b87!=false{return 88;}
+    if map.len()!=3{return 88;}
+    if (map.get(9)??0)!=250{return 89;}
+    let b89=map.insert(11,218);if b89!=true{return 90;}
+    let b90=map.insert(9,893);if b90!=true{return 91;}
+    let r91=map.remove(7);if (r91??0)!=0{return 92;}
+    if (map.get(0)??0)!=0{return 93;}
+    if map.contains(4)!=false{return 94;}
+    let b94=map.insert(7,543);if b94!=false{return 95;}
+    let b95=map.insert(8,177);if b95!=false{return 96;}
+    if map.len()!=3{return 96;}
+    let b96=map.insert(0,518);if b96!=false{return 97;}
+    let r97=map.remove(7);if (r97??0)!=0{return 98;}
+    let b98=map.insert(5,176);if b98!=false{return 99;}
+    let b99=map.insert(5,422);if b99!=false{return 100;}
+    let b100=map.insert(9,989);if b100!=true{return 101;}
+    let r101=map.remove(18446744073709551615);if (r101??0)!=949{return 102;}
+    let b102=map.insert(10,354);if b102!=true{return 103;}
+    if (map.get(1)??0)!=0{return 104;}
+    if map.len()!=3{return 104;}
+    let r104=map.remove(4);if (r104??0)!=0{return 105;}
+    let b105=map.insert(1,749);if b105!=false{return 106;}
+    let r106=map.remove(5);if (r106??0)!=0{return 107;}
+    if map.contains(6)!=false{return 108;}
+    if map.contains(4)!=false{return 109;}
+    if map.contains(8)!=false{return 110;}
+    let r110=map.remove(6);if (r110??0)!=0{return 111;}
+    let b111=map.insert(4,454);if b111!=false{return 112;}
+    if map.len()!=3{return 112;}
+    let b112=map.insert(0,756);if b112!=false{return 113;}
+    let b113=map.insert(1,120);if b113!=false{return 114;}
+    if (map.get(0)??0)!=0{return 115;}
+    if map.contains(3)!=false{return 116;}
+    if map.contains(0)!=false{return 117;}
+    if map.contains(7)!=false{return 118;}
+    let b118=map.insert(10,193);if b118!=true{return 119;}
+    let b119=map.insert(8,610);if b119!=false{return 120;}
+    if map.len()!=3{return 120;}
+    if map.contains(5)!=false{return 121;}
+    if (map.get(10)??0)!=193{return 122;}
+    let b122=map.insert(3,80);if b122!=false{return 123;}
+    if (map.get(9)??0)!=989{return 124;}
+    if (map.get(6)??0)!=0{return 125;}
+    let b125=map.insert(4,46);if b125!=false{return 126;}
+    let b126=map.insert(6,292);if b126!=false{return 127;}
+    if map.contains(5)!=false{return 128;}
+    if map.len()!=3{return 128;}
+    0
+}
+fn case2()->i32 {
+    let mut map:FixedU64Map<i32;7>=empty::<i32;7>(0);
+    let b0=map.insert(0,1);if b0!=true{return 1;}
+    let b1=map.insert(1,2);if b1!=true{return 2;}
+    let b2=map.insert(2,3);if b2!=true{return 3;}
+    let b3=map.insert(3,4);if b3!=true{return 4;}
+    let b4=map.insert(4,5);if b4!=true{return 5;}
+    let b5=map.insert(5,6);if b5!=true{return 6;}
+    let b6=map.insert(6,7);if b6!=true{return 7;}
+    let b7=map.insert(7,8);if b7!=false{return 8;}
+    if map.len()!=7{return 8;}
+    let r8=map.remove(0);if (r8??0)!=1{return 9;}
+    let r9=map.remove(1);if (r9??0)!=2{return 10;}
+    let r10=map.remove(2);if (r10??0)!=3{return 11;}
+    let r11=map.remove(3);if (r11??0)!=4{return 12;}
+    let r12=map.remove(4);if (r12??0)!=5{return 13;}
+    let r13=map.remove(5);if (r13??0)!=6{return 14;}
+    let r14=map.remove(6);if (r14??0)!=7{return 15;}
+    let b15=map.insert(1,305);if b15!=true{return 16;}
+    if map.len()!=1{return 16;}
+    if (map.get(6)??0)!=0{return 17;}
+    let r17=map.remove(5);if (r17??0)!=0{return 18;}
+    let r18=map.remove(8);if (r18??0)!=0{return 19;}
+    let b19=map.insert(1,874);if b19!=true{return 20;}
+    if map.contains(11)!=false{return 21;}
+    let r21=map.remove(18446744073709551615);if (r21??0)!=0{return 22;}
+    if (map.get(10)??0)!=0{return 23;}
+    if map.contains(10)!=false{return 24;}
+    if map.len()!=1{return 24;}
+    if (map.get(6)??0)!=0{return 25;}
+    let b25=map.insert(10,754);if b25!=true{return 26;}
+    let b26=map.insert(5,987);if b26!=true{return 27;}
+    let b27=map.insert(11,109);if b27!=true{return 28;}
+    let r28=map.remove(9);if (r28??0)!=0{return 29;}
+    let b29=map.insert(6,865);if b29!=true{return 30;}
+    let b30=map.insert(3,726);if b30!=true{return 31;}
+    if map.contains(8)!=false{return 32;}
+    if map.len()!=6{return 32;}
+    if map.contains(4)!=false{return 33;}
+    if (map.get(1)??0)!=874{return 34;}
+    let b34=map.insert(2,389);if b34!=true{return 35;}
+    let b35=map.insert(5,612);if b35!=true{return 36;}
+    if map.contains(11)!=true{return 37;}
+    if (map.get(0)??0)!=0{return 38;}
+    let b38=map.insert(1,858);if b38!=true{return 39;}
+    let b39=map.insert(7,506);if b39!=false{return 40;}
+    if map.len()!=7{return 40;}
+    let b40=map.insert(0,749);if b40!=false{return 41;}
+    let b41=map.insert(7,317);if b41!=false{return 42;}
+    let b42=map.insert(9,43);if b42!=false{return 43;}
+    let b43=map.insert(9,554);if b43!=false{return 44;}
+    let b44=map.insert(0,348);if b44!=false{return 45;}
+    let b45=map.insert(9,307);if b45!=false{return 46;}
+    let r46=map.remove(4);if (r46??0)!=0{return 47;}
+    if map.contains(5)!=true{return 48;}
+    if map.len()!=7{return 48;}
+    if map.contains(18446744073709551615)!=false{return 49;}
+    let b49=map.insert(4,615);if b49!=false{return 50;}
+    let b50=map.insert(10,86);if b50!=true{return 51;}
+    let b51=map.insert(0,214);if b51!=false{return 52;}
+    let b52=map.insert(4,868);if b52!=false{return 53;}
+    let r53=map.remove(2);if (r53??0)!=389{return 54;}
+    if map.contains(5)!=true{return 55;}
+    let b55=map.insert(11,770);if b55!=true{return 56;}
+    if map.len()!=6{return 56;}
+    if map.contains(9)!=false{return 57;}
+    let b57=map.insert(11,482);if b57!=true{return 58;}
+    let r58=map.remove(3);if (r58??0)!=726{return 59;}
+    let r59=map.remove(10);if (r59??0)!=86{return 60;}
+    let r60=map.remove(8);if (r60??0)!=0{return 61;}
+    if (map.get(6)??0)!=865{return 62;}
+    let b62=map.insert(6,480);if b62!=true{return 63;}
+    let r63=map.remove(6);if (r63??0)!=480{return 64;}
+    if map.len()!=3{return 64;}
+    let b64=map.insert(7,379);if b64!=true{return 65;}
+    let b65=map.insert(8,878);if b65!=true{return 66;}
+    let b66=map.insert(9,457);if b66!=true{return 67;}
+    let b67=map.insert(4,236);if b67!=true{return 68;}
+    let r68=map.remove(7);if (r68??0)!=379{return 69;}
+    if (map.get(8)??0)!=878{return 70;}
+    let b70=map.insert(6,673);if b70!=true{return 71;}
+    if (map.get(6)??0)!=673{return 72;}
+    if map.len()!=7{return 72;}
+    if map.contains(5)!=true{return 73;}
+    let b73=map.insert(0,735);if b73!=false{return 74;}
+    let b74=map.insert(4,881);if b74!=true{return 75;}
+    let r75=map.remove(4);if (r75??0)!=881{return 76;}
+    let b76=map.insert(8,128);if b76!=true{return 77;}
+    let r77=map.remove(5);if (r77??0)!=612{return 78;}
+    if (map.get(0)??0)!=0{return 79;}
+    if map.contains(4)!=false{return 80;}
+    if map.len()!=5{return 80;}
+    let b80=map.insert(10,33);if b80!=true{return 81;}
+    if (map.get(0)??0)!=0{return 82;}
+    let b82=map.insert(4,445);if b82!=true{return 83;}
+    if (map.get(8)??0)!=128{return 84;}
+    let r84=map.remove(4);if (r84??0)!=445{return 85;}
+    if (map.get(0)??0)!=0{return 86;}
+    let b86=map.insert(0,30);if b86!=true{return 87;}
+    let r87=map.remove(9);if (r87??0)!=457{return 88;}
+    if map.len()!=6{return 88;}
+    let b88=map.insert(5,678);if b88!=true{return 89;}
+    if (map.get(9)??0)!=0{return 90;}
+    if map.contains(11)!=true{return 91;}
+    let r91=map.remove(4);if (r91??0)!=0{return 92;}
+    let b92=map.insert(6,863);if b92!=true{return 93;}
+    if map.contains(5)!=true{return 94;}
+    let b94=map.insert(7,563);if b94!=false{return 95;}
+    let r95=map.remove(10);if (r95??0)!=33{return 96;}
+    if map.len()!=6{return 96;}
+    let b96=map.insert(8,344);if b96!=true{return 97;}
+    let b97=map.insert(11,98);if b97!=true{return 98;}
+    let b98=map.insert(7,97);if b98!=true{return 99;}
+    let b99=map.insert(1,684);if b99!=true{return 100;}
+    let b100=map.insert(10,448);if b100!=false{return 101;}
+    if map.contains(1)!=true{return 102;}
+    if (map.get(11)??0)!=98{return 103;}
+    let r103=map.remove(2);if (r103??0)!=0{return 104;}
+    if map.len()!=7{return 104;}
+    let r104=map.remove(11);if (r104??0)!=98{return 105;}
+    let b105=map.insert(9,368);if b105!=true{return 106;}
+    if map.contains(3)!=false{return 107;}
+    if map.contains(7)!=true{return 108;}
+    let b108=map.insert(6,578);if b108!=true{return 109;}
+    if map.contains(8)!=true{return 110;}
+    let b110=map.insert(8,988);if b110!=true{return 111;}
+    if map.contains(11)!=false{return 112;}
+    if map.len()!=7{return 112;}
+    let b112=map.insert(8,425);if b112!=true{return 113;}
+    let b113=map.insert(11,941);if b113!=false{return 114;}
+    if (map.get(5)??0)!=678{return 115;}
+    if (map.get(7)??0)!=97{return 116;}
+    let r116=map.remove(5);if (r116??0)!=678{return 117;}
+    let r117=map.remove(2);if (r117??0)!=0{return 118;}
+    if (map.get(3)??0)!=0{return 119;}
+    if (map.get(10)??0)!=0{return 120;}
+    if map.len()!=6{return 120;}
+    let b120=map.insert(0,115);if b120!=true{return 121;}
+    let b121=map.insert(3,340);if b121!=true{return 122;}
+    let r122=map.remove(10);if (r122??0)!=0{return 123;}
+    let b123=map.insert(9,274);if b123!=true{return 124;}
+    let b124=map.insert(1,410);if b124!=true{return 125;}
+    let b125=map.insert(7,636);if b125!=true{return 126;}
+    let r126=map.remove(11);if (r126??0)!=0{return 127;}
+    let b127=map.insert(2,941);if b127!=false{return 128;}
+    if map.len()!=7{return 128;}
+    0
+}
+fn case3()->i32 {
+    let mut map:FixedU64Map<i32;64>=empty::<i32;64>(0);
+    let b0=map.insert(21,394);if b0!=true{return 1;}
+    let r1=map.remove(70);if (r1??0)!=0{return 2;}
+    let r2=map.remove(57);if (r2??0)!=0{return 3;}
+    let r3=map.remove(59);if (r3??0)!=0{return 4;}
+    if (map.get(78)??0)!=0{return 5;}
+    if map.contains(6)!=false{return 6;}
+    let r6=map.remove(23);if (r6??0)!=0{return 7;}
+    let b7=map.insert(69,304);if b7!=true{return 8;}
+    if map.len()!=2{return 8;}
+    let b8=map.insert(1,803);if b8!=true{return 9;}
+    let b9=map.insert(32,548);if b9!=true{return 10;}
+    let r10=map.remove(70);if (r10??0)!=0{return 11;}
+    let b11=map.insert(0,342);if b11!=true{return 12;}
+    if (map.get(11)??0)!=0{return 13;}
+    if map.contains(58)!=false{return 14;}
+    let b14=map.insert(43,736);if b14!=true{return 15;}
+    if (map.get(18446744073709551615)??0)!=0{return 16;}
+    if map.len()!=6{return 16;}
+    let b16=map.insert(22,970);if b16!=true{return 17;}
+    if map.contains(79)!=false{return 18;}
+    let b18=map.insert(38,161);if b18!=true{return 19;}
+    let b19=map.insert(1,309);if b19!=true{return 20;}
+    let b20=map.insert(27,879);if b20!=true{return 21;}
+    let r21=map.remove(22);if (r21??0)!=970{return 22;}
+    let r22=map.remove(65);if (r22??0)!=0{return 23;}
+    if map.contains(18446744073709551615)!=false{return 24;}
+    if map.len()!=8{return 24;}
+    let b24=map.insert(69,625);if b24!=true{return 25;}
+    let r25=map.remove(6);if (r25??0)!=0{return 26;}
+    if map.contains(70)!=false{return 27;}
+    if map.contains(61)!=false{return 28;}
+    let b28=map.insert(54,532);if b28!=true{return 29;}
+    let b29=map.insert(22,415);if b29!=true{return 30;}
+    if (map.get(64)??0)!=0{return 31;}
+    if (map.get(72)??0)!=0{return 32;}
+    if map.len()!=10{return 32;}
+    let b32=map.insert(72,116);if b32!=true{return 33;}
+    let b33=map.insert(63,898);if b33!=true{return 34;}
+    let b34=map.insert(25,179);if b34!=true{return 35;}
+    if map.contains(58)!=false{return 36;}
+    let b36=map.insert(53,146);if b36!=true{return 37;}
+    let b37=map.insert(11,603);if b37!=true{return 38;}
+    if map.contains(18446744073709551615)!=false{return 39;}
+    if map.contains(42)!=false{return 40;}
+    if map.len()!=15{return 40;}
+    let r40=map.remove(11);if (r40??0)!=603{return 41;}
+    let b41=map.insert(50,510);if b41!=true{return 42;}
+    let b42=map.insert(49,10);if b42!=true{return 43;}
+    let b43=map.insert(50,807);if b43!=true{return 44;}
+    let r44=map.remove(76);if (r44??0)!=0{return 45;}
+    if map.contains(69)!=true{return 46;}
+    let b46=map.insert(1,489);if b46!=true{return 47;}
+    if map.contains(17)!=false{return 48;}
+    if map.len()!=16{return 48;}
+    if (map.get(36)??0)!=0{return 49;}
+    let b49=map.insert(21,970);if b49!=true{return 50;}
+    let r50=map.remove(76);if (r50??0)!=0{return 51;}
+    if map.contains(74)!=false{return 52;}
+    let r52=map.remove(24);if (r52??0)!=0{return 53;}
+    let b53=map.insert(73,433);if b53!=true{return 54;}
+    let r54=map.remove(4);if (r54??0)!=0{return 55;}
+    if map.contains(72)!=true{return 56;}
+    if map.len()!=17{return 56;}
+    let b56=map.insert(67,629);if b56!=true{return 57;}
+    let b57=map.insert(67,191);if b57!=true{return 58;}
+    if (map.get(41)??0)!=0{return 59;}
+    let b59=map.insert(42,303);if b59!=true{return 60;}
+    if (map.get(18446744073709551615)??0)!=0{return 61;}
+    if (map.get(74)??0)!=0{return 62;}
+    if (map.get(59)??0)!=0{return 63;}
+    let r63=map.remove(42);if (r63??0)!=303{return 64;}
+    if map.len()!=18{return 64;}
+    let r64=map.remove(55);if (r64??0)!=0{return 65;}
+    let r65=map.remove(78);if (r65??0)!=0{return 66;}
+    if (map.get(18446744073709551615)??0)!=0{return 67;}
+    let b67=map.insert(17,863);if b67!=true{return 68;}
+    let r68=map.remove(38);if (r68??0)!=161{return 69;}
+    let b69=map.insert(58,41);if b69!=true{return 70;}
+    let r70=map.remove(49);if (r70??0)!=10{return 71;}
+    let b71=map.insert(1,286);if b71!=true{return 72;}
+    if map.len()!=18{return 72;}
+    let b72=map.insert(52,552);if b72!=true{return 73;}
+    if map.contains(17)!=true{return 74;}
+    let b74=map.insert(37,665);if b74!=true{return 75;}
+    if (map.get(0)??0)!=342{return 76;}
+    let b76=map.insert(31,415);if b76!=true{return 77;}
+    if (map.get(43)??0)!=736{return 78;}
+    if (map.get(44)??0)!=0{return 79;}
+    if (map.get(69)??0)!=625{return 80;}
+    if map.len()!=21{return 80;}
+    if (map.get(63)??0)!=898{return 81;}
+    if map.contains(40)!=false{return 82;}
+    let b82=map.insert(78,290);if b82!=true{return 83;}
+    if map.contains(19)!=false{return 84;}
+    if map.contains(34)!=false{return 85;}
+    let r85=map.remove(29);if (r85??0)!=0{return 86;}
+    if (map.get(8)??0)!=0{return 87;}
+    let r87=map.remove(78);if (r87??0)!=290{return 88;}
+    if map.len()!=21{return 88;}
+    let b88=map.insert(17,186);if b88!=true{return 89;}
+    let b89=map.insert(67,947);if b89!=true{return 90;}
+    if (map.get(16)??0)!=0{return 91;}
+    if map.contains(79)!=false{return 92;}
+    let r92=map.remove(16);if (r92??0)!=0{return 93;}
+    let b93=map.insert(11,278);if b93!=true{return 94;}
+    if map.contains(52)!=true{return 95;}
+    let b95=map.insert(11,202);if b95!=true{return 96;}
+    if map.len()!=22{return 96;}
+    let b96=map.insert(33,556);if b96!=true{return 97;}
+    let b97=map.insert(79,795);if b97!=true{return 98;}
+    if (map.get(29)??0)!=0{return 99;}
+    let b99=map.insert(44,361);if b99!=true{return 100;}
+    let r100=map.remove(61);if (r100??0)!=0{return 101;}
+    let b101=map.insert(4,194);if b101!=true{return 102;}
+    let b102=map.insert(52,511);if b102!=true{return 103;}
+    if map.contains(35)!=false{return 104;}
+    if map.len()!=26{return 104;}
+    let r104=map.remove(53);if (r104??0)!=146{return 105;}
+    let b105=map.insert(8,285);if b105!=true{return 106;}
+    let b106=map.insert(43,864);if b106!=true{return 107;}
+    if (map.get(41)??0)!=0{return 108;}
+    let b108=map.insert(79,843);if b108!=true{return 109;}
+    let b109=map.insert(37,936);if b109!=true{return 110;}
+    let r110=map.remove(16);if (r110??0)!=0{return 111;}
+    if (map.get(0)??0)!=342{return 112;}
+    if map.len()!=26{return 112;}
+    let r112=map.remove(18446744073709551615);if (r112??0)!=0{return 113;}
+    if (map.get(8)??0)!=285{return 114;}
+    if map.contains(11)!=true{return 115;}
+    let b115=map.insert(6,622);if b115!=true{return 116;}
+    if (map.get(58)??0)!=41{return 117;}
+    let b117=map.insert(14,676);if b117!=true{return 118;}
+    if (map.get(46)??0)!=0{return 119;}
+    if (map.get(62)??0)!=0{return 120;}
+    if map.len()!=28{return 120;}
+    let b120=map.insert(42,194);if b120!=true{return 121;}
+    let r121=map.remove(71);if (r121??0)!=0{return 122;}
+    if map.contains(21)!=true{return 123;}
+    let r123=map.remove(23);if (r123??0)!=0{return 124;}
+    let r124=map.remove(9);if (r124??0)!=0{return 125;}
+    let r125=map.remove(71);if (r125??0)!=0{return 126;}
+    if map.contains(53)!=false{return 127;}
+    let b127=map.insert(52,763);if b127!=true{return 128;}
+    if map.len()!=29{return 128;}
+    0
+}
+fn main()->i32 {
+    if case0()!=0{return 1;}
+    if case1()!=0{return 2;}
+    if case2()!=0{return 3;}
+    if case3()!=0{return 4;}
+    0
+}

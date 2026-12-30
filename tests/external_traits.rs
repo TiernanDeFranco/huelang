@@ -35,11 +35,11 @@ const ADAPTER: &str = r#"
         let number = Cast::<i32>::Reading::convert(&reading, reading.value);
         let wide = Protocol::Convert::<i64>::Sample::convert(&reading, 14);
         let same = Convert::<i32>::Sample::convert(&reading, 13);
-        [#assert: { number == 12 && wide == 14 && same == 13 }]
+        #[assert(number == 12 && wide == 14 && same == 13)]
         let from_rules = dep::rules::lib::number();
         let from_types = dep::types::lib::number();
         let from_adapter = pkg::local::number();
-        [#assert: { from_rules == 11 && from_types == 22 && from_adapter == 33 }]
+        #[assert(from_rules == 11 && from_types == 22 && from_adapter == 33)]
     }
 "#;
 

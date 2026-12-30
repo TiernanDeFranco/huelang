@@ -1,0 +1,38 @@
+struct Packet { words: [u32; 4] }
+fn make(seed: u32) -> Packet {
+    Packet { words: [seed, seed.bit_xor(1), seed.bit_xor(2), seed.bit_xor(3)] }
+}
+fn leaf(a: u32, b: u32) -> u32 { a.bit_xor(b) }
+fn straight(a: u32, b: u32) -> u32 { let mut t = a.bit_xor(b); let extra = b.bit_xor(10); t = t.bit_xor(extra); t }
+fn mutate(target: &mut u32) -> u32 { *target = 42; 3 }
+fn snapshot(a: Packet, b: u32) -> u32 { a.words[0].bit_xor(b) }
+fn consume_mutate(a: Packet, b: &mut u32) -> u32 { *b = 99; a.words[0] }
+fn make_unused(seed: u32, ignored: u32) -> Packet { Packet { words: [seed, seed.bit_xor(1), seed.bit_xor(2), seed.bit_xor(3)] } }
+fn make_effectful(seed: u32, target: &mut u32) -> Packet { Packet { words: [seed, mutate(target), seed, seed] } }
+fn main() -> i32 {
+    let mut v: u32 = 17;
+    let result = leaf(v, mutate(&mut v));
+    if result != 18 || v != 42 { return 1; }
+    let mut packet = make(17);
+    let old = snapshot(packet, mutate(&mut packet.words[0]));
+    if old != 18 || packet.words[0] != 42 { return 2; }
+    packet = make(packet.words[1]);
+    if packet.words[0] != 16 || packet.words[1] != 17 ||
+       packet.words[2] != 18 || packet.words[3] != 19 { return 3; }
+    let a = snapshot(make(17), 3);
+    let b = snapshot(Packet { words: [8, 9, 10, 11] }, 2);
+    if a != 18 || b != 10 { return 4; }
+    let before = packet.words[0];
+    let copied = consume_mutate(packet, &mut packet.words[0]);
+    if copied != before || packet.words[0] != 99 { return 5; }
+    let mut side: u32 = 0;
+    let fused = snapshot(make_unused(17, mutate(&mut side)), 3);
+    if fused != 18 || side != 42 { return 6; }
+    side = 0;
+    let fallback = snapshot(make_effectful(17, &mut side), 3);
+    if fallback != 18 || side != 42 { return 7; }
+    let mut a: u32 = 17;
+    let mixed = straight(a, mutate(&mut a));
+    if mixed != 27 || a != 42 { return 8; }
+    0
+}

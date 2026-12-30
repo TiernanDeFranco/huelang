@@ -5,17 +5,17 @@
 pub trait Serialize {
     /// Encode using this type's format.
     /// The derived implementation writes retained i32 fields in declaration order.
-    /// The field directive `#serialize[skip]` omits a field.
+    /// The field directive `#[serialize(skip)]` omits a field.
     ///
     /// ```hue,check
     /// use std::serialize::Serialize;
     /// use std::result::written_count;
     ///
-    /// #derive[Serialize]
+    /// #[derive(Serialize)]
     /// struct Player {
-    ///     #serialize[rename("health")]
+    ///     #[serialize(rename("health"))]
     ///     hp: i32,
-    ///     #serialize[skip]
+    ///     #[serialize(skip)]
     ///     menu_open: bool,
     ///     gold: i32,
     /// }

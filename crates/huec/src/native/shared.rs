@@ -98,6 +98,7 @@ fn shared_reference(ty: &Type) -> Type {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Loan {
     temporary: usize,
     owner: usize,
@@ -121,66 +122,96 @@ fn eligible(function: &mut Function) -> Result<Vec<bool>, ()> {
             return Err(());
         }
     }
-    for block in &mut function.blocks {
-        // One live temporary within a block suffices for elimination, and
-        // bounds the original strong count by two. A branch needs another
-        // analysis to establish the matching release across all successors.
-        let mut active: Option<Loan> = None;
-        for instruction in &mut block.instructions {
-            match &mut instruction.kind {
-                I::Live(
-                    temporary,
-                    Some(Expr {
-                        kind: E::Shared(SharedOp::Share, receiver),
-                        ..
-                    }),
-                ) => {
-                    let E::Local(owner) = receiver.kind else {
-                        return Err(());
-                    };
-                    if active.is_some() || temporaries[owner] {
+    // Exact loan state at every CFG entry: all predecessors must agree.
+    // This admits a loan crossing either arm and their join, but never
+    // fabricates a lifetime from a may-live/union state.
+    let mut incoming = vec![None::<Option<Loan>>; function.blocks.len()];
+    for seed in 0..function.blocks.len() {
+        if incoming[seed].is_some() {
+            continue;
+        }
+        incoming[seed] = Some(None);
+        let mut pending = vec![seed];
+        while let Some(id) = pending.pop() {
+            let block = &mut function.blocks[id];
+            let mut active = incoming[id].expect("loan state at queued block");
+            for instruction in &mut block.instructions {
+                match &mut instruction.kind {
+                    I::Live(
+                        temporary,
+                        Some(Expr {
+                            kind: E::Shared(SharedOp::Share, receiver),
+                            ..
+                        }),
+                    ) => {
+                        let E::Local(owner) = receiver.kind else {
+                            return Err(());
+                        };
+                        if active.is_some() || temporaries[owner] {
+                            return Err(());
+                        }
+                        active = Some(Loan {
+                            temporary: *temporary,
+                            owner,
+                        });
+                    }
+                    I::Destroy(Expr {
+                        kind: E::Local(id), ..
+                    }) if temporaries[*id] => {
+                        if !active.as_ref().is_some_and(|loan| loan.temporary == *id) {
+                            return Err(());
+                        }
+                        active = None;
+                    }
+                    I::End(id) if active.as_ref().is_some_and(|loan| loan.temporary == *id) => {
+                        active = None;
+                    }
+                    I::Live(id, _) | I::End(id)
+                        if active.as_ref().is_some_and(|loan| loan.owner == *id) =>
+                    {
                         return Err(());
                     }
-                    active = Some(Loan {
-                        temporary: *temporary,
-                        owner,
-                    });
+                    I::Live(id, _) if temporaries[*id] => return Err(()),
+                    I::Live(_, Some(value)) | I::Eval(value) | I::Destroy(value) => {
+                        validate_expr(value, &temporaries, active.as_ref())?;
+                    }
+                    I::Store { place, value, .. } => {
+                        validate_expr(place, &temporaries, active.as_ref())?;
+                        validate_expr(value, &temporaries, active.as_ref())?;
+                    }
+                    _ => {}
                 }
-                I::Destroy(Expr {
-                    kind: E::Local(id), ..
-                }) if temporaries[*id] => {
-                    if !active.as_ref().is_some_and(|loan| loan.temporary == *id) {
+            }
+            let mut successors = [None, None];
+            match &mut block.end {
+                Terminator::Branch { condition, yes, no } => {
+                    validate_expr(condition, &temporaries, active.as_ref())?;
+                    successors = [Some(*yes), Some(*no)];
+                }
+                Terminator::Goto(next) => successors[0] = Some(*next),
+                Terminator::Return(value) => {
+                    if active.is_some() {
                         return Err(());
                     }
-                    active = None;
+                    validate_expr(value, &temporaries, None)?;
                 }
-                I::End(id) if active.as_ref().is_some_and(|loan| loan.temporary == *id) => {
-                    active = None;
+                Terminator::Unreachable | Terminator::RequirementFailed => {
+                    if active.is_some() {
+                        return Err(());
+                    }
                 }
-                I::Live(id, _) | I::End(id)
-                    if active.as_ref().is_some_and(|loan| loan.owner == *id) =>
-                {
-                    return Err(());
-                }
-                I::Live(id, _) if temporaries[*id] => return Err(()),
-                I::Live(_, Some(value)) | I::Eval(value) | I::Destroy(value) => {
-                    validate_expr(value, &temporaries, active.as_ref())?;
-                }
-                I::Store { place, value, .. } => {
-                    validate_expr(place, &temporaries, active.as_ref())?;
-                    validate_expr(value, &temporaries, active.as_ref())?;
-                }
-                _ => {}
             }
-        }
-        if active.is_some() {
-            return Err(());
-        }
-        match &mut block.end {
-            Terminator::Branch { condition, .. } | Terminator::Return(condition) => {
-                validate_expr(condition, &temporaries, None)?;
+            for next in successors.into_iter().flatten() {
+                let slot = incoming.get_mut(next).ok_or(())?;
+                match slot {
+                    Some(previous) if *previous != active => return Err(()),
+                    Some(_) => {}
+                    None => {
+                        *slot = Some(active);
+                        pending.push(next);
+                    }
+                }
             }
-            _ => {}
         }
     }
     Ok(temporaries)

@@ -1,0 +1,19 @@
+//! Hosted argv, including executable as index zero. UTF-8 on Windows and
+//! native bytes on POSIX. The compiler initializes it only when used.
+use C "arguments.c";
+use std::process::environment::ReadResult;
+pub trusted ffi fn hue_process_args_count(status:&mut i32)->usize
+    effects:[Write(status)];
+trusted ffi fn hue_process_args_get(index:usize,out:&mut [u8],status:&mut i32)->usize
+    ens:[result<=out.len()]
+    effects:[Write(out),Write(status)];
+pub fn count(status:&mut i32)->usize { hue_process_args_count(status) }
+/// Copy a single argument, excluding a terminator. Empty args succeed with
+/// zero bytes. Invalid index and short output are distinct; no partial copy.
+pub fn get(index:usize,out:&mut [u8])->ReadResult
+    ens:[result.bytes<=out.len()]
+{
+    let mut status:i32=0;
+    let count=hue_process_args_get(index,out,&mut status);
+    ReadResult{bytes:count,status:status}
+}

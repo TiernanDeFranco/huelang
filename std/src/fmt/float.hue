@@ -1,0 +1,13 @@
+//! Locale-independent round-trip decimal formatting over caller storage.
+//! Native IEEE conversion uses a bounded stack scratch, not libc printf.
+use C "float.c";
+trusted ffi fn hue_fmt_float32(value:f32,out:&mut [u8])->usize
+    ens:[result<=out.len()]
+    effects:[Write(out)];
+trusted ffi fn hue_fmt_float64(value:f64,out:&mut [u8])->usize
+    ens:[result<=out.len()]
+    effects:[Write(out)];
+/// Return zero on insufficient capacity, leaving the caller's bytes unchanged.
+pub fn write_f32(value:f32,out:&mut [u8])->usize ens:[result<=out.len()]{hue_fmt_float32(value,out)}
+pub fn write_f64(value:f64,out:&mut [u8])->usize ens:[result<=out.len()]{hue_fmt_float64(value,out)}
+

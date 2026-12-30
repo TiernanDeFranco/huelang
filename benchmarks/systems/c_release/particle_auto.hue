@@ -1,0 +1,30 @@
+use C "particle_auto.c";
+#[abi(C)]
+struct Frame {
+    x: [f32; 4096],
+    speed: [f32; 4096],
+    a: [f32; 4096],
+    b: [f32; 4096],
+    c: [f32; 4096],
+    d: [f32; 4096],
+    e: [f32; 4096],
+    f: [f32; 4096],
+}
+fn advance(src: &[f32], out: &mut [f32])
+    req: [out.len() <= src.len(), Disjoint(src, src.len(), out, out.len())]
+{
+    let mut i: usize = 0;
+    while i < out.len() {
+        out[i] = out[i] + src[i];
+        i += 1;
+    }
+}
+trusted ffi export fn hue_update(p: ^mut Frame) -> i32
+    req: [Writable(p, 1), Initialized(p, 1)]
+{
+    let view = p.as_mut();
+    advance((*view).speed[0..4096], (*view).x[0..4096]);
+    0
+}
+trusted ffi fn compare_particles() -> i32 effects: [];
+fn main() -> i32 { compare_particles() }

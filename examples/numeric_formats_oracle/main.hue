@@ -1,0 +1,20 @@
+use C "oracle.c";
+use std::num::{F16,BF16,F8E5M2,F8E4M3FN,UNorm8,UNorm16,SNorm8,SNorm16};
+ffi export fn hue_f16_encode(x:f64)->u16{let out=F16::from_f64(x);out.to_bits()}
+ffi export fn hue_f16_decode(x:u16)->f64{let out=F16::from_bits(x);out.to_f64()}
+ffi export fn hue_bf16_encode(x:f64)->u16{let out=BF16::from_f64(x);out.to_bits()}
+ffi export fn hue_bf16_decode(x:u16)->f64{let out=BF16::from_bits(x);out.to_f64()}
+ffi export fn hue_f8e5m2_encode(x:f64)->u8{let out=F8E5M2::from_f64(x);out.to_bits()}
+ffi export fn hue_f8e5m2_decode(x:u8)->f64{let out=F8E5M2::from_bits(x);out.to_f64()}
+ffi export fn hue_f8e4m3fn_encode(x:f64)->u8{let out=F8E4M3FN::from_f64(x);out.to_bits()}
+ffi export fn hue_f8e4m3fn_decode(x:u8)->f64{let out=F8E4M3FN::from_bits(x);out.to_f64()}
+ffi export fn hue_unorm8_encode(x:f32)->u8{let out=UNorm8::from_f32_clamped(x);out.raw()}
+ffi export fn hue_unorm8_decode(x:u8)->f32{let out=UNorm8::from_raw(x);out.to_f32()}
+ffi export fn hue_unorm16_encode(x:f32)->u16{let out=UNorm16::from_f32_clamped(x);out.raw()}
+ffi export fn hue_unorm16_decode(x:u16)->f32{let out=UNorm16::from_raw(x);out.to_f32()}
+ffi export fn hue_snorm8_encode(x:f32)->i8{let out=SNorm8::from_f32_clamped(x);out.raw()}
+ffi export fn hue_snorm8_decode(x:i8)->f32{let out=SNorm8::from_raw(x);out.to_f32()}
+ffi export fn hue_snorm16_encode(x:f32)->i16{let out=SNorm16::from_f32_clamped(x);out.raw()}
+ffi export fn hue_snorm16_decode(x:i16)->f32{let out=SNorm16::from_raw(x);out.to_f32()}
+trusted ffi fn test_numeric_oracle()->i32 effects:[];
+fn main()->i32{test_numeric_oracle()}

@@ -1,0 +1,20 @@
+use std::string::String;
+struct Decoded<T>{value:T,next:usize}
+@fn read_text(input:string)->Option<Decoded<@String>> {
+    let value=String::from@(input);if value==None{return None;}
+    Option::Some(Decoded{value:value.inner(),next:input.len()})
+}
+fn pass(data:Decoded<@[u8]>)->Decoded<@[u8]>{data}
+@fn main()->i32{
+    let decoded=read_text@("hello");if decoded==None{return 1;}
+    let Decoded{value,next}=decoded.inner();
+    if value.len()!=next||value.as_string()!="hello"{return 2;}
+    ~value;
+    let mut bytes:@[u8]=@[];if !bytes.try_push@(42){return 3;}
+    let decoded:Decoded<@[u8]>=Decoded{value:bytes,next:1};
+    let transfer=pass(decoded);
+    let Decoded{next:found,value:data}=transfer;
+    if found!=1||data.len()!=1||data[0]!=42{return 4;}
+    ~data;
+    0
+}

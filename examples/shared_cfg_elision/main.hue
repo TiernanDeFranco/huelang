@@ -1,0 +1,30 @@
+use std::memory::Shared;
+
+fn inspect(value: &i32) -> i32 { *value }
+
+@fn across(flag: bool) -> Option<i32> {
+    let pending = Shared::try_local@(42);
+    if pending == None { return None; }
+    let owner = pending.inner();
+    let temporary = owner.share();
+    let result = if flag {
+        inspect(temporary.borrow())
+    } else {
+        if inspect(temporary.borrow()) == 42 { 13 } else { 0 }
+    };
+    // The temporary must be valid on both arms and at their join.
+    let confirmed = inspect(temporary.borrow());
+    ~temporary;
+    ~owner;
+    if confirmed != 42 { return None; }
+    result
+}
+
+@fn main() -> i32 {
+    let first = across@(true);
+    if first == None { return 11; }
+    let second = across@(false);
+    if second == None { return 12; }
+    if first.inner() == 42 && second.inner() == 13 { return 0; }
+    1
+}

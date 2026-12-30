@@ -1,0 +1,955 @@
+use std::num::{U128,I128};
+fn c0()->i32{
+let a=U128::from_words(0,0);let b=U128::from_words(0,0);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,0)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,0)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(0,0)){return 3;}
+let l=a.shl(0);let r=a.shr(0);if !l.equal(U128::from_words(0,0))||!r.equal(U128::from_words(0,0)){return 4;}
+if a.div_rem(b)!=None{return 7;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,0)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,0)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(0,0)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,0));let sb=I128::from_bits(U128::from_words(0,0));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,0))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,0))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,0))){return 13;}
+if sa.checked_div_rem(sb)!=None{return 16;}
+0}
+fn c1()->i32{
+let a=U128::from_words(18446744073709551615,18446744073709551615);let b=U128::from_words(0,1);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,0)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18446744073709551615,18446744073709551614)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(18446744073709551615,18446744073709551615)){return 3;}
+let l=a.shl(1);let r=a.shr(1);if !l.equal(U128::from_words(18446744073709551615,18446744073709551614))||!r.equal(U128::from_words(9223372036854775807,18446744073709551615)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(18446744073709551615,18446744073709551615))||!x.remainder.equal(U128::from_words(0,0)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(18446744073709551615,18446744073709551614)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(18446744073709551615,18446744073709551615)){return 10;}
+let sa=I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615));let sb=I128::from_bits(U128::from_words(0,1));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,0))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551614))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,0))){return 15;}
+0}
+fn c2()->i32{
+let a=U128::from_words(18446744073709551615,18446744073709551615);let b=U128::from_words(18446744073709551615,18446744073709551615);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(18446744073709551615,18446744073709551614)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,0)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(0,1)){return 3;}
+let l=a.shl(2);let r=a.shr(2);if !l.equal(U128::from_words(18446744073709551615,18446744073709551612))||!r.equal(U128::from_words(4611686018427387903,18446744073709551615)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(0,0)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,0)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615));let sb=I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551614))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,0))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,1))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,0))){return 15;}
+0}
+fn c3()->i32{
+let a=U128::from_words(9223372036854775808,0);let b=U128::from_words(0,1);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(9223372036854775808,1)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(9223372036854775807,18446744073709551615)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(9223372036854775808,0)){return 3;}
+let l=a.shl(3);let r=a.shr(3);if !l.equal(U128::from_words(0,0))||!r.equal(U128::from_words(1152921504606846976,0)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(9223372036854775808,0))||!x.remainder.equal(U128::from_words(0,0)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(9223372036854775808,1)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(9223372036854775807,18446744073709551615)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(9223372036854775808,0)){return 10;}
+let sa=I128::from_bits(U128::from_words(9223372036854775808,0));let sb=I128::from_bits(U128::from_words(0,1));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(9223372036854775808,1))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(9223372036854775808,0))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(9223372036854775808,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,0))){return 15;}
+0}
+fn c4()->i32{
+let a=U128::from_words(9223372036854775808,0);let b=U128::from_words(18446744073709551615,18446744073709551615);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(9223372036854775807,18446744073709551615)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(9223372036854775808,1)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(9223372036854775808,0)){return 3;}
+let l=a.shl(4);let r=a.shr(4);if !l.equal(U128::from_words(0,0))||!r.equal(U128::from_words(576460752303423488,0)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(9223372036854775808,0)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(9223372036854775808,0));let sb=I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(9223372036854775808,1))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+if sa.checked_div_rem(sb)!=None{return 16;}
+0}
+fn c5()->i32{
+let a=U128::from_words(0,18446744073709551615);let b=U128::from_words(0,18446744073709551615);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,18446744073709551614)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,0)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(18446744073709551614,1)){return 3;}
+let l=a.shl(5);let r=a.shr(5);if !l.equal(U128::from_words(31,18446744073709551584))||!r.equal(U128::from_words(0,576460752303423487)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(0,0)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,18446744073709551614)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,0)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(18446744073709551614,1)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,18446744073709551615));let sb=I128::from_bits(U128::from_words(0,18446744073709551615));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,18446744073709551614))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,0))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,0))){return 15;}
+0}
+fn c6()->i32{
+let a=U128::from_words(1,0);let b=U128::from_words(1,0);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(2,0)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,0)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(0,0)){return 3;}
+let l=a.shl(6);let r=a.shr(6);if !l.equal(U128::from_words(64,0))||!r.equal(U128::from_words(0,288230376151711744)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(0,0)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(2,0)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,0)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(1,0));let sb=I128::from_bits(U128::from_words(1,0));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(2,0))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,0))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,0))){return 15;}
+0}
+fn c7()->i32{
+let a=U128::from_words(9223372036854775808,0);let b=U128::from_words(9223372036854775807,18446744073709551615);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(18446744073709551615,18446744073709551615)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,1)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(9223372036854775808,0)){return 3;}
+let l=a.shl(7);let r=a.shr(7);if !l.equal(U128::from_words(0,0))||!r.equal(U128::from_words(72057594037927936,0)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(0,1)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(18446744073709551615,18446744073709551615)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,1)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(9223372036854775808,0));let sb=I128::from_bits(U128::from_words(9223372036854775807,18446744073709551615));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615)))||!dr.remainder.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615))){return 15;}
+0}
+fn c8()->i32{
+let a=U128::from_words(14667792387801781183,7447112985093391738);let b=U128::from_words(4292466924960912313,8112044835057841879);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(513515239053141880,15559157820151233617)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(10375325462840868869,17781812223745101475)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(7704086036909645022,2999781136703526262)){return 3;}
+let l=a.shl(8);let r=a.shr(8);if !l.equal(U128::from_words(10265804314217004903,6446284591824468480))||!r.equal(U128::from_words(57296064014850707,13792090746342256837)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,3))||!x.remainder.equal(U128::from_words(1790391612919044243,1557722553629417717)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(10375325462840868869,17781812223745101475)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(14667792387801781183,7447112985093391738));let sb=I128::from_bits(U128::from_words(4292466924960912313,8112044835057841879));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(513515239053141880,15559157820151233617))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(10375325462840868869,17781812223745101475))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(14667792387801781183,7447112985093391738))){return 15;}
+0}
+fn c9()->i32{
+let a=U128::from_words(8895065528506280814,4332606249041167542);let b=U128::from_words(15983565909143551522,14964948800240720435);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(6431887363940280721,850810975572336361)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(11358243693072280907,7814401522509998723)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(2871674039184099713,1965304509204393026)){return 3;}
+let l=a.shl(9);let r=a.shr(9);if !l.equal(U128::from_words(16374508462666079352,4685110663931587584))||!r.equal(U128::from_words(17373174860363829,13195001830520970818)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(8895065528506280814,4332606249041167542)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(8895065528506280814,4332606249041167542));let sb=I128::from_bits(U128::from_words(15983565909143551522,14964948800240720435));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(6431887363940280721,850810975572336361))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551613)))||!dr.remainder.equal(I128::from_bits(U128::from_words(1505531034808280534,12333964502344225615))){return 15;}
+0}
+fn c10()->i32{
+let a=U128::from_words(332616519176847961,2267209427945447324);let b=U128::from_words(8194548413606520310,16785249510020189575);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(8527164932783368272,605714864256085283)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(10584812179279879266,3928703991634809365)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(11450047351805432446,3579959326296561476)){return 3;}
+let l=a.shl(10);let r=a.shr(10);if !l.equal(U128::from_words(8557922310320383101,15779445002444107776))||!r.equal(U128::from_words(324820819508640,10828867575905650359)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(332616519176847961,2267209427945447324)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(8527164932783368272,605714864256085283)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(332616519176847961,2267209427945447324));let sb=I128::from_bits(U128::from_words(8194548413606520310,16785249510020189575));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(8527164932783368272,605714864256085283))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(10584812179279879266,3928703991634809365))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(332616519176847961,2267209427945447324))){return 15;}
+0}
+fn c11()->i32{
+let a=U128::from_words(3996742672161993782,9867214198521559337);let b=U128::from_words(12403721522264457802,4469170805374338952);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(16400464194426451584,14336385003895898289)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(10039765223607087596,5398043393147220385)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(14498240069146827871,7770495385173540040)){return 3;}
+let l=a.shl(11);let r=a.shr(11);if !l.equal(U128::from_words(13421367934431900743,8869917860194502656))||!r.equal(U128::from_words(1951534507891598,9714578772293661231)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(3996742672161993782,9867214198521559337)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(16400464194426451584,14336385003895898289)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(3996742672161993782,9867214198521559337));let sb=I128::from_bits(U128::from_words(12403721522264457802,4469170805374338952));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(16400464194426451584,14336385003895898289))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(3996742672161993782,9867214198521559337))){return 15;}
+0}
+fn c12()->i32{
+let a=U128::from_words(8219915043372347060,13147068270931945419);let b=U128::from_words(6657934673105601736,6606435646138692220);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(14877849716477948797,1306759843361086023)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(1561980370266745324,6540632624793253199)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(6162712873691834128,13848917997694348372)){return 3;}
+let l=a.shl(12);let r=a.shr(12);if !l.equal(U128::from_words(3464083133201861479,4345686579067269120))||!r.equal(U128::from_words(2006815196135826,16954758730887129938)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(1561980370266745324,6540632624793253199)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(14877849716477948797,1306759843361086023)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(1561980370266745324,6540632624793253199)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(8219915043372347060,13147068270931945419));let sb=I128::from_bits(U128::from_words(6657934673105601736,6606435646138692220));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1561980370266745324,6540632624793253199))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(1561980370266745324,6540632624793253199))){return 15;}
+0}
+fn c13()->i32{
+let a=U128::from_words(3299645716475635880,6119131263148608400);let b=U128::from_words(12221726157460449843,12304934256462935941);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(15521371873936085723,18424065519611544341)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(9524663632724737652,12260941080395224075)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(1205634308812610976,52120852766831056)){return 3;}
+let l=a.shl(13);let r=a.shr(13);if !l.equal(U128::from_words(6217641383916014237,8119659444548272128))||!r.equal(U128::from_words(402788783749467,4990735351392030638)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(3299645716475635880,6119131263148608400)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(15521371873936085723,18424065519611544341)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(3299645716475635880,6119131263148608400));let sb=I128::from_bits(U128::from_words(12221726157460449843,12304934256462935941));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(15521371873936085723,18424065519611544341))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(3299645716475635880,6119131263148608400))){return 15;}
+0}
+fn c14()->i32{
+let a=U128::from_words(16976775750415205830,5463959739848500813);let b=U128::from_words(5680569398930179076,131271444663729684);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(4210601075635833290,5595231184512230497)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(11296206351485026754,5332688295184771129)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(2908783198211815825,10958871538703000580)){return 3;}
+let l=a.shl(14);let r=a.shr(14);if !l.equal(U128::from_words(7486751410113057524,17914132039092879360))||!r.equal(U128::from_words(1036180160547803,1664413555949863634)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,2))||!x.remainder.equal(U128::from_words(5615636952554847678,5201416850521041445)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(11296206351485026754,5332688295184771129)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(16976775750415205830,5463959739848500813));let sb=I128::from_bits(U128::from_words(5680569398930179076,131271444663729684));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(4210601075635833290,5595231184512230497))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(11296206351485026754,5332688295184771129))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(16976775750415205830,5463959739848500813))){return 15;}
+0}
+fn c15()->i32{
+let a=U128::from_words(3584123857402223370,1906124967014547046);let b=U128::from_words(12359394823085325106,7131494895951058810);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(15943518680487548476,9037619862965605856)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(9671473108026449879,13221374144773039852)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(12288599501386969380,4944152852009772700)){return 3;}
+let l=a.shl(15);let r=a.shr(15);if !l.equal(U128::from_words(12597786121049804089,17674229625845383168))||!r.equal(U128::from_words(109378779827948,13120169784754694351)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(3584123857402223370,1906124967014547046)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(15943518680487548476,9037619862965605856)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(3584123857402223370,1906124967014547046));let sb=I128::from_bits(U128::from_words(12359394823085325106,7131494895951058810));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(15943518680487548476,9037619862965605856))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(3584123857402223370,1906124967014547046))){return 15;}
+0}
+fn c16()->i32{
+let a=U128::from_words(1687554882585097228,4859799351713461401);let b=U128::from_words(15147197812223225433,7921336087070936895);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(16834752694808322661,12781135438784398296)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(4987101144071423410,15385207338352076122)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(345801389672456594,340400371843770535)){return 3;}
+let l=a.shl(16);let r=a.shr(16);if !l.equal(U128::from_words(7366063208170013553,8773881297997725696))||!r.equal(U128::from_words(25750043984757,17585504799628138125)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(1687554882585097228,4859799351713461401)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(16834752694808322661,12781135438784398296)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(1687554882585097228,4859799351713461401));let sb=I128::from_bits(U128::from_words(15147197812223225433,7921336087070936895));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(16834752694808322661,12781135438784398296))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(4987101144071423410,15385207338352076122))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(1687554882585097228,4859799351713461401))){return 15;}
+0}
+fn c17()->i32{
+let a=U128::from_words(9535316547449649431,5072014431050028875);let b=U128::from_words(7104543442418096027,13161922292716497572);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(16639859989867745458,18233936723766526447)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(2430773105031553403,10356836212043082919)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(13290046617339519090,13712330992775068172)){return 3;}
+let l=a.shl(17);let r=a.shr(17);if !l.equal(U128::from_words(9206025350909168838,15312578244563566592))||!r.equal(U128::from_words(72748691920849,18197818153208139058)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(2430773105031553403,10356836212043082919)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(16639859989867745458,18233936723766526447)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(2430773105031553403,10356836212043082919)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(9535316547449649431,5072014431050028875));let sb=I128::from_bits(U128::from_words(7104543442418096027,13161922292716497572));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(16639859989867745458,18233936723766526447))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615)))||!dr.remainder.equal(I128::from_bits(U128::from_words(16639859989867745458,18233936723766526447))){return 15;}
+0}
+fn c18()->i32{
+let a=U128::from_words(9591488781462501878,5583381375190034889);let b=U128::from_words(16057459319234443477,8465796618033086344);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(7202204026987393739,14049177993223121233)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(11980773535937610016,15564328830866500161)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(3171411891087086863,16273558909469403592)){return 3;}
+let l=a.shl(18);let r=a.shr(18);if !l.equal(U128::from_words(4677648873078470128,11465433405842522112))||!r.equal(U128::from_words(36588626027917,16032132284906853998)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(9591488781462501878,5583381375190034889)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(9591488781462501878,5583381375190034889));let sb=I128::from_bits(U128::from_words(16057459319234443477,8465796618033086344));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(11980773535937610016,15564328830866500161))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,3)))||!dr.remainder.equal(I128::from_bits(U128::from_words(16759343044887826293,17079479668509879089))){return 15;}
+0}
+fn c19()->i32{
+let a=U128::from_words(3709788121300509054,8008028895015132394);let b=U128::from_words(2589175956340006224,11007686221756746431);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(6298964077640515279,568971043062327209)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(1120612164960502829,15447086746967937579)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(16832066288103827263,2000877914028471958)){return 3;}
+let l=a.shl(19);let r=a.shr(19);if !l.equal(U128::from_words(9592896613587843345,16055389326075232256))||!r.equal(U128::from_words(7075859301186,10677979621854232782)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(1120612164960502829,15447086746967937579)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(6298964077640515279,568971043062327209)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(1120612164960502829,15447086746967937579)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(3709788121300509054,8008028895015132394));let sb=I128::from_bits(U128::from_words(2589175956340006224,11007686221756746431));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(6298964077640515279,568971043062327209))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1120612164960502829,15447086746967937579))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(1120612164960502829,15447086746967937579))){return 15;}
+0}
+fn c20()->i32{
+let a=U128::from_words(5711632994502751829,14490266137323369938);let b=U128::from_words(15254311016210659255,5284524758336909136);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(2519199937003859469,1328046821950727458)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(8904066052001644190,9205741378986460802)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(6305586946761499802,10738874576771571616)){return 3;}
+let l=a.shl(20);let r=a.shr(20);if !l.equal(U128::from_words(13773920584798605692,4933553201319247872))||!r.equal(U128::from_words(5447037691595,14656222342272022400)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(5711632994502751829,14490266137323369938)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(5711632994502751829,14490266137323369938));let sb=I128::from_bits(U128::from_words(15254311016210659255,5284524758336909136));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(2519199937003859469,1328046821950727458))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(8904066052001644190,9205741378986460802))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615)))||!dr.remainder.equal(I128::from_bits(U128::from_words(2519199937003859469,1328046821950727458))){return 15;}
+0}
+fn c21()->i32{
+let a=U128::from_words(17082282576244000727,3132545407558742860);let b=U128::from_words(6714058600050053574,12141521609052511959);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(5349597102584502685,15274067016611254819)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(10368223976193947152,9437767872215782517)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(3136711234099939807,3940121764212456660)){return 3;}
+let l=a.shl(21);let r=a.shr(21);if !l.equal(U128::from_words(12675869098088165153,3346326523798880256))||!r.equal(U128::from_words(8145467079278,17455593009588182050)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,2))||!x.remainder.equal(U128::from_words(3654165376143893577,15742990336872822174)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(10368223976193947152,9437767872215782517)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(17082282576244000727,3132545407558742860));let sb=I128::from_bits(U128::from_words(6714058600050053574,12141521609052511959));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(5349597102584502685,15274067016611254819))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(10368223976193947152,9437767872215782517))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(17082282576244000727,3132545407558742860))){return 15;}
+0}
+fn c22()->i32{
+let a=U128::from_words(12881316798298178622,3991948365941657148);let b=U128::from_words(9546532697619162534,10202261603967735576);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(3981105422207789540,14194209969909392724)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(3334784100679016087,12236430835683473188)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(3870165354212707916,11706181157496076704)){return 3;}
+let l=a.shl(22);let r=a.shr(22);if !l.equal(U128::from_words(6363715401927219599,17932887123594051584))||!r.equal(U128::from_words(3071145248007,6273787911565446630)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(3334784100679016087,12236430835683473188)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(3334784100679016087,12236430835683473188)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(12881316798298178622,3991948365941657148));let sb=I128::from_bits(U128::from_words(9546532697619162534,10202261603967735576));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(3334784100679016087,12236430835683473188))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(12881316798298178622,3991948365941657148))){return 15;}
+0}
+fn c23()->i32{
+let a=U128::from_words(126137067114457952,11248209273904270920);let b=U128::from_words(12319320757091870645,11368894333713255439);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(12445457824206328598,4170359533907974743)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(6253560383732138922,18326059013900567097)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(13233960728069260586,15580611117806958136)){return 3;}
+let l=a.shl(23);let r=a.shr(23);if !l.equal(U128::from_words(9170224899016232149,6816524346769539072))||!r.equal(U128::from_words(15036710156,13535218177232173668)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(126137067114457952,11248209273904270920)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(12445457824206328598,4170359533907974743)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(126137067114457952,11248209273904270920));let sb=I128::from_bits(U128::from_words(12319320757091870645,11368894333713255439));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(12445457824206328598,4170359533907974743))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(6253560383732138922,18326059013900567097))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(126137067114457952,11248209273904270920))){return 15;}
+0}
+fn c24()->i32{
+let a=U128::from_words(15225259439537657516,15141924875780910591);let b=U128::from_words(15437861716076731265,12619020776694033500);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(12216377081904837166,9314201578765392475)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18234141797170477867,2522904099086877091)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(9282941842842843835,13122269945182837668)){return 3;}
+let l=a.shl(24);let r=a.shr(24);if !l.equal(U128::from_words(14635236535877903084,8285658415582150656))||!r.equal(U128::from_words(907496180506,14850246839829820156)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(15225259439537657516,15141924875780910591)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(15225259439537657516,15141924875780910591));let sb=I128::from_bits(U128::from_words(15437861716076731265,12619020776694033500));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(12216377081904837166,9314201578765392475))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18234141797170477867,2522904099086877091))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(18234141797170477867,2522904099086877091))){return 15;}
+0}
+fn c25()->i32{
+let a=U128::from_words(4487526085184439979,1090938856715783963);let b=U128::from_words(4274211973023050510,2068025783790787804);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(8761738058207490489,3158964640506571767)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(213314112161389468,17469657146634547775)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(6318158829336749836,11529227627681427252)){return 3;}
+let l=a.shl(25);let r=a.shr(25);if !l.equal(U128::from_words(7324945971767297942,4063493839829073920))||!r.equal(U128::from_words(133738699113,15844601954776223257)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(213314112161389468,17469657146634547775)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(8761738058207490489,3158964640506571767)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(213314112161389468,17469657146634547775)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(4487526085184439979,1090938856715783963));let sb=I128::from_bits(U128::from_words(4274211973023050510,2068025783790787804));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(8761738058207490489,3158964640506571767))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(213314112161389468,17469657146634547775))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(213314112161389468,17469657146634547775))){return 15;}
+0}
+fn c26()->i32{
+let a=U128::from_words(12999810080465556039,13570844506791210892);let b=U128::from_words(6195845030583127932,14242935758126772740);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(748911037339132356,9367036191208432016)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(6803965049882428106,17774652822373989768)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(9318929102728700114,7928299524036105776)){return 3;}
+let l=a.shl(26);let r=a.shr(26);if !l.equal(U128::from_words(10495291799964308812,13097989157823709184))||!r.equal(U128::from_words(193712265498,7801520910553631580)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,2))||!x.remainder.equal(U128::from_words(608120019299300174,3531717064247217028)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(6803965049882428106,17774652822373989768)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(12999810080465556039,13570844506791210892));let sb=I128::from_bits(U128::from_words(6195845030583127932,14242935758126772740));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(748911037339132356,9367036191208432016))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(12999810080465556039,13570844506791210892))){return 15;}
+0}
+fn c27()->i32{
+let a=U128::from_words(138942704432899925,2921297425319459756);let b=U128::from_words(14832919434132615203,5024757632385264663);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(14971862138565515128,7946055057704724419)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(3752767344009836337,16343283866643746709)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(13187341494107275300,7211827101604064372)){return 3;}
+let l=a.shl(27);let r=a.shr(27);if !l.equal(U128::from_words(4210539348585894980,4520329647585492992))||!r.equal(U128::from_words(1035203817,13500923777630933242)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(138942704432899925,2921297425319459756)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(14971862138565515128,7946055057704724419)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(138942704432899925,2921297425319459756));let sb=I128::from_bits(U128::from_words(14832919434132615203,5024757632385264663));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(14971862138565515128,7946055057704724419))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(3752767344009836337,16343283866643746709))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(138942704432899925,2921297425319459756))){return 15;}
+0}
+fn c28()->i32{
+let a=U128::from_words(1791418231593278914,577835946970981400);let b=U128::from_words(8362712897571156157,8458832878195604596);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(10154131129164435071,9036668825166585996)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(11875449407731674372,10565747142484928420)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(15644315624666061630,14717282381215824608)){return 3;}
+let l=a.shl(28);let r=a.shr(28);if !l.equal(U128::from_words(4513849120691080747,13212015674676740096))||!r.equal(U128::from_words(6673552958,11847242326924471223)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(1791418231593278914,577835946970981400)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(10154131129164435071,9036668825166585996)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(1791418231593278914,577835946970981400));let sb=I128::from_bits(U128::from_words(8362712897571156157,8458832878195604596));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(11875449407731674372,10565747142484928420))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(1791418231593278914,577835946970981400))){return 15;}
+0}
+fn c29()->i32{
+let a=U128::from_words(18289708087291104960,12228229041963202663);let b=U128::from_words(8404389900523101085,11296396513962085346);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(8247353914104654430,5077881482215736393)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(9885318186768003875,931832528001117317)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(6452671487211217053,14277517448038709230)){return 3;}
+let l=a.shl(29);let r=a.shr(29);if !l.equal(U128::from_words(5085243306044452016,15189127570906939392))||!r.equal(U128::from_words(34067236049,11860922333782551604)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,2))||!x.remainder.equal(U128::from_words(1480928286244902789,8082180087748583587)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(9885318186768003875,931832528001117317)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(18289708087291104960,12228229041963202663));let sb=I128::from_bits(U128::from_words(8404389900523101085,11296396513962085346));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(8247353914104654430,5077881482215736393))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(9885318186768003875,931832528001117317))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(18289708087291104960,12228229041963202663))){return 15;}
+0}
+fn c30()->i32{
+let a=U128::from_words(8725155168798882917,2331574896651927602);let b=U128::from_words(866016410071249482,8539031746163408417);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(9591171578870132399,10870606642815336019)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(7859138758727633434,12239287224198070801)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(1560472992640848884,9092298580858020466)){return 3;}
+let l=a.shl(30);let r=a.shr(30);if !l.equal(U128::from_words(8906694104941255360,18053242109955145728))||!r.equal(U128::from_words(8125933975,13379897163093224463)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,10))||!x.remainder.equal(U128::from_words(64991068086388092,9174977803565601512)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(9591171578870132399,10870606642815336019)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(7859138758727633434,12239287224198070801)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(8725155168798882917,2331574896651927602));let sb=I128::from_bits(U128::from_words(866016410071249482,8539031746163408417));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(7859138758727633434,12239287224198070801))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,10)))||!dr.remainder.equal(I128::from_bits(U128::from_words(64991068086388092,9174977803565601512))){return 15;}
+0}
+fn c31()->i32{
+let a=U128::from_words(182760709395915233,8593780005451433628);let b=U128::from_words(4721971804606057848,5624460212139249731);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(4904732514001973081,14218240217590683359)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(13907532978499409001,2969319793312183897)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(6300427439850164217,7346037798943390420)){return 3;}
+let l=a.shl(31);let r=a.shr(31);if !l.equal(U128::from_words(14787728740085505713,820995771863138304))||!r.equal(U128::from_words(85104587,3810682739213368004)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(182760709395915233,8593780005451433628)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(4904732514001973081,14218240217590683359)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(182760709395915233,8593780005451433628));let sb=I128::from_bits(U128::from_words(4721971804606057848,5624460212139249731));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(4904732514001973081,14218240217590683359))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(13907532978499409001,2969319793312183897))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(182760709395915233,8593780005451433628))){return 15;}
+0}
+fn c32()->i32{
+let a=U128::from_words(5873655090786057236,8448411501823709745);let b=U128::from_words(13628940964300427394,4155003930534253692);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1055851981376933014,12603415432357963437)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(10691458200195181458,4293407571289456053)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(16474911795856275863,3554454014809220028)){return 3;}
+let l=a.shl(32);let r=a.shr(32);if !l.equal(U128::from_words(7167404128035850623,15170043502739324928))||!r.equal(U128::from_words(1367566895,7167404128035850623)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(5873655090786057236,8448411501823709745)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(5873655090786057236,8448411501823709745));let sb=I128::from_bits(U128::from_words(13628940964300427394,4155003930534253692));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1055851981376933014,12603415432357963437))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615)))||!dr.remainder.equal(I128::from_bits(U128::from_words(1055851981376933014,12603415432357963437))){return 15;}
+0}
+fn c33()->i32{
+let a=U128::from_words(196421887332417862,7069539731231045966);let b=U128::from_words(9943740534018484838,7670476362482295205);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(10140162421350902700,14740016093713341171)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(8699425427023484639,17845807442458302377)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(10672501519257027314,1008590490920238406)){return 3;}
+let l=a.shl(33);let r=a.shr(33);if !l.equal(U128::from_words(16798147938725927387,16938867900322676736))||!r.equal(U128::from_words(22866517,4199536984681481846)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(196421887332417862,7069539731231045966)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(10140162421350902700,14740016093713341171)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(196421887332417862,7069539731231045966));let sb=I128::from_bits(U128::from_words(9943740534018484838,7670476362482295205));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(10140162421350902700,14740016093713341171))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(8699425427023484639,17845807442458302377))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(196421887332417862,7069539731231045966))){return 15;}
+0}
+fn c34()->i32{
+let a=U128::from_words(7649837736677056618,10483402090395585666);let b=U128::from_words(16687560162171034979,2121497647010584526);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(5890653825138539981,12604899737406170192)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(9409021648215573255,8361904443385001140)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(8120069138335203198,1727147543321853596)){return 3;}
+let l=a.shl(34);let r=a.shr(34);if !l.equal(U128::from_words(5768690741026101921,10265728885555462144))||!r.equal(U128::from_words(445279161,360543171314131370)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(7649837736677056618,10483402090395585666)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(7649837736677056618,10483402090395585666));let sb=I128::from_bits(U128::from_words(16687560162171034979,2121497647010584526));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(5890653825138539981,12604899737406170192))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551612)))||!dr.remainder.equal(I128::from_bits(U128::from_words(613102090522990071,522648604728372154))){return 15;}
+0}
+fn c35()->i32{
+let a=U128::from_words(5515124865959765385,5019812968480013717);let b=U128::from_words(13976542844883719896,9472112125350205033);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1044923637133933665,14491925093830218750)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(9985326094785597104,13994444916839360300)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(12631138782289192417,6331444150185005085)){return 3;}
+let l=a.shl(35);let r=a.shr(35);if !l.equal(U128::from_words(18132948171776567907,14498191831734419456))||!r.equal(U128::from_words(160511259,859788067487432361)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(5515124865959765385,5019812968480013717)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(5515124865959765385,5019812968480013717));let sb=I128::from_bits(U128::from_words(13976542844883719896,9472112125350205033));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1044923637133933665,14491925093830218750))){return 11;}
+if sa.checked_sub(sb)!=None{return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(18446744073709551615,18446744073709551615)))||!dr.remainder.equal(I128::from_bits(U128::from_words(1044923637133933665,14491925093830218750))){return 15;}
+0}
+fn c36()->i32{
+let a=U128::from_words(8299419696727167082,15210763472164188587);let b=U128::from_words(4325090177455506936,13400231298883957035);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(12624509874182674019,10164250697338594006)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(3974329519271660146,1810532173280231552)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(16681206444071650784,10584738711402271417)){return 3;}
+let l=a.shl(36);let r=a.shr(36);if !l.equal(U128::from_words(1502239291633814683,961266388683456512))||!r.equal(U128::from_words(120772451,16074711592690874316)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(3974329519271660146,1810532173280231552)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(12624509874182674019,10164250697338594006)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(3974329519271660146,1810532173280231552)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(8299419696727167082,15210763472164188587));let sb=I128::from_bits(U128::from_words(4325090177455506936,13400231298883957035));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(3974329519271660146,1810532173280231552))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(3974329519271660146,1810532173280231552))){return 15;}
+0}
+fn c37()->i32{
+let a=U128::from_words(16492592442845134395,2629211726074939759);let b=U128::from_words(10252284154523649163,4688224285178831976);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(8298132523659231942,7317436011253771735)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(6240308288321485231,16387731514605659399)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(10365340130864619185,11795877138691125528)){return 3;}
+let l=a.shl(37);let r=a.shr(37);if !l.equal(U128::from_words(11704793191279150159,9196682354163187712))||!r.equal(U128::from_words(119999403,10369709605052999345)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(6240308288321485231,16387731514605659399)){return 6;}
+if a.checked_add(b)!=None{return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(6240308288321485231,16387731514605659399)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(16492592442845134395,2629211726074939759));let sb=I128::from_bits(U128::from_words(10252284154523649163,4688224285178831976));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(6240308288321485231,16387731514605659399))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(16492592442845134395,2629211726074939759))){return 15;}
+0}
+fn c38()->i32{
+let a=U128::from_words(3563574612026220217,11570402900406082705);let b=U128::from_words(13914394459094345909,8748683917633231843);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(17477969071120566127,1872342744329762932)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(8095924226641425924,2821718982772850862)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(14851257553207779474,3043399805159579539)){return 3;}
+let l=a.shl(38);let r=a.shr(38);if !l.equal(U128::from_words(1952220725801978024,13161528293310070784))||!r.equal(U128::from_words(12964208,16897982418282236240)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(3563574612026220217,11570402900406082705)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(17477969071120566127,1872342744329762932)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(3563574612026220217,11570402900406082705));let sb=I128::from_bits(U128::from_words(13914394459094345909,8748683917633231843));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(17477969071120566127,1872342744329762932))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(8095924226641425924,2821718982772850862))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(3563574612026220217,11570402900406082705))){return 15;}
+0}
+fn c39()->i32{
+let a=U128::from_words(5593623711705393352,3759941741632107962);let b=U128::from_words(4793045758646597235,3413482004602247496);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(10386669470351990587,7173423746234355458)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(800577953058796117,346459737029860466)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(14085781218498892691,10326419379870156368)){return 3;}
+let l=a.shl(39);let r=a.shr(39);if !l.equal(U128::from_words(12931070493305310183,1340626831165882368))||!r.equal(U128::from_words(10174742,4777982554641292286)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(800577953058796117,346459737029860466)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(10386669470351990587,7173423746234355458)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(800577953058796117,346459737029860466)){return 9;}
+if a.checked_mul(b)!=None{return 10;}
+let sa=I128::from_bits(U128::from_words(5593623711705393352,3759941741632107962));let sb=I128::from_bits(U128::from_words(4793045758646597235,3413482004602247496));
+if sa.checked_add(sb)!=None{return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(800577953058796117,346459737029860466))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(800577953058796117,346459737029860466))){return 15;}
+0}
+fn c40()->i32{
+let a=U128::from_words(0,10304942772311540634);let b=U128::from_words(0,689240556172558242);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,10994183328484098876)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,9615702216138982392)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(385031876592089286,15040706828417019252)){return 3;}
+let l=a.shl(40);let r=a.shr(40);if !l.equal(U128::from_words(614222453374,6612298002700697600))||!r.equal(U128::from_words(0,9372290)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,14))||!x.remainder.equal(U128::from_words(0,655574985895725246)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,10994183328484098876)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,9615702216138982392)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(385031876592089286,15040706828417019252)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,10304942772311540634));let sb=I128::from_bits(U128::from_words(0,689240556172558242));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,10994183328484098876))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,9615702216138982392))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(385031876592089286,15040706828417019252))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,14)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,655574985895725246))){return 15;}
+0}
+fn c41()->i32{
+let a=U128::from_words(0,10333021943316843717);let b=U128::from_words(0,368880307560967055);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,10701902250877810772)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,9964141635755876662)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(206629869057343875,16608198252646791435)){return 3;}
+let l=a.shl(41);let r=a.shr(41);if !l.equal(U128::from_words(1231792204775,8005581545232400384))||!r.equal(U128::from_words(0,4698914)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,28))||!x.remainder.equal(U128::from_words(0,4373331609766177)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,10701902250877810772)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,9964141635755876662)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(206629869057343875,16608198252646791435)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,10333021943316843717));let sb=I128::from_bits(U128::from_words(0,368880307560967055));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,10701902250877810772))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,9964141635755876662))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(206629869057343875,16608198252646791435))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,28)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,4373331609766177))){return 15;}
+0}
+fn c42()->i32{
+let a=U128::from_words(0,2388421651348307879);let b=U128::from_words(0,13675975130592292103);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,16064396781940599982)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18446744073709551615,7159190594465567392)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(1770718722756099922,11552562349631805585)){return 3;}
+let l=a.shl(42);let r=a.shr(42);if !l.equal(U128::from_words(569444096409,16068452044318441472))||!r.equal(U128::from_words(0,543064)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(0,2388421651348307879)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,16064396781940599982)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(1770718722756099922,11552562349631805585)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,2388421651348307879));let sb=I128::from_bits(U128::from_words(0,13675975130592292103));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,16064396781940599982))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,7159190594465567392))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1770718722756099922,11552562349631805585))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,2388421651348307879))){return 15;}
+0}
+fn c43()->i32{
+let a=U128::from_words(0,10393159016808552436);let b=U128::from_words(0,11567783277727404103);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,3514198220826404923)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18446744073709551615,17272119812790699949)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(6517454277947432283,4573577380983825580)){return 3;}
+let l=a.shl(43);let r=a.shr(43);if !l.equal(U128::from_words(4955844410328,3224471780081008640))||!r.equal(U128::from_words(0,1181565)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(0,10393159016808552436)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,3514198220826404923)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(6517454277947432283,4573577380983825580)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,10393159016808552436));let sb=I128::from_bits(U128::from_words(0,11567783277727404103));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,3514198220826404923))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,17272119812790699949))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(6517454277947432283,4573577380983825580))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,10393159016808552436))){return 15;}
+0}
+fn c44()->i32{
+let a=U128::from_words(0,4990522927846909715);let b=U128::from_words(0,1493748604091380714);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,6484271531938290429)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,3496774323755529001)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(404113952433572744,11281573967291482206)){return 3;}
+let l=a.shl(44);let r=a.shr(44);if !l.equal(U128::from_words(4759333541724,2193587270064275456))||!r.equal(U128::from_words(0,283678)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,3))||!x.remainder.equal(U128::from_words(0,509277115572767573)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,6484271531938290429)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,3496774323755529001)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(404113952433572744,11281573967291482206)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,4990522927846909715));let sb=I128::from_bits(U128::from_words(0,1493748604091380714));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,6484271531938290429))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,3496774323755529001))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(404113952433572744,11281573967291482206))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,3)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,509277115572767573))){return 15;}
+0}
+fn c45()->i32{
+let a=U128::from_words(0,8523836215860943711);let b=U128::from_words(0,2128311919122615608);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,10652148134983559319)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,6395524296738328103)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(983446300462372810,2683446961048080328)){return 3;}
+let l=a.shl(45);let r=a.shr(45);if !l.equal(U128::from_words(16257927352640,822997647529869312))||!r.equal(U128::from_words(0,242261)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,4))||!x.remainder.equal(U128::from_words(0,10588539370481279)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,10652148134983559319)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,6395524296738328103)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(983446300462372810,2683446961048080328)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,8523836215860943711));let sb=I128::from_bits(U128::from_words(0,2128311919122615608));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,10652148134983559319))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,6395524296738328103))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(983446300462372810,2683446961048080328))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,4)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,10588539370481279))){return 15;}
+0}
+fn c46()->i32{
+let a=U128::from_words(0,15720122529358880128);let b=U128::from_words(0,16056254435384246206);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,13329632891033574718)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18446744073709551615,18110612167684185538)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(13682972240425550741,7415042832626246912)){return 3;}
+let l=a.shl(46);let r=a.shr(46);if !l.equal(U128::from_words(59967508428035,5143110774457106432))||!r.equal(U128::from_words(0,223396)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(0,15720122529358880128)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,13329632891033574718)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(13682972240425550741,7415042832626246912)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,15720122529358880128));let sb=I128::from_bits(U128::from_words(0,16056254435384246206));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,13329632891033574718))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,18110612167684185538))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,15720122529358880128))){return 15;}
+0}
+fn c47()->i32{
+let a=U128::from_words(0,9787499565442854625);let b=U128::from_words(0,12156145818349122345);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,3496901310082425354)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18446744073709551615,16078097820803283896)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(6449825044416418276,7774779107506361609)){return 3;}
+let l=a.shl(47);let r=a.shr(47);if !l.equal(U128::from_words(74672695659201,8606519625393373184))||!r.equal(U128::from_words(0,69544)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(0,9787499565442854625)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,3496901310082425354)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(6449825044416418276,7774779107506361609)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,9787499565442854625));let sb=I128::from_bits(U128::from_words(0,12156145818349122345));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,3496901310082425354))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,16078097820803283896))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(6449825044416418276,7774779107506361609))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,9787499565442854625))){return 15;}
+0}
+fn c48()->i32{
+let a=U128::from_words(0,870563066647156223);let b=U128::from_words(0,3486002184830913824);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,4356565251478070047)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18446744073709551615,15831304955525794015)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(164516011077005547,15280210350663512800)){return 3;}
+let l=a.shl(48);let r=a.shr(48);if !l.equal(U128::from_words(13283738199572,1584985593857703936))||!r.equal(U128::from_words(0,3092)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(0,870563066647156223)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,4356565251478070047)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(164516011077005547,15280210350663512800)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,870563066647156223));let sb=I128::from_bits(U128::from_words(0,3486002184830913824));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,4356565251478070047))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,15831304955525794015))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(164516011077005547,15280210350663512800))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,870563066647156223))){return 15;}
+0}
+fn c49()->i32{
+let a=U128::from_words(0,16223242671478253497);let b=U128::from_words(0,12775398998189794010);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,10551897595958495891)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,3447843673288459487)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(11235500278229562327,18229192925896582538)){return 3;}
+let l=a.shl(49);let r=a.shr(49);if !l.equal(U128::from_words(495094075667671,5724638076341321728))||!r.equal(U128::from_words(0,28818)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(0,3447843673288459487)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,10551897595958495891)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,3447843673288459487)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(11235500278229562327,18229192925896582538)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,16223242671478253497));let sb=I128::from_bits(U128::from_words(0,12775398998189794010));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,10551897595958495891))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,3447843673288459487))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,3447843673288459487))){return 15;}
+0}
+fn c50()->i32{
+let a=U128::from_words(0,17153100175958974777);let b=U128::from_words(0,1707060800379529915);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,413416902628953076)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,15446039375579444862)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(1587347056931030380,327441993927859875)){return 3;}
+let l=a.shl(50);let r=a.shr(50);if !l.equal(U128::from_words(1046942149411558,9575778707696517120))||!r.equal(U128::from_words(0,15235)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,10))||!x.remainder.equal(U128::from_words(0,82492172163675627)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,413416902628953076)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,15446039375579444862)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(1587347056931030380,327441993927859875)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,17153100175958974777));let sb=I128::from_bits(U128::from_words(0,1707060800379529915));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,413416902628953076))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,15446039375579444862))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1587347056931030380,327441993927859875))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,10)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,82492172163675627))){return 15;}
+0}
+fn c51()->i32{
+let a=U128::from_words(0,10028077250960816873);let b=U128::from_words(0,10327050306824317915);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,1908383484075583172)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18446744073709551615,18147771017846050574)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(5614023690987726472,17981739039074601043)){return 3;}
+let l=a.shl(51);let r=a.shr(51);if !l.equal(U128::from_words(1224130523798927,15512648916477673472))||!r.equal(U128::from_words(0,4453)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(0,10028077250960816873)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,1908383484075583172)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(5614023690987726472,17981739039074601043)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,10028077250960816873));let sb=I128::from_bits(U128::from_words(0,10327050306824317915));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,1908383484075583172))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,18147771017846050574))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(5614023690987726472,17981739039074601043))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,10028077250960816873))){return 15;}
+0}
+fn c52()->i32{
+let a=U128::from_words(0,15923866061167458754);let b=U128::from_words(0,6178242176851999767);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,3655364164309906905)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,9745623884315458987)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(5333271851364871916,8976680768759294062)){return 3;}
+let l=a.shl(52);let r=a.shr(52);if !l.equal(U128::from_words(3887662612589711,11249991869171499008))||!r.equal(U128::from_words(0,3535)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,2))||!x.remainder.equal(U128::from_words(0,3567381707463459220)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,3655364164309906905)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,9745623884315458987)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(5333271851364871916,8976680768759294062)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,15923866061167458754));let sb=I128::from_bits(U128::from_words(0,6178242176851999767));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,3655364164309906905))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,9745623884315458987))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(5333271851364871916,8976680768759294062))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,2)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,3567381707463459220))){return 15;}
+0}
+fn c53()->i32{
+let a=U128::from_words(0,14990242805438975490);let b=U128::from_words(0,3450281973847359738);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,18440524779286335228)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,11539960831591615752)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(2803777421562092211,5791585840538758644)){return 3;}
+let l=a.shl(53);let r=a.shr(53);if !l.equal(U128::from_words(7319454494843249,13853072453791645696))||!r.equal(U128::from_words(0,1664)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,4))||!x.remainder.equal(U128::from_words(0,1189114910049536538)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,18440524779286335228)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,11539960831591615752)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(2803777421562092211,5791585840538758644)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,14990242805438975490));let sb=I128::from_bits(U128::from_words(0,3450281973847359738));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,18440524779286335228))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,11539960831591615752))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(2803777421562092211,5791585840538758644))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,4)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,1189114910049536538))){return 15;}
+0}
+fn c54()->i32{
+let a=U128::from_words(0,14796333152203734936);let b=U128::from_words(0,18407396038856701625);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(1,14756985117350884945)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(18446744073709551615,14835681187056584927)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(14764771667410488526,13755762551767712984)){return 3;}
+let l=a.shl(54);let r=a.shr(54);if !l.equal(U128::from_words(14449544093948959,16573246628723425280))||!r.equal(U128::from_words(0,821)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,0))||!x.remainder.equal(U128::from_words(0,14796333152203734936)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(1,14756985117350884945)){return 8;}
+if a.checked_sub(b)!=None{return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(14764771667410488526,13755762551767712984)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,14796333152203734936));let sb=I128::from_bits(U128::from_words(0,18407396038856701625));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(1,14756985117350884945))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(18446744073709551615,14835681187056584927))){return 12;}
+if sa.checked_mul(sb)!=None{return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,0)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,14796333152203734936))){return 15;}
+0}
+fn c55()->i32{
+let a=U128::from_words(0,8870258057144595055);let b=U128::from_words(0,7547902866263796007);
+let v=a.wrapping_add(b);if !v.equal(U128::from_words(0,16418160923408391062)){return 1;}
+let v=a.wrapping_sub(b);if !v.equal(U128::from_words(0,1322355190880799048)){return 2;}
+let v=a.wrapping_mul(b);if !v.equal(U128::from_words(3629466855857860059,1964185648975640041)){return 3;}
+let l=a.shl(55);let r=a.shr(55);if !l.equal(U128::from_words(17324722767860537,3999196469105000448))||!r.equal(U128::from_words(0,246)){return 4;}
+let dv=a.div_rem(b);if dv==None{return 5;}let x=dv.inner();if !x.quotient.equal(U128::from_words(0,1))||!x.remainder.equal(U128::from_words(0,1322355190880799048)){return 6;}
+let x=a.checked_add(b);if x==None{return 8;}let y=x.inner();if !y.equal(U128::from_words(0,16418160923408391062)){return 8;}
+let x=a.checked_sub(b);if x==None{return 9;}let y=x.inner();if !y.equal(U128::from_words(0,1322355190880799048)){return 9;}
+let x=a.checked_mul(b);if x==None{return 10;}let y=x.inner();if !y.equal(U128::from_words(3629466855857860059,1964185648975640041)){return 10;}
+let sa=I128::from_bits(U128::from_words(0,8870258057144595055));let sb=I128::from_bits(U128::from_words(0,7547902866263796007));
+let x=sa.checked_add(sb);if x==None{return 11;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,16418160923408391062))){return 11;}
+let x=sa.checked_sub(sb);if x==None{return 12;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(0,1322355190880799048))){return 12;}
+let x=sa.checked_mul(sb);if x==None{return 13;}let y=x.inner();if !y.equal(I128::from_bits(U128::from_words(3629466855857860059,1964185648975640041))){return 13;}
+let dvd=sa.checked_div_rem(sb);if dvd==None{return 14;}let dr=dvd.inner();if !dr.quotient.equal(I128::from_bits(U128::from_words(0,1)))||!dr.remainder.equal(I128::from_bits(U128::from_words(0,1322355190880799048))){return 15;}
+0}
+fn main()->i32{
+if c0()!=0{return 1;}
+if c1()!=0{return 2;}
+if c2()!=0{return 3;}
+if c3()!=0{return 4;}
+if c4()!=0{return 5;}
+if c5()!=0{return 6;}
+if c6()!=0{return 7;}
+if c7()!=0{return 8;}
+if c8()!=0{return 9;}
+if c9()!=0{return 10;}
+if c10()!=0{return 11;}
+if c11()!=0{return 12;}
+if c12()!=0{return 13;}
+if c13()!=0{return 14;}
+if c14()!=0{return 15;}
+if c15()!=0{return 16;}
+if c16()!=0{return 17;}
+if c17()!=0{return 18;}
+if c18()!=0{return 19;}
+if c19()!=0{return 20;}
+if c20()!=0{return 21;}
+if c21()!=0{return 22;}
+if c22()!=0{return 23;}
+if c23()!=0{return 24;}
+if c24()!=0{return 25;}
+if c25()!=0{return 26;}
+if c26()!=0{return 27;}
+if c27()!=0{return 28;}
+if c28()!=0{return 29;}
+if c29()!=0{return 30;}
+if c30()!=0{return 31;}
+if c31()!=0{return 32;}
+if c32()!=0{return 33;}
+if c33()!=0{return 34;}
+if c34()!=0{return 35;}
+if c35()!=0{return 36;}
+if c36()!=0{return 37;}
+if c37()!=0{return 38;}
+if c38()!=0{return 39;}
+if c39()!=0{return 40;}
+if c40()!=0{return 41;}
+if c41()!=0{return 42;}
+if c42()!=0{return 43;}
+if c43()!=0{return 44;}
+if c44()!=0{return 45;}
+if c45()!=0{return 46;}
+if c46()!=0{return 47;}
+if c47()!=0{return 48;}
+if c48()!=0{return 49;}
+if c49()!=0{return 50;}
+if c50()!=0{return 51;}
+if c51()!=0{return 52;}
+if c52()!=0{return 53;}
+if c53()!=0{return 54;}
+if c54()!=0{return 55;}
+if c55()!=0{return 56;}
+0}

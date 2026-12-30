@@ -1,0 +1,106 @@
+use pkg::model::Store;
+use std::collections::buffer::swap_remove;
+use std::collections::sparse::{Key, lookup};
+
+// The sparse table stores a dense row, or the dense capacity as a stale
+// sentinel. lookup still checks the key in the dense column.
+impl<T> Store<T> {
+    pub fn insert(&mut self, key: Key, value: T) -> bool
+        ens: [result == false ||
+              ((*self).entities.len == old((*self).entities.len) + 1 &&
+               (*self).components.len == old((*self).components.len) + 1 &&
+               (*self).sparse.data[key.slot] == old((*self).entities.len))]
+    {
+        if key.slot >= (*self).sparse.len { return false; }
+        if (*self).entities.len >= 4 { return false; }
+        if (*self).sparse.data[key.slot] < (*self).entities.len { return false; };
+        let next = (*self).entities.len;
+        (*self).entities.data[(*self).entities.len] = key;
+        (*self).entities.len += 1;
+        (*self).components.data[(*self).components.len] = value;
+        (*self).components.len += 1;
+        (*self).sparse.data[key.slot] = next;
+        true
+    }
+
+    pub fn read(&self, key: Key) -> Option<T> {
+        let row = lookup(
+            (*self).sparse.data[0..(*self).sparse.len],
+            (*self).entities.data[0..(*self).entities.len],
+            key
+        );
+        if row == None { return None; };
+        let index = row.inner();
+        #[assert((*self).entities.data[index] == key)];
+        #[assert((*self).sparse.data[key.slot] == index)];
+        (*self).components.data[index]
+    }
+
+    pub fn remove(&mut self, key: Key) -> Option<T>
+        ens: [result != None ||
+              ((*self).entities.len == old((*self).entities.len) &&
+               (*self).components.len == old((*self).components.len)),
+              result == None ||
+              ((*self).entities.len == old((*self).entities.len) - 1 &&
+               (*self).components.len == old((*self).components.len) - 1)]
+    {
+        let row = lookup(
+            (*self).sparse.data[0..(*self).sparse.len],
+            (*self).entities.data[0..(*self).entities.len],
+            key
+        );
+        if row == None { return None; };
+        let index = row.inner();
+        #[assert((*self).entities.data[index] == key)];
+        #[assert((*self).sparse.data[key.slot] == index)];
+        let last = (*self).entities.len - 1;
+        if index < last {
+            let moved = (*self).entities.data[last];
+            if moved.slot >= (*self).sparse.len { return None; }
+            // A stale tail must not steal a live key's slot. The victim's
+            // inverse points to index < last, so this also proves separation.
+            if (*self).sparse.data[moved.slot] != last { return None; }
+        }
+        self.remove_at(index)
+    }
+
+    // For callers that already have a verified dense coordinate. The
+    // affected sparse slots come from the entry keys. Removing the last
+    // row needs only one sparse slot.
+    pub fn remove_at(&mut self, index: usize) -> T
+        req: [index < (*self).entities.len,
+              (*self).entities.data[index].slot < (*self).sparse.len,
+              (*self).entities.data[(*self).entities.len - 1].slot < (*self).sparse.len,
+              index >= (*self).entities.len - 1 ||
+                  (*self).entities.data[(*self).entities.len - 1].slot != (*self).entities.data[index].slot]
+        ens: [(*self).entities.len == old((*self).entities.len) - 1,
+              (*self).components.len == old((*self).components.len) - 1,
+              WritesOnly((*self).entities.data, index),
+              WritesOnly((*self).components.data, index),
+              WritesOnly((*self).sparse.data, old((*self).entities.data[index].slot),
+                         old((*self).entities.data[(*self).entities.len - 1].slot)),
+              (*self).sparse.data[old((*self).entities.data[index].slot)] == 4,
+              index >= (*self).entities.len ||
+                  (*self).sparse.data[old((*self).entities.data[(*self).entities.len - 1].slot)] == index,
+              CopiedFrom(result, old((*self).components.data[index])),
+              index >= (*self).entities.len ||
+                  CopiedFrom((*self).entities.data[index], old((*self).entities.data[(*self).entities.len - 1])),
+              index >= (*self).components.len ||
+                  CopiedFrom((*self).components.data[index], old((*self).components.data[(*self).components.len - 1]))]
+    {
+        let last = (*self).entities.len - 1;
+        let moved = (*self).entities.data[last];
+        let removed_key = swap_remove((*self).entities.data[0..(*self).entities.len], index);
+        let removed = swap_remove((*self).components.data[0..(*self).components.len], index);
+        (*self).sparse.data[removed_key.slot] = 4;
+        if index < last {
+            (*self).sparse.data[moved.slot] = index;
+            #[assert((*self).entities.data[index] == moved)];
+            #[assert((*self).sparse.data[moved.slot] == index)];
+            #[assert((*self).sparse.data[removed_key.slot] == 4)];
+        };
+        (*self).entities.len = last;
+        (*self).components.len = last;
+        removed
+    }
+}

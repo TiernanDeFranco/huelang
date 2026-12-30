@@ -70,7 +70,7 @@ fn known_forwarding_and_whole_program_dispatch_use_the_captured_target() {
     assert!(shared.contains(&format!("hue_f{captured}(")), "{shared}");
     assert!(!shared.contains(".witness[0]"), "{shared}");
 
-    let object = native::emit_cranelift(&check, true, true).unwrap();
+    let object = native::emit_cranelift(&check, false, true).unwrap();
     let ir = object.code.ir.unwrap();
     let section = |name: &str| {
         ir.split_once(&format!("; {name} (hue_f"))
@@ -84,6 +84,13 @@ fn known_forwarding_and_whole_program_dispatch_use_the_captured_target() {
     assert_eq!(section("known_named").matches("call fn").count(), 1);
     assert!(!section("known_direct").contains("call_indirect"));
     assert!(!section("read").contains("call_indirect"));
+    // Release now inlines the independently verified direct memory helpers.
+    let optimized = native::emit_cranelift(&check, true, true).unwrap().code.ir.unwrap();
+    for (name, loads) in [("known_direct", 6), ("known_named", 1), ("read", 1)] {
+        let body=optimized.split_once(&format!("; {name} (hue_f")).unwrap().1.split("\n; ").next().unwrap();
+        assert!(!body.contains("call fn") && !body.contains("call_indirect"), "{body}");
+        assert!(body.matches("load.").count() >= loads, "{body}");
+    }
 }
 
 #[test]
@@ -93,10 +100,10 @@ fn a_false_forwarder_proof_blocks_native_emission() {
         fs::copy(example().join(name), fixture.0.join(name)).unwrap();
     }
     let source = fs::read_to_string(example().join("consumer.hue")).unwrap();
-    assert!(source.contains("#assert[1 < 2];"));
+    assert!(source.contains("#[assert(1 < 2)];"));
     fs::write(
         fixture.0.join("consumer.hue"),
-        source.replace("#assert[1 < 2];", "#assert[1 > 2];"),
+        source.replace("#[assert(1 < 2)];", "#[assert(1 > 2)];"),
     )
     .unwrap();
     let check = Session::default().check(&fixture.0, Settings::default());

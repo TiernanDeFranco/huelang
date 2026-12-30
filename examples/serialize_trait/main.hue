@@ -5,11 +5,11 @@ use std::result::written_count;
 use std::result::WriteResult;
 use std::serialize::Serialize;
 
-#derive[Serialize]
+#[derive(Serialize)]
 struct Player {
-    #serialize[rename("health")]
+    #[serialize(rename("health"))]
     hp: i32,
-    #serialize[skip]
+    #[serialize(skip)]
     menu_open: bool,
     gold: i32,
 }

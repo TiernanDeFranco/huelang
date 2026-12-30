@@ -23,7 +23,7 @@ pub struct CSize {}
 /// use std::ffi::CInt;
 /// use std::ffi::CSize;
 ///
-/// #trust[read_noalloc(data, count)]
+/// #[trust(read_noalloc(data, count))]
 /// ffi fn sum(data: ^CInt, count: CSize) -> CInt;
 ///
 /// fn try_sum(data: &[CInt], count: CSize) -> Option<CInt> {
@@ -39,7 +39,7 @@ pub struct CSize {}
 ///
 /// fn name_len() -> usize {
 ///     let name = CStr::literal("Hue");
-///     #assert[name.len() == 3];
+///     #[assert(name.len() == 3)];
 ///     name.len()
 /// }
 /// ```

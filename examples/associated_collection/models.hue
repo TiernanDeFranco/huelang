@@ -1,0 +1,16 @@
+use protocol::Collection;
+pub struct ByteBag { pub value: u8 }
+pub struct Packet { pub x: u64, pub y: u64 }
+pub struct PacketBag { pub packet: Packet }
+impl Collection for ByteBag {
+    type Item = u8;
+    fn read(&self, index: u32) -> Option<u8> {
+        if index==0 { Option::Some(self.value) } else { None }
+    }
+}
+impl Collection for PacketBag {
+    type Item = Packet;
+    fn read(&self, index: u32) -> Option<Packet> {
+        if index==0 { Option::Some(self.packet) } else { None }
+    }
+}

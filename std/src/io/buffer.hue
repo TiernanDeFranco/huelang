@@ -1,0 +1,117 @@
+//! Allocation-free streaming window over an initialized caller-owned buffer.
+//! Keep the cursor paired with its original backing. No retained addresses or
+//! implicit copies: only explicit compaction moves the unread bytes.
+use std::clone::copy_within;
+
+#[invariant(head <= tail)]
+#[invariant(tail <= capacity)]
+pub struct StreamBuffer {
+    head:usize,
+    tail:usize,
+    capacity:usize,
+}
+
+pub struct Range {pub start:usize,pub end:usize,pub ok:bool}
+
+fn delimiter_batch(bytes:&[u8],base:usize,delimiter:u8)->usize
+    req:[bytes.len()<=4096,base<=bytes.len()]
+    ens:[result<=bytes.len()]
+{
+    let mut i:usize=0;
+    while i<32 inv:[i<=32] {
+        let pos=base+i;
+        if pos>=bytes.len(){return 0;}
+        if bytes[pos]==delimiter{return pos+1;}
+        i+=1;
+    }
+    0
+}
+fn delimiter_end(bytes:&[u8],delimiter:u8)->usize
+    req:[bytes.len()<=4096]
+    ens:[result<=bytes.len()]
+{
+    let mut batch:usize=0;
+    while batch<128 inv:[batch<=128] {
+        let pos=batch*32;
+        if pos>=bytes.len(){return 0;}
+        let found=delimiter_batch(bytes,pos,delimiter);
+        if found!=0{return found;}
+        batch+=1;
+    }
+    0
+}
+
+pub fn empty(capacity:usize)->StreamBuffer{StreamBuffer{head:0,tail:0,capacity:capacity}}
+
+impl StreamBuffer {
+    pub fn len(&self)->usize{self.tail-self.head}
+    pub fn capacity(&self)->usize{self.capacity}
+    pub fn is_empty(&self)->bool{self.head==self.tail}
+    pub fn tail_space(&self)->usize{self.capacity-self.tail}
+
+    /// Range of bytes published but not consumed; no storage copy.
+    pub fn readable(&self,length:usize)->Range
+        ens:[result.start<=result.end,result.end<=length]
+    {
+        if self.capacity!=length{return Range{start:0,end:0,ok:false};}
+        Range{start:self.head,end:self.tail,ok:true}
+    }
+
+    /// Unpublished contiguous tail for a read or receive directly into storage.
+    pub fn writable(&self,length:usize)->Range
+        ens:[result.start<=result.end,result.end<=length]
+    {
+        if self.capacity!=length{return Range{start:0,end:0,ok:false};}
+        Range{start:self.tail,end:self.capacity,ok:true}
+    }
+
+    /// Publish only the bytes actually received. Refusal changes nothing.
+    pub fn commit(&mut self,count:usize)->bool{
+        if count>self.capacity-self.tail{return false;}
+        self.tail+=count;
+        true
+    }
+
+    /// Discard a prefix without moving any bytes. A fully drained buffer
+    /// immediately regains its entire capacity without a copy.
+    pub fn consume(&mut self,count:usize)->bool{
+        if count>self.tail-self.head{return false;}
+        let next=self.head+count;
+        if next==self.tail{self.head=0;self.tail=0;}
+        else{self.head=next;}
+        true
+    }
+
+    /// Move the unread suffix once to recover fragmented free space.
+    /// The backing slice must have the original capacity; on mismatch do nothing.
+    pub fn compact(&mut self,bytes:&mut [u8])->bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        if self.capacity!=bytes.len(){return false;}
+        let head=self.head;
+        if head==0{return true;}
+        let count=self.tail-head;
+        if !copy_within(bytes,head,0,count){return false;}
+        self.head=0;
+        self.tail=count;
+        true
+    }
+
+    /// Find a delimiter among the first 4096 published unread bytes. Success
+    /// returns the complete prefix including it; a longer record must be
+    /// processed in bounded chunks. Unpublished bytes are never examined.
+    pub fn through(&self,bytes:&[u8],delimiter:u8)->Range
+        ens:[result.start<=result.end,result.end<=bytes.len()]
+    {
+        if self.capacity!=bytes.len(){return Range{start:0,end:0,ok:false};}
+        let head=self.head;
+        let end=self.tail;
+        let live=bytes[head..end];
+        let length:usize=if live.len()>4096{4096}else{live.len()};
+        let count=delimiter_end(live[0..length],delimiter);
+        if count==0 || count>end-head{return Range{start:0,end:0,ok:false};}
+        let found=head+count;
+        if found>bytes.len(){return Range{start:0,end:0,ok:false};}
+        Range{start:head,end:found,ok:true}
+    }
+}

@@ -1,0 +1,315 @@
+//! Allocation-free lexical JSON tokens over validated UTF-8 text.
+//! This is a lexer, not a recursive JSON document parser or string decoder.
+pub enum Kind { End, Invalid, ObjectBegin, ObjectEnd, ArrayBegin, ArrayEnd, Colon, Comma, String, Number, True, False, Null }
+#[invariant(start<=end)]
+pub struct Token{pub kind:Kind,pub start:usize,pub end:usize}
+fn make(kind:Kind,start:usize,end:usize)->Token req:[start<=end] ens:[result.start==start,result.end==end] {Token{kind:kind,start:start,end:end}}
+fn invalid(position:usize)->Token ens:[result.start==position,result.end==position]{make(Kind::Invalid,position,position)}
+fn whitespace(ch:u8)->bool{ch==32 || ch==9 || ch==10 || ch==13}
+fn digit(ch:u8)->bool{ch>=48 && ch<=57}
+fn hexadecimal(ch:u8)->bool{digit(ch)||(ch>=65 && ch<=70)||(ch>=97 && ch<=102)}
+fn delim(ch:u8)->bool{whitespace(ch)||ch==44||ch==58||ch==91||ch==93||ch==123||ch==125}
+fn run_char(ch:u8,space:bool)->bool{if space{whitespace(ch)}else{digit(ch)}}
+struct Scan{end:usize,done:bool}
+fn run_batch(bytes:&[u8],start:usize,space:bool)->Scan
+    req:[start<=bytes.len(),bytes.len()<=4096]
+    ens:[result.end<=bytes.len()]
+{
+    let mut i:usize=0;
+    while i<32 inv:[i<=32]{
+        let pos=start+i;
+        if pos>=bytes.len(){return Scan{end:bytes.len(),done:true};}
+        if !run_char(bytes[pos],space){return Scan{end:pos,done:true};}
+        i+=1;
+    }
+    Scan{end:0,done:false}
+}
+fn run(bytes:&[u8],start:usize,space:bool)->usize
+    req:[bytes.len()<=4096,start<=bytes.len()]
+    ens:[result>=start,result<=bytes.len()]
+{
+    let mut batch:usize=0;
+    while batch<128 inv:[batch<=128]{
+        let pos=start+batch*32;
+        if pos>=bytes.len(){return bytes.len();}
+        let scan=run_batch(bytes,pos,space);
+        if scan.done{
+            if scan.end<start || scan.end>bytes.len(){return bytes.len();}
+            return scan.end;
+        }
+        batch+=1;
+    }
+    bytes.len()
+}
+fn finish(bytes:&[u8],kind:Kind,start:usize,end:usize)->Token
+    req:[start<=end,end<=bytes.len()]
+{
+    if end<bytes.len() && !delim(bytes[end]){return invalid(start);}
+    make(kind,start,end)
+}
+fn literal(bytes:&[u8],start:usize)->Token
+    req:[start<bytes.len(),bytes.len()<=4096]
+{
+    if start>4096{return invalid(start);}
+    let first=bytes[start];
+    let rest=bytes[start..bytes.len()];
+    if first==116 && rest.len()>=4 && rest[1]==114 && rest[2]==117 && rest[3]==101{
+        if start+4>bytes.len(){return invalid(start);}return finish(bytes,Kind::True,start,start+4);
+    }
+    if first==102 && rest.len()>=5 && rest[1]==97 && rest[2]==108 && rest[3]==115 && rest[4]==101{
+        if start+5>bytes.len(){return invalid(start);}return finish(bytes,Kind::False,start,start+5);
+    }
+    if first==110 && rest.len()>=4 && rest[1]==117 && rest[2]==108 && rest[3]==108{
+        if start+4>bytes.len(){return invalid(start);}return finish(bytes,Kind::Null,start,start+4);
+    }
+    invalid(start)
+}
+fn number(bytes:&[u8],start:usize)->Token
+    req:[start<bytes.len(),bytes.len()<=4096]
+{
+    let mut i=start;
+    if bytes[i]==45{i+=1;}
+    if i>=bytes.len(){return invalid(start);}
+    if !digit(bytes[i]){return invalid(start);}
+    if bytes[i]==48{
+        i+=1;
+        if i<bytes.len() && digit(bytes[i]){return invalid(start);}
+    }else{i=run(bytes,i,false);}
+    if i<bytes.len() && bytes[i]==46{
+        i+=1;
+        if i>=bytes.len() || !digit(bytes[i]){return invalid(start);}
+        i=run(bytes,i,false);
+    }
+    if i<bytes.len() && (bytes[i]==101 || bytes[i]==69){
+        i+=1;
+        if i<bytes.len() && (bytes[i]==43 || bytes[i]==45){i+=1;}
+        if i>=bytes.len() || !digit(bytes[i]){return invalid(start);}
+        i=run(bytes,i,false);
+    }
+    if i<start || i>bytes.len(){return invalid(start);}
+    finish(bytes,Kind::Number,start,i)
+}
+// State 0 = ordinary content, 1 = escaped character, 2..5 = remaining
+// hex digits plus one, 6 = closing quote, 7 = lexical error.
+fn string_step(state:u8,ch:u8)->u8 ens:[result<=7]{
+    if state==0{
+        if ch==34{return 6;}
+        if ch==92{return 1;}
+        if ch<32{return 7;}
+        return 0;
+    }
+    if state==1{
+        if ch==117{return 5;}
+        if ch==34||ch==92||ch==47||ch==98||ch==102||ch==110||ch==114||ch==116{return 0;}
+        return 7;
+    }
+    if state>=2 && state<=5 && hexadecimal(ch){
+        if state==2{return 0;}
+        return state-1;
+    }
+    7
+}
+struct StringScan {end:usize,state:u8}
+fn string_batch(bytes:&[u8],start:usize,prior:u8)->StringScan
+    req:[bytes.len()<=4096,start<=bytes.len(),prior<=5]
+    ens:[result.end<=bytes.len(),result.state<=7]
+{
+    let mut state=prior;let mut i:usize=0;
+    while i<32 inv:[i<=32,state<=5]{
+        let pos=start+i;
+        if pos>=bytes.len(){return StringScan{end:bytes.len(),state:7};}
+        state=string_step(state,bytes[pos]);
+        if state>=6{return StringScan{end:pos+1,state:state};}
+        i+=1;
+    }
+    StringScan{end:0,state:state}
+}
+fn string(bytes:&[u8],start:usize)->Token
+    req:[bytes.len()<=4096,start<bytes.len()]
+{
+    let content=start+1;
+    let mut state:u8=0;let mut batch:usize=0;
+    while batch<128 inv:[batch<=128,state<=5]{
+        let pos=content+batch*32;
+        if pos>=bytes.len(){break;}
+        let scan=string_batch(bytes,pos,state);
+        if scan.state==7{return invalid(start);}
+        if scan.state==6 {
+            if scan.end<=start || scan.end>bytes.len(){return invalid(start);}
+            return make(Kind::String,start,scan.end);
+        }
+        if scan.state>5{return invalid(start);}
+        state=scan.state;
+        batch+=1;
+    }
+    invalid(start)
+}
+/// Return the next token after ASCII JSON whitespace. Offsets count bytes.
+/// Invalid input returns Invalid; the caller must stop on Invalid or End.
+/// The current bounded lexical implementation accepts up to 4096 bytes.
+/// String offsets include quotes; string escapes are validated lexically,
+/// not decoded, and surrogate pairing is left to the decoder.
+fn token_at(text:string,offset:usize)->Token{
+    let bytes=text.bytes();
+    if bytes.len()>4096 || offset>bytes.len(){return invalid(0);}
+    let start=run(bytes,offset,true);
+    if start>=bytes.len(){return make(Kind::End,bytes.len(),bytes.len());}
+    let ch=bytes[start];
+    if ch==123{return make(Kind::ObjectBegin,start,start+1);}
+    if ch==125{return make(Kind::ObjectEnd,start,start+1);}
+    if ch==91{return make(Kind::ArrayBegin,start,start+1);}
+    if ch==93{return make(Kind::ArrayEnd,start,start+1);}
+    if ch==58{return make(Kind::Colon,start,start+1);}
+    if ch==44{return make(Kind::Comma,start,start+1);}
+    if ch==34{return string(bytes,start);}
+    if ch==45||digit(ch){return number(bytes,start);}
+    if ch==116||ch==102||ch==110{return literal(bytes,start);}
+    invalid(start)
+}
+
+/// The returned byte interval is ordered and within the supplied text.
+pub fn next(text:string,offset:usize)->Token
+    ens:[result.end<=text.len()]
+{
+    let token=token_at(text,offset);
+    if token.end>text.len(){return invalid(0);}
+    token
+}
+
+/// Result of validating one complete JSON text. Escape spelling is checked
+/// lexically, but Unicode surrogate pairs are not decoded in this pass.
+pub enum ValidationKind{Valid,Invalid,DepthExceeded,TooLong}
+pub struct Validation{pub kind:ValidationKind,pub offset:usize}
+#[invariant(depth<=64)]
+struct Parser{stack:[u8;64],depth:usize,root_done:bool,offset:usize}
+fn parser()->Parser{Parser{stack:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],depth:0,root_done:false,offset:0}}
+enum Step{Continue,Complete,Invalid,DepthExceeded}
+fn push(state:&mut Parser,phase:u8)->Step{
+    if state.depth>=64{return Step::DepthExceeded;}
+    state.stack[state.depth]=phase;state.depth+=1;Step::Continue
+}
+fn value(state:&mut Parser,kind:Kind)->Step{
+    match kind{
+        Kind::ObjectBegin=>push(state,0),Kind::ArrayBegin=>push(state,5),
+        Kind::String=>Step::Continue,Kind::Number=>Step::Continue,Kind::True=>Step::Continue,Kind::False=>Step::Continue,Kind::Null=>Step::Continue,
+        _=>Step::Invalid,
+    }
+}
+fn accept(state:&mut Parser,kind:Kind)->Step{
+    if state.depth==0{
+        if state.root_done{return match kind{Kind::End=>Step::Complete,_=>Step::Invalid};}
+        state.root_done=true;
+        return value(state,kind);
+    }
+    let top=state.depth-1;
+    if top>=64{return Step::Invalid;}
+    let phase=state.stack[top];
+    if phase==0 || phase==1{
+        return match kind{
+            Kind::String=>{state.stack[top]=2;Step::Continue},
+            Kind::ObjectEnd=>{if phase!=0{return Step::Invalid;}state.depth-=1;Step::Continue},
+            _=>Step::Invalid,
+        };
+    }
+    if phase==2{return match kind{Kind::Colon=>{state.stack[top]=3;Step::Continue},_=>Step::Invalid};}
+    if phase==3{state.stack[top]=4;return value(state,kind);}
+    if phase==4{return match kind{Kind::Comma=>{state.stack[top]=1;Step::Continue},Kind::ObjectEnd=>{state.depth-=1;Step::Continue},_=>Step::Invalid};}
+    if phase==5 || phase==6{
+        if phase==5 {
+            match kind{Kind::ArrayEnd=>{state.depth-=1;return Step::Continue;},_=>{}}
+        }
+        state.stack[top]=7;return value(state,kind);
+    }
+    if phase==7{return match kind{Kind::Comma=>{state.stack[top]=6;Step::Continue},Kind::ArrayEnd=>{state.depth-=1;Step::Continue},_=>Step::Invalid};}
+    Step::Invalid
+}
+struct Batch{done:bool,result:Validation}
+fn complete(kind:ValidationKind,offset:usize)->Batch{Batch{done:true,result:Validation{kind:kind,offset:offset}}}
+fn validate_batch(text:string,state:&mut Parser)->Batch{
+    let mut i:usize=0;
+    while i<32 inv:[i<=32]{
+        let token=next(text,state.offset);
+        let step=accept(state,token.kind);
+        match step{
+            Step::Complete=>{return complete(ValidationKind::Valid,token.end);},
+            Step::Invalid=>{return complete(ValidationKind::Invalid,token.start);},
+            Step::DepthExceeded=>{return complete(ValidationKind::DepthExceeded,token.start);},
+            Step::Continue=>{},
+        }
+        if token.end<=state.offset{return complete(ValidationKind::Invalid,token.start);}
+        state.offset=token.end;
+        i+=1;
+    }
+    Batch{done:false,result:Validation{kind:ValidationKind::Invalid,offset:state.offset}}
+}
+/// Verify one top-level JSON value, exact object key/colon/comma rules and
+/// array comma rules, with at most 64 nested containers and 4096 input bytes.
+/// No heap, decoded copies, recursion or implicit I/O.
+fn validate_document(text:string)->Validation{
+    if text.len()>4096{return Validation{kind:ValidationKind::TooLong,offset:0};}
+    let mut state=parser();
+    let mut batch:usize=0;
+    while batch<129 inv:[batch<=129]{
+        let result=validate_batch(text,&mut state);
+        if result.done{return result.result;}
+        batch+=1;
+    }
+    Validation{kind:ValidationKind::Invalid,offset:state.offset}
+}
+
+/// Validate one complete JSON value; the reported byte offset is in bounds.
+pub fn validate(text:string)->Validation
+    ens:[result.offset<=text.len()]
+{
+    let result=validate_document(text);
+    if result.offset>text.len(){return Validation{kind:ValidationKind::Invalid,offset:0};}
+    result
+}
+
+// Decimals are read into an unsigned magnitude, with explicit refusal before
+// every overflow. No floating-point conversion, locale or allocator involved.
+fn magnitude(bytes:&[u8],start:usize)->Option<u64>
+    req:[bytes.len()<=20,start<bytes.len()]
+{
+    if bytes[start]==48 && bytes.len()-start>1{return None;}
+    let mut value:u64=0;
+    let mut i=start;
+    while i<bytes.len() && i<20 inv:[i<=20]{
+        let ch=bytes[i];
+        if ch<48 || ch>57{return None;}
+        let n=u64(ch-48);
+        if value==1844674407370955161 {
+            if n>5{return None;}
+            value=18446744073709551610+n;
+        }else{
+            if value>=1844674407370955161{return None;}
+            value=value*10+n;
+        }
+        i+=1;
+    }
+    if i!=bytes.len(){return None;}
+    value
+}
+/// Decode an unsigned integer JSON lexeme exactly. Refuse signs, leading
+/// zeros, fractions, exponents, whitespace, and values outside u64.
+pub fn parse_u64(text:string)->Option<u64>{
+    let bytes=text.bytes();
+    if bytes.len()==0 || bytes.len()>20{return None;}
+    magnitude(bytes,0)
+}
+/// Decode a signed integer JSON lexeme exactly. This accepts negative zero
+/// and the full i64 interval, and refuses fraction/exponent spellings.
+pub fn parse_i64(text:string)->Option<i64>{
+    let bytes=text.bytes();
+    if bytes.len()==0 || bytes.len()>20{return None;}
+    let negative=bytes[0]==45;
+    let start:usize=if negative{1}else{0};
+    if start>=bytes.len(){return None;}
+    let parsed=magnitude(bytes,start);
+    if parsed==None{return None;}
+    let value=parsed.inner();
+    if negative && value==9223372036854775808{return -9223372036854775807-1;}
+    if value>9223372036854775807{return None;}
+    let signed=i64(value);
+    if negative{-signed}else{signed}
+}

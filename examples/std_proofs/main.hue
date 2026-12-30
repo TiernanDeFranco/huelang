@@ -30,7 +30,7 @@ fn copy_last(src: &[i32], n: usize) -> i32
     let mut dst: [i32; 4];
     let used = copy_prefix(src, dst[0..n]);
     let ready: &[i32] = dst[0..used];
-    #assert[ReadablePrefix(ready, used)];
+    #[assert(ReadablePrefix(ready, used))];
     if ready.len() > 0 { return ready[ready.len() - 1]; }
     0
 }

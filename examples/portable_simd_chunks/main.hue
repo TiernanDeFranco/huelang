@@ -1,0 +1,20 @@
+use std::simd::Simd;
+
+fn load(src: &[u8], chunk: usize) -> Simd<u8; 3>
+    req: [chunk < src.len() / 3]
+{
+    Simd::load_chunk_proven(src, chunk)
+}
+fn store(dst: &mut [u8], chunk: usize, v: Simd<u8; 3>)
+    req: [chunk < dst.len() / 3]
+{
+    Simd::store_chunk_proven(v, dst, chunk);
+}
+fn main() -> i32 {
+    let src:[u8;8] = [10,11,12,13,14,15,16,17];
+    let mut dst:[u8;8]=[99,99,99,99,99,99,99,99];
+    let a=load(&src,1);
+    store(&mut dst,0,a);
+    if dst[0]!=13||dst[1]!=14||dst[2]!=15||dst[3]!=99||dst[7]!=99 {return 1;}
+    0
+}

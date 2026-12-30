@@ -1,0 +1,22 @@
+// Dense keys and components share one initialized prefix.
+use std::collections::sparse::Key;
+
+#[invariant(Initialized(data, len))]
+pub struct Column<T> {
+    pkg data: [T; 4],
+    pkg len: usize,
+}
+
+#[invariant(Initialized(data, len))]
+pub struct SparseColumn {
+    pkg data: [usize; 8],
+    pkg len: usize,
+}
+
+#[invariant(entities.len == components.len)]
+#[invariant(sparse.len <= 8)]
+pub struct Store<T> {
+    pkg entities: Column<Key>,
+    pkg components: Column<T>,
+    pkg sparse: SparseColumn,
+}

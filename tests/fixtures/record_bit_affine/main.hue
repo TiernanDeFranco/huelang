@@ -1,0 +1,47 @@
+use C "driver.c";
+#[abi(C)]
+struct Words8 {a:u8,b:u8,c:u8,d:u8}
+#[abi(C)]
+struct Frame8 {keep:u8,set:u8,toggle:u8,words:[Words8;257]}
+struct Rule8 {keep:u8,set:u8,toggle:u8}
+fn normal8(p:Rule8,dst:&mut[Words8]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words8{a:w.a.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),b:w.b.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),c:w.c.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),d:w.d.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle)};}}
+trusted ffi export fn call_normal8(p:^mut Frame8,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule8{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};normal8(rule,(*f).words[0..count]);}
+fn longer8(p:Rule8,dst:&mut[Words8]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words8{a:p.toggle.bit_xor(w.a).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),b:p.toggle.bit_xor(w.b).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),c:p.toggle.bit_xor(w.c).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),d:p.toggle.bit_xor(w.d).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle)};}}
+trusted ffi export fn call_longer8(p:^mut Frame8,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule8{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};longer8(rule,(*f).words[0..count]);}
+fn refusal8(p:Rule8,dst:&mut[Words8]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words8{a:w.a.bit_and(w.a.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),b:w.b.bit_and(w.b.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),c:w.c.bit_and(w.c.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),d:w.d.bit_and(w.d.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle)};}}
+trusted ffi export fn call_refusal8(p:^mut Frame8,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule8{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};refusal8(rule,(*f).words[0..count]);}
+#[abi(C)]
+struct Words16 {a:u16,b:u16,c:u16,d:u16}
+#[abi(C)]
+struct Frame16 {keep:u16,set:u16,toggle:u16,words:[Words16;257]}
+struct Rule16 {keep:u16,set:u16,toggle:u16}
+fn normal16(p:Rule16,dst:&mut[Words16]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words16{a:w.a.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),b:w.b.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),c:w.c.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),d:w.d.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle)};}}
+trusted ffi export fn call_normal16(p:^mut Frame16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule16{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};normal16(rule,(*f).words[0..count]);}
+fn longer16(p:Rule16,dst:&mut[Words16]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words16{a:p.toggle.bit_xor(w.a).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),b:p.toggle.bit_xor(w.b).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),c:p.toggle.bit_xor(w.c).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),d:p.toggle.bit_xor(w.d).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle)};}}
+trusted ffi export fn call_longer16(p:^mut Frame16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule16{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};longer16(rule,(*f).words[0..count]);}
+fn refusal16(p:Rule16,dst:&mut[Words16]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words16{a:w.a.bit_and(w.a.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),b:w.b.bit_and(w.b.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),c:w.c.bit_and(w.c.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),d:w.d.bit_and(w.d.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle)};}}
+trusted ffi export fn call_refusal16(p:^mut Frame16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule16{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};refusal16(rule,(*f).words[0..count]);}
+#[abi(C)]
+struct Words32 {a:u32,b:u32,c:u32,d:u32}
+#[abi(C)]
+struct Frame32 {keep:u32,set:u32,toggle:u32,words:[Words32;257]}
+struct Rule32 {keep:u32,set:u32,toggle:u32}
+fn normal32(p:Rule32,dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:w.a.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),b:w.b.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),c:w.c.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),d:w.d.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle)};}}
+trusted ffi export fn call_normal32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule32{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};normal32(rule,(*f).words[0..count]);}
+fn longer32(p:Rule32,dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:p.toggle.bit_xor(w.a).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),b:p.toggle.bit_xor(w.b).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),c:p.toggle.bit_xor(w.c).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),d:p.toggle.bit_xor(w.d).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle)};}}
+trusted ffi export fn call_longer32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule32{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};longer32(rule,(*f).words[0..count]);}
+fn refusal32(p:Rule32,dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:w.a.bit_and(w.a.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),b:w.b.bit_and(w.b.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),c:w.c.bit_and(w.c.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),d:w.d.bit_and(w.d.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle)};}}
+trusted ffi export fn call_refusal32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule32{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};refusal32(rule,(*f).words[0..count]);}
+#[abi(C)]
+struct Words64 {a:u64,b:u64,c:u64,d:u64}
+#[abi(C)]
+struct Frame64 {keep:u64,set:u64,toggle:u64,words:[Words64;257]}
+struct Rule64 {keep:u64,set:u64,toggle:u64}
+fn normal64(p:Rule64,dst:&mut[Words64]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words64{a:w.a.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),b:w.b.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),c:w.c.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),d:w.d.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle)};}}
+trusted ffi export fn call_normal64(p:^mut Frame64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule64{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};normal64(rule,(*f).words[0..count]);}
+fn longer64(p:Rule64,dst:&mut[Words64]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words64{a:p.toggle.bit_xor(w.a).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),b:p.toggle.bit_xor(w.b).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),c:p.toggle.bit_xor(w.c).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle),d:p.toggle.bit_xor(w.d).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle)};}}
+trusted ffi export fn call_longer64(p:^mut Frame64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule64{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};longer64(rule,(*f).words[0..count]);}
+fn refusal64(p:Rule64,dst:&mut[Words64]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words64{a:w.a.bit_and(w.a.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),b:w.b.bit_and(w.b.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),c:w.c.bit_and(w.c.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle),d:w.d.bit_and(w.d.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle)};}}
+trusted ffi export fn call_refusal64(p:^mut Frame64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();let rule=Rule64{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};refusal64(rule,(*f).words[0..count]);}
+trusted ffi fn run_oracles()->i32 effects:[];
+fn main()->i32{run_oracles()}

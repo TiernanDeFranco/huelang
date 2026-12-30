@@ -46,6 +46,7 @@ pub(super) fn tuple_type(types: Vec<Type>, span: Span, errors: &mut Vec<Diagnost
         .into_iter()
         .enumerate()
         .map(|(index, ty)| ir::RecordField {
+            forward: false,
             name: index.to_string(),
             ty,
             visibility: Visibility::Export,
@@ -54,13 +55,15 @@ pub(super) fn tuple_type(types: Vec<Type>, span: Span, errors: &mut Vec<Diagnost
     Type::Record(Arc::new(ir::Record::new(ir::RecordDefinition {
         module: usize::MAX,
         name: "<tuple>".into(),
+        invariants: Vec::new(),
+        prefix: None,
         private_layout: crate::layout::record(&fields, 1),
         c_layout: None,
         fields,
         unit_enum: false,
         enum_payloads: None,
         enum_variant: None,
-        enum_args: Vec::new(),
+        type_args: Vec::new(),
         tuple: true,
         scheduled_task: false,
         minimum_align: None,
@@ -96,7 +99,7 @@ impl Lower<'_> {
         path: &ast::TraitMethodPath,
         span: Span,
     ) -> Option<(Vec<String>, usize, usize, Type)> {
-        if path.target.is_some() {
+        if path.target.is_some() || !path.method_types.is_empty() {
             return None;
         }
         let module = self.proof_scope_module();
@@ -116,24 +119,14 @@ impl Lower<'_> {
             );
             return Some((variant, parent, 0, Type::Error));
         };
-        let ty = resolved_type(
+        let ty = self.type_in_body(
             &ast::Type {
                 kind: ast::TypeKind::Generic(path.trait_path.clone(), path.arguments.clone()),
                 span,
             },
-            self.errors,
-            self.project,
             module,
-            self.record_types,
-            &self.project.functions[self.id].function.generics,
-            &mut self.type_refs,
         );
-        Some((
-            variant,
-            parent,
-            tag,
-            substitute_bound_receiver(ty, self.bound_receiver()),
-        ))
+        Some((variant, parent, tag, ty))
     }
 
     pub(super) fn variant_parent(&self, ty: &Type) -> Option<Type> {
@@ -145,7 +138,7 @@ impl Lower<'_> {
             matches!(&self.record_types[*id], Type::Record(candidate)
                 if candidate.name == *name && candidate.module == record.module)
         })?;
-        Some(self.enum_type(parent, &record.enum_args))
+        Some(self.nominal_type(parent, &record.type_args))
     }
 
     pub(super) fn tuple_value(
@@ -199,12 +192,18 @@ impl Lower<'_> {
             );
             return;
         };
-        if record.enum_payloads.is_some() || !value.ty.is_copy() {
-            self.error("HUE-T017", "let destructuring requires an irrefutable Copy product; match an enum to select its variant", span);
+        // Use ordinary whole-product consumption for the sole owning field,
+        // after projecting every Copy sibling. Multiple independent owning
+        // fields still require an atomic split/partial-move implementation.
+        let owner_count=record.fields.iter().filter(|f| f.ty.needs_drop()).count();
+        let single_owner=owner_count==1 && record.fields.iter().all(|f| f.ty.is_copy()||f.ty.needs_drop())
+            && record.invariants.is_empty() && record.prefix.is_none() && !record.scheduled_task;
+        if record.enum_payloads.is_some() || !(value.ty.is_copy()||single_owner) {
+            self.error("HUE-T017", "let destructuring requires an irrefutable Copy product or a plain product with one owning field; match an enum to select its variant", span);
             return;
         }
         let module = self.proof_scope_module();
-        let resolved: Vec<_> = match pattern {
+        let mut resolved: Vec<_> = match pattern {
             Pattern::Tuple(fields) if record.tuple && fields.len() == record.fields.len() => {
                 fields.iter().enumerate().collect()
             }
@@ -289,15 +288,22 @@ impl Lower<'_> {
         }
         let input = self.reserve("<destructure input>", value.ty.clone(), false, span, true);
         self.emit(I::Live(input, Some(value)), span);
+        if single_owner {
+            // Field expressions are side-effect-free projections of the
+            // already evaluated input. Read Copy values before the one move,
+            // independent of pattern field order.
+            resolved.sort_by_key(|(index,_)| record.fields[*index].ty.needs_drop());
+        }
         for (index, pattern) in resolved {
+            let ty = record.fields[index].ty.clone();
             if let P::Bind(name) = pattern {
-                let ty = record.fields[index].ty.clone();
-                let value = ex(
-                    K::Field(Box::new(self.local(input, span)), index),
-                    ty.clone(),
-                    span,
-                );
+                let value = ex(K::Field(Box::new(self.local(input, span)), index),ty.clone(),span);
                 self.bind(name, ty, false, Some(value), span);
+            } else if single_owner && ty.needs_drop() {
+                // A discarded owner is consumed and destroyed at the
+                // destructuring point, not leaked or consumed a second time.
+                let value=ex(K::Field(Box::new(self.local(input,span)),index),ty,span);
+                self.emit(I::Eval(value),span);
             }
         }
     }
@@ -377,7 +383,7 @@ impl Lower<'_> {
         if args.is_empty() {
             return self.enum_pack(parent, tag, &types, None, span);
         }
-        let ty = self.enum_type(self.project.enum_records[&parent][tag], &types);
+        let ty = self.nominal_type(self.project.enum_records[&parent][tag], &types);
         let Type::Record(record) = &ty else {
             return error_expr(span);
         };
@@ -409,7 +415,7 @@ impl Lower<'_> {
         let Type::Record(template) = &self.record_types[parent] else {
             return None;
         };
-        if template.enum_args.is_empty() {
+        if template.type_args.is_empty() {
             return Some(Vec::new());
         }
         if let Some(Type::Record(record)) = expected
@@ -419,13 +425,13 @@ impl Lower<'_> {
                     .as_ref()
                     .is_some_and(|(name, _)| *name == template.name))
         {
-            return Some(record.enum_args.clone());
+            return Some(record.type_args.clone());
         }
         let Type::Record(variant) = &self.record_types[self.project.enum_records[&parent][tag]]
         else {
             return None;
         };
-        let mut arguments = vec![None; template.enum_args.len()];
+        let mut arguments = vec![None; template.type_args.len()];
         let inferred = payload.iter().all(|&(field, value)| {
             let Some(actual) = self.hint(value).or_else(|| match value.kind {
                 E::Int(_) => Some(Type::I32),
@@ -453,13 +459,13 @@ impl Lower<'_> {
         None
     }
 
-    pub(super) fn enum_type(&self, id: usize, args: &[Type]) -> Type {
+    pub(super) fn nominal_type(&self, id: usize, args: &[Type]) -> Type {
         let template = &self.record_types[id];
         if args.is_empty() {
             return template.clone();
         }
         generics::substitute(template, &|index| args.get(index).cloned())
-            .expect("checked enum arguments")
+            .expect("checked type arguments")
     }
 
     pub(super) fn enum_pack(
@@ -470,7 +476,7 @@ impl Lower<'_> {
         payload: Option<Expr>,
         span: Span,
     ) -> Expr {
-        let ty = self.enum_type(parent, args);
+        let ty = self.nominal_type(parent, args);
         let Type::Record(record) = &ty else {
             return error_expr(span);
         };
@@ -500,13 +506,13 @@ impl Lower<'_> {
             return value;
         }
         let args = match &value.ty {
-            Type::Record(record) => record.enum_args.clone(),
+            Type::Record(record) => record.type_args.clone(),
             _ => Vec::new(),
         };
         let Type::Record(template) = &self.record_types[parent] else {
             return error_expr(span);
         };
-        if args.len() != template.enum_args.len() {
+        if args.len() != template.type_args.len() {
             self.error(
                 "HUE-T016",
                 "variant test must name a variant of the operand enum",
@@ -514,7 +520,7 @@ impl Lower<'_> {
             );
             return error_expr(span);
         }
-        let expected = self.enum_type(parent, &args);
+        let expected = self.nominal_type(parent, &args);
         let value = self.coerce(value, &expected);
         if value.ty == Type::Error {
             return value;
@@ -523,6 +529,21 @@ impl Lower<'_> {
     }
 
     pub(super) fn coerce_enum(&mut self, value: &Expr, expected: &Type) -> Option<Expr> {
+        // A shared parent reference narrows to the address of the selected
+        // union payload, not a temporary copy. The verifier establishes and
+        // retains the tag guard for the resulting storage projection.
+        if let (Type::Ptr { mutable: false, inner }, Type::Ptr { mutable: false, inner: target }) = (&value.ty, expected)
+            && let (Type::Record(actual), Type::Record(variant)) = (inner.as_ref(), target.as_ref())
+            && inner.needs_drop()
+            && let Some((name, tag)) = &variant.enum_variant
+            && actual.name == *name && actual.module == variant.module && actual.type_args == variant.type_args
+            && let Some(field) = actual.enum_payloads.as_ref()?.get(*tag).copied().flatten()
+        {
+            let span = value.span;
+            let base = ex(K::Deref(Box::new(value.clone())), inner.as_ref().clone(), span);
+            let place = ex(K::Field(Box::new(base), field), target.as_ref().clone(), span);
+            return Some(ex(K::Borrow { mutable: false, raw: false, place: Box::new(place) }, expected.clone(), span));
+        }
         let (Type::Record(actual), Type::Record(target)) = (&value.ty, expected) else {
             return None;
         };
@@ -530,7 +551,7 @@ impl Lower<'_> {
         if let Some((name, tag)) = &actual.enum_variant
             && target.name == *name
             && target.module == actual.module
-            && actual.enum_args == target.enum_args
+            && actual.type_args == target.type_args
             && let Some(payloads) = &target.enum_payloads
         {
             let slots = if let Some(field) = payloads[*tag] {
@@ -546,7 +567,7 @@ impl Lower<'_> {
         if let Some((name, tag)) = &target.enum_variant
             && actual.name == *name
             && actual.module == target.module
-            && actual.enum_args == target.enum_args
+            && actual.type_args == target.type_args
             && let Some(payloads) = &actual.enum_payloads
         {
             return Some(if let Some(field) = payloads[*tag] {
@@ -575,7 +596,7 @@ impl Lower<'_> {
     ) -> bool {
         if !field.visibility.is_exported() {
             self.restricted_fields
-                .insert((module, record.module, field.visibility));
+                .insert((module, record.module, field.visibility, true));
         }
         if !self
             .project
@@ -614,7 +635,7 @@ impl Lower<'_> {
             return error_expr(span);
         };
         let module = self.proof_scope_module();
-        let enum_args = record.enum_args.clone();
+        let type_args = record.type_args.clone();
         let refined = record.enum_variant.as_ref().map(|(_, tag)| *tag);
         let mut slots = vec![None; variants.len()];
         let mut tests = Vec::new();
@@ -759,7 +780,7 @@ impl Lower<'_> {
             if let Some((tag, fields)) = bind
                 && !fields.is_empty()
             {
-                let target = self.enum_type(self.project.enum_records[&parent][tag], &enum_args);
+                let target = self.nominal_type(self.project.enum_records[&parent][tag], &type_args);
                 let subject = self.local(input, arm.span);
                 let projected = self.coerce(subject, &target);
                 let payload =

@@ -43,7 +43,7 @@ fn erase_after(nodes: &mut [Node], previous: Key) -> bool {
     let victim = nodes[at];
     if !victim.live || victim.generation != parent.next_generation || victim.generation == 4294967295 { return false; }
     let relinked = splice(parent, victim);
-    #assert[SameSuccessor(relinked, victim)];
+    #[assert(SameSuccessor(relinked, victim))];
     nodes[previous.slot] = relinked;
     nodes[at] = retire(victim);
     true

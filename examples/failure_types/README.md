@@ -83,9 +83,9 @@ claim that every possible program behavior was tested.
 ## Standalone proof regression blocks
 
 Run `hue test examples/failure_types/assert_fail.hue` to check isolated
-`#assert_fail["HUE-M001": { ... }]` blocks. The test passes only for a single
+`#[assert_fail("HUE-M001", { ... })]` blocks. The test passes only for a single
 matching diagnostic inside that block. A different diagnostic, additional
-diagnostics, or successful verification fails the test. Omit the code with #assert_fail[: { ... }] to discover a single diagnostic.
+diagnostics, or successful verification fails the test. Omit the code with #[assert_fail({ ... })] to discover a single diagnostic.
 The terminal and tests[].actual_code in --json report the code. Pin it in
 the block header for a stable regression test. No block is compiled
 to native code or executed. This is separate from the annotated multi-file

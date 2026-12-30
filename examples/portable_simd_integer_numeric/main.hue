@@ -1,0 +1,39 @@
+use std::simd::Simd;
+fn saturate(a: Simd<i8; 16>, b: Simd<i8; 16>) -> Simd<i8; 16> {
+    Simd::saturating_add(a,b)
+}
+fn abs_saturated(a: Simd<i8; 16>) -> Simd<i8;16> { Simd::saturating_abs(a) }
+fn abs_wrapped(a: Simd<i8;16>) -> Simd<i8;16> { Simd::wrapping_abs(a) }
+fn neg_saturated(a: Simd<i8;16>) -> Simd<i8;16> { Simd::saturating_neg(a) }
+fn shifts(a: Simd<i32; 4>, b: Simd<i32; 4>) -> Simd<i32; 4> {
+    Simd::wrapping_shr(a,b)
+}
+fn main() -> i32 {
+    let x: Simd<i8;16> = Simd::from_array([-128,127,1,-1,100,-100,0,42,-128,127,1,-1,100,-100,0,42]);
+    let y: Simd<i8;16> = Simd::from_array([-1,1,127,-128,100,-100,-1,42,-1,1,127,-128,100,-100,-1,42]);
+    let r=Simd::to_array(saturate(x,y));
+    if r[0]!=-128 || r[1]!=127 || r[2]!=127 || r[3]!=-128 || r[4]!=127 || r[5]!=-128{return 1;}
+    let na=Simd::saturating_abs(x);
+    #[assert(Simd::extract(na,0)==127 && Simd::extract(na,5)==100)];
+    let wr=Simd::wrapping_abs(x);
+    #[assert(Simd::extract(wr,0)==-128)];
+    let sa=Simd::to_array(abs_saturated(x));
+    let wa=Simd::to_array(abs_wrapped(x));
+    let sn=Simd::to_array(neg_saturated(x));
+    if sa[0]!=127 || sa[5]!=100 || wa[0]!=-128 || sn[0]!=127 || sn[1]!=-127{return 5;}
+    let a: Simd<i32;4> = Simd::from_array([-1,-2147483648,8,16]);
+    let b: Simd<i32;4> = Simd::from_array([31,31,2,-1]);
+    let sh=Simd::to_array(shifts(a,b));
+    if sh[0]!=-1 || sh[1]!=-1 || sh[2]!=2 || sh[3]!=0{return 2;}
+    let a64: Simd<i64;3> = Simd::from_array([9223372036854775807,-9223372036854775808,0]);
+    let b64: Simd<i64;3> = Simd::from_array([1,-1,-9223372036854775808]);
+    let hi=Simd::saturating_add(a64,b64);
+    let lo=Simd::saturating_sub(a64,b64);
+    if Simd::extract(hi,0)!=9223372036854775807 || Simd::extract(hi,1)!=-9223372036854775808 || Simd::extract(lo,2)!=9223372036854775807{return 3;}
+    let u: Simd<u64;3> = Simd::from_array([18446744073709551615,0,9223372036854775808]);
+    let v: Simd<u64;3> = Simd::from_array([1,1,1]);
+    let rot=Simd::rotate_bits_left(u,v);
+    #[assert(Simd::extract(rot,2)==1)];
+    if Simd::extract(Simd::saturating_add(u,v),0)!=18446744073709551615 || Simd::extract(Simd::saturating_sub(u,v),1)!=0{return 4;}
+    0
+}

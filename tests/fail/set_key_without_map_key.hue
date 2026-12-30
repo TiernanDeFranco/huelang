@@ -1,0 +1,3 @@
+use std::collections::Set;
+struct NotAKey { id:u64 }
+@fn main()->i32 {let s=Set::<NotAKey>::new();let n=s.try_insert@(NotAKey{id:1});if n.ok{0}else{1}}

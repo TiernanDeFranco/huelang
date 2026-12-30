@@ -1,0 +1,40 @@
+fn read(view:&[usize],expected:usize)->i32 req:[view.len()==1] {
+    if view[0]!=expected{return 1;}
+    0
+}
+fn recurse(n:usize)->i32 req:[n<=8] {
+    let small:[usize]=[n];
+    let mut large:[usize]=data_stack(8192);
+    large.push(n);
+    let view=large[0..1];
+    if n>0 {
+        let child=recurse(n-1);
+        if child!=0{return child;}
+    }
+    if read(small[0..1],n)!=0{return 1;}
+    if read(view,n)!=0{return 2;}
+    0
+}
+fn relay()->i32 { recurse(8) }
+ffi export fn exported_scratch(value:u64)->u64 {
+    let a:[u64]=[value];
+    let mut b:[u64]=data_stack(1024);
+    b.push(a[0]);
+    b[0]
+}
+fn budget()->i32 {
+    let mut a:[u8]=data_stack(4096);
+    let mut b:[u8]=data_stack(4096);
+    let mut c:[u8]=data_stack(4096);
+    let mut d:[u8]=data_stack(4096);
+    let mut e:[u8]=data_stack(4096);
+    a.push(1);b.push(2);c.push(3);d.push(4);e.push(5);
+    if a[0]!=1||b[0]!=2||c[0]!=3||d[0]!=4||e[0]!=5{return 3;}
+    0
+}
+fn main()->i32 {
+    if relay()!=0{return 1;}
+    if budget()!=0{return 2;}
+    if exported_scratch(123)!=123{return 3;}
+    0
+}

@@ -1,0 +1,21 @@
+use C "driver.c";
+#[abi(C)]
+struct Color {r:u8,g:u8,b:u8,a:u8}
+#[abi(C)]
+struct WordPair {lo:u64,hi:u64}
+#[abi(C)]
+struct Frame {colors:[Color;2048],words:[WordPair;2048]}
+fn color_product(gain:u8,dst:&mut[Color]){for i in 0..dst.len(){let c=dst[i];let k=gain.bit_and(15); dst[i]=Color{r:c.r.bit_and(15)*k,g:c.g.bit_and(15)*k,b:c.b.bit_and(15)*k,a:c.a.bit_and(15)*k};}}
+fn color_limit(dst:&mut[Color]){for i in 0..dst.len(){let c=dst[i];dst[i]=Color{r:c.r.bit_and(15)*17,g:c.g.bit_and(15)*17,b:c.b.bit_and(15)*17,a:c.a.bit_and(15)*17};}}
+fn color_nonuniform(dst:&mut[Color]){for i in 0..dst.len(){let c=dst[i];dst[i]=Color{r:c.r.bit_and(15)*c.r.bit_and(7),g:c.g.bit_and(15)*c.g.bit_and(7),b:c.b.bit_and(15)*c.b.bit_and(7),a:c.a.bit_and(15)*c.a.bit_and(7)};}}
+fn color_nonflat(gain:u8,dst:&mut[Color]){for i in 0..dst.len(){let c=dst[i];let k=gain.bit_and(15);dst[i]=Color{r:c.g.bit_and(15)*k,g:c.r.bit_and(15)*k,b:c.b.bit_and(15)*k,a:c.a.bit_and(15)*k};}}
+fn word_product(gain:u64,dst:&mut[WordPair]){for i in 0..dst.len(){let c=dst[i];let k=gain.bit_and(4294967295);dst[i]=WordPair{lo:c.lo.bit_and(4294967295)*k,hi:c.hi.bit_and(4294967295)*k};}}
+fn word_nonflat(gain:u64,dst:&mut[WordPair]){for i in 0..dst.len(){let c=dst[i];let k=gain.bit_and(4294967295);dst[i]=WordPair{lo:c.hi.bit_and(4294967295)*k,hi:c.lo.bit_and(4294967295)*k};}}
+trusted ffi export fn hue_color(p:^mut Frame,n:usize,gain:u8) req:[Writable(p,1),Initialized(p,1),n<=2048]{let f=p.as_mut();color_product(gain,(*f).colors[0..n]);}
+trusted ffi export fn hue_color_limit(p:^mut Frame,n:usize) req:[Writable(p,1),Initialized(p,1),n<=2048]{let f=p.as_mut();color_limit((*f).colors[0..n]);}
+trusted ffi export fn hue_color_nonuniform(p:^mut Frame,n:usize) req:[Writable(p,1),Initialized(p,1),n<=2048]{let f=p.as_mut();color_nonuniform((*f).colors[0..n]);}
+trusted ffi export fn hue_color_nonflat(p:^mut Frame,n:usize,gain:u8) req:[Writable(p,1),Initialized(p,1),n<=2048]{let f=p.as_mut();color_nonflat(gain,(*f).colors[0..n]);}
+trusted ffi export fn hue_words(p:^mut Frame,n:usize,gain:u64) req:[Writable(p,1),Initialized(p,1),n<=2048]{let f=p.as_mut();word_product(gain,(*f).words[0..n]);}
+trusted ffi export fn hue_words_nonflat(p:^mut Frame,n:usize,gain:u64) req:[Writable(p,1),Initialized(p,1),n<=2048]{let f=p.as_mut();word_nonflat(gain,(*f).words[0..n]);}
+trusted ffi fn oracle()->i32 effects:[];
+fn main()->i32 {oracle()}

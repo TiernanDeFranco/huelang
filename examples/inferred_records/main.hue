@@ -1,0 +1,24 @@
+trait Read {type Item;pub fn read(&self)->Item;}
+struct Boxed<T> {value:T,other:u8}
+impl<T> Read for Boxed<T> {type Item=T;fn read(&self)->T {self.value}}
+struct Outer<T> {field:Boxed<T>}
+impl<T> Read for Outer<T>{type Item=T;fn read(&self)->T {self.field.value}}
+struct Pair<T,U>{first:T,second:U,again:T}
+fn collect<T:Read>(b:&T)->T::Item{b.read()}
+fn other()->u64{987654321}
+fn first(out:&mut u32)->u32 {*out=1;10}
+fn second(out:&mut u32)->u32 {*out=2;20}
+fn main()->i32 {
+    let value:u16=42;
+    let b=Boxed{value:value,other:7};
+    let c=collect(&b);
+    let outer=Outer{field:Boxed{value:other(),other:9}};
+    let d=collect(&outer);
+    let defaults=Boxed{value:13,other:2};
+    let e=collect(&defaults);
+    let pair=Pair{first:9,second:true,again:value};
+    let checked:Pair<u16,bool>=pair;
+    let mut order:u32=0;
+    let effects=Pair{second:first(&mut order),first:second(&mut order),again:7};
+    if order==2 && effects.first==20 && effects.second==10 && c==42 && d==987654321 && e==13 && checked.first==9 && checked.again==42 && checked.second {0}else{1}
+}

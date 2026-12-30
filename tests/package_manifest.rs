@@ -59,7 +59,7 @@ impl Fixture {
             &[("shared", "../shared")],
         );
         fixture.manifest("deps/shared/hue.toml", "shared", "lib.hue", &[]);
-        fixture.write("src/program.hue", "fn main() -> i32 { let a = left::lib::answer(); let b = right::lib::answer(); #assert a + b == 42; a + b - 42 }");
+        fixture.write("src/program.hue", "fn main() -> i32 { let a = left::lib::answer(); let b = right::lib::answer(); #[assert(a + b == 42)]; a + b - 42 }");
         for adapter in ["left", "right"] {
             fixture.write(
                 &format!("deps/{adapter}/lib.hue"),
@@ -403,14 +403,14 @@ fn filesystem_modules_and_reexports_keep_cross_package_types_and_contracts() {
             let n = doubled(1);
             let from_vector = Vector::twice(1);
             let from_math = Math::doubled(1);
-            #assert n == from_vector && n == from_math;
+            #[assert(n == from_vector && n == from_math)];
             let values: [usize; 2] = [5, 7];
-            #assert Small(1);
+            #[assert(Small(1))];
             let score = Draw::at(&values, 1);
-            #assert score == 7;
-            #assert LIMIT == 2;
+            #[assert(score == 7)];
+            #[assert(LIMIT == 2)];
             let shade: Shade = Light;
-            #assert shade != Shade::Dark;
+            #[assert(shade != Shade::Dark)];
             if Draw::shade() == Shade::Dark { return; }
         }
     "#,
@@ -584,9 +584,9 @@ fn interface_and_incremental_checks_follow_alias_and_visibility_edits() {
         use data::api::{self as Data, Level, Active};
         fn main() {
             let value = Data::make();
-            #assert value.count == 4;
+            #[assert(value.count == 4)];
             let state: Level = Active;
-            #assert state == Level::Good;
+            #[assert(state == Level::Good)];
         }
     "#,
     );
@@ -728,8 +728,10 @@ fn explicit_source_packages_use_the_same_file_paths_and_visibility() {
             .any(|item| item["function"] == "pkg::main::main")
     );
 
+    fixture.write("main.hue", "use vendor::answer; fn main()->i32 { answer() }");
+    fixture.json(&args, true);
     for (source, message) in [
-        ("use vendor::answer;", "no item 'answer'"),
+        ("use vendor::missing;", "no item 'missing'"),
         ("fn local() {} use pkg::local as alias;", "no item 'local'"),
         ("export fn obsolete() {}", "Expected a function"),
         ("mod obsolete;", "Expected a function"),
@@ -757,7 +759,7 @@ fn conventional_app_and_dependency_select_main_and_lib_respectively() {
     fixture.write("math/hue.toml", "name = \"math\"\nkind = \"lib\"\n");
     fixture.write(
         "src/main.hue",
-        "use pkg::lib::score; fn main() { let n = score(); #assert n == 7; }",
+        "use pkg::lib::score; fn main() { let n = score(); #[assert(n == 7)]; }",
     );
     fixture.write(
         "src/lib.hue",
@@ -767,7 +769,7 @@ fn conventional_app_and_dependency_select_main_and_lib_respectively() {
         "math/src/lib.hue",
         "pub fn value() -> i32 ens: [result == 7] { 7 }",
     );
-    fixture.write("math/src/main.hue", "fn main() { #assert false; }");
+    fixture.write("math/src/main.hue", "fn main() { #[assert(false)]; }");
 
     fixture.json(&["lock", ".", "--json"], true);
     let lock: Value =
@@ -820,7 +822,7 @@ fn library_only_directory_checks_and_cannot_be_built_as_an_executable() {
         "{report:#}"
     );
 
-    fixture.write("main.hue", "fn main() { #assert false; }");
+    fixture.write("main.hue", "fn main() { #[assert(false)]; }");
     let mixed = fixture.json(&["verify", ".", "--json"], false);
     assert!(
         mixed["diagnostics"]
@@ -1035,7 +1037,7 @@ editor = "editor"
     assert_eq!(missing["diagnostics"][0]["code"], "HUE-PKG001");
     assert!(missing["diagnostics"].to_string().contains("player"));
 
-    fixture.write("viewer/src/main.hue", "fn main() { #assert false; }");
+    fixture.write("viewer/src/main.hue", "fn main() { #[assert(false)]; }");
     fixture.write(
         "hue.toml",
         &format!("name = \"perro\"\ndefault = \"editor\"\n{graph}"),
@@ -1192,7 +1194,7 @@ bridge = "bridge"
         "src/lib.hue",
         &[("blocked", "../hue.toml")],
     );
-    fixture.write("bad/src/lib.hue", "pub fn value() { #assert false; }");
+    fixture.write("bad/src/lib.hue", "pub fn value() { #[assert(false)]; }");
     for package in ["blocked", "bridge", "independent", "transitive"] {
         fixture.write(
             &format!("{package}/src/lib.hue"),
@@ -1235,6 +1237,17 @@ bridge = "bridge"
 fn workspace_builds_runs_and_reuses_proofs_with_separate_default_locations() {
     let fixture = Fixture::new();
     let compiler = native_compiler();
+    // Exercise the installed shared-cache default, while isolating this test
+    // from the user's actual cache and other parallel tests.
+    let cache = fixture.0.join("installed-cache");
+    let command = |args: &[&str]| {
+        Command::new(&compiler)
+            .current_dir(&fixture.0)
+            .env("HUE_CACHE_DIR", &cache)
+            .args(args)
+            .output()
+            .unwrap()
+    };
     fixture.write(
         "hue.toml",
         r#"
@@ -1273,7 +1286,7 @@ pub fn version() -> i32 ens: [result == 9] { 9 }
     fixture.write("tools/src/main.hue", "fn main() -> i32 { 11 }");
     fixture.write("viewer/src/main.hue", "fn main() -> i32 { 13 }");
 
-    let default = json_output(fixture.command_with(&compiler, &["build", "--json"]), true);
+    let default = json_output(command(&["build", "--json"]), true);
     assert_eq!(default["package"], "editor");
     assert_eq!(default["status"], "BUILT");
     assert_eq!(default["native"]["backend"], "cranelift");
@@ -1282,7 +1295,7 @@ pub fn version() -> i32 ens: [result == 9] { 9 }
         .join(format!(".output/release/editor{}", env::consts::EXE_SUFFIX));
     assert_eq!(Command::new(executable).status().unwrap().code(), Some(9));
 
-    let warm = json_output(fixture.command_with(&compiler, &["build", "--json"]), true);
+    let warm = json_output(command(&["build", "--json"]), true);
     assert!(
         warm["verification_cache"]["persistent"]["hits"]
             .as_u64()
@@ -1290,13 +1303,15 @@ pub fn version() -> i32 ens: [result == 9] { 9 }
             > 0,
         "{warm:#}"
     );
-    assert!(fixture.0.join("target/hue/cache/editor.proof").is_file());
+    assert_eq!(warm["verification_cache"]["mode"], "shared");
+    assert!(cache.join("proofs-v1.json").is_file());
+    assert!(!fixture.0.join("target/hue/cache/editor.proof").exists());
 
     for args in [
         &["build", "engine", "--json"][..],
         &["build", ".", "--package", "engine", "--json"][..],
     ] {
-        let library = json_output(fixture.command_with(&compiler, args), true);
+        let library = json_output(command(args), true);
         assert_eq!(library["package"], "engine");
         assert_eq!(library["native"]["backend"], "c");
     }
@@ -1307,12 +1322,12 @@ pub fn version() -> i32 ens: [result == 9] { 9 }
             .windows("project_engine_version".len())
             .any(|window| window == b"project_engine_version")
     );
-    let run_library = fixture.command_with(&compiler, &["run", "engine"]);
+    let run_library = command(&["run", "engine"]);
     assert!(!run_library.status.success());
     assert!(String::from_utf8_lossy(&run_library.stderr).contains("is a library"));
 
     let all = json_output(
-        fixture.command_with(&compiler, &["build", "--all", "--jobs", "4", "--json"]),
+        command(&["build", "--all", "--jobs", "4", "--json"]),
         true,
     );
     let packages: Vec<_> = all["targets"]
@@ -1340,7 +1355,7 @@ ffi export fn project_engine_version() -> i32 { 12 }
 pub fn version() -> i32 ens: [result == 12] { 12 }
 "#,
     );
-    let exit = fixture.command_with(&compiler, &["run", "editor"]);
+    let exit = command(&["run", "editor"]);
     assert_eq!(
         exit.status.code(),
         Some(12),
@@ -1354,8 +1369,9 @@ pub fn version() -> i32 ens: [result == 12] { 12 }
         "hue.toml",
         &manifest.replace("[build]", "target_dir = \"output\"\n\n[build]"),
     );
+    let cached = fs::read(cache.join("proofs-v1.json")).unwrap();
     let clean = json_output(
-        fixture.command_with(&compiler, &["build", "editor", "--clean", "--json"]),
+        command(&["build", "editor", "--clean", "--json"]),
         true,
     );
     assert_eq!(clean["verification_cache"]["mode"], "clean");
@@ -1366,6 +1382,7 @@ pub fn version() -> i32 ens: [result == 12] { 12 }
             .is_file()
     );
     assert!(!fixture.0.join("output/cache/editor.proof").exists());
+    assert_eq!(fs::read(cache.join("proofs-v1.json")).unwrap(), cached);
 }
 
 #[test]
@@ -1421,7 +1438,7 @@ fn embedded_preset_sets_freestanding_environment_and_checks_inline_storage() {
         "fn main() -> i32 { let bytes = [1, 2, 3]; bytes[0] - 1 }",
     );
     fixture.json(&["check", "--json"], true);
-    fixture.write("src/main.hue", "[#target: { hosted }] fn main() {}");
+    fixture.write("src/main.hue", "#[target(hosted)] fn main() {}");
     let json = fixture.json(&["check", "--json"], false);
     assert!(
         json.to_string()

@@ -437,6 +437,8 @@ impl Lower<'_> {
                 "Disjoint" => Some(Predicate::Disjoint),
                 "SamePlace" => Some(Predicate::SamePlace),
                 "SameInstance" => Some(Predicate::SameInstance),
+                "CopiedFrom" => Some(Predicate::CopiedFrom),
+                "WritesOnly" => Some(Predicate::WritesOnly),
                 _ => None,
             };
             if let Some(primitive) = primitive {
@@ -454,6 +456,51 @@ impl Lower<'_> {
         self.used_proof_call = true;
         let module = self.proof_scope_module();
         let project = self.project;
+        if let Some((name, family)) = path.split_last() {
+            let standard = project.lookup_standard(module, family);
+            let vector = standard == Some(StandardItem::Simd)
+                && matches!(name.as_str(), "extract" | "extract_or");
+            let mask = standard == Some(StandardItem::SimdMask)
+                && matches!(name.as_str(), "test" | "test_or");
+            if vector || mask {
+                self.type_refs
+                    .insert(family.to_vec(), TypeDependency::Standard(standard.unwrap()));
+                return self.simd_lane_call(name, args, mask, span);
+            }
+            if standard==Some(StandardItem::SimdMask) && super::mask_order_arity(name).is_some(){
+                self.type_refs.insert(family.to_vec(),TypeDependency::Standard(StandardItem::SimdMask));
+                return self.mask_order_call(name,args,span);
+            }
+            if standard == Some(StandardItem::SimdMask)
+                && matches!(
+                    name.as_str(),
+                    "first_set" | "last_set" | "to_bitmask" | "any" | "all"
+                )
+            {
+                self.type_refs.insert(
+                    family.to_vec(),
+                    TypeDependency::Standard(StandardItem::SimdMask),
+                );
+                let [arg] = args else {
+                    self.error("HUE-T008", "mask summary requires one mask", span);
+                    return error_expr(span);
+                };
+                let value = self.expression(arg, None);
+                if !matches!(value.ty, Type::SimdMask(..)) {
+                    self.error("HUE-T015", "expected SIMD mask", span);
+                    return error_expr(span);
+                }
+                use ir::SimdOp;
+                let (op, ty) = match name.as_str() {
+                    "first_set" => (SimdOp::MaskFirstSet, Type::Option(Box::new(Type::USIZE))),
+                    "last_set" => (SimdOp::MaskLastSet, Type::Option(Box::new(Type::USIZE))),
+                    "to_bitmask" => (SimdOp::MaskToBitmask, Type::USIZE),
+                    "any" => (SimdOp::MaskAny, Type::Bool),
+                    _ => (SimdOp::MaskAll, Type::Bool),
+                };
+                return ex(K::Simd(op, vec![value]), ty, span);
+            }
+        }
         let (definition, module, origin, params, count, ret, body) = if let Some(id) =
             project.lookup_proof(module, path)
         {
@@ -461,7 +508,7 @@ impl Lower<'_> {
             if entry.lemma.is_some() {
                 self.error(
                     "HUE-T012",
-                    "apply a verified contract with a standalone `#assert[Name(...)];`",
+                    "apply a verified contract with a standalone `#[assert(Name(...))];`",
                     span,
                 );
                 return error_expr(span);
@@ -620,6 +667,121 @@ impl Lower<'_> {
         span: Span,
     ) -> Expr {
         use ir::MemoryPredicate as P;
+        if predicate == P::WritesOnly {
+            if args.len() != 2 && args.len() != 3 {
+                self.error(
+                    "HUE-T008",
+                    "WritesOnly expects a writable slice or initialized prefix and one or two indices",
+                    span,
+                );
+                return error_expr(span);
+            }
+            let ordinary = self.project.functions.get(self.id).is_some_and(|entry| {
+                entry.function.kind == ast::FunctionKind::Runtime
+                    && entry.function.foreign.is_none()
+                    && entry.trait_contract.is_none()
+            });
+            if !self.direct_postcondition
+                || !ordinary
+                || self.result_override.is_some()
+                || !self.proof_frames.is_empty()
+            {
+                self.error(
+                    "HUE-T012",
+                    "WritesOnly is only valid as a direct postcondition of an ordinary Hue function",
+                    span,
+                );
+                return error_expr(span);
+            }
+            let Some((storage, owner, prefix)) = self.direct_writable_storage(&args[0]) else {
+                self.error(
+                    "HUE-T012",
+                    "WritesOnly needs a writable slice parameter or the initialized array field of a mutable record reference parameter",
+                    args[0].span,
+                );
+                return error_expr(span);
+            };
+            let mut values = Vec::with_capacity(args.len());
+            values.push(storage);
+            for arg in &args[1..] {
+                let Some(index) = self.direct_writes_only_index(arg).or_else(|| {
+                    prefix?;
+                    let candidate = self.expression(arg, Some(&Type::USIZE));
+                    let from_row = matches!(&candidate.kind, K::Old {
+                        parameter, element: Some(_), fields, ..
+                    } if *parameter == owner && fields.len() == 1 && candidate.ty == Type::USIZE);
+                    (candidate.entry_frontier(owner, prefix) || from_row).then_some(candidate)
+                }) else {
+                    self.error(
+                        "HUE-T012",
+                        "WritesOnly needs a usize parameter, non-negative literal, the same prefix's old length or a usize field of an entry row in this record",
+                        arg.span,
+                    );
+                    return error_expr(span);
+                };
+                values.push(index);
+            }
+            return ex(K::MemoryPredicate(predicate, values), Type::Bool, span);
+        }
+        if predicate == P::CopiedFrom {
+            if args.len() != 2 {
+                self.error(
+                    "HUE-T008",
+                    "CopiedFrom expects a result or element and an entry snapshot",
+                    span,
+                );
+                return error_expr(span);
+            }
+            let values: Vec<_> = args.iter().map(|arg| self.expression(arg, None)).collect();
+            if values.iter().any(|value| value.ty == Type::Error) {
+                return error_expr(span);
+            }
+            let source = &values[1];
+            let valid_source = match &source.kind {
+                K::Old {
+                    element: Some(_), ..
+                } => true,
+                K::Old {
+                    deref: false,
+                    fields,
+                    element: None,
+                    ..
+                } => {
+                    fields.is_empty()
+                        && generics::supported_argument(&source.ty)
+                        && self.result_override.is_none()
+                        && self.project.functions[self.id].function.foreign.is_none()
+                }
+                _ => false,
+            };
+            if !valid_source {
+                self.error(
+                    "HUE-T012",
+                    "CopiedFrom requires old(items[index]) or old(value) for a Copy parameter",
+                    args[1].span,
+                );
+                return error_expr(span);
+            }
+            if !matches!(values[0].kind, K::Local(usize::MAX))
+                && self.direct_element_access(&values[0], true).is_none()
+            {
+                self.error(
+                    "HUE-T012",
+                    "CopiedFrom needs the result, a direct slice element or an initialized prefix element as its first operand",
+                    args[0].span,
+                );
+                return error_expr(span);
+            }
+            if values[0].ty != values[1].ty {
+                self.error(
+                    "HUE-T004",
+                    "CopiedFrom operands must have the same Copy element type",
+                    span,
+                );
+                return error_expr(span);
+            }
+            return ex(K::MemoryPredicate(predicate, values), Type::Bool, span);
+        }
         let pointer_positions: &[usize] = match (predicate, args.len()) {
             (P::Allocated | P::Aligned, 1)
             | (P::Readable | P::Writable | P::Initialized | P::Uninitialized, 2) => &[0],
@@ -679,6 +841,127 @@ impl Lower<'_> {
         ex(K::MemoryPredicate(predicate, values), Type::Bool, span)
     }
 
+    fn direct_writable_storage(
+        &mut self,
+        argument: &ast::Expr,
+    ) -> Option<(Expr, usize, Option<ir::PrefixPath>)> {
+        if !matches!(argument.kind, E::Path(_) | E::Field(..)) {
+            return None;
+        }
+        // Lower the real field access so visibility and its cache dependencies
+        // apply in a contract exactly as they do in the function body.
+        let storage = self.expression(argument, None);
+        let (owner, prefix) = self.direct_element_storage(&storage, true)?;
+        Some((storage, owner, prefix))
+    }
+
+    fn direct_writes_only_index(&mut self, argument: &ast::Expr) -> Option<Expr> {
+        match &argument.kind {
+            E::Int(_) => {
+                let value = self.expression(argument, Some(&Type::USIZE));
+                (value.ty == Type::USIZE).then_some(value)
+            }
+            E::Path(path) => {
+                let parameter = self.path_local(path)?;
+                if parameter == usize::MAX {
+                    return None;
+                }
+                let local = self.signatures.get(self.id)?.params.get(parameter)?;
+                (local.ty == Type::USIZE).then(|| self.local(parameter, argument.span))
+            }
+            _ => None,
+        }
+    }
+
+    // A slice is its own view. An inline array is admissible only through
+    // the record's declared prefix, whose live length is a sibling field.
+    fn direct_element_storage(
+        &self,
+        base: &Expr,
+        writing: bool,
+    ) -> Option<(usize, Option<ir::PrefixPath>)> {
+        let (reference, path) = match &base.kind {
+            K::Local(_) => (base, None),
+            K::Field(..) => {
+                let (pointer, path) = base.prefix_data()?;
+                (pointer, Some(path))
+            }
+            _ => return None,
+        };
+        let K::Local(parameter) = reference.kind else {
+            return None;
+        };
+        let ty = &self.signatures.get(self.id)?.params.get(parameter)?.ty;
+        let Type::Ptr { mutable, inner } = ty else {
+            return None;
+        };
+        if &reference.ty != ty || writing && !*mutable {
+            return None;
+        }
+        match (inner.as_ref(), path) {
+            (Type::Slice(element), None) if generics::supported_argument(element) => {
+                Some((parameter, None))
+            }
+            (Type::Record(_), Some(prefix)) => {
+                let Type::Inline(element, _) = &base.ty else {
+                    return None;
+                };
+                generics::supported_argument(element).then_some((parameter, Some(prefix)))
+            }
+            _ => None,
+        }
+    }
+
+    // Use only original parameter bindings for both entry and exit
+    // indices. The verifier checks representability and bounds at each use.
+    fn direct_element_access(&self, value: &Expr, destination: bool) -> Option<usize> {
+        let K::Index(base, index) = &value.kind else {
+            return None;
+        };
+        if index.ty != Type::USIZE {
+            return None;
+        }
+        let (parameter, prefix) = self.direct_element_storage(base, false)?;
+        let params = &self.signatures.get(self.id)?.params;
+        if destination && index.entry_frontier(parameter, prefix) {
+            return Some(parameter);
+        }
+        // A repair can move the observed value to a different row. Resolve
+        // the inverse entry at exit, never against the pre-call mapping.
+        // Both array reads still need separate bounds and live-prefix proofs.
+        if destination
+            && prefix.is_some()
+            && let K::Index(inverse, slot) = &index.kind
+            && let Some((owner, Some(_))) = self.direct_element_storage(inverse, false)
+            && owner == parameter
+            && let K::Field(key, _) = &slot.kind
+            && let K::Local(id) = key.kind
+            && params
+                .get(id)
+                .is_some_and(|p| p.ty == key.ty && p.ty.is_copy())
+            && slot.ty == Type::USIZE
+        {
+            return Some(parameter);
+        }
+        match &index.kind {
+            K::Int(_) => Some(parameter),
+            K::Local(id) if params.get(*id)?.ty == Type::USIZE => Some(parameter),
+            K::Binary(BinOp::Sub, left, right) if matches!(right.kind, K::Int(amount) if amount > 0) =>
+            {
+                let live_length = match (&left.kind, prefix) {
+                    (K::Len(array), None) => matches!(array.kind, K::Local(id) if id == parameter),
+                    (K::Field(owner, field), Some(p)) if *field == p.prefix.len => {
+                        matches!(owner.prefix_owner(), Some((pointer, path))
+                            if path == p && matches!(pointer.kind, K::Local(id) if id == parameter))
+                    }
+                    _ => false,
+                };
+                live_length.then_some(parameter)
+            }
+            _ => None,
+        }
+    }
+
     fn old_value(&mut self, args: &[ast::Expr], span: Span) -> Expr {
         let candidate = (|| {
             if (!self.result_visible && self.result_override.is_none())
@@ -690,6 +973,43 @@ impl Lower<'_> {
             let value = self.expression(argument, None);
             if value.ty == Type::Error {
                 return Some(error_expr(span));
+            }
+            // Capture the complete, independently bounds-checked row. A
+            // projection names its original field even after a replacement.
+            if self.result_override.is_none()
+                && self.project.functions[self.id].function.foreign.is_none()
+                && let K::Field(row, field) = &value.kind
+                && matches!(&row.ty, Type::Record(r)
+                    if row.ty.is_copy() && !r.is_enum_type()
+                        && r.fields.iter().all(|f| matches!(f.ty, Type::Int(_))))
+                && let Some(parameter) = self.direct_element_access(row, false)
+            {
+                return Some(ex(
+                    K::Old {
+                        parameter,
+                        deref: false,
+                        fields: vec![*field],
+                        element: Some(row.clone()),
+                    },
+                    value.ty,
+                    span,
+                ));
+            }
+            if self.result_override.is_none()
+                && self.project.functions[self.id].function.foreign.is_none()
+                && let Some(parameter) = self.direct_element_access(&value, false)
+            {
+                let ty = value.ty.clone();
+                return Some(ex(
+                    K::Old {
+                        parameter,
+                        deref: false,
+                        fields: Vec::new(),
+                        element: Some(Box::new(value)),
+                    },
+                    ty,
+                    span,
+                ));
             }
             if let K::Static(storage) = value.kind {
                 if storage.mutable
@@ -707,10 +1027,16 @@ impl Lower<'_> {
                 }
                 return Some(ex(K::OldStatic(storage), value.ty, span));
             }
-            if !matches!(
-                value.ty,
-                Type::Int(_) | Type::Bool | Type::Char | Type::Unit
-            ) {
+            let copy_parameter = self.result_override.is_none()
+                && self.project.functions[self.id].function.foreign.is_none()
+                && matches!(value.kind, K::Local(_))
+                && generics::supported_argument(&value.ty);
+            if !copy_parameter
+                && !matches!(
+                    value.ty,
+                    Type::Int(_) | Type::Bool | Type::Char | Type::Unit
+                )
+            {
                 return None;
             }
             let mut fields = Vec::new();
@@ -739,13 +1065,14 @@ impl Lower<'_> {
                     parameter,
                     deref,
                     fields,
+                    element: None,
                 },
                 value.ty,
                 span,
             ))
         })();
         candidate.unwrap_or_else(|| {
-            self.error("HUE-T012", "old(...) is available in postconditions for a scalar parameter, a static, a verified scalar referent, or a scalar field of either input", span);
+            self.error("HUE-T012", "old(...) needs a postcondition and a scalar input, static, scalar referent or field, or a direct slice or initialized prefix indexed by a usize parameter, literal, or its live length minus a positive literal", span);
             error_expr(span)
         })
     }

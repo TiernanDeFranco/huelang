@@ -1,0 +1,21 @@
+use C "projection_bench.c";
+#[abi(C)]
+struct Clip {x:f32,y:f32,z:f32,w:f32}
+#[abi(C)]
+struct Ndc {x:f32,y:f32,z:f32}
+#[abi(C)]
+struct Frame {clip:[Clip;8192],out:[Ndc;8192]}
+fn project(a:&[Clip],dst:&mut[Ndc])
+ req:[dst.len()<=a.len(),Disjoint(a,a.len(),dst,dst.len())]
+{
+ for i in 0..dst.len(){
+  let v=a[i];
+  dst[i]=Ndc{x:v.x/v.w,y:v.y/v.w,z:v.z/v.w};
+ }
+}
+trusted ffi export fn hue_project(p:^mut Frame,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{
+ let f=p.as_mut();
+ project((*f).clip[0..count],(*f).out[0..count]);
+}
+trusted ffi fn run_projection_benchmark()->i32 effects:[];
+fn main()->i32{run_projection_benchmark()}

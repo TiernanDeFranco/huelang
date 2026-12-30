@@ -9,7 +9,7 @@ pub use self::disjoint::{for_each_chunk_u64_mut, for_each_i32_mut, for_each_pair
                             for_each_u64_mut};
 
 /// A result slot for each of the two joined jobs.
-#abi[C]
+#[abi(C)]
 pub struct JoinedU64 {
     pub left: u64,
     pub right: u64,
@@ -27,4 +27,4 @@ pub trusted ffi @fn hue_std_parallel_join_u64(
     output: &mut JoinedU64
 ) -> i32
     ens: [result == 0 || result == 1]
-    effects: [Spawn(left), Call(right), Write(output), Alloc, Dealloc];
+    effects: [Spawn(left), Call(right), Write(output), Dealloc];

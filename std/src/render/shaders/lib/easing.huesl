@@ -1,0 +1,4 @@
+pub const fn in_quad(t: f32) -> f32 { return t * t; }
+pub const fn out_quad(t: f32) -> f32 { return t * (2.0 - t); }
+pub const fn ease_smooth(t: f32) -> f32 { return t * t * (3.0 - 2.0 * t); }
+pub const fn smoother(t: f32) -> f32 { return t * t * t * (t * (6.0 * t - 15.0) + 10.0); }

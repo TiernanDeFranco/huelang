@@ -1,0 +1,46 @@
+use std::string::String;
+enum Storage { Inline { bytes:[u8;23], used:u8 }, Heap(@String) }
+enum Choice { Left(@i32), Right(@i32) }
+@fn make(heap:bool)->Option<Storage> {
+    if heap {
+        let s=String::from@("long string that needs heap storage");
+        if s==None {return None;}
+        let owned:Storage=Storage::Heap(s.inner());
+        return owned;
+    }
+    let inline:Storage=Storage::Inline{bytes:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],used:0};
+    inline
+}
+fn forward(value:Storage)->Storage { value }
+fn length(value:Storage)->usize {
+    if value is Storage::Heap {
+        let heap:Storage::Heap=value;
+        return heap.0.len();
+    }
+    let inline:Storage::Inline=value;
+    usize(inline.used)
+}
+fn choose(p:@i32, flag:bool)->Choice {
+    if flag { Choice::Left(p) } else { Choice::Right(p) }
+}
+fn release(value:Choice)->i32 {
+    if value is Choice::Left {
+        let v:Choice::Left=value;
+        return *v.0;
+    }
+    let v:Choice::Right=value;
+    *v.0
+}
+@fn main()->i32 {
+    let small=make@(false);
+    if small==None {return 1;}
+    if length(forward(small.inner()))!=0 {return 2;}
+    let big=make@(true);
+    if big==None {return 11;}
+    if length(forward(big.inner()))!=35 {return 3;}
+    let p=try_alloc@(42);
+    if p==None {return 12;}
+    if release(choose(p.inner(),false))!=42 {return 4;}
+    0
+}
+

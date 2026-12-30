@@ -126,7 +126,7 @@ fn owned_erasure_is_local_and_read_only() {
 fn hosted_allocation_rejects_extended_alignment() {
     let check = check(
         "
-        [#align: { 32 }] struct Overaligned { marker: u8 }
+        #[align(32)] struct Overaligned { marker: u8 }
         @fn main() {
             let value = try_alloc@(Overaligned { marker: 4 });
         }

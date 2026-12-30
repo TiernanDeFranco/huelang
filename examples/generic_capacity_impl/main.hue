@@ -1,0 +1,24 @@
+struct Buffer<T;N>{data:[T;N]}
+impl<T;N> Buffer<T;N> {
+    fn len(&self)->usize {N}
+    fn get(&self,index:usize)->T req:[index<N] {self.data[index]}
+    fn copy(&self)->[T;N] {self.data}
+    fn replace(&mut self,value:T) {self.data=[value;N];}
+    fn other(&self,other:&Buffer<T;N>)->T {other.data[N-1]}
+}
+struct Counter<;N>{tag:usize}
+impl<;N> Counter<;N> {
+    fn new()->Self {Counter{tag:N}}
+    fn value(&self)->usize {self.tag}
+}
+fn main()->i32 {
+    let mut a:Buffer<i32;3>=Buffer{data:[1,2,3]};
+    let b:Buffer<u8;4>=Buffer{data:[5,6,7,8]};
+    let c:Buffer<i32;3>=Buffer{data:[9,10,11]};
+    let v=Counter<7>::new();
+    if a.len()!=3 || b.len()!=4 || v.value()!=7 || a.other(&c)!=11 {return 1;}
+    a.replace(12);
+    let copied=a.copy();
+    if a.get(2)!=12 || b.get(3)!=8 || copied[0]!=12 {return 2;}
+    0
+}

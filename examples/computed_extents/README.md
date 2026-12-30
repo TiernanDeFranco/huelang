@@ -1,0 +1,5 @@
+# Computed array extents
+
+An existing associated array implementation now computes its output type from the input extent: `[T; N * 2]`. The method copies a local into a checked repeat and uses an ordinary `if N <= 4` branch. Specializations for two bytes and five integers produce four-byte and ten-integer outputs. Both branches type-check and verification proves the indexing; native optimization removes the compile-time-known selection. No allocation or trust is needed.
+
+The output extent uses checked nonnegative integer `+ - * / %` over literals and the exact bound extent identifier. Computed sizes must be 1..4096; the associated input array remains limited to 1..256. Unbound values, overflow, underflow, division by zero, negative or out-of-budget results are errors. Standalone literal arithmetic in array types such as `[i32; 2 + 2]` also works. This is a first step through the existing array-associated-implementation mechanism, not yet general value-generic function declarations or arbitrary computable type expressions.

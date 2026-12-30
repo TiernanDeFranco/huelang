@@ -1,0 +1,24 @@
+use std::string::compact::{compact_string};
+fn equal(a:string,b:string)->bool {a==b}
+fn differs(a:string,b:string)->bool {a!=b}
+@fn main()->i32 {
+    let literals="abc"=="abc" && "abc"!="abd";
+    #[assert(literals)];
+    if !equal("", "") || equal("", "x") || !differs("a", "ab") {return 1;}
+    if !equal("abc", "abc") || equal("abc", "abx") || differs("helló", "helló") {return 2;}
+    if equal("é", "e") || !equal("a\0b", "a\0b") || equal("a\0b", "a\0c") {return 3;}
+    let a=compact_string@("abcdefghijklmnopqrstuvwx");
+    let b=compact_string@("abcdefghijklmnopqrstuvwx");
+    let c=compact_string@("abcdefghijklmnopqrstuvwy");
+    if a==None || b==None || c==None {return 4;}
+    let a=a.inner(); let b=b.inner(); let c=c.inner();
+    if !equal(a.as_string(),b.as_string()) || !differs(a.as_string(),c.as_string()) {return 5;}
+    if !a.equals(&b) || a.equals(&c) || !a.equals(&a) {return 8;}
+    if !a.equals_text(a.as_string()) {return 9;}
+    let i=compact_string@("abc");
+    if i==None {return 6;}
+    let i=i.inner();
+    if !equal(i.as_string(),"abc") || equal(i.as_string(),a.as_string()) {return 7;}
+    if !i.equals_text("abc") || i.equals(&a) || a.equals(&i) {return 10;}
+    0
+}

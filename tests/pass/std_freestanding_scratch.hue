@@ -1,4 +1,4 @@
-[#target: { freestanding }]
+#[target(freestanding)]
 use std::alloc::scratch;
 use std::alloc::FixedBuffer;
 use std::alloc::reserve_bytes;

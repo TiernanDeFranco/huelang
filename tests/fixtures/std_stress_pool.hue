@@ -1,0 +1,194 @@
+//! Native model stress for `std::alloc::pool`.
+//!
+//! The run performs 3,000 full cycles in 60 verified batches of 50. Each cycle
+//! does four initial allocations, two failed full-pool allocations, four
+//! releases in a changing order, four immediate reuses, four stale reads and
+//! releases, then four final releases and four double-free attempts. That is
+//! 24,000 successful allocations, 6,000 allocation refusals, 24,000 successful
+//! releases, 24,000 rejected releases, and 12,000 stale-generation checks.
+//! `ExpectedSlot` is an independent model; pool lease fields stay private.
+
+use std::alloc::pool;
+
+struct ExpectedSlot {
+    value: u64,
+    generation: u64,
+    occupied: bool,
+}
+
+fn empty_model() -> [ExpectedSlot; 4] {
+    let empty = ExpectedSlot { value: 0, generation: 0, occupied: false };
+    [empty, empty, empty, empty]
+}
+
+fn model_alloc(model: &mut [ExpectedSlot; 4], value: u64) -> Option<usize> {
+    let mut index: usize = 0;
+    while index < 4 {
+        let slot = model[index];
+        if !slot.occupied {
+            model[index] = ExpectedSlot {
+                value: value,
+                generation: slot.generation,
+                occupied: true,
+            };
+            return Option::Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn model_read(model: &[ExpectedSlot; 4], index: usize) -> Option<u64>
+    req: [index < 4]
+{
+    let slot = model[index];
+    if !slot.occupied { return None; }
+    Option::Some(slot.value)
+}
+
+fn model_release(model: &mut [ExpectedSlot; 4], index: usize) -> bool
+    req: [index < 4]
+{
+    let slot = model[index];
+    if !slot.occupied || slot.generation == 18446744073709551615 { return false; }
+    model[index] = ExpectedSlot {
+        value: 0,
+        generation: slot.generation + 1,
+        occupied: false,
+    };
+    true
+}
+
+fn model_count(model: &[ExpectedSlot; 4]) -> usize {
+    let mut count: usize = 0;
+    let mut index: usize = 0;
+    while index < 4 {
+        if model[index].occupied { count += 1; }
+        index += 1;
+    }
+    count
+}
+
+fn same_read(actual: Option<u64>, expected: Option<u64>) -> bool {
+    match actual {
+        Some(left) => match expected {
+            Some(right) => left == right,
+            None => false,
+        },
+        None => expected == None,
+    }
+}
+
+fn value_for(cycle: usize, slot: usize) -> u64
+    req: [cycle < 3000, slot < 4]
+{
+    u64(cycle) * 1000003 + u64(slot) * 7919 + 17
+}
+
+fn run_cycle(storage: &mut pool::Pool, cycle: usize) -> i32
+    req: [cycle < 3000]
+{
+    let mut model = empty_model();
+    let mut active: [Option<pool::Lease>; 4] = [None, None, None, None];
+    let mut slot: usize = 0;
+    while slot < 4 {
+        let value = value_for(cycle, slot);
+        let expected = model_alloc(&mut model, value);
+        if expected == None || expected.inner() != slot { return 10; }
+        let lease = pool::allocate(&mut (*storage), value);
+        if lease == None { return 11; }
+        let lease = lease.inner();
+        active[slot] = Option::Some(lease);
+        if !same_read(pool::read(&(*storage), lease), Option::Some(value)) { return 12; }
+        slot += 1;
+    }
+
+    // A full pool rejects a fifth allocation and preserves every value.
+    if model_count(&model) != 4 { return 20; }
+    if pool::allocate(&mut (*storage), 999999999) != None { return 21; }
+    slot = 0;
+    while slot < 4 {
+        let expected = model_read(&model, slot);
+        match active[slot] {
+            Some(lease) => {
+                if !same_read(pool::read(&(*storage), lease), expected) { return 22; }
+            },
+            None => { return 23; },
+        }
+        slot += 1;
+    }
+
+    // Alternate permutations force non-LIFO release and same-slot reuse.
+    let mut step: usize = 0;
+    while step < 4 {
+        let index = if cycle % 2 == 0 {
+            (step * 3 + 1) % 4
+        } else {
+            (step * 5 + 3) % 4
+        };
+        let old = match active[index] {
+            Some(value) => value,
+            None => { return 30; },
+        };
+        if !model_release(&mut model, index) { return 31; }
+        if !pool::release(&mut (*storage), old) { return 32; }
+
+        let replacement_value = value_for(cycle, index) + 1;
+        let expected = model_alloc(&mut model, replacement_value);
+        if expected == None || expected.inner() != index { return 33; }
+        let fresh = pool::allocate(&mut (*storage), replacement_value);
+        if fresh == None { return 34; }
+        let fresh = fresh.inner();
+        active[index] = Option::Some(fresh);
+
+        // The old lease is stale immediately after reuse, while the new value survives.
+        if pool::read(&(*storage), old) != None { return 35; }
+        if pool::release(&mut (*storage), old) { return 36; }
+        if !same_read(pool::read(&(*storage), fresh), Option::Some(replacement_value)) {
+            return 37;
+        }
+        step += 1;
+    }
+
+    if model_count(&model) != 4 { return 40; }
+    if pool::allocate(&mut (*storage), 42424242) != None { return 41; }
+
+    // End empty, with a second release rejected for every current lease.
+    slot = 0;
+    while slot < 4 {
+        let lease = match active[slot] {
+            Some(value) => value,
+            None => { return 50; },
+        };
+        if !model_release(&mut model, slot) { return 51; }
+        if !pool::release(&mut (*storage), lease) { return 52; }
+        if pool::release(&mut (*storage), lease) { return 53; }
+        if pool::read(&(*storage), lease) != None { return 54; }
+        slot += 1;
+    }
+    if model_count(&model) != 0 { return 55; }
+    0
+}
+
+// Keep the verifier's outer worklist bounded while retaining 3,000 runtime cycles.
+fn run_batch(storage: &mut pool::Pool, base: usize) -> i32
+    req: [base <= 2950]
+{
+    for step in 0..50 {
+        let result = run_cycle(storage, base + step);
+        if result != 0 { return result; }
+    }
+    0
+}
+
+fn main() -> i32 {
+    let mut storage = pool::new();
+    let mut base: usize = 0;
+    while base < 3000 {
+        if base > 2950 { return 90; }
+        let result = run_batch(&mut storage, base);
+        if result != 0 { return result; }
+        base += 50;
+    }
+    0
+}

@@ -15,7 +15,7 @@ use crate::{
         Static, Terminator, TraitObjectMethod, Type,
     },
     resolve::SimdAdd,
-    syntax::AllocationEffect,
+    syntax::{AllocationEffect, BinOp},
 };
 
 use super::{
@@ -24,11 +24,15 @@ use super::{
 };
 
 pub(super) struct Program<'a> {
+    pub(super) trust_checks: BTreeMap<usize, Vec<TrustCheck>>,
+    pub(super) instrumented_trust: Vec<super::InstrumentedTrust>,
+    pub(super) instrument_trust: bool,
     pub(super) check: &'a Check,
     pub(super) entry: Option<usize>,
     pub(super) root: Span,
     pub(super) strings: bool,
     pub(super) maps: bool,
+    pub(super) math: bool,
     pub(super) slot_providers: BTreeSet<usize>,
     pub(super) slot_payloads: Vec<(Type, Span)>,
     pub(super) slot_arrays: Vec<(Type, usize, Span)>,
@@ -39,10 +43,123 @@ pub(super) struct Program<'a> {
     pub(super) inline: Vec<InlineC>,
     pub(super) promoted_storage: usize,
     pub(super) shared_count_pairs_elided: usize,
+    pub(super) body_copy_workers: usize,
     origins: HashMap<usize, usize>,
+    pub(super) address_taken: BTreeSet<usize>,
+}
+
+/// Guards use the returned scalar and values already passed to C. No
+/// proof expression can introduce a load, call or trapping arithmetic.
+#[derive(Clone, Hash)]
+pub(super) struct TrustCheck {
+    pub(super) predicate: TrustPredicate,
+    pub(super) span: Span,
+}
+
+#[derive(Clone, Hash)]
+pub(super) enum TrustPredicate {
+    Compare(BinOp, TrustBound),
+    And(Box<Self>, Box<Self>),
+    Or(Box<Self>, Box<Self>),
+}
+
+#[derive(Clone, Copy, Hash)]
+pub(super) enum TrustBound {
+    Literal(u64),
+    Scalar(usize),
+    SliceLength(usize),
+}
+
+fn result_predicate(signature: &Signature, expr: &Expr) -> Result<TrustPredicate, Span> {
+    let E::Binary(op, left, right) = &expr.kind else {
+        return Err(expr.span);
+    };
+    if matches!(op, BinOp::And | BinOp::Or) {
+        let a = Box::new(result_predicate(signature, left)?);
+        let b = Box::new(result_predicate(signature, right)?);
+        return Ok(if *op == BinOp::And {
+            TrustPredicate::And(a, b)
+        } else {
+            TrustPredicate::Or(a, b)
+        });
+    }
+    if !matches!(
+        op,
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+    ) || !matches!(left.kind, E::Local(usize::MAX))
+        || !matches!(signature.ret, Type::Int(int) if !int.signed && int.bits <= 64)
+        || left.ty != signature.ret
+        || right.ty != signature.ret
+    {
+        return Err(expr.span);
+    }
+    let bound =
+        match &right.kind {
+            E::Int(n) => TrustBound::Literal(u64::try_from(*n).map_err(|_| right.span)?),
+            E::Local(i) if signature.params.get(*i).is_some_and(|p| p.ty == right.ty) => {
+                TrustBound::Scalar(*i)
+            }
+            E::Len(view) if right.ty == Type::USIZE => {
+                let E::Local(i) = view.kind else {
+                    return Err(view.span);
+                };
+                if !signature.params.get(i).is_some_and(|p| {
+                    p.ty == view.ty && crate::ffi::c_slice_element(&p.ty).is_some()
+                }) {
+                    return Err(view.span);
+                }
+                TrustBound::SliceLength(i)
+            }
+            _ => return Err(right.span),
+        };
+    Ok(TrustPredicate::Compare(*op, bound))
+}
+
+fn result_checks(signature: &Signature) -> Result<Vec<TrustCheck>, Span> {
+    signature
+        .ensures
+        .iter()
+        .map(|predicate| {
+            Ok(TrustCheck {
+                predicate: result_predicate(signature, predicate)?,
+                span: predicate.span,
+            })
+        })
+        .collect()
+}
+
+fn validate_local_trust(condition: &Expr) -> Result<(), Span> {
+    let operand = |expr: &Expr| {
+        matches!(expr.ty, Type::Int(_)) && matches!(expr.kind, E::Int(_) | E::Local(_))
+    };
+    if condition.ty == Type::Bool
+        && matches!(
+            &condition.kind,
+            E::Binary(
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
+                left,
+                right,
+            ) if operand(left) && operand(right)
+        )
+    {
+        Ok(())
+    } else {
+        Err(condition.span)
+    }
 }
 
 impl Program<'_> {
+    /// Only a reached stock argument provider requires argc/argv startup glue.
+    pub(super) fn uses_process_arguments(&self) -> bool {
+        self.functions.iter().any(|f| {
+            if !explicit_extern(&f.signature) { return false; }
+            self.check.project.functions.get(f.id).is_some_and(|entry| {
+                self.check.project.is_std_module(entry.module)
+                    && self.check.project.qualified_module(entry.module) == "std::process::arguments"
+            })
+        })
+    }
+
     pub(super) fn strict_simd_add(
         &self,
         function: &Function,
@@ -54,7 +171,7 @@ impl Program<'_> {
             || self.check.project.ape
             || self.check.project.firmware.is_some()
         {
-            return Err(unsupported(span, "#simd[4] requires hosted x64 Windows or Linux").into());
+            return Err(unsupported(span, "#[simd(4)] requires hosted x64 Windows or Linux").into());
         }
         let view = |ty: &Type, writable| {
             matches!(ty, Type::Ptr { mutable, inner }
@@ -80,6 +197,40 @@ impl Program<'_> {
             return Err(unsupported(span, "invalid typed #simd signature").into());
         }
         Ok(Some(plan))
+    }
+
+    /// Only pass the destination's exclusive-access fact to C for the exact
+    /// verified SIMD loop, not for arbitrary mutable Hue references.
+    pub(super) fn strict_simd_noalias(&self, function: &Function, plan: SimdAdd) -> bool {
+        let origin = self.origin(function.id);
+        if !self.check.summaries[origin].independently_verified() {
+            return false;
+        }
+        let signature = &self.check.functions[origin].signature;
+        // The complete original views, not just a possibly narrower prefix,
+        // must be disjoint. The optimized signature has erased those facts.
+        let disjoint = |first, second| {
+            signature.requires.iter().any(|req| {
+                let E::MemoryPredicate(crate::ir::MemoryPredicate::Disjoint, args) = &req.kind else {
+                    return false;
+                };
+                let [a, a_len, b, b_len] = args.as_slice() else {
+                    return false;
+                };
+                let full_view = |addr: &Expr, len: &Expr, id| {
+                    matches!(addr.kind, E::Local(local) if local == id)
+                        && matches!(&len.kind, E::Len(view) if matches!(view.kind, E::Local(local) if local == id))
+                };
+                (full_view(a, a_len, first) && full_view(b, b_len, second))
+                    || (full_view(a, a_len, second) && full_view(b, b_len, first))
+            })
+        };
+        match plan {
+            // Array inputs are passed by value into the exact checked body.
+            SimdAdd::Array(_) => true,
+            SimdAdd::Slices => disjoint(0, 2) && disjoint(1, 2),
+            SimdAdd::InPlaceSlice => disjoint(0, 1),
+        }
     }
 }
 
@@ -121,8 +272,12 @@ impl Program<'_> {
         })
     }
 
+    pub(super) fn origin(&self, id: usize) -> usize {
+        self.origins.get(&id).copied().unwrap_or(id)
+    }
+
     pub(super) fn module(&self, id: usize) -> usize {
-        self.check.project.functions[self.origins.get(&id).copied().unwrap_or(id)].module
+        self.check.project.functions[self.origin(id)].module
     }
 }
 
@@ -175,11 +330,7 @@ struct Instance {
 /// lengths do not get guessed. Only the guarded original can be referenced.
 fn entry_guard_proved(check: &Check, target: usize, args: &[Expr]) -> bool {
     let function = &check.functions[target];
-    if function.signature.ffi.is_some()
-        || check.summaries[target].status != super::VerificationStatus::Verified
-        || check.summaries[target].assumes_foreign_contracts
-        || check.summaries[target].assumes_allocation_success
-    {
+    if function.signature.ffi.is_some() || !check.summaries[target].independently_verified() {
         return false;
     }
     let Some(span) = check.project.functions[target].function.runtime_requirement else {
@@ -243,11 +394,166 @@ fn entry_guard_proved(check: &Check, target: usize, args: &[Expr]) -> bool {
         _ => false,
     }
 }
+// Local stages use original proof evidence and do not discover new program
+// dependencies. Reachability and assumption gates stay in the serial planner.
+fn prepare_body<'a>(
+    check: &'a Check, function: &mut Function, id: usize, instance: &Instance,
+    optimizations: Optimizations, forwarders: &mut Forwarders<'a>,
+) -> Result<(usize, usize), Diagnostic> {
+    if instance.types.is_empty() && !optimizations.instrument_trust
+        && check.summaries[instance.template].independently_verified()
+    {
+        optimizer::apply_verified_arithmetic(function, &check.reports[instance.template].arithmetic_ranges);
+    }
+    // Reuse the ordinary load emitter. The statement grants no branch
+    // or alias fact and never requests a runtime bounds guard.
+    for block in &mut function.blocks {
+        for instruction in &mut block.instructions {
+            if let I::UncheckedRead(local, read, _) = &instruction.kind {
+                if read.unchecked_array_read().is_none() {
+                    return Err(unsupported(
+                        instruction.span,
+                        "invalid unchecked array read",
+                    ));
+                }
+                instruction.kind = I::Live(*local, Some(read.clone()));
+            }
+        }
+    }
+    if !instance.types.is_empty() {
+        instantiate(function, &instance.types);
+    }
+    if id != instance.template {
+        function.id = id;
+    }
+    devirtualize_locals(check, function, forwarders)?;
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            if let I::Trust(condition, _) = &instruction.kind {
+                validate_local_trust(condition).map_err(|span| {
+                    unsupported(
+                        span,
+                        "native local trust requires an integer-local or literal comparison",
+                    )
+                })?;
+            }
+        }
+    }
+    if !optimizations.instrument_trust {
+        for block in &mut function.blocks {
+            block
+                .instructions
+                .retain(|instruction| !matches!(&instruction.kind, I::Trust(..)));
+        }
+    }
+    let summary = &check.summaries[instance.template];
+    let strict = summary.independently_verified();
+    let mut shared_count_pairs_elided = 0;
+    if strict {
+        shared_count_pairs_elided = shared::legalize_shared(function);
+    }
+    if instance.skip_entry_guard {
+        let Terminator::Branch { yes, .. } = function.blocks[0].end else {
+            unreachable!("entry guard selected for this specialization")
+        };
+        function.blocks[0].end = Terminator::Goto(yes);
+    }
+    let promoted_storage = optimizer::optimize(
+        function,
+        check.proven_branches(instance.template),
+        strict && optimizations.storage_elision,
+        strict && optimizations.storage_elision && !optimizations.instrument_trust,
+        check,
+        strict,
+    );
+    Ok((promoted_storage, shared_count_pairs_elided))
+}
+
+struct BodyCopy {
+    function: Function,
+    prepared: Option<(usize, usize)>,
+}
+
+fn parallel_body_copies(
+    check: &Check,
+    pending: &[(usize, Instance)],
+    jobs: usize,
+    optimizations: Optimizations,
+) -> Option<(Vec<Option<BodyCopy>>, usize)> {
+    let workers = jobs
+        .min(std::thread::available_parallelism().map_or(1, usize::from))
+        .min(8);
+    if workers <= 1 || !(512..=16_384).contains(&check.functions.len()) {
+        return None;
+    }
+    let mut reachable = vec![false; check.functions.len()];
+    let mut todo = pending.iter().map(|(_, instance)| instance.template).collect::<Vec<_>>();
+    // Bound the speculative copies by a conservative size proxy; false
+    // negatives merely use the normal serial clone path.
+    let mut weight = 0usize;
+    while let Some(id) = todo.pop() {
+        if std::mem::replace(reachable.get_mut(id)?, true) {
+            continue;
+        }
+        let body = &check.functions[id];
+        weight = weight.saturating_add(body.locals.len()).saturating_add(body.blocks.len());
+        for block in &body.blocks {
+            weight = weight.saturating_add(block.instructions.len());
+        }
+        if weight > 262_144 {
+            return None;
+        }
+        todo.extend(body.callees.iter().copied());
+        todo.extend(body.address_taken.iter().copied());
+    }
+    let count = reachable.iter().filter(|&&v| v).count();
+    if count < 512 || count < check.functions.len().saturating_mul(3) / 4 {
+        return None;
+    }
+    let chunk = check.functions.len().div_ceil(workers);
+    let copies = std::thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for (bodies, wanted) in check.functions.chunks(chunk).zip(reachable.chunks(chunk)) {
+            tasks.push(scope.spawn(move || {
+                let mut forwarders = HashMap::new();
+                bodies.iter().zip(wanted).map(|(f, &yes)| {
+                    if !yes || f.signature.type_params != 0 || f.signature.foreign.is_some() || f.blocks.is_empty() {
+                        return None;
+                    }
+                    let mut function = (**f).clone();
+                    let mut prepared = None;
+                    // A speculative optimized body is eligible only for the
+                    // exact ordinary instance and independently verified runtime
+                    // functions with no local trait-dispatch work. Any failure
+                    // falls back to the original serial diagnostics and stages.
+                    if check.summaries[f.id].independently_verified()
+                        && check.project.functions[f.id].function.kind == crate::syntax::FunctionKind::Runtime
+                        && !f.locals.iter().any(|local| local.ty.contains_trait_handle())
+                    {
+                        let instance = Instance { template:f.id,types:Vec::new(),allocator:AllocatorMode::Heap,skip_entry_guard:false };
+                        match prepare_body(check,&mut function,f.id,&instance,optimizations,&mut forwarders) {
+                            Ok(counts) => prepared=Some(counts),
+                            Err(_) => function=(**f).clone(),
+                        }
+                    }
+                    Some(BodyCopy { function, prepared })
+                }).collect::<Vec<_>>()
+            }));
+        }
+        let mut copies = Vec::with_capacity(check.functions.len());
+        for task in tasks {
+            copies.extend(task.join().expect("native body copy worker completed"));
+        }
+        copies
+    });
+    Some((copies, check.functions.len().div_ceil(chunk)))
+}
 pub(super) fn prepare(
     check: &Check,
     root: Span,
     entry: Option<usize>,
     optimizations: Optimizations,
+    jobs: usize,
 ) -> Result<Program<'_>, Diagnostic> {
     let root_allocator = check
         .project
@@ -307,10 +613,19 @@ pub(super) fn prepare(
             ));
         }
     }
+    // Prepare independent ordinary bodies concurrently for dense closures.
+    // The normal reachability walk still checks every actually emitted body.
+    // Specialized instances use the same local stages serially.
+    let (mut clones, body_copy_workers) = match parallel_body_copies(check, &pending, jobs, optimizations) {
+        Some((copies, workers)) => (Some(copies), workers),
+        None => (None, 1),
+    };
     let mut external_symbols = BTreeMap::new();
     let mut origins = HashMap::new();
+    let mut address_taken = BTreeSet::new();
     let mut strings = false;
     let mut maps = false;
+    let mut math = false;
     let mut functions = Vec::new();
     let mut statics = BTreeMap::new();
     let mut trait_tables = BTreeMap::new();
@@ -324,6 +639,8 @@ pub(super) fn prepare(
     let mut value_wrappers = HashMap::new();
     let mut promoted_storage = 0;
     let mut shared_count_pairs_elided = 0;
+    let mut trust_checks = BTreeMap::new();
+    let mut instrumented_trust = Vec::new();
     let mut index = 0;
     while index < pending.len() {
         let (id, instance) = pending[index].clone();
@@ -354,6 +671,13 @@ pub(super) fn prepare(
             }
         }
         if import {
+            if optimizations.instrument_trust && !original.signature.ensures.is_empty() {
+                let checks = result_checks(&original.signature).map_err(|span| unsupported(
+                    span,
+                    "--instrument-trust requires unsigned result comparisons with literals, scalar arguments or slice lengths, optionally joined by && or ||",
+                ))?;
+                trust_checks.insert(id, checks);
+            }
             let mut declaration = (**original).clone();
             optimizer::erase_signature(&mut declaration.signature);
             functions.push(Arc::new(declaration));
@@ -370,33 +694,35 @@ pub(super) fn prepare(
                 "function has no supported concrete native body",
             ));
         }
-        let mut function = (**original).clone();
-        if !instance.types.is_empty() {
-            instantiate(&mut function, &instance.types);
+        let copy = if id == instance.template && instance.types.is_empty() && !instance.skip_entry_guard {
+            clones.as_mut().and_then(|copies| copies.get_mut(id)?.take())
+        } else { None };
+        let (mut function, prepared) = match copy {
+            Some(copy) => (copy.function, copy.prepared),
+            None => ((**original).clone(), None),
+        };
+        let (promoted, elided) = match prepared {
+            Some(counts) => counts,
+            None => prepare_body(check, &mut function, id, &instance, optimizations, &mut forwarders)?,
+        };
+        if id != instance.template { origins.insert(id, instance.template); }
+        promoted_storage += promoted;
+        shared_count_pairs_elided += elided;
+        if optimizations.instrument_trust {
+            for (block, reachable) in function.blocks.iter().zip(reach(&function.blocks)) {
+                if !reachable {
+                    continue;
+                }
+                for instruction in &block.instructions {
+                    if let I::Trust(_, reason) = &instruction.kind {
+                        instrumented_trust.push(super::InstrumentedTrust {
+                            span: instruction.span,
+                            reason: reason.clone(),
+                        });
+                    }
+                }
+            }
         }
-        if id != instance.template {
-            function.id = id;
-            origins.insert(id, instance.template);
-        }
-        devirtualize_locals(check, &mut function, &mut forwarders)?;
-        let summary = &check.summaries[instance.template];
-        let strict = summary.status == super::VerificationStatus::Verified
-            && !summary.assumes_allocation_success
-            && !summary.assumes_foreign_contracts;
-        if strict {
-            shared_count_pairs_elided += shared::legalize_shared(&mut function);
-        }
-        if instance.skip_entry_guard {
-            let Terminator::Branch { yes, .. } = function.blocks[0].end else {
-                unreachable!("entry guard selected for this specialization")
-            };
-            function.blocks[0].end = Terminator::Goto(yes);
-        }
-        promoted_storage += optimizer::optimize(
-            &mut function,
-            check.proven_branches(instance.template),
-            strict && optimizations.storage_elision,
-        );
         // Reachable owner types need their definition and cleanup even if no
         // constructor is reached, including owners nested in records and options.
         for ty in function
@@ -433,13 +759,19 @@ pub(super) fn prepare(
                     inline_value_wrapper(check, expr, &mut value_wrappers);
                     devirtualize(check, expr, None, &mut forwarders)?;
                     owner_headers(&expr.ty, &mut strings, &mut maps);
+                    if let E::Simd(op, _) = &expr.kind {
+                        math |= op.hosted_math() || *op == crate::ir::SimdOp::FloatSqrt;
+                    }
                     let skip_entry_guard = match &expr.kind {
                         E::Call(target, args, _, _) => entry_guard_proved(check, *target, args),
                         _ => false,
                     };
                     let (target, mut types, requested) = match &mut expr.kind {
                         E::Call(target, _, _, types) => (target, std::mem::take(types), allocator),
-                        E::FunctionRef(target) => (target, Vec::new(), ordinary_allocator),
+                        E::FunctionRef(target) => {
+                            address_taken.insert(*target);
+                            (target, Vec::new(), ordinary_allocator)
+                        }
                         E::Alloc(initializer)
                             if slot_provider.is_some() && allocator != AllocatorMode::Refuse =>
                         {
@@ -491,6 +823,14 @@ pub(super) fn prepare(
                                 expr.span,
                                 "custom slot storage cannot back owning arrays",
                             ));
+                        }
+                        E::CopySlice(_) | E::FillArray(..) if slot_provider.is_some() && allocator != AllocatorMode::Refuse => {
+                            let Type::Option(array)=&expr.ty else {unreachable!()};
+                            let Type::HeapArray(item)=array.as_ref() else {unreachable!()};
+                            let count=crate::layout::value(item).filter(|l|l.size>0&&l.align<=16).map_or(0,|l|(crate::ir::CUSTOM_SLOT_BYTES/l.size) as usize);
+                            if !matches!(allocator,AllocatorMode::SlotProvider(_)) || count==0 {return Err(unsupported(expr.span,"custom copy needs bounded array slots"));}
+                            if !slot_arrays.iter().any(|(ty,_,_)|ty==item.as_ref()){slot_arrays.push(((**item).clone(),count,expr.span));}
+                            return Ok(());
                         }
                         E::TryPush(array, _)
                             if slot_provider.is_some() && allocator != AllocatorMode::Refuse =>
@@ -679,12 +1019,22 @@ pub(super) fn prepare(
         let function = Arc::get_mut(&mut functions[index]).expect("unshared native function");
         devirtualize_single_witness(check, function, &trait_witnesses);
     }
+    if let Some(id) = trust_checks.keys().find(|id| address_taken.contains(id)) {
+        return Err(unsupported(
+            check.functions[*id].signature.declaration,
+            "--instrument-trust requires a direct call to a foreign function with postconditions",
+        ));
+    }
     Ok(Program {
+        trust_checks,
+        instrumented_trust,
+        instrument_trust: optimizations.instrument_trust,
         check,
         entry,
         root,
         strings,
         maps,
+        math,
         slot_providers,
         slot_payloads,
         slot_arrays,
@@ -694,8 +1044,10 @@ pub(super) fn prepare(
         inline_trait_payloads,
         inline,
         origins,
+        address_taken,
         promoted_storage,
         shared_count_pairs_elided,
+        body_copy_workers,
     })
 }
 
@@ -784,7 +1136,7 @@ fn type_parameters(ty: &Type, erase_phantom_variant_arguments: bool, used: &mut 
         Type::TypeParam(id) => used[*id] = true,
         Type::Record(record) => {
             if !erase_phantom_variant_arguments || record.enum_variant.is_none() {
-                record.enum_args.iter().for_each(&mut note);
+                record.type_args.iter().for_each(&mut note);
             }
             record.fields.iter().for_each(|field| note(&field.ty));
         }
@@ -815,6 +1167,7 @@ fn type_parameters(ty: &Type, erase_phantom_variant_arguments: bool, used: &mut 
 
 fn compiler_symbol(symbol: &str) -> bool {
     symbol == "main"
+        || symbol == "hue_copy_prefix_shared"
         || (cfg!(windows) && symbol.starts_with("__imp_"))
         // C calls use these names in the same scope as generated locals.
         || ["hue_f", "hue_s", "hue_t", "v", "t"].iter().any(|prefix| {
@@ -928,11 +1281,11 @@ fn validate_witness(
             return Err(unsupported(span, "trait witness has no native method"));
         };
         let sig = &function.signature;
-        if !check.summaries.get(target).is_some_and(|summary| {
-            summary.status == super::VerificationStatus::Verified
-                && !summary.assumes_foreign_contracts
-                && !summary.assumes_allocation_success
-        }) || sig.foreign.is_some()
+        if !check
+            .summaries
+            .get(target)
+            .is_some_and(|summary| summary.independently_verified())
+            || sig.foreign.is_some()
             || sig.type_params != 0
             || sig.allocation != AllocationEffect::Free
             || sig
@@ -995,9 +1348,7 @@ fn transparent_body(check: &Check, id: usize) -> Option<(&Signature, &Expr)> {
         || signature.foreign.is_some()
         || signature.allocation != AllocationEffect::Free
         || check.project.functions[id].function.kind != crate::syntax::FunctionKind::Runtime
-        || summary.status != super::VerificationStatus::Verified
-        || summary.assumes_foreign_contracts
-        || summary.assumes_allocation_success
+        || !summary.independently_verified()
     {
         return None;
     }
@@ -1314,104 +1665,7 @@ fn instantiate(function: &mut Function, arguments: &[Type]) {
     .unwrap();
 }
 
-macro_rules! children {
-    ($kind:expr, $visit:ident) => {
-        match $kind {
-            E::Some(value)
-            | E::Field(value, _)
-            | E::Alloc(value)
-            | E::Deref(value)
-            | E::Neg(value)
-            | E::IntCast(value)
-            | E::Not(value)
-            | E::Len(value)
-            | E::DataCapacity(value)
-            | E::DataPop(value)
-            | E::RawIsNull(value)
-            | E::Inner(value)
-            | E::StringFromBytes(value)
-            | E::Slice(value)
-            | E::PackTraitRef {
-                reference: value, ..
-            }
-            | E::PackTraitOwner { owner: value, .. }
-            | E::PackTraitInline { value, .. }
-            | E::BorrowTraitInline(value)
-            | E::BorrowTraitOwner(value)
-            | E::TraitOwnerData(value)
-            | E::Borrow { place: value, .. }
-            | E::RawToRef { pointer: value, .. }
-            | E::Shared(_, value) => $visit(value)?,
-            E::Binary(_, left, right)
-            | E::ArithmeticFits(_, left, right)
-            | E::IntBits(_, left, right)
-            | E::DataPush {
-                array: left,
-                item: right,
-                ..
-            }
-            | E::Push(left, right)
-            | E::TryPush(left, right)
-            | E::PushWithinCapacity(left, right)
-            | E::Index(left, right)
-            | E::RawInit {
-                pointer: left,
-                value: right,
-            } => {
-                $visit(left)?;
-                $visit(right)?;
-            }
-            E::Subslice { base, start, end } => {
-                $visit(base)?;
-                $visit(start)?;
-                $visit(end)?;
-            }
-            E::Record(fields) => {
-                for (_, value) in fields {
-                    $visit(value)?;
-                }
-            }
-            E::Array(values)
-            | E::HashMap(_, values)
-            | E::OwnedString(_, values)
-            | E::HeapArray(values)
-            | E::DataArray(values)
-            | E::Call(_, values, ..)
-            | E::Slots(_, values)
-            | E::MemoryPredicate(_, values) => {
-                for value in values {
-                    $visit(value)?;
-                }
-            }
-            E::InlineC(block) => {
-                for value in block.arguments.iter_mut() {
-                    $visit(value)?;
-                }
-            }
-            E::CallIndirect(target, values, _) => {
-                $visit(target)?;
-                for value in values {
-                    $visit(value)?;
-                }
-            }
-            E::CallTrait { receiver, args, .. } => {
-                $visit(receiver)?;
-                for value in args {
-                    $visit(value)?;
-                }
-            }
-            _ => {}
-        }
-    };
-}
-
-pub(super) fn children_mut<T>(
-    expr: &mut Expr,
-    mut visit: impl FnMut(&mut Expr) -> Result<(), T>,
-) -> Result<(), T> {
-    children!(&mut expr.kind, visit);
-    Ok(())
-}
+pub(super) use crate::ir::runtime_children_mut as children_mut;
 
 pub(super) fn walk_mut<T>(
     expr: &mut Expr,
@@ -1446,7 +1700,9 @@ fn visit_instruction_roots<T>(
     visit: &mut impl FnMut(&mut Expr) -> Result<(), T>,
 ) -> Result<(), T> {
     match &mut instruction.kind {
-        I::Live(_, Some(value)) | I::Eval(value) | I::Destroy(value) => visit(value)?,
+        I::Live(_, Some(value)) | I::Eval(value) | I::Destroy(value) | I::Trust(value, _) => {
+            visit(value)?
+        }
         I::Store { place, value, .. } => {
             visit(place)?;
             visit(value)?;

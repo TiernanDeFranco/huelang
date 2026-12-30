@@ -13,6 +13,15 @@ pub(crate) struct Layout {
     pub align: u64,
 }
 
+/// A region whose concrete hosted native representation is guaranteed to be
+/// private to one invocation (small frame storage or virtual spill).
+pub(crate) fn activation_data_stack(ty:&Type)->Option<Layout>{
+    let Type::DataArray(item,capacity)=ty else{return None};
+    let item=value(item)?;
+    let size=item.size.checked_mul(*capacity as u64)?;
+    (item.align<=16 && size>0 && size<=2*1024*1024*1024).then_some(Layout{size,align:item.align})
+}
+
 fn align_up(value: u64, align: u64) -> Option<u64> {
     value.checked_add(align - 1).map(|n| n & !(align - 1))
 }
@@ -27,6 +36,11 @@ pub(crate) fn value(ty: &Type) -> Option<Layout> {
         }
         Type::CFloat(32) => (4, 4),
         Type::CFloat(64) => (8, 8),
+        Type::Simd(lane, count) | Type::SimdMask(lane, count) => {
+            let bytes = Type::simd_bytes(lane, *count)? as u64;
+            let align = bytes.next_power_of_two().min(16);
+            (align_up(bytes, align)?, align)
+        }
         Type::TraitRef(_) | Type::TraitOwner(_) | Type::String => (16, 8),
         Type::TraitInline(_) => (32, 16),
         Type::OwnedString | Type::HashMap(_) => (24, 8),
@@ -117,6 +131,7 @@ mod tests {
     #[test]
     fn sum_payloads_overlap_and_stride_meets_the_strictest_alignment() {
         let field = |ty| RecordField {
+            forward: false,
             name: String::new(),
             ty,
             visibility: Visibility::Private,

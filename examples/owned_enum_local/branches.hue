@@ -1,0 +1,18 @@
+enum Choice { Left(@i32), Right(@i32), Empty(i32) }
+@fn run(flag:bool)->i32 {
+    let p=try_alloc@(42);
+    if p==None {return 11;}
+    let v:Choice=if flag { Choice::Left(p.inner()) } else { Choice::Right(p.inner()) };
+    if flag && !(v is Choice::Left) {return 1;}
+    if !flag && !(v is Choice::Right) {return 2;}
+    ~v;
+    0
+}
+@fn main()->i32 {
+    let a=run@(true);
+    if a!=0 {return a;}
+    let b=run@(false);
+    if b==11 {return 12;}
+    b
+}
+

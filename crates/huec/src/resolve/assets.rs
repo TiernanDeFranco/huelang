@@ -27,7 +27,7 @@ pub(super) fn load(
 ) -> Result<(String, Asset), Box<Diagnostic>> {
     let error = |message| Box::new(Diagnostic::error("HUE-X016", message, span));
     let ExprKind::Assign(AssignOp::Set, name, path) = &argument.kind else {
-        return Err(error("expected #asset[name = \"file\"]".into()));
+        return Err(error("expected #[asset(name = \"file\")]".into()));
     };
     let (ExprKind::Path(name), ExprKind::Text(path)) = (&name.kind, &path.kind) else {
         return Err(error(

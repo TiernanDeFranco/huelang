@@ -1,0 +1,44 @@
+use std::string::compact::{CompactString, compact_empty, compact_string, compact_string_from_bytes};
+use std::string::utf8::DecodeKind;
+
+fn relay(value:&CompactString)->string { value.as_string() }
+
+@fn main()->i32 {
+    if size_of::<CompactString>() != 32 {return 6;}
+    let empty=compact_empty();
+    if empty.len()!=0 || !empty.is_inline() {return 7;}
+    let small=compact_string@("abc");
+    if small==None {return 1;}
+    let inline=small.inner();
+    if !inline.is_inline() || inline.len()!=3 || (inline.byte_at(1)??0)!=98 {return 2;}
+    if inline.byte_at(3)!=None {return 3;}
+    let view=inline.as_string();
+    if view.len()!=3 || view.bytes()[1]!=98 {return 14;}
+    let boundary=compact_string@("12345678901234567890123");
+    if boundary==None {return 8;}
+    let exact=boundary.inner();
+    if !exact.is_inline() || exact.len()!=23 || (exact.byte_at(22)??0)!=51 {return 9;}
+    let valid:[u8;3]=[97,195,169];
+    let unicode=compact_string_from_bytes@(&valid);
+    if unicode==None {return 10;}
+    let uni=unicode.inner();
+    if uni.len()!=3 || (uni.byte_at(2)??0)!=169 {return 13;}
+    let bad:[u8;3]=[237,160,128];
+    if compact_string_from_bytes@(&bad)!=None{return 5;}
+    let long=compact_string@("123456789012345678901234");
+    if long==None {return 11;}
+    let heap=long.inner();
+    if heap.is_inline() || heap.len()!=24 || (heap.byte_at(23)??0)!=52 {return 4;}
+    let first=uni.next_scalar(0);
+    let second=uni.next_scalar(first.next);
+    if first.scalar!=97 || second.scalar!=233 || second.next!=3 {return 16;}
+    let end=uni.next_scalar(second.next);
+    if end.kind!=DecodeKind::End {return 17;}
+    let byte=heap.next_byte(23);
+    if byte.byte==None || (byte.byte??0)!=52 || byte.next!=24 {return 18;}
+    let end_byte=heap.next_byte(byte.next);
+    if end_byte.byte!=None || end_byte.next!=24 {return 19;}
+    let big_view=relay(&heap);
+    if big_view.len()!=24 || big_view.bytes()[23]!=52 {return 15;}
+    0
+}

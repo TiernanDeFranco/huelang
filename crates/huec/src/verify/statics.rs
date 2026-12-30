@@ -101,7 +101,14 @@ impl State {
         self.roots[root].last_write = Some(span);
     }
 
-    fn forget_statics(&mut self, span: Span) {
+    pub(super) fn forget_static_definition(&mut self, definition: &Arc<Static>, span: Span) {
+        if definition.mutable {
+            let root = self.static_root(definition);
+            self.change_static(root, unknown(&definition.ty).expect("scalar static"), span);
+        }
+    }
+
+    pub(super) fn forget_statics(&mut self, span: Span) {
         self.statics.invalidated = true;
         let changed: Vec<_> = self
             .statics
@@ -214,6 +221,7 @@ impl Checker<'_> {
             .filter(|effect| !interface_only && !effect.unknown)
         else {
             if signature.mutable_statics {
+                self.check_slice_write(state, None, None, span, callee)?;
                 self.report.static_effects.unknown = true;
                 self.opaque_permission(
                     state,
@@ -229,8 +237,11 @@ impl Checker<'_> {
             self.record_static(state, definition, false, span, callee)?;
         }
         for definition in &effects.writes {
-            self.record_static(state, definition, true, span, callee)?;
             let root = state.static_root(definition);
+            // A separately tracked static is still external storage. Apply
+            // the same restriction as a direct store through its name.
+            self.check_slice_write(state, Some(&Place::root(root)), None, span, callee)?;
+            self.record_static(state, definition, true, span, callee)?;
             let Contents::Live(before) = &state.roots[root].contents else {
                 unreachable!("static stays initialized")
             };
@@ -322,7 +333,7 @@ pub(super) fn mentions_static(expr: &Expr) -> bool {
             bindings,
             condition,
         } => mentions_static(condition) || bindings.iter().any(|(_, expr)| mentions_static(expr)),
-        E::MemoryPredicate(_, children) | E::Array(children) => {
+        E::MemoryPredicate(_, children) | E::Array(children) | E::Simd(_, children) => {
             children.iter().any(mentions_static)
         }
         E::Record(fields) => fields.iter().any(|(_, expr)| mentions_static(expr)),

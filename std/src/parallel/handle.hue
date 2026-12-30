@@ -7,7 +7,7 @@ use C "pool.c";
 /// the standard threshold. Returns null on allocation or thread creation failure.
 pub use hue_std_parallel_pool_open as pool_open;
 pub trusted ffi @fn hue_std_parallel_pool_open(workers: u32, min_items: usize) -> ^mut ()
-    effects: [Alloc, Dealloc, Acquire(hue_std_parallel_pool_close)];
+    effects: [Dealloc, Acquire(hue_std_parallel_pool_close)];
 
 /// Join the idle workers and release the pool. This consumes the handle.
 pub use hue_std_parallel_pool_close as pool_close;

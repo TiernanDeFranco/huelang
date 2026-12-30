@@ -1,4 +1,4 @@
-#target[freestanding]
+#[target(freestanding)]
 
 @fn allocate() {
     let values = @[1, 2, 3];

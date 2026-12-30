@@ -1,0 +1,56 @@
+//! Runtime loader for an offline, pointer-free glyph atlas.
+//!
+//! Use `tools/render_assets/bake_font.c` during the asset build. The resulting
+//! bytes contain glyph metrics, kerning and RGBA coverage. Loading creates only
+//! the GPU texture and CPU records. No DirectWrite or font rasterizer is used.
+
+use C "native/hue_draw.c";
+use C "native/hue_baked_font.c";
+
+use std::render::{Device, shutdown};
+use std::render::batch::{Batch, Color, close as close_batch};
+
+pub type Font = ^mut ();
+
+pub use std::render::text_layout::{Metrics, align_left, align_center, align_right};
+
+/// Load bytes produced by the offline font baker.
+pub trusted ffi @fn load(device: Device, bytes: &[u8], status: &mut i32) -> Font
+    symbol: "hue_baked_font_load"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(bytes),
+              Write(status), Acquire(close)];
+
+pub trusted ffi fn draw(
+    batch: Batch, face: Font, bytes: &[u8], x: f32, y: f32, scale: f32, color: &Color
+) -> i32
+    symbol: "hue_baked_font_draw"
+    effects: [BorrowHandle(batch, close_batch), BorrowHandle(face, close), Read(bytes), Read(color)];
+
+pub trusted ffi fn draw_layout(
+    batch: Batch, face: Font, bytes: &[u8], x: f32, y: f32, scale: f32,
+    max_width: f32, align: u32, color: &Color
+) -> i32
+    symbol: "hue_baked_font_draw_layout"
+    effects: [BorrowHandle(batch, close_batch), BorrowHandle(face, close), Read(bytes), Read(color)];
+
+pub trusted ffi fn measure(face: Font, bytes: &[u8], scale: f32, out: &mut Metrics) -> i32
+    symbol: "hue_baked_font_measure"
+    effects: [BorrowHandle(face, close), Read(bytes), Write(out)];
+
+pub trusted ffi fn measure_layout(
+    face: Font, bytes: &[u8], scale: f32, max_width: f32, out: &mut Metrics
+) -> i32
+    symbol: "hue_baked_font_measure_layout"
+    effects: [BorrowHandle(face, close), Read(bytes), Write(out)];
+
+pub trusted ffi fn set_fallback(face: Font, fallback: Font) -> i32
+    symbol: "hue_baked_font_set_fallback"
+    effects: [BorrowHandle(face, close), BorrowHandle(fallback, close)];
+
+pub trusted ffi fn dispose(device: Device, face: Font) -> i32
+    symbol: "hue_baked_font_dispose"
+    effects: [Dealloc, BorrowHandle(device, shutdown), BorrowHandle(face, close)];
+
+pub trusted ffi fn close(face: Font)
+    symbol: "hue_baked_font_close"
+    effects: [Release(face)];

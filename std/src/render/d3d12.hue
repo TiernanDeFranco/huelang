@@ -1,0 +1,26 @@
+//! Windows D3D12 renderer factory.
+//!
+//! The provider is a native DLL selected by the project at link time. Shader
+//! bytecode still comes from Hue's compile-time shader artifacts. There is no
+//! runtime compiler or backend probe in this module.
+
+#[target(Windows)]
+use C "native/hue_d3d12.c";
+
+#[target(Windows)]
+use C "../window/native.c";
+
+use std::render::{Device, shutdown};
+use std::window::{Window, close};
+
+/// Open the D3D12 device for a live Win32 window.
+///
+/// The returned handle owns the device. Call `std::render::shutdown` before
+/// closing the window. `validation` enables the native debug layer when the
+/// installed runtime provides it.
+#[target(Windows)]
+pub trusted ffi @fn open(
+    window: Window, validation: u32, status: &mut i32
+) -> Device
+    symbol: "hue_render_d3d12_open"
+    effects: [Alloc, Dealloc, BorrowHandle(window, close), Write(status), Acquire(shutdown)];

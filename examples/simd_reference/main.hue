@@ -1,4 +1,4 @@
-// Scalar reference for the planned #simd[4] loop. The mixed data exercises
+// Scalar reference for the planned #[simd(4)] loop. The mixed data exercises
 // two full groups and a three-element tail when lowered to four lanes.
 fn evaluate(count: usize) -> i32
     req: [count <= 11]

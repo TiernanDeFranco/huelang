@@ -103,7 +103,7 @@ use std::ffi::CStr;
     let mut data: [u8; 2] = [0, 0];
     let count = File::read@(file, &mut data, &mut status);
     File::close(file);
-    #assert count <= data.len();
+    #[assert(count <= data.len())];
     let wrong = data[count];
 }
 "#,
@@ -284,7 +284,7 @@ trusted ffi fn test_pause() effects: [];
     }
     let mut out: [u8; 5] = [0, 0, 0, 0, 99];
     let got = poll_read(read, &mut out, &mut status);
-    #assert got <= out.len();
+    #[assert(got <= out.len())];
     let requested = request_cancel(read);
     close_read(read);
     if got != 4 || status != capacity_exceeded() || requested != 0 { return 5; }
@@ -460,7 +460,7 @@ use std::fs::ok;
     }
     let count = File::read@(file, &mut data, &mut status);
     File::close(file);
-    #assert count <= data.len();
+    #[assert(count <= data.len())];
     if count != 2 || status != end_of_file() || data[0] != 123 || data[1] != 123 { return 10; }
     0
 }
@@ -495,3 +495,392 @@ use std::fs::ok;
     directory@()
 }
 "#;
+
+const STREAM_IO_SOURCE:&str=r#"
+use std::fs::File;
+use std::fs;
+use std::ffi::CStr;
+@fn main()->i32 {
+    let mut status:i32=0;
+    let input=File::open@(CStr::literal("stream.bin"),fs::buffered(),&mut status);
+    if input.is_null(){return 1;}
+    let mut out:[u8;4]=[99,99,99,99];
+    let count=File::read_until@(input,10,out[0..0],&mut status);
+    if count!=0 || status!=fs::capacity_exceeded(){File::close(input);return 2;}
+    let count=File::read_until@(input,10,out[0..2],&mut status);
+    if count!=2 || status!=fs::ok() || out[0]!=65 || out[1]!=10 || out[2]!=99 || out[3]!=99{File::close(input);return 3;}
+    let count=File::read_until@(input,10,out[0..2],&mut status);
+    if count!=2 || status!=fs::capacity_exceeded() || out[0]!=66 || out[1]!=67{File::close(input);return 4;}
+    let count=File::read_until@(input,10,&mut out,&mut status);
+    if count!=2 || status!=fs::ok() || out[0]!=68 || out[1]!=10{File::close(input);return 5;}
+    let count=File::read_exact@(input,out[0..2],&mut status);
+    if count!=2 || status!=fs::ok() || out[0]!=0 || out[1]!=255{File::close(input);return 6;}
+    let count=File::read_exact@(input,&mut out,&mut status);
+    if count!=1 || status!=fs::end_of_file() || out[0]!=90 || out[1]!=255 || out[2]!=99{File::close(input);return 7;}
+    let count=File::read_exact@(input,out[0..0],&mut status);
+    if count!=0 || status!=fs::ok(){File::close(input);return 8;}
+    let count=File::write_all_bytes@(input,&out,&mut status);
+    if count!=0 || status!=fs::invalid_input(){File::close(input);return 9;}
+    if File::seek@(input,0,fs::from_start())!=fs::ok(){File::close(input);return 16;}
+    let count=File::read_until@(input,0,&mut out,&mut status);
+    if count!=4 || status!=fs::capacity_exceeded() || out[0]!=65 || out[1]!=10 || out[2]!=66 || out[3]!=67{File::close(input);return 17;}
+    let count=File::read_until@(input,0,&mut out,&mut status);
+    if count!=3 || status!=fs::ok() || out[0]!=68 || out[1]!=10 || out[2]!=0 || out[3]!=67{File::close(input);return 18;}
+    let count=File::read_until@(input,0,&mut out,&mut status);
+    if count!=2 || status!=fs::end_of_file() || out[0]!=255 || out[1]!=90 || out[2]!=0{File::close(input);return 19;}
+    File::close(input);
+    let output=File::create@(CStr::literal("output.bin"),fs::unbuffered(),&mut status);
+    if output.is_null(){return 10;}
+    let count=File::read_exact@(output,&mut out,&mut status);
+    if count!=0 || status!=fs::invalid_input(){File::close(output);return 11;}
+    let count=File::read_until@(output,10,&mut out,&mut status);
+    if count!=0 || status!=fs::invalid_input(){File::close(output);return 12;}
+    let data:[u8;4]=[1,2,0,255];
+    let count=File::write_all_bytes@(output,&data,&mut status);
+    if count!=4 || status!=fs::ok(){File::close(output);return 13;}
+    let count=File::write_all_bytes@(output,data[1..3],&mut status);
+    if count!=2 || status!=fs::ok(){File::close(output);return 14;}
+    if File::flush@(output)!=fs::ok(){File::close(output);return 15;}
+    File::close(output);0
+}
+"#;
+#[test]
+fn stream_io_bounds_and_handle_lifetimes_are_checked(){
+    let w=Workspace::new();let cli=Path::new(env!("CARGO_BIN_EXE_hue"));w.write("main.hue",STREAM_IO_SOURCE);
+    let (out,report)=w.cli(cli,&["verify","main.hue","--clean"]);assert!(out.status.success(),"{report:#}");
+    for body in ["let n=File::read_exact@(file,&mut data,&mut status);", "if file.is_null(){return;} File::close(file); let n=File::read_until@(file,10,&mut data,&mut status);"]{
+        w.write("main.hue",format!("use std::fs::File; use std::ffi::CStr; @fn main(){{let mut status:i32=0;let file=File::open@(CStr::literal(\"stream.bin\"),0,&mut status);let mut data:[u8;2]=[0,0];{body}}}"));let (out,report)=w.cli(cli,&["verify","main.hue","--clean"]);assert!(!out.status.success(),"{report:#}");assert!(report["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-F014"),"{report:#}");
+    }
+}
+#[test]
+#[ignore="requires packaged Windows Hue or Unix Clang and a host C compiler"]
+fn streaming_file_io_runs_on_both_native_backends(){
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();let w=Workspace::new();w.write("main.hue",STREAM_IO_SOURCE);w.write("stream.bin",[65,10,66,67,68,10,0,255,90]);
+    for backend in ["c","cranelift"] {for release in [false,true]{let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");let run=Command::new(w.0.join(name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");assert_eq!(fs::read(w.0.join("output.bin")).unwrap(),[1,2,0,255,2,0]);}}
+}
+
+const RENAME_SOURCE:&str=r#"
+use std::fs;
+use std::ffi::CStr;
+@fn main()->i32{
+    if fs::rename_no_replace@(CStr::literal("sourcé.bin"),CStr::literal("dest.bin"))!=fs::already_exists(){return 1;}
+    let mut out:[u8;4]=[0,0,0,0];
+    let a=fs::read_all@(CStr::literal("sourcé.bin"),&mut out);if a.status!=fs::ok()||a.bytes!=2||out[0]!=1||out[1]!=2{return 2;}
+    let b=fs::read_all@(CStr::literal("dest.bin"),&mut out);if b.status!=fs::ok()||b.bytes!=3||out[0]!=7||out[2]!=9{return 3;}
+    if fs::rename_no_replace@(CStr::literal("sourcé.bin"),CStr::literal("new.bin"))!=fs::ok(){return 4;}
+    let mut info=fs::FileMetadata{bytes:0,modified_seconds:0,kind:0};
+    if fs::path_metadata@(CStr::literal("sourcé.bin"),&mut info)!=fs::not_found(){return 5;}
+    if fs::rename_replace@(CStr::literal("new.bin"),CStr::literal("dest.bin"))!=fs::ok(){return 6;}
+    let b=fs::read_all@(CStr::literal("dest.bin"),&mut out);if b.status!=fs::ok()||b.bytes!=2||out[0]!=1||out[1]!=2{return 7;}
+    if fs::path_metadata@(CStr::literal("new.bin"),&mut info)!=fs::not_found(){return 8;}
+    if fs::rename_no_replace@(CStr::literal("old_dir"),CStr::literal("new_dir"))!=fs::ok(){return 9;}
+    if fs::path_metadata@(CStr::literal("new_dir"),&mut info)!=fs::ok(){return 10;}
+    if info.kind!=2{return 11;}
+    if fs::rename_replace@(CStr::literal(""),CStr::literal("dest.bin"))!=fs::invalid_input(){return 12;}
+    if fs::rename_no_replace@(CStr::literal("absent.bin"),CStr::literal("other.bin"))!=fs::not_found(){return 13;}
+    0
+}
+"#;
+#[test]
+fn native_rename_policy_declarations_verify(){let w=Workspace::new();w.write("main.hue",RENAME_SOURCE);let (out,report)=w.cli(Path::new(env!("CARGO_BIN_EXE_hue")),&["verify","main.hue","--clean"]);assert!(out.status.success(),"{report:#}");}
+#[test]
+#[ignore="requires packaged Windows Hue or Unix Clang and a host C compiler"]
+fn native_rename_policies_preserve_or_replace_named_paths(){
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
+    for backend in ["c","cranelift"]{for release in [false,true]{let w=Workspace::new();w.write("main.hue",RENAME_SOURCE);w.write("sourcé.bin",[1,2]);w.write("dest.bin",[7,8,9]);fs::create_dir(w.0.join("old_dir")).unwrap();w.write("old_dir/child.bin",[4,5]);let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");let run=Command::new(w.0.join(name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");assert_eq!(fs::read(w.0.join("dest.bin")).unwrap(),[1,2]);assert_eq!(fs::read(w.0.join("new_dir/child.bin")).unwrap(),[4,5]);assert!(!w.0.join("sourcé.bin").exists()&&!w.0.join("new.bin").exists()&&!w.0.join("old_dir").exists()&&!w.0.join("other.bin").exists());}}
+}
+
+const CREATE_NEW_SOURCE:&str=r#"
+use std::fs;
+use std::fs::File;
+use std::ffi::CStr;
+@fn main()->i32 {
+    let mut status:i32=0;
+    let file=File::create_new@(CStr::literal("existing.bin"),fs::buffered(),&mut status);
+    if !file.is_null(){File::close(file);return 1;}
+    if status!=fs::already_exists(){return 2;}
+    let file=File::create_new@(CStr::literal(""),fs::buffered(),&mut status);
+    if !file.is_null(){File::close(file);return 3;}
+    if status!=fs::invalid_input(){return 4;}
+    let file=File::create_new@(CStr::literal("invalid.bin"),2,&mut status);
+    if !file.is_null(){File::close(file);return 5;}
+    if status!=fs::invalid_input(){return 6;}
+    let file=File::create_new@(CStr::literal("new_é.bin"),fs::unbuffered(),&mut status);
+    if file.is_null(){return 7;}
+    let data:[u8;3]=[12,0,255];
+    let count=File::write_all_bytes@(file,&data,&mut status);
+    if count!=3||status!=fs::ok(){File::close(file);return 8;}
+    if File::flush@(file)!=fs::ok(){File::close(file);return 9;}
+    File::close(file);
+    let file=File::create_new@(CStr::literal("new_é.bin"),fs::buffered(),&mut status);
+    if !file.is_null(){File::close(file);return 10;}
+    if status!=fs::already_exists(){return 11;}
+    0
+}
+"#;
+#[test]
+fn exclusive_file_creation_declarations_verify(){
+    let w=Workspace::new();w.write("main.hue",CREATE_NEW_SOURCE);
+    let (out,report)=w.cli(Path::new(env!("CARGO_BIN_EXE_hue")),&["verify","main.hue","--clean"]);
+    assert!(out.status.success(),"{report:#}");
+}
+#[test]
+#[ignore="requires packaged Windows Hue or Unix Clang and a host C compiler"]
+fn exclusive_file_creation_never_truncates(){
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
+    for backend in ["c","cranelift"]{for release in [false,true]{
+        let w=Workspace::new();w.write("main.hue",CREATE_NEW_SOURCE);w.write("existing.bin",[1,2,3,4]);
+        let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}
+        let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");
+        let run=Command::new(w.0.join(&name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");
+        assert_eq!(fs::read(w.0.join("existing.bin")).unwrap(),[1,2,3,4]);
+        assert_eq!(fs::read(w.0.join("new_é.bin")).unwrap(),[12,0,255]);
+        assert!(!w.0.join("invalid.bin").exists());
+        w.write("main.hue",r#"
+use std::fs; use std::fs::File; use std::ffi::CStr;
+@fn main()->i32 {
+    let mut status:i32=0;
+    let file=File::create_new@(CStr::literal("race.bin"),fs::buffered(),&mut status);
+    if file.is_null(){if status==fs::already_exists(){return 1;}return 2;}
+    let data:[u8;2]=[42,99];
+    let n=File::write_all_bytes@(file,&data,&mut status);
+    if n!=2||status!=fs::ok(){File::close(file);return 3;}
+    if File::flush@(file)!=fs::ok(){File::close(file);return 4;}
+    File::close(file);0
+}
+"#);
+        let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");
+        let mut children:Vec<_>=(0..8).map(|_|Command::new(w.0.join(format!("{backend}-{release}.exe"))).current_dir(&w.0).spawn().unwrap()).collect();
+        let codes:Vec<_>=children.iter_mut().map(|child|child.wait().unwrap().code().unwrap()).collect();
+        assert_eq!(codes.iter().filter(|&&c|c==0).count(),1,"{codes:?}");
+        assert_eq!(codes.iter().filter(|&&c|c==1).count(),7,"{codes:?}");
+        assert_eq!(fs::read(w.0.join("race.bin")).unwrap(),[42,99]);
+    }}
+}
+
+const DYNAMIC_PATH_SOURCE:&str=r#"
+use std::fs; use std::fs::File;
+@fn main()->i32{
+    let path:string="dynamic name é.bin";
+    let data:[u8;4]=[42,0,255,3];
+    let saved=File::write_all_path@(path.bytes(),&data);
+    if saved.status!=fs::ok()||saved.bytes!=4{return 1;}
+    let mut out:[u8;5]=[99,99,99,99,99];
+    let read=File::read_all_path@(path.bytes(),&mut out);
+    if read.status!=fs::ok()||read.bytes!=4||out[0]!=42||out[1]!=0||out[2]!=255||out[4]!=99{return 2;}
+    let mut status:i32=0;
+    let file=File::create_new_path@(path.bytes(),fs::buffered(),&mut status);
+    if !file.is_null(){File::close(file);return 3;}
+    if status!=fs::already_exists(){return 4;}
+    let bad:[u8;5]=[97,46,0,98,99];
+    let rejected=File::write_all_path@(&bad,&data);
+    if rejected.status!=fs::invalid_input()||rejected.bytes!=0{return 5;}
+    let rejected=File::read_all_path@(bad[0..0],&mut out);
+    if rejected.status!=fs::invalid_input()||rejected.bytes!=0{return 6;}
+    let missing:string="missing path.bin";
+    let rejected=File::read_all_path@(missing.bytes(),&mut out);
+    if rejected.status!=fs::not_found()||rejected.bytes!=0{return 7;}
+    let new_path:string="exclusive dynamic.bin";
+    let file=File::create_new_path@(new_path.bytes(),fs::buffered(),&mut status);
+    if file.is_null(){return 8;}
+    let count=File::write_all_bytes@(file,&data,&mut status);
+    if count!=4||status!=fs::ok(){File::close(file);return 9;}
+    if File::flush@(file)!=fs::ok(){File::close(file);return 10;}
+    File::close(file);
+    0
+}
+"#;
+#[test]
+fn dynamic_paths_and_json_cli_verify(){
+    let w=Workspace::new();w.write("main.hue",DYNAMIC_PATH_SOURCE);
+    let cli=Path::new(env!("CARGO_BIN_EXE_hue"));
+    let (out,report)=w.cli(cli,&["verify","main.hue","--clean"]);assert!(out.status.success(),"{}",report["diagnostics"]);
+    let source=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/json_validate_cli/main.hue");
+    let (out,report)=w.cli(cli,&["verify",source.to_str().unwrap(),"--deny-unchecked","--clean"]);assert!(out.status.success(),"{}",report["diagnostics"]);
+}
+#[test]
+#[ignore="requires packaged Hue native tools"]
+fn dynamic_paths_and_json_cli_run_on_both_backends(){
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
+    let source=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/json_validate_cli/main.hue");
+    for backend in ["c","cranelift"]{for release in [false,true]{
+        let w=Workspace::new();w.write("main.hue",DYNAMIC_PATH_SOURCE);
+        let mut args=vec!["build","main.hue","--backend",backend,"--out","dynamic.exe","--clean"];if release{args.push("--release");}
+        let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{}",report["diagnostics"]);
+        assert_eq!(Command::new(w.0.join("dynamic.exe")).current_dir(&w.0).status().unwrap().code(),Some(0));
+        assert_eq!(fs::read(w.0.join("dynamic name é.bin")).unwrap(),[42,0,255,3]);assert!(!w.0.join("a.").exists());assert_eq!(fs::read(w.0.join("exclusive dynamic.bin")).unwrap(),[42,0,255,3]);
+        let mut args=vec!["build",source.to_str().unwrap(),"--backend",backend,"--out","validate.exe","--clean"];if release{args.push("--release");}
+        let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{}",report["diagnostics"]);
+        w.write("valid é path.json",br#"{"a":[1,true,null],"b":"ok"}"#);
+        w.write("invalid.json",b"[1,]");w.write("invalid-utf8.json",[0xff]);
+        w.write("oversized.json",vec![b' ';4097]);w.write("depth.json",format!("{}0{}","[".repeat(65),"]".repeat(65)));
+        w.write("boundary.json",format!("{}0"," ".repeat(4095)));
+        let exe=w.0.join("validate.exe");
+        for (path,expected) in [("valid é path.json",0),("boundary.json",0),("missing.json",3),("oversized.json",4),("invalid-utf8.json",5),("invalid.json",6),("depth.json",7)]{
+            let run=Command::new(&exe).current_dir(&w.0).arg(path).output().unwrap();
+            assert_eq!(run.status.code(),Some(expected),"{backend} {release} {path}");
+            if expected==0{assert_eq!(run.stdout,b"valid JSON\n");assert!(run.stderr.is_empty());}
+            else{
+                assert!(run.stdout.is_empty());assert!(!run.stderr.is_empty());
+                if expected==6{assert_eq!(run.stderr,b"invalid JSON at byte 3\n");}
+                if expected==7{assert_eq!(run.stderr,b"JSON nesting exceeds limit at byte 64\n");}
+            }
+        }
+        assert_eq!(Command::new(&exe).current_dir(&w.0).status().unwrap().code(),Some(2));
+    }}
+}
+
+const DYNAMIC_PATH_OPERATIONS:&str=r#"
+use std::fs;
+use std::fs::Directory;
+@fn main()->i32{
+    let dir:[u8;4]=[100,45,195,169];
+    let src:[u8;6]=[100,45,195,169,47,97];
+    let dst:[u8;6]=[100,45,195,169,47,98];
+    let bad:[u8;7]=[100,45,195,169,47,98,0];
+    let empty:[u8;0]=[];
+    if fs::create_directory_path@(&dir)!=fs::ok(){return 1;}
+    if fs::create_directory_path@(&dir)!=fs::already_exists(){return 2;}
+    let a:[u8;2]=[4,5];let b:[u8;1]=[9];
+    let w=fs::write_all_path@(&src,&a);if w.status!=fs::ok()||w.bytes!=2{return 3;}
+    let w=fs::write_all_path@(&dst,&b);if w.status!=fs::ok()||w.bytes!=1{return 4;}
+    if fs::rename_no_replace_path@(&src,&dst)!=fs::already_exists(){return 5;}
+    if fs::rename_replace_path@(&src,&bad)!=fs::invalid_input(){return 6;}
+    let mut meta=fs::FileMetadata{bytes:0,modified_seconds:0,kind:0};
+    if fs::path_metadata_bytes@(&src,&mut meta)!=fs::ok()||meta.bytes!=2||meta.kind!=1{return 7;}
+    if fs::path_metadata_bytes@(&dst,&mut meta)!=fs::ok()||meta.bytes!=1{return 8;}
+    if fs::path_metadata_bytes@(&bad,&mut meta)!=fs::invalid_input()||meta.kind!=0||meta.bytes!=0{return 9;}
+    if fs::remove_empty_directory_path@(&dir)!=fs::directory_not_empty(){return 10;}
+    let mut status:i32=0;let d=Directory::open_path@(&dir,&mut status);
+    if d.is_null(){return 11;}
+    let mut name:[u8;4]=[0,0,0,0];let n=Directory::next@(d,&mut name,&mut status);
+    if n!=1||status!=fs::ok(){Directory::close(d);return 12;}
+    Directory::close(d);
+    let d=Directory::open_path@(&empty,&mut status);if !d.is_null(){Directory::close(d);return 13;}
+    if status!=fs::invalid_input(){return 14;}
+    if fs::rename_replace_path@(&src,&dst)!=fs::ok(){return 15;}
+    if fs::path_metadata_bytes@(&src,&mut meta)!=fs::not_found(){return 16;}
+    let mut out:[u8;4]=[0,0,0,0];
+    let r=fs::read_all_path@(&dst,&mut out);if r.status!=fs::ok()||r.bytes!=2||out[0]!=4||out[1]!=5{return 17;}
+    if fs::remove_file_path@(&bad)!=fs::invalid_input(){return 18;}
+    if fs::remove_file_path@(&dst)!=fs::ok(){return 19;}
+    if fs::remove_empty_directory_path@(&dir)!=fs::ok(){return 20;}
+    if fs::remove_file_path@(&dst)!=fs::not_found(){return 21;}
+    0
+}
+"#;
+#[test]
+fn dynamic_path_operations_verify(){
+    let w=Workspace::new();w.write("main.hue",DYNAMIC_PATH_OPERATIONS);
+    let (out,report)=w.cli(Path::new(env!("CARGO_BIN_EXE_hue")),&["verify","main.hue","--clean","--deny-unchecked"]);
+    assert!(out.status.success(),"{report:#}");
+    assert_eq!(report["assumes_local_trust"],false);
+}
+#[test]
+#[ignore="requires packaged Hue native tools"]
+fn dynamic_path_operations_run_native(){
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let cli=fs::canonicalize(cli).unwrap();
+    for backend in ["c","cranelift"]{for release in [false,true]{
+        let w=Workspace::new();w.write("main.hue",DYNAMIC_PATH_OPERATIONS);
+        let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",&name,"--clean"];if release{args.push("--release");}
+        let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");
+        let run=Command::new(w.0.join(&name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");assert!(!w.0.join("d-é").exists());
+    }}
+}
+const BUFFERED_FILE_SOURCE:&str=include_str!("../examples/buffered_file/main.hue");
+#[test]
+fn buffered_file_macro_preserves_handle_lifetime(){
+    let w=Workspace::new();let cli=Path::new(env!("CARGO_BIN_EXE_hue"));
+    w.write("main.hue",BUFFERED_FILE_SOURCE);
+    let (out,r)=w.cli(cli,&["verify","main.hue","--clean","--deny-unchecked"]);assert!(out.status.success(),"{r:#}");assert_eq!(r["assumes_local_trust"],false);
+    let prefix=r#"use std::io::buffer::empty;use std::io::buffered_file::refill;use std::fs::File;use std::ffi::CStr;@fn main(){let mut status:i32=0;let f=File::open@(CStr::literal("input.bin"),0,&mut status);let mut data:[u8;2]=[0,0];let mut c=empty(2);"#;
+    for (suffix,code) in [
+        ("let read=#refill[f,c,data];","HUE-F014"),
+        ("if f.is_null(){return;} File::close(f);let read=#refill[f,c,data];","HUE-F014"),
+        ("if f.is_null(){return;}let read=#refill[f,c,data];","HUE-F015"),
+    ]{
+        w.write("main.hue",format!("{prefix}{suffix}}}"));
+        let(out,r)=w.cli(cli,&["verify","main.hue","--clean","--deny-unchecked"]);
+        assert!(!out.status.success(),"{r:#}");
+        assert!(r["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]==code),"{r:#}");
+    }
+}
+#[test]
+#[ignore="requires packaged Hue native tools"]
+fn buffered_file_macro_native_partial_eof_and_wrong_mode(){
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
+    for backend in ["c","cranelift"]{for release in [false,true]{for buffered in [false,true]{
+        let w=Workspace::new();
+        let source=if buffered{BUFFERED_FILE_SOURCE.to_owned()}else{BUFFERED_FILE_SOURCE.replace("fs::buffered()","fs::unbuffered()")};
+        w.write("main.hue",source);
+        let input=[65,0,10,13,255,2,3,4,5,6,7];
+        w.write("input.bin",input);
+        let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",&name,"--clean"];if release{args.push("--release");}
+        let (out,r)=w.cli(&cli,&args);assert!(out.status.success(),"{r:#}");
+        let run=Command::new(w.0.join(&name)).current_dir(&w.0).output().unwrap();
+        assert_eq!(run.status.code(),Some(0),"{backend} {release} {buffered}: {run:?}");
+        assert_eq!(fs::read(w.0.join("output.bin")).unwrap(),input[3..]);
+        assert_eq!(fs::read(w.0.join("input.bin")).unwrap(),input);
+    }}}
+}
+
+const BORROWED_FILE_WRAPPERS:&str=r#"
+use std::fs;
+use std::fs::File;
+use std::ffi::CStr;
+
+@fn nested_read(file:^mut (), out:&mut [u8])->fs::Transfer
+    ens:[result.bytes<=out.len()]
+    effects:[Alloc,BorrowHandle(file,fs::hue_fs_close),Write(out)]
+{
+    fs::read_into@(file,out)
+}
+
+@fn main()->i32{
+    let mut status:i32=0;
+    let file=File::open@(CStr::literal("stream.bin"),0,&mut status);
+    if file.is_null(){return 1;}
+    let mut data:[u8;4]=[99,99,99,99];
+    let first=nested_read@(file,data[0..2]);
+    #[assert(first.bytes<=2)];
+    if first.bytes!=2||first.status!=fs::ok()||data[0]!=1||data[1]!=0{File::close(file);return 2;}
+    let second=fs::read_into@(file,data[2..4]);
+    #[assert(second.bytes<=2)];
+    if second.bytes!=1||data[2]!=255||data[3]!=99{File::close(file);return 3;}
+    let again=fs::read_into@(file,&mut data);
+    if again.bytes!=0{File::close(file);return 4;}
+    File::close(file);
+    let output=File::create@(CStr::literal("output.bin"),0,&mut status);
+    if output.is_null(){return 5;}
+    let wrote=fs::write_from@(output,data[0..3]);
+    #[assert(wrote.bytes<=3)];
+    if wrote.bytes!=3||wrote.status!=fs::ok(){File::close(output);return 6;}
+    File::close(output);
+    0
+}
+"#;
+#[test]
+fn borrowed_file_wrappers_preserve_transfer_bounds(){
+    let w=Workspace::new();w.write("main.hue",BORROWED_FILE_WRAPPERS);
+    let cli=Path::new(env!("CARGO_BIN_EXE_hue"));
+    let (out,report)=w.cli(cli,&["verify","main.hue","--clean"]);
+    assert!(out.status.success(),"{report:#}");
+    let bad=BORROWED_FILE_WRAPPERS.replace("Write(out)]","Read(out)]");
+    w.write("main.hue",bad);
+    let (out,report)=w.cli(cli,&["verify","main.hue","--clean"]);
+    assert!(!out.status.success(),"{report:#}");
+    assert!(report["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-M097"),"{report:#}");
+}
+#[test]
+#[ignore="requires packaged Windows Hue or Unix Clang and a host C compiler"]
+fn borrowed_file_wrappers_native_preserve_handle_and_transfer(){
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
+    let w=Workspace::new();w.write("main.hue",BORROWED_FILE_WRAPPERS);w.write("stream.bin",[1,0,255]);
+    for backend in ["c","cranelift"]{for release in [false,true]{
+        let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}
+        let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");
+        let run=Command::new(w.0.join(name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");
+        assert_eq!(fs::read(w.0.join("output.bin")).unwrap(),[1,0,255]);
+    }}
+}

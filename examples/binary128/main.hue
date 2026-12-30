@@ -1,0 +1,15 @@
+use std::num::quad::F128;
+fn main()->i32 {
+    #[assert(size_of::<F128>()==16)];
+    let one=F128::from_f64(1.0);if one.hi!=4611404543450677248||one.lo!=0{return 1;}
+    let next=F128::from_words(one.hi,1);
+    if next.equal(one)||!one.less(next){return 2;}
+    let epsilon=next.sub(one);if epsilon.is_nan()||epsilon.equal(F128::from_f64(0.0)){return 3;}
+    let same=next.mul(one);if same.lo!=1||same.hi!=one.hi{return 4;}
+    let half=one.div(F128::from_f64(2.0));if half.to_f64()!=0.5{return 5;}
+    let sum=next.add(one);if sum.lo!=0||sum.to_f64()!=2.0{return 6;}
+    let minimum=F128::from_words(0,1);let doubled=minimum.add(minimum);if doubled.lo!=2||doubled.hi!=0{return 7;}
+    let inf=one.div(F128::from_f64(0.0));if inf.is_finite()||inf.is_nan(){return 8;}
+    let nan=inf.sub(inf);if !nan.is_nan()||nan.equal(nan){return 9;}
+    0
+}

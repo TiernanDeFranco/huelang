@@ -1,0 +1,60 @@
+//! Explicit hosted child-process ownership, without shell interpretation.
+//! Argument bytes are NUL-separated UTF-8 on Windows and native bytes on POSIX.
+//! The executable path is supplied explicitly; no PATH or command-shell lookup.
+use C "process/native.c";
+use std::ffi::CStr;
+
+pub type Child = ^mut ();
+
+#[abi(C)]
+pub struct ExitStatus {
+    pub kind: u32,
+    pub code: u32,
+}
+
+pub fn ok() -> i32 { 0 }
+pub fn running() -> i32 { 1 }
+pub fn invalid_input() -> i32 { 2 }
+pub fn out_of_memory() -> i32 { 3 }
+pub fn not_found() -> i32 { 4 }
+pub fn permission_denied() -> i32 { 5 }
+pub fn host_failure() -> i32 { 6 }
+pub fn exited() -> u32 { 0 }
+pub fn signaled() -> u32 { 1 }
+
+/// Start the explicit executable with a packed argument list. Every argument
+/// must end in NUL. An empty slice is no arguments; a lone NUL is one empty
+/// argument. The program receives executable as argv[0].
+/// An independently acquired handle represents a spawned child. No shell,
+/// redirection, PATH lookup, or escaping by the user is needed.
+pub trusted ffi @fn spawn(executable: &CStr, arguments: &[u8], status: &mut i32) -> Child
+    symbol: "hue_process_spawn"
+    effects: [Read(executable), Read(arguments), Write(status), Acquire(close)];
+
+/// Query an owned child without blocking; returns running, ok with a
+/// preserved exit status, or an explicit host failure.
+pub trusted ffi fn poll(child: Child, result: &mut ExitStatus) -> i32
+    symbol: "hue_process_poll"
+    effects: [BorrowHandle(child, close), Write(result)];
+
+/// Wait until the child exits. Repeat waits return the stored status.
+pub trusted ffi fn wait(child: Child, result: &mut ExitStatus) -> i32
+    symbol: "hue_process_wait"
+    effects: [BorrowHandle(child, close), Write(result)];
+
+/// Releases the child resource, waiting for its exit if still running to
+/// prevent an unreaped POSIX child. Does not terminate the program.
+pub trusted ffi fn close(child: Child)
+    symbol: "hue_process_close"
+    effects: [Release(child)];
+
+pub fn output_limit() -> i32 { 7 }
+
+/// Run an explicit executable to completion, merging stdout and stderr into
+/// caller storage. Child stdin observes EOF. Drain excess output before
+/// waiting; output_limit reports a truncated prefix, not a child failure.
+/// This blocking call does not impose a timeout or terminate descendants.
+pub trusted ffi @fn capture(executable: &CStr, arguments: &[u8], output: &mut [u8], exit: &mut ExitStatus, status: &mut i32) -> usize
+    symbol: "hue_process_capture"
+    ens: [result <= output.len()]
+    effects: [Read(executable), Read(arguments), Write(output), Write(exit), Write(status)];

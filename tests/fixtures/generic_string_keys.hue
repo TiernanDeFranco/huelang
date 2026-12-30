@@ -1,0 +1,26 @@
+use std::string::inline::InlineString;
+use std::collections::{Map,MapChange,MapRemoved,FixedSet,Set,SetChange,SetRemoved};
+type Name=InlineString<16>;
+@fn main()->i32{
+ let a=InlineString<16>::from("alpha");
+ let b=InlineString<16>::from("βeta");
+ let c=InlineString<16>::from("alpha");
+ let e=InlineString<16>::from("");
+ if a==None||b==None||c==None||e==None{return 1;}
+ let av=a.inner();let bv=b.inner();let cv=c.inner();let ev=e.inner();
+ let mut f=FixedSet::<Name;8>::new(ev);
+ if !f.insert(av)||!f.insert(bv)||!f.insert(cv)||!f.insert(ev)||f.len()!=3||!f.contains(cv){return 2;}
+ let mut map=Map::<Name,u64>::new();
+ let MapChange{map:n,ok}=map.try_insert@(av,1);if !ok{return 3;}map=n;
+ let MapChange{map:n,ok}=map.try_insert@(bv,2);if !ok{return 4;}map=n;
+ let MapChange{map:n,ok}=map.try_insert@(cv,3);if !ok{return 5;}map=n;
+ let r=map.get(cv);if r==None||r.inner()!=3||map.len()!=2{return 6;}
+ let MapRemoved{map:n,previous}=map.remove(av);if previous==None||previous.inner()!=3||n.get(cv)!=None||n.len()!=1{return 10;}map=n;
+ if map.get(bv)==None{return 11;}
+ let mut set=Set::<Name>::new();
+ let SetChange{set:s,ok}=set.try_insert@(av);if !ok{return 7;}set=s;
+ let SetChange{set:s,ok}=set.try_insert@(cv);if !ok{return 8;}set=s;
+ if set.len()!=1||!set.contains(cv)||set.contains(bv){return 9;}
+ let SetRemoved{set:s,removed}=set.remove(cv);if !removed||!s.is_empty(){return 12;}
+ 0
+}

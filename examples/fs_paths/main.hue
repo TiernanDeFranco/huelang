@@ -1,0 +1,26 @@
+use std::ffi::CStr;
+use std::fs::{path_metadata,create_directory,remove_empty_directory,remove_file,write_all,FileMetadata,ok,already_exists,directory_not_empty,not_found};
+@fn main()->i32{
+    let dir=CStr::literal("hue-path-☃");
+    let file=CStr::literal("hue-path-☃/fixture.bin");
+    if create_directory@(dir)!=ok(){return 1;}
+    if create_directory@(dir)!=already_exists(){return 2;}
+    let mut meta=FileMetadata{bytes:0,modified_seconds:0,kind:0};
+    if path_metadata@(dir,&mut meta)!=ok(){return 3;}
+    if meta.kind!=2{return 4;}
+    let data:[u8;3]=[1,2,3];
+    let result=write_all@(file,&data);
+    if result.status!=ok() || result.bytes!=3{return 5;}
+    if path_metadata@(file,&mut meta)!=ok(){return 6;}
+    if meta.kind!=1 || meta.bytes!=3{return 7;}
+    if remove_file@(dir)==ok(){return 15;}
+    if remove_empty_directory@(file)==ok(){return 16;}
+    if remove_empty_directory@(dir)!=directory_not_empty(){return 8;}
+    if path_metadata@(file,&mut meta)!=ok(){return 9;}
+    if remove_file@(file)!=ok(){return 10;}
+    if path_metadata@(file,&mut meta)!=not_found(){return 11;}
+    if remove_file@(file)!=not_found(){return 12;}
+    if remove_empty_directory@(dir)!=ok(){return 13;}
+    if path_metadata@(dir,&mut meta)!=not_found(){return 14;}
+    0
+}

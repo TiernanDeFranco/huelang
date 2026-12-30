@@ -3,6 +3,12 @@ use crate::ir::{Expr, ExprKind as E, Signature, Type};
 // This domain has one common memory shape: pure values with no provenance
 // or destruction obligation. Each generic body is verified for that domain.
 pub(crate) fn supported_argument(ty: &Type) -> bool {
+    // A scheduled frame is affine even when every field is a plain scalar.
+    // Preserve nominal Copy restrictions before checking the payload shape.
+    ty.is_copy() && supported_payload(ty)
+}
+
+fn supported_payload(ty: &Type) -> bool {
     match ty {
         Type::Int(_)
         | Type::CFloat(_)
@@ -10,11 +16,15 @@ pub(crate) fn supported_argument(ty: &Type) -> bool {
         | Type::Char
         | Type::Unit
         | Type::TypeParam(_) => true,
-        Type::Option(inner) | Type::Inline(inner, _) => supported_argument(inner),
+        Type::Option(inner) | Type::Inline(inner, _) => supported_payload(inner),
+        // Only numeric lanes are plain Copy payloads. In particular, SIMD
+        // raw pointers must not escape the provenance-aware generic domain.
+        Type::Simd(inner, _) | Type::SimdMask(inner, _) =>
+            matches!(inner.as_ref(), Type::Int(_) | Type::CFloat(_)),
         Type::Record(record) => record
             .fields
             .iter()
-            .all(|field| supported_argument(&field.ty)),
+            .all(|field| supported_payload(&field.ty)),
         _ => false,
     }
 }
@@ -64,16 +74,18 @@ fn infer_type(pattern: &Type, actual: &Type, types: &mut [Option<Type>]) -> bool
         {
             infer_type(a, b, types)
         }
-        (Type::Inline(a, al), Type::Inline(b, bl)) if al == bl => infer_type(a, b, types),
+        (Type::Inline(a, al), Type::Inline(b, bl))
+        | (Type::Simd(a, al), Type::Simd(b, bl))
+        | (Type::SimdMask(a, al), Type::SimdMask(b, bl)) if al == bl => infer_type(a, b, types),
         (Type::Record(a), Type::Record(b))
             if a.module == b.module
                 && a.name == b.name
-                && !a.enum_args.is_empty()
-                && a.enum_args.len() == b.enum_args.len() =>
+                && !a.type_args.is_empty()
+                && a.type_args.len() == b.type_args.len() =>
         {
-            a.enum_args
+            a.type_args
                 .iter()
-                .zip(&b.enum_args)
+                .zip(&b.type_args)
                 .all(|(expected, actual)| infer_type(expected, actual, types))
         }
         (Type::Record(a), Type::Record(b))
@@ -112,9 +124,9 @@ pub(crate) fn substitute(ty: &Type, argument: &impl Fn(usize) -> Option<Type>) -
     let inner = |ty: &Type| substitute(ty, argument).map(Box::new);
     Some(match ty {
         Type::TypeParam(index) => argument(*index)?,
-        Type::Record(record) if record.tuple || !record.enum_args.is_empty() => {
+        Type::Record(record) if record.tuple || !record.type_args.is_empty() => {
             let args = record
-                .enum_args
+                .type_args
                 .iter()
                 .map(|ty| substitute(ty, argument))
                 .collect::<Option<Vec<_>>>()?;
@@ -128,9 +140,11 @@ pub(crate) fn substitute(ty: &Type, argument: &impl Fn(usize) -> Option<Type>) -
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
-            Type::Record(std::sync::Arc::new(record.instantiate_enum(args, fields)))
+            Type::Record(std::sync::Arc::new(record.instantiate_record(args, fields)))
         }
         Type::Inline(ty, size) => Type::Inline(inner(ty)?, *size),
+        Type::Simd(ty,size) => Type::Simd(inner(ty)?,*size),
+        Type::SimdMask(ty,size) => Type::SimdMask(inner(ty)?,*size),
         Type::SlotMap(ty, size) => Type::SlotMap(inner(ty)?, *size),
         Type::Shared(ty, mode) => Type::Shared(inner(ty)?, *mode),
         Type::Watch(ty, mode) => Type::Watch(inner(ty)?, *mode),
@@ -223,21 +237,35 @@ fn substitute_expression(expr: &mut Expr, substitute: &impl Fn(&Type) -> Type) {
             }
             substitute_expression(condition, substitute);
         }
-        E::Slots(_, args) | E::HashMap(_, args) | E::MemoryPredicate(_, args) => {
+        E::Slots(_, args)
+        | E::Simd(_, args)
+        | E::HashMap(_, args)
+        | E::MemoryPredicate(_, args) => {
             for arg in args {
                 substitute_expression(arg, substitute);
             }
         }
         // Contract lowering permits these leaves. Calls and other effects do
         // not occur in stored predicates, even after requirement inference.
-        E::Int(_)
-        | E::Bool(_)
-        | E::Char(_)
-        | E::Local(_)
-        | E::Old { .. }
-        | E::None
-        | E::Unit
-        | E::Error => {}
+        E::Int(_) | E::Bool(_) | E::Char(_) | E::Local(_) | E::None | E::Unit | E::Error => {}
+        E::Old { element, .. } => {
+            if let Some(element) = element {
+                substitute_expression(element, substitute);
+            }
+        }
         _ => unreachable!("unsupported expression in a lowered contract"),
+    }
+}
+#[cfg(test)]
+mod numeric_vector_generics {
+    use super::*;
+    #[test]
+    fn only_numeric_vectors_enter_plain_copy_generic_domain() {
+        let numeric=Type::Simd(Box::new(Type::I32),4);
+        let mask=Type::SimdMask(Box::new(Type::I32),4);
+        let pointer=Type::Simd(Box::new(Type::RawPtr{mutable:true,inner:Box::new(Type::I32)}),4);
+        assert!(supported_argument(&numeric)&&supported_argument(&mask));
+        assert!(!supported_argument(&pointer));
+        assert!(!supported_argument(&Type::Inline(Box::new(pointer),2)));
     }
 }

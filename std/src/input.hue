@@ -1,0 +1,2 @@
+//! Device input independent of rendering and of a particular window.
+//! Gamepads are polled explicitly; keyboard/mouse remain scoped to std::window.

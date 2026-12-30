@@ -1,0 +1,43 @@
+use std::simd::Simd;
+use std::simd::Mask;
+
+struct VecPair { first: Simd<f32; 8>, second: Simd<f32; 8> }
+
+fn mix(a: Simd<f32; 8>, b: Simd<f32; 8>) -> Simd<f32; 8> {
+    a * b + b
+}
+
+fn alter(input: &mut Simd<f32; 8>) -> Simd<f32; 8> {
+    let replacement: Simd<f32; 8> = Simd::splat(100.0);
+    *input = replacement;
+    let addend: Simd<f32; 8> = Simd::splat(2.0);
+    addend
+}
+
+fn main() -> i32 {
+    #[assert(size_of::<Simd<f32; 8>>() == 32)];
+    #[assert(size_of::<Simd<f32; 16>>() == 64)];
+    #[assert(align_of::<Simd<f32; 16>>() == 16)];
+    #[assert(size_of::<Mask<i64; 8>>() == 64)];
+    let a: Simd<f32; 8> = Simd::from_array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    let b: Simd<f32; 8> = Simd::splat(2.0);
+    let pair = VecPair { first: a, second: mix(a, b) };
+    let mixed = Simd::to_array(pair.second);
+    if mixed[0] != 4.0 || mixed[3] != 10.0 || mixed[4] != 12.0 || mixed[7] != 18.0 { return 1; }
+    let mut snapshot = pair.first;
+    let result = Simd::to_array(snapshot + alter(&mut snapshot));
+    let replaced = Simd::to_array(snapshot);
+    if result[0] != 3.0 || result[7] != 10.0 || replaced[0] != 100.0 || replaced[7] != 100.0 { return 2; }
+    let big: Simd<f32; 16> = Simd::from_array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                                              1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0]);
+    let one: Simd<f32; 16> = Simd::splat(1.0);
+    let last = Simd::gt(big, one);
+    if !Mask::any(last) || Mask::all(last) { return 3; }
+    let selection = Simd::to_array(Mask::select(last, big, one));
+    if selection[0] != 1.0 || selection[7] != 1.0 || selection[15] != 2.0 { return 4; }
+    let x: Simd<i32; 8> = Simd::from_array([2147483647, 0, 1, 2, 3, 4, -1, -2147483648]);
+    let y: Simd<i32; 8> = Simd::splat(1);
+    let z = Simd::to_array(Simd::wrapping_add(x, y));
+    if z[0] != -2147483648 || z[3] != 3 || z[4] != 4 || z[7] != -2147483647 { return 5; }
+    0
+}

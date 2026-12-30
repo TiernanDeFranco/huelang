@@ -1,0 +1,65 @@
+//! Caller-backed buffering for IPv4/IPv6 TCP streams only. Datagram boundaries
+//! need a different abstraction. Keep native handle verification in the caller.
+use std::net;
+use std::io::buffer;
+pub struct TcpTransfer{pub bytes:usize,pub status:i32,pub buffer_ok:bool}
+
+/// One bounded native receive; the cursor moves by the actual count only.
+pub macro refill {
+    ($socket:ident,$cursor:ident,$backing:ident) => { {
+        let range=$cursor.writable($backing.len());
+        if !range.ok {
+            std::net::buffered::TcpTransfer{bytes:0,status:std::net::ok(),buffer_ok:false}
+        } else {
+            let mut status=std::net::ok();
+            let count=std::net::tcp_read($socket,$backing[range.start..range.end],&mut status);
+            let accepted=$cursor.commit(count);
+            std::net::buffered::TcpTransfer{bytes:count,status:status,buffer_ok:accepted}
+        }
+    } }
+}
+
+/// One bounded native send; the cursor moves by the actual count only.
+pub macro send {
+    ($socket:ident,$cursor:ident,$backing:ident) => { {
+        let range=$cursor.readable($backing.len());
+        if !range.ok {
+            std::net::buffered::TcpTransfer{bytes:0,status:std::net::ok(),buffer_ok:false}
+        } else {
+            let mut status=std::net::ok();
+            let count=std::net::tcp_write($socket,$backing[range.start..range.end],&mut status);
+            let accepted=$cursor.consume(count);
+            std::net::buffered::TcpTransfer{bytes:count,status:status,buffer_ok:accepted}
+        }
+    } }
+}
+
+/// One bounded native receive; the cursor moves by the actual count only.
+pub macro refill6 {
+    ($socket:ident,$cursor:ident,$backing:ident) => { {
+        let range=$cursor.writable($backing.len());
+        if !range.ok {
+            std::net::buffered::TcpTransfer{bytes:0,status:std::net::ok(),buffer_ok:false}
+        } else {
+            let mut status=std::net::ok();
+            let count=std::net::tcp6_read($socket,$backing[range.start..range.end],&mut status);
+            let accepted=$cursor.commit(count);
+            std::net::buffered::TcpTransfer{bytes:count,status:status,buffer_ok:accepted}
+        }
+    } }
+}
+
+/// One bounded native send; the cursor moves by the actual count only.
+pub macro send6 {
+    ($socket:ident,$cursor:ident,$backing:ident) => { {
+        let range=$cursor.readable($backing.len());
+        if !range.ok {
+            std::net::buffered::TcpTransfer{bytes:0,status:std::net::ok(),buffer_ok:false}
+        } else {
+            let mut status=std::net::ok();
+            let count=std::net::tcp6_write($socket,$backing[range.start..range.end],&mut status);
+            let accepted=$cursor.consume(count);
+            std::net::buffered::TcpTransfer{bytes:count,status:status,buffer_ok:accepted}
+        }
+    } }
+}

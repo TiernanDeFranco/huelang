@@ -25,7 +25,7 @@ impl Drop for Fixture {
 fn capacity_errors_can_be_handled_without_allocation_or_unchecked_extraction() {
     let checked = Fixture::check(
         r#"
-        [#target: { freestanding }]
+        #[target(freestanding)]
         use std::result::WriteResult;
         use std::result::buffer_too_small;
         use std::result::buffer_error;

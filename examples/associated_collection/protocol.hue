@@ -1,0 +1,4 @@
+pub trait Collection {
+    type Item;
+    pub fn read(&self, index: u32) -> Option<Item> req: [index < 2];
+}

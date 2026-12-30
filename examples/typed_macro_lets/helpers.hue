@@ -1,0 +1,12 @@
+pub macro typed {
+    ($t:type,$x:expr) => {{
+        let result:$t=$x;
+        let mut bytes:[u8]=data_stack(4);
+        bytes.push(1);
+        let i:usize=bytes.len();
+        let output:Option<$t> = if i==1 {Option::Some(result)} else {None};
+        output
+    }}
+}
+
+pub macro filled { ($n:expr,$value:expr) => { try_filled_array@($n,$value) } }

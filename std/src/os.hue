@@ -1,1 +1,44 @@
-// Reserved for hosted capabilities. No OS service bodies are exposed yet.
+//! Hosted clocks and thread sleep. Monotonic timestamps have an arbitrary
+//! origin; wall-clock timestamps can change when the system clock is adjusted.
+use C "os/native.c";
+
+trusted ffi fn hue_os_monotonic_nanos(out: &mut u64) -> u8
+    effects: [Write(out)];
+trusted ffi fn hue_os_nanos_as_f64(nanos: u64) -> f64
+    effects: [];
+
+/// Read monotonic time in nanoseconds, or None if the host cannot supply it.
+/// Conversion does not allocate and reports overflow instead of wrapping.
+pub fn monotonic_nanos() -> Option<u64> {
+    let mut value: u64 = 0;
+    if hue_os_monotonic_nanos(&mut value) == 0 { return None; }
+    Option::Some(value)
+}
+
+/// Return the elapsed seconds between monotonic nanosecond samples.
+/// Equal or reversed samples yield zero. Subtracting first preserves short
+/// intervals even when both samples have large absolute values.
+pub fn elapsed_seconds(start: u64, end: u64) -> f64 {
+    if end <= start { return 0.0; }
+    hue_os_nanos_as_f64(end - start) / 1e9
+}
+
+trusted ffi fn hue_os_unix_millis(out: &mut u64) -> u8
+    effects: [Write(out)];
+trusted ffi fn hue_os_sleep_millis(duration: u32) -> u8
+    effects: [];
+
+/// UTC wall-clock milliseconds since the Unix epoch. Returns None for
+/// unavailable, pre-epoch or unrepresentable time. Not a monotonic clock.
+pub fn unix_millis() -> Option<u64> {
+    let mut value: u64 = 0;
+    if hue_os_unix_millis(&mut value) == 0 { return None; }
+    Option::Some(value)
+}
+
+/// Request a blocking sleep on the current thread. Zero returns immediately;
+/// the all-bits-one value is rejected (it is INFINITE on Windows).
+/// Actual scheduling and timer resolution are host-dependent.
+pub fn sleep_millis(duration: u32) -> bool {
+    hue_os_sleep_millis(duration) != 0
+}

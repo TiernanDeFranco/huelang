@@ -1,0 +1,18 @@
+struct Point { pub x:i32, pub y:i32 }
+struct Transform { #[forward] pub position:Point }
+struct Health { pub hp:i32 }
+impl Health {
+ pub fn damage(&mut self) { self.hp = 5; }
+ pub fn read(&self)->i32 { self.hp }
+}
+struct Player { #[forward] pub transform:Transform, #[forward] pub health:Health }
+fn main()->i32{
+ let mut p=Player{transform:Transform{position:Point{x:1,y:2}},health:Health{hp:9}};
+ p.x=10;
+ p.damage();
+ if p.transform.position.x!=10||p.read()!=5||p.hp!=5{return 1;}
+ p.health.hp=7;
+ if p.hp!=7{return 2;}
+ 0
+}
+

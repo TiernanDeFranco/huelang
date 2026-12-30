@@ -1,7 +1,13 @@
 # Feature roadmap
 
+See [systems development](SYSTEMS.md) for the working baseline, dependency
+order, acceptance tests and current evidence.
+
 ## Implemented frontend foundation
 
+- [Record invariants](RECORD_INVARIANTS.md), including checked mutation boundaries and common facts at optional fallback joins.
+- [Verification audits](VERIFICATION_AUDIT.md) for explicit checks, trusted premises and single-read bounds opt-outs, including CI comparisons and supported test instrumentation.
+- [Windowed induction](SYMBOLIC_LOOPS.md#moving-initialized-ranges) for generic disjoint and overlap-safe copies. Snapshot equality remains a test oracle.
 - `req`, `ens`, `inv` and `#assert` for function obligations, loop invariants and local proofs. `cost` checks a resource bound; ordinary memory effects are inferred. Bracket directives cover configuration and proof obligations.
 - Ordinary semantic and memory checking of supported concrete trait implementations. Static trait method resolution, contract inheritance and simple scalar contract implication.
 - Read-only trait specification methods and associated predicates with sealed defaults or implementation-provided bodies for concrete models.

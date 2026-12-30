@@ -19,7 +19,7 @@ fn calculate(x: Channel) -> Channel {
 }
 
 fn main() -> i32 {
-    #assert[OPACITY_MAX == 255];
+    #[assert(OPACITY_MAX == 255)];
     let input: Channel = 400;
     if opacity(input) == 255 && calculate(input) == 255 { 0 } else { 1 }
 }

@@ -1,0 +1,149 @@
+//! Differential element operations over an offset live window.
+use std::array::get;
+use std::clone::copy_at;
+use std::memory::swap_at;
+
+struct Reading {
+    level: i32,
+    valid: bool,
+}
+
+fn same_i32(left: &[i32; 10], right: &[i32; 10]) -> bool {
+    for i in 0..10 {
+        if left[i] != right[i] {
+            return false;
+        }
+    }
+    true
+}
+
+fn same_reading(left: &[Reading; 10], right: &[Reading; 10]) -> bool {
+    for i in 0..10 {
+        if left[i].level != right[i].level || left[i].valid != right[i].valid {
+            return false;
+        }
+    }
+    true
+}
+
+fn copy_i32_case(a: usize, b: usize) -> bool
+    req: [a < 8, b < 8]
+{
+    let mut actual = [-901, -37, 14, -52, 83, -104, 135, -156, 187, 902];
+    let mut expected = actual;
+    let selected = get(actual[1..9], a);
+    if selected != expected[1 + a] {
+        return false;
+    }
+
+    copy_at(actual[1..9], a, b);
+    expected[1 + b] = expected[1 + a];
+    same_i32(&actual, &expected)
+}
+
+fn swap_i32_case(a: usize, b: usize) -> bool
+    req: [a < 8, b < 8]
+{
+    let mut actual = [-901, -37, 14, -52, 83, -104, 135, -156, 187, 902];
+    let mut expected = actual;
+    let selected = get(actual[1..9], a);
+    if selected != expected[1 + a] {
+        return false;
+    }
+
+    swap_at(actual[1..9], a, b);
+    let temp = expected[1 + a];
+    expected[1 + a] = expected[1 + b];
+    expected[1 + b] = temp;
+    same_i32(&actual, &expected)
+}
+
+fn copy_reading_case(a: usize, b: usize) -> bool
+    req: [a < 8, b < 8]
+{
+    let mut actual = [
+        Reading { level: -901, valid: false },
+        Reading { level: -37, valid: true },
+        Reading { level: 14, valid: false },
+        Reading { level: -52, valid: true },
+        Reading { level: 83, valid: false },
+        Reading { level: -104, valid: true },
+        Reading { level: 135, valid: false },
+        Reading { level: -156, valid: true },
+        Reading { level: 187, valid: false },
+        Reading { level: 902, valid: true },
+    ];
+    let mut expected = actual;
+    let selected = get(actual[1..9], a);
+    if selected.level != expected[1 + a].level
+        || selected.valid != expected[1 + a].valid
+    {
+        return false;
+    }
+
+    copy_at(actual[1..9], a, b);
+    expected[1 + b] = expected[1 + a];
+    same_reading(&actual, &expected)
+}
+
+fn swap_reading_case(a: usize, b: usize) -> bool
+    req: [a < 8, b < 8]
+{
+    let mut actual = [
+        Reading { level: -901, valid: false },
+        Reading { level: -37, valid: true },
+        Reading { level: 14, valid: false },
+        Reading { level: -52, valid: true },
+        Reading { level: 83, valid: false },
+        Reading { level: -104, valid: true },
+        Reading { level: 135, valid: false },
+        Reading { level: -156, valid: true },
+        Reading { level: 187, valid: false },
+        Reading { level: 902, valid: true },
+    ];
+    let mut expected = actual;
+    let selected = get(actual[1..9], a);
+    if selected.level != expected[1 + a].level
+        || selected.valid != expected[1 + a].valid
+    {
+        return false;
+    }
+
+    swap_at(actual[1..9], a, b);
+    let temp = expected[1 + a];
+    expected[1 + a] = expected[1 + b];
+    expected[1 + b] = temp;
+    same_reading(&actual, &expected)
+}
+
+fn run_i32_pairs() -> bool {
+    for a in 0..8 {
+        for b in 0..8 {
+            if !copy_i32_case(a, b) || !swap_i32_case(a, b) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn run_reading_pairs() -> bool {
+    for a in 0..8 {
+        for b in 0..8 {
+            if !copy_reading_case(a, b) || !swap_reading_case(a, b) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn main() -> i32 {
+    if !run_i32_pairs() {
+        return 1;
+    }
+    if !run_reading_pairs() {
+        return 2;
+    }
+    0
+}

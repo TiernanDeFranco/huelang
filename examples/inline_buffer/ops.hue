@@ -1,0 +1,41 @@
+use pkg::model::Buffer;
+use std::collections::buffer::swap_remove;
+
+impl<T> Buffer<T> {
+    pub fn push(&mut self, item: T)
+        req: [(*self).len < (*self).capacity]
+        ens: [(*self).len == old((*self).len) + 1,
+              WritesOnly((*self).data, old((*self).len)),
+              CopiedFrom((*self).data[old((*self).len)], old(item))]
+    {
+        (*self).data[(*self).len] = item;
+        (*self).len += 1;
+    }
+
+    pub fn read(&self, index: usize) -> T
+        req: [index < (*self).len]
+        ens: [CopiedFrom(result, old((*self).data[index]))]
+    {
+        (*self).data[index]
+    }
+
+    pub fn remove(&mut self, index: usize) -> T
+        req: [index < (*self).len]
+        ens: [(*self).len == old((*self).len) - 1,
+              WritesOnly((*self).data, index),
+              CopiedFrom(result, old((*self).data[index])),
+              index >= (*self).len ||
+                  CopiedFrom((*self).data[index], old((*self).data[(*self).len - 1]))]
+    {
+        let removed = swap_remove((*self).data[0..(*self).len], index);
+        (*self).len -= 1;
+        removed
+    }
+
+    pub fn truncate(&mut self, len: usize)
+        req: [len <= (*self).len]
+        ens: [(*self).len == len]
+    {
+        (*self).len = len;
+    }
+}

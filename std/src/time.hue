@@ -1,0 +1,84 @@
+//! Platform-independent time quantities. Clock acquisition lives in time::clock.
+//! Duration uses nanoseconds; UnixTime uses whole UTC milliseconds.
+pub struct Duration { nanos:u64 }
+pub struct Instant { ticks:u64 }
+pub struct UnixTime { millis:u64 }
+
+pub fn from_nanos(value:u64)->Duration {Duration{nanos:value}}
+pub fn from_millis(value:u64)->Option<Duration> {
+    if value>18446744073709 {return None;}
+    Duration{nanos:value*1000000}
+}
+pub fn from_seconds(value:u64)->Option<Duration> {
+    if value>18446744073 {return None;}
+    Duration{nanos:value*1000000000}
+}
+
+impl Duration {
+    /// Exact constructors for ordinary game/system intervals. All u32 inputs
+    /// fit in nanoseconds; the module's checked u64 constructors cover larger
+    /// values without truncation or saturation.
+    pub fn zero()->Duration {Duration{nanos:0}}
+    pub fn nanos(value:u64)->Duration {Duration{nanos:value}}
+    pub fn micros(value:u32)->Duration {Duration{nanos:u64(value)*1000}}
+    pub fn millis(value:u32)->Duration {Duration{nanos:u64(value)*1000000}}
+    pub fn seconds(value:u32)->Duration {Duration{nanos:u64(value)*1000000000}}
+    pub fn try_millis(value:u64)->Option<Duration>{from_millis(value)}
+    pub fn try_seconds(value:u64)->Option<Duration>{from_seconds(value)}
+
+    pub fn as_nanos(&self)->u64 {self.nanos}
+    pub fn as_millis(&self)->u64 {self.nanos/1000000}
+    pub fn as_seconds(&self)->u64 {self.nanos/1000000000}
+    pub fn subsec_nanos(&self)->u64 {self.nanos%1000000000}
+    pub fn is_zero(&self)->bool {self.nanos==0}
+    pub fn checked_add(self,other:Duration)->Option<Duration>{
+        if other.nanos>18446744073709551615-self.nanos{return None;}
+        Duration{nanos:self.nanos+other.nanos}
+    }
+    pub fn checked_sub(self,other:Duration)->Option<Duration>{
+        if other.nanos>self.nanos{return None;}
+        Duration{nanos:self.nanos-other.nanos}
+    }
+    pub fn checked_mul(self,factor:u64)->Option<Duration>{
+        if factor==0{return Duration{nanos:0};}
+        if self.nanos>18446744073709551615/factor{return None;}
+        Duration{nanos:self.nanos*factor}
+    }
+    pub fn saturating_add(self,other:Duration)->Duration {
+        if other.nanos>18446744073709551615-self.nanos{return Duration{nanos:18446744073709551615};}
+        Duration{nanos:self.nanos+other.nanos}
+    }
+}
+
+/// Create a monotonic reading for a clock driver or a deterministic test.
+/// Only readings from the same monotonic clock domain are comparable.
+pub fn instant_from_ticks(value:u64)->Instant {Instant{ticks:value}}
+/// Create a UTC Unix-epoch timestamp, not a monotonic reading.
+pub fn unix_from_millis(value:u64)->UnixTime {UnixTime{millis:value}}
+
+impl Instant {
+    pub fn ticks(&self)->u64 {self.ticks}
+    pub fn duration_since(self,earlier:Instant)->Option<Duration>{
+        if earlier.ticks>self.ticks{return None;}
+        Duration{nanos:self.ticks-earlier.ticks}
+    }
+    pub fn checked_add(self,delay:Duration)->Option<Instant>{
+        if delay.nanos>18446744073709551615-self.ticks{return None;}
+        Instant{ticks:self.ticks+delay.nanos}
+    }
+}
+
+impl UnixTime {
+    pub fn as_millis(&self)->u64 {self.millis}
+    pub fn duration_since(self,earlier:UnixTime)->Option<Duration>{
+        if earlier.millis>self.millis{return None;}
+        from_millis(self.millis-earlier.millis)
+    }
+    /// Reject submillisecond differences rather than silently truncating.
+    pub fn checked_add(self,delay:Duration)->Option<UnixTime>{
+        if delay.nanos%1000000!=0{return None;}
+        let millis=delay.nanos/1000000;
+        if millis>18446744073709551615-self.millis{return None;}
+        UnixTime{millis:self.millis+millis}
+    }
+}

@@ -1,0 +1,29 @@
+use std::collections::MapKey;
+use std::collections::key::{hash,equal};
+struct Cell { pub row: i32, pub col: u32 }
+impl MapKey for Cell {
+    fn hash(&self)->u64 { hash(&self.row) } // entire row deliberately collides
+    fn equal(&self,other:&Cell)->bool { self.row==other.row && self.col==other.col }
+}
+fn lookup<K:MapKey,V:Copy>(key:&K,candidate:&K,value:V)->Option<V>{
+    if key.hash()==candidate.hash() && key.equal(candidate){Option::Some(value)}else{None}
+}
+fn main()->i32{
+    let min:i64=-9223372036854775808; let max:i64=9223372036854775807;
+    if !equal(&min,&min) || equal(&min,&max) || hash(&min)==hash(&max){return 1;}
+    let zero:i64=0;let minus:i64=-1;
+    if hash(&zero)==hash(&minus) || !equal(&minus,&minus){return 2;}
+    let u:u64=18446744073709551615;
+    if !equal(&u,&u) || hash(&u)==0{return 3;}
+    let a=Cell{row:7,col:2};let b=Cell{row:7,col:3};let c=Cell{row:7,col:2};
+    if hash(&a)!=hash(&b)||equal(&a,&b)||!equal(&a,&c){return 4;}
+    let value:i32=42;
+    if lookup(&a,&b,value)!=None||(lookup(&a,&c,value)??0)!=42{return 5;}
+    let tiny:u8=255;let small:u16=65535;let mid:u32=4294967295;
+    if hash(&tiny)==0 || hash(&small)==0 || hash(&mid)==0 {return 6;}
+    let m8:i8=-128;let m16:i16=-32768;let m32:i32=-2147483648;
+    if !equal(&m8,&m8)||!equal(&m16,&m16)||!equal(&m32,&m32){return 7;}
+    let yes=true;let no=false;let character='x';
+    if equal(&yes,&no) || hash(&yes)==hash(&no) || !equal(&character,&character){return 8;}
+    0
+}

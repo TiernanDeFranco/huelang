@@ -1,0 +1,47 @@
+use C "driver.c";
+#[abi(C)]
+struct Frameu8 {keep:u8,set:u8,toggle:u8,values:[u8;8192]}
+struct Ruleu8 {keep:u8,set:u8,toggle:u8}
+fn normal_u8(values:&mut[u8],p:Ruleu8){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle);}}
+trusted ffi export fn call_normal_u8(p:^mut Frameu8,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu8{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};normal_u8((*f).values[0..count],rule);}
+fn longer_u8(values:&mut[u8],p:Ruleu8){for i in 0..values.len(){let x=values[i];values[i]=p.toggle.bit_xor(x).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle);}}
+trusted ffi export fn call_longer_u8(p:^mut Frameu8,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu8{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};longer_u8((*f).values[0..count],rule);}
+fn refusal_u8(values:&mut[u8],p:Ruleu8){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(x.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle);}}
+trusted ffi export fn call_refusal_u8(p:^mut Frameu8,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu8{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};refusal_u8((*f).values[0..count],rule);}
+fn short_u8(values:&mut[u8],p:Ruleu8){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(p.keep).bit_or(p.set);}}
+trusted ffi export fn call_short_u8(p:^mut Frameu8,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu8{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};short_u8((*f).values[0..count],rule);}
+#[abi(C)]
+struct Frameu16 {keep:u16,set:u16,toggle:u16,values:[u16;8192]}
+struct Ruleu16 {keep:u16,set:u16,toggle:u16}
+fn normal_u16(values:&mut[u16],p:Ruleu16){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle);}}
+trusted ffi export fn call_normal_u16(p:^mut Frameu16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu16{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};normal_u16((*f).values[0..count],rule);}
+fn longer_u16(values:&mut[u16],p:Ruleu16){for i in 0..values.len(){let x=values[i];values[i]=p.toggle.bit_xor(x).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle);}}
+trusted ffi export fn call_longer_u16(p:^mut Frameu16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu16{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};longer_u16((*f).values[0..count],rule);}
+fn refusal_u16(values:&mut[u16],p:Ruleu16){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(x.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle);}}
+trusted ffi export fn call_refusal_u16(p:^mut Frameu16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu16{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};refusal_u16((*f).values[0..count],rule);}
+fn short_u16(values:&mut[u16],p:Ruleu16){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(p.keep).bit_or(p.set);}}
+trusted ffi export fn call_short_u16(p:^mut Frameu16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu16{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};short_u16((*f).values[0..count],rule);}
+#[abi(C)]
+struct Frameu32 {keep:u32,set:u32,toggle:u32,values:[u32;8192]}
+struct Ruleu32 {keep:u32,set:u32,toggle:u32}
+fn normal_u32(values:&mut[u32],p:Ruleu32){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle);}}
+trusted ffi export fn call_normal_u32(p:^mut Frameu32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu32{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};normal_u32((*f).values[0..count],rule);}
+fn longer_u32(values:&mut[u32],p:Ruleu32){for i in 0..values.len(){let x=values[i];values[i]=p.toggle.bit_xor(x).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle);}}
+trusted ffi export fn call_longer_u32(p:^mut Frameu32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu32{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};longer_u32((*f).values[0..count],rule);}
+fn refusal_u32(values:&mut[u32],p:Ruleu32){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(x.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle);}}
+trusted ffi export fn call_refusal_u32(p:^mut Frameu32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu32{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};refusal_u32((*f).values[0..count],rule);}
+fn short_u32(values:&mut[u32],p:Ruleu32){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(p.keep).bit_or(p.set);}}
+trusted ffi export fn call_short_u32(p:^mut Frameu32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu32{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};short_u32((*f).values[0..count],rule);}
+#[abi(C)]
+struct Frameu64 {keep:u64,set:u64,toggle:u64,values:[u64;8192]}
+struct Ruleu64 {keep:u64,set:u64,toggle:u64}
+fn normal_u64(values:&mut[u64],p:Ruleu64){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle);}}
+trusted ffi export fn call_normal_u64(p:^mut Frameu64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu64{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};normal_u64((*f).values[0..count],rule);}
+fn longer_u64(values:&mut[u64],p:Ruleu64){for i in 0..values.len(){let x=values[i];values[i]=p.toggle.bit_xor(x).bit_or(p.keep).bit_and(p.set).bit_xor(p.keep).bit_and(p.toggle);}}
+trusted ffi export fn call_longer_u64(p:^mut Frameu64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu64{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};longer_u64((*f).values[0..count],rule);}
+fn refusal_u64(values:&mut[u64],p:Ruleu64){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(x.bit_xor(p.keep)).bit_or(p.set).bit_xor(p.toggle);}}
+trusted ffi export fn call_refusal_u64(p:^mut Frameu64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu64{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};refusal_u64((*f).values[0..count],rule);}
+fn short_u64(values:&mut[u64],p:Ruleu64){for i in 0..values.len(){let x=values[i];values[i]=x.bit_and(p.keep).bit_or(p.set);}}
+trusted ffi export fn call_short_u64(p:^mut Frameu64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{let f=p.as_mut();let rule=Ruleu64{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};short_u64((*f).values[0..count],rule);}
+trusted ffi fn run_oracles()->i32 effects:[];
+fn main()->i32{run_oracles()}

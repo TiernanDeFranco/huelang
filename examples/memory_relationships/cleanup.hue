@@ -12,7 +12,7 @@ fn finish(owner: @i32) -> i32 {
     let view = &*owner;
     let moved = owner;
     // Moving the owner changes who must clean up, not the pointee's address.
-    #assert[*view == 42];
+    #[assert(*view == 42)];
     if early {
         let saved = *view;
         ~moved;
@@ -32,7 +32,7 @@ fn snapshot() -> i32 {
 
 @fn main() -> i32 {
     let refused = {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         process@(false)
     };
     if refused != -1 { return 1; }

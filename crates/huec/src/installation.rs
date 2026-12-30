@@ -12,6 +12,88 @@ pub(crate) fn portable_root() -> Option<PathBuf> {
         .then(|| directory.to_owned())
 }
 
+/// Only the compiler's own content ID can select a versioned directory.
+/// Keep legacy distributions usable without searching them on a v2 failure.
+pub(crate) fn portable_std(root: &std::path::Path) -> Result<PathBuf, String> {
+    let bytes = std::fs::read(root.join("hue-portable.json"))
+        .map_err(|e| format!("cannot read bundled standard library manifest: {e}"))?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("invalid bundled standard library manifest: {e}"))?;
+    let legacy = manifest == serde_json::json!({}) || manifest["format"] == 1;
+    let dir = if legacy
+        && manifest.get("std_sha256").is_none()
+        && manifest.get("compiler_build").is_none()
+    {
+        root.join("std")
+    } else if manifest["format"] == 2
+        && manifest["version"] == env!("CARGO_PKG_VERSION")
+        && manifest["compiler_build"] == env!("HUE_PROOF_BUILD")
+        && manifest["std_sha256"] == env!("HUE_STD_SHA256")
+    {
+        root.join("std").join(env!("HUE_STD_SHA256"))
+    } else {
+        return Err("Hue's bundled standard library manifest does not match this compiler. Reinstall the complete package.".into());
+    };
+    Ok(dir.join("src/lib.hue"))
+}
+
+/// The installed std search order is shared by the resolver and CLI.
+/// A development binary using source-tree std keeps local caching.
+pub(crate) fn installed_std() -> Option<PathBuf> {
+    let executable = env::current_exe().ok()?;
+    executable
+        .parent()?
+        .ancestors()
+        .take(2)
+        .map(|dir| dir.join("std/src/lib.hue"))
+        .find(|entry| entry.is_file())
+}
+
+/// Return a location only. The cache writer creates it on first use.
+pub fn installed_cache_root() -> Option<PathBuf> {
+    if portable_root().is_none() {
+        installed_std()?;
+    }
+    user_cache(env::consts::OS, |name| env::var_os(name).map(PathBuf::from))
+}
+
+fn user_cache(os: &str, get: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let absolute = |name| get(name).filter(|p| p.is_absolute());
+    match os {
+        "windows" => Some(absolute("LOCALAPPDATA")?.join("Hue/cache")),
+        "macos" => Some(absolute("HOME")?.join("Library/Caches/Hue")),
+        "linux" => Some(
+            absolute("XDG_CACHE_HOME")
+                .or_else(|| absolute("HOME").map(|p| p.join(".cache")))?
+                .join("hue"),
+        ),
+        _ => None,
+    }
+}
+
+#[test]
+fn cache_locations_follow_the_host_and_reject_relative_bases() {
+    let home = env::current_dir().unwrap();
+    let get = |name: &str| match name {
+        "HOME" | "LOCALAPPDATA" => Some(home.clone()),
+        "XDG_CACHE_HOME" => Some(PathBuf::from("relative")),
+        _ => None,
+    };
+    assert_eq!(user_cache("windows", get), Some(home.join("Hue/cache")));
+    assert_eq!(
+        user_cache("macos", get),
+        Some(home.join("Library/Caches/Hue"))
+    );
+    assert_eq!(user_cache("linux", get), Some(home.join(".cache/hue")));
+    assert_eq!(
+        user_cache("linux", |_| Some(home.clone())),
+        Some(home.join("hue"))
+    );
+    for os in ["windows", "macos", "linux", "other"] {
+        assert!(user_cache(os, |_| Some("relative".into())).is_none());
+    }
+}
+
 /// Locate the native tools distributed alongside the Windows CLI.
 #[cfg(windows)]
 pub fn bundled_native_tools() -> Result<PathBuf, String> {

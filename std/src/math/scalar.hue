@@ -1,0 +1,23 @@
+//! Scalar IEEE floating point operations. Square root, absolute value,
+//! classification and rounding use direct portable scalar compiler primitives.
+
+pub fn sqrt32(x:f32)->f32 { x.sqrt() }
+pub fn sqrt64(x:f64)->f64 { x.sqrt() }
+pub fn abs32(x:f32)->f32 { x.abs() }
+pub fn abs64(x:f64)->f64 { x.abs() }
+pub fn finite32(x:f32)->bool { x.is_finite() }
+pub fn finite64(x:f64)->bool { x.is_finite() }
+pub fn nan32(x:f32)->bool { x.is_nan() }
+pub fn nan64(x:f64)->bool { x.is_nan() }
+pub fn floor32(x:f32)->f32 { x.floor() }
+pub fn floor64(x:f64)->f64 { x.floor() }
+pub fn ceil32(x:f32)->f32 { x.ceil() }
+pub fn ceil64(x:f64)->f64 { x.ceil() }
+pub fn trunc32(x:f32)->f32 { x.trunc() }
+pub fn trunc64(x:f64)->f64 { x.trunc() }
+pub fn round32(x:f32)->f32 { x.round() }
+pub fn round64(x:f64)->f64 { x.round() }
+pub fn round_ties_even32(x:f32)->f32 { x.round_ties_even() }
+pub fn round_ties_even64(x:f64)->f64 { x.round_ties_even() }
+pub fn fract32(x:f32)->f32 { x.fract() }
+pub fn fract64(x:f64)->f64 { x.fract() }

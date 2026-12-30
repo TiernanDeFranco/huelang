@@ -12,6 +12,7 @@ use std::{
 const EXAMPLE: &str = "examples/firmware_portable_dependency";
 const PKG: &str = "deps/packet/src/lib.hue";
 const APP: &str = "src/main.hue";
+const CORE_EXAMPLE: &str = "examples/core_freestanding";
 const CALL: &str = r#"
 use std::ffi::CStr;
 use packet::lib::load_file;
@@ -289,4 +290,24 @@ fn portable_only_std_usage_does_not_reject_indirect_calls() {
     );
     let checked = fixture.check(TargetKind::Freestanding, PackageKind::Exe);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+}
+
+#[test]
+fn core_freestanding_example_checks_without_hosted_services() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(CORE_EXAMPLE);
+    let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+        .current_dir(&root)
+        .args(["check", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["configuration"]["target"], "freestanding");
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 0);
 }

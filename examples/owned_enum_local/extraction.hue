@@ -1,0 +1,17 @@
+use std::string::String;
+enum Storage { Inline { bytes:[u8;23], used:u8 }, Heap(@String) }
+@fn main()->i32 {
+    let allocated=String::from@("long string that needs heap storage");
+    if allocated==None {return 11;}
+    let value:Storage=Storage::Heap(allocated.inner());
+    if !(value is Storage::Heap) {return 1;}
+    let narrowed:Storage::Heap=value;
+    ~narrowed;
+    let p=try_alloc@(42);
+    if p==None {return 12;}
+    let other:Storage=Storage::Inline{bytes:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],used:0};
+    let inline:Storage::Inline=other;
+    if inline.used!=0 {return 2;}
+    let payload=p.inner(); ~payload;
+    0
+}

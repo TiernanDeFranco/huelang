@@ -1,0 +1,41 @@
+use std::ffi::CStr;
+use std::window::{InputEvent, WindowSize, create, close, wait_input, closed, client_size, set_size, set_title, set_visible, visible, request_close, native_window, escape_key, key_down, input_cancelled, capture_cancelled, key_held, mouse_held};
+
+@fn main() -> i32 {
+    let mut status:i32 = 0;
+    let w = create@(CStr::literal("Hue window input"), 360, 240, &mut status);
+    if w.is_null() { return 1; }
+    let mut size = WindowSize { width:0, height:0 };
+    let native = native_window(w);
+    let size_ok = client_size(w, &mut size);
+    if native == 0 || size_ok == 0 {
+        close(w); return 2;
+    }
+    let title_ok = set_title(w,CStr::literal("Hue window ready"));
+    let resize_ok = set_size(w,480,320);
+    if title_ok == 0 || resize_ok == 0 {
+        close(w); return 3;
+    }
+    let hide_ok = set_visible(w,0);
+    let hidden = visible(w);
+    let show_ok = set_visible(w,1);
+    let shown = visible(w);
+    if hide_ok == 0 || hidden != 0 || show_ok == 0 || shown == 0 {
+        close(w); return 4;
+    }
+    if request_close(w) == 0 { close(w); return 5; }
+    let mut e = InputEvent {kind:0,key:0,width:0,height:0,x:0,y:0,scroll_x:0,scroll_y:0,codepoint:0,flags:0};
+    let mut seen = false;
+    let mut running = true;
+    while running {
+        if wait_input(w,&mut e) == 0 { running = false; }
+        else if e.kind == closed() { seen = true; running = false; }
+        else if e.kind == input_cancelled() || e.kind == capture_cancelled() {
+            if mouse_held(w,1) != 0 { close(w); return 6; }
+        } else if e.kind == key_down() && e.key == escape_key() {
+            if key_held(w,e.key) == 0 { close(w); return 7; }
+        }
+    }
+    close(w);
+    if seen { 0 } else { 8 }
+}

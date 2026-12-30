@@ -1,0 +1,8 @@
+#[invariant(x>=0 && x<=4294967295 && d>0 && d<=4294967295)]
+struct Bounded {x:i64,d:i64}
+fn quotient(p:&Bounded)->i64 {p.x/p.d}
+fn remainder(p:&Bounded)->i64 {p.x%p.d}
+fn joined(p:&Bounded,wide:i64,flag:bool)->i64 {let mut n=p.x;if flag{n=wide;}n/p.d}
+fn plain(x:i64,d:i64)->i64 req:[d>0]{x/d}
+fn main()->i32 {let p=Bounded{x:4294967295,d:3};if quotient(&p)!=1431655765 || remainder(&p)!=0{return 1;}if joined(&p,-17,true)!=-5||joined(&p,0,false)!=1431655765{return 2;}if plain(-17,3)!=-5{return 3;}0}
+

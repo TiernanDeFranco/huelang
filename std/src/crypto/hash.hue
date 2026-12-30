@@ -1,0 +1,134 @@
+//! SHA-256 and HMAC-SHA-256 over the host cryptographic provider.
+//! Return an ordinary 32-byte digest; no allocated Hue result or truncation.
+use C "hash.c";
+trusted ffi @fn hue_crypto_sha256(data:&[u8],out:&mut [u8])->u8
+    req:[out.len()==32,Disjoint(data,data.len(),out,out.len())]
+    effects:[Read(data),Write(out)];
+trusted ffi @fn hue_crypto_hmac_sha256(key:&[u8],data:&[u8],out:&mut [u8])->u8
+    req:[out.len()==32,Disjoint(key,key.len(),out,out.len()),Disjoint(data,data.len(),out,out.len())]
+    effects:[Read(key),Read(data),Write(out)];
+
+/// Standard SHA-256. This is not a password hash.
+pub @fn sha256(data:&[u8])->Option<[u8;32]> {
+    let zero:u8=0; let mut digest:[u8;32]=[zero;32];
+    if hue_crypto_sha256@(data,&mut digest)==0 {return None;}
+    digest
+}
+
+/// Standard HMAC-SHA-256. The key and message may alias; no key copy is returned.
+pub @fn hmac_sha256(key:&[u8],data:&[u8])->Option<[u8;32]> {
+    let zero:u8=0; let mut digest:[u8;32]=[zero;32];
+    if hue_crypto_hmac_sha256@(key,data,&mut digest)==0 {return None;}
+    digest
+}
+
+trusted ffi @fn hue_crypto_verify_hmac_sha256(key:&[u8],data:&[u8],expected:&[u8])->i32
+    req:[expected.len()==32]
+    effects:[Read(key),Read(data),Read(expected)];
+
+/// Compare a complete HMAC tag without an early secret-dependent exit.
+/// None means the provider failed; Some(false) means the tag did not match.
+pub @fn verify_hmac_sha256(key:&[u8],data:&[u8],expected:&[u8;32])->Option<bool> {
+    let result=hue_crypto_verify_hmac_sha256@(key,data,expected);
+    if result<0{return None;}
+    result!=0
+}
+
+/// HKDF-Extract (RFC 5869). Empty salt is equivalent to 32 zero bytes.
+/// Input key material must be suitable secret material, not a human password.
+pub @fn hkdf_extract_sha256(salt:&[u8],ikm:&[u8])->Option<[u8;32]> {
+    hmac_sha256@(salt,ikm)
+}
+
+trusted ffi @fn hue_crypto_hkdf_expand_sha256(prk:&[u8],info:&[u8],out:&mut [u8])->u8
+    req:[prk.len()==32,info.len()<=1024,out.len()<=8160,
+         Disjoint(prk,prk.len(),out,out.len()),Disjoint(info,info.len(),out,out.len())]
+    effects:[Read(prk),Read(info),Write(out)];
+
+/// HKDF-Expand with a SHA-256 PRK. Accepts up to 255*32 output bytes and
+/// 1024 info bytes (portable provider limit). False leaves output unchanged.
+/// The caller supplies context-specific info and must protect the derived key.
+pub @fn hkdf_expand_sha256(prk:&[u8],info:&[u8],out:&mut [u8])->bool
+    req:[Disjoint(prk,prk.len(),out,out.len()),Disjoint(info,info.len(),out,out.len())]
+{
+    if prk.len()!=32||info.len()>1024||out.len()>8160{return false;}
+    hue_crypto_hkdf_expand_sha256@(prk,info,out)!=0
+}
+
+/// A checked native SHA-2 context. A successful acquisition requires close.
+pub type HashContext=^mut ();
+pub trusted ffi @fn sha256_begin()->HashContext
+    symbol:"hue_crypto_sha256_begin"
+    effects:[Acquire(hash_close)];
+pub trusted ffi @fn sha512_begin()->HashContext
+    symbol:"hue_crypto_sha512_begin"
+    effects:[Acquire(hash_close)];
+pub trusted ffi fn hash_close(ctx:HashContext)
+    symbol:"hue_crypto_hash_close"
+    effects:[Release(ctx)];
+
+/// Feed another chunk. Empty chunks are accepted before finalization.
+trusted ffi @fn hue_crypto_hash_update(ctx:HashContext,data:&[u8])->u8
+    symbol:"hue_crypto_hash_update"
+    effects:[BorrowHandle(ctx,hash_close),Read(data)];
+
+/// Finish exactly once into a 32 or 64-byte buffer matching the algorithm.
+/// False leaves output unchanged. Close the context even after failure.
+trusted ffi @fn hue_crypto_hash_finish(ctx:HashContext,out:&mut [u8])->u8
+    symbol:"hue_crypto_hash_finish"
+    effects:[BorrowHandle(ctx,hash_close),Write(out)];
+
+trusted ffi @fn hue_crypto_sha512(data:&[u8],out:&mut [u8])->u8
+    req:[out.len()==64,Disjoint(data,data.len(),out,out.len())]
+    effects:[Read(data),Write(out)];
+/// Standard SHA-512, returned as a fixed-size digest without Hue heap allocation.
+pub @fn sha512(data:&[u8])->Option<[u8;64]> {
+    let zero:u8=0;let mut digest:[u8;64]=[zero;64];
+    if hue_crypto_sha512@(data,&mut digest)==0{return None;}
+    digest
+}
+
+pub @fn hash_update(ctx:HashContext,data:&[u8])->bool
+    effects:[BorrowHandle(ctx,hash_close),Read(data)]
+{hue_crypto_hash_update@(ctx,data)!=0}
+pub @fn hash_finish(ctx:HashContext,out:&mut [u8])->bool
+    effects:[BorrowHandle(ctx,hash_close),Write(out)]
+{hue_crypto_hash_finish@(ctx,out)!=0}
+
+/// Start an HMAC context with a caller-provided key. Update and close use
+/// the same checked context protocol as SHA-2.
+pub trusted ffi @fn hmac_sha256_begin(key:&[u8])->HashContext
+    symbol:"hue_crypto_hmac_sha256_begin"
+    effects:[Read(key),Acquire(hash_close)];
+pub trusted ffi @fn hmac_sha512_begin(key:&[u8])->HashContext
+    symbol:"hue_crypto_hmac_sha512_begin"
+    effects:[Read(key),Acquire(hash_close)];
+
+trusted ffi @fn hue_crypto_hmac_finish_verify(ctx:HashContext,expected:&[u8])->i32
+    effects:[BorrowHandle(ctx,hash_close),Read(expected)];
+/// Finalize a keyed context and compare the full tag; None means provider,
+/// context-state, or tag-size failure. Some(false) means mismatch.
+pub @fn hmac_finish_verify(ctx:HashContext,expected:&[u8])->Option<bool>
+    effects:[BorrowHandle(ctx,hash_close),Read(expected)]
+{
+    let result=hue_crypto_hmac_finish_verify@(ctx,expected);
+    if result<0{return None;}
+    result!=0
+}
+
+trusted ffi @fn hue_crypto_hmac_sha512(key:&[u8],data:&[u8],out:&mut[u8])->u8
+    req:[out.len()==64,Disjoint(key,key.len(),out,out.len()),Disjoint(data,data.len(),out,out.len())]
+    effects:[Read(key),Read(data),Write(out)];
+pub @fn hmac_sha512(key:&[u8],data:&[u8])->Option<[u8;64]> {
+    let z:u8=0;let mut digest:[u8;64]=[z;64];
+    if hue_crypto_hmac_sha512@(key,data,&mut digest)==0{return None;}
+    digest
+}
+trusted ffi @fn hue_crypto_verify_hmac_sha512(key:&[u8],data:&[u8],expected:&[u8])->i32
+    req:[expected.len()==64]
+    effects:[Read(key),Read(data),Read(expected)];
+pub @fn verify_hmac_sha512(key:&[u8],data:&[u8],expected:&[u8;64])->Option<bool> {
+    let result=hue_crypto_verify_hmac_sha512@(key,data,expected);
+    if result<0{return None;}
+    result!=0
+}

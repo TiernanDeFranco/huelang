@@ -1,11 +1,25 @@
-use std::{env, fs, path::PathBuf, process::Command, time::SystemTime};
+use std::{
+    env, fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::SystemTime,
+};
 
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let directory = env::temp_dir().join(format!("hue-byte-io-{}-{now}", std::process::id()));
+        Self::at(SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos())
+    }
+
+    fn at(now: u128) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let directory = env::temp_dir().join(format!(
+            "hue-byte-io-{}-{now}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir(&directory).unwrap();
         Self(directory)
     }
@@ -15,6 +29,16 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn byte_io_fixtures_are_independent_in_one_clock_tick() {
+    let tick = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let first = Fixture::at(tick);
+    let second = Fixture::at(tick);
+    assert_ne!(first.0, second.0);
+    drop(first);
+    assert!(second.0.is_dir());
 }
 
 const VIEW: &str = r#"
@@ -29,7 +53,7 @@ fn main() -> i32 {
         window_data[1] = 91;
         return 0;
     };
-    #assert bytes[0] == 6 && bytes[3] == 7;
+    #[assert(bytes[0] == 6 && bytes[3] == 7)];
     if status == 0 && bytes[1] == 90 && bytes[2] == 91 { 0 } else { 1 }
 }
 "#;
@@ -53,8 +77,8 @@ fn foreign_view_write_invalidates_only_the_written_window() {
     fs::write(
         &source,
         VIEW.replace(
-            "#assert bytes[0] == 6 && bytes[3] == 7;",
-            "#assert bytes[1] == 1;",
+            "#[assert(bytes[0] == 6 && bytes[3] == 7)];",
+            "#[assert(bytes[1] == 1)];",
         ),
     )
     .unwrap();
@@ -72,7 +96,7 @@ fn pure_asset_primitives_check_on_freestanding_targets() {
     let fixture = Fixture::new();
     let source = fixture.0.join("main.hue");
     let pure = r#"
-[#target: { freestanding }]
+#[target(freestanding)]
 use std::bits::read_bits;
 use std::compress::predict::restore_delta_u16;
 fn main() {

@@ -1,0 +1,20 @@
+fn choose<T: Copy; N, M>(tag:u8, a:[T;N], b:[T;M])->(u8,T,T,usize) {
+    (tag,a[0],b[0],N*M)
+}
+fn ends<T: Copy; N, M>(tag:u8, a:&[T;N], b:&[T;M])->(T,T,usize) {
+    (a[N-1],b[M-1],N+M)
+}
+fn mark(p:&mut i32)->u8 { *p=1; 7 }
+fn make_left(p:&mut i32)->[i32;2] {let observed=*p; *p=2; [observed,22]}
+fn make_right(p:&mut i32)->[i32;3] {let observed=*p; *p=3; [observed,33,44]}
+fn main()->i32 {
+    let mut order=0;
+    let selected=choose(mark(&mut order),make_left(&mut order),make_right(&mut order));
+    if order!=3 || selected.0!=7 || selected.1!=1 || selected.2!=2 || selected.3!=6 {return 1;}
+    let short:[u8;2]=[11,12]; let long:[u8;4]=[21,22,23,24];
+    let pair=ends(9,&short,&long);
+    if pair.0!=12 || pair.1!=24 || pair.2!=6 {return 2;}
+    let other=choose(5,[1,2,3],[4,5]);
+    if other.0!=5 || other.1!=1 || other.2!=4 || other.3!=6 {return 3;}
+    0
+}

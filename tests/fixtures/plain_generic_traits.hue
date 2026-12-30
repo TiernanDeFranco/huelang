@@ -1,0 +1,13 @@
+struct Boxed<T>{value:T,count:usize}
+trait Size{fn count(&self)->usize;}
+impl<T> Size for Boxed<T>{fn count(&self)->usize{self.count}}
+fn read<B:Size>(b:&B)->usize{b.count()}
+struct Marker<T>{value:T}
+impl<;N> Size for Marker<[u8;N]>{fn count(&self)->usize{N}}
+fn main()->i32{
+ let x:Boxed<i32> = Boxed{value:7,count:2};
+ let y:Boxed<u64> = Boxed{value:9,count:3};
+ let a:Marker<[u8;3]> = Marker{value:[1,2,3]};
+ let b:Marker<[u8;5]> = Marker{value:[1,2,3,4,5]};
+ if (&x).count()==2&&read(&y)==3&&read(&a)==3&&(&b).count()==5{0}else{1}
+}

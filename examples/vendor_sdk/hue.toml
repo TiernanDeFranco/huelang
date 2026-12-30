@@ -1,0 +1,12 @@
+name = "vendor_sdk"
+entry = "main.hue"
+
+# All signatures come from vendor_sdk.h. Only the reviewed effects live here.
+[build.c_contracts]
+vendor_run = "effects: [Call(arg0)]"
+vendor_cpp_bridge = "effects: []"
+vendor_cpp_observe = "effects: []"
+vendor_handle_new = "@ effects: [Alloc, Acquire(vendor_handle_release)]"
+vendor_handle_value = "effects: [BorrowHandle(arg0, vendor_handle_release)]"
+vendor_handle_release = "effects: [Release(arg0)]"
+vendor_report = "effects: []"

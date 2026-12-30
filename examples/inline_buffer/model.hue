@@ -1,0 +1,10 @@
+// Only the first len slots contain readable values.
+// Capacity is visible metadata. The physical upper bound comes from data.
+#[invariant(len <= capacity)]
+#[invariant(capacity <= 4)]
+#[invariant(Initialized(data, len))]
+pub struct Buffer<T> {
+    pkg data: [T; 4],
+    pkg len: usize,
+    pkg capacity: usize,
+}

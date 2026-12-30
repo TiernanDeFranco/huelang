@@ -1,0 +1,42 @@
+use std::syntax::*;
+use std::ffi::CRepr;
+
+macro fn NativeState(item: StructSyntax) -> DeclListSyntax {
+    std::syntax::concat_declarations(
+        std::syntax::default_constructor(item),
+        std::syntax::c_repr_record(item)
+    )
+}
+
+#[NativeState]
+struct Counter {
+    #[default(7)]
+    points: i32,
+    #[default(5)]
+    hidden: i64,
+    #[default(true)]
+    ready: bool,
+    #[default(1.5)]
+    speed: f32,
+}
+
+ffi export fn sample() -> Counter {
+    default_Counter()
+}
+
+ffi export fn roundtrip(raw: Native_Counter) -> Native_Counter {
+    match CRepr::<Counter>::from_c(raw) {
+        Some(state) => state.to_c(),
+        None => CRepr::<Counter>::inactive_c(),
+    }
+}
+
+fn main() -> i32 {
+    let raw = sample();
+    let result = c_encode_Counter(raw);
+    if result.points != 7 || result.hidden != 5 || result.ready != 1 || result.speed != 1.5 { return 1; }
+    let invalid = Native_Counter { points: 7, hidden: 5, ready: 2, speed: 1.5 };
+    let fallback = roundtrip(invalid);
+    if fallback.points != 0 || fallback.ready != 0 { return 2; }
+    0
+}

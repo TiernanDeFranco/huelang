@@ -10,7 +10,7 @@ use crate::{
 use super::{HeapConfiguration, Settings};
 
 pub(super) struct LibraryLayout {
-    files: Vec<usize>,
+    pub(super) files: Vec<usize>,
     pub functions: Vec<usize>,
 }
 
@@ -20,6 +20,44 @@ pub(super) struct LibrarySnapshot {
     settings: Settings,
     heap: Arc<HeapConfiguration>,
     reports: Vec<Option<Arc<Report>>>,
+    // Only one alternate identifier layout is retained. Ordinary checks use the
+    // original snapshot directly and allocate no relocated report storage.
+    relocated: Option<RelocatedReports>,
+}
+
+const MAX_RELOCATED_REPORTS: usize = 8192;
+struct RelocatedReports {
+    files: Vec<usize>,
+    functions: Vec<usize>,
+    reports: Vec<Option<Arc<Report>>>,
+}
+
+pub(super) struct LibraryReuse<'a> {
+    snapshot: &'a mut LibrarySnapshot,
+    layout: &'a LibraryLayout,
+    direct: bool,
+}
+
+impl LibraryReuse<'_> {
+    pub fn report(&mut self, id: usize) -> Option<Arc<Report>> {
+        let position = self.layout.functions.binary_search(&id).ok()?;
+        if self.direct {
+            return self.snapshot.reports[position].clone();
+        }
+        if let Some(report) = self
+            .snapshot
+            .relocated
+            .as_ref()
+            .and_then(|r| r.reports[position].as_ref())
+        {
+            return Some(Arc::clone(report));
+        }
+        let report = self.snapshot.rebase_report(self.layout, position)?;
+        if let Some(relocated) = self.snapshot.relocated.as_mut() {
+            relocated.reports[position] = Some(Arc::clone(&report));
+        }
+        Some(report)
+    }
 }
 
 struct SourceKey {
@@ -79,6 +117,11 @@ impl LibrarySnapshot {
     pub fn report_count(&self) -> usize {
         self.reports.iter().flatten().count()
     }
+    pub fn relocated_report_count(&self) -> usize {
+        self.relocated
+            .as_ref()
+            .map_or(0, |layout| layout.reports.iter().flatten().count())
+    }
 
     pub fn matches(
         &self,
@@ -98,18 +141,46 @@ impl LibrarySnapshot {
             })
     }
 
-    pub fn report(&self, layout: &LibraryLayout, id: usize) -> Option<Arc<Report>> {
-        let position = layout.functions.binary_search(&id).ok()?;
-        let report = self.reports[position].as_ref()?;
-        if self.functions == layout.functions
+    pub fn prepare_reuse<'a>(
+        &'a mut self,
+        layout: &'a LibraryLayout,
+        sources: &Sources,
+        settings: Settings,
+        heap: &HeapConfiguration,
+    ) -> Option<LibraryReuse<'a>> {
+        if !self.matches(layout, sources, settings, heap) {
+            return None;
+        }
+        let direct = self.functions == layout.functions
             && self
                 .files
                 .iter()
                 .map(|file| file.id)
-                .eq(layout.files.iter().copied())
-        {
-            return Some(Arc::clone(report));
+                .eq(layout.files.iter().copied());
+        if !direct {
+            if layout.functions.len() > MAX_RELOCATED_REPORTS {
+                self.relocated = None;
+            } else if !self
+                .relocated
+                .as_ref()
+                .is_some_and(|r| r.files == layout.files && r.functions == layout.functions)
+            {
+                self.relocated = Some(RelocatedReports {
+                    files: layout.files.clone(),
+                    functions: layout.functions.clone(),
+                    reports: vec![None; self.reports.len()],
+                });
+            }
         }
+        Some(LibraryReuse {
+            snapshot: self,
+            layout,
+            direct,
+        })
+    }
+
+    fn rebase_report(&self, layout: &LibraryLayout, position: usize) -> Option<Arc<Report>> {
+        let report = self.reports[position].as_ref()?;
         let span = |source: &mut Span| {
             let index = self
                 .files
@@ -125,6 +196,8 @@ impl LibrarySnapshot {
         for assumption in &mut report.allocation_assumptions {
             span(assumption)?;
         }
+        for fact in &mut report.arithmetic_ranges { span(&mut fact.span)?; }
+        report.arithmetic_ranges.sort_by_key(|fact| fact.key());
         for proof in &mut report.proven_sites {
             span(&mut proof.span)?;
         }
@@ -158,6 +231,7 @@ impl LibrarySnapshot {
                         .proven_sites
                         .iter()
                         .any(|proof| layout.files.binary_search(&proof.span.file).is_err())
+                    || report.arithmetic_ranges.iter().any(|fact| layout.files.binary_search(&fact.span.file).is_err())
                     || report
                         .proven_branches
                         .iter()
@@ -188,6 +262,7 @@ impl LibrarySnapshot {
             settings,
             heap,
             reports,
+            relocated: None,
         })
     }
 }
@@ -233,5 +308,155 @@ mod tests {
             "fn choose() -> i32 { 2 }".into(),
         );
         assert!(!snapshot.matches(&layout, &after, Settings::default(), &heap));
+    }
+    #[test]
+    fn portable_relocation_reuses_only_exact_alternate_layout() {
+        use crate::verify::{Proven, ReachedCall};
+        let layout = LibraryLayout {
+            files: vec![0],
+            functions: vec![0, 1],
+        };
+        let mut original = Sources::default();
+        original.add(PathBuf::from("std/lib.hue"), "same source".into());
+        let heap = Arc::new(HeapConfiguration {
+            target: crate::resolve::TargetKind::Hosted,
+            firmware: None,
+            ape: false,
+            source_os: Default::default(),
+            c_abi: crate::ffi::CAbi::default(),
+            links: Vec::new(),
+            allocator: None,
+            allocator_mode: Some(crate::ir::AllocatorMode::Heap),
+            scoped_refusal: false,
+        });
+        let report = Arc::new(Report {
+            proven_sites: vec![Proven {
+                code: "test",
+                span: Span {
+                    file: 0,
+                    start: 0,
+                    end: 3,
+                },
+            }],
+            reached_calls: vec![ReachedCall {
+                callee: 1,
+                span: Span {
+                    file: 0,
+                    start: 4,
+                    end: 6,
+                },
+            }],
+            ..Default::default()
+        });
+        let settings = Settings::default();
+        let mut snapshot = LibrarySnapshot::capture(
+            &layout,
+            &original,
+            settings,
+            Arc::clone(&heap),
+            [Some(Arc::clone(&report)), Some(Arc::new(Report::default()))].into_iter(),
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(
+            &snapshot
+                .prepare_reuse(&layout, &original, settings, &heap)
+                .unwrap()
+                .report(0)
+                .unwrap(),
+            &report
+        ));
+        assert!(snapshot.relocated.is_none());
+        let mut moved = Sources::default();
+        moved.add(PathBuf::from("app.hue"), "app".into());
+        moved.add(PathBuf::from("std/lib.hue"), "same source".into());
+        let alternate = LibraryLayout {
+            files: vec![1],
+            functions: vec![2, 3],
+        };
+        let first = snapshot
+            .prepare_reuse(&alternate, &moved, settings, &heap)
+            .unwrap()
+            .report(2)
+            .unwrap();
+        assert_eq!(first.proven_sites[0].span.file, 1);
+        assert_eq!(first.reached_calls[0].span.file, 1);
+        assert_eq!(first.reached_calls[0].callee, 3);
+        assert!(Arc::ptr_eq(
+            &snapshot
+                .prepare_reuse(&layout, &original, settings, &heap)
+                .unwrap()
+                .report(0)
+                .unwrap(),
+            &report
+        ));
+        let repeated = snapshot
+            .prepare_reuse(&alternate, &moved, settings, &heap)
+            .unwrap()
+            .report(2)
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &repeated));
+        let another = LibraryLayout {
+            files: vec![1],
+            functions: vec![4, 5],
+        };
+        let third = snapshot
+            .prepare_reuse(&another, &moved, settings, &heap)
+            .unwrap()
+            .report(4)
+            .unwrap();
+        assert_eq!(third.reached_calls[0].callee, 5);
+        assert!(!Arc::ptr_eq(&first, &third));
+        let mut changed = Sources::default();
+        changed.add(PathBuf::from("app.hue"), "app".into());
+        changed.add(PathBuf::from("std/lib.hue"), "same sourcx".into());
+        assert!(
+            snapshot
+                .prepare_reuse(&alternate, &changed, settings, &heap)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn oversized_library_retains_no_alternate_report_cache() {
+        let mut sources = Sources::default();
+        sources.add(PathBuf::from("std/lib.hue"), "same source".into());
+        let heap = Arc::new(HeapConfiguration {
+            target: crate::resolve::TargetKind::Hosted,
+            firmware: None,
+            ape: false,
+            source_os: Default::default(),
+            c_abi: crate::ffi::CAbi::default(),
+            links: Vec::new(),
+            allocator: None,
+            allocator_mode: Some(crate::ir::AllocatorMode::Heap),
+            scoped_refusal: false,
+        });
+        let settings = Settings::default();
+        let count = MAX_RELOCATED_REPORTS + 1;
+        let layout = LibraryLayout {
+            files: vec![0],
+            functions: (0..count).collect(),
+        };
+        let report = Arc::new(Report::default());
+        let mut snapshot = LibrarySnapshot::capture(
+            &layout,
+            &sources,
+            settings,
+            Arc::clone(&heap),
+            (0..count).map(|_| Some(Arc::clone(&report))),
+        )
+        .unwrap();
+        let shifted = LibraryLayout {
+            files: vec![0],
+            functions: (1..=count).collect(),
+        };
+        assert!(
+            snapshot
+                .prepare_reuse(&shifted, &sources, settings, &heap)
+                .unwrap()
+                .report(count)
+                .is_some()
+        );
+        assert!(snapshot.relocated.is_none());
     }
 }

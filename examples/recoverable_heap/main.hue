@@ -17,7 +17,7 @@ fn consume(owner: @i32) -> i32 {
     let view = &mut *owner;
     *view = 42;
     let next = owner;
-    #assert[*view == 42];
+    #[assert(*view == 42)];
     let result = consume(next);
 
     let second = try_alloc@(result);

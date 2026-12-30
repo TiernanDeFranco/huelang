@@ -31,6 +31,7 @@ impl Project {
     fn run(&self, cli: &Path, args: &[&str]) -> (Output, Value) {
         let out = Command::new(cli)
             .current_dir(&self.0)
+            .env("HUE_CACHE_DIR", self.0.join("default-cache"))
             .args(args)
             .arg("--json")
             .output()
@@ -64,7 +65,7 @@ fn trusted_result_facts_are_propagated_conditionally() {
         fn main() -> i32 {
             let x: u8 = 42;
             let result = byte(x);
-            #assert result <= 255;
+            #[assert(result <= 255)];
             0
         }
     ",
@@ -200,7 +201,7 @@ fn foreign_requirements_and_writes_apply_at_hue_call_sites() {
         (
             demo.replace(
                 "let level = luminance(91);",
-                "#assert color.r == 7; let level = luminance(91);",
+                "#[assert(color.r == 7)]; let level = luminance(91);",
             ),
             "HUE-M009",
         ),
@@ -284,7 +285,9 @@ fn native_inline_c_captures_headers_layout_and_header_edits() {
 
     if cfg!(windows) {
         let mut cache = common.to_vec();
-        cache.push("--c-cache");
+        // The ordinary installed build now caches by default. Use a fresh
+        // shared root for an actual cold-to-warm measurement.
+        cache.extend(["--c-cache", "--shared-cache", "explicit-cache"]);
         let (out, report) = project.run(&cli, &cache);
         assert!(out.status.success(), "{report:#}");
         assert_eq!(report["native"]["c_cache_hits"], 0);

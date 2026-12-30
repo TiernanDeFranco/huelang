@@ -19,10 +19,17 @@ impl Checker<'_> {
             self.unsupported(state, at, "Memory predicates require a proof context.");
             return Err(());
         }
+        // An effect clause names entry storage. Evaluating a whole inline
+        // field here would attempt to read its uninitialized tail.
+        if predicate == Predicate::WritesOnly {
+            return Ok(Value::Bool(self.checked_write_limit(at).then_some(true)));
+        }
         let values: Vec<_> = operands
             .iter()
             .map(|operand| self.eval(state, operand))
             .collect::<Checked<_>>()?;
+        // Guarded union projections can overlap other logical fields. The proof-only address predicates remain conservative.
+        if values.iter().filter_map(pointer).any(|p| p.place.variant_guard().is_some()) { return Ok(Value::Bool(None)); }
         let zero = Number::exact(0);
         let range = |address: usize, start: Option<usize>, count: usize| {
             let start = start
@@ -37,6 +44,10 @@ impl Checker<'_> {
             )
         };
         let result = match predicate {
+            Predicate::WritesOnly => unreachable!("checked before operand evaluation"),
+            Predicate::CopiedFrom => {
+                super::element_copies::same_value(state, &operands[0].ty, &values[0], &values[1])
+            }
             Predicate::Allocated | Predicate::Aligned => pointer(&values[0]).map(|pointer| {
                 // Typed local/borrowed provenance supplies alignment. The
                 // assertion also requires storage to be live at this point.
@@ -52,6 +63,10 @@ impl Checker<'_> {
                 // A pre-existing raw address of the whole array is not a
                 // certificate for its tail. Keep an undecidable predicate
                 // unknown (including its negation) rather than granting it.
+                if matches!(&operands[0].ty, Type::Ptr {inner, ..} | Type::RawPtr {inner, ..} if super::inline_prefix::in_place(inner))
+                {
+                    return Ok(Value::Bool(None));
+                }
                 if let Some(p) = pointer(&values[0])
                     && p.place.selectors.is_empty()
                     && p.place.window.is_none()
@@ -140,6 +155,9 @@ pub(super) fn describe(
     };
     let mut facts = Vec::new();
     match predicate {
+        Predicate::CopiedFrom => {
+            return Some(("the destination must carry the value of the selected element at function entry".into(), vec![]));
+        }
         Predicate::SameInstance => facts.push("both references must name the same current object. Replacing it or an enclosing value requires a fresh reference".into()),
         Predicate::SamePlace => facts.push("both references must name the same live storage and exact projection".into()),
         _ => {}
@@ -241,6 +259,7 @@ fn tracked_range<'a>(
     count: &'a Number,
 ) -> Option<Range<'a>> {
     let pointer = pointer(value)?;
+    if pointer.place.variant_guard().is_some() || state.roots[pointer.place.root].text_origin_only { return None; }
     let contents = &state.roots[pointer.place.root].contents;
     let output =
         state.roots[pointer.place.root].initialization == super::prefix::Initialization::Output;
@@ -376,7 +395,7 @@ fn disjoint(state: &State, left: Option<Range<'_>>, right: Option<Range<'_>>) ->
         let left = &state.roots[left.place.root];
         let right = &state.roots[right.place.root];
         let might_alias = left.may_alias_external && right.may_alias_external;
-        let disjoint_entry = state.disjoint_entry_views.iter().flatten().any(|&(a, b)| {
+        let disjoint_entry = state.disjoint_entry_views.iter().any(|&(a, b)| {
             let left = left.entry_parameter.map(|id| id.get() - 1);
             let right = right.entry_parameter.map(|id| id.get() - 1);
             (left == Some(a) && right == Some(b)) || (left == Some(b) && right == Some(a))

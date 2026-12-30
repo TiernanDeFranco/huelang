@@ -1,0 +1,27 @@
+use C "oracle.c";
+use std::num::quad::F128;
+use std::num::{U128,I128,F16,BF16,F8E5M2,F8E4M3FN,UNorm8,UNorm16,SNorm8,SNorm16};
+trusted ffi fn echo_wide(x:U128)->U128 effects:[];
+ffi export fn pass_wide(x:U128)->U128{echo_wide(x)}
+trusted ffi fn echo_int(x:I128)->I128 effects:[];
+ffi export fn pass_int(x:I128)->I128{echo_int(x)}
+trusted ffi fn echo_quad(x:F128)->F128 effects:[];
+ffi export fn pass_quad(x:F128)->F128{echo_quad(x)}
+trusted ffi fn echo_f16(x:F16)->F16 effects:[];
+ffi export fn pass_f16(x:F16)->F16{echo_f16(x)}
+trusted ffi fn echo_bf16(x:BF16)->BF16 effects:[];
+ffi export fn pass_bf16(x:BF16)->BF16{echo_bf16(x)}
+trusted ffi fn echo_f8a(x:F8E5M2)->F8E5M2 effects:[];
+ffi export fn pass_f8a(x:F8E5M2)->F8E5M2{echo_f8a(x)}
+trusted ffi fn echo_f8b(x:F8E4M3FN)->F8E4M3FN effects:[];
+ffi export fn pass_f8b(x:F8E4M3FN)->F8E4M3FN{echo_f8b(x)}
+trusted ffi fn echo_unorm8(x:UNorm8)->UNorm8 effects:[];
+ffi export fn pass_unorm8(x:UNorm8)->UNorm8{echo_unorm8(x)}
+trusted ffi fn echo_unorm16(x:UNorm16)->UNorm16 effects:[];
+ffi export fn pass_unorm16(x:UNorm16)->UNorm16{echo_unorm16(x)}
+trusted ffi fn echo_snorm8(x:SNorm8)->SNorm8 effects:[];
+ffi export fn pass_snorm8(x:SNorm8)->SNorm8{echo_snorm8(x)}
+trusted ffi fn echo_snorm16(x:SNorm16)->SNorm16 effects:[];
+ffi export fn pass_snorm16(x:SNorm16)->SNorm16{echo_snorm16(x)}
+trusted ffi fn numeric_oracle()->i32 effects:[];
+fn main()->i32{numeric_oracle()}

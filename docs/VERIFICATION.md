@@ -2,6 +2,8 @@
 
 See [Proof contracts](CONTRACTS.md) for named predicates, specification helpers, pre-state values and built-in memory queries.
 
+Use [verification audit](VERIFICATION_AUDIT.md) for a machine-readable inventory of foreign, native-caller and allocation assumptions, reached dependencies and CI policy.
+
 The [memory model](MEMORY_MODEL.md) defines what an execution may do. This document separates those obligations from how the current frontend attempts to discharge them.
 
 ## Obligations
@@ -59,6 +61,11 @@ A straight-line function whose only effect is adding or subtracting one integer 
 A proof-context `for j in lo..hi { predicate }` is true when the pure predicate holds at each index in the half-open `usize` range, including the vacuous empty-range case. Endpoints are evaluated in the surrounding scope. The verifier checks exact finite instances or proves the predicate for a fresh arbitrary member under its range bounds. Every reached access still needs its own proof. Nested ranges share one bounded proof budget.
 
 ## Trust and results
+
+Record construction, transfer and mutation can also discharge
+[`HUE-M024` type obligations](RECORD_INVARIANTS.md). The normalized
+comparisons and declaration spans are part of the record fingerprint. A
+successful test or an imported foreign layout cannot supply these facts.
 
 `Session::check` is the project acceptance API. A local verifier report can contain unresolved metadata such as reached callees. Only project checking composes those callee outcomes into an acceptance decision. Parsing, lowering, macro expansion and staged evaluation are prerequisite phases. A failure in any of them rejects the project.
 

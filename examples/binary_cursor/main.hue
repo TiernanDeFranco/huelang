@@ -1,0 +1,50 @@
+use std::io::cursor::start;
+fn main()->i32 {
+    let zero:u8=0; let mut bytes:[u8;32]=[zero;32];
+    let mut w=start();
+    w=w.write_u8(&mut bytes,9)??w;
+    w=w.write_u16_be(&mut bytes,4660)??w;
+    w=w.write_u32_le(&mut bytes,305419896)??w;
+    w=w.write_u64_be(&mut bytes,123456789)??w;
+    w=w.write_var_u32(&mut bytes,16384)??w;
+    w=w.write_var_u64(&mut bytes,987654321)??w;
+    let used=w.position();
+    if used!=23{return 1;}
+    let mut r=start();
+    let a=r.read_u8(&bytes); r=a.cursor;
+    let b=r.read_u16_be(&bytes); r=b.cursor;
+    let c=r.read_u32_le(&bytes); r=c.cursor;
+    let d=r.read_u64_be(&bytes); r=d.cursor;
+    let x=r.read_var_u32(&bytes); r=x.cursor;
+    let y=r.read_var_u64(&bytes); r=y.cursor;
+    if (a.value??0)!=9 || (b.value??0)!=4660 || (c.value??0)!=305419896 || (d.value??0)!=123456789 {return 2;}
+    if x.error!=0 || x.value!=16384 || y.error!=0 || y.value!=987654321 || r.position()!=used {return 3;}
+    let seek=r.seek(31,32);
+    let missing=r.read_u16_le(&bytes);
+    if !seek || missing.value!=None || missing.cursor.position()!=31 {return 4;}
+    let seek=w.seek(31,32);
+    let old=bytes[31];
+    let refused=w.write_u32_le(&mut bytes,99);
+    if !seek || refused!=None || w.position()!=31 || old!=bytes[31] {return 5;}
+    let skipped=r.skip(2,32);
+    if skipped || r.position()!=31 {return 6;}
+    let t=start().take(3,bytes.len());
+    if t.start>t.end || t.end>bytes.len(){return 7;} let view:&[u8]=bytes[t.start..t.end];
+    if !t.ok || view.len()!=3 || t.cursor.position()!=3 {return 7;}
+    let bad:[u8;2]=[128,0];
+    let malformed=start().read_var_u32(&bad);
+    if malformed.error!=3 || malformed.cursor.position()!=0 {return 8;}
+    let short:[u8;1]=[128];
+    let incomplete=start().read_var_u64(&short);
+    if incomplete.error!=1 || incomplete.cursor.position()!=0 {return 9;}
+    let mut tiny:[u8;2]=[7,8];
+    let incomplete_write=start().write_var_u32(&mut tiny,16384);
+    if incomplete_write!=None || tiny[0]!=7 || tiny[1]!=8 {return 10;}
+    let mut edge=start();
+    let edge_ok=edge.seek(18446744073709551615,18446744073709551615);
+    let overflow=edge.skip(1,18446744073709551615);
+    if !edge_ok || overflow || edge.position()!=18446744073709551615 {return 11;}
+    0
+}
+
+

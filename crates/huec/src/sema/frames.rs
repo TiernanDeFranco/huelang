@@ -1,6 +1,6 @@
 use crate::{
     diag::Diagnostic,
-    ir::{HandleBorrow, HandleEffect, Local, PermissionFrame, SpawnedPartition, Type, WritePath},
+    ir::{HandleBorrow, HandleEffect, Local, PermissionFrame, LentCallback, SpawnedPartition, Type, WritePath},
     resolve::Project,
     syntax::{Expr, ExprKind, PermissionClause, UnOp},
 };
@@ -24,6 +24,7 @@ pub(super) fn lower_permissions(
         callbacks: Vec::new(),
         spawned_callbacks: Vec::new(),
         spawned_partitions: Vec::new(),
+        lent_callbacks: Vec::new(),
         started_callbacks: Vec::new(),
         handle: None,
         handle_borrows: Vec::new(),
@@ -73,6 +74,28 @@ pub(super) fn lower_permissions(
                             return Err("A callback can appear in only one Start entry.");
                         }
                         frame.started_callbacks.push(index);
+                        return Ok(());
+                    }
+                    if name == "Lend" {
+                        if !foreign { return Err("Lend is a synchronous callback protocol on trusted foreign interfaces."); }
+                        let [callback, environment] = args.as_slice() else {
+                            return Err("Use Lend(callback, environment) with two named parameters.");
+                        };
+                        let parameter = |expr: &Expr| {
+                            let ExprKind::Path(path) = &expr.kind else { return None; };
+                            let [name] = path.as_slice() else { return None; };
+                            params.iter().position(|param| &param.name == name)
+                        };
+                        let (Some(callback), Some(environment)) = (parameter(callback), parameter(environment)) else {
+                            return Err("Use Lend(callback, environment) with two named parameters.");
+                        };
+                        if crate::ffi::c_lent_callback(&params[callback].ty) != Some(&params[environment].ty) {
+                            return Err("Lend needs an allocation-free callback taking a C-layout shared or mutable object reference and matching mutable environment reference, with a scalar or unit result.");
+                        }
+                        if !frame.lent_callbacks.is_empty() {
+                            return Err("Only one synchronous lending callback is permitted per foreign interface.");
+                        }
+                        frame.lent_callbacks.push(LentCallback { callback, environment });
                         return Ok(());
                     }
                     if matches!(name.as_str(), "Call" | "Spawn") {
@@ -156,10 +179,10 @@ pub(super) fn lower_permissions(
                         selected.push(index);
                         return Ok(());
                     }
-                    if matches!(name.as_str(), "Acquire" | "BorrowHandle" | "Release") {
-                        if !foreign {
+                    if matches!(name.as_str(), "Acquire" | "BorrowHandle" | "Release" | "Loan" | "EndLoan") {
+                        if !foreign && name != "BorrowHandle" {
                             return Err(
-                                "Handle operations are allowed only on trusted C interfaces.",
+                                "Only BorrowHandle may appear on an ordinary Hue wrapper.",
                             );
                         }
                         let closer = |expr: &Expr| {
@@ -185,6 +208,13 @@ pub(super) fn lower_permissions(
                                 .ok_or("Name the opaque C pointer parameter.")
                         };
                         let action = match (name.as_str(), args.as_slice()) {
+                            ("Loan", [target]) => HandleEffect::Loan { closer: closer(target)? },
+                            ("EndLoan", [value]) => {
+                                let ExprKind::Path(path) = &value.kind else { return Err("Name the scoped native loan parameter."); };
+                                let [name] = path.as_slice() else { return Err("Name the scoped native loan parameter."); };
+                                let parameter = params.iter().position(|p| p.name == *name && crate::ffi::c_scoped_loan(&p.ty).is_some()).ok_or("EndLoan needs a writable closed C-layout raw object pointer.")?;
+                                HandleEffect::EndLoan { parameter }
+                            },
                             ("Acquire", [target]) => HandleEffect::Acquire {
                                 closer: closer(target)?,
                             },

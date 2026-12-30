@@ -1,0 +1,24 @@
+use C "host.c";
+#[abi(C)]
+struct State { hits:i32, bonus:i32 }
+trusted ffi export fn peer_read_write(peer:^State, owner:^mut State)->i32
+    req:[Readable(peer,1),Initialized(peer,1),Writable(owner,1),Initialized(owner,1),Disjoint(peer,1,owner,1)]
+{
+    let p=&*peer;
+    let o=&mut *owner;
+    let observed=o.hits;
+    if p.hits==10 && p.bonus==99 && observed==1 {o.hits=77;};
+    observed
+}
+trusted ffi export fn peer_both(a:^mut State,b:^mut State)->i32
+    req:[Writable(a,1),Initialized(a,1),Writable(b,1),Initialized(b,1),Disjoint(a,1,b,1)]
+{
+    let x=&mut *a;
+    let y=&mut *b;
+    x.hits=12;
+    y.hits=37;
+    #[assert(x.hits==12)];
+    x.hits
+}
+trusted ffi fn host_test()->i32 effects:[];
+fn main()->i32 {host_test()}

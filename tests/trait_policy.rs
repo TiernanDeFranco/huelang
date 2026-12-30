@@ -60,7 +60,7 @@ fn missing_or_conflicting_policies_fail_at_the_expected_site() {
             "no supported concrete implementation",
             "Clone::Sample",
         ),
-        ("HUE-X011", "registered generator", "#derive[Clone]"),
+        ("HUE-X011", "registered generator", "#[derive(Clone)]"),
         ("HUE-R009", "no implementation of CRepr", "CRepr::<Option"),
         ("HUE-R009", "overlapping implementation", "impl Serialize"),
         ("HUE-R013", "cleanup", "impl Drop"),

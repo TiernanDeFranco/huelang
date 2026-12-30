@@ -1,0 +1,27 @@
+use std::random::splitmix64;
+fn main()->i32 {
+    let mut rng=splitmix64(0);
+    if rng.next_u64()!=16294208416658607535{return 1;}
+    if rng.next_u64()!=7960286522194355700{return 2;}
+    if rng.next_u64()!=487617019471545679{return 3;}
+    if rng.next_u64()!=17909611376780542444{return 4;}
+    if rng.next_u64()!=1961750202426094747{return 5;}
+    if rng.next_u64()!=6038094601263162090{return 6;}
+    if rng.next_u64()!=3207296026000306913{return 7;}
+    if rng.next_u64()!=14232521865600346940{return 8;}
+    if rng.state()!=17418742259747381416{return 9;}
+    if rng.below(0)!=None{return 10;}
+    if rng.state()!=17418742259747381416{return 11;}
+    let n0=rng.below(1);if n0==None{return 12;} if n0.inner()!=0{return 12;}
+    let n1=rng.below(2);if n1==None{return 13;} if n1.inner()!=0{return 13;}
+    let n2=rng.below(3);if n2==None{return 14;} if n2.inner()!=1{return 14;}
+    let n3=rng.below(17);if n3==None{return 15;} if n3.inner()!=7{return 15;}
+    let n4=rng.below(255);if n4==None{return 16;} if n4.inner()!=123{return 16;}
+    let n5=rng.below(256);if n5==None{return 17;} if n5.inner()!=47{return 17;}
+    let n6=rng.below(257);if n6==None{return 18;} if n6.inner()!=56{return 18;}
+    let n7=rng.below(4294967297);if n7==None{return 19;} if n7.inner()!=308429076{return 19;}
+    let n8=rng.below(9223372036854775809);if n8==None{return 20;} if n8.inner()!=4886149478936969093{return 20;}
+    let n9=rng.below(18446744073709551615);if n9==None{return 21;} if n9.inner()!=3775962213208117092{return 21;}
+    if rng.next_u32()!=3625618731{return 22;}
+    0
+}

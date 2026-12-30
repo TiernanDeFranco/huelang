@@ -1,0 +1,362 @@
+use std::fmt::Write as _;
+use super::{draw::Binding, Graphics, ShaderStage, Module, constants, modules, graphics, parse_module, optimize, checked};
+use naga::compact::{KeepUnused, compact};
+use std::{fs, path::Path, process::Command};
+use serde_json::{Value,json};
+
+// Only accepts declarations emitted by the pinned Naga HLSL backend for
+// validated @draw resources. Never translate arbitrary HLSL source.
+pub(super) fn descriptor_tables(hlsl: &str, module: &naga::Module, bindings: &[Binding]) -> Result<String,String> {
+    let mut resources = Vec::new();
+    for (_, g) in module.global_variables.iter() {
+        let Some(rb)=g.binding else {continue};
+        let Some(b)=bindings.iter().find(|b| rb.group==0 && rb.binding==u32::from(b.slot)) else {
+            return Err(format!("D3D12 currently only supports reflected @draw bindings: {rb:?}"));
+        };
+        let name=g.name.as_deref().ok_or("unnamed reflected resource")?;
+        if !name.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') {return Err("invalid resource identifier".into());}
+        let kind=match (&g.space,&module.types[g.ty].inner) {
+            (naga::AddressSpace::Storage { access }, _) if *access==naga::StorageAccess::LOAD => 0,
+            (naga::AddressSpace::Handle,naga::TypeInner::Image{dim:naga::ImageDimension::D2,arrayed:false,class:naga::ImageClass::Sampled{kind:naga::ScalarKind::Float,multi:false}})=>1,
+            (naga::AddressSpace::Handle,naga::TypeInner::Sampler{comparison:false})=>2,
+            _=>return Err(format!("unsupported D3D12 descriptor for {name}")),
+        };
+        if kind!=b.kind||b.offset!=u32::from(b.slot)*4 {return Err("draw reflection mismatch".into());}
+        resources.push((name,b.slot,kind));
+    }
+    if resources.is_empty(){return Ok(hlsl.into());}
+    let has_push=hlsl.lines().any(|l|l.trim()=="ConstantBuffer<_huesl_draw> _huesl_push: register(b0);");
+    let has_sampler=resources.iter().any(|r|r.2==2);
+    let mut names=Vec::new();
+    for (name,slot,kind) in &resources {
+        let expected=match kind {
+            0=>format!("ByteAddressBuffer {name} : register(t{slot}, space1);"),
+            1=>format!("Texture2D<float4> {name} : register(t{slot}, space2);"),
+            2=>format!("static const SamplerState {name} = nagaSamplerHeap[nagaGroup0SamplerIndexArray[{slot}]];"),
+            _=>unreachable!(),
+        };
+        if hlsl.lines().filter(|l|l.trim()==expected).count()!=1 {
+            return Err(format!("unexpected generated binding declaration for {name}: {expected}"));
+        }
+        names.push(expected);
+    }
+    // Naga emits the sampler pool and remap buffer. This RHI ABI uses a direct
+    // descriptor table per kind, so these three backend-only declarations
+    // must all be present exactly once before the transformation.
+    let sampler_lines=[
+        "SamplerState nagaSamplerHeap[2048]: register(s0, space0);",
+        "SamplerComparisonState nagaComparisonSamplerHeap[2048]: register(s0, space1);",
+        "StructuredBuffer<uint> nagaGroup0SamplerIndexArray : register(t0, space4);",
+    ];
+    if has_sampler && sampler_lines.iter().any(|s|hlsl.lines().filter(|l|l.trim()==*s).count()!=1) {
+        return Err("unexpected Naga sampler indirection layout".into());
+    }
+    let mut prefix=String::new();
+    if !has_push {
+        prefix.push_str("cbuffer _hue_root : register(b0) {\n");
+        for b in bindings {writeln!(prefix,"uint _hue_slot_{};",b.slot).unwrap();}
+        prefix.push_str("};\n");
+    } else {
+        for (_,slot,_) in &resources {
+            let decl=format!("uint field_{slot}_;");
+            if hlsl.lines().filter(|l|l.trim()==decl).count()!=1 {
+                return Err(format!("missing generated push field for slot {slot}"));
+            }
+        }
+    }
+    for (kind,decl) in [(0,"ByteAddressBuffer _hue_buffers[4096] : register(t0, space1);"),(1,"Texture2D<float4> _hue_textures[4096] : register(t0, space2);"),(2,"SamplerState _hue_samplers[2048] : register(s0, space3);")] {
+        if resources.iter().any(|r|r.2==kind) {writeln!(prefix,"{decl}").unwrap();}
+    }
+    for (name,slot,kind) in &resources {
+        let array=match kind {0=>"_hue_buffers",1=>"_hue_textures",2=>"_hue_samplers",_=>unreachable!()};
+        let word=if has_push{format!("_huesl_push.field_{slot}_")}else{format!("_hue_slot_{slot}")};
+        writeln!(prefix,"#define {name} {array}[({word} & 4095u)]").unwrap();
+    }
+    let mut out=prefix;
+    for line in hlsl.lines() {
+        if names.iter().any(|d|d==line.trim()) || (has_sampler && sampler_lines.contains(&line.trim())) {continue;}
+        if line.contains("nagaSamplerHeap")||line.contains("nagaGroup0SamplerIndexArray")||line.contains("nagaComparisonSamplerHeap") {
+            return Err("unhandled Naga sampler usage".into());
+        }
+        writeln!(out,"{line}").unwrap();
+    }
+    Ok(out)
+}
+// HueSL's canonical clip space follows the existing positive-height Vulkan
+// viewport. D3D's viewport maps positive clip Y to the top, so change only
+// the vertex builtin position Y on the typed IR. All varyings remain intact.
+pub(super) fn normalize_vertex_y(module:&mut naga::Module)->Result<(),String> {
+    use naga::{Binding, BuiltIn, TypeInner};
+    let ep=module.entry_points.iter_mut().find(|e|e.stage==naga::ShaderStage::Vertex)
+        .ok_or("D3D12 vertex stage missing")?;
+    let result=ep.function.result.as_ref().ok_or("vertex result missing")?;
+    let is_position=|b:&Option<Binding>|matches!(b,Some(Binding::BuiltIn(BuiltIn::Position{..})));
+    let (position_ty,member,members)=if is_position(&result.binding) {
+        (result.ty,None,0)
+    } else if let TypeInner::Struct{members,..}=&module.types[result.ty].inner {
+        let (index,pos)=members.iter().enumerate().find(|(_,m)|is_position(&m.binding)).ok_or("no vertex builtin position member")?;
+        (pos.ty,Some(index as u32),members.len())
+    } else {return Err("unsupported vertex output".into());};
+    if !matches!(module.types[position_ty].inner,TypeInner::Vector{size:naga::VectorSize::Quad,scalar:naga::Scalar::F32}) {
+        return Err("vertex position is not vec4f".into());
+    }
+    let ty=result.ty;
+    fn patch(block:&mut naga::Block,exprs:&mut naga::Arena<naga::Expression>,ty:naga::Handle<naga::Type>,pos_ty:naga::Handle<naga::Type>,member:Option<u32>,members:usize)->Result<(),String>{
+        use naga::{Expression as E,Statement as S};
+        let mut result=naga::Block::new();
+        for (mut stmt,span) in std::mem::take(block).span_into_iter(){
+            match &mut stmt {
+                S::Block(b)=>patch(b,exprs,ty,pos_ty,member,members)?,
+                S::If{accept,reject,..}=>{patch(accept,exprs,ty,pos_ty,member,members)?;patch(reject,exprs,ty,pos_ty,member,members)?;},
+                S::Switch{cases,..}=>for case in cases{patch(&mut case.body,exprs,ty,pos_ty,member,members)?;},
+                S::Loop{body,continuing,..}=>{patch(body,exprs,ty,pos_ty,member,members)?;patch(continuing,exprs,ty,pos_ty,member,members)?;},
+                S::Return{value}=>{
+                    let orig=value.ok_or("vertex return without value")?;
+                    let first=exprs.len();
+                    let pos=if let Some(index)=member{exprs.append(E::AccessIndex{base:orig,index},span)}else{orig};
+                    let mut xyz=Vec::new();
+                    for index in 0..4 {
+                        let e=exprs.append(E::AccessIndex{base:pos,index},span);
+                        xyz.push(if index==1{exprs.append(E::Unary{op:naga::UnaryOperator::Negate,expr:e},span)}else{e});
+                    }
+                    let flipped=exprs.append(E::Compose{ty:pos_ty,components:xyz},span);
+                    let last=if let Some(p)=member{
+                        let components=(0..members as u32).map(|index|if index==p{flipped}else{exprs.append(E::AccessIndex{base:orig,index},span)}).collect();
+                        exprs.append(E::Compose{ty,components},span)
+                    }else{flipped};
+                    let start=exprs.iter().nth(first).ok_or("vertex expression missing")?.0;
+                    result.push(S::Emit(naga::Range::new_from_bounds(start,last)),span);
+                    *value=Some(last);
+                },
+                _=>{}
+            }
+            result.push(stmt,span);
+        }
+        *block=result;
+        Ok(())
+    }
+    patch(&mut ep.function.body,&mut ep.function.expressions,ty,position_ty,member,members)
+}
+
+
+// Keep the validated source and reflected packet together; there is no
+// second source read between layout reflection and native-stage compilation.
+fn emit_hlsl(program:&Graphics)->Result<Vec<(&'static str,String)>,String>{
+    use naga::back::hlsl;
+    let src=&program.lowered.fallback;
+    let mut module:Module=parse_module(src).map_err(|e|e.to_string())?;
+    optimize::specialize(&mut module);
+    let mut opts=hlsl::Options{
+        shader_model:hlsl::ShaderModel::V6_6,
+        fake_missing_bindings:false,
+        immediates_target:Some(hlsl::BindTarget{space:0,register:0,..Default::default()}),
+        ..Default::default()
+    };
+    for (_,global) in module.global_variables.iter() {
+        if let Some(binding)=global.binding {
+            let ty=&module.types[global.ty].inner;
+            let sampler=matches!(ty,naga::TypeInner::Sampler{..});
+            let buffer=matches!(global.space,naga::AddressSpace::Storage{..});
+            let space=if sampler{3}else if buffer{1}else{2};
+            opts.binding_map.insert(binding,hlsl::BindTarget{space,register:binding.binding,..Default::default()});
+            if sampler {
+                opts.sampler_buffer_binding_map.insert(hlsl::SamplerIndexBufferKey{group:binding.group},hlsl::BindTarget{space:4,register:0,..Default::default()});
+            }
+        }
+    }
+    let entries:Vec<_>=module.entry_points.iter().map(|e|(e.stage,e.name.clone())).collect();
+    let mut result=Vec::new();
+    for (stage,name) in entries {
+        let stage_name=match stage{
+            ShaderStage::Vertex=>"vs",
+            ShaderStage::Fragment=>"ps",
+            _=>return Err("D3D12 graphics artifacts currently require vertex and fragment entries".into())
+        };
+        let mut m=module.clone();
+        m.entry_points.retain(|e|e.stage==stage&&e.name==name);
+        m.entry_points[0].name="main".into();
+        if stage==ShaderStage::Vertex{normalize_vertex_y(&mut m)?;}
+        compact(&mut m,KeepUnused::No);
+        let info=checked(&m,src).map_err(|e|e.to_string())?;
+        let mut source=String::new();
+        let pipeline=hlsl::PipelineOptions{entry_point:Some((stage,"main".into()))};
+        let mut writer=hlsl::Writer::new(&mut source,&opts,&pipeline);
+        let _=writer.write(&m,&info,None).map_err(|e|e.to_string())?;
+        let source=descriptor_tables(&source,&m,&program.lowered.bindings)?;
+        result.push((stage_name,source));
+    }
+    if result.len()!=2 || !result.iter().any(|(stage,_)|*stage=="vs") || !result.iter().any(|(stage,_)|*stage=="ps"){
+        return Err("D3D12 artifact must have exactly one vertex and one fragment stage".into());
+    }
+    result.sort_by_key(|(stage,_)|if *stage=="vs"{0}else{1});
+    Ok(result)
+}
+
+fn checked_container(bytes:&[u8])->bool{
+    let word=|at:usize|bytes.get(at..at.checked_add(4)?).map(|v|u32::from_le_bytes(v.try_into().unwrap()) as usize);
+    if bytes.len()<32||bytes.len()>8*1024*1024||bytes.get(..4)!=Some(b"DXBC")
+       ||word(24)!=Some(bytes.len()){return false;}
+    let Some(count)=word(28)else{return false;};
+    let Some(header)=count.checked_mul(4).and_then(|x|x.checked_add(32))else{return false;};
+    if count==0||header>bytes.len(){return false;}
+    let mut ranges=Vec::new();
+    let mut dxil=0usize;
+    for i in 0..count{
+        let Some(offset)=word(32+4*i)else{return false;};
+        let Some(data)=offset.checked_add(8)else{return false;};
+        let Some(size)=word(offset.saturating_add(4))else{return false;};
+        let Some(end)=data.checked_add(size)else{return false;};
+        if offset<header||end>bytes.len()||ranges.iter().any(|(a,b)|offset<*b&&*a<end){return false;}
+        if bytes.get(offset..offset+4)==Some(b"DXIL"){dxil+=1;if size<24{return false;}}
+        ranges.push((offset,end));
+    }
+    dxil==1
+}
+
+/// Build-time native D3D12 bytecode with the canonical HueSL draw layout.
+/// The caller chooses an explicit installed DXC; never load or compile HLSL
+/// at game runtime. Outputs are published only after all stages validate.
+pub fn dxil_artifact(path:&Path,root:&Path,out:&Path,dxc:&Path)->Result<Value,String>{
+    publish_dxil(path,root,Some(out),dxc,false).map(|(report,_)|report)
+}
+
+/// Emit an ordinary typed Hue module containing native shader bytecode and the
+/// same reflection/Draw interface as the Vulkan import. No runtime compiler.
+pub fn dxil_module(path:&Path,root:&Path,out:&Path,dxc:&Path)->Result<Value,String>{
+    publish_dxil(path,root,Some(out),dxc,true).map(|(report,_)|report)
+}
+
+fn module_source(g:&Graphics,stages:&[Vec<u8>])->Result<String,String>{
+    let mut out=String::from("use std::render::AutoBind;\n");
+    writeln!(out,"pub fn layout_id() -> u64 {{ {} }}",g.layout_id).unwrap();
+    let mut counts=[0usize;2];
+    for (index,stage) in ["vertex","fragment"].into_iter().enumerate(){
+        let bytes=&stages[index];
+        if bytes.len()%4!=0{return Err("DXIL bytecode is not word-aligned".into());}
+        let words:Vec<u32>=bytes.chunks_exact(4).map(|v|u32::from_le_bytes(v.try_into().unwrap())).collect();
+        counts[index]=words.len();
+        super::emit_words(&mut out,stage,"dxil",&words);
+    }
+    let count=g.lowered.bindings.len();
+    // `emit_draw` only borrows the canonical layout. Reuse it for D3D12 and SPIR-V.
+    super::emit_draw(&mut out,&g.lowered,&g.values);
+    writeln!(out,"pub struct Program {{\n    pub vertex_dxil: [u32; {}],\n    pub fragment_dxil: [u32; {}],\n    pub bindings: [AutoBind; {count}],\n    pub draw_size: u32,\n}}",counts[0],counts[1]).unwrap();
+    out.push_str("pub fn program() -> Program { Program { vertex_dxil: vertex_dxil(), fragment_dxil: fragment_dxil(), bindings: bindings(), draw_size: draw_size() } }\n");
+    if out.len()>16*1024*1024{return Err("D3D12 shader module exceeds 16 MiB".into());}
+    Ok(out)
+}
+
+/// Compiled in-memory import. DXC writes only its transient stage files.
+pub(super) fn imported_module(path:&Path,root:&Path,dxc:&Path,source:&str,identity:&str,companions:&std::collections::BTreeMap<&'static str,String>)->Result<String,String>{
+    let (report,generated)=publish_dxil(path,root,None,dxc,true)?;
+    if report["source_graph_blake3"]!=blake3::hash(source.as_bytes()).to_hex().as_str()
+        || report["dxc_blake3"]!=identity || report["dxc_companions_blake3"]!=json!(companions){
+        return Err("shader graph or DXC toolchain changed during module discovery".into());
+    }
+    generated.ok_or("missing generated shader module".into())
+}
+
+pub(super) fn tool_identity(dxc:&Path)->Result<(String,std::collections::BTreeMap<&'static str,String>),String>{
+    if !dxc.is_absolute()||!dxc.is_file(){return Err("explicit absolute path to DXC required".into());}
+    let fail=|e:std::io::Error|e.to_string();
+    let identity=blake3::hash(&fs::read(dxc).map_err(fail)?).to_hex().to_string();
+    let companions=["dxcompiler.dll","dxil.dll"].into_iter().filter_map(|name|{
+        let p=dxc.parent()?.join(name);
+        if !p.is_file(){return None;}
+        Some(fs::read(p).map(|b|(name,blake3::hash(&b).to_hex().to_string())))
+    }).collect::<Result<std::collections::BTreeMap<_,_>,_>>().map_err(fail)?;
+    if cfg!(windows) && companions.len()!=2 { return Err("DXC must be accompanied by dxcompiler.dll and dxil.dll in its SDK directory".into()); }
+    Ok((identity,companions))
+}
+
+fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool)->Result<(Value,Option<String>),String>{
+    use std::io::Write as _;
+    let fail=|e:std::io::Error|e.to_string();
+    let ext=if module{"hue"}else{"hdx"};
+    if let Some(out)=out && out.extension().is_none_or(|x|x!=ext){return Err(format!("D3D12 output must have .{ext} extension"));}
+    let (identity,companions)=tool_identity(dxc)?;
+    let composed=modules::compose(path,root).map_err(|e|e.to_string())?;
+    let graph=blake3::hash(composed.text.as_bytes()).to_hex().to_string();
+    let specialized=constants::specialize(composed).map_err(|e|e.to_string())?;
+    if super::compute::compile(&specialized).map_err(|e|e.to_string())?.is_some(){
+        return Err("D3D12 compute artifacts are not yet supported".into());
+    }
+    let g=graphics(specialized).map_err(|e|e.to_string())?;
+    if g.native.mesh.is_some(){return Err("D3D12 mesh shaders are not yet supported; use a vertex entry".into());}
+    let hlsl=emit_hlsl(&g)?;
+    let temp=std::env::temp_dir();
+    let parent=out.map(|o|o.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."))).unwrap_or(&temp);
+    fs::create_dir_all(parent).map_err(fail)?;
+    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
+    let work=parent.join(format!(".hue-dxil-{}-{nonce}",std::process::id()));
+    fs::create_dir(&work).map_err(fail)?;
+    let compiled=(||->Result<(Value,Option<String>),String>{
+        let mut stages=Vec::new();
+        let mut reports=Vec::new();
+        for (stage,source) in hlsl {
+            let source_path=work.join(format!("{stage}.hlsl"));
+            fs::write(&source_path,source).map_err(fail)?;
+            let code=work.join(format!("{stage}.dxil"));
+            let profile=format!("{stage}_6_0");
+            let result=Command::new(dxc).args(["-T",&profile,"-E","main","-O3","-Fo"]).arg(&code).arg(&source_path).output().map_err(fail)?;
+            if !result.status.success(){return Err(format!("DXC {stage} failed: {}",String::from_utf8_lossy(&result.stderr)));}
+            let bytes=fs::read(&code).map_err(fail)?;
+            if !checked_container(&bytes){return Err(format!("DXC returned an invalid or oversized {stage} container"));}
+            reports.push(json!({"stage":stage,"profile":profile,"bytes":bytes.len(),"blake3":blake3::hash(&bytes).to_hex().to_string()}));
+            stages.push(bytes);
+        }
+        // An editor may supersede the input while DXC is running. Never publish
+        // an obsolete artifact as if it corresponded to the current graph.
+        let current=modules::compose(path,root).map_err(|e|e.to_string())?;
+        if blake3::hash(current.text.as_bytes()).to_hex().to_string()!=graph{
+            return Err("shader import graph changed during compilation".into());
+        }
+        let mut words=vec![0x31584448u32,g.layout_id as u32,(g.layout_id>>32) as u32,(g.lowered.bindings.len()+g.values.words.len()) as u32*4,g.lowered.bindings.len() as u32,stages[0].len() as u32,stages[1].len() as u32,1];
+        for b in &g.lowered.bindings{words.extend([b.offset,b.slot.into(),b.kind.into()]);}
+        let mut bytes:Vec<u8>=words.iter().flat_map(|w|w.to_le_bytes()).collect();
+        for code in &stages{bytes.extend_from_slice(code);}
+        if bytes.len()>16*1024*1024{return Err("D3D12 shader output exceeds 16 MiB".into());}
+        let report=json!({"kind":"graphics","backend":"d3d12","artifact":"HDX1","layout_id":format!("{:016x}",g.layout_id),"draw_bytes":words[3],"source_graph_blake3":graph,"dxc_blake3":identity,"dxc_companions_blake3":companions,"flags":["-O3"],"clip_space":"huesl-vulkan-positive-viewport","resource_abi":"sm60_table_4096_4096_2048_v1","resources":g.lowered.bindings.iter().map(|b|json!({"name":b.name,"offset":b.offset,"slot":b.slot,"kind":b.kind})).collect::<Vec<_>>(),"stages":reports});
+        let mut report=report;
+        // The SDK executable and companion libraries are part of the artifact identity.
+        if tool_identity(dxc)?!=(identity,companions){return Err("DXC toolchain changed during compilation".into());}
+        let generated=if module{report["artifact"]=json!("Hue module");Some(module_source(&g,&stages)?)}else{None};
+        let Some(out)=out else{return Ok((report,generated));};
+        let bytes=generated.as_ref().map_or(bytes.as_slice(),|s|s.as_bytes());
+        let tmp=work.join("artifact.hdx");
+        let mut f=fs::File::create_new(&tmp).map_err(fail)?;
+        f.write_all(bytes).map_err(fail)?;
+        f.sync_all().map_err(fail)?;
+        drop(f);
+        fs::rename(&tmp,out).map_err(fail)?;
+        Ok((report,generated))
+    })();
+    for name in ["vs.hlsl","ps.hlsl","vs.dxil","ps.dxil","artifact.hdx"]{let _=fs::remove_file(work.join(name));}
+    let _=fs::remove_dir(&work);
+    compiled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_container;
+    fn container()->Vec<u8>{
+        let mut data=vec![0u8;68];
+        data[..4].copy_from_slice(b"DXBC");
+        data[24..28].copy_from_slice(&68u32.to_le_bytes());
+        data[28..32].copy_from_slice(&1u32.to_le_bytes());
+        data[32..36].copy_from_slice(&36u32.to_le_bytes());
+        data[36..40].copy_from_slice(b"DXIL");
+        data[40..44].copy_from_slice(&24u32.to_le_bytes());
+        data
+    }
+    #[test]
+    fn rejects_truncated_duplicate_overlapping_and_non_dxil_containers(){
+        let valid=container();assert!(checked_container(&valid));
+        let mut malformed=valid.clone();malformed[24..28].copy_from_slice(&67u32.to_le_bytes());assert!(!checked_container(&malformed));
+        let mut malformed=valid.clone();malformed[32..36].copy_from_slice(&0u32.to_le_bytes());assert!(!checked_container(&malformed));
+        let mut malformed=valid.clone();malformed[40..44].copy_from_slice(&100u32.to_le_bytes());assert!(!checked_container(&malformed));
+        let mut malformed=valid.clone();malformed[36..40].copy_from_slice(b"STAT");assert!(!checked_container(&malformed));
+        let mut malformed=valid.clone();malformed[28..32].copy_from_slice(&2u32.to_le_bytes());assert!(!checked_container(&malformed));
+        assert!(!checked_container(&valid[..36]));
+    }
+}

@@ -374,6 +374,7 @@ pub(super) fn lower(
         generated.item(
             ItemKind::Impl(ImplDecl {
                 associated: None,
+                plain_generics: Vec::new(), plain_capacity: None,
                 trait_ty: Type {
                     kind: T::Generic(path(&["std", "task", "Task"]), vec![result]),
                     span,
@@ -562,6 +563,7 @@ impl Generated {
             runtime_requirement: None,
             generics: Vec::new(),
             copy_generics: Vec::new(),
+            value_params: Vec::new(),
             trait_bound: None,
             ffi: None,
             foreign: None,
@@ -644,6 +646,8 @@ impl Generated {
                 name: capture_name(&param.name),
                 ty: param.ty.clone(),
                 serialization: None,
+                forward: false,
+                default: None,
                 span: param.span,
             })
             .collect::<Vec<_>>();
@@ -653,12 +657,15 @@ impl Generated {
                 name: name.into(),
                 ty: self.named(&[ty]),
                 serialization: None,
+                forward: false,
+                default: None,
                 span: self.0,
             }));
         }
         self.item(
             ItemKind::Struct(StructDecl {
                 name: name.into(),
+                invariants: Vec::new(),
                 generics: Vec::new(),
                 capacity_param: None,
                 c_layout: false,
@@ -673,6 +680,8 @@ impl Generated {
         self.item(
             ItemKind::InherentImpl(InherentImplDecl {
                 generics: Vec::new(),
+                trait_bound: None,
+                capacity: None,
                 target: self.named(&[name]),
                 methods: functions
                     .into_iter()

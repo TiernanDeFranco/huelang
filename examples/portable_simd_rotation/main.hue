@@ -1,0 +1,46 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn rotl(v: Simd<i32; 5>, count: usize) -> Simd<i32; 5> {
+    Simd::rotate_lanes_left(v,count)
+}
+fn rotr(v: Simd<i32; 5>, count: usize) -> Simd<i32; 5> {
+    Simd::rotate_lanes_right(v,count)
+}
+fn shl(v: Simd<i32; 5>, count: usize, fill: i32) -> Simd<i32; 5> {
+    Simd::shift_lanes_left(v,count,fill)
+}
+fn shr(v: Simd<i32; 5>, count: usize, fill: i32) -> Simd<i32; 5> {
+    Simd::shift_lanes_right(v,count,fill)
+}
+fn mask_shift(v: Mask<i32; 5>, count: usize) -> Mask<i32; 5> {
+    Mask::shift_elements_left(v,count,true)
+}
+fn mask_rotate(v: Mask<i32; 5>, count: usize) -> Mask<i32; 5> {
+    Mask::rotate_elements_right(v,count)
+}
+fn main() -> i32 {
+    let v: Simd<i32; 5> = Simd::from_array([1,2,3,4,5]);
+    let a=Simd::to_array(rotl(v,7));
+    if a[0]!=3 || a[1]!=4 || a[2]!=5 || a[3]!=1 || a[4]!=2{return 1;}
+    let b=Simd::to_array(rotr(v,7));
+    if b[0]!=4 || b[1]!=5 || b[2]!=1 || b[3]!=2 || b[4]!=3{return 2;}
+    let c=Simd::to_array(shl(v,2,99));
+    if c[0]!=3 || c[1]!=4 || c[2]!=5 || c[3]!=99 || c[4]!=99{return 3;}
+    let d=Simd::to_array(shr(v,2,77));
+    if d[0]!=77 || d[1]!=77 || d[2]!=1 || d[3]!=2 || d[4]!=3{return 4;}
+    let e=Simd::to_array(shl(v,18446744073709551615,99));
+    let f=Simd::to_array(shr(v,18446744073709551615,99));
+    if e[0]!=99 || e[4]!=99 || f[0]!=99 || f[4]!=99{return 5;}
+    let g=Simd::rotate_lanes_left(v,2);
+    #[assert(Simd::extract(g,0)==3 && Simd::extract(g,4)==2)];
+    let h=Simd::shift_lanes_right(v,18446744073709551615,77);
+    #[assert(Simd::extract(h,0)==77 && Simd::extract(h,4)==77)];
+    let mask: Mask<i32;5> = Mask::from_array([true,false,true,false,true]);
+    if Mask::to_bitmask(mask_shift(mask,2))!=29 || Mask::to_bitmask(mask_rotate(mask,2))!=22{return 6;}
+    let one: Simd<u8;1> = Simd::splat(4);
+    let one_rot=Simd::rotate_lanes_right(one,18446744073709551615);
+    #[assert(Simd::extract(one_rot,0)==4)];
+    let one_shift=Simd::shift_lanes_left(one,1,9);
+    #[assert(Simd::extract(one_shift,0)==9)];
+    0
+}

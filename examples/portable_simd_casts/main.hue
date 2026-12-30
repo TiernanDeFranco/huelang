@@ -1,0 +1,39 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn narrow(v: Simd<i64; 5>) -> Simd<i8; 5> { Simd::cast(v) }
+fn fcast(v: Simd<f64; 5>) -> Simd<i64; 5> { Simd::cast(v) }
+fn ucast(v: Simd<f64; 5>) -> Simd<u64; 5> { Simd::cast(v) }
+fn cast_safe(v: Simd<u32; 2>) -> Simd<u8; 2>
+    req: [Simd::extract(v,0)<=255,Simd::extract(v,1)<=255]
+{
+    Simd::cast_proven(v)
+}
+fn main() -> i32 {
+    let v: Simd<i64;5> = Simd::from_array([-129,127,128,255,-9223372036854775808]);
+    let n=Simd::to_array(narrow(v));
+    if n[0]!=127 || n[1]!=127 || n[2]!=-128 || n[3]!=-1 || n[4]!=0{return 1;}
+    let v32:Simd<u32;2> = Simd::from_array([0,255]);
+    let safe=Simd::to_array(cast_safe(v32));
+    if safe[0]!=0 || safe[1]!=255{return 2;}
+    let raw:Simd<u64;5> = Simd::from_array([9221120237041090561,9218868437227405312,18442240474082181120,9223372036854775808,4615063718147915776]);
+    let floats=Simd::from_bits(raw);
+    let bits=Simd::to_array(Simd::to_bits(floats));
+    if bits[0]!=9221120237041090561 || bits[1]!=9218868437227405312 || bits[2]!=18442240474082181120 || bits[3]!=9223372036854775808{return 3;}
+    let i=Simd::to_array(fcast(floats));
+    if i[0]!=0 || i[1]!=9223372036854775807 || i[2]!=-9223372036854775808 || i[3]!=0 || i[4]!=3{return 4;}
+    let u=Simd::to_array(ucast(floats));
+    if u[0]!=0 || u[1]!=18446744073709551615 || u[2]!=0 || u[3]!=0 || u[4]!=3{return 5;}
+    let x:Simd<u64;3> = Simd::from_array([0,18446744073709551615,16777217]);
+    let ff:Simd<f64;3> = Simd::cast(x);
+    if Simd::extract(ff,1)!=18446744073709551616.0 || Simd::extract(ff,2)!=16777217.0{return 6;}
+    let f32v:Simd<f32;3> = Simd::cast(ff);
+    if Simd::extract(f32v,2)!=16777216.0{return 7;}
+    let narrowf:Simd<i8;5> = Simd::cast(floats);
+    if Simd::extract(narrowf,1)!=127||Simd::extract(narrowf,2)!=-128{return 8;}
+    let m:Mask<f32;5> = Mask::from_bitmask(21);
+    let w:Mask<u64;5> = Mask::cast(m);
+    let z:Mask<i8;5> = Mask::cast(w);
+    #[assert(Mask::test(z,0) && !Mask::test(z,1))];
+    if Mask::to_bitmask(w)!=21||Mask::to_bitmask(z)!=21{return 9;}
+    0
+}

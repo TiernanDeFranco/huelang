@@ -1,0 +1,1410 @@
+use serde_json::Value;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "hue-inline-prefix-cache-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        Self { root }
+    }
+
+    fn write(&self, name: &str, source: &str) {
+        fs::write(self.root.join(name), source).unwrap();
+    }
+
+    fn verify(&self, flags: &[&str]) -> Value {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_hue"))
+            .args(["verify", "--json", "--cache-explain"])
+            .arg(self.root.join("main.hue"))
+            .args(["--proof-cache"])
+            .arg(self.root.join("proofs.json"))
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            matches!(output.status.code(), Some(0 | 1)),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)))
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for name in ["main.hue", "model.hue", "ops.hue", "proofs.json"] {
+            let _ = fs::remove_file(self.root.join(name));
+        }
+        let _ = fs::remove_dir(&self.root);
+    }
+}
+
+const MODEL: &str = r#"#[invariant(Initialized(data, len))]
+#[invariant(len <= 4)]
+pub struct Buffer {
+    data: [i32; 4],
+    pub len: usize,
+    pub frontier: usize,
+}
+
+pub fn run() -> i32 {
+    let mut b: Buffer;
+    b.len = 0;
+    b.frontier = 0;
+    b.data[b.len] = 7;
+    b.len += 1;
+    b.data[0]
+}
+"#;
+
+const STD_BUFFER: &str = include_str!("../std/src/collections/buffer.hue");
+
+const STD_SWAP_REMOVE_CALLER: &str = r#"fn main() -> i32 {
+    let mut rows = [7, 12, 25, 0];
+    let mut used: usize = 3;
+    let removed = model::swap_remove(rows[0..used], 1);
+    #[assert(removed == 12)];
+    #[assert(rows[1] == 25)];
+    #[assert(rows[2] == 25)];
+    used -= 1;
+    #[assert(used == 2)];
+    removed
+}
+"#;
+
+const WRITES_MODEL: &str = r#"pub fn write_slot(items: &mut [i32], i: usize, j: usize) -> i32
+    req: [i < items.len(), j < items.len()]
+    ens: [WritesOnly(items, i), CopiedFrom(result, old(items[i]))]
+{
+    let previous = items[i];
+    items[i] = 17;
+    previous
+}
+"#;
+
+const WRITES_CALLER: &str = r#"fn main() -> i32 {
+    let mut rows = [10, 20, 30, 40];
+    let removed = model::write_slot(rows[1..3], 0, 1);
+    #[assert(removed == 20)];
+    #[assert(rows[2] == 30)];
+    removed
+}
+"#;
+
+fn cache_decision<'a>(result: &'a Value, function: &str) -> &'a str {
+    result["verification_cache"]["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["function"] == function)
+        .unwrap_or_else(|| panic!("missing cache decision for {function}: {result:#}"))["decision"]
+        .as_str()
+        .unwrap()
+}
+
+fn verification_status<'a>(result: &'a Value, function: &str) -> &'a str {
+    result["verification"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["function"] == function)
+        .unwrap_or_else(|| panic!("missing verification for {function}: {result:#}"))["summary"]
+        ["status"]
+        .as_str()
+        .unwrap()
+}
+
+fn equivalent(actual: &Value, clean: &Value) {
+    for field in ["ok", "status", "diagnostics", "verification"] {
+        assert_eq!(actual[field], clean[field], "mismatched {field}");
+    }
+}
+
+#[test]
+fn initialized_prefix_field_change_invalidates_external_and_caller_proofs() {
+    let fixture = Fixture::new();
+    fixture.write("model.hue", MODEL);
+    fixture.write("main.hue", "fn main() -> i32 { model::run() }\n");
+
+    let cold = fixture.verify(&[]);
+    assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+    let warm = fixture.verify(&[]);
+    assert_eq!(warm["status"], "VERIFIED", "{warm:#}");
+    assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+    equivalent(&warm, &cold);
+
+    // The record layout is unchanged. Only the initialized-prefix frontier
+    // changes, so a cache keyed by ordinary source text must still discard the
+    // old dependency summary and every caller depending on it.
+    fixture.write(
+        "model.hue",
+        &MODEL.replace("Initialized(data, len)", "Initialized(data, frontier)"),
+    );
+    let changed = fixture.verify(&[]);
+    assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+    assert!(
+        changed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-M002"),
+        "{changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&changed, "pkg::main::main"),
+        "persistent_hit",
+        "changed frontier replayed the old caller proof: {changed:#}"
+    );
+    equivalent(&changed, &fixture.verify(&["--clean"]));
+}
+
+#[test]
+fn imported_inline_prefix_cannot_be_constructed_through_private_storage() {
+    let fixture = Fixture::new();
+    fixture.write("model.hue", MODEL);
+    fixture.write(
+        "main.hue",
+        "fn main() -> i32 {\n\
+            let mut b: model::Buffer;\n\
+            b.len = 0;\n\
+            b.frontier = 0;\n\
+            0\n\
+        }\n",
+    );
+    let rejected = fixture.verify(&["--clean"]);
+    assert_eq!(rejected["status"], "REJECTED", "{rejected:#}");
+    assert!(
+        rejected["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-T016"),
+        "private inline-prefix fields became externally constructible: {rejected:#}"
+    );
+}
+
+#[test]
+fn std_swap_remove_contract_edits_invalidate_callers_and_restore_cleanly() {
+    let fixture = Fixture::new();
+    fixture.write("model.hue", STD_BUFFER);
+    fixture.write("main.hue", STD_SWAP_REMOVE_CALLER);
+
+    let cold = fixture.verify(&[]);
+    assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+    let warm = fixture.verify(&[]);
+    assert_eq!(warm["status"], "VERIFIED", "{warm:#}");
+    assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+    assert_eq!(verification_status(&warm, "pkg::main::main"), "VERIFIED");
+    equivalent(&warm, &cold);
+
+    // Remove only the replacement guarantee. The implementation stays byte
+    // for byte identical, so the caller's #[assert(rows[1] == 25)] must be
+    // rechecked and rejected instead of replaying the old caller proof.
+    let replacement_clause = "          CopiedFrom(live[index], old(live[live.len() - 1])),";
+    assert_eq!(STD_BUFFER.matches(replacement_clause).count(), 1);
+    let without_replacement = STD_BUFFER.replace(replacement_clause, "");
+    assert!(without_replacement.contains("live[index] = live[live.len() - 1];"));
+    assert!(
+        without_replacement.contains("CopiedFrom(live[live.len() - 1], old(live[live.len() - 1]))")
+    );
+    fixture.write("model.hue", &without_replacement);
+    let changed = fixture.verify(&[]);
+    assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+    assert!(
+        changed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-M009"),
+        "{changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&changed, "pkg::main::main"),
+        "persistent_hit",
+        "caller replayed a stale replacement proof: {changed:#}"
+    );
+    let changed_clean = fixture.verify(&["--clean"]);
+    assert_eq!(changed_clean["status"], "REJECTED", "{changed_clean:#}");
+    equivalent(&changed, &changed_clean);
+    let changed_warm = fixture.verify(&[]);
+    assert_eq!(changed_warm["status"], "REJECTED", "{changed_warm:#}");
+    assert_ne!(
+        cache_decision(&changed_warm, "pkg::main::main"),
+        "persistent_hit",
+        "warm rejection replayed a stale caller proof: {changed_warm:#}"
+    );
+    equivalent(&changed_warm, &changed_clean);
+
+    fixture.write("model.hue", STD_BUFFER);
+    let restored = fixture.verify(&[]);
+    assert_eq!(restored["status"], "VERIFIED", "{restored:#}");
+    let restored_warm = fixture.verify(&[]);
+    assert_eq!(restored_warm["status"], "VERIFIED", "{restored_warm:#}");
+    assert_eq!(
+        cache_decision(&restored_warm, "pkg::main::main"),
+        "persistent_hit",
+        "restored caller proof did not persist: {restored_warm:#}"
+    );
+
+    // Writing the removed element back in place of the last row must reject
+    // the callee and discard all dependent facts.
+    let wrong_body = STD_BUFFER.replace(
+        "    live[index] = live[live.len() - 1];",
+        "    live[index] = removed;",
+    );
+    fixture.write("model.hue", &wrong_body);
+    let wrong = fixture.verify(&[]);
+    assert_eq!(wrong["status"], "REJECTED", "{wrong:#}");
+    assert_eq!(
+        verification_status(&wrong, "pkg::model::swap_remove"),
+        "REJECTED",
+        "changed callee was accepted: {wrong:#}"
+    );
+    assert_ne!(
+        cache_decision(&wrong, "pkg::model::swap_remove"),
+        "persistent_hit",
+        "changed callee replayed its old proof: {wrong:#}"
+    );
+    assert_ne!(
+        cache_decision(&wrong, "pkg::main::main"),
+        "persistent_hit",
+        "caller replayed a proof from the rejected callee: {wrong:#}"
+    );
+    equivalent(&wrong, &fixture.verify(&["--clean"]));
+}
+
+#[test]
+fn writes_only_contract_edits_invalidate_subview_callers_and_bodies() {
+    let fixture = Fixture::new();
+    fixture.write("model.hue", WRITES_MODEL);
+    fixture.write("main.hue", WRITES_CALLER);
+
+    let cold = fixture.verify(&[]);
+    assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+    let warm = fixture.verify(&[]);
+    assert_eq!(warm["status"], "VERIFIED", "{warm:#}");
+    assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+    equivalent(&warm, &cold);
+
+    // Widening the allowed write set leaves the unrelated in-window assertion
+    // unproven. The caller must be rechecked under the new dependency.
+    let widened = WRITES_MODEL.replace("WritesOnly(items, i)", "WritesOnly(items, i, j)");
+    fixture.write("model.hue", &widened);
+    let changed = fixture.verify(&[]);
+    assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+    assert!(
+        changed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-M009"),
+        "{changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&changed, "pkg::main::main"),
+        "persistent_hit",
+        "widened WritesOnly contract replayed the old caller proof: {changed:#}"
+    );
+    let changed_clean = fixture.verify(&["--clean"]);
+    assert_eq!(changed_clean["status"], "REJECTED", "{changed_clean:#}");
+    equivalent(&changed, &changed_clean);
+    let changed_warm = fixture.verify(&[]);
+    assert_eq!(changed_warm["status"], "REJECTED", "{changed_warm:#}");
+    assert_ne!(
+        cache_decision(&changed_warm, "pkg::main::main"),
+        "persistent_hit",
+        "warm widened-contract rejection replayed stale caller facts: {changed_warm:#}"
+    );
+    equivalent(&changed_warm, &changed_clean);
+
+    // Restore the narrow contract and make the body violate it with a second
+    // write. The callee itself must reject, and no caller proof may survive.
+    fixture.write("model.hue", WRITES_MODEL);
+    let restored = fixture.verify(&[]);
+    assert_eq!(restored["status"], "VERIFIED", "{restored:#}");
+    let restored_warm = fixture.verify(&[]);
+    assert_eq!(restored_warm["status"], "VERIFIED", "{restored_warm:#}");
+    assert_eq!(
+        cache_decision(&restored_warm, "pkg::main::main"),
+        "persistent_hit",
+        "restored narrow WritesOnly proof did not persist: {restored_warm:#}"
+    );
+
+    let extra_write = WRITES_MODEL.replace(
+        "    items[i] = 17;",
+        "    items[i] = 17;\n    items[j] = 19;",
+    );
+    fixture.write("model.hue", &extra_write);
+    let body_changed = fixture.verify(&[]);
+    assert_eq!(body_changed["status"], "REJECTED", "{body_changed:#}");
+    assert!(
+        body_changed["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "HUE-M009"),
+        "{body_changed:#}"
+    );
+    assert_eq!(
+        verification_status(&body_changed, "pkg::model::write_slot"),
+        "REJECTED",
+        "extra write escaped the narrow contract: {body_changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&body_changed, "pkg::model::write_slot"),
+        "persistent_hit",
+        "extra write replayed the old callee proof: {body_changed:#}"
+    );
+    assert_ne!(
+        cache_decision(&body_changed, "pkg::main::main"),
+        "persistent_hit",
+        "caller replayed facts from the rejected WritesOnly callee: {body_changed:#}"
+    );
+    equivalent(&body_changed, &fixture.verify(&["--clean"]));
+}
+
+#[test]
+fn replacing_a_proof_with_a_premise_drops_warm_slice_preservation() {
+    let fixture = Fixture::new();
+    fixture.write("model.hue", WRITES_MODEL);
+    // Isolate the untouched cell from the independent result postcondition.
+    fixture.write(
+        "main.hue",
+        &WRITES_CALLER.replace("    #[assert(removed == 20)];", ""),
+    );
+    assert_eq!(fixture.verify(&[])["status"], "VERIFIED");
+    let warm = fixture.verify(&[]);
+    assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+
+    let limit = "WritesOnly(items, i)";
+    let helper = |output: &Value| {
+        output["verification"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["function"] == "pkg::model::write_slot")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(helper(&warm)["verified_ensures"][0], limit);
+    let conditional = WRITES_MODEL.replace(
+        "items[i] = 17;",
+        r#"#[trust(i == j, reason = "Matching sensor slots")];
+    items[j] = 17;"#,
+    );
+    fixture.write("model.hue", &conditional);
+    let changed = fixture.verify(&[]);
+    assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+    assert_eq!(changed["assumes_local_trust"], true);
+    assert_eq!(helper(&changed)["conditional_ensures"][0], limit);
+    assert!(
+        helper(&changed)["verified_ensures"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_ne!(
+        cache_decision(&changed, "pkg::main::main"),
+        "persistent_hit"
+    );
+    assert_eq!(changed["diagnostics"][0]["code"], "HUE-M009");
+    equivalent(&changed, &fixture.verify(&["--clean"]));
+}
+
+#[test]
+fn append_snapshot_edits_invalidate_the_warm_caller() {
+    let model = r#"#[invariant(Initialized(data, len))]
+pub struct Rows<T> { pkg data: [T; 4], pkg len: usize }
+pub fn push<T: Copy>(r: &mut Rows<T>, value: T, other: T)
+    req: [(*r).len < 4]
+    ens: [(*r).len == old((*r).len) + 1,
+          WritesOnly((*r).data, old((*r).len)),
+          CopiedFrom((*r).data[old((*r).len)], old(value))]
+{
+    (*r).data[(*r).len] = value;
+    (*r).len += 1;
+}
+"#;
+    let caller = r#"use model::Rows;
+fn main() -> i32 {
+    let mut b: Rows<i32>;
+    b.len = 0;
+    model::push(&mut b, 7, 8);
+    model::push(&mut b, 9, 10);
+    #[assert(b.data[0] == 7 && b.data[1] == 9)];
+    0
+}
+"#;
+    let fixture = Fixture::new();
+    fixture.write("main.hue", caller);
+    fixture.write("model.hue", model);
+    let cold = fixture.verify(&[]);
+    assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+    let warm = fixture.verify(&[]);
+    equivalent(&warm, &cold);
+    for name in ["pkg::main::main", "pkg::model::push"] {
+        assert_eq!(cache_decision(&warm, name), "persistent_hit");
+    }
+    let changed = model
+        .replace("old(value)", "old(other)")
+        .replace("= value;", "= other;");
+    fixture.write("model.hue", &changed);
+    let next = fixture.verify(&[]);
+    assert_eq!(next["status"], "REJECTED", "{next:#}");
+    assert_eq!(verification_status(&next, "pkg::model::push"), "VERIFIED");
+    assert_eq!(next["diagnostics"][0]["code"], "HUE-M009");
+    assert_ne!(cache_decision(&next, "pkg::main::main"), "persistent_hit");
+    equivalent(&next, &fixture.verify(&["--clean"]));
+}
+
+#[test]
+fn inline_record_callers_recheck_each_element_guarantee_and_store() {
+    // Keep the data field at projection 1 and write row 0 through a
+    // symbolic index. Confusing the field and row loses the other row.
+    let model = r#"#[invariant(Initialized(data, len))]
+pub struct Rows<T> { pkg len: usize, pkg data: [T; 4] }
+
+pub fn replace<T: Copy>(r: &mut Rows<T>, i: usize, j: usize, v: T) -> T
+    req: [i < (*r).len, j < (*r).len]
+    ens: [WritesOnly((*r).data, i), CopiedFrom(result, old((*r).data[i]))]
+{
+    let previous = (*r).data[i];
+    (*r).data[i] = v;
+    previous
+}
+"#;
+    let caller = r#"use model::Rows;
+fn main() -> i32 {
+    let mut b: Rows<i32>;
+    b.len = 0;
+    b.data[0] = 7;
+    b.len += 1;
+    b.data[1] = 8;
+    b.len += 1;
+    let old_value = model::replace(&mut b, 0, 1, 17);
+    #[assert(old_value == 7)];
+    #[assert(b.data[1] == 8)];
+    old_value
+}
+"#;
+    let fixture = Fixture::new();
+    fixture.write("main.hue", caller);
+    for (from, to, failed_line, callee_status) in [
+        (
+            "WritesOnly((*r).data, i)",
+            "WritesOnly((*r).data, i, j)",
+            "#[assert(b.data[1] == 8)]",
+            "VERIFIED",
+        ),
+        (
+            ", CopiedFrom(result, old((*r).data[i]))",
+            "",
+            "#[assert(old_value == 7)]",
+            "VERIFIED",
+        ),
+        (
+            "(*r).data[i] = v;",
+            "(*r).data[i] = v;\n    (*r).data[j] = v;",
+            "(*r).data[j] = v;",
+            "REJECTED",
+        ),
+    ] {
+        fixture.write("model.hue", model);
+        let cold = fixture.verify(&[]);
+        assert_eq!(cold["status"], "VERIFIED", "{cold:#}");
+        let warm = fixture.verify(&[]);
+        equivalent(&warm, &cold);
+        assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+
+        assert_eq!(model.matches(from).count(), 1);
+        fixture.write("model.hue", &model.replace(from, to));
+        let changed = fixture.verify(&[]);
+        assert_eq!(changed["status"], "REJECTED", "{changed:#}");
+        assert_eq!(
+            verification_status(&changed, "pkg::model::replace"),
+            callee_status
+        );
+        assert_ne!(
+            cache_decision(&changed, "pkg::main::main"),
+            "persistent_hit"
+        );
+        assert!(
+            changed["diagnostics"].as_array().unwrap().iter().any(|d| {
+                d["code"] == "HUE-M009"
+                    && d["location"]["source_line"]
+                        .as_str()
+                        .is_some_and(|line| line.contains(failed_line))
+            }),
+            "expected failure on {failed_line}: {changed:#}"
+        );
+        equivalent(&changed, &fixture.verify(&["--clean"]));
+    }
+}
+
+const NESTED_MODEL: &str = r#"#[invariant(Initialized(data, len))]
+pub struct Column<T> {
+    pkg len: usize,
+    pkg data: [T; 4],
+}
+
+#[invariant(left.len == right.len)]
+pub struct Pair<T> {
+    pkg left: Column<T>,
+    pkg right: Column<T>,
+}
+"#;
+
+#[test]
+fn removing_either_lookup_guarantee_invalidates_the_two_way_caller() {
+    let fixture = Fixture::new();
+    let model = include_str!("../std/src/collections/sparse.hue");
+    fixture.write(
+        "main.hue",
+        r#"use model::{Key,lookup};
+fn check_match(s:&[usize], d:&[Key], key:Key) {
+    let found=lookup(s,d,key);
+    if found==None {return;}
+    let row=found.inner();
+    #[assert(key.slot<s.len() && s[key.slot]==row)];
+    #[assert(d[row].slot==key.slot && d[row].generation==key.generation)];
+}
+fn main()->i32 {0}"#,
+    );
+    for (from, to) in [
+        (
+            "dense[result.inner()] == wanted",
+            "result.inner() < dense.len()",
+        ),
+        (
+            "sparse[wanted.slot] == result.inner()",
+            "wanted.slot < sparse.len()",
+        ),
+        (
+            "if key.generation != wanted.generation",
+            "if key.generation == wanted.generation",
+        ),
+        ("let row = sparse[wanted.slot];", "let row: usize = 0;"),
+        (
+            "if key.generation != wanted.generation { return None; }",
+            r#"let actual=key.generation; let expected=wanted.generation;
+                   #[trust(actual==expected, reason="caller validated generation")];"#,
+        ),
+    ] {
+        fixture.write("model.hue", model);
+        let good = fixture.verify(&[]);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        let warm = fixture.verify(&[]);
+        assert_eq!(
+            cache_decision(&warm, "pkg::main::check_match"),
+            "persistent_hit"
+        );
+        let changed = model.replace(from, to);
+        assert_ne!(model, changed);
+        fixture.write("model.hue", &changed);
+        let rejected = fixture.verify(&[]);
+        assert_eq!(rejected["status"], "REJECTED", "{from}");
+        if to.contains("#trust") {
+            assert_eq!(rejected["assumes_local_trust"], true);
+            let lookup = rejected["verification"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["function"] == "pkg::model::lookup")
+                .unwrap();
+            assert!(lookup["verified_ensures"].as_array().unwrap().is_empty());
+            assert_eq!(lookup["conditional_ensures"].as_array().unwrap().len(), 4);
+            assert_ne!(
+                cache_decision(&rejected, "pkg::main::check_match"),
+                "persistent_hit"
+            );
+        }
+        assert!(
+            rejected["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "HUE-M009"),
+            "{}",
+            rejected["diagnostics"]
+        );
+        equivalent(&rejected, &fixture.verify(&["--clean"]));
+    }
+}
+
+#[test]
+fn sparse_store_rejects_wrong_insert_and_remap_even_after_a_cache_hit() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.hue",
+        include_str!("../examples/sparse_store/main.hue"),
+    );
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    for (from, to) in [
+        ("data[key.slot] = next;", "data[key.slot] = 4;"),
+        ("data[moved.slot] = index;", "data[moved.slot] = last;"),
+        (
+            "data[removed_key.slot] = 4;",
+            "data[removed_key.slot] = index;",
+        ),
+        (
+            "if (*self).sparse.data[moved.slot] != last { return None; }",
+            "",
+        ),
+    ] {
+        fixture.write("ops.hue", ops);
+        let baseline = fixture.verify(&[]);
+        assert_eq!(
+            baseline["status"], "VERIFIED",
+            "{}",
+            baseline["diagnostics"]
+        );
+        assert_eq!(
+            cache_decision(&fixture.verify(&[]), "pkg::main::main"),
+            "persistent_hit"
+        );
+        let changed = ops.replace(from, to);
+        assert_ne!(changed, ops);
+        fixture.write("ops.hue", &changed);
+        let bad = fixture.verify(&[]);
+        assert_eq!(bad["status"], "REJECTED", "{from}");
+        assert!(
+            bad["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "HUE-M009"),
+            "{from}: {}",
+            bad["diagnostics"]
+        );
+        equivalent(&bad, &fixture.verify(&["--clean"]));
+    }
+}
+
+// Specialize the proof, never the executable. The extra inputs name an
+// arbitrary live association. The generic body, original guarantees and
+// separate modules come straight from the example. Every live watch is
+// either before the last row or exactly that row.
+fn removal_with_observer(tail: bool) -> String {
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    let header = "pub fn remove(&mut self, key: Key) -> Option<T>\n        ens: [";
+    assert_eq!(ops.matches(header).count(), 1);
+    let (relation, position) = if tail {
+        (
+            "==",
+            "result != None || (*self).sparse.data[keep.slot] == watch,
+              result == None || (*self).sparse.data[keep.slot] < watch",
+        )
+    } else {
+        ("<", "(*self).sparse.data[keep.slot] == watch")
+    };
+    let observed = format!(
+        "pub fn remove(&mut self, key: Key, keep: Key, watch: usize) -> Option<T>
+        req: [watch < (*self).entities.len, keep.slot < (*self).sparse.len,
+              (*self).entities.data[watch].slot == keep.slot,
+              (*self).entities.data[watch].generation == keep.generation,
+              (*self).sparse.data[keep.slot] == watch, keep.slot != key.slot,
+              watch {relation} (*self).entities.len - 1]
+        ens: [(*self).sparse.data[keep.slot] < (*self).entities.len,
+              {position},
+              (*self).entities.data[(*self).sparse.data[keep.slot]] == keep,
+              CopiedFrom((*self).components.data[(*self).sparse.data[keep.slot]], old((*self).components.data[watch])),
+              "
+    );
+    ops.replacen(header, &observed, 1)
+}
+
+#[test]
+fn removing_by_key_preserves_every_other_live_association() {
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    const INVERSE: &str = "(*self).sparse.data[keep.slot] < (*self).entities.len";
+    const KEY: &str = "(*self).entities.data[(*self).sparse.data[keep.slot]] == keep";
+    const COPY: &str = "CopiedFrom((*self).components.data[(*self).sparse.data[keep.slot]]";
+    let fixture = Fixture::new();
+    fixture.write("main.hue", "use model; use ops; fn main() -> i32 { 0 }");
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let verify = |clean: bool| {
+        let mut flags = vec!["--audit", "--deny-trust", "--deny-unchecked"];
+        if clean {
+            flags.push("--clean");
+        }
+        fixture.verify(&flags)
+    };
+    for tail in [false, true] {
+        let ops = removal_with_observer(tail);
+        let reject = |from: &str, to: &str, failed_clause: &str| {
+            fixture.write("ops.hue", &ops);
+            let good = verify(false);
+            assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+            assert_eq!(verification_status(&good, REMOVE), "VERIFIED");
+            let warm = verify(false);
+            equivalent(&warm, &good);
+            assert_eq!(cache_decision(&warm, REMOVE), "persistent_hit");
+
+            let (before, method) = ops.split_once("pub fn remove(").unwrap();
+            assert_eq!(method.matches(from).count(), 1, "{from}");
+            let changed = format!("{before}pub fn remove({}", method.replace(from, to));
+            fixture.write("ops.hue", &changed);
+            let bad = verify(false);
+            assert_eq!(bad["status"], "REJECTED", "tail={tail}, {from}");
+            assert_ne!(cache_decision(&bad, REMOVE), "persistent_hit");
+            assert_eq!(verification_status(&bad, REMOVE), "REJECTED");
+            assert!(
+                bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+                    d["code"] == "HUE-M009"
+                        && d["location"]["source_line"]
+                            .as_str()
+                            .is_some_and(|line| line.contains(failed_clause))
+                }),
+                "tail={tail}, {from}: {}",
+                bad["diagnostics"]
+            );
+            equivalent(&bad, &verify(true));
+        };
+        reject(", keep.slot != key.slot", "", INVERSE);
+        reject(
+            "(*self).sparse.data[keep.slot] == watch, keep.slot",
+            "keep.slot",
+            INVERSE,
+        );
+        reject(
+            "(*self).entities.data[watch].generation == keep.generation,",
+            "",
+            KEY,
+        );
+        reject(
+            "if row == None { return None; };",
+            "if row == None { (*self).sparse.data[keep.slot] = 4; return None; };",
+            INVERSE,
+        );
+        if tail {
+            reject(
+                "result == None || (*self).sparse.data[keep.slot] < watch",
+                "result == None || (*self).sparse.data[keep.slot] == watch",
+                "== watch",
+            );
+        } else {
+            reject(
+                "if (*self).sparse.data[moved.slot] != last { return None; }",
+                "if moved.slot == key.slot { return None; }",
+                INVERSE,
+            );
+        }
+        let row = if tail { "index" } else { "watch" };
+        for (column, wrong, clause) in [("components", "removed", COPY), ("entities", "key", KEY)] {
+            reject(
+                "        self.remove_at(index)",
+                &format!(
+                    "        let removed = self.remove_at(index);
+        if {row} < (*self).{column}.len {{ (*self).{column}.data[{row}] = {wrong}; }};
+        removed"
+                ),
+                clause,
+            );
+        }
+        reject(
+            "        self.remove_at(index)",
+            "        let removed = self.remove_at(index);
+        (*self).sparse.data[keep.slot] = 4;
+        removed",
+            INVERSE,
+        );
+    }
+}
+
+#[test]
+fn removing_by_key_refuses_a_stale_generation_in_the_same_slot() {
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    let header = "pub fn remove(&mut self, key: Key) -> Option<T>\n        ens: [";
+    assert_eq!(ops.matches(header).count(), 1);
+    let observed = ops.replace(
+        header,
+        "pub fn remove(&mut self, key: Key, watch: usize) -> Option<T>
+        req: [watch < (*self).entities.len, key.slot < (*self).sparse.len,
+              (*self).sparse.data[key.slot] == watch,
+              (*self).entities.data[watch].slot == key.slot,
+              (*self).entities.data[watch].generation != key.generation]
+        ens: [result == None,
+              (*self).entities.len == old((*self).entities.len),
+              (*self).sparse.data[key.slot] == watch,
+              CopiedFrom((*self).entities.data[watch], old((*self).entities.data[watch])),
+              CopiedFrom((*self).components.data[watch], old((*self).components.data[watch])),
+              ",
+    );
+    let fixture = Fixture::new();
+    fixture.write("main.hue", "use model; use ops; fn main() -> i32 { 0 }");
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let flags = ["--audit", "--deny-trust", "--deny-unchecked"];
+    fixture.write("ops.hue", &observed);
+    let good = fixture.verify(&flags);
+    assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+    let (before, method) = observed.split_once("pub fn remove(").unwrap();
+    for (from, to, clause) in [
+        (
+            "generation != key.generation",
+            "generation == key.generation",
+            "ens: [result == None,",
+        ),
+        (
+            "data[key.slot] == watch,",
+            "data[key.slot] <= watch,",
+            "ens: [result == None,",
+        ),
+        (
+            "let row = lookup(",
+            "(*self).entities.data[watch] = key;\n        let row = lookup(",
+            "ens: [result == None,",
+        ),
+        (
+            "if row == None { return None; };",
+            "if row == None { (*self).sparse.data[key.slot] = 4; return None; };",
+            "sparse.data[key.slot] == watch",
+        ),
+    ] {
+        let warm = fixture.verify(&flags);
+        equivalent(&warm, &good);
+        assert_eq!(cache_decision(&warm, REMOVE), "persistent_hit");
+        assert!(method.contains(from));
+        let changed = format!("{before}pub fn remove({}", method.replacen(from, to, 1));
+        fixture.write("ops.hue", &changed);
+        let bad = fixture.verify(&flags);
+        assert_ne!(cache_decision(&bad, REMOVE), "persistent_hit");
+        assert_eq!(verification_status(&bad, REMOVE), "REJECTED");
+        assert!(
+            bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+                d["code"] == "HUE-M009"
+                    && d["location"]["source_line"]
+                        .as_str()
+                        .is_some_and(|line| line.contains(clause))
+            }),
+            "{to}: {}",
+            bad["diagnostics"]
+        );
+        equivalent(
+            &bad,
+            &fixture.verify(&["--audit", "--deny-trust", "--deny-unchecked", "--clean"]),
+        );
+        fixture.write("ops.hue", &observed);
+        equivalent(&fixture.verify(&flags), &good);
+    }
+}
+
+#[test]
+fn removing_by_key_moves_the_tail_to_the_exact_entry_row_of_the_victim() {
+    // Keep the unrestricted tail proof above. This additional observation
+    // names the entry inverse when the requested slot exists, even if the
+    // candidate is stale or the generation is wrong.
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    const ENTRY: &str = "(*self).sparse.data[key.slot] == victim";
+    const EXIT: &str = "result == None || (*self).sparse.data[keep.slot] == victim";
+    let ops = removal_with_observer(true)
+        .replace("watch: usize)", "watch: usize, victim: usize)")
+        .replace(
+            "req: [watch <",
+            &format!("req: [key.slot < (*self).sparse.len, {ENTRY}, watch <"),
+        )
+        .replace(
+            "ens: [(*self).sparse.data[keep.slot]",
+            &format!("ens: [{EXIT},\n              (*self).sparse.data[keep.slot]"),
+        );
+    assert_eq!(ops.matches(ENTRY).count(), 1);
+    assert_eq!(ops.matches(EXIT).count(), 1);
+    let fixture = Fixture::new();
+    fixture.write("main.hue", "use model; use ops; fn main() -> i32 { 0 }");
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let flags = ["--audit", "--deny-trust", "--deny-unchecked"];
+    fixture.write("ops.hue", &ops);
+    let good = fixture.verify(&flags);
+    assert_eq!(
+        verification_status(&good, REMOVE),
+        "VERIFIED",
+        "{}",
+        good["diagnostics"]
+    );
+    for (from, to) in [
+        (ENTRY, "(*self).sparse.data[key.slot] <= victim"),
+        (
+            EXIT,
+            "result == None || (*self).sparse.data[keep.slot] != victim",
+        ),
+    ] {
+        let warm = fixture.verify(&flags);
+        equivalent(&warm, &good);
+        assert_eq!(cache_decision(&warm, REMOVE), "persistent_hit");
+        fixture.write("ops.hue", &ops.replace(from, to));
+        let bad = fixture.verify(&flags);
+        assert_eq!(verification_status(&bad, REMOVE), "REJECTED");
+        assert_ne!(cache_decision(&bad, REMOVE), "persistent_hit");
+        assert!(
+            bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+                d["code"] == "HUE-M009"
+                    && d["location"]["source_line"].as_str().is_some_and(|line| {
+                        line.contains("result == None || (*self).sparse.data[keep.slot]")
+                            && line.contains("victim")
+                    })
+            }),
+            "{}",
+            bad["diagnostics"]
+        );
+        equivalent(
+            &bad,
+            &fixture.verify(&["--clean", "--audit", "--deny-trust", "--deny-unchecked"]),
+        );
+        fixture.write("ops.hue", &ops);
+        equivalent(&fixture.verify(&flags), &good);
+    }
+}
+
+const REFUSAL: &str = include_str!("fixtures/std_stress_sparse_refusal.hue");
+const STRICT: &[&str] = &["--audit", "--deny-trust", "--deny-unchecked"];
+const STRICT_CLEAN: &[&str] = &["--audit", "--deny-trust", "--deny-unchecked", "--clean"];
+
+fn refusal_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    f.write("ops.hue", include_str!("../examples/sparse_store/ops.hue"));
+    f.write("main.hue", REFUSAL);
+    f
+}
+
+fn rejected_observation(f: &Fixture, assertion: &str) -> Value {
+    let bad = f.verify(STRICT);
+    assert_eq!(bad["status"], "REJECTED");
+    assert_ne!(cache_decision(&bad, "pkg::main::observe"), "persistent_hit");
+    assert!(
+        bad["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "HUE-M009"
+                && d["location"]["source_line"]
+                    .as_str()
+                    .is_some_and(|line| line.contains(assertion))),
+        "{}",
+        bad["diagnostics"]
+    );
+    equivalent(&bad, &f.verify(STRICT_CLEAN));
+    bad
+}
+
+#[test]
+fn refusal_write_invalidates_warm_caller_even_with_identical_field_set() {
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    fn footprint(r: &Value) -> &Value {
+        &r["verification"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["function"] == REMOVE)
+            .unwrap()["write_footprint"]
+    }
+    let f = refusal_fixture();
+    let ops = include_str!("../examples/sparse_store/ops.hue");
+    let (head, body) = ops.split_once("pub fn remove(").unwrap();
+    let write = "if key.slot < (*self).sparse.len { (*self).sparse.data[key.slot] = 4; };";
+    let variant = |effect: &str| {
+        format!(
+            "{head}pub fn remove({}",
+            body.replacen(
+                "if row == None { return None; };",
+                &format!("if row == None {{ {effect} return None; }};"),
+                1
+            )
+        )
+    };
+    // Even writing the same value through an alias counts as a write.
+    let alias = "let q = self; if (*q).components.len > 0 { (*q).components.data[0] = (*q).components.data[0]; };";
+    let width = alias.len().max(write.len());
+    let good = variant(&" ".repeat(width));
+    f.write("ops.hue", &good);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    assert_eq!(footprint(&cold)["only_on_some"], true);
+    let warm = f.verify(STRICT);
+    assert_eq!(
+        cache_decision(&warm, "pkg::main::observe"),
+        "persistent_hit"
+    );
+    equivalent(&warm, &cold);
+    assert_eq!(warm["audit"], cold["audit"]);
+
+    for effect in [write, alias] {
+        f.write("ops.hue", &variant(&format!("{effect:width$}")));
+        let bad = rejected_observation(&f, "sparse.data[keep.slot] == watch");
+        assert_eq!(verification_status(&bad, REMOVE), "VERIFIED");
+        assert_eq!(footprint(&bad)["writes"], footprint(&cold)["writes"]);
+        assert!(footprint(&bad).get("only_on_some").is_none());
+        f.write("ops.hue", &good);
+        equivalent(&f.verify(STRICT), &cold);
+    }
+}
+
+#[test]
+fn refusal_samples_require_matching_outcome_and_no_intervening_write() {
+    let f = refusal_fixture();
+    assert_eq!(f.verify(STRICT)["status"], "VERIFIED");
+    let before = |stmt: &str| REFUSAL.replace("let outcome", &format!("{stmt} let outcome"));
+    for (source, assertion) in [
+        (before("#[assert((*p).entities.len == n)];"), "entities.len == n"),
+        (REFUSAL.replace("if outcome == None", "if outcome != None"), "entities.len == n"),
+        (before("let again = p.remove(key);"), "entities.len == n"),
+        (REFUSAL.replace("let outcome = removed;", "let outcome = p.read(key);"), "entities.len == n"),
+        (before("(*p).sparse.data[keep.slot] = 4;"), "sparse.data[keep.slot] == watch"),
+        (before("let q = p; if watch < (*q).components.len { (*q).components.data[watch] = 77; }"), "components.data[watch] == previous"),
+        (REFUSAL.replace("#[assert((*p).entities.len < n)];", "if watch < (*p).components.len { #[assert((*p).components.data[watch] == previous)]; }"),"components.data[watch] == previous"),
+    ] {
+        assert_ne!(source, REFUSAL);
+        f.write("main.hue", &source);
+        rejected_observation(&f, assertion);
+    }
+}
+
+const STATIONARY: &str = include_str!("fixtures/std_stress_sparse_stationary.hue");
+
+#[test]
+fn stationary_key_needs_every_delegated_write_limit_and_the_inverse_guard() {
+    const REMOVE: &str = "pkg::ops::impl(pkg::model::Store<T>)::remove";
+    let f = refusal_fixture();
+    f.write("main.hue", STATIONARY);
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    // Keep the caller, public signature and wide field effects unchanged.
+    // The helper still verifies after weakening any one of its limits.
+    for (from, to) in [
+        (
+            "if (*self).sparse.data[moved.slot] != last { return None; }",
+            "if moved.slot == key.slot { return None; }",
+        ),
+        ("WritesOnly((*self).entities.data, index),", ""),
+        ("WritesOnly((*self).components.data, index),", ""),
+        (
+            "WritesOnly((*self).sparse.data, old((*self).entities.data[index].slot),\n                         old((*self).entities.data[(*self).entities.len - 1].slot)),",
+            "",
+        ),
+        (
+            "self.remove_at(index)",
+            "; (*self).components.data[0] = (*self).components.data[index]; self.remove_at(index)",
+        ),
+    ] {
+        f.write("ops.hue", &ops);
+        let good = f.verify(STRICT);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        let warm = f.verify(STRICT);
+        equivalent(&warm, &good);
+        assert_eq!(
+            cache_decision(&warm, "pkg::main::observe"),
+            "persistent_hit"
+        );
+        assert_eq!(cache_decision(&warm, REMOVE), "persistent_hit");
+        let changed = ops.replace(from, &format!("{to:width$}", width = from.len()));
+        assert_ne!(changed, ops);
+        f.write("ops.hue", &changed);
+        let bad = rejected_observation(&f, "sparse.data[keep.slot] == watch");
+        assert_eq!(verification_status(&bad, REMOVE), "VERIFIED", "{from}");
+        let footprint = |r: &Value| {
+            r["verification"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["function"] == REMOVE)
+                .unwrap()["write_footprint"]
+                .clone()
+        };
+        assert_eq!(footprint(&bad)["writes"], footprint(&good)["writes"]);
+        assert_eq!(footprint(&bad)["only_on_some"], true);
+        assert!(
+            footprint(&good)["indexed"]
+                .as_array()
+                .is_some_and(|w| !w.is_empty())
+        );
+        assert!(footprint(&bad).get("indexed").is_none());
+    }
+}
+
+#[test]
+fn stationary_key_preserves_a_generic_copy_without_comparing_payloads() {
+    let f = refusal_fixture();
+    let source = include_str!("fixtures/sparse_stationary_generic.hue");
+    f.write("main.hue", source);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    equivalent(&cold, &f.verify(STRICT_CLEAN));
+    for changed in [
+        source.replace(
+            "old((*p).components.data[watch])",
+            "old((*p).components.data[(*p).components.len - 1])",
+        ),
+        source.replace(
+            "    removed",
+            "    (*p).components.data[watch] = removed.inner();\n    removed",
+        ),
+    ] {
+        assert_ne!(changed, source);
+        f.write("main.hue", &changed);
+        rejected_observation(&f, "CopiedFrom((*p).components.data[watch]");
+    }
+}
+
+#[test]
+fn stationary_key_cannot_use_a_post_removal_index_as_an_entry_coordinate() {
+    let f = refusal_fixture();
+    // Isolate the component assertion. The second call overwrites the
+    // new last component, which can be the observer's original row.
+    let source = STATIONARY
+        .replace("#[assert((*p).sparse.data[keep.slot] == watch)];", "")
+        .replace("#[assert((*p).entities.data[watch] == keep)];", "");
+    f.write("main.hue", &source);
+    let ops = include_str!("../examples/sparse_store/ops.hue").to_owned()
+        + r#"
+fn overwrite<T: Copy>(data: &mut [T], index: usize, value: T)
+    req: [index < data.len()]
+    ens: [WritesOnly(data, index)]
+{
+    data[index] = value;
+}
+"#;
+    f.write("ops.hue", &ops);
+    assert_eq!(f.verify(STRICT)["status"], "VERIFIED");
+    assert_eq!(
+        cache_decision(&f.verify(STRICT), "pkg::main::observe"),
+        "persistent_hit"
+    );
+    let changed = ops.replace(
+        "self.remove_at(index)",
+        r#"let taken = self.remove_at(index);
+        if (*self).components.len > 0 {
+            let tail = (*self).components.len - 1;
+            overwrite((*self).components.data[0..(*self).components.len], tail, taken);
+        };
+        taken"#,
+    );
+    f.write("ops.hue", &changed);
+    let bad = rejected_observation(&f, "components.data[watch] == previous");
+    assert_eq!(
+        verification_status(&bad, "pkg::ops::impl(pkg::model::Store<T>)::remove"),
+        "VERIFIED"
+    );
+}
+
+#[test]
+fn stationary_key_requires_separation_and_current_observations() {
+    let f = refusal_fixture();
+    f.write("main.hue", STATIONARY);
+    let cold = f.verify(STRICT);
+    assert_eq!(cold["status"], "VERIFIED", "{}", cold["diagnostics"]);
+    equivalent(&cold, &f.verify(STRICT_CLEAN));
+    let before = |stmt: &str| STATIONARY.replace("let removed =", &format!("{stmt} let removed ="));
+    for (source, assertion) in [
+        (
+            STATIONARY.replace("if watch >= last { return None; };", ""),
+            "watch < (*p).entities.len",
+        ),
+        (
+            STATIONARY.replace("if keep.slot == key.slot { return None; }", ""),
+            "sparse.data[keep.slot] == watch",
+        ),
+        (
+            before("(*p).sparse.data[keep.slot] = 4;"),
+            "sparse.data[keep.slot] == watch",
+        ),
+        (
+            before("let q = p; (*q).components.data[watch] = 77;"),
+            "components.data[watch] == previous",
+        ),
+        (
+            before("(*p).entities.data[watch] = key;"),
+            "entities.data[watch] == keep",
+        ),
+    ] {
+        assert_ne!(source, STATIONARY);
+        f.write("main.hue", &source);
+        rejected_observation(&f, assertion);
+    }
+}
+
+#[test]
+fn removing_a_dynamic_write_limit_or_repair_invalidates_the_warm_observer() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.hue",
+        include_str!("fixtures/std_stress_sparse_survival.hue"),
+    );
+    fixture.write(
+        "model.hue",
+        include_str!("../examples/sparse_store/model.hue"),
+    );
+    let ops = include_str!("../examples/sparse_store/ops.hue").replace("\r\n", "\n");
+    for clause in [
+        "WritesOnly((*self).entities.data, index),",
+        "WritesOnly((*self).components.data, index),",
+        "WritesOnly((*self).sparse.data, old((*self).entities.data[index].slot),\n                         old((*self).entities.data[(*self).entities.len - 1].slot)),",
+        "(*self).sparse.data[old((*self).entities.data[index].slot)] == 4,",
+        "index >= (*self).entities.len ||\n                  (*self).sparse.data[old((*self).entities.data[(*self).entities.len - 1].slot)] == index,",
+    ] {
+        fixture.write("ops.hue", &ops);
+        let good = fixture.verify(&[]);
+        assert_eq!(good["status"], "VERIFIED", "{}", good["diagnostics"]);
+        assert_eq!(
+            cache_decision(&fixture.verify(&[]), "pkg::main::preserve"),
+            "persistent_hit"
+        );
+        let changed = ops.replace(clause, "");
+        assert_ne!(changed, ops);
+        fixture.write("ops.hue", &changed);
+        let rejected = fixture.verify(&[]);
+        assert_ne!(
+            cache_decision(&rejected, "pkg::main::preserve"),
+            "persistent_hit"
+        );
+        assert_eq!(rejected["status"], "REJECTED", "{clause}");
+        assert!(
+            rejected["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "HUE-M009"
+                    && d["location"]["source_line"]
+                        .as_str()
+                        .is_some_and(|line| line.contains("#assert"))),
+            "{clause}: {}",
+            rejected["diagnostics"]
+        );
+        equivalent(&rejected, &fixture.verify(&["--clean"]));
+    }
+}
+
+const NESTED_CALLER: &str = r#"use model::Pair;
+fn main() -> i32 {
+    let mut pair: Pair<i32>;
+    pair.left.len = 0;
+    pair.right.len = 0;
+
+    pair.left.data[pair.left.len] = 11;
+    pair.left.len += 1;
+    pair.right.data[pair.right.len] = 101;
+    pair.right.len += 1;
+
+    #[assert(pair.left.len == pair.right.len)];
+    0
+}
+"#;
+#[test]
+fn nested_child_and_outer_invariant_edits_invalidate_callers() {
+    let model = NESTED_MODEL;
+    let caller = NESTED_CALLER;
+    let fixture = Fixture::new();
+    fixture.write("main.hue", caller);
+
+    for (label, changed) in [
+        (
+            "child invariant",
+            model.replace(
+                "#[invariant(Initialized(data, len))]",
+                "#[invariant(Initialized(data, len))]\n#[invariant(len <= 4)]",
+            ),
+        ),
+        (
+            "outer invariant",
+            model.replace(
+                "#[invariant(left.len == right.len)]",
+                "#[invariant(left.len <= right.len)]",
+            ),
+        ),
+    ] {
+        fixture.write("model.hue", model);
+        let cold = fixture.verify(&[]);
+        assert_eq!(cold["status"], "VERIFIED", "{label} baseline: {cold:#}");
+        let warm = fixture.verify(&[]);
+        assert_eq!(
+            warm["status"], "VERIFIED",
+            "{label} warm baseline: {warm:#}"
+        );
+        assert_eq!(
+            cache_decision(&warm, "pkg::main::main"),
+            "persistent_hit",
+            "{label} baseline did not persist: {warm:#}"
+        );
+
+        fixture.write("model.hue", &changed);
+        let changed_result = fixture.verify(&[]);
+        assert_eq!(
+            changed_result["status"], "VERIFIED",
+            "{label} edit should remain valid: {changed_result:#}"
+        );
+        assert_ne!(
+            cache_decision(&changed_result, "pkg::main::main"),
+            "persistent_hit",
+            "{label} edit replayed the old caller proof: {changed_result:#}"
+        );
+        equivalent(&changed_result, &fixture.verify(&["--clean"]));
+    }
+}
+
+#[test]
+fn changing_nested_invariants_or_hiding_unwritten_storage_invalidates_a_warm_construction() {
+    let fixture = Fixture::new();
+    fixture.write("main.hue", NESTED_CALLER);
+    for (from, to, code) in [
+        ("pkg data:", "data:", "HUE-T016"),
+        ("pkg len:", "len:", "HUE-T016"),
+        ("pkg left:", "left:", "HUE-T016"),
+        ("left.len == right.len", "left.len < right.len", "HUE-M024"),
+        (
+            "pub struct Column",
+            "#[invariant(len <= 0)]\npub struct Column",
+            "HUE-M024",
+        ),
+    ] {
+        fixture.write("model.hue", NESTED_MODEL);
+        assert_eq!(fixture.verify(&[])["status"], "VERIFIED");
+        let warm = fixture.verify(&[]);
+        assert_eq!(cache_decision(&warm, "pkg::main::main"), "persistent_hit");
+        let changed = NESTED_MODEL.replace(from, to);
+        assert_ne!(changed, NESTED_MODEL);
+        fixture.write("model.hue", &changed);
+        let rejected = fixture.verify(&[]);
+        assert_eq!(rejected["status"], "REJECTED", "{to}: {rejected:#}");
+        assert!(
+            rejected["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == code),
+            "{to}: {rejected:#}"
+        );
+        equivalent(&rejected, &fixture.verify(&["--clean"]));
+    }
+}

@@ -1,0 +1,43 @@
+//! Allocation-free lookup for dense keys addressed by a sparse row table.
+
+/// An identity within a caller-managed table. Retire a slot before its
+/// generation wraps. Use a fresh generation when reusing a slot.
+pub struct Key {
+    pub slot: usize,
+    pub generation: u32,
+}
+
+/// Reads one sparse candidate and validates its dense identity.
+/// Both indices are zero-based. Missing, stale, out-of-range and mismatched
+/// entries return None. Supply exactly the live dense prefix. An empty
+/// or out-of-date sparse table can miss an existing key.
+///
+/// ```hue,check
+/// #[target(freestanding)]
+/// use std::collections::sparse::{Key, lookup};
+///
+/// fn find(rows: &[usize], dense: &[Key], wanted: Key) -> bool {
+///     let found = lookup(rows, dense, wanted);
+///     if found == None { return false; }
+///     let row = found.inner();
+///     #[assert(row < dense.len())];
+///     #[assert(wanted.slot < rows.len() && rows[wanted.slot] == row)];
+///     let actual = dense[row];
+///     #[assert(actual.slot == wanted.slot && actual.generation == wanted.generation)];
+///     true
+/// }
+/// ```
+pub fn lookup(sparse: &[usize], dense: &[Key], wanted: Key) -> Option<usize>
+    ens: [result == None || result.inner() < dense.len(),
+          result == None || dense[result.inner()] == wanted,
+          result == None || wanted.slot < sparse.len(),
+          result == None || sparse[wanted.slot] == result.inner()]
+{
+    if wanted.slot >= sparse.len() { return None; }
+    let row = sparse[wanted.slot];
+    if row >= dense.len() { return None; }
+    let key = dense[row];
+    if key.slot != wanted.slot { return None; }
+    if key.generation != wanted.generation { return None; }
+    row
+}

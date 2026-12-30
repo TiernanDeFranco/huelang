@@ -1,0 +1,186 @@
+//! Public-key removal model.
+//! The dense row is checked through read and through the backing columns.
+use model::Store;
+use ops;
+use std::collections::sparse::Key;
+
+fn slot(layout: usize, logical: usize) -> usize
+    req: [layout < 4, logical < 4]
+{
+    if layout == 0 { return 1 + logical * 2; }
+    if layout == 1 { return 7 - logical * 2; }
+    if layout == 2 {
+        if logical == 0 { return 3; }
+        if logical == 1 { return 7; }
+        if logical == 2 { return 1; }
+        return 5;
+    }
+    if logical == 0 { return 5; }
+    if logical == 1 { return 1; }
+    if logical == 2 { return 7; }
+    3
+}
+
+fn generation(layout: usize, logical: usize) -> u32
+    req: [layout < 4, logical < 4]
+{
+    10 + u32(layout * 4 + logical)
+}
+
+fn value(layout: usize, logical: usize) -> usize
+    req: [layout < 4, logical < 4]
+{
+    100 + layout * 10 + logical
+}
+
+fn row_after_remove(count: usize, victim: usize, logical: usize) -> usize
+    req: [count > 0, count <= 4, victim < count, logical < count]
+{
+    let last = count - 1;
+    if victim < last && logical == last { return victim; }
+    logical
+}
+
+fn check_survivors(store: &Store<usize>, layout: usize, count: usize, victim: usize) -> bool
+    req: [layout < 4, count > 0, count <= 4, victim < count]
+{
+    let last = count - 1;
+    for logical in 0..4 {
+        if logical < count && logical != victim {
+            let key = Key {
+                slot: slot(layout, logical),
+                generation: generation(layout, logical),
+            };
+            let row = row_after_remove(count, victim, logical);
+            if row >= store.entities.len || key.slot >= store.sparse.len {
+                return false;
+            }
+            if store.entities.data[row] != key ||
+                store.components.data[row] != value(layout, logical) ||
+                store.sparse.data[key.slot] != row {
+                return false;
+            }
+            let found = store.read(key);
+            if found == None || found.inner() != value(layout, logical) {
+                return false;
+            }
+            let stale = Key {
+                slot: key.slot,
+                generation: key.generation + 1,
+            };
+            if store.read(stale) != None {
+                return false;
+            }
+        }
+    }
+    if store.entities.len != last {
+        return false;
+    }
+    true
+}
+
+fn run_case(layout: usize, count: usize, victim: usize) -> bool
+    req: [layout < 4, count > 0, count <= 4, victim < count]
+{
+    let mut store: Store<usize>;
+    store.entities.len = 0;
+    store.components.len = 0;
+    store.sparse.len = 0;
+    for i in 0..8 {
+        store.sparse.data[store.sparse.len] = 4;
+        store.sparse.len += 1;
+    }
+    for logical in 0..4 {
+        if logical < count {
+            let key = Key {
+                slot: slot(layout, logical),
+                generation: generation(layout, logical),
+            };
+            if !store.insert(key, value(layout, logical)) {
+                return false;
+            }
+        }
+    }
+    let victim_key = Key {
+        slot: slot(layout, victim),
+        generation: generation(layout, victim),
+    };
+    if store.remove(Key { slot: victim_key.slot, generation: victim_key.generation + 1 }) != None {
+        return false;
+    }
+    // Check the live occupant immediately, before a later removal can mask damage.
+    if victim >= store.entities.len || victim >= store.components.len { return false; }
+    if store.entities.len != count || victim_key.slot >= store.sparse.len ||
+        store.sparse.data[victim_key.slot] != victim ||
+        store.entities.data[victim] != victim_key ||
+        store.components.data[victim] != value(layout, victim) {
+        return false;
+    }
+    let live = store.read(victim_key);
+    if live == None || live.inner() != value(layout, victim) { return false; }
+    if store.remove(Key { slot: 0, generation: 99 }) != None { return false; }
+    let removed = store.remove(victim_key);
+    if removed == None || removed.inner() != value(layout, victim) {
+        return false;
+    }
+    // Check all surviving keys.
+    if !check_survivors(&store, layout, count, victim) {
+        return false;
+    }
+    if store.remove(victim_key) != None {
+        return false;
+    }
+    if store.read(Key { slot: 0, generation: 99 }) != None {
+        return false;
+    }
+    true
+}
+
+// A stale inverse entry must not be overwritten. The last row aliases the
+// slot of an unrelated live row but has a different generation. Its sparse
+// entry still points to the unrelated row. Removing another row must fail
+// before mutating either live mapping.
+fn colliding_last_row() -> bool {
+    let mut store: Store<usize>;
+    store.entities.len = 0;
+    store.components.len = 0;
+    store.sparse.len = 0;
+    for i in 0..8 {
+        store.sparse.data[store.sparse.len] = 4;
+        store.sparse.len += 1;
+    }
+    if !store.insert(Key { slot: 1, generation: 10 }, 110) { return false; }
+    if !store.insert(Key { slot: 3, generation: 11 }, 111) { return false; }
+    if !store.insert(Key { slot: 5, generation: 12 }, 112) { return false; }
+    if store.entities.len != 3 { return false; }
+    store.entities.data[2] = Key { slot: 1, generation: 99 };
+    let victim = Key { slot: 3, generation: 11 };
+    let before = store.components.data[0];
+    let removed = store.remove(victim);
+    if removed != None || store.entities.len != 3 {
+        return false;
+    }
+    if store.entities.data[0] != Key { slot: 1, generation: 10 } ||
+        store.components.data[0] != before ||
+        store.sparse.data[1] != 0 ||
+        store.read(Key { slot: 1, generation: 10 }) == None ||
+        store.sparse.data[3] != 1 || store.entities.data[1] != victim ||
+        store.components.data[1] != 111 {
+        return false;
+    }
+    true
+}
+
+fn main() -> i32 {
+    if !colliding_last_row() { return 31; }
+    for layout in 0..4 {
+        for count in 1..5 {
+            for victim in 0..4 {
+                if victim < count && !run_case(layout, count, victim) {
+                    return 32;
+                }
+            }
+        }
+    }
+    0
+}

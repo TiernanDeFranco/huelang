@@ -1,4 +1,4 @@
-#inline_string[tiny]
+#[inline_string(tiny)]
 struct Tiny { bytes: [u8; 7], used: usize }
 struct Row { label: Tiny }
 

@@ -1,0 +1,44 @@
+use std::collections::MapKey;
+struct Entry<K,V> { key:K,value:V }
+struct Reversed<V,K> { value:V,key:K }
+struct Key { x:u64 }
+struct Payload { a:i32,b:bool }
+impl MapKey for Key {
+    fn hash(&self)->u64 { (*self).x }
+    fn equal(&self,other:&Key)->bool { (*self).x==(*other).x }
+}
+impl<K:MapKey,V:Copy> Entry<K,V> {
+    pub fn new(key:K,value:V)->Self {Entry{key:key,value:value}}
+    pub fn key_supported()->bool {true}
+    pub fn lookup(&self,key:&K)->Option<V> {
+        if (&(*self).key).equal(key) {Option::Some((*self).value)} else {None}
+    }
+    pub fn replace(&mut self,value:V)->Option<V> {
+        let hash=(&(*self).key).hash(); if hash==0{return None;}
+        let old=(*self).value;(*self).value=value;Option::Some(old)
+    }
+}
+impl<K:MapKey,V:Copy> Reversed<V,K> {
+    pub fn new(value:V,key:K)->Self {Reversed{value:value,key:key}}
+    pub fn lookup(&self,key:&K)->Option<V> {
+        if (&(*self).key).equal(key) {Option::Some((*self).value)} else {None}
+    }
+}
+fn make<K:MapKey,V:Copy>(key:&K,value:V)->Entry<K,V>{Entry::<K,V>::new(*key,value)}
+fn main()->i32 {
+    let k=Key{x:12}; let other=Key{x:13};
+    let mut e=Entry::<Key,Payload>::new(Key{x:12},Payload{a:42,b:true});
+    if !Entry::<Key,Payload>::key_supported(){return 11;}
+    let forwarded=make(&k,Payload{a:7,b:false});let found=forwarded.lookup(&k);if found==None{return 12;}let actual=found.inner();if actual.a!=7{return 13;}
+    let scalar:u64=71;let r=Reversed::<u64,Key>::new(scalar,Key{x:12});
+    let prev=e.replace(Payload{a:43,b:true});match prev {Some(v)=>{if v.a!=42{return 9;}},None=>{return 10;}};
+    let p:Option<Payload>=e.lookup(&k);
+    let absent:Option<Payload>=(&e).lookup(&other);
+    let q:Option<u64>=r.lookup(&k);
+    match p {Some(v)=>{if v.a!=43||!v.b{return 1;}},None=>{return 2;}};
+    if absent!=None{return 3;}
+    match q {Some(v)=>{if v!=71{return 4;}},None=>{return 5;}};0
+}
+
+
+

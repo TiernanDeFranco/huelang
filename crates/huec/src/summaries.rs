@@ -14,6 +14,8 @@ pub enum VerificationStatus {
     Declared,
     #[default]
     Verified,
+    /// A reached unchecked operation prevents publication of guarantees.
+    Unverified,
     Rejected,
 }
 
@@ -24,6 +26,19 @@ pub struct FunctionSummary {
     pub effects: Effects,
     pub assumes_allocation_success: bool,
     pub assumes_foreign_contracts: bool,
+    pub assumes_local_trust: bool,
+}
+
+impl FunctionSummary {
+    pub fn has_assumptions(self) -> bool {
+        self.assumes_allocation_success
+            || self.assumes_foreign_contracts
+            || self.assumes_local_trust
+    }
+
+    pub fn independently_verified(self) -> bool {
+        self.status == VerificationStatus::Verified && !self.has_assumptions()
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -56,6 +71,7 @@ struct Verdict {
     heap: HeapEffects,
     assumes_allocation_success: bool,
     assumes_foreign_contracts: bool,
+    assumes_local_trust: bool,
 }
 
 impl Verdict {
@@ -64,6 +80,11 @@ impl Verdict {
             Self {
                 status: VerificationStatus::Rejected,
                 origin: Some(error.span),
+                ..Self::default()
+            }
+        } else if !report.unchecked_bounds.is_empty() {
+            Self {
+                status: VerificationStatus::Unverified,
                 ..Self::default()
             }
         } else if foreign {
@@ -75,6 +96,7 @@ impl Verdict {
             Self::default()
         };
         verdict.assumes_foreign_contracts = report.assumes_foreign_contracts;
+        verdict.assumes_local_trust = !report.local_trust.is_empty();
         verdict.assumes_allocation_success = !report.allocation_assumptions.is_empty();
         verdict.heap = HeapEffects {
             allocate: report.allocation_origin.is_some() || report.reached_allocating_call,
@@ -88,6 +110,7 @@ impl Verdict {
         let heap_changed = self.heap.include(outcome.heap);
         let changed = heap_changed
             || outcome.status > self.status
+            || (outcome.assumes_local_trust && !self.assumes_local_trust)
             || (outcome.assumes_allocation_success && !self.assumes_allocation_success)
             || (outcome.assumes_foreign_contracts && !self.assumes_foreign_contracts);
         if outcome.status > self.status {
@@ -96,6 +119,7 @@ impl Verdict {
         }
         self.assumes_allocation_success |= outcome.assumes_allocation_success;
         self.assumes_foreign_contracts |= outcome.assumes_foreign_contracts;
+        self.assumes_local_trust |= outcome.assumes_local_trust;
         changed
     }
 }
@@ -159,6 +183,7 @@ impl Summaries {
                 (verdict.status != VerificationStatus::Verified
                     || verdict.assumes_allocation_success
                     || verdict.assumes_foreign_contracts
+                    || verdict.assumes_local_trust
                     || verdict.heap != HeapEffects::default())
                 .then_some(id)
             })
@@ -181,6 +206,7 @@ impl Summaries {
                 effects,
                 assumes_allocation_success: verdict.assumes_allocation_success,
                 assumes_foreign_contracts: verdict.assumes_foreign_contracts,
+                assumes_local_trust: verdict.assumes_local_trust,
             });
             self.origins[id] = verdict.origin;
         }
@@ -213,6 +239,7 @@ impl Summaries {
             },
             assumes_allocation_success: summary.assumes_allocation_success,
             assumes_foreign_contracts: summary.assumes_foreign_contracts,
+            assumes_local_trust: summary.assumes_local_trust,
         })
     }
 }

@@ -1,0 +1,41 @@
+//! Texture-region helpers for sprites and nine-slice UI panels.
+//! Use these macros at the draw site so opaque batch and texture lifetimes
+//! remain visible to the verifier.
+
+use std::math::{Mat3, Vec2};
+use std::render::{Texture};
+use std::render::batch::{Batch, Color, close};
+
+pub trusted ffi fn transformed(batch: Batch, texture: Texture, width: f32, height: f32,
+                               transform: &Mat3, color: &Color) -> i32
+    symbol: "hue_draw_sprite_transformed_mat3"
+    effects: [BorrowHandle(batch, close), Read(transform), Read(color)];
+
+pub macro region {
+    ($batch: expr, $texture: expr, $position: ident, $size: ident,
+     $uv_min: ident, $uv_max: ident, $color: expr) => {
+        std::render::batch::sprite_region($batch, $texture, ($position).x, ($position).y,
+            ($size).x, ($size).y, ($uv_min).x, ($uv_min).y,
+            ($uv_max).x, ($uv_max).y, $color)
+    }
+}
+
+pub macro nine_slice {
+    ($batch: expr, $texture: expr, $position: ident, $size: ident,
+     $uv_min: ident, $uv_max: ident, $border: ident, $color: expr) => {
+        std::render::batch::nine_slice($batch, $texture, ($position).x, ($position).y,
+            ($size).x, ($size).y, ($uv_min).x, ($uv_min).y,
+            ($uv_max).x, ($uv_max).y, ($border).x, ($border).y,
+            ($border).x, ($border).y, $color)
+    }
+}
+
+pub macro nine_slice_edges {
+    ($batch: expr, $texture: expr, $position: ident, $size: ident,
+     $uv_min: ident, $uv_max: ident, $left: expr, $top: expr, $right: expr,
+     $bottom: expr, $color: expr) => {
+        std::render::batch::nine_slice($batch, $texture, ($position).x, ($position).y,
+            ($size).x, ($size).y, ($uv_min).x, ($uv_min).y,
+            ($uv_max).x, ($uv_max).y, $left, $top, $right, $bottom, $color)
+    }
+}

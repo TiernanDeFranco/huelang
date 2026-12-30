@@ -93,3 +93,56 @@ fn panic_is_an_exit_not_a_proof_waiver() {
     let bad = check(&guarded.replace("i < 2", "i <= 4"));
     assert!(!bad.diagnostics.is_empty());
 }
+
+#[test]
+fn deliberate_local_checks_refine_only_the_continuing_path() {
+    let source = r#"
+        fn read(xs: &[i32; 4], i: usize) -> i32 {
+            #[check(i < 4)];
+            #[assert(i < 4)];
+            (*xs)[i]
+        }
+        fn main() -> i32 {
+            let a: [i32; 4] = [0,1,2,3];
+            read(&a, 0)
+        }
+    "#;
+    for known in [false, true] {
+        let source = if known {
+            source.replace(
+                "-> i32 {\n            #check",
+                "-> i32 req: [i < 4] {\n            #check",
+            )
+        } else {
+            source.to_string()
+        };
+        let checked = check(&source);
+        assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+        let c = native::emit_with_limit(&checked, 1)
+            .unwrap()
+            .units
+            .join("\n");
+        assert_eq!(c.contains("abort()"), !known, "{c}");
+        #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+        for release in [false, true] {
+            let ir = native::emit_cranelift(&checked, release, true)
+                .unwrap()
+                .code
+                .ir
+                .unwrap();
+            assert_eq!(ir.contains("trap user1"), !known, "{ir}");
+        }
+    }
+    for bad in [
+        source.replace("#[check(i < 4)];", "#[check(i <= 4)];"),
+        source.replace("#[check(i < 4)];", "#[check((*xs)[i] == 1)];"),
+        source.replace("#[check(i < 4)];", "#[check(i)];"),
+        source.replace("#[check(i < 4)];", "if i == 0 { #[check(i < 4)]; }"),
+        "contract False(x: usize) ens: [x < 4] { #[check(x < 4)]; }".into(),
+        "fn staged() { let x = #{ #[check(true)]; 1 }; }".into(),
+    ] {
+        let checked = check(&bad);
+        assert!(!checked.diagnostics.is_empty(), "{bad}");
+        assert!(native::emit(&checked).is_err());
+    }
+}

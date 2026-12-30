@@ -184,14 +184,20 @@ fn zip_package(root: &Path, destination: &Path, compiler: &Path, archive: &Path)
         return Err(format!("Bundled tool files missing: {missing:?}").into());
     }
     zip_file(&mut bundle, compiler, "hue.exe", opt)?;
-    for path in files(&root.join("std/src"))? {
-        if ["hue", "c", "h", "inc", "S", "md"]
-            .contains(&path.extension().and_then(|s| s.to_str()).unwrap_or(""))
-            || ["COPYING", "LICENSE", "LICENSE.txt", "README"]
-                .contains(&path.file_name().and_then(|s| s.to_str()).unwrap_or(""))
-        {
-            zip_file(&mut bundle, &path, &portable_entry(&path, root), opt)?;
-        }
+    let metadata = Command::new(compiler)
+        .args(["--version", "--json"])
+        .output()?;
+    if !metadata.status.success() {
+        return Err("Cannot query the freshly built Hue compiler".into());
+    }
+    let mut manifest: serde_json::Value = serde_json::from_slice(&metadata.stdout)?;
+    let (digest, sources) = std_bundle::snapshot(&root.join("std/src"))?;
+    if manifest["std_sha256"] != digest {
+        return Err("std changed after building the compiler. Rebuild the package.".into());
+    }
+    for (name, bytes) in sources {
+        bundle.start_file(format!("std/{digest}/src/{name}"), opt)?;
+        bundle.write_all(&bytes)?;
     }
     zip_file(
         &mut bundle,
@@ -232,12 +238,10 @@ The native toolchain's notices are in libexec/llvm-mingw/LICENSE.TXT.
 "#,
     )?;
     bundle.start_file("hue-portable.json", opt)?;
-    serde_json::to_writer_pretty(
-        &mut bundle,
-        &serde_json::json!({
-            "format": 1, "host": "windows-x64", "native_tools": { "source": URL, "sha256": SHA256 },
-        }),
-    )?;
+    manifest["format"] = 2.into();
+    manifest["host"] = "windows-x64".into();
+    manifest["native_tools"] = serde_json::json!({"source": URL, "sha256": SHA256});
+    serde_json::to_writer_pretty(&mut bundle, &manifest)?;
     bundle.write_all(b"\n")?;
     bundle.finish()?.sync_all()?;
     publish(&stage, destination)

@@ -3,13 +3,13 @@ use std::collections::HashMap;
 
 enum Token { First, Second }
 
-#static_map[Token, ("a", Token::First), ("i", Token::Second), ("é\0", Token::First)]
+#[static_map(Token, ("a", Token::First), ("i", Token::Second), ("é\0", Token::First))]
 struct Tokens { marker: bool }
 
 @fn main() -> i32 {
     let tokens = Tokens { marker: false };
     let refused = {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         tokens.to_hash_map@()
     };
     if refused != None { return 1; }
@@ -42,7 +42,7 @@ struct Tokens { marker: bool }
     if from_scope == None || !(from_scope.inner() is Token::Second) { return 10; }
 
     {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         if map.try_insert@("new", Token::First) { return 11; }
         if !map.try_insert@("i", Token::First) { return 12; }
     }
@@ -56,7 +56,7 @@ struct Tokens { marker: bool }
     if !map.try_insert@("five", Token::First) { return 16; }
     if !map.try_insert@("six", Token::First) { return 17; }
     {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         if map.try_insert@("", Token::Second) { return 23; }
     }
     if map.len() != 6 { return 24; }

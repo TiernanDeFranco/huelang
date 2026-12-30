@@ -5,6 +5,7 @@ use crate::{
     ir::ExprKind as E,
     resolve::TargetKind,
     syntax::FunctionKind,
+    target::SourceOs,
 };
 
 use super::Check;
@@ -14,15 +15,60 @@ use super::Check;
 /// library discovery also loads unrelated shims, so inspect actual edges.
 pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     let ape = result.project.ape;
+    let freestanding = result.project.target == TargetKind::Freestanding;
+    let external_target = result.project.external_target.as_ref();
+    // Portable packages can mention the interface, even with no native
+    // provider on this target. Only an edge to the actual service needs it.
+    let window = if ape
+        || freestanding
+        || !matches!(
+            result.project.source_os,
+            SourceOs::Windows | SourceOs::Linux | SourceOs::Macos
+        ) {
+        (0..result.project.modules.len()).find(|&id| {
+            result.project.is_std_module(id) && result.project.qualified_module(id) == "std::window"
+        })
+    } else {
+        None
+    };
+    let net = if ape
+        || freestanding
+        || !matches!(
+            result.project.source_os,
+            SourceOs::Windows | SourceOs::Linux
+        ) {
+        (0..result.project.modules.len()).find(|&id| {
+            result.project.is_std_module(id) && result.project.qualified_module(id) == "std::net"
+        })
+    } else {
+        None
+    };
+    let is_process = |id| result.project.is_std_module(id)
+        && (result.project.qualified_module(id) == "std::process"
+            || result.project.qualified_module(id).starts_with("std::process::"));
+    let process = if ape || freestanding || !matches!(result.project.source_os, SourceOs::Windows | SourceOs::Linux | SourceOs::Macos) {
+        (0..result.project.modules.len()).find(|&id| is_process(id))
+    } else { None };
+    let is_stdio = |id| result.project.is_std_module(id)
+        && result.project.qualified_module(id) == "std::io::stdio";
     let hosted = |id| {
         result.project.is_hosted_fs_module(id)
+            || is_stdio(id)
+            || is_process(id)
             || (result.project.is_std_module(id)
-                && result.project.qualified_module(id) == "std::dylib")
+                && matches!(
+                    result.project.qualified_module(id).as_str(),
+                    "std::dylib" | "std::net" | "std::process"
+                ))
     };
     if result.functions.len() != result.reports.len()
         || (!ape
-            && (result.project.target != TargetKind::Freestanding
-                || !(0..result.project.modules.len()).any(&hosted)))
+            && external_target.is_none()
+            && window.is_none()
+            && net.is_none()
+            && process.is_none()
+            && !(0..result.project.modules.len()).any(is_stdio)
+            && (!freestanding || !(0..result.project.modules.len()).any(&hosted)))
     {
         return None;
     }
@@ -53,6 +99,42 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     while let Some(id) = pending.pop_front() {
         let function = &result.functions[id];
         let entry = &result.project.functions[id];
+        if let Some(capability) = unavailable_external_capability(result, entry.module) {
+            return Some(diagnose(
+                result,
+                &parents,
+                id,
+                function.signature.declaration,
+                format!("'{capability}' is unavailable on the selected external target"),
+            ));
+        }
+        if Some(entry.module) == window && function.signature.foreign.is_some() {
+            let mut diagnostic = diagnose(
+                result,
+                &parents,
+                id,
+                function.signature.declaration,
+                format!(
+                    "'{}' requires the windowing capability, available on hosted Windows, Linux or macOS",
+                    qualified_name(result, id)
+                ),
+            );
+            diagnostic.help = vec!["Use a hosted Windows, Linux or macOS backend or keep this window operation out of the target's reachable code.".into()];
+            return Some(diagnostic);
+        }
+        if Some(entry.module) == net && function.signature.foreign.is_some() {
+            return Some(diagnose(
+                result,
+                &parents,
+                id,
+                function.signature.declaration,
+                "std::net requires a hosted Windows or Linux networking provider".into(),
+            ));
+        }
+        if process.is_some() && is_process(entry.module) && function.signature.foreign.is_some() {
+            return Some(diagnose(result, &parents, id, function.signature.declaration,
+                "std::process requires a hosted Windows, Linux or macOS process provider".into()));
+        }
         if ape && ape_project_c_import(result, id) {
             // The checked signature is the entire Hue/C boundary. The C
             // implementation and its native effects are explicitly trusted.
@@ -70,7 +152,13 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
                 ),
             ));
         }
-        if !ape && hosted(entry.module) {
+        if is_stdio(entry.module) && function.signature.foreign.is_some()
+            && (ape || freestanding || !matches!(result.project.source_os, SourceOs::Windows | SourceOs::Linux | SourceOs::Macos))
+        {
+            return Some(diagnose(result, &parents, id, function.signature.declaration,
+                "std::io::stdio requires a hosted Windows, Linux or macOS standard-stream provider".into()));
+        }
+        if freestanding && hosted(entry.module) && Some(entry.module) != net && !is_process(entry.module) && !is_stdio(entry.module) {
             return Some(diagnose(
                 result,
                 &parents,
@@ -145,11 +233,12 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     // Standard-library discovery mounts hosted modules even for a pure std project.
     // Keep the indirect-edge restriction scoped to projects actually using
     // a hosted API; direct edges above are checked regardless.
-    if !result
-        .project
-        .dependencies
-        .iter()
-        .any(|edge| !result.project.is_std_module(edge.from) && hosted(edge.to))
+    if !freestanding
+        || !result
+            .project
+            .dependencies
+            .iter()
+            .any(|edge| !result.project.is_std_module(edge.from) && hosted(edge.to))
     {
         return None;
     }
@@ -158,8 +247,28 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
         &parents,
         id,
         span,
-        format!("Cannot prove hosted filesystem or dynamic loader code is unreachable: {reason}"),
+        format!(
+            "Cannot prove hosted filesystem, network or dynamic loader code is unreachable: {reason}"
+        ),
     ))
+}
+
+fn unavailable_external_capability(result: &Check, module: usize) -> Option<String> {
+    let target = result.project.external_target.as_ref()?;
+    let name = result.project.qualified_module(module);
+    let capability = match name.as_str() {
+        nested if nested.starts_with("std::process::") => "std::process".to_owned(),
+        "std::input::gamepad::windows" => "std::gamepad".to_owned(),
+        "std::io::stdio" => "std::io".to_owned(),
+        "std::io" | "std::fs" | "std::os" | "std::parallel" | "std::thread" | "std::compress"
+        | "std::window" | "std::dylib" | "std::net" | "std::process" => name,
+        _ => return None,
+    };
+    let short = capability
+        .strip_prefix("std::")
+        .unwrap_or(capability.as_str());
+    (!target.capabilities.contains(&capability) && !target.capabilities.contains(short))
+        .then_some(capability.to_owned())
 }
 
 pub(super) fn ape_project_c_import(result: &Check, id: usize) -> bool {

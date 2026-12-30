@@ -31,6 +31,97 @@ impl Body<'_, '_> {
         }
     }
 
+    pub(super) fn copy_slice(&mut self, expr: &Expr, source: &Expr) -> Result<NativeValue, Diagnostic> {
+        let span=expr.span;
+        let Type::Option(array)=&expr.ty else {unreachable!()};
+        let Type::HeapArray(item)=array.as_ref() else {unreachable!()};
+        let elem=layout(item,span)?;
+        let NativeValue::Pair(data,len)=self.value(source)? else {return Err(unsupported(span,"copy requires a slice descriptor"));};
+        let result=self.temporary(layout(&expr.ty,span)?);
+        let zero=self.builder.ins().iconst(types::I64,0);
+        let no=self.builder.ins().iconst(types::I8,0);
+        let yes=self.builder.ins().iconst(types::I8,1);
+        self.store(no,result,0);
+        for offset in [8,16,24]{self.store(zero,result,offset);}
+        let empty=self.builder.create_block();
+        let nonempty=self.builder.create_block();
+        let done=self.builder.create_block();
+        let is_empty=self.builder.ins().icmp_imm_u(IntCC::Equal,len,0);
+        self.builder.ins().brif(is_empty,empty,&[],nonempty,&[]);
+        self.builder.switch_to_block(empty);self.builder.seal_block(empty);
+        self.store(yes,result,0);self.builder.ins().jump(done,&[]);
+        self.builder.switch_to_block(nonempty);self.builder.seal_block(nonempty);
+        if self.allocator==AllocatorMode::Refuse {self.builder.ins().jump(done,&[]);}
+        else {
+            let alloc=self.builder.create_block();
+            let copy=self.builder.create_block();
+            let cap=if self.slot_layout.is_some(){crate::ir::CUSTOM_SLOT_BYTES as i64}else{i64::MAX};
+            let fits=self.builder.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual,len,cap/i64::from(elem.size));
+            self.builder.ins().brif(fits,alloc,&[],done,&[]);
+            self.builder.switch_to_block(alloc);self.builder.seal_block(alloc);
+            let bytes=self.builder.ins().imul_imm_u(len,i64::from(elem.size));
+            let dst=if self.slot_layout.is_some(){self.resize_array(zero,zero,bytes,item,elem,span)?}else{let call=self.heap_call(true,bytes,None,span)?;self.builder.inst_results(call)[0]};
+            let ok=self.builder.ins().icmp_imm_u(IntCC::NotEqual,dst,0);
+            self.builder.ins().brif(ok,copy,&[],done,&[]);
+            self.builder.switch_to_block(copy);self.builder.seal_block(copy);
+            self.builder.call_memcpy(self.module.target_config(),dst,data,bytes);
+            self.store(dst,result,8);self.store(len,result,16);self.store(len,result,24);self.store(yes,result,0);
+            self.builder.ins().jump(done,&[]);
+        }
+        self.builder.switch_to_block(done);self.builder.seal_block(done);
+        Ok(NativeValue::Aggregate(result))
+    }
+
+    pub(super) fn fill_array(&mut self, expr: &Expr,count:&Expr,initializer:&Expr) -> Result<NativeValue, Diagnostic> {
+        let span=expr.span;
+        let Type::Option(array)=&expr.ty else {unreachable!()};
+        let Type::HeapArray(item)=array.as_ref() else {unreachable!()};
+        let elem=layout(item,span)?;
+        let len=self.scalar_value(count)?;let value=self.value(initializer)?;
+        let result=self.temporary(layout(&expr.ty,span)?);
+        let zero=self.builder.ins().iconst(types::I64,0);
+        let no=self.builder.ins().iconst(types::I8,0);
+        let yes=self.builder.ins().iconst(types::I8,1);
+        self.store(no,result,0);
+        for offset in [8,16,24]{self.store(zero,result,offset);}
+        let empty=self.builder.create_block();
+        let nonempty=self.builder.create_block();
+        let done=self.builder.create_block();
+        let is_empty=self.builder.ins().icmp_imm_u(IntCC::Equal,len,0);
+        self.builder.ins().brif(is_empty,empty,&[],nonempty,&[]);
+        self.builder.switch_to_block(empty);self.builder.seal_block(empty);
+        self.store(yes,result,0);self.builder.ins().jump(done,&[]);
+        self.builder.switch_to_block(nonempty);self.builder.seal_block(nonempty);
+        if self.allocator==AllocatorMode::Refuse {self.builder.ins().jump(done,&[]);}
+        else {
+            let alloc=self.builder.create_block();
+            let copy=self.builder.create_block();
+            let cap=if self.slot_layout.is_some(){crate::ir::CUSTOM_SLOT_BYTES as i64}else{i64::MAX};
+            let fits=self.builder.ins().icmp_imm_u(IntCC::UnsignedLessThanOrEqual,len,cap/i64::from(elem.size));
+            self.builder.ins().brif(fits,alloc,&[],done,&[]);
+            self.builder.switch_to_block(alloc);self.builder.seal_block(alloc);
+            let bytes=self.builder.ins().imul_imm_u(len,i64::from(elem.size));
+            let dst=if self.slot_layout.is_some(){self.resize_array(zero,zero,bytes,item,elem,span)?}else{let call=self.heap_call(true,bytes,None,span)?;self.builder.inst_results(call)[0]};
+            let ok=self.builder.ins().icmp_imm_u(IntCC::NotEqual,dst,0);
+            self.builder.ins().brif(ok,copy,&[],done,&[]);
+            self.builder.switch_to_block(copy);self.builder.seal_block(copy);
+            let test=self.builder.create_block();let index=self.builder.append_block_param(test,types::I64);
+            let body=self.builder.create_block();let filled=self.builder.create_block();
+            self.builder.ins().jump(test,&[BlockArg::Value(zero)]);
+            self.builder.switch_to_block(test);let more=self.builder.ins().icmp(IntCC::UnsignedLessThan,index,len);
+            self.builder.ins().brif(more,body,&[],filled,&[]);
+            self.builder.switch_to_block(body);self.builder.seal_block(body);
+            let element=self.element_address(dst,index,elem);
+            self.write(Place::Address(element),item,value,initializer.span)?;
+            let next=self.builder.ins().iadd_imm_u(index,1);self.builder.ins().jump(test,&[BlockArg::Value(next)]);self.builder.seal_block(test);
+            self.builder.switch_to_block(filled);self.builder.seal_block(filled);
+            self.store(dst,result,8);self.store(len,result,16);self.store(len,result,24);self.store(yes,result,0);
+            self.builder.ins().jump(done,&[]);
+        }
+        self.builder.switch_to_block(done);self.builder.seal_block(done);
+        Ok(NativeValue::Aggregate(result))
+    }
+
     pub(super) fn try_push(
         &mut self,
         array: &Expr,
@@ -47,12 +138,6 @@ impl Body<'_, '_> {
                 "try_push requires a supported native array element",
             ));
         }
-        let ExprKind::Local(local) = array.kind else {
-            return Err(unsupported(
-                span,
-                "try_push requires a named growable array",
-            ));
-        };
         let item_layout = layout(item, candidate.span)?;
         if item_layout.align > 16 {
             return Err(unsupported(
@@ -60,7 +145,7 @@ impl Body<'_, '_> {
                 "growable array item exceeds hosted allocator alignment",
             ));
         }
-        let place = Place::Local(local);
+        let place = self.place(array)?;
         let value = match self.value(candidate)? {
             NativeValue::Aggregate(source)
                 if !spare

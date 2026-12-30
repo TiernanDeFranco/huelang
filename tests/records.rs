@@ -78,6 +78,7 @@ fn projections_preserve_aliases_and_reject_invalid_storage_paths() {
     let source = r#"
         struct Point { x: i32, y: i32 }
         struct Mesh { data: @[i32] }
+        struct DoubleMesh { data: @[i32], other: @[i32] }
         struct Pointer { ptr: &i32 }
 
         fn alias() {
@@ -86,10 +87,10 @@ fn projections_preserve_aliases_and_reject_invalid_storage_paths() {
             let second = &mut point.x;
             *first = 4;
             *second += 1;
-            [#assert: { point.x == 5 && point.y == 2 }]
+            #[assert(point.x == 5 && point.y == 2)]
             let copy = point;
             *first = 9;
-            [#assert: { copy.x == 5 && point.x == 9 }]
+            #[assert(copy.x == 5 && point.x == 9)]
         }
 
         fn before_scope_end() -> i32 {
@@ -120,8 +121,14 @@ fn projections_preserve_aliases_and_reject_invalid_storage_paths() {
             view[1]
         }
 
-        @fn partial_move() {
+        @fn sole_owner_extract() {
             let mesh = Mesh { data: @[4, 8] };
+            let data = mesh.data;
+            ~data;
+        }
+
+        @fn partial_move() {
+            let mesh = DoubleMesh { data: @[4, 8], other: @[9] };
             let data = mesh.data;
         }
 
@@ -136,7 +143,7 @@ fn projections_preserve_aliases_and_reject_invalid_storage_paths() {
             let mut point = Point { x: 1, y: 2 };
             let read = &point.x;
             update(&mut point);
-            [#assert: { *read == 1 }]
+            #[assert(*read == 1)]
         }
     "#;
     let result = fixture.check(source, HOSTED_ALLOCATION);
@@ -148,7 +155,7 @@ fn projections_preserve_aliases_and_reject_invalid_storage_paths() {
             .unwrap();
         &result.reports[function.id]
     };
-    for good in ["alias", "before_scope_end", "moved_mesh", "update"] {
+    for good in ["alias", "before_scope_end", "moved_mesh", "sole_owner_extract", "update"] {
         assert!(
             report_for(good).diagnostics.is_empty(),
             "{good}: {:#?}",
@@ -199,7 +206,7 @@ fn declarations_and_construction_reject_bad_fields_and_recursive_layouts() {
     };
     rejected("struct R { x: i32, x: i32 }", "duplicate");
     rejected("struct R { next: &R }", "recursive");
-    rejected("struct R<T> { x: T }", "generic");
+    rejected("struct R<T> { x: &T }", "generic");
     rejected(
         "struct R { x: i32 } fn f() { let r = R { y: 1 }; }",
         "missing initializer",
@@ -220,7 +227,7 @@ fn record_impls_use_canonical_identity_and_verified_inherited_contracts() {
     let source = r#"
         use points::Point as Coord;
         trait Horizontal {
-            [#ensures: { result == (*self).x }]
+            #[ensures(result == (*self).x)]
             fn read(&self) -> i32;
         }
         impl Horizontal for points::Point {
@@ -229,7 +236,7 @@ fn record_impls_use_canonical_identity_and_verified_inherited_contracts() {
         fn read() -> i32 {
             let p = Coord { x: 8 };
             let x = Horizontal::Coord::read(&p);
-            [#assert: { x == 8 }]
+            #[assert(x == 8)]
             x
         }
     "#;
@@ -279,7 +286,7 @@ fn same_named_traits_use_their_defining_modules_and_prove_their_own_contracts() 
         fn inspect(player: &Player) {
             let health = pkg::combat::Read::Player::read(player);
             let count = pkg::inventory::Read::Player::read(player);
-            [#assert: { health == 11 && count == 12 }]
+            #[assert(health == 11 && count == 12)]
         }
     "#;
     let settings = Settings::default();
@@ -337,7 +344,7 @@ fn explicit_trait_arguments_select_concrete_implementations_and_keep_their_check
         @fn inspect(player: &Player) {
             let score = pkg::api::Convert::<i32>::Player::convert@(player);
             let active = pkg::api::Convert::<bool>::Player::convert@(player);
-            [#assert: { score == 42 && active }]
+            #[assert(score == 42 && active)]
         }
     "#;
     let settings = Settings::default();
@@ -420,7 +427,7 @@ fn changing_a_trait_argument_import_rechecks_the_selected_proof() {
         }
         fn inspect(player: &Player) {
             let points = Score::<Selected>::Player::score(player);
-            [#assert: { points == 1 }]
+            #[assert(points == 1)]
         }
     "#;
     fs::write(&path, source).unwrap();
@@ -460,7 +467,7 @@ fn record_layout_and_constructor_macro_edits_match_clean_checks() {
         struct Frame { index: usize }
         macro frame { () => { Frame { index: 1 } } }
         fn read() -> i32 {
-            let frame = #frame();
+            let frame = #frame[];
             let data = [0, 8];
             data[frame.index]
         }
@@ -637,5 +644,76 @@ fn matches_reject_missing_patterns_and_redundant_arms() {
             "{:#?}",
             check.diagnostics
         );
+    }
+}
+
+const ASSOCIATED_FUNCTIONS: &str = include_str!("../examples/associated_functions/main.hue");
+
+#[test]
+fn concrete_record_associated_functions_are_direct_checked_calls() {
+    let p = Fixture::new();
+    p.write("main.hue", ASSOCIATED_FUNCTIONS);
+    let result = p.check(ASSOCIATED_FUNCTIONS, Settings::default());
+    assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
+}
+
+#[test]
+fn associated_functions_preserve_visibility_and_cannot_be_dot_called() {
+    let p = Fixture::new();
+    p.write("model.hue", r#"
+        pub struct Counter { pub points:i32 }
+        impl Counter {
+            pub fn new(points:i32)->Self { Counter { points:points } }
+            fn hidden()->Self { Counter { points:0 } }
+        }
+    "#);
+    for (source, expected) in [
+        ("fn main()->i32 { let c = model::Counter::new(9); c.points }", None),
+        ("use model::Counter; fn main()->i32 { let c = Counter::new(9); c.points }", None),
+        ("use model::Counter as Count; fn main()->i32 { let c = Count::new(9); c.points }", None),
+        ("fn main()->i32 { let c = model::Counter::hidden(); c.points }", Some("private")),
+        ("fn main()->i32 { let c = model::Counter::new(1); let d = c.new(2); d.points }", Some("new")),
+    ] {
+        let checked = p.check(source, Settings::default());
+        if let Some(expected) = expected {
+            assert!(!checked.diagnostics.is_empty(), "{source}");
+            assert!(checked.diagnostics.iter().any(|d| d.message.contains(expected)), "{:#?}", checked.diagnostics);
+        } else {
+            assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+        }
+    }
+}
+
+#[test]
+fn associated_function_conflicts_rejected_and_generic_forms_supported() {
+    let p = Fixture::new();
+    let checked=p.check("struct S {x:i32} impl S {fn new()->Self {S{x:1}} fn new(self)->Self {self}} fn main(){}",Settings::default());
+    assert!(checked.diagnostics.iter().any(|d|d.message.contains("overlapping")),"{:#?}",checked.diagnostics);
+    let checked=p.check("struct S<T> {x:T} impl<T> S<T> {fn new(x:T)->Self {S{x:x}}} fn main()->i32{let value=S::<i32>::new(9);value.x}",Settings::default());
+    assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+}
+
+#[test]
+#[ignore = "requires packaged candidate Hue or Unix host C toolchain"]
+fn associated_functions_run_in_both_native_backends() {
+    let fixture = Fixture::new();
+    fixture.write("main.hue", ASSOCIATED_FUNCTIONS);
+    let cli = std::env::var_os("HUE_TEST_PORTABLE_CLI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let verified = Command::new(&cli).current_dir(&fixture.0)
+        .args(["verify", "main.hue", "--deny-trust", "--deny-unchecked"])
+        .output().unwrap();
+    assert!(verified.status.success(), "{verified:?}");
+    for backend in ["c", "cranelift"] {
+        for profile in [None, Some("--release")] {
+            let mut cmd = Command::new(&cli);
+            cmd.current_dir(&fixture.0)
+                .args(["build", "main.hue", "--backend", backend, "--out", "app.exe", "--deny-trusted-c"]);
+            if let Some(profile) = profile { cmd.arg(profile); }
+            let output = cmd.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(Command::new(fixture.0.join("app.exe")).status().unwrap().success());
+        }
     }
 }

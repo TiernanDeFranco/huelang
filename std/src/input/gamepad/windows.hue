@@ -1,0 +1,24 @@
+//! Windows XInput. Loading the OS provider is an explicit allocation boundary.
+#[target(Windows)]
+use C "xinput.c";
+use std::input::gamepad::state::State;
+
+#[target(Windows)] {
+    pub type Provider = ^mut ();
+    /// Load the system provider, returning null and a nonzero status on failure.
+    /// Serialize calls through one provider; it is not a concurrent object.
+    pub trusted ffi @fn open(status:&mut i32)->Provider
+        symbol:"hue_gamepad_open" effects:[Write(status),Acquire(close)];
+    /// Read slot 0..3. The caller controls polling cadence and window focus policy.
+    pub trusted ffi fn poll(provider:Provider,slot:u32,out:&mut State)->i32
+        symbol:"hue_gamepad_poll" effects:[BorrowHandle(provider,close),Write(out)];
+    /// Set independent 0..65535 vibration motor intensities. Zero stops them.
+    pub trusted ffi fn vibrate(provider:Provider,slot:u32,left:u16,right:u16)->i32
+        symbol:"hue_gamepad_vibrate" effects:[BorrowHandle(provider,close)];
+    /// Stop only the active motors owned by this provider. A transient failure can be retried.
+    pub trusted ffi fn stop(provider:Provider)->i32
+        symbol:"hue_gamepad_stop" effects:[BorrowHandle(provider,close)];
+    /// Stop vibration initiated by this provider, then release the system library.
+    pub trusted ffi fn close(provider:Provider)
+        symbol:"hue_gamepad_close" effects:[Release(provider)];
+}

@@ -44,7 +44,7 @@ fn known_inline_witness_calls_directly_and_mixed_iteration_dispatches() {
     let c = native::emit_with_limit(&check, 1).unwrap();
     assert!(c.header.contains("sizeof(hue_trait_inline) == 32"));
     assert!(!c.units[0].contains("malloc("));
-    let ir = native::emit_cranelift(&check, true, true)
+    let ir = native::emit_cranelift(&check, false, true)
         .unwrap()
         .code
         .ir
@@ -59,6 +59,10 @@ fn known_inline_witness_calls_directly_and_mixed_iteration_dispatches() {
     assert_eq!(known.matches("call fn").count(), 1, "{known}");
     assert!(!known.contains("call_indirect"), "{known}");
     assert!(ir.contains("call_indirect"));
+    let release = native::emit_cranelift(&check, true, true).unwrap().code.ir.unwrap();
+    let known=release.split_once("; known_shape (hue_f").unwrap().1.split("\n; ").next().unwrap();
+    assert!(!known.contains("call fn")&&!known.contains("call_indirect")&&known.contains("load.i8"), "{known}");
+    assert!(release.contains("call_indirect"));
 }
 
 #[test]

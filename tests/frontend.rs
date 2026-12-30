@@ -161,7 +161,7 @@ fn cache_matches_clean_check_and_tracks_contract_changes() {
     let dir = TestDir::new();
     dir.write("main.hue", "fn main() -> i32 { lib::get(1) }");
     let source =
-        "[#requires: { n > 0 }] pub fn get(n: i32) -> i32 { n }\npub fn other() -> i32 { 7 }";
+        "#[requires(n > 0)] pub fn get(n: i32) -> i32 { n }\npub fn other() -> i32 { 7 }";
     dir.write("lib.hue", source);
     let settings = Settings::default();
     let mut session = Session::default();
@@ -193,6 +193,55 @@ fn cache_matches_clean_check_and_tracks_contract_changes() {
 }
 
 #[test]
+fn small_and_promoted_scopes_preserve_shadowing_and_reverse_cleanup() {
+    let dir = TestDir::new();
+    for count in [0, 4, 5, 6, 12] {
+        let mut source = String::from("fn select(x: i32) -> i32 ens: [result == 9] { let x = 3; ");
+        for i in 0..count {
+            source.push_str(&format!("let extra_{i} = x; "));
+        }
+        source.push_str("let x = 9; #[assert(x == 9)]; return x; }");
+        dir.write("main.hue", &source);
+        let checked = Session::one_shot().check(&dir.entry(), Settings::default());
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let drops: Vec<_> = checked.functions[0].blocks[0]
+            .instructions
+            .iter()
+            .filter_map(|i| {
+                if let hue::ir::InstrKind::End(id) = i.kind {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(drops, (0..count + 3).rev().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn duplicate_parameters_are_rejected_with_and_without_contracts() {
+    let dir = TestDir::new();
+    for extra in ["", "a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,"] {
+        for clauses in ["", "ens: [result == x]"] {
+            dir.write(
+                "main.hue",
+                &format!("fn pick(x:i32,{extra}x:i32) -> i32 {clauses} {{ x }}"),
+            );
+            let checked = Session::one_shot().check(&dir.entry(), Settings::default());
+            assert!(
+                checked
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == "HUE-T002" && d.message.contains("duplicate parameter 'x'")),
+                "{:?}",
+                checked.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
 fn early_cleanup_uses_return_value_before_drops() {
     let check = checked("assumed-allocation/heap_aliasing.hue", ASSUME_HEAP);
     let terminator = &check.functions[0].blocks[0].end;
@@ -212,7 +261,7 @@ fn early_cleanup_uses_return_value_before_drops() {
     let source = fs::read_to_string(fixture("assumed-allocation/heap_aliasing.hue")).unwrap();
     dir.write(
         "main.hue",
-        &format!("[#ensures: {{ result == 15 }}]\n{source}"),
+        &format!("#[ensures(result == 15)]\n{source}"),
     );
     let verified = Session::default().check(&dir.entry(), ASSUME_HEAP);
     assert!(
@@ -232,7 +281,7 @@ fn early_cleanup_uses_return_value_before_drops() {
 fn guard_and_compile_time_assert_discharge_bounds_contract() {
     let dir = TestDir::new();
     let source = r#"
-        [#requires: { i < items.len() }]
+        #[requires(i < items.len())]
         fn read_at(items: &[i32], i: usize) -> i32
         {
             items[i]
@@ -242,35 +291,35 @@ fn guard_and_compile_time_assert_discharge_bounds_contract() {
             if i >= items.len() {
                 return None;
             }
-            [#assert: { i < items.len() }]
+            #[assert(i < items.len())]
             return read_at(items, i);
         }
 
-        [#ensures: { result == 0 }] fn test() -> i32 {
+        #[ensures(result == 0)] fn test() -> i32 {
             // The wrapper's absent path is verified, independently of call
             // result precision. This assertion uses a local known value.
             let items = [5, 10];
             get(&items, 2);
             let answer = 0;
-            [#assert: { answer == 0 }]
+            #[assert(answer == 0)]
             return answer;
         }
     "#;
     dir.write("main.hue", source);
     let check = Session::default().check(&dir.entry(), Settings::default());
     assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
-    let assertion = source.find("[#assert: { i < items.len() }]").unwrap();
+    let assertion = source.find("#[assert(i < items.len())]").unwrap();
     assert!(check.reports[1].proven_sites.iter().any(|site| {
         site.code == "HUE-M009"
-            && (assertion..assertion + "[#assert: { i < items.len() }]".len())
+            && (assertion..assertion + "#[assert(i < items.len())]".len())
                 .contains(&site.span.start)
     }));
 
     dir.write(
         "main.hue",
         &source.replace(
-            "[#assert: { i < items.len() }]",
-            "[#assert: { i >= items.len() }]",
+            "#[assert(i < items.len())]",
+            "#[assert(i >= items.len())]",
         ),
     );
     let failed = Session::default().check(&dir.entry(), Settings::default());
@@ -284,9 +333,9 @@ fn assertions_and_calls_require_proven_contracts() {
     dir.write(
         "main.hue",
         r#"
-        [#requires: { i < a.len() }] fn low(a: &[i32], i: usize) -> i32 { a[i] }
+        #[requires(i < a.len())] fn low(a: &[i32], i: usize) -> i32 { a[i] }
         fn f(a: &[i32], i: usize) -> i32 {
-            [#assert: { i < a.len() }] low(a, i)
+            #[assert(i < a.len())] low(a, i)
         }
     "#,
     );
@@ -298,7 +347,7 @@ fn assertions_and_calls_require_proven_contracts() {
     dir.write(
         "main.hue",
         r#"
-        [#requires: { i < a.len() }] fn low(a: &[i32], i: usize) -> i32 { a[i] }
+        #[requires(i < a.len())] fn low(a: &[i32], i: usize) -> i32 { a[i] }
         fn f(a: &[i32], i: usize) -> i32 { low(a, i) }
     "#,
     );
@@ -373,8 +422,8 @@ fn callee_first_summaries_prove_caller_postconditions_and_update_incrementally()
     let entry = dir.entry();
     let source = r#"
         fn top() -> i32 { middle() }
-        [#ensures: { result >= 0 }] fn middle() -> i32 { leaf() }
-        [#ensures: { result >= 0 }] fn leaf() -> i32 { 1 }
+        #[ensures(result >= 0)] fn middle() -> i32 { leaf() }
+        #[ensures(result >= 0)] fn leaf() -> i32 { 1 }
     "#;
     dir.write("main.hue", source);
     let mut session = Session::default();
@@ -494,7 +543,7 @@ fn native_proof_directives_verify_reads_and_keep_assertions_strict() {
         "main.hue",
         r#"
         fn missing(a: &[i32], i: usize) {
-            [#assert: { a[i] == 0 }]
+            #[assert(a[i] == 0)]
         }
     "#,
     );
@@ -507,7 +556,7 @@ fn native_proof_directives_verify_reads_and_keep_assertions_strict() {
         fn invalid() {
             let array = [1, 2];
             let mut n = 0;
-            [#invariant: { n >= 0 }]
+            #[invariant(n >= 0)]
             for x in array { n = -1; continue; }
         }
     "#,
@@ -532,7 +581,7 @@ fn concrete_trait_contracts_verify_implementations_and_callers() {
     );
 
     let dir = TestDir::new();
-    dir.write("main.hue", "trait Bad { [#requires: { n }] fn f(n: i32); }");
+    dir.write("main.hue", "trait Bad { #[requires(n)] fn f(n: i32); }");
     let bad_declaration = Session::default().check(&dir.entry(), Settings::default());
     assert_eq!(bad_declaration.diagnostics[0].code, "HUE-R010");
 
@@ -598,13 +647,13 @@ fn allocator_selection_is_reachability_checked_and_invalidates_cached_proofs() {
     let dir = TestDir::new();
     let entry = dir.entry();
     let mut session = Session::default();
-    let body = "@fn allocate() { let owned: @str = @\"é\"; [#assert: { owned.len() == 2 }] }";
+    let body = "@fn allocate() { let owned: @str = @\"é\"; #[assert(owned.len() == 2)] }";
     dir.write("main.hue", body);
     let hosted = session.check(&entry, ASSUME_HEAP);
     assert!(hosted.diagnostics.is_empty(), "{:#?}", hosted.diagnostics);
     assert_eq!(hosted.project.target, TargetKind::Hosted);
 
-    let freestanding = format!("{body}\n[#target: {{ freestanding }}]");
+    let freestanding = format!("{body}\n#[target(freestanding)]");
     dir.write("main.hue", &freestanding);
     let missing = session.check(&entry, ASSUME_HEAP);
     assert_eq!(missing.type_cache.hits, 1);
@@ -613,7 +662,7 @@ fn allocator_selection_is_reachability_checked_and_invalidates_cached_proofs() {
 
     dir.write(
         "main.hue",
-        &format!("{freestanding}\n[#allocator: {{ MyAllocator }}]"),
+        &format!("{freestanding}\n#[allocator(MyAllocator)]"),
     );
     let selected = session.check(&entry, ASSUME_HEAP);
     assert_eq!(selected.cache.misses, 1);
@@ -628,7 +677,7 @@ fn allocator_selection_is_reachability_checked_and_invalidates_cached_proofs() {
 
     dir.write(
         "main.hue",
-        "[#target: { freestanding }] fn f() { if false { @1; }; }",
+        "#[target(freestanding)] fn f() { if false { @1; }; }",
     );
     let dead = session.check(&entry, Settings::default());
     assert!(dead.diagnostics.is_empty(), "{:#?}", dead.diagnostics);
@@ -868,7 +917,7 @@ fn macro_import_hygiene_and_expansion_cache_follow_definitions() {
         use definitions::add;
         use definitions::helper_value;
         fn one() -> i32 { #add(2) }
-        [#ensures: { result == 9 }]
+        #[ensures(result == 9)]
         fn two() -> i32 {
             let helper = 88;
             #helper_value()
@@ -967,7 +1016,9 @@ fn procedural_attributes_and_derivation_parse_and_fail_closed() {
     for (name, code) in [
         ("planned/procedural_query.hue", "HUE-X007"),
         ("planned/custom_derive.hue", "HUE-X011"),
-        ("planned/script_registration.hue", "HUE-X007"),
+        // Declaration-list attributes now run; interpolating a whole StructSyntax
+        // is still unsupported and must fail closed at the quote site.
+        ("planned/script_registration.hue", "HUE-X014"),
     ] {
         let path = fixture(name);
         let text = fs::read_to_string(&path).unwrap();
@@ -994,10 +1045,10 @@ fn procedural_attributes_and_derivation_parse_and_fail_closed() {
 fn comparison_assertions_prove_and_reject_at_compile_time() {
     let fixture = TestDir::new();
     for (assertion, expected) in [
-        ("#assert_eq(1, 2);", "HUE-M009"),
-        ("#assert_ne(1, 1);", "HUE-M009"),
-        ("#assert_eq(1);", "HUE-P001"),
-        ("#assert_ne(1, 2, 3);", "HUE-P001"),
+        ("#[assert_eq(1, 2)];", "HUE-M009"),
+        ("#[assert_ne(1, 1)];", "HUE-M009"),
+        ("#[assert_eq(1)];", "HUE-P001"),
+        ("#[assert_ne(1, 2, 3)];", "HUE-P001"),
     ] {
         fixture.write("main.hue", &format!("fn main() {{ {assertion} }}"));
         let result = Session::one_shot().check(&fixture.entry(), Settings::default());
@@ -1012,7 +1063,7 @@ fn comparison_assertions_prove_and_reject_at_compile_time() {
     }
     fixture.write(
         "main.hue",
-        "fn main() { let score = 7; #assert_eq(score, 7,); #assert_ne(score, 0); }",
+        "fn main() { let score = 7; #[assert_eq(score, 7,)]; #[assert_ne(score, 0)]; }",
     );
     let result = Session::one_shot().check(&fixture.entry(), Settings::default());
     assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);

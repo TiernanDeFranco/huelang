@@ -1,0 +1,45 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn load(src: &[i32], fallback:Simd<i32;5>)->Simd<i32;5>
+    req: [src.len()>=2]
+{
+    let m:Mask<i32;5> = Mask::from_bitmask(3);
+    Simd::load_select_proven(src,m,fallback)
+}
+fn gather(src: &[i32], fallback:Simd<i32;5>)->Simd<i32;5>
+    req: [src.len()>=2]
+{
+    let m:Mask<i32;5> = Mask::from_bitmask(21);
+    let idx:Simd<usize;5> = Simd::from_array([1,18446744073709551615,0,99999,1]);
+    Simd::gather_select_proven(src,m,idx,fallback)
+}
+fn main()->i32{
+    let src:[i32;2] = [11,22];
+    let f:Simd<i32;5> = Simd::from_array([101,102,103,104,105]);
+    let a=Simd::to_array(load(&src,f));
+    if a[0]!=11||a[1]!=22||a[2]!=103||a[3]!=104||a[4]!=105{return 1;}
+    let b=Simd::to_array(gather(&src,f));
+    if b[0]!=22||b[1]!=102||b[2]!=11||b[3]!=104||b[4]!=22{return 2;}
+    let m:Mask<i32;5> = Mask::from_bitmask(21);
+    let z:Simd<i32;5> = Simd::load_select_or_default(&src,m);
+    let c=Simd::to_array(z);
+    if c[0]!=11||c[1]!=0||c[2]!=0||c[3]!=0||c[4]!=0{return 3;}
+    let mut dst:[i32;4] = [71,11,22,72];
+    let mask:Mask<i32;5> = Mask::from_bitmask(3);
+    Simd::store_select_proven(f,dst[1..3],mask);
+    #[assert(dst[0]==71 && dst[3]==72)];
+    if dst[1]!=101||dst[2]!=102{return 4;}
+    let idx:Simd<usize;5> = Simd::from_array([1,18446744073709551615,0,99999,1]);
+    Simd::scatter_select_proven(f,dst[1..3],m,idx);
+    #[assert(dst[0]==71 && dst[3]==72)];
+    if dst[1]!=103||dst[2]!=105{return 5;}
+    let empty:Mask<i32;5> = Mask::splat(false);
+    let v:Simd<i32;5> = Simd::gather_select_proven(src[0..0],empty,idx,f);
+    let x=Simd::to_array(v);if x[0]!=101||x[4]!=105{return 6;}
+    let v:Simd<i32;5> = Simd::load_select_proven(src[0..0],empty,f);
+    let x=Simd::to_array(v);if x[0]!=101||x[4]!=105{return 7;}
+    Simd::scatter_select_proven(f,dst[0..0],empty,idx);
+    Simd::store_select_proven(f,dst[0..0],empty);
+    if dst[0]!=71||dst[3]!=72{return 8;}
+    0
+}

@@ -287,7 +287,7 @@ fn rejected_or_incomplete_analysis_does_not_supply_branch_proofs() {
 fn transitive_external_assumptions_do_not_supply_branch_proofs() {
     let fixture = Fixture::new(
         r#"
-        ffi { [#trust: { scalar_noalloc }] fn external() -> i32; }
+        ffi { #[trust(scalar_noalloc)] fn external() -> i32; }
         fn boundary() -> i32 { external() }
         fn caller() -> i32 {
             boundary();

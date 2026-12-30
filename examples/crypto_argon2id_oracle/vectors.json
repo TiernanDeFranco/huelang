@@ -1,0 +1,74 @@
+[
+  {
+    "password": "",
+    "salt": "034a91d81f66adf43b82c910579ee52c",
+    "memory_kib": 8,
+    "passes": 1,
+    "lanes": 1,
+    "result": "ff692745c738f1208f1ba13e0e6ffaef"
+  },
+  {
+    "password": "14",
+    "salt": "0c539ae1286fb6fd448bd21960a7ee35",
+    "memory_kib": 32,
+    "passes": 2,
+    "lanes": 1,
+    "result": "4817effe906b4f186b81432ed9e22dacf28f186e7668595b4a630f0972d80714"
+  },
+  {
+    "password": "213e5b7895b2cfec",
+    "salt": "155ca3ea3178bf064d94db2269b0f73e",
+    "memory_kib": 129,
+    "passes": 3,
+    "lanes": 2,
+    "result": "203dc6f520c6aaf788715add366cd090329cce9210f7cdf78ff3eac19eb447ea"
+  },
+  {
+    "password": "2e4b6885a2bfdcf91633506d8aa7c4e1fe",
+    "salt": "1e65acf33a81c80f569de42b72b900478ed51c63aaf1387fc60d549be22970b7",
+    "memory_kib": 37,
+    "passes": 1,
+    "lanes": 3,
+    "result": "8882d4a6ea8d162849c39634f8de7c8fdae22b085faffad9d612023522e5332a2c45f43da67e32bf9fa0963716043fb31d556273fdef0dd335f13a068389bb55"
+  },
+  {
+    "password": "3b587592afcce90623405d7a97b4d1ee0b2845627f9cb9d6f3102d4a6784a1bedbf815324f6c89a6c3e0fd1a3754718eabc8e5021f3c597693b0cdea0724415e",
+    "salt": "276eb5fc438ad1185fa6ed347bc20950",
+    "memory_kib": 256,
+    "passes": 2,
+    "lanes": 4,
+    "result": "7b46cf351e73dc6af1b486df201693ad6fb7225bcc7980f6848ac9e8d5091c31"
+  },
+  {
+    "password": "4865829fbcd9f613304d6a87a4c1defb1835526f8ca9c6e3001d3a577491aecbe805223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88a5c2dffc193653708daac7e4011e3b587592afcce90623405d7a97b4d1ee0b2845627f9cb9d6f3102d4a6784a1bedbf815324f6c89a6c3e0fd1a3754718eabc8e5021f3c597693b0cdea0724415e7b98b5d2ef0c294663809dbad7f4112e4b6885a2bfdcf91633506d8aa7c4e1fe1b3855728facc9e603203d5a7794b1ceeb0825425f7c99b6d3f00d2a4764819ebbd8f5122f4c6986a3c0ddfa1734516e8ba8c5e2ff1c39567390adcae704213e5b7895b2cfec092643607d9ab7d4f10e2b",
+    "salt": "3077be054c93da2168aff63d84cb1259",
+    "memory_kib": 1024,
+    "passes": 3,
+    "lanes": 8,
+    "result": "1e14379e87c7f9d0c949514485eb74e75631f336b65e2cdde1156cc9a84e3fb7077a6fc8d0ad023c746b033b581a0e06"
+  },
+  {
+    "password": "55728facc9e603203d",
+    "salt": "3980c70e559ce32a71b8ff468dd41b62",
+    "memory_kib": 65536,
+    "passes": 3,
+    "lanes": 4,
+    "result": "7579d1676ca73ee13b7f96b59253b0e2a6132a9665e5d10e963a93dd462ab646"
+  },
+  {
+    "password": "627f9cb9d6",
+    "salt": "4289d0175ea5ec337ac1084f96dd246b",
+    "memory_kib": 32,
+    "passes": 1,
+    "lanes": 4,
+    "result": "9ae8b845dc5bb061683181667c85fa92"
+  },
+  {
+    "password": "6f8ca9c6e3001d3a577491aecbe805223f5c7996b3d0ed0a2744617e9bb8d5",
+    "salt": "4b92d92067aef53c83ca11589fe62d74bb",
+    "memory_kib": 257,
+    "passes": 1,
+    "lanes": 2,
+    "result": "63e98d0bd52a10c9554c757478f4234c6c"
+  }
+]

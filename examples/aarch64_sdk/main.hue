@@ -1,0 +1,10 @@
+#[c_abi(aapcs64)]
+use C "sdk.h";
+#[abi(C)]
+struct Packet { first: u64, second: u32 }
+trusted ffi fn sdk_packet(input: Packet) -> Packet effects: [];
+ffi export fn game_main() -> i32 {
+    let input=Packet { first: 42, second: 19 };
+    let output=sdk_packet(input);
+    if output.first == 43 && output.second == 22 && sdk_scalar(7) == 10 { 0 } else { 1 }
+}

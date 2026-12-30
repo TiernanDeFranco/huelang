@@ -85,9 +85,9 @@ fn sum(a: i8, b: i8) -> i8 req: [a >= -60, a <= 60, b >= -60, b <= 60]
     ens: [result == a + b] { a + b }
 fn check(a: i8, b: i8) req: [a >= -60, a <= 60, b >= -60, b <= 60] {
     let x = sum(a, b);
-    #assert[x == b + a];
+    #[assert(x == b + a)];
     let y = sum(b, a);
-    #assert[x == y];
+    #[assert(x == y)];
 }
 "#;
     verify(&mut session, source);

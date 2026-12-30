@@ -1,0 +1,19 @@
+use C "driver.c";
+#[invariant(x>=-2147483648 && x<=2147483647 && d>=2 && d<=2147483520)]
+struct Bounded{x:i64,d:i64}
+#[abi(C)]
+struct Frame{values:[i64;8192]}
+fn process(values:&mut[i64],p:Bounded){
+ for i in 0..values.len(){
+  values[i]=p.x/(p.d+i64(i.bit_and(127)));
+ }
+}
+trusted ffi export fn hue_map(f:^mut Frame,n:usize,x:i32,d:i32)
+ req:[Writable(f,1),Initialized(f,1),n<=8192]{
+ if d<2||d>2147483520 {return;}
+ let frame=f.as_mut();
+ let p=Bounded{x:i64(x),d:i64(d)};
+ process((*frame).values[0..n],p);
+}
+trusted ffi fn run_benchmark()->i32 effects:[];
+fn main()->i32{run_benchmark()}

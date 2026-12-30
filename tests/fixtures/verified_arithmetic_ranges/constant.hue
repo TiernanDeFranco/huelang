@@ -1,0 +1,24 @@
+#[invariant(x>=0 && d==16)]
+struct Power {x:i64,d:i64}
+#[invariant(x>=0 && d==17)]
+struct Constant {x:i64,d:i64}
+fn quotient(p:&Power)->i64{p.x/p.d}
+fn remainder(p:&Power)->i64{p.x%p.d}
+fn divide17(p:&Constant)->i64{p.x/p.d}
+fn rem17(p:&Constant)->i64{p.x%p.d}
+fn local(p:&Power)->i64{let d=p.d;p.x/d}
+static mut effect_state:u8=0;
+fn mark_left()->i64{effect_state=1;0}
+fn effect()->i64 {if effect_state==1 {effect_state=2;} else {effect_state=3;}16}
+fn effect_div(p:&Power)->i64 {(p.x+mark_left())/effect()}
+fn joined(p:&Power,wide:i64,choose:bool)->i64 req:[wide>0] {let mut d=p.d;if choose{d=wide;}p.x/d}
+fn main()->i32{
+ let p=Power{x:9223372036854775807,d:16};
+ let c=Constant{x:9223372036854775807,d:17};
+ if quotient(&p)!=576460752303423487||remainder(&p)!=15||local(&p)!=576460752303423487 {return 1;}
+ if divide17(&c)!=542551296285575047||rem17(&c)!=8 {return 2;}
+ if effect_div(&p)!=576460752303423487||effect_state!=2{return 3;}
+ if joined(&p,3,true)!=3074457345618258602||joined(&p,3,false)!=576460752303423487{return 4;}
+ 0
+}
+

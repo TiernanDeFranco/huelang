@@ -1,0 +1,26 @@
+#[feature(never_enabled)]
+fn missing_target()->i32 {
+    use pkg::missing_sdk::run;
+    run()
+}
+fn left()->i32 {
+    use pkg::platform::{run,make,Value};
+    let value:Value=make();
+    let inner={use pkg::alternate::run;run()};
+    if run()==19 && value.n==22 && inner==7 {48} else {0}
+}
+fn right()->i32 {
+    use pkg::alternate as backend;
+    backend::run()
+}
+fn main()->i32 {
+    #[feature(never_enabled)] {
+        use pkg::missing_sdk::run;
+        let ignored=run();
+    }
+    #[target(Windows)] {
+        use pkg::platform::run;
+        if run()!=19{return 2;}
+    }
+    if left()!=48||right()!=7{return 1;}0
+}

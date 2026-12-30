@@ -1,4 +1,4 @@
-#allocator[pool]
+#[allocator(pool)]
 
 use std::alloc::Refuse;
 use std::collections::HashMap;
@@ -17,10 +17,10 @@ fn pool(bytes: u64, alignment: u64, occupied: u64) -> u64 {
 
 fn deny(bytes: u64, alignment: u64, occupied: u64) -> u64 { 64 }
 
-#static_map[i32, ("a", 1), ("i", 2)]
+#[static_map(i32, ("a", 1), ("i", 2))]
 struct Codes { marker: bool }
 
-#static_map[i32, ("a", 1), ("i", 2), ("q", 3), ("y", 4), ("z", 5)]
+#[static_map(i32, ("a", 1), ("i", 2), ("q", 3), ("y", 4), ("z", 5))]
 struct TooBig { marker: bool }
 
 @fn main() -> i32 {
@@ -35,7 +35,7 @@ struct TooBig { marker: bool }
     if map.try_insert@(long, 10) { return 3; }
     if map.len() != 2 || map.contains_key(long) { return 4; }
     {
-        #allocator[deny]
+        #[allocator(deny)]
         // Growth of a live map stays with its original issuer.
         if !map.try_insert@("q", 3) { return 5; }
         if !map.try_insert@("y", 4) { return 6; }
@@ -44,7 +44,7 @@ struct TooBig { marker: bool }
     }
     if map.try_insert@("fifth", 5) { return 8; }
     {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         if !map.try_insert@("i", 22) { return 9; }
         if map.try_insert@("", 33) { return 10; }
     }
@@ -61,7 +61,7 @@ struct TooBig { marker: bool }
     let rejected = String::from@("discard");
     if rejected == None { return 27; }
     {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         if names.try_insert@("unused", rejected.inner()) { return 28; }
     }
     let first = String::from@("same");

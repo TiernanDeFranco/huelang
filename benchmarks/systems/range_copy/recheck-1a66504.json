@@ -1,0 +1,185 @@
+{
+  "compiler_sha256": "b553b426c26b5067e8610318a7c55de670ebd63d086bb098b429d7c0ed2c803c",
+  "object_bytes": 5546,
+  "exe_bytes": 11776,
+  "audit": {
+    "conditional_functions": 3,
+    "conditional_obligations": 5,
+    "conditional_sites": 4,
+    "foreign_boundaries": 2,
+    "fully_proven_functions": 1,
+    "functions": 4,
+    "inactive_trust_sites": 0,
+    "inactive_unchecked_sites": 0,
+    "missing_contracts": 0,
+    "proven_obligations": 31,
+    "rejected_functions": 0,
+    "supported_unchecked_categories": [
+      "bounds"
+    ],
+    "terminating_checks": 0,
+    "unavailable_functions": 0,
+    "unchecked_sites": 0,
+    "unsupported_categories": [
+      "unchecked_initialization",
+      "unchecked_alignment",
+      "unchecked_lifetime",
+      "unchecked_aliasing",
+      "unchecked_overflow"
+    ],
+    "unverified_functions": 0,
+    "unverified_obligations": 0
+  },
+  "pairs_ns": {
+    "8": [
+      [
+        12.299,
+        5.799
+      ],
+      [
+        8.87,
+        5.278
+      ],
+      [
+        7.352,
+        5.288
+      ],
+      [
+        7.787,
+        6.76
+      ],
+      [
+        7.402,
+        5.36
+      ],
+      [
+        7.334,
+        5.188
+      ],
+      [
+        7.688,
+        5.31
+      ],
+      [
+        7.688,
+        6.215
+      ],
+      [
+        113.526,
+        5.662
+      ],
+      [
+        120.893,
+        7.734
+      ],
+      [
+        8.52,
+        6.771
+      ],
+      [
+        6.837,
+        6.827
+      ]
+    ],
+    "64": [
+      [
+        8.619,
+        6.262
+      ],
+      [
+        9.586,
+        8.284
+      ],
+      [
+        8.418,
+        11.199
+      ],
+      [
+        11.445,
+        7.351
+      ],
+      [
+        10.194,
+        6.467
+      ],
+      [
+        10.336,
+        8.653
+      ],
+      [
+        9.833,
+        10.412
+      ],
+      [
+        10.727,
+        7.29
+      ],
+      [
+        8.719,
+        6.728
+      ],
+      [
+        14.434,
+        7.949
+      ],
+      [
+        20.023,
+        12.729
+      ],
+      [
+        11.182,
+        8.207
+      ]
+    ],
+    "240": [
+      [
+        25.582,
+        15.896
+      ],
+      [
+        17.708,
+        15.681
+      ],
+      [
+        18.148,
+        17.531
+      ],
+      [
+        18.418,
+        17.036
+      ],
+      [
+        18.852,
+        19.904
+      ],
+      [
+        21.302,
+        17.642
+      ],
+      [
+        19.061,
+        19.134
+      ],
+      [
+        18.096,
+        16.517
+      ],
+      [
+        17.914,
+        64.915
+      ],
+      [
+        19.023,
+        49.876
+      ],
+      [
+        32.779,
+        16.854
+      ],
+      [
+        18.665,
+        23.102
+      ]
+    ]
+  }
+}

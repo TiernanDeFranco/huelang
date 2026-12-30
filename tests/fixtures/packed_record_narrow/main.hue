@@ -1,0 +1,22 @@
+use C "driver.c";
+#[abi(C)]
+struct Dwords {x:u32,y:u32}
+#[abi(C)]
+struct Qwords {x:u64,y:u64}
+#[abi(C)]
+struct Frame {d:[Dwords;1024],q:[Qwords;1024]}
+fn d_narrow(k:u32,dst:&mut[Dwords]){for i in 0..dst.len(){let v=dst[i];let m=k.bit_and(32767);dst[i]=Dwords{x:v.x.bit_and(32767)*m,y:v.y.bit_and(32767)*m};}}
+fn d_wide(k:u32,dst:&mut[Dwords]){for i in 0..dst.len(){let v=dst[i];let m=k.bit_and(65535);dst[i]=Dwords{x:v.x.bit_and(65535)*m,y:v.y.bit_and(65535)*m};}}
+fn d_nonflat(k:u32,dst:&mut[Dwords]){for i in 0..dst.len(){let v=dst[i];let m=k.bit_and(32767);dst[i]=Dwords{x:v.y.bit_and(32767)*m,y:v.x.bit_and(32767)*m};}}
+fn q_narrow(k:u64,dst:&mut[Qwords]){for i in 0..dst.len(){let v=dst[i];let m=k.bit_and(4294967295);dst[i]=Qwords{x:v.x.bit_and(4294967295)*m,y:v.y.bit_and(4294967295)*m};}}
+fn q_split(dst:&mut[Qwords]){for i in 0..dst.len(){let v=dst[i];dst[i]=Qwords{x:v.x.bit_and(4294967295)*v.x.shr(32),y:v.y.bit_and(4294967295)*v.y.shr(32)};}}
+fn q_wide(k:u64,dst:&mut[Qwords]){for i in 0..dst.len(){let v=dst[i];let m=k.bit_and(65535);dst[i]=Qwords{x:v.x.bit_and(1099511627775)*m,y:v.y.bit_and(1099511627775)*m};}}
+trusted ffi export fn hue_d_narrow(p:^mut Frame,n:usize,k:u32) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();d_narrow(k,(*f).d[0..n]);}
+trusted ffi export fn hue_d_wide(p:^mut Frame,n:usize,k:u32) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();d_wide(k,(*f).d[0..n]);}
+trusted ffi export fn hue_d_nonflat(p:^mut Frame,n:usize,k:u32) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();d_nonflat(k,(*f).d[0..n]);}
+trusted ffi export fn hue_q_narrow(p:^mut Frame,n:usize,k:u64) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();q_narrow(k,(*f).q[0..n]);}
+trusted ffi export fn hue_q_split(p:^mut Frame,n:usize) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();q_split((*f).q[0..n]);}
+trusted ffi export fn hue_q_wide(p:^mut Frame,n:usize,k:u64) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();q_wide(k,(*f).q[0..n]);}
+trusted ffi fn oracle()->i32 effects:[];
+fn main()->i32 {oracle()}
+

@@ -28,7 +28,7 @@ fn fields_equal<T: Copy>(a: &T, b: &T) -> bool {
 fn write_pair<T: Copy>(value: T, dst: &mut [i32])
     req: [dst.len() == 2]
 {
-    #assert[field_count::<T>() == 2];
+    #[assert(field_count::<T>() == 2)];
     let mut slot: usize = 0;
     #for field in fields_of[T] {
         dst[slot] = field.get(value);

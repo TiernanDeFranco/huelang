@@ -45,33 +45,33 @@ fn memory_predicates_follow_bounds_permissions_and_lifetime() {
             let read = ^values;
             let separate = 7;
             let other = ^separate;
-            [#assert: { Allocated(write) && Aligned(write) }]
-            [#assert: { Readable(read, 4) && Initialized(read, 4) }]
-            [#assert: { Writable(write, 4) && !Writable(read, 1) }]
-            [#assert: { !Readable(read, 5) }]
-            [#assert: { Disjoint(write, 4, other, 1) }]
-            [#assert: { Disjoint(write, 0, 2, read, 2, 2) }]
-            [#assert: { !Disjoint(write, 0, 3, read, 2, 2) }]
-            [#assert: { Disjoint(write, 0, read, 4) }]
-            [#assert: { !Disjoint(write, 4, 1, read, 0, 0) }]
+            #[assert(Allocated(write) && Aligned(write))]
+            #[assert(Readable(read, 4) && Initialized(read, 4))]
+            #[assert(Writable(write, 4) && !Writable(read, 1))]
+            #[assert(!Readable(read, 5))]
+            #[assert(Disjoint(write, 4, other, 1))]
+            #[assert(Disjoint(write, 0, 2, read, 2, 2))]
+            #[assert(!Disjoint(write, 0, 3, read, 2, 2))]
+            #[assert(Disjoint(write, 0, read, 4))]
+            #[assert(!Disjoint(write, 4, 1, read, 0, 0))]
 
             let mut scalar: i32;
             let pointer = ^mut scalar;
-            #assert Allocated(pointer) && Aligned(pointer);
-            #assert Writable(pointer, 1) && Uninitialized(pointer, 1);
-            #assert !Readable(pointer, 1) && !Initialized(pointer, 1);
-            #assert !Writable(pointer, 2) && !Uninitialized(pointer, 2);
+            #[assert(Allocated(pointer) && Aligned(pointer))];
+            #[assert(Writable(pointer, 1) && Uninitialized(pointer, 1))];
+            #[assert(!Readable(pointer, 1) && !Initialized(pointer, 1))];
+            #[assert(!Writable(pointer, 2) && !Uninitialized(pointer, 2))];
             scalar = 5;
-            #assert Initialized(pointer, 1) && Writable(pointer, 1);
-            #assert !Uninitialized(pointer, 1);
+            #[assert(Initialized(pointer, 1) && Writable(pointer, 1))];
+            #[assert(!Uninitialized(pointer, 1))];
         }
 
         @fn release() {
             let mut item = @17;
             let pointer = ^mut *item;
-            [#assert: { Readable(pointer, 1) }]
+            #[assert(Readable(pointer, 1))]
             ~item;
-            [#assert: { !Allocated(pointer) && !Readable(pointer, 1) }]
+            #[assert(!Allocated(pointer) && !Readable(pointer, 1))]
         }
     "#,
     );
@@ -86,13 +86,13 @@ fn memory_predicates_follow_bounds_permissions_and_lifetime() {
 fn memory_queries_report_contradictions_and_unknown_provenance() {
     for (source, code, status, required) in [
         (
-            "fn f() { let value = 1; let p = ^value; [#assert: { Writable(p, 1) }] }",
+            "fn f() { let value = 1; let p = ^value; #[assert(Writable(p, 1))] }",
             "HUE-M009",
             "VIOLATION",
             "Writable(p, 1)",
         ),
         (
-            "fn f(a: &i32, b: &i32) { [#assert: { Disjoint(a, 1, b, 1) }] }",
+            "fn f(a: &i32, b: &i32) { #[assert(Disjoint(a, 1, b, 1))] }",
             "HUE-M009",
             "UNPROVEN",
             "Disjoint(a, 1, b, 1)",
@@ -195,7 +195,7 @@ fn disjoint_matches_an_exhaustive_small_range_model() {
                     let negate = if expected { "" } else { "!" };
                     writeln!(
                         source,
-                        "[#assert: {{ {negate}Disjoint(p, {left}, {left_count}, p, {right}, {right_count}) }}]"
+                        "#[assert({negate}Disjoint(p, {left}, {left_count}, p, {right}, {right_count}))]"
                     )
                     .unwrap();
                 }
@@ -224,9 +224,9 @@ fn old_reads_entry_values_and_rechecks_changed_postconditions() {
             value
         }
         fn use_identity() {
-            [#assert: { true }]
+            #[assert(true)]
             let value = identity(9);
-            [#assert: { value == 9 }]
+            #[assert(value == 9)]
         }
     "#;
     let initial = fixture.check(&mut session, source);

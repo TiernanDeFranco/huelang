@@ -38,6 +38,30 @@ pub(super) fn scalar(ty: &Type) -> Option<ir::Type> {
         Type::Char => Some(types::I32),
         Type::CFloat(32) => Some(types::F32),
         Type::CFloat(64) => Some(types::F64),
+        Type::Simd(lane, count) => match (&**lane, *count) {
+            (Type::CFloat(32), 4) => Some(types::F32X4),
+            (Type::CFloat(64), 2) => Some(types::F64X2),
+            (Type::Int(int), 16) if int.bits == 8 => Some(types::I8X16),
+            (Type::Int(int), 8) if int.bits == 16 => Some(types::I16X8),
+            (Type::Int(int), 4) if int.bits == 32 => Some(types::I32X4),
+            (Type::Int(int), 2) if int.bits == 64 => Some(types::I64X2),
+            (Type::RawPtr{..},2)=>Some(types::I64X2),
+            _ => None,
+        },
+        Type::SimdMask(lane, count) => {
+            let bits = match &**lane {
+                Type::CFloat(bits) => *bits,
+                Type::Int(int) => int.bits,
+                _ => return None,
+            };
+            match (bits, *count) {
+                (8, 16) => Some(types::I8X16),
+                (16, 8) => Some(types::I16X8),
+                (32, 4) => Some(types::I32X4),
+                (64, 2) => Some(types::I64X2),
+                _ => None,
+            }
+        }
         Type::Ptr { .. } if crate::ffi::c_str_view(ty) => Some(types::I64),
         Type::RawPtr { .. } if crate::ffi::c_raw_address(ty) => Some(types::I64),
         Type::Ptr { inner, .. } | Type::RawPtr { inner, .. }
@@ -97,6 +121,11 @@ pub(super) fn layout(ty: &Type, span: Span) -> Result<Layout, Diagnostic> {
     }
     match ty {
         Type::Unit => Ok(Layout { size: 1, align: 1 }),
+        Type::Simd(..) | Type::SimdMask(..) => {
+            let shape =
+                crate::layout::value(ty).ok_or_else(|| unsupported(span, "invalid SIMD layout"))?;
+            Layout::new(shape.size, shape.align as u32, span)
+        }
         Type::Inline(inner, count) if !inner.needs_drop() => {
             let element = layout(inner, span)?;
             let size = u64::from(element.size).saturating_mul((*count).max(1) as u64);
@@ -183,6 +212,7 @@ pub(super) struct Abi {
     pub(super) result: AbiValue,
     pub(super) signature: ir::Signature,
     foreign: bool,
+    pub(super) heap_array_result: bool,
 }
 
 impl Abi {
@@ -216,6 +246,7 @@ impl Abi {
             result,
             signature,
             foreign,
+            heap_array_result: matches!(ret,Type::HeapArray(_)),
         })
     }
 
@@ -234,7 +265,13 @@ impl Abi {
 }
 
 pub(super) fn value_abi(ty: &Type, foreign: bool, span: Span) -> Result<AbiValue, Diagnostic> {
-    if matches!(ty, Type::HeapArray(_) | Type::DataArray(..)) {
+    if foreign && matches!(ty, Type::Simd(..) | Type::SimdMask(..)) {
+        return Err(unsupported(
+            span,
+            "portable SIMD values do not have a foreign ABI; use an explicit scalar/array bridge",
+        ));
+    }
+    if matches!(ty, Type::DataArray(..)) || foreign && matches!(ty, Type::HeapArray(_)) {
         return Err(unsupported(span, "the owning value requires local storage"));
     }
     if *ty == Type::Unit {
@@ -354,11 +391,14 @@ fn find_addresses(expr: &Expr, addressed: &mut [bool]) {
         | E::Slice(value)
         | E::Inner(value)
         | E::DataPop(value)
+        | E::DataClear(value)
         | E::RawIsNull(value)
         | E::RawToRef { pointer: value, .. } => find_addresses(value, addressed),
         E::Binary(_, left, right)
         | E::IntBits(_, left, right)
         | E::Index(left, right)
+        | E::DataTruncate(left,right)
+        | E::DataRemove(left,right)
         | E::TryPush(left, right)
         | E::PushWithinCapacity(left, right)
         | E::DataPush {
@@ -381,6 +421,7 @@ fn find_addresses(expr: &Expr, addressed: &mut [bool]) {
         E::HashMap(_, args)
         | E::OwnedString(_, args)
         | E::Array(args)
+        | E::Simd(_, args)
         | E::HeapArray(args)
         | E::DataArray(args)
         | E::Call(_, args, _, _) => args.iter().for_each(|arg| find_addresses(arg, addressed)),

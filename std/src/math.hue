@@ -1,13 +1,37 @@
 //! Allocation-free scalar vectors and row-major square matrices.
-//! These are ordinary Hue records, with no SIMD or C ABI promise.
+//! Vector and matrix records use a stable C layout for typed render FFI.
+
+use C "math/native.c";
+
+/// Platform libm scalar sine for runtime values.
+pub trusted ffi fn sin(value: f32) -> f32
+    symbol: "hue_math_sin"
+    effects: [];
+
+/// Platform libm scalar cosine for runtime values.
+pub trusted ffi fn cos(value: f32) -> f32
+    symbol: "hue_math_cos"
+    effects: [];
+
+/// Platform libm scalar square root for runtime values.
+pub trusted ffi fn sqrt(value: f32) -> f32
+    symbol: "hue_math_sqrt"
+    effects: [];
+
+/// Platform libm scalar power for runtime values.
+pub trusted ffi fn pow(value: f32, exponent: f32) -> f32
+    symbol: "hue_math_pow"
+    effects: [];
 
 /// Inline 2-component f32 vector.
+#[abi(C)]
 pub struct Vec2 {
     pub x: f32,
     pub y: f32,
 }
 
 /// Inline 3-component f32 vector.
+#[abi(C)]
 pub struct Vec3 {
     pub x: f32,
     pub y: f32,
@@ -15,6 +39,7 @@ pub struct Vec3 {
 }
 
 /// Inline 4-component f32 vector.
+#[abi(C)]
 pub struct Vec4 {
     pub x: f32,
     pub y: f32,
@@ -71,6 +96,7 @@ pub struct Mat2 {
 }
 
 /// Row-major 3 by 3 matrix of f32 values.
+#[abi(C)]
 pub struct Mat3 {
     pub r0: Vec3,
     pub r1: Vec3,
@@ -78,6 +104,7 @@ pub struct Mat3 {
 }
 
 /// Row-major 4 by 4 matrix of f32 values.
+#[abi(C)]
 pub struct Mat4 {
     pub r0: Vec4,
     pub r1: Vec4,

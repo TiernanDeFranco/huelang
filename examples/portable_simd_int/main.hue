@@ -1,0 +1,22 @@
+use std::simd::Simd;
+
+fn multiply_bytes(a: [u8; 16], b: [u8; 16]) -> [u8; 16] {
+    let va: Simd<u8; 16> = Simd::from_array(a);
+    let vb: Simd<u8; 16> = Simd::from_array(b);
+    Simd::to_array(Simd::wrapping_mul(va, vb))
+}
+
+fn main() -> i32 {
+    let bytes = multiply_bytes([255, 128, 17, 11, 239, 91, 41, 51, 1, 2, 3, 4, 5, 6, 7, 8],
+                               [2, 255, 193, 11, 251, 9, 7, 6, 5, 4, 3, 2, 1, 0, 7, 8]);
+    if bytes[0] != 254 || bytes[1] != 128 || bytes[2] != 209 || bytes[3] != 121 { return 1; }
+    let a: Simd<i32; 4> = Simd::from_array([2147483647, -2147483648, -1, 6]);
+    let b: Simd<i32; 4> = Simd::splat(1);
+    let c = Simd::to_array(Simd::wrapping_add(a, b));
+    if c[0] != -2147483648 || c[1] != -2147483647 || c[2] != 0 || c[3] != 7 { return 2; }
+    let d: Simd<u64; 2> = Simd::from_array([18446744073709551615, 0]);
+    let e: Simd<u64; 2> = Simd::splat(18446744073709551615);
+    let f = Simd::to_array(Simd::bit_xor(d, e));
+    if f[0] != 0 || f[1] != 18446744073709551615 { return 3; }
+    0
+}

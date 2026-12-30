@@ -64,7 +64,7 @@ fn dynamic_slice_bounds_require_evidence_and_are_relative_to_the_view() {
             }
         }
 
-        fn empty() { let data = [1, 2]; let empty = data[2..2]; #assert empty.len() == 0; }
+        fn empty() { let data = [1, 2]; let empty = data[2..2]; #[assert(empty.len() == 0)]; }
     ";
     let checked = check(accepted, false);
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
@@ -162,8 +162,8 @@ fn write_permissions_and_mutation_facts_follow_the_backing() {
             let read: &[i32] = a[0..2];
             let snapshot = read[1];
             write(narrow);
-            #assert a[0] == 1 && a[3] == 4 && snapshot == 2;
-            #assert read[1] == 2;
+            #[assert(a[0] == 1 && a[3] == 4 && snapshot == 2)];
+            #[assert(read[1] == 2)];
         }
     ",
         false,
@@ -221,7 +221,7 @@ fn range_view_requires_a_proven_callee_bound() {
 fn foreign_read_checks_view_length_and_cache_edits_recheck_bounds() {
     let file = SourceFile::new();
     let source = r"
-        [#trust: { read_noalloc(data, count) }]
+        #[trust(read_noalloc(data, count))]
         ffi fn read(data: ^i32, count: usize);
         fn f() { let a = [1, 2, 3, 4]; let view: &[i32] = a[2..4]; read(view, COUNT); }
     ";

@@ -12,8 +12,8 @@ fn sample(n: usize) -> usize
     let mut buffer: [usize; 512];
     let written = indices(buffer[0..n]);
     let ready: &[usize] = buffer[0..written];
-    #assert[written == n];
-    #assert[Initialized(ready, written)];
+    #[assert(written == n)];
+    #[assert(Initialized(ready, written))];
     last(ready)
 }
 

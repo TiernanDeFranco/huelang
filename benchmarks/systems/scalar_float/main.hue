@@ -1,0 +1,9 @@
+use C "bench.c";
+use std::simd::Simd;
+ffi export fn sqrt_scalar(x:f32)->f32{x.sqrt()}
+ffi export fn sqrt_singleton(x:f32)->f32{
+    let v:Simd<f32;1>=Simd::from_array([x]);
+    Simd::extract(Simd::sqrt(v),0)
+}
+trusted ffi fn run_scalar_bench()->i32 effects:[];
+fn main()->i32{run_scalar_bench()}

@@ -1,0 +1,18 @@
+pub fn transpose_flat<T: Copy; Rows, Cols>(matrix: [[T; Cols]; Rows]) -> [T; Rows * Cols] {
+    let first = matrix[0][0];
+    let mut out = [first; Rows * Cols];
+    for row in 0..Rows {
+        for col in 0..Cols {
+            out[col * Rows + row] = matrix[row][col];
+        }
+    }
+    out
+}
+
+pub fn corner<T: Copy; Rows, Cols>(matrix: &[[T; Cols]; Rows], row: usize, col: usize) -> T
+req: [row < Rows, col < Cols]
+{
+    matrix[row][col]
+}
+
+pub fn area<; Rows, Cols>() -> usize { Rows * Cols }

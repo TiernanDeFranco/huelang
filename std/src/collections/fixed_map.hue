@@ -1,0 +1,122 @@
+use std::collections::key::MapKey;
+//! Generic allocation-free columnar hash map. Buckets carry indices, not values.
+//! Live keys and values occupy [0,len). Removal swaps the last entry into
+//! the removed slot and repairs its bucket index. Iteration order is unstable.
+//! The private index arrays store valid indices by construction; %N supplies
+//! a bounds proof without a dynamic branch (constant mask for power-of-two N).
+//! The verifier does not yet propagate bounded-record invariants through
+//! dynamic array projections. Values/keys expose a shared view of the live prefix.
+//! A fixed map view retains the captured length and references the actual storage;
+//! after mutation, reacquire the view to see the new live prefix.
+#[invariant(len<=N)]
+pub struct FixedMap<K,V;N>{
+    keys:[K;N],
+    values:[V;N],
+    bucket_to_dense:[usize;N],
+    dense_to_bucket:[usize;N],
+    tags:[u8;N],
+    len:usize,
+}
+struct ProbeResult{found:usize,vacant:usize,stop:bool}
+impl<K:MapKey,V:Copy;N> FixedMap<K,V;N>{
+    pub fn new(key:K,fill:V)->Self ens:[result.len==0] {
+        let index:usize=0;
+        let tag:u8=0;
+        FixedMap{keys:[key;N],values:[fill;N],bucket_to_dense:[index;N],dense_to_bucket:[index;N],tags:[tag;N],len:0}
+    }
+    pub fn len(&self)->usize ens:[result==self.len]{self.len}
+    pub fn capacity(&self)->usize{N}
+    pub fn is_empty(&self)->bool{self.len==0}
+    pub fn contains(&self,key:K)->bool{let result=self.probe(key);result.found<N}
+    pub fn value_at(&self,index:usize)->V req:[index<self.len] { self.values[index] }
+    pub fn key_at(&self,index:usize)->K req:[index<self.len] {self.keys[index]}
+    pub fn values(&self)->&[V] ens:[result.len()==self.len] {self.values[0..self.len]}
+    pub fn keys(&self)->&[K] ens:[result.len()==self.len] {self.keys[0..self.len]}
+    fn start(&self,key:K)->usize ens:[result<N] {
+        usize((&key).hash()%u64(N))
+    }
+    fn probe_batch(&self,key:K,start:usize,offset:usize,prior:usize)->ProbeResult
+        req:[start<N,offset<N,prior<=N]
+        ens:[result.found<=N,result.vacant<=N]
+    {
+        let mut vacant=prior;
+        let mut i:usize=0;
+        while i<32 inv:[i<=32,vacant<=N]{
+            let probe=offset+i;
+            if probe>=N{break;}
+            let slot=(start+probe)%N;
+            let tag=self.tags[slot];
+            if tag==1{
+                let dense=self.bucket_to_dense[slot]%N;
+                if (&self.keys[dense]).equal(&key){return ProbeResult{found:slot,vacant:vacant,stop:true};}
+            }
+            if vacant==N && tag!=1{vacant=slot;}
+            if tag==0{return ProbeResult{found:N,vacant:vacant,stop:true};}
+            i+=1;
+        }
+        ProbeResult{found:N,vacant:vacant,stop:false}
+    }
+    fn probe(&self,key:K)->ProbeResult ens:[result.found<=N,result.vacant<=N]{
+        let start=self.start(key);
+        let mut vacant:usize=N;
+        let mut batch:usize=0;
+        let batches:usize=(N+31)/32;
+        while batch<batches inv:[batch<=batches,vacant<=N]{
+            let offset=batch*32;
+            if offset>=N{break;}
+            let result=self.probe_batch(key,start,offset,vacant);
+            if result.stop{return result;}
+            vacant=result.vacant;
+            batch+=1;
+        }
+        ProbeResult{found:N,vacant:vacant,stop:false}
+    }
+    pub fn get(&self,key:K)->Option<V>{
+        let result=self.probe(key);
+        if result.found>=N{return None;}
+        let dense=self.bucket_to_dense[result.found]%N;
+        self.values[dense]
+    }
+    pub fn insert(&mut self,key:K,value:V)->bool{
+        let result=self.probe(key);
+        if result.found<N{
+            let dense=self.bucket_to_dense[result.found]%N;
+            self.values[dense]=value;
+            return true;
+        }
+        if self.len>=N || result.vacant>=N{return false;}
+        let dense=self.len;
+        let slot=result.vacant;
+        self.keys[dense]=key;
+        self.values[dense]=value;
+        self.bucket_to_dense[slot]=dense;
+        self.dense_to_bucket[dense]=slot;
+        self.tags[slot]=1;
+        self.len+=1;
+        true
+    }
+    pub fn remove(&mut self,key:K)->Option<V>{
+        if self.len==0{return None;}
+        let result=self.probe(key);
+        if result.found>=N{return None;}
+        let slot=result.found;
+        let dense=self.bucket_to_dense[slot]%N;
+        let last=self.len-1;
+        let removed=self.values[dense];
+        if dense!=last{
+            let moved=self.dense_to_bucket[last]%N;
+            self.keys[dense]=self.keys[last];
+            self.values[dense]=self.values[last];
+            self.bucket_to_dense[moved]=dense;
+            self.dense_to_bucket[dense]=moved;
+        }
+        self.tags[slot]=2;
+        self.len=last;
+        removed
+    }
+    pub fn clear(&mut self){
+        let tag:u8=0;
+        self.tags=[tag;N];self.len=0;
+    }
+}
+

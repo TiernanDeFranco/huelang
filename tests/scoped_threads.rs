@@ -398,7 +398,7 @@ fn partitioned_record_callback_uses_the_native_layout() {
         r#"
 use C "particles.c";
 
-[#abi: { C }]
+#[abi(C)]
 struct Particle { position: f32, velocity: f32 }
 
 trusted ffi @fn pass(items: &mut [Particle], job: fn(&mut Particle, f32), dt: f32)

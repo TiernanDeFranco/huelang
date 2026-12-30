@@ -37,7 +37,7 @@ fn set_width(width: &mut i32) -> bool {
 fn dispatch(shape: &Scaled, mut width: i32) -> i32 req: [width > 0] {
     let before = width;
     let output = shape.scale(width, set_width(&mut width));
-    #assert output >= before;
+    #[assert(output >= before)];
     output
 }
 fn main() -> i32 {
@@ -290,7 +290,7 @@ fn erased_calls_prove_scalar_requirements_and_reuse_verified_guarantees() {
 fn guarded(shape: &Scaled, width: i32, ready: bool) -> i32 {
     if width > 0 && ready {
         let output = shape.scale(width, ready);
-        #assert output >= width;
+        #[assert(output >= width)];
         return output;
     }
     0
@@ -353,7 +353,7 @@ fn main() -> i32 {
     let erased: &Scaled = &value;
     let mut width: i32 = INITIAL;
     let output = erased.scale(width, set_width(&mut width));
-    #assert output >= INITIAL;
+    #[assert(output >= INITIAL)];
     output
 }
 "#;
@@ -479,11 +479,18 @@ fn erased_contract_evidence_does_not_change_native_emission() {
         .split("\n; ")
         .next()
         .unwrap();
-    assert_eq!(dispatch.matches("call fn").count(), 2, "{dispatch}");
+    // Verified acyclic methods are inlined in release; development retains
+    // the direct devirtualized calls. Preserve both structural guarantees.
+    let dev = native::emit_cranelift(&check,false,true).unwrap().code.ir.unwrap();
+    let dev_dispatch=dev.split_once("; dispatch (hue_f").unwrap().1.split("\n; ").next().unwrap();
+    assert_eq!(dev_dispatch.matches("call fn").count(),2,"{dev_dispatch}");
+    assert!(!dev_dispatch.contains("call_indirect"));
+    assert_eq!(dispatch.matches("call fn").count(),0,"{dispatch}");
+    assert!(dispatch.contains("load.i32") && dispatch.contains("store "), "{dispatch}");
     assert!(!dispatch.contains("call_indirect"), "{dispatch}");
 
     let without_proofs = source
-        .replace("#assert output >= before;", "")
+        .replace("#[assert(output >= before)];", "")
         .replace("req: [width > 0]", "")
         .replace("ens: [result >= width]", "");
     let path = fixture.source(&without_proofs);

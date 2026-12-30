@@ -10,6 +10,36 @@ A completed, allocation-free writable integer-slice callee with known effects an
 
 In a proof-context `for i in start..end { condition }`, the checker tests one fresh, arbitrary member under `start <= i` and `i < end` when the endpoints are symbolic. The member has its own local scope and every memory access in the predicate still requires verification. Valid examples include `for i in 0..values.len() { values[i] <= 255 }` over initialized `u8` elements. Empty ranges hold vacuously. Finite exact ranges still enumerate members to retain concrete counterexamples. Both methods share a budget of 256 instances across nested quantifiers. An unresolved symbolic predicate reports `HUE-M092`; insufficient evidence about a predicate access reports that access's normal diagnostic.
 
+## Moving initialized ranges
+
+The [generic range helpers](../std/src/clone.hue) use ordinary typed
+element assignments. A forward loop can write through a checked window of
+an initialized slice parameter. Its length and offset are fixed at view
+creation. Reads through another window may alias that storage. The summary
+forgets saved element reads, instance identities and dependent text views
+across the entire backing array, including parts outside the destination.
+
+The reverse rule recognizes this exact body on initialized Copy storage.
+
+```hue
+let mut i = dst.len();
+while i > 0 inv: [i <= dst.len()] {
+    i -= 1;
+    dst[i] = src[i];
+}
+```
+
+The incoming `usize` can be symbolic. Establish its upper bound before
+entry. The guard rules out underflow, so the checked decrement establishes
+`i < dst.len()`. The checker still proves the source read, permissions,
+store and back edge, and obtains `i == 0` on exit. The runtime guard stays.
+A different step, write before decrement, additional effect or omitted
+invariant cannot use this rule. Reverse iteration never establishes a fresh
+initialized prefix. Neither direction proves a relation between the final
+elements and a snapshot of the original slice. The
+[range regression](../tests/fixtures/std_stress_ranges.hue) checks that
+behavior against a separate snapshot.
+
 ## Initializing a fresh prefix
 
 The [output-slice example](../examples/initialized_prefix/main.hue) uses a
@@ -37,8 +67,8 @@ At a call site that has proved `n <= 512`:
 let mut buffer: [usize; 512];
 let written = indices(buffer[0..n]);
 let ready: &[usize] = buffer[0..written];
-#assert[written == n];
-#assert[Initialized(ready, written)];
+#[assert(written == n)];
+#[assert(Initialized(ready, written))];
 ```
 
 The destination expression is special only as a direct argument to a verified

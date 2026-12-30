@@ -1,0 +1,49 @@
+use std::syntax::Defaults;
+#[abi(C)]
+struct Point { pub x:i32, pub y:i32 }
+
+#[Defaults]
+struct Status {
+    #[default(7)]
+    pub hp:i32,
+}
+
+#[invariant(value >= 0)]
+struct Counter { pub value:i32 }
+
+struct Player { #[forward] pub position:Point, pub status:Status }
+
+#[requires(x <= 4)]
+#[ensures(result == x + 1)]
+fn advance(x:u32)->u32 {
+    #[assert(x <= 4)];
+    x+1
+}
+macro keep { ($value:expr) => { $value } }
+
+#[feature(never_enabled)]
+fn inactive()->i32 { missing_function() }
+
+#[feature(never_enabled)] {
+  fn inactive_group()->i32 { missing_group() }
+}
+
+#[target(Windows)] {
+    fn host()->i32{3}
+}
+#[target(Linux)] {
+    fn host()->i32{3}
+}
+#[target(MacOS)] {
+    fn host()->i32{3}
+}
+fn main()->i32 {
+    let mut p=Player{position:Point{x:1,y:2},status:default_Status()};
+    p.x=4;
+    #[assert(p.position.x==4)];
+    #[check(p.status.hp==7)];
+    #[feature(never_enabled)] { missing_macro(); }
+    let co=Counter{value:2};
+    if host()!=3 || co.value!=2 || #keep[advance(3)]!=4 {return 1;}
+    0
+}

@@ -1,0 +1,51 @@
+use std::simd::Simd;
+use std::simd::Mask;
+
+fn fetch(src: &[i32], mask: Mask<i32; 5>, index: Simd<usize; 5>, fallback: Simd<i32; 5>) -> Simd<i32; 5> {
+    Simd::gather_select(src,mask,index,fallback)
+}
+fn put(dst: &mut [i32], mask: Mask<i32; 5>, index: Simd<usize; 5>, value: Simd<i32; 5>) {
+    Simd::scatter_select(value,dst,mask,index);
+}
+fn proved(src: &[i32]) -> Simd<i32; 5>
+    req: [src.len() >= 5]
+{
+    let idx: Simd<usize; 5> = Simd::from_array([4,0,3,2,1]);
+    Simd::gather_proven(src,idx)
+}
+fn main() -> i32 {
+    let src: [i32; 5] = [10,20,30,40,50];
+    let idx: Simd<usize; 5> = Simd::from_array([3,18446744073709551615,0,1,3]);
+    let enabled: Simd<i32; 5> = Simd::from_array([1,1,0,1,1]);
+    let one: Simd<i32; 5> = Simd::splat(1);
+    let mask = Simd::eq(enabled,one);
+    let fallback: Simd<i32; 5> = Simd::from_array([101,102,103,104,105]);
+    let actual = Simd::to_array(fetch(&src,mask,idx,fallback));
+    if actual[0] != 40 || actual[1] != 102 || actual[2] != 103 || actual[3] != 20 || actual[4] != 40 { return 1; }
+    let all: Simd<i32; 5> = Simd::gather_or(&src,idx,fallback);
+    let a = Simd::to_array(all);
+    if a[0] != 40 || a[1] != 102 || a[2] != 10 || a[3] != 20 || a[4] != 40 { return 2; }
+    let empty: Simd<i32; 5> = Simd::gather_or_default(src[0..0],idx);
+    let e = Simd::to_array(empty);
+    if e[0] != 0 || e[1] != 0 || e[2] != 0 || e[3] != 0 || e[4] != 0 { return 3; }
+    let mut dst: [i32; 7] = [71,10,20,30,40,50,72];
+    put(dst[1..6],mask,idx,fallback);
+    #[assert(dst[0] == 71 && dst[6] == 72)];
+    if dst[0] != 71 || dst[1] != 10 || dst[2] != 104 || dst[3] != 30 || dst[4] != 105 || dst[5] != 50 || dst[6] != 72 { return 4; }
+    let pr = Simd::to_array(proved(&src));
+    if pr[0] != 50 || pr[1] != 10 || pr[2] != 40 || pr[3] != 30 || pr[4] != 20 { return 5; }
+    let known: Simd<usize; 5> = Simd::from_array([4,0,3,2,1]);
+    Simd::scatter_proven(fallback,dst[1..6],known);
+    #[assert(dst[0] == 71 && dst[6] == 72)];
+    if dst[1] != 102 || dst[2] != 105 || dst[3] != 104 || dst[4] != 103 || dst[5] != 101 { return 6; }
+    let mut exact: [i32; 5] = [0,0,0,0,0];
+    Simd::scatter_select(fallback,&mut exact,mask,idx);
+    #[assert(exact[0] == 0 && exact[2] == 0 && exact[4] == 0)];
+    if exact[0] != 0 || exact[1] != 104 || exact[2] != 0 || exact[3] != 105 || exact[4] != 0 { return 7; }
+    let enabled_first: Simd<i32; 5> = Simd::from_array([1,0,0,0,0]);
+    let first_mask = Simd::eq(enabled_first,one);
+    Simd::store_select(fallback,&mut exact,first_mask);
+    #[assert(exact[2] == 0 && exact[4] == 0)];
+    if exact[0] != 101 || exact[1] != 104 || exact[3] != 105 { return 8; }
+    0
+}

@@ -46,23 +46,23 @@ fn invalid_scopes_and_stale_backing_are_rejected() {
     for (code, source) in [
         (
             "HUE-M014",
-            "struct Heap { x: i32 } @fn main() { [#allocator: { Heap }] let a = try_alloc@(0); }",
+            "struct Heap { x: i32 } @fn main() { #[allocator(Heap)] let a = try_alloc@(0); }",
         ),
         (
             "HUE-T046",
-            "fn main() { let a = 1; [#allocator: { std::alloc::Refuse }] }",
+            "fn main() { let a = 1; #[allocator(std::alloc::Refuse)] }",
         ),
         (
             "HUE-M013",
-            "[#target: { freestanding }] [#allocator: { std::alloc::Heap }] fn main() {}",
+            "#[target(freestanding)] #[allocator(std::alloc::Heap)] fn main() {}",
         ),
         (
             "HUE-M010",
-            "@fn main() { [#allocator: { std::alloc::Refuse }] let a = @1; }",
+            "@fn main() { #[allocator(std::alloc::Refuse)] let a = @1; }",
         ),
         (
             "HUE-M010",
-            "[#allocator: { std::alloc::Refuse }] @fn main() { let a = @1; }",
+            "#[allocator(std::alloc::Refuse)] @fn main() { let a = @1; }",
         ),
         (
             "HUE-M003",
@@ -94,9 +94,9 @@ fn changing_provider_alias_invalidates_verified_block() {
         r#"
 
 @fn main() {
-    [#allocator: { provider::Selected }]
+    #[allocator(provider::Selected)]
     let result = try_alloc@(1);
-    #assert result == None;
+    #[assert(result == None)];
 }
 "#,
     )

@@ -9,7 +9,7 @@ fn example(foo: &Foo) {
     let fallback = B::Bar::bar(foo);
     let forwarded = protocol::lib::outer(foo);
     let from_dependency = A::read(foo);
-    #assert[local >= 0 && fallback == 0 && forwarded >= 0 && from_dependency >= 0];
+    #[assert(local >= 0 && fallback == 0 && forwarded >= 0 && from_dependency >= 0)];
 }
 
 fn main() {

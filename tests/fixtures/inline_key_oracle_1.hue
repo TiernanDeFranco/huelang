@@ -1,0 +1,11 @@
+use std::string::inline::InlineString;
+use std::collections::{FixedSet,MapKey};
+use std::collections::key::{hash,equal};
+#[derive(MapKey)]
+struct Key{value:InlineString<1>}
+fn main()->i32{
+ let m0=InlineString<1>::from("a");if m0==None{return 1;} let v0=m0.inner();let k0=Key{value:v0};let expected0:u64=10971548706335379433;if hash(&k0)!=expected0{return 11;}
+ let m1=InlineString<1>::from("");if m1==None{return 2;} let v1=m1.inner();let k1=Key{value:v1};let expected1:u64=11549774816140213323;if hash(&k1)!=expected1{return 12;}
+ let mut direct=FixedSet::<InlineString<1>;4>::new(v0);if !direct.insert(v0)||!direct.insert(v1)||direct.len()!=2{return 30;} let mut set=FixedSet::<Key;4>::new(k0);if !set.insert(k0)||!set.insert(k1)||!set.insert(k0)||set.len()!=2||equal(&k0,&k1){return 20;}
+ 0
+}

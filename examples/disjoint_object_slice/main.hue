@@ -1,0 +1,41 @@
+struct Cursor {offset:usize}
+impl Cursor {
+    fn read(&mut self, bytes:&[u8])->Option<u8>
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let offset=self.offset;
+        if offset>=bytes.len(){return None;}
+        let value=bytes[offset];
+        self.offset=offset+1;
+        value
+    }
+    fn write(&mut self, bytes:&mut [u8], value:u8)->bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let offset=self.offset;
+        if offset>=bytes.len(){return false;}
+        bytes[offset]=value;
+        self.offset=offset+1;
+        true
+    }
+}
+fn peek_to(bytes:&mut [u8], cursor:&Cursor)->bool
+    req:[Disjoint(bytes,bytes.len(),cursor,1)]
+{
+    if bytes.len()==0 || cursor.offset>=256 {return false;}
+    bytes[0]=u8(cursor.offset);
+    true
+}
+fn main()->i32 {
+    let mut c=Cursor{offset:0};
+    let mut bytes:[u8;3]=[10,20,30];
+    let first=c.read(&bytes);
+    let wrote=c.write(&mut bytes,77);
+    let last=c.read(&bytes);
+    let missing=c.read(&bytes);
+    let refused=c.write(&mut bytes,99);
+    if (first??0)!=10 || !wrote || bytes[1]!=77 || (last??0)!=30 || missing!=None || refused || c.offset!=3 {return 1;}
+    let copied=peek_to(&mut bytes,&c);
+    if !copied || bytes[0]!=3 {return 2;}
+    0
+}

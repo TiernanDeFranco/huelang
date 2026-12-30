@@ -1,5 +1,5 @@
 //! Hosted file I/O over scoped C handles and caller-owned byte buffers.
-//! Paths are NUL-terminated C strings. Windows expects UTF-8 and converts
+//! Paths can be NUL-terminated C strings or bounded byte slices. Windows expects UTF-8 and converts
 //! to UTF-16. Linux passes the original bytes to its file APIs.
 
 use C "fs/native.c";
@@ -19,7 +19,7 @@ pub struct IoError {
 /// Length in bytes, modification time in seconds since the Unix epoch,
 /// and the open file's portable kind. Kind values are 1 for regular
 /// files, 2 for directories, and 0 for other objects.
-#abi[C]
+#[abi(C)]
 pub struct FileMetadata {
     pub bytes: i64,
     pub modified_seconds: i64,
@@ -53,24 +53,36 @@ pub fn from_position() -> i32 { 1 }
 pub fn from_end() -> i32 { 2 }
 
 pub trusted ffi @fn hue_fs_open(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
-    effects: [Alloc, Read(path), Write(status), Acquire(hue_fs_close)];
+    effects: [Read(path), Write(status), Acquire(hue_fs_close)];
 pub trusted ffi @fn hue_fs_create(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
-    effects: [Alloc, Read(path), Write(status), Acquire(hue_fs_close)];
+    effects: [Read(path), Write(status), Acquire(hue_fs_close)];
+/// Create a new file exclusively; never truncate an existing path.
+/// A stream setup error after OS creation can leave a new empty file.
+pub trusted ffi @fn hue_fs_create_new(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
+    effects: [Read(path), Write(status), Acquire(hue_fs_close)];
+/// Open dynamic byte paths (UTF-8 Windows, native bytes POSIX). A path
+/// must contain 1..4096 bytes, without an interior NUL or terminator.
+pub trusted ffi @fn hue_fs_open_path(path:&[u8],mode:i32,status:&mut i32)->^mut ()
+    effects:[Read(path),Write(status),Acquire(hue_fs_close)];
+pub trusted ffi @fn hue_fs_create_path(path:&[u8],mode:i32,status:&mut i32)->^mut ()
+    effects:[Read(path),Write(status),Acquire(hue_fs_close)];
+pub trusted ffi @fn hue_fs_create_new_path(path:&[u8],mode:i32,status:&mut i32)->^mut ()
+    effects:[Read(path),Write(status),Acquire(hue_fs_close)];
 pub trusted ffi fn hue_fs_close(file: ^mut ())
     effects: [Release(file)];
 pub trusted ffi @fn hue_fs_read(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
     ens: [result <= out.len()]
-    effects: [Alloc, BorrowHandle(file, hue_fs_close), Write(out), Write(status)];
+    effects: [BorrowHandle(file, hue_fs_close), Write(out), Write(status)];
 pub trusted ffi @fn hue_fs_write(file: ^mut (), data: &[u8], status: &mut i32) -> usize
     ens: [result <= data.len()]
-    effects: [Alloc, BorrowHandle(file, hue_fs_close), Read(data), Write(status)];
+    effects: [BorrowHandle(file, hue_fs_close), Read(data), Write(status)];
 pub trusted ffi @fn hue_fs_seek(file: ^mut (), offset: i64, origin: i32) -> i32
-    effects: [Alloc, BorrowHandle(file, hue_fs_close)];
+    effects: [BorrowHandle(file, hue_fs_close)];
 pub trusted ffi fn hue_fs_tell(file: ^mut (), status: &mut i32) -> i64
     ens: [result >= 0]
     effects: [BorrowHandle(file, hue_fs_close), Write(status)];
 pub trusted ffi @fn hue_fs_flush(file: ^mut ()) -> i32
-    effects: [Alloc, BorrowHandle(file, hue_fs_close)];
+    effects: [BorrowHandle(file, hue_fs_close)];
 pub trusted ffi fn hue_fs_size(file: ^mut (), status: &mut i32) -> i64
     ens: [result >= 0]
     effects: [BorrowHandle(file, hue_fs_close), Write(status)];
@@ -79,20 +91,50 @@ pub trusted ffi fn hue_fs_metadata(file: ^mut (), out: &mut FileMetadata) -> i32
 
 trusted ffi @fn hue_fs_read_all_into(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
     ens: [result <= out.len()]
-    effects: [Alloc, BorrowHandle(file, hue_fs_close), Write(out), Write(status)];
-trusted ffi @fn hue_fs_write_all_bytes(file: ^mut (), data: &[u8], status: &mut i32) -> usize
+    effects: [BorrowHandle(file, hue_fs_close), Write(out), Write(status)];
+/// Read exactly the requested bytes or report partial progress and EOF/error.
+pub trusted ffi @fn hue_fs_read_exact(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+    ens: [result <= out.len()]
+    effects: [BorrowHandle(file, hue_fs_close), Write(out), Write(status)];
+/// Read through the delimiter (inclusive), or stop at capacity/EOF; never look ahead.
+pub trusted ffi @fn hue_fs_read_until(file: ^mut (), delimiter:u8, out: &mut [u8], status: &mut i32) -> usize
+    ens: [result <= out.len()]
+    effects: [BorrowHandle(file, hue_fs_close), Write(out), Write(status)];
+/// Write all bytes on an already-open handle, or report partial progress.
+pub trusted ffi @fn hue_fs_write_all_bytes(file: ^mut (), data: &[u8], status: &mut i32) -> usize
     ens: [result <= data.len()]
-    effects: [Alloc, BorrowHandle(file, hue_fs_close), Read(data), Write(status)];
+    effects: [BorrowHandle(file, hue_fs_close), Read(data), Write(status)];
 trusted ffi @fn hue_fs_finish(file: ^mut ()) -> i32
-    effects: [Alloc, BorrowHandle(file, hue_fs_close)];
+    effects: [BorrowHandle(file, hue_fs_close)];
 
 pub trusted ffi @fn hue_fs_open_directory(path: &CStr, status: &mut i32) -> ^mut ()
-    effects: [Alloc, Read(path), Write(status), Acquire(hue_fs_close_directory)];
+    effects: [Read(path), Write(status), Acquire(hue_fs_close_directory)];
 pub trusted ffi fn hue_fs_close_directory(directory: ^mut ())
     effects: [Release(directory)];
 pub trusted ffi @fn hue_fs_next_entry(directory: ^mut (), out: &mut [u8], status: &mut i32) -> usize
     ens: [result <= out.len()]
-    effects: [Alloc, BorrowHandle(directory, hue_fs_close_directory), Write(out), Write(status)];
+    effects: [BorrowHandle(directory, hue_fs_close_directory), Write(out), Write(status)];
+
+/// Read into caller storage from the current position of an already-open file.
+/// The caller retains the close obligation, including on EOF or failure.
+pub @fn read_into(file:^mut (), out:&mut [u8])->Transfer
+    ens:[result.bytes<=out.len()]
+    effects:[BorrowHandle(file,hue_fs_close),Write(out)]
+{
+    let mut status:i32=0;
+    let bytes=hue_fs_read@(file,out,&mut status);
+    Transfer{bytes:bytes,status:status}
+}
+
+/// Write caller bytes into an already-open file; report exact partial progress.
+pub @fn write_from(file:^mut (), data:&[u8])->Transfer
+    ens:[result.bytes<=data.len()]
+    effects:[BorrowHandle(file,hue_fs_close),Read(data)]
+{
+    let mut status:i32=0;
+    let bytes=hue_fs_write_all_bytes@(file,data,&mut status);
+    Transfer{bytes:bytes,status:status}
+}
 
 /// Read a complete file into an initialized buffer. On a short buffer,
 /// report capacity_exceeded and the bytes transferred. This form owns and
@@ -130,3 +172,92 @@ pub @fn write_all(path: &CStr, data: &[u8]) -> Transfer
     Transfer { bytes: count, status: status }
 }
 
+
+/// This path already exists, e.g. create_directory cannot replace it.
+pub fn already_exists()->i32{8}
+/// A directory was nonempty; remove_empty_directory did not traverse it.
+pub fn directory_not_empty()->i32{9}
+
+/// Query path metadata without acquiring a file handle. Follows host stat
+/// semantics, and may observe a different state than a subsequent open.
+pub trusted ffi @fn path_metadata(path:&CStr,out:&mut FileMetadata)->i32
+    symbol:"hue_fs_path_metadata"
+    effects:[Read(path),Write(out)];
+/// Create one directory; parent must already exist. Never replace a path.
+pub trusted ffi @fn create_directory(path:&CStr)->i32
+    symbol:"hue_fs_create_directory"
+    effects:[Read(path)];
+/// Remove the explicitly named empty directory only; no recursive traversal.
+pub trusted ffi @fn remove_empty_directory(path:&CStr)->i32
+    symbol:"hue_fs_remove_empty_directory"
+    effects:[Read(path)];
+/// Remove the explicitly named file/link, never recursively.
+pub trusted ffi @fn remove_file(path:&CStr)->i32
+    symbol:"hue_fs_remove_file"
+    effects:[Read(path)];
+
+/// The host/filesystem cannot provide the requested operation or policy.
+pub fn unsupported()->i32{10}
+/// Renaming between filesystem volumes is not a copy operation.
+pub fn cross_device()->i32{11}
+
+/// Rename without replacing an existing destination. No check-then-rename
+/// fallback: unsupported hosts return unsupported rather than racing.
+pub trusted ffi @fn rename_no_replace(source:&CStr,destination:&CStr)->i32
+    symbol:"hue_fs_rename_no_replace"
+    effects:[Read(source),Read(destination)];
+/// Explicitly permit replacement using the native host rename policy.
+/// Does not copy across volumes, recursively remove, or guarantee durability.
+pub trusted ffi @fn rename_replace(source:&CStr,destination:&CStr)->i32
+    symbol:"hue_fs_rename_replace"
+    effects:[Read(source),Read(destination)];
+
+/// Bounded complete-file read from a dynamic byte path.
+pub @fn read_all_path(path:&[u8],out:&mut [u8])->Transfer
+    req:[Disjoint(path,path.len(),out,out.len())]
+    ens:[result.bytes<=out.len()]
+{
+    let mut status:i32=0;
+    let file=hue_fs_open_path@(path,buffered(),&mut status);
+    if file.is_null(){return Transfer{bytes:0,status:status};}
+    let count=hue_fs_read_all_into@(file,out,&mut status);
+    hue_fs_close(file);
+    Transfer{bytes:count,status:status}
+}
+/// Create/truncate the dynamic byte path and write every byte or report partial.
+pub @fn write_all_path(path:&[u8],data:&[u8])->Transfer
+    ens:[result.bytes<=data.len()]
+{
+    let mut status:i32=0;
+    let file=hue_fs_create_path@(path,buffered(),&mut status);
+    if file.is_null(){return Transfer{bytes:0,status:status};}
+    let count=hue_fs_write_all_bytes@(file,data,&mut status);
+    let finished=hue_fs_finish@(file);
+    if status==0{status=finished;}
+    hue_fs_close(file);
+    Transfer{bytes:count,status:status}
+}
+
+/// Dynamic directory handle; same acquire/release protocol as Directory::open.
+pub trusted ffi @fn hue_fs_open_directory_path(path:&[u8],status:&mut i32)->^mut ()
+    effects:[Read(path),Write(status),Acquire(hue_fs_close_directory)];
+/// Bounded dynamic equivalents of the CStr path operations. Both names of
+/// a rename are validated before a native operation. No recursive traversal.
+pub trusted ffi @fn path_metadata_bytes(path:&[u8],out:&mut FileMetadata)->i32
+    symbol:"hue_fs_path_metadata_bytes"
+    effects:[Read(path),Write(out)];
+pub trusted ffi @fn create_directory_path(path:&[u8])->i32
+    symbol:"hue_fs_create_directory_path"
+    effects:[Read(path)];
+pub trusted ffi @fn remove_empty_directory_path(path:&[u8])->i32
+    symbol:"hue_fs_remove_empty_directory_path"
+    effects:[Read(path)];
+pub trusted ffi @fn remove_file_path(path:&[u8])->i32
+    symbol:"hue_fs_remove_file_path"
+    effects:[Read(path)];
+pub trusted ffi @fn rename_no_replace_path(source:&[u8],destination:&[u8])->i32
+    symbol:"hue_fs_rename_no_replace_path"
+    effects:[Read(source),Read(destination)];
+pub trusted ffi @fn rename_replace_path(source:&[u8],destination:&[u8])->i32
+    symbol:"hue_fs_rename_replace_path"
+    effects:[Read(source),Read(destination)];

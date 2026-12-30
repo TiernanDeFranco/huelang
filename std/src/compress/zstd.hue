@@ -13,7 +13,7 @@ pub use hue_std_zstd_encode as encode_raw;
 pub trusted ffi @fn hue_std_zstd_encode(input: &[u8], output: &mut [u8]) -> usize
     req: [Disjoint(input, input.len(), output, output.len())]
     ens: [result > 2147483647 || result <= output.len()]
-    effects: [Read(input), Write(output), Alloc, Dealloc];
+    effects: [Read(input), Write(output), Dealloc];
 
 /// Decode one complete frame. Extra bytes after the frame are rejected.
 /// Output up to the smaller of the destination length and max_output.
@@ -21,7 +21,7 @@ pub use hue_std_zstd_decode as decode_raw;
 pub trusted ffi @fn hue_std_zstd_decode(input: &[u8], output: &mut [u8], max_output: usize) -> usize
     req: [Disjoint(input, input.len(), output, output.len())]
     ens: [result > 2147483647 || (result <= output.len() && result <= max_output)]
-    effects: [Read(input), Write(output), Alloc, Dealloc];
+    effects: [Read(input), Write(output), Dealloc];
 
 /// Compress one frame into caller-owned initialized storage.
 pub @fn encode_into(input: &[u8], output: &mut [u8]) -> CodecResult
@@ -51,14 +51,14 @@ pub @fn decode_into(input: &[u8], output: &mut [u8], max_output: usize) -> Codec
 /// allocation failure or if max_output exceeds `std::compress::max_region()`.
 pub use hue_std_zstd_open_decoder as open_decoder;
 pub trusted ffi @fn hue_std_zstd_open_decoder(max_output: usize) -> ^mut ()
-    effects: [Alloc, Dealloc, Acquire(hue_std_zstd_close_decoder)];
+    effects: [Dealloc, Acquire(hue_std_zstd_close_decoder)];
 
 /// Open a decoder with an explicit bound on the internal sliding window.
 /// window_log is the base-two exponent in bytes, from 10 through 25.
 pub use hue_std_zstd_open_decoder_window as open_decoder_window;
 pub trusted ffi @fn hue_std_zstd_open_decoder_window(max_output: usize, window_log: u8) -> ^mut ()
     req: [window_log >= 10, window_log <= 25]
-    effects: [Alloc, Dealloc, Acquire(hue_std_zstd_close_decoder)];
+    effects: [Dealloc, Acquire(hue_std_zstd_close_decoder)];
 
 /// Release the decoder. Every copy of this handle becomes invalid.
 pub use hue_std_zstd_close_decoder as close_decoder;
@@ -71,7 +71,7 @@ pub trusted ffi fn hue_std_zstd_close_decoder(decoder: ^mut ())
 pub use hue_std_zstd_step as decode_step;
 pub trusted ffi @fn hue_std_zstd_step(decoder: ^mut (), input: &[u8], output: &mut [u8], final_chunk: u8) -> u8
     req: [Disjoint(input, input.len(), output, output.len()), final_chunk <= 1]
-    effects: [BorrowHandle(decoder, hue_std_zstd_close_decoder), Read(input), Write(output), Alloc, Dealloc];
+    effects: [BorrowHandle(decoder, hue_std_zstd_close_decoder), Read(input), Write(output), Dealloc];
 
 pub use hue_std_zstd_consumed as consumed;
 pub trusted ffi fn hue_std_zstd_consumed(decoder: ^mut ()) -> usize
@@ -86,7 +86,7 @@ pub trusted ffi fn hue_std_zstd_written(decoder: ^mut ()) -> usize
 /// Open a level 1 streaming encoder. The total output is bounded across steps.
 pub use hue_std_zstd_open_encoder as open_encoder;
 pub trusted ffi @fn hue_std_zstd_open_encoder(max_output: usize) -> ^mut ()
-    effects: [Alloc, Dealloc, Acquire(hue_std_zstd_close_encoder)];
+    effects: [Dealloc, Acquire(hue_std_zstd_close_encoder)];
 
 pub use hue_std_zstd_close_encoder as close_encoder;
 pub trusted ffi fn hue_std_zstd_close_encoder(encoder: ^mut ())
@@ -97,7 +97,7 @@ pub trusted ffi fn hue_std_zstd_close_encoder(encoder: ^mut ())
 pub use hue_std_zstd_encode_step as encode_step;
 pub trusted ffi @fn hue_std_zstd_encode_step(encoder: ^mut (), input: &[u8], output: &mut [u8], final_chunk: u8) -> u8
     req: [Disjoint(input, input.len(), output, output.len()), final_chunk <= 1]
-    effects: [BorrowHandle(encoder, hue_std_zstd_close_encoder), Read(input), Write(output), Alloc, Dealloc];
+    effects: [BorrowHandle(encoder, hue_std_zstd_close_encoder), Read(input), Write(output), Dealloc];
 
 pub use hue_std_zstd_encode_consumed as encode_consumed;
 pub trusted ffi fn hue_std_zstd_encode_consumed(encoder: ^mut ()) -> usize

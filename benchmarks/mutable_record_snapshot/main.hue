@@ -1,0 +1,12 @@
+use C "driver.c";
+#[abi(C)]
+struct State{f0:u32,f1:u32,f2:u32,f3:u32,f4:u32,f5:u32,f6:u32,f7:u32,f8:u32,f9:u32,f10:u32,f11:u32,f12:u32,f13:u32,f14:u32,f15:u32,f16:u32,f17:u32,f18:u32,f19:u32,f20:u32,f21:u32,f22:u32,f23:u32,f24:u32,f25:u32,f26:u32,f27:u32,f28:u32,f29:u32,f30:u32,f31:u32,f32:u32,f33:u32,f34:u32,f35:u32,f36:u32,f37:u32,f38:u32,f39:u32,f40:u32,f41:u32,f42:u32,f43:u32,f44:u32,f45:u32,f46:u32,f47:u32,f48:u32,f49:u32,f50:u32,f51:u32,f52:u32,f53:u32,f54:u32,f55:u32,f56:u32,f57:u32,f58:u32,f59:u32,f60:u32,f61:u32,f62:u32,f63:u32}
+trusted ffi export fn capture_mutable(p:^mut State,x:u32)->u32 req:[Writable(p,1),Initialized(p,1)]{
+    let s=p.as_mut();let mut snapshot=*s;
+    snapshot.f0=snapshot.f0.bit_xor(x);
+    (*s).f0=x;(*s).f63=x.bit_xor(123456789);
+    if x.bit_and(1)==0{snapshot.f63=snapshot.f63.bit_xor(7);}
+    snapshot.f0.bit_xor(snapshot.f63)
+}
+trusted ffi fn bench()->i32 effects:[];
+fn main()->i32{bench()}

@@ -1,0 +1,17 @@
+use std::num::{F16,BF16,F8E5M2,F8E4M3FN};
+fn main()->i32 {
+    #[assert(size_of::<F16>()==2&&size_of::<BF16>()==2)];
+    #[assert(size_of::<F8E5M2>()==1&&size_of::<F8E4M3FN>()==1)];
+    let a=F16::from_f32(1.5);if a.to_bits()!=15872||a.to_f32()!=1.5{return 1;}
+    let b=BF16::from_f32(1.5);if b.to_bits()!=16320||b.to_f32()!=1.5{return 2;}
+    let c=F8E5M2::from_f32(1.5);if c.to_bits()!=62||c.to_f32()!=1.5{return 3;}
+    let d=F8E4M3FN::from_f32(1.5);if d.to_bits()!=60||d.to_f32()!=1.5{return 4;}
+    let tiny=F16::from_bits(1);if tiny.to_f64()!=0.000000059604644775390625{return 5;}
+    let infinity=F16::from_bits(31744);if infinity.is_finite()||infinity.is_nan(){return 6;}
+    let nan=F8E4M3FN::from_bits(127);if !nan.is_nan(){return 7;}
+    let max=F8E4M3FN::from_f32(1000.0);if max.to_f32()!=448.0{return 8;}
+    let sum=a.add(F16::from_f32(0.5));if sum.to_f32()!=2.0{return 9;}
+    let tie=F16::from_f64(1.00048828125);if tie.to_bits()!=15360{return 10;}
+    let signed=F16::from_f32(-0.0);if signed.to_bits()!=32768{return 11;}
+    0
+}

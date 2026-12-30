@@ -1,0 +1,21 @@
+use C "unorm_bench.c";
+#[abi(C)]
+struct Words {a:u32,b:u32,c:u32,d:u32}
+#[abi(C)]
+struct Frame {words:[Words;8192]}
+fn expand(dst:&mut[Words]){
+ for i in 0..dst.len(){
+  let w=dst[i];
+  dst[i]=Words{
+    a:w.a.shr(16).bit_and(255)*257+1,
+    b:w.b.shr(16).bit_and(255)*257+1,
+    c:w.c.shr(16).bit_and(255)*257+1,
+    d:w.d.shr(16).bit_and(255)*257+1};
+ }
+}
+trusted ffi export fn hue_mask(p:^mut Frame,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{
+ let f=p.as_mut();
+ expand((*f).words[0..count]);
+}
+trusted ffi fn run_mask_benchmark()->i32 effects:[];
+fn main()->i32{run_mask_benchmark()}

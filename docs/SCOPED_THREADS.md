@@ -18,13 +18,13 @@ fn square(input: u64) -> u64 {
 
 ## Verification boundary
 
-`Spawn(job)` in a trusted C interface's `effects` metadata promises that calls to `job` may occur on another thread and finish before the interface returns. The interface also declares `Alloc` and `Dealloc`. A callback uses one protocol. `Call(job)` describes synchronous calls on the same thread.
+`Spawn(job)` in a trusted C interface's `effects` metadata promises that calls to `job` may occur on another thread and finish before the interface returns. The interface must be `@fn` and declare `Dealloc`. A callback uses one protocol. `Call(job)` describes synchronous calls on the same thread.
 
 The checker resolves a concrete function value at the call site. Its ABI is limited to allocation-free functions with scalar inputs and scalar or unit output. It must have a completed independent proof that covers all inputs without caller requirements. The verifier rejects foreign assumptions, allocation or deallocation, and external or unknown read and write footprints. Worker-local storage and its aliases belong to that invocation. The arguments and return type cannot carry pointers or references, so writing through ordinary Hue aliases remains a sequential operation. There is no inferred exclusivity on the caller's result slot.
 
 The host adapter owns the job packet and its lifetime. It initializes the packet before starting the worker and uses the host join to publish the result. The caller's output pointer stays on the calling thread. On Win64 the adapter starts and joins through the CRT and Win32 synchronization APIs. On Linux it uses POSIX thread creation and join. It disables POSIX cancellation of the calling thread while the worker can access the stack packet. A violation of the private native join invariant terminates the process to prevent an unfinished stack borrow from escaping. Builds using this adapter report the C contract as conditional. [Win32 synchronization](https://learn.microsoft.com/en-us/windows/win32/sync/synchronization-and-multiprocessor-issues) · [POSIX memory synchronization](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html)
 
-The Linux adapter links directly on glibc 2.34 and later. A project using an older glibc can declare `#link[dynamic("pthread")]` at its entry point. [GNU C Library 2.34 release notes](https://sourceware.org/pipermail/libc-announce/2021/000032.html)
+The Linux adapter links directly on glibc 2.34 and later. A project using an older glibc can declare `#[link(dynamic("pthread"))]` at its entry point. [GNU C Library 2.34 release notes](https://sourceware.org/pipermail/libc-announce/2021/000032.html)
 
 `HUE-F017` reports incomplete worker resource effects. `HUE-F018` reports an ineligible worker and includes the call site and available declaration evidence. `verify --json` reports the worker effects in `foreign_effects` alongside the native trust assumption.
 

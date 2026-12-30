@@ -1,0 +1,8 @@
+use C "ring.c";
+ffi export fn hue_ring(x:u64,cap:u64)->u64 {
+ if cap==0{return 0;}
+ if cap<=9223372036854775807 && x<cap*2 {return x%cap;}
+ x%cap
+}
+trusted ffi fn run_ring()->i32 effects:[];
+fn main()->i32{run_ring()}

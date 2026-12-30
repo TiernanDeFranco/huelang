@@ -1,0 +1,115 @@
+use C "float_maps.c";
+
+#[abi(C)]
+struct Frame32 { values: [f32; 4100] }
+
+fn add32(values: &mut [f32], factor: f32) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i] + factor;
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_add32(p: ^mut Frame32, start: usize, end: usize, factor: f32) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), start <= end, end <= 4100]
+{
+    let view = p.as_mut();
+    add32((*view).values[start..end], factor)
+}
+
+fn sub32(values: &mut [f32], factor: f32) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i] - factor;
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_sub32(p: ^mut Frame32, start: usize, end: usize, factor: f32) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), start <= end, end <= 4100]
+{
+    let view = p.as_mut();
+    sub32((*view).values[start..end], factor)
+}
+
+fn mul32(values: &mut [f32], factor: f32) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i] * factor;
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_mul32(p: ^mut Frame32, start: usize, end: usize, factor: f32) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), start <= end, end <= 4100]
+{
+    let view = p.as_mut();
+    mul32((*view).values[start..end], factor)
+}
+
+#[abi(C)]
+struct Frame64 { values: [f64; 4100] }
+
+fn add64(values: &mut [f64], factor: f64) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i] + factor;
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_add64(p: ^mut Frame64, start: usize, end: usize, factor: f64) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), start <= end, end <= 4100]
+{
+    let view = p.as_mut();
+    add64((*view).values[start..end], factor)
+}
+
+fn sub64(values: &mut [f64], factor: f64) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i] - factor;
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_sub64(p: ^mut Frame64, start: usize, end: usize, factor: f64) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), start <= end, end <= 4100]
+{
+    let view = p.as_mut();
+    sub64((*view).values[start..end], factor)
+}
+
+fn mul64(values: &mut [f64], factor: f64) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i] * factor;
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_mul64(p: ^mut Frame64, start: usize, end: usize, factor: f64) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), start <= end, end <= 4100]
+{
+    let view = p.as_mut();
+    mul64((*view).values[start..end], factor)
+}
+
+fn reverse32(values: &mut [f32], factor: f32) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = factor - values[i];
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_reverse32(p: ^mut Frame32, start: usize, end: usize, factor: f32) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), start <= end, end <= 4100]
+{
+    let view = p.as_mut();
+    reverse32((*view).values[start..end], factor)
+}
+
+trusted ffi fn compare_maps() -> i32 effects: [];
+fn main() -> i32 { compare_maps() }

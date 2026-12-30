@@ -18,7 +18,7 @@ pub fn destination_too_small() -> i32 { 10 }
 /// std::fs status on failure. The path and status are borrowed only for start.
 pub use hue_fs_async_start_read as start_read;
 pub trusted ffi @fn hue_fs_async_start_read(path: &CStr, capacity: usize, status: &mut i32) -> ^mut ()
-    effects: [Read(path), Write(status), Alloc, Dealloc, Acquire(hue_fs_async_close_read)];
+    effects: [Read(path), Write(status), Dealloc, Acquire(hue_fs_async_close_read)];
 
 /// Poll without waiting. Copies the published bytes when they fit in out.
 /// Pending, cancelled and short destinations return zero and leave out

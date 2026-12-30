@@ -1,0 +1,7 @@
+fn main()->i32{
+    #[assert(size_of::<f128>()==16)];
+    let one:f128=f128::from_f64(1.0);
+    let next:f128=f128::from_words(one.hi,1);
+    if one.equal(next)||!one.less(next){return 1;}
+    0
+}

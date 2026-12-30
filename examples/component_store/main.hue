@@ -1,0 +1,48 @@
+// A two-row ECS fixture. Entity 7 stays live. Entity 11 can be removed.
+// The scalar sparse entry locates entity 7. Tag identity is checked separately.
+#[invariant(len <= 2)]
+struct Entities { len: usize, data: [u32; 2] }
+
+#[invariant(len <= 2)]
+struct Components { len: usize, data: [i32; 2] }
+
+#[invariant(entities.len == components.len)]
+#[invariant(player < entities.len)]
+struct ComponentStore {
+    entities: Entities,
+    components: Components,
+    player: usize,
+}
+
+fn player_score(s: &ComponentStore) -> i32 {
+    #[assert((*s).player < (*s).components.len)];
+    (*s).components.data[(*s).player]
+}
+
+fn remove_npc(s: &mut ComponentStore)
+    req: [(*s).entities.len == 2, (*s).player == 1,
+          (*s).entities.data[0] == 11, (*s).entities.data[1] == 7]
+    ens: [(*s).player == 0, (*s).entities.len == 1, (*s).components.len == 1]
+{
+    // Move the final pair together. Leave initialized spare slots.
+    (*s).entities.data[0] = (*s).entities.data[1];
+    (*s).components.data[0] = (*s).components.data[1];
+    (*s).player = 0;
+    (*s).entities.len = 1;
+    (*s).components.len = 1;
+}
+
+fn main() -> i32 {
+    let mut s = ComponentStore {
+        entities: Entities { len: 2, data: [11, 7] },
+        components: Components { len: 2, data: [10, 42] },
+        player: 1,
+    };
+    if player_score(&s) != 42 { return 1; }
+    remove_npc(&mut s);
+    #[assert(s.entities.len == s.components.len)];
+    #[assert(s.player < s.components.len)];
+    if s.entities.data[0] != 7 { return 2; }
+    if player_score(&s) != 42 { return 3; }
+    0
+}

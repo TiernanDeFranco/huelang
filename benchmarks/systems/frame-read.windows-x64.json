@@ -1,0 +1,183 @@
+{
+  "compiler_sha256": "74456f812f50f7961f86de10214d9ce310f07a39b444ec48a4cb273eadd2635c",
+  "dev": {
+    "proof": {
+      "status": "VERIFIED",
+      "source_sha256": "412b6052cf3fc85506f5644a606acad6d6995a3ed3a05326280c9211ee4b6523",
+      "ir_sha256": "65fc3407bd256f1cb81157852d7085d3973d6e4f4310511acac077056330da01",
+      "ir_matches_proof": true,
+      "branches": 0,
+      "traps": 0,
+      "c": {
+        "exit": 0,
+        "object_bytes": 1260,
+        "text_bytes": 3558,
+        "text_sha256": "0ec54e9d4924caadfc02d4722e8ca8ed59e304917c8d95a18c987f9678357d81",
+        "text_matches_proof": true
+      },
+      "cranelift": {
+        "exit": 0,
+        "object_bytes": 324,
+        "text_bytes": 3494,
+        "text_sha256": "5696277176d7fccf59bef0ff2e1af9e0c5eec2895c4b36b2ddcd2dffbe306fac",
+        "text_matches_proof": true
+      }
+    },
+    "trust": {
+      "status": "CONDITIONAL",
+      "source_sha256": "6aa620d199894b7bfd07e1f6bd862112aa05ded0d84ad5c2aae0e26e77bd6024",
+      "ir_sha256": "65fc3407bd256f1cb81157852d7085d3973d6e4f4310511acac077056330da01",
+      "ir_matches_proof": true,
+      "branches": 0,
+      "traps": 0,
+      "c": {
+        "exit": 0,
+        "object_bytes": 1260,
+        "text_bytes": 3558,
+        "text_sha256": "0ec54e9d4924caadfc02d4722e8ca8ed59e304917c8d95a18c987f9678357d81",
+        "text_matches_proof": true
+      },
+      "cranelift": {
+        "exit": 0,
+        "object_bytes": 324,
+        "text_bytes": 3494,
+        "text_sha256": "5696277176d7fccf59bef0ff2e1af9e0c5eec2895c4b36b2ddcd2dffbe306fac",
+        "text_matches_proof": true
+      }
+    },
+    "unchecked": {
+      "status": "UNVERIFIED",
+      "source_sha256": "0c268a51a28a7356180f5e32201415f7d2fda31cde405543d39d2b324809e33f",
+      "ir_sha256": "65fc3407bd256f1cb81157852d7085d3973d6e4f4310511acac077056330da01",
+      "ir_matches_proof": true,
+      "branches": 0,
+      "traps": 0,
+      "c": {
+        "exit": 0,
+        "object_bytes": 1260,
+        "text_bytes": 3558,
+        "text_sha256": "0ec54e9d4924caadfc02d4722e8ca8ed59e304917c8d95a18c987f9678357d81",
+        "text_matches_proof": true
+      },
+      "cranelift": {
+        "exit": 0,
+        "object_bytes": 324,
+        "text_bytes": 3494,
+        "text_sha256": "5696277176d7fccf59bef0ff2e1af9e0c5eec2895c4b36b2ddcd2dffbe306fac",
+        "text_matches_proof": true
+      }
+    },
+    "check": {
+      "status": "VERIFIED",
+      "source_sha256": "12d1fee63aaee42576cf5b570a5ccbcb0bd6ebb032813c103a066c725c872ba3",
+      "ir_sha256": "a0e9b166c4066750124ac04104aa7a47f88754fa6d13749d223d5cca3da1deda",
+      "ir_matches_proof": false,
+      "branches": 1,
+      "traps": 1,
+      "c": {
+        "exit": 0,
+        "object_bytes": 1321,
+        "text_bytes": 3590,
+        "text_sha256": "002c381201e22cd535f1466594a4d03b90c0cc7158ea787df50b85c4fda10652",
+        "text_matches_proof": false
+      },
+      "cranelift": {
+        "exit": 0,
+        "object_bytes": 321,
+        "text_bytes": 3494,
+        "text_sha256": "173882649dc6f814a8d26ef4a781672024eb34e7c4a8a6983623ecbf339a0d61",
+        "text_matches_proof": false
+      }
+    }
+  },
+  "release": {
+    "proof": {
+      "status": "VERIFIED",
+      "source_sha256": "412b6052cf3fc85506f5644a606acad6d6995a3ed3a05326280c9211ee4b6523",
+      "ir_sha256": "65fc3407bd256f1cb81157852d7085d3973d6e4f4310511acac077056330da01",
+      "ir_matches_proof": true,
+      "branches": 0,
+      "traps": 0,
+      "c": {
+        "exit": 0,
+        "object_bytes": 1178,
+        "text_bytes": 3430,
+        "text_sha256": "acb690a1062337aa6c3c1351beb0109b97d49a3736bc410ebc1f02d062d7ce90",
+        "text_matches_proof": true
+      },
+      "cranelift": {
+        "exit": 0,
+        "object_bytes": 304,
+        "text_bytes": 3478,
+        "text_sha256": "9865cb333a477a1a6711946ab413a8cee6fbcf10573be2af16b3947b4c7cedd8",
+        "text_matches_proof": true
+      }
+    },
+    "trust": {
+      "status": "CONDITIONAL",
+      "source_sha256": "6aa620d199894b7bfd07e1f6bd862112aa05ded0d84ad5c2aae0e26e77bd6024",
+      "ir_sha256": "65fc3407bd256f1cb81157852d7085d3973d6e4f4310511acac077056330da01",
+      "ir_matches_proof": true,
+      "branches": 0,
+      "traps": 0,
+      "c": {
+        "exit": 0,
+        "object_bytes": 1178,
+        "text_bytes": 3430,
+        "text_sha256": "acb690a1062337aa6c3c1351beb0109b97d49a3736bc410ebc1f02d062d7ce90",
+        "text_matches_proof": true
+      },
+      "cranelift": {
+        "exit": 0,
+        "object_bytes": 304,
+        "text_bytes": 3478,
+        "text_sha256": "9865cb333a477a1a6711946ab413a8cee6fbcf10573be2af16b3947b4c7cedd8",
+        "text_matches_proof": true
+      }
+    },
+    "unchecked": {
+      "status": "UNVERIFIED",
+      "source_sha256": "0c268a51a28a7356180f5e32201415f7d2fda31cde405543d39d2b324809e33f",
+      "ir_sha256": "65fc3407bd256f1cb81157852d7085d3973d6e4f4310511acac077056330da01",
+      "ir_matches_proof": true,
+      "branches": 0,
+      "traps": 0,
+      "c": {
+        "exit": 0,
+        "object_bytes": 1178,
+        "text_bytes": 3430,
+        "text_sha256": "acb690a1062337aa6c3c1351beb0109b97d49a3736bc410ebc1f02d062d7ce90",
+        "text_matches_proof": true
+      },
+      "cranelift": {
+        "exit": 0,
+        "object_bytes": 304,
+        "text_bytes": 3478,
+        "text_sha256": "9865cb333a477a1a6711946ab413a8cee6fbcf10573be2af16b3947b4c7cedd8",
+        "text_matches_proof": true
+      }
+    },
+    "check": {
+      "status": "VERIFIED",
+      "source_sha256": "12d1fee63aaee42576cf5b570a5ccbcb0bd6ebb032813c103a066c725c872ba3",
+      "ir_sha256": "a0e9b166c4066750124ac04104aa7a47f88754fa6d13749d223d5cca3da1deda",
+      "ir_matches_proof": false,
+      "branches": 1,
+      "traps": 1,
+      "c": {
+        "exit": 0,
+        "object_bytes": 1272,
+        "text_bytes": 3446,
+        "text_sha256": "d505855cea3e209449679dc2aea984e44b4631ee823a0dc269a25dbcd69de868",
+        "text_matches_proof": false
+      },
+      "cranelift": {
+        "exit": 0,
+        "object_bytes": 316,
+        "text_bytes": 3478,
+        "text_sha256": "a65cdaaf2bc2723f8992db5b79b5bbab4edd884cd07f79ee536ef308af041f62",
+        "text_matches_proof": false
+      }
+    }
+  }
+}

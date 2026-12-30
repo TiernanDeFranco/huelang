@@ -1,0 +1,22 @@
+trait Key { fn enabled(&self) -> bool; }
+struct Enabled { value: i32 }
+struct Disabled { value: i32 }
+struct Payload { pub a: i32, pub b: bool }
+impl Key for Enabled { fn enabled(&self) -> bool { true } }
+impl Key for Disabled { fn enabled(&self) -> bool { false } }
+fn select<K: Key, V: Copy>(key: &K, value: V) -> Option<V> {
+    let local: V = value;
+    if key.enabled() { Option::Some(local) } else { None }
+}
+fn main() -> i32 {
+    let yes = Enabled { value: 1 };
+    let no = Disabled { value: 0 };
+    let input: u64 = 7;
+    let a: Option<u64> = select(&yes, input);
+    let record: Option<Payload> = select(&yes, Payload { a: 42, b: true });
+    let rejected: Option<bool> = select(&no, true);
+    match a { Some(v) => { if v != 7 { return 1; } }, None => { return 2; } };
+    match record { Some(p) => { if p.a != 42 || !p.b { return 3; } }, None => { return 4; } };
+    match rejected { Some(_) => { return 5; }, None => {} };
+    0
+}

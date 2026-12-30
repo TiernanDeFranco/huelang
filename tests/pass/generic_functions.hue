@@ -1,6 +1,6 @@
-[#target: { freestanding }]
+#[target(freestanding)]
 
-[#requires: { value != None }]
+#[requires(value != None)]
 fn extract<T: Copy>(value: Option<T>) -> T {
     let result: T = value.inner();
     result

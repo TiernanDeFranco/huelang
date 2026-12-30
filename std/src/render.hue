@@ -1,0 +1,382 @@
+//! Handle-based rendering over an application-selected native backend.
+//! See `std::render::vulkan` for the Win32 Vulkan factory.
+
+use C "render/native/hue_bridge.c";
+use std::ffi::CStr;
+
+/// A live device returned by a native backend factory. Shut it down once.
+pub type Device = ^mut ();
+pub type Buffer = u32;
+pub type Texture = u32;
+pub type Sampler = u32;
+pub type Pipeline = u32;
+
+/// Mapping from a 32-bit handle in the draw data to a fallback shader binding.
+#[abi(C)]
+pub struct AutoBind {
+    pub push_offset: u32,
+    pub slot: u8,
+    pub resource_type: u8,
+}
+
+/// Nonzero enables LESS depth testing with writes, or straight-alpha blending.
+#[abi(C)]
+pub struct PipelineState {
+    pub depth_test: u32,
+    pub alpha_blend: u32,
+}
+
+/// Independent raster state for opaque and transparent scene ordering.
+/// Use the named modes below instead of encoding backend enum values.
+#[abi(C)]
+pub struct RasterState {
+    pub depth_compare: u32,
+    pub depth_write: u32,
+    pub blend_mode: u32,
+    pub cull_mode: u32,
+    pub front_face: u32,
+}
+pub fn depth_off() -> u32 { 0 }
+pub fn depth_less() -> u32 { 1 }
+pub fn depth_less_equal() -> u32 { 2 }
+pub fn depth_equal() -> u32 { 3 }
+pub fn depth_greater() -> u32 { 4 }
+pub fn depth_greater_equal() -> u32 { 5 }
+pub fn depth_not_equal() -> u32 { 6 }
+pub fn depth_always() -> u32 { 7 }
+pub fn blend_opaque() -> u32 { 0 }
+pub fn blend_straight() -> u32 { 1 }
+pub fn blend_premultiplied() -> u32 { 2 }
+pub fn blend_additive() -> u32 { 3 }
+pub fn cull_none() -> u32 { 0 }
+pub fn cull_back() -> u32 { 1 }
+pub fn cull_front() -> u32 { 2 }
+pub fn front_ccw() -> u32 { 0 }
+pub fn front_cw() -> u32 { 1 }
+
+pub fn buffer_resource() -> u8 { 0 }
+pub fn texture_resource() -> u8 { 1 }
+pub fn sampler_resource() -> u8 { 2 }
+pub fn nearest() -> u32 { 0 }
+pub fn linear() -> u32 { 1 }
+pub fn repeat() -> u32 { 0 }
+pub fn clamp() -> u32 { 1 }
+pub fn texture_rgba8_srgb() -> u32 { 0 }
+pub fn texture_bc1_srgb() -> u32 { 1 }
+pub fn texture_bc3_srgb() -> u32 { 2 }
+/// Linear RGBA8 for data maps (roughness, metallic, occlusion, normals).
+pub fn texture_rgba8_unorm() -> u32 { 3 }
+pub fn ok() -> i32 { 0 }
+pub fn skip_frame() -> i32 { 1 }
+pub fn invalid_argument() -> i32 { -1 }
+pub fn invalid_state() -> i32 { -2 }
+pub fn unsupported() -> i32 { -3 }
+pub fn out_of_memory() -> i32 { -4 }
+pub fn limit() -> i32 { -5 }
+pub fn backend_error() -> i32 { -6 }
+pub fn invalid_handle() -> i32 { -7 }
+
+#[abi(C)]
+pub struct Capabilities {
+    pub bindless: u32,
+    pub compute: u32,
+    pub mesh_shaders: u32,
+    pub timestamps: u32,
+    pub max_texture_size: u32,
+    pub max_workgroup_size: u32,
+    pub max_workgroups: u32,
+    pub max_mesh_groups: u32,
+    pub max_buffers: u32,
+    pub max_textures: u32,
+    pub max_samplers: u32,
+    pub max_pipelines: u32,
+    pub upload_capacity: u32,
+    pub max_frame_uploads: u32,
+    pub max_fallback_draws: u32,
+    pub rgba8_srgb: u32,
+    pub local_heap_bytes: u64,
+    pub local_budget_bytes: u64,
+    pub local_usage_bytes: u64,
+    pub bc_compression: u32,
+}
+
+pub trusted ffi fn capabilities(device: Device) -> Capabilities
+    symbol: "hue_render_capabilities"
+    effects: [BorrowHandle(device, shutdown)];
+
+#[abi(C)]
+pub struct Stats {
+    pub draws: u64,
+    pub triangles: u64,
+    pub uploaded_bytes: u64,
+    pub pipeline_switches: u64,
+    pub gpu_ns: u64,
+    pub uploads: u32,
+    pub upload_available: u32,
+    pub descriptor_sets: u32,
+    pub limit_hits: u32,
+    pub buffers: u32,
+    pub textures: u32,
+    pub samplers: u32,
+    pub pipelines: u32,
+}
+
+pub trusted ffi fn stats(device: Device) -> Stats
+    symbol: "hue_render_stats"
+    effects: [BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn marker(device: Device, label: &CStr) -> i32
+    symbol: "hue_render_marker"
+    effects: [BorrowHandle(device, shutdown), Read(label)];
+
+pub trusted ffi fn name_resource(device: Device, kind: u8, handle: u32, label: &CStr) -> i32
+    symbol: "hue_render_name"
+    effects: [BorrowHandle(device, shutdown), Read(label)];
+
+pub fn pipeline_resource() -> u8 { 3 }
+
+/// Choose the optional mesh stage when the device supports it. Use the
+/// ordinary pipeline macro to force the vertex path on the same program.
+pub macro mesh_pipeline {
+    ($device: expr, $shader: ident, $state: expr, $out: expr) => {
+        std::render::create_mesh_pipeline@(
+            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+            &$shader.vertex_fallback, &$shader.fragment_fallback,
+            &$shader.mesh_bindless, &$shader.mesh_fallback,
+            &$shader.bindings, $shader.draw_size, $state, $out,
+        )
+    }
+}
+
+pub trusted ffi @fn create_mesh_pipeline(
+    device: Device, vertex: &[u32], fragment: &[u32],
+    fallback_vertex: &[u32], fallback_fragment: &[u32],
+    mesh: &[u32], fallback_mesh: &[u32], bindings: &[AutoBind], push_size: u32,
+    state: &PipelineState, out: &mut Pipeline
+) -> i32
+    symbol: "hue_render_create_mesh"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(vertex), Read(fragment),
+              Read(fallback_vertex), Read(fallback_fragment), Read(mesh), Read(fallback_mesh),
+              Read(bindings), Read(state), Write(out)];
+
+pub trusted ffi fn draw_mesh(device: Device, groups: u32, fallback_vertices: u32) -> i32
+    symbol: "hue_render_draw_mesh"
+    effects: [BorrowHandle(device, shutdown)];
+
+/// Swap a prewarmed replacement between frames. Keep the original live if
+/// preparation failed. Compile new shader data outside the frame loop.
+pub trusted ffi fn replace_pipeline(device: Device, current: &mut Pipeline, replacement: Pipeline) -> i32
+    symbol: "hue_render_replace_pipeline"
+    effects: [BorrowHandle(device, shutdown), Read(current), Write(current), Dealloc];
+
+/// Pack one IEEE float into a push word, preserving its bit pattern.
+pub trusted ffi fn float_word(value: f32) -> u32
+    symbol: "hue_render_float_word"
+    effects: [];
+
+pub trusted ffi fn shutdown(device: Device)
+    symbol: "hue_render_shutdown"
+    effects: [Release(device)];
+
+/// Returns 1 when the device is using native bindless descriptors.
+pub trusted ffi fn is_bindless(device: Device) -> u32
+    symbol: "hue_render_is_bindless"
+    effects: [BorrowHandle(device, shutdown)];
+
+/// Create a storage buffer and copy the initial contents during this call.
+pub trusted ffi @fn create_buffer(device: Device, data: &[u8], out: &mut Buffer) -> i32
+    symbol: "hue_render_create_buffer"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(data), Write(out)];
+
+/// Create a storage buffer from packed single-precision data such as vertices.
+pub trusted ffi @fn create_float_buffer(device: Device, data: &[f32], out: &mut Buffer) -> i32
+    symbol: "hue_render_create_float_buffer"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(data), Write(out)];
+
+/// Copy transient storage data into the current frame's upload ring.
+pub trusted ffi fn upload_buffer(device: Device, data: &[u8], out: &mut Buffer) -> i32
+    symbol: "hue_render_upload_buffer"
+    effects: [BorrowHandle(device, shutdown), Read(data), Write(out)];
+
+/// Update a 4-byte aligned range of a persistent GPU buffer between passes.
+/// The source is copied into frame-owned staging storage before return.
+pub trusted ffi @fn update_buffer(device: Device, buffer: Buffer, offset: u64, data: &[u8]) -> i32
+    symbol: "hue_render_update_buffer"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(data)];
+
+/// Create a sampled texture from exactly width × height RGBA8 pixels.
+pub trusted ffi @fn create_texture(
+    device: Device, width: u32, height: u32, rgba8: &[u8], out: &mut Texture
+) -> i32
+    symbol: "hue_render_create_texture"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(rgba8), Write(out)];
+
+/// Upload tightly packed mip levels from largest to smallest. RGBA8_UNORM
+/// retains numeric channels; sRGB formats decode RGB for color textures.
+/// Use BC1 or BC3 only when the device reports bc_compression.
+pub trusted ffi @fn create_texture_chain(
+    device: Device, width: u32, height: u32, format: u32, levels: u32,
+    bytes: &[u8], out: &mut Texture
+) -> i32
+    symbol: "hue_render_create_texture_chain"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(bytes), Write(out)];
+
+pub trusted ffi @fn create_sampler(device: Device, filter: u32, address: u32, out: &mut Sampler) -> i32
+    symbol: "hue_render_create_sampler"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Write(out)];
+
+/// Build a pipeline from a named HueSL program, e.g. let shader = quad::program().
+pub macro pipeline {
+    ($device: expr, $shader: ident, $out: expr) => {
+        std::render::create_pipeline@(
+            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+            &$shader.vertex_fallback, &$shader.fragment_fallback,
+            &$shader.bindings, $shader.draw_size, $out,
+        )
+    }
+    ($device: expr, $shader: ident, $state: expr, $out: expr) => {
+        std::render::create_pipeline_with_state@(
+            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+            &$shader.vertex_fallback, &$shader.fragment_fallback,
+            &$shader.bindings, $shader.draw_size, $state, $out,
+        )
+    }
+}
+
+/// Create a triangle-list pipeline. SPIR-V uses native-endian 32-bit words.
+/// Provide shader variants for the target modes and list draw handles in bindings.
+pub trusted ffi @fn create_pipeline(
+    device: Device, vertex: &[u32], fragment: &[u32],
+    fallback_vertex: &[u32], fallback_fragment: &[u32],
+    bindings: &[AutoBind], push_size: u32, out: &mut Pipeline
+) -> i32
+    symbol: "hue_render_create_pipeline"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(vertex), Read(fragment),
+              Read(fallback_vertex), Read(fallback_fragment), Read(bindings), Write(out)];
+
+/// Select depth and blending when creating a SPIR-V pipeline.
+pub trusted ffi @fn create_pipeline_with_state(
+    device: Device, vertex: &[u32], fragment: &[u32],
+    fallback_vertex: &[u32], fallback_fragment: &[u32],
+    bindings: &[AutoBind], push_size: u32, state: &PipelineState, out: &mut Pipeline
+) -> i32
+    symbol: "hue_render_create_pipeline_with_state"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(vertex), Read(fragment),
+              Read(fallback_vertex), Read(fallback_fragment), Read(bindings), Read(state), Write(out)];
+
+/// Pipeline with explicit depth testing/write, blend, cull and winding.
+pub macro raster_pipeline {
+    ($device: expr, $shader: ident, $state: expr, $out: expr) => {
+        std::render::create_raster_pipeline@(
+            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+            &$shader.vertex_fallback, &$shader.fragment_fallback,
+            &$shader.bindings, $shader.draw_size, $state, $out,
+        )
+    }
+}
+pub trusted ffi @fn create_raster_pipeline(
+    device: Device, vertex: &[u32], fragment: &[u32],
+    fallback_vertex: &[u32], fallback_fragment: &[u32],
+    bindings: &[AutoBind], push_size: u32, state: &RasterState, out: &mut Pipeline
+) -> i32
+    symbol: "hue_render_create_raster_pipeline"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(vertex), Read(fragment),
+              Read(fallback_vertex), Read(fallback_fragment), Read(bindings), Read(state), Write(out)];
+
+/// Explicit color-attachment format for offscreen passes.
+pub macro target_raster_pipeline {
+    ($device: expr, $shader: ident, $state: expr, $format: expr, $out: expr) => {
+        std::render::create_target_raster_pipeline@(
+            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+            &$shader.vertex_fallback, &$shader.fragment_fallback,
+            &$shader.bindings, $shader.draw_size, $state, $format, $out,
+        )
+    }
+}
+pub trusted ffi @fn create_target_raster_pipeline(
+    device: Device, vertex: &[u32], fragment: &[u32],
+    fallback_vertex: &[u32], fallback_fragment: &[u32],
+    bindings: &[AutoBind], push_size: u32, state: &RasterState, format: u32,
+    out: &mut Pipeline
+) -> i32
+    symbol: "hue_render_create_target_raster_pipeline"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(vertex), Read(fragment),
+              Read(fallback_vertex), Read(fallback_fragment), Read(bindings), Read(state), Write(out)];
+
+/// Supply shader data in the format required by a custom backend.
+pub trusted ffi @fn create_backend_pipeline(
+    device: Device, vertex: &[u8], fragment: &[u8],
+    bindings: &[AutoBind], push_size: u32, out: &mut Pipeline
+) -> i32
+    symbol: "hue_render_create_backend_pipeline"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(vertex), Read(fragment),
+              Read(bindings), Write(out)];
+
+pub trusted ffi fn destroy_buffer(device: Device, buffer: Buffer) -> i32
+    symbol: "hue_render_destroy_buffer"
+    effects: [Dealloc, BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn destroy_texture(device: Device, texture: Texture) -> i32
+    symbol: "hue_render_destroy_texture"
+    effects: [Dealloc, BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn destroy_sampler(device: Device, sampler: Sampler) -> i32
+    symbol: "hue_render_destroy_sampler"
+    effects: [Dealloc, BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn destroy_pipeline(device: Device, pipeline: Pipeline) -> i32
+    symbol: "hue_render_destroy_pipeline"
+    effects: [Dealloc, BorrowHandle(device, shutdown)];
+
+/// A skipped frame has no pass or end-frame call.
+pub trusted ffi @fn begin_frame(device: Device) -> i32
+    symbol: "hue_render_begin_frame"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn begin_pass(device: Device, red: f32, green: f32, blue: f32, alpha: f32) -> i32
+    symbol: "hue_render_begin_pass"
+    effects: [BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn set_pipeline(device: Device, pipeline: Pipeline) -> i32
+    symbol: "hue_render_set_pipeline"
+    effects: [BorrowHandle(device, shutdown)];
+
+/// Copy up to 32 words into the active draw data.
+pub trusted ffi fn push_constants(device: Device, words: &[u32]) -> i32
+    symbol: "hue_render_push_constants"
+    effects: [BorrowHandle(device, shutdown), Read(words)];
+
+pub trusted ffi fn draw(device: Device, vertex_count: u32, first_vertex: u32) -> i32
+    symbol: "hue_render_draw"
+    effects: [BorrowHandle(device, shutdown)];
+
+/// Upload immutable u32 mesh indices once; use destroy_buffer between frames.
+pub trusted ffi @fn create_index_buffer(device: Device, indices: &[u32], out: &mut Buffer) -> i32
+    symbol: "hue_render_create_index_buffer"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(indices), Write(out)];
+
+/// Draw indexed and optionally instanced geometry through the bound shader.
+/// Indices are u32. Shader vertex inputs and adjusted index values are caller contracts.
+pub trusted ffi fn draw_indexed(device: Device, indices: Buffer, index_count: u32,
+    first_index: u32, base_vertex: i32, instance_count: u32, first_instance: u32) -> i32
+    symbol: "hue_render_draw_indexed"
+    effects: [BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn end_pass(device: Device) -> i32
+    symbol: "hue_render_end_pass"
+    effects: [BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn end_frame(device: Device) -> i32
+    symbol: "hue_render_end_frame"
+    effects: [BorrowHandle(device, shutdown)];
+
+/// Build a backend-native raster pipeline from precompiled shader bytecode.
+/// The format is a target format constant, or `u32::MAX` for the swapchain.
+/// D3D12 consumes aligned DXIL words and performs no runtime shader compile.
+pub trusted ffi @fn create_native_raster_pipeline(
+    device: Device, vertex: &[u32], fragment: &[u32], bindings: &[AutoBind],
+    push_size: u32, state: &RasterState, format: u32, out: &mut Pipeline
+) -> i32
+    symbol: "hue_render_create_native_raster_pipeline"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(vertex),
+              Read(fragment), Read(bindings), Read(state), Write(out)];

@@ -1,0 +1,66 @@
+//! Optional offscreen color targets and CPU readback.
+//!
+//! A target owns a sampled RGBA8 or linear RGBA16_FLOAT texture. Begin it after begin_frame, record
+//! ordinary draws against the returned texture handle, end it, then submit
+//! the frame. The target can be sampled by a later pipeline in the same frame
+//! when the backend supports the required layout transition.
+
+use C "native/hue_targets.c";
+use std::render::{Device, Texture, shutdown};
+
+pub type Target = u32;
+
+pub fn format_rgba8_unorm() -> u32 { 0 }
+pub fn format_rgba8_srgb() -> u32 { 1 }
+pub fn format_rgba16_float() -> u32 { 2 }
+
+/// Create an offscreen color target and its sampled texture handle.
+/// `sampled` should be nonzero when the texture will be read by a later draw.
+pub trusted ffi @fn create(
+    device: Device, width: u32, height: u32, sampled: u32, format: u32,
+    out_target: &mut Target, out_texture: &mut Texture
+) -> i32
+    symbol: "hue_render_create_target"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Write(out_target),
+              Write(out_texture)];
+
+/// Return both color and sampled depth textures. The target owns both.
+pub trusted ffi @fn create_with_depth(
+    device: Device, width: u32, height: u32, sampled: u32, format: u32,
+    out_target: &mut Target, out_color: &mut Texture, out_depth: &mut Texture
+) -> i32
+    symbol: "hue_render_create_target_with_depth"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Write(out_target),
+              Write(out_color), Write(out_depth)];
+
+/// Begin rendering to a target. The target must be idle and the frame open.
+pub trusted ffi fn begin(
+    device: Device, target: Target, red: f32, green: f32, blue: f32, alpha: f32
+) -> i32
+    symbol: "hue_render_begin_target"
+    effects: [BorrowHandle(device, shutdown)];
+
+/// End the current target pass.
+pub trusted ffi fn end(device: Device) -> i32
+    symbol: "hue_render_end_target"
+    effects: [BorrowHandle(device, shutdown)];
+
+/// Return the texture handle owned by a target for a later draw.
+pub trusted ffi fn texture(device: Device, target: Target) -> Texture
+    symbol: "hue_render_target_texture"
+    effects: [BorrowHandle(device, shutdown)];
+
+/// Copy native color pixels into a caller-owned buffer. RGBA8 is 4 bytes/pixel;
+/// RGBA16_FLOAT is 8 bytes/pixel (four native-endian binary16 lanes).
+/// Row pitch must be at least width * bytes_per_pixel and divisible by that size.
+pub trusted ffi @fn readback(
+    device: Device, target: Target, pixels: &mut [u8], row_pitch: u32
+) -> i32
+    symbol: "hue_render_target_readback"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Write(pixels)];
+
+/// Destroy the target and its texture between frames.
+pub trusted ffi fn destroy(device: Device, target: Target) -> i32
+    symbol: "hue_render_destroy_target"
+    effects: [Dealloc, BorrowHandle(device, shutdown)];
+

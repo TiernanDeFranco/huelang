@@ -1,0 +1,104 @@
+//! Portable allocation-free C cryptographic provider (Monocypher).
+use C "portable.c";
+trusted ffi fn hue_crypto_blake2b(data:&[u8],out:&mut[u8])->u8
+    req:[out.len()>=1,out.len()<=64,Disjoint(data,data.len(),out,out.len())]
+    effects:[Read(data),Write(out)];
+/// BLAKE2b with an explicitly selected output length of 1..64 bytes.
+/// Prefer 32 or 64 bytes for cryptographic digest uses. False leaves out unchanged.
+pub fn blake2b(data:&[u8],out:&mut[u8])->bool
+    req:[Disjoint(data,data.len(),out,out.len())]
+{
+    if out.len()<1||out.len()>64{return false;}
+    hue_crypto_blake2b(data,out)!=0
+}
+trusted ffi fn hue_crypto_blake2b_keyed(key:&[u8],data:&[u8],out:&mut[u8])->u8
+    req:[key.len()>=1,key.len()<=64,out.len()>=1,out.len()<=64,
+         Disjoint(key,key.len(),out,out.len()),Disjoint(data,data.len(),out,out.len())]
+    effects:[Read(key),Read(data),Write(out)];
+/// Keyed BLAKE2b, with 1..64 key and digest bytes. Empty keys are rejected
+/// rather than silently computing an unkeyed digest. Not a password hash.
+pub fn blake2b_keyed(key:&[u8],data:&[u8],out:&mut[u8])->bool
+    req:[Disjoint(key,key.len(),out,out.len()),Disjoint(data,data.len(),out,out.len())]
+{
+    if key.len()<1||key.len()>64||out.len()<1||out.len()>64{return false;}
+    hue_crypto_blake2b_keyed(key,data,out)!=0
+}
+
+trusted ffi fn hue_crypto_x25519_public(secret:&[u8],out:&mut[u8])->u8
+    req:[secret.len()==32,out.len()==32,Disjoint(secret,secret.len(),out,out.len())]
+    effects:[Read(secret),Write(out)];
+/// Derive the X25519 public key from a uniformly random 32-byte private value.
+/// Callers own and must protect/erase private keys.
+pub fn x25519_public(secret:&[u8;32])->Option<[u8;32]> {
+    let z:u8=0;let mut result:[u8;32]=[z;32];
+    if hue_crypto_x25519_public(secret,&mut result)==0{return None;}
+    result
+}
+trusted ffi fn hue_crypto_x25519_shared(secret:&[u8],peer:&[u8],out:&mut[u8])->u8
+    req:[secret.len()==32,peer.len()==32,out.len()==32,
+         Disjoint(secret,secret.len(),out,out.len()),Disjoint(peer,peer.len(),out,out.len())]
+    effects:[Read(secret),Read(peer),Write(out)];
+/// Raw agreement primitive. All-zero peer agreements fail; this does NOT
+/// authenticate the remote identity. Derive session keys using a protocol KDF
+/// binding both public keys and the transcript, rather than using raw bytes.
+pub fn x25519_shared(secret:&[u8;32],peer:&[u8;32])->Option<[u8;32]> {
+    let z:u8=0;let mut result:[u8;32]=[z;32];
+    if hue_crypto_x25519_shared(secret,peer,&mut result)==0{return None;}
+    result
+}
+
+trusted ffi fn hue_crypto_xchacha_seal(key:&[u8],nonce:&[u8],aad:&[u8],plain:&[u8],out:&mut[u8])->u8
+    req:[key.len()==32,nonce.len()==24,out.len()>=16,out.len()-16==plain.len(),
+         Disjoint(key,key.len(),out,out.len()),Disjoint(nonce,nonce.len(),out,out.len()),
+         Disjoint(aad,aad.len(),out,out.len()),Disjoint(plain,plain.len(),out,out.len())]
+    effects:[Read(key),Read(nonce),Read(aad),Read(plain),Write(out)];
+trusted ffi fn hue_crypto_xchacha_open(key:&[u8],nonce:&[u8],aad:&[u8],cipher:&[u8],out:&mut[u8])->u8
+    req:[key.len()==32,nonce.len()==24,cipher.len()>=16,cipher.len()-16==out.len(),
+         Disjoint(key,key.len(),out,out.len()),Disjoint(nonce,nonce.len(),out,out.len()),
+         Disjoint(aad,aad.len(),out,out.len()),Disjoint(cipher,cipher.len(),out,out.len())]
+    effects:[Read(key),Read(nonce),Read(aad),Read(cipher),Write(out)];
+
+/// Allocate nothing. Authenticate AAD and encrypt into a buffer exactly
+/// plaintext.len()+16 bytes. Key is 32 bytes, nonce exactly 24 bytes.
+/// Never reuse a nonce with a given key; random 24-byte system nonces are suitable.
+/// False means invalid dimensions or provider limit; output remains unchanged.
+pub fn xchacha20_poly1305_seal(key:&[u8],nonce:&[u8],aad:&[u8],plain:&[u8],out:&mut[u8])->bool
+    req:[Disjoint(key,key.len(),out,out.len()),Disjoint(nonce,nonce.len(),out,out.len()),
+         Disjoint(aad,aad.len(),out,out.len()),Disjoint(plain,plain.len(),out,out.len())]
+{
+    if key.len()!=32||nonce.len()!=24||out.len()<16||out.len()-16!=plain.len(){return false;}
+    hue_crypto_xchacha_seal(key,nonce,aad,plain,out)!=0
+}
+/// Verify the complete trailing 16-byte tag before writing plaintext.
+/// False always leaves output untouched. The nonce, key and AAD must match.
+pub fn xchacha20_poly1305_open(key:&[u8],nonce:&[u8],aad:&[u8],cipher:&[u8],out:&mut[u8])->bool
+    req:[Disjoint(key,key.len(),out,out.len()),Disjoint(nonce,nonce.len(),out,out.len()),
+         Disjoint(aad,aad.len(),out,out.len()),Disjoint(cipher,cipher.len(),out,out.len())]
+{
+    if key.len()!=32||nonce.len()!=24||cipher.len()<16||cipher.len()-16!=out.len(){return false;}
+    hue_crypto_xchacha_open(key,nonce,aad,cipher,out)!=0
+}
+
+/// Explicit memory/time cost for Argon2id v1.3. KiB, not bytes.
+#[abi(C)]
+pub struct Argon2idParams {pub memory_kib:u32,pub passes:u32,pub lanes:u32}
+/// RFC 9106's memory-constrained recommended profile (64 MiB, 3 passes,
+/// 4 lanes). The portable provider computes lanes sequentially.
+pub fn argon2id_default_params()->Argon2idParams {
+    Argon2idParams{memory_kib:65536,passes:3,lanes:4}
+}
+trusted ffi @fn hue_crypto_argon2id(password:&[u8],salt:&[u8],memory_kib:u32,passes:u32,lanes:u32,out:&mut[u8])->u8
+    req:[Disjoint(password,password.len(),out,out.len()),Disjoint(salt,salt.len(),out,out.len())]
+    effects:[Read(password),Read(salt),Write(out)];
+/// Derive bytes from a password and a fresh random salt (at least 16 bytes).
+/// Accepts 16..64 output bytes, 1..16 passes/lanes and 8*lanes..262144 KiB.
+/// Use appropriate strong parameters, store salt and parameters with a verifier,
+/// and cap untrusted parameters to the application's own resource budget.
+/// False (including allocation failure) leaves out unchanged. All internal
+/// working memory is wiped before release. Caller owns input and output.
+pub @fn argon2id(password:&[u8],salt:&[u8],params:Argon2idParams,out:&mut[u8])->bool
+    req:[Disjoint(password,password.len(),out,out.len()),Disjoint(salt,salt.len(),out,out.len())]
+{
+    if salt.len()<16||out.len()<16||out.len()>64{return false;}
+    hue_crypto_argon2id@(password,salt,params.memory_kib,params.passes,params.lanes,out)!=0
+}

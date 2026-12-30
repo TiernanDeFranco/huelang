@@ -10,10 +10,10 @@ fn main() -> i32 {
     if ivec2.x != -1 || ivec2.y != 2147483647 { return 2; }
     let uvec2 = UVec2 { x: 4294967295, y: 2147483648 };
     if uvec2.x != 4294967295 || uvec2.y != 2147483648 { return 2; }
-    #assert size_of::<IVec2>() == 8;
-    #assert size_of::<UVec2>() == 8;
-    #assert size_of::<Vec2>() == 8;
-    #assert size_of::<Mat2>() == 16;
+    #[assert(size_of::<IVec2>() == 8)];
+    #[assert(size_of::<UVec2>() == 8)];
+    #[assert(size_of::<Vec2>() == 8)];
+    #[assert(size_of::<Mat2>() == 16)];
     let a2 = Mat2 {
         r0: Vec2 { x: 1.0, y: 2.0 },
         r1: Vec2 { x: 3.0, y: 4.0 },
@@ -38,10 +38,10 @@ fn main() -> i32 {
     if ivec3.x != -1 || ivec3.y != 2147483647 || ivec3.z != -2147483648 { return 3; }
     let uvec3 = UVec3 { x: 4294967295, y: 2147483648, z: 0 };
     if uvec3.x != 4294967295 || uvec3.y != 2147483648 || uvec3.z != 0 { return 3; }
-    #assert size_of::<IVec3>() == 12;
-    #assert size_of::<UVec3>() == 12;
-    #assert size_of::<Vec3>() == 12;
-    #assert size_of::<Mat3>() == 36;
+    #[assert(size_of::<IVec3>() == 12)];
+    #[assert(size_of::<UVec3>() == 12)];
+    #[assert(size_of::<Vec3>() == 12)];
+    #[assert(size_of::<Mat3>() == 36)];
     let a3 = Mat3 {
         r0: Vec3 { x: 1.0, y: 2.0, z: 3.0 },
         r1: Vec3 { x: 4.0, y: 5.0, z: 6.0 },
@@ -69,10 +69,10 @@ fn main() -> i32 {
     if ivec4.x != -1 || ivec4.y != 2147483647 || ivec4.z != -2147483648 || ivec4.w != 0 { return 4; }
     let uvec4 = UVec4 { x: 4294967295, y: 2147483648, z: 0, w: 1 };
     if uvec4.x != 4294967295 || uvec4.y != 2147483648 || uvec4.z != 0 || uvec4.w != 1 { return 4; }
-    #assert size_of::<IVec4>() == 16;
-    #assert size_of::<UVec4>() == 16;
-    #assert size_of::<Vec4>() == 16;
-    #assert size_of::<Mat4>() == 64;
+    #[assert(size_of::<IVec4>() == 16)];
+    #[assert(size_of::<UVec4>() == 16)];
+    #[assert(size_of::<Vec4>() == 16)];
+    #[assert(size_of::<Mat4>() == 64)];
     let a4 = Mat4 {
         r0: Vec4 { x: 1.0, y: 2.0, z: 3.0, w: 4.0 },
         r1: Vec4 { x: 5.0, y: 6.0, z: 7.0, w: 8.0 },

@@ -230,10 +230,10 @@ fn data_equality_uses_live_payloads_and_nominal_tags() {
             let value: Event::Pair = Event::Pair(7, true);
             let same: Event = Event::Pair(7, true);
             let different = Event::Pair(7, false);
-            #assert value == same;
-            #assert value != different;
-            #assert value != Event::Code(7);
-            #assert value != Event::Quit;
+            #[assert(value == same)];
+            #[assert(value != different)];
+            #[assert(value != Event::Code(7))];
+            #[assert(value != Event::Quit)];
             if value == same && value != different { 0 } else { 1 }
         }
     ",

@@ -1,0 +1,134 @@
+//! Dense, allocation-free fixed-capacity vector. The capacity is a compile-
+//! time value; initialized backing storage contains no per-item occupancy tag.
+//! Supply existing initialized data or an explicit fill value.
+use std::clone::copy_within;
+
+#[invariant(len <= N)]
+pub struct FixedVec<T; N> {
+    data: [T; N],
+    len: usize,
+}
+
+/// Use an existing array without a separate allocation or occupancy bitmap.
+pub fn from_array<T: Copy; N>(data: [T; N], len: usize) -> FixedVec<T; N>
+    req: [len <= N]
+    ens: [result.len == len]
+{
+    FixedVec { data: data, len: len }
+}
+
+/// Begin empty with explicitly initialized backing storage.
+pub fn empty<T: Copy; N>(fill: T) -> FixedVec<T; N>
+    ens: [result.len == 0]
+{
+    FixedVec { data: [fill; N], len: 0 }
+}
+
+impl<T; N> FixedVec<T; N> {
+    /// Direct type-and-capacity-qualified inline constructor.
+    pub fn new(fill:T)->Self ens:[result.len==0] {
+        FixedVec{data:[fill;N],len:0}
+    }
+    pub fn capacity(&self) -> usize { N }
+    pub fn len(&self) -> usize ens:[result == (*self).len] { (*self).len }
+    /// A read-only view of only the initialized elements, without copying.
+    pub fn as_slice(&self) -> &[T] ens:[result.len()==self.len] { self.data[0..self.len] }
+    /// Writable view of the initialized prefix; no allocation or copying.
+    pub fn as_mut_slice(&mut self) -> &mut [T] ens:[result.len()==self.len] { self.data[0..self.len] }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn is_full(&self) -> bool { self.len == N }
+
+    /// Return false, with no change, when the vector is full.
+    pub fn try_push(&mut self, value: T) -> bool
+    {
+        if self.len >= N { return false; }
+        self.data[self.len] = value;
+        self.len += 1;
+        true
+    }
+
+    /// Push with a statically established free slot (no dynamic capacity test).
+    pub fn push(&mut self, value: T)
+        req: [self.len < N]
+        ens: [self.len == old(self.len) + 1]
+    {
+        self.data[self.len] = value;
+        self.len += 1;
+    }
+
+    /// A proven index requires no dynamic bounds test.
+    pub fn at(&self, index: usize) -> T
+        req: [index < (*self).len]
+    {
+        self.data[index]
+    }
+
+    /// Return None for an index beyond the live prefix.
+    pub fn get(&self, index: usize) -> Option<T> {
+        if index >= self.len { return None; }
+        self.data[index]
+    }
+
+    /// Replace an existing element, returning its former value.
+    pub fn replace(&mut self, index: usize, value: T) -> Option<T> {
+        if index >= self.len { return None; }
+        let previous = self.data[index];
+        self.data[index] = value;
+        previous
+    }
+
+    /// Remove the last element in constant time.
+    pub fn pop(&mut self) -> Option<T>
+    {
+        if self.len == 0 { return None; }
+        let last = self.len - 1;
+        let value = self.data[last];
+        self.len = last;
+        value
+    }
+
+    /// Remove a live index in constant time by moving the last item into it.
+    pub fn swap_remove(&mut self, index: usize) -> Option<T> {
+        if index >= self.len { return None; }
+        let value = self.data[index];
+        let last = self.len - 1;
+        self.data[index] = self.data[last];
+        self.len = last;
+        value
+    }
+
+    /// Insert at a live index or at the end, shifting the suffix right.
+    /// Refuse a full vector or an invalid index without changing contents.
+    pub fn try_insert(&mut self,index:usize,value:T)->bool {
+        let len=self.len;
+        if len>=N || index>len{return false;}
+        if index<len {
+            if !copy_within(self.data[0..N],index,index+1,len-index){return false;}
+        }
+        self.data[index]=value;
+        self.len=len+1;
+        true
+    }
+
+    /// Remove a live index while preserving the remaining element order.
+    pub fn remove(&mut self,index:usize)->Option<T>{
+        let len=self.len;
+        if index>=len{return None;}
+        let previous=self.data[index];
+        let after=index+1;
+        if after<len {
+            if !copy_within(self.data[0..N],after,index,len-after){return None;}
+        }
+        self.len=len-1;
+        previous
+    }
+
+    /// Shrinking never moves data. Refuse attempts to increase length.
+    pub fn truncate(&mut self, len: usize) -> bool {
+        if len > self.len { return false; }
+        self.len = len;
+        true
+    }
+
+    pub fn clear(&mut self) { self.len = 0; }
+}

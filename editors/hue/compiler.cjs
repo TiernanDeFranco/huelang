@@ -29,6 +29,7 @@ function highlight(compiler, source, signal) {
 // immediately after # is a directive, not the ordinary keyword spelling.
 function presentationKind(source, { start, kind }) {
   if (kind === 'macro') return 'hueMacro';
+  if (kind === 'directive') return 'hueDirective';
   if (kind !== 'keyword') return kind;
   let before = start - 1;
   while (before >= 0 && /\s/.test(source[before])) before--;

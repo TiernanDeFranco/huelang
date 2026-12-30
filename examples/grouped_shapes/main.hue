@@ -5,7 +5,7 @@ trait Shape {
 
 struct Circle { number: u32 }
 
-#align[16]
+#[align(16)]
 struct Rectangle { number: u32 }
 
 struct SceneBatch {

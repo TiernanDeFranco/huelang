@@ -1,0 +1,20 @@
+// HOST-ONLY test representation. Not an SDK type or ABI declaration.
+use protocol::Platform;
+use protocol::Actions;
+pub struct TargetPlatform { pub token: i32 }
+pub struct Ps5Surface { handle: u64 }
+pub struct RawController { pub face_down: bool, pub stick_x: i16, pub touch_active: bool }
+pub fn gamepad(window: Ps5Surface) -> RawController {
+    let axis: i16 = if window.handle == 65 { 127 } else { 0 };
+    RawController { face_down: true, stick_x: axis, touch_active: true }
+}
+pub type Window = Platform<TargetPlatform>::Window;
+impl Platform for TargetPlatform {
+    type Window = Ps5Surface;
+    fn create(self) -> Ps5Surface { Ps5Surface { handle: 65 } }
+    fn poll_actions(self, window: Ps5Surface) -> Actions {
+        let input = gamepad(window);
+        let movement = if input.stick_x > 80 { 1 } else { 0 };
+        Actions { jump: input.face_down, move_x: movement }
+    }
+}

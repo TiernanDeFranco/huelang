@@ -1,0 +1,22 @@
+use std::os::{monotonic_nanos, unix_millis, sleep_millis};
+
+fn main() -> i32 {
+    let wall = unix_millis();
+    if wall == None || wall.inner() == 0 { return 4; }
+    if !sleep_millis(0) || sleep_millis(4294967295) { return 5; }
+    let before = monotonic_nanos();
+    if before == None || !sleep_millis(2) { return 6; }
+    let after = monotonic_nanos();
+    if after == None || after.inner() < before.inner() { return 7; }
+    let first = monotonic_nanos();
+    if first == None { return 1; }
+    let mut previous = first.inner();
+    for _ in 0..64 {
+        let now = monotonic_nanos();
+        if now == None { return 2; }
+        let value = now.inner();
+        if value < previous { return 3; }
+        previous = value;
+    }
+    0
+}

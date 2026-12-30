@@ -1,0 +1,163 @@
+use C "driver.c";
+fn map_i8(values:&mut[i8],gain:i8){for i in 0..values.len(){values[i]=(values[i]/4)+(values[i]%4)+(gain%4);}}
+#[abi(C)]
+struct Buf8_1{a:[i8;1]}
+trusted ffi export fn run_i8_1(p:^mut Buf8_1,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=1]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_3{a:[i8;3]}
+trusted ffi export fn run_i8_3(p:^mut Buf8_3,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=3]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_4{a:[i8;4]}
+trusted ffi export fn run_i8_4(p:^mut Buf8_4,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=4]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_5{a:[i8;5]}
+trusted ffi export fn run_i8_5(p:^mut Buf8_5,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=5]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_15{a:[i8;15]}
+trusted ffi export fn run_i8_15(p:^mut Buf8_15,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=15]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_16{a:[i8;16]}
+trusted ffi export fn run_i8_16(p:^mut Buf8_16,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=16]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_17{a:[i8;17]}
+trusted ffi export fn run_i8_17(p:^mut Buf8_17,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=17]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_31{a:[i8;31]}
+trusted ffi export fn run_i8_31(p:^mut Buf8_31,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=31]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_32{a:[i8;32]}
+trusted ffi export fn run_i8_32(p:^mut Buf8_32,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=32]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_33{a:[i8;33]}
+trusted ffi export fn run_i8_33(p:^mut Buf8_33,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=33]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_63{a:[i8;63]}
+trusted ffi export fn run_i8_63(p:^mut Buf8_63,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=63]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_64{a:[i8;64]}
+trusted ffi export fn run_i8_64(p:^mut Buf8_64,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=64]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf8_65{a:[i8;65]}
+trusted ffi export fn run_i8_65(p:^mut Buf8_65,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=65]{let f=p.as_mut();map_i8((*f).a[0..count],gain);}
+fn map_i16(values:&mut[i16],gain:i8){for i in 0..values.len(){values[i]=(values[i]/4)+(values[i]%4)+(i16(gain)%4);}}
+#[abi(C)]
+struct Buf16_1{a:[i16;1]}
+trusted ffi export fn run_i16_1(p:^mut Buf16_1,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=1]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_3{a:[i16;3]}
+trusted ffi export fn run_i16_3(p:^mut Buf16_3,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=3]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_4{a:[i16;4]}
+trusted ffi export fn run_i16_4(p:^mut Buf16_4,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=4]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_5{a:[i16;5]}
+trusted ffi export fn run_i16_5(p:^mut Buf16_5,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=5]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_15{a:[i16;15]}
+trusted ffi export fn run_i16_15(p:^mut Buf16_15,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=15]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_16{a:[i16;16]}
+trusted ffi export fn run_i16_16(p:^mut Buf16_16,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=16]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_17{a:[i16;17]}
+trusted ffi export fn run_i16_17(p:^mut Buf16_17,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=17]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_31{a:[i16;31]}
+trusted ffi export fn run_i16_31(p:^mut Buf16_31,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=31]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_32{a:[i16;32]}
+trusted ffi export fn run_i16_32(p:^mut Buf16_32,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=32]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_33{a:[i16;33]}
+trusted ffi export fn run_i16_33(p:^mut Buf16_33,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=33]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_63{a:[i16;63]}
+trusted ffi export fn run_i16_63(p:^mut Buf16_63,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=63]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_64{a:[i16;64]}
+trusted ffi export fn run_i16_64(p:^mut Buf16_64,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=64]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf16_65{a:[i16;65]}
+trusted ffi export fn run_i16_65(p:^mut Buf16_65,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=65]{let f=p.as_mut();map_i16((*f).a[0..count],gain);}
+fn map_i32(values:&mut[i32],gain:i8){for i in 0..values.len(){values[i]=(values[i]/4)+(values[i]%4)+(i32(gain)%4);}}
+#[abi(C)]
+struct Buf32_1{a:[i32;1]}
+trusted ffi export fn run_i32_1(p:^mut Buf32_1,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=1]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_3{a:[i32;3]}
+trusted ffi export fn run_i32_3(p:^mut Buf32_3,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=3]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_4{a:[i32;4]}
+trusted ffi export fn run_i32_4(p:^mut Buf32_4,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=4]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_5{a:[i32;5]}
+trusted ffi export fn run_i32_5(p:^mut Buf32_5,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=5]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_15{a:[i32;15]}
+trusted ffi export fn run_i32_15(p:^mut Buf32_15,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=15]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_16{a:[i32;16]}
+trusted ffi export fn run_i32_16(p:^mut Buf32_16,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=16]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_17{a:[i32;17]}
+trusted ffi export fn run_i32_17(p:^mut Buf32_17,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=17]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_31{a:[i32;31]}
+trusted ffi export fn run_i32_31(p:^mut Buf32_31,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=31]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_32{a:[i32;32]}
+trusted ffi export fn run_i32_32(p:^mut Buf32_32,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=32]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_33{a:[i32;33]}
+trusted ffi export fn run_i32_33(p:^mut Buf32_33,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=33]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_63{a:[i32;63]}
+trusted ffi export fn run_i32_63(p:^mut Buf32_63,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=63]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_64{a:[i32;64]}
+trusted ffi export fn run_i32_64(p:^mut Buf32_64,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=64]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf32_65{a:[i32;65]}
+trusted ffi export fn run_i32_65(p:^mut Buf32_65,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=65]{let f=p.as_mut();map_i32((*f).a[0..count],gain);}
+fn map_i64(values:&mut[i64],gain:i8){for i in 0..values.len(){values[i]=(values[i]/4)+(values[i]%4)+(i64(gain)%4);}}
+#[abi(C)]
+struct Buf64_1{a:[i64;1]}
+trusted ffi export fn run_i64_1(p:^mut Buf64_1,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=1]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_3{a:[i64;3]}
+trusted ffi export fn run_i64_3(p:^mut Buf64_3,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=3]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_4{a:[i64;4]}
+trusted ffi export fn run_i64_4(p:^mut Buf64_4,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=4]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_5{a:[i64;5]}
+trusted ffi export fn run_i64_5(p:^mut Buf64_5,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=5]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_15{a:[i64;15]}
+trusted ffi export fn run_i64_15(p:^mut Buf64_15,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=15]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_16{a:[i64;16]}
+trusted ffi export fn run_i64_16(p:^mut Buf64_16,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=16]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_17{a:[i64;17]}
+trusted ffi export fn run_i64_17(p:^mut Buf64_17,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=17]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_31{a:[i64;31]}
+trusted ffi export fn run_i64_31(p:^mut Buf64_31,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=31]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_32{a:[i64;32]}
+trusted ffi export fn run_i64_32(p:^mut Buf64_32,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=32]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_33{a:[i64;33]}
+trusted ffi export fn run_i64_33(p:^mut Buf64_33,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=33]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_63{a:[i64;63]}
+trusted ffi export fn run_i64_63(p:^mut Buf64_63,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=63]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_64{a:[i64;64]}
+trusted ffi export fn run_i64_64(p:^mut Buf64_64,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=64]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+#[abi(C)]
+struct Buf64_65{a:[i64;65]}
+trusted ffi export fn run_i64_65(p:^mut Buf64_65,count:usize,gain:i8) req:[Writable(p,1),Initialized(p,1),count<=65]{let f=p.as_mut();map_i64((*f).a[0..count],gain);}
+trusted ffi fn exercise()->i32 effects:[];
+fn main()->i32{exercise()}

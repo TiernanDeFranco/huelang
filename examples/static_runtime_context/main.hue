@@ -1,0 +1,17 @@
+
+use api::*;
+struct ScriptObject { unused: u8 }
+#Lifecycle[{
+    fn on_init(ctx: &mut ScriptContext) {
+        let value = runtime_read(&(*ctx).run);
+        #visit[ctx, (c) => { (*c).id = value; }];
+    }
+}]
+fn main() -> i32 {
+    let mock = MockAPI { value: 0 };
+    let m = runtime_read(&mock);
+    let script = ScriptObject { unused: 0 };
+    let mut context: ScriptContext = Context { run: EngineAPI { value: 42 }, id: 0 };
+    script.on_init(&mut context);
+    if context.id == 42 && m == 7 { 0 } else { 1 }
+}

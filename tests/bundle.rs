@@ -96,7 +96,7 @@ fn bundle_rejects_conflicting_build_choices_before_installation() {
 #[test]
 fn bundle_checks_the_ape_abi_and_native_boundaries_before_linking() {
     for (declaration, expected) in [
-        ("#c_abi[win64]", "sysv64"),
+        ("#[c_abi(win64)]", "sysv64"),
         ("ffi fn rand() -> i32;", "ffi"),
     ] {
         let p = Project::new(&format!("{declaration}\nfn main() -> i32 {{ 0 }}"));
@@ -154,7 +154,7 @@ mod hosts {
     fn dependency_filter_is_strict_and_precedes_filesystem_resolution() {
         let (here, other) = host_pair();
         let p = Project::new(&format!(
-            "#target[{other}]\nuse missing::lib::value;\n#target[{other}]\nfn main() -> i32 {{ missing::lib::value() }}\n#target[{here}]\nfn main() -> i32 {{ 0 }}"
+            "#[target({other})]\nuse missing::lib::value;\n#[target({other})]\nfn main() -> i32 {{ missing::lib::value() }}\n#[target({here})]\nfn main() -> i32 {{ 0 }}"
         ));
         let manifest = |field: &str| {
             fs::write(
@@ -173,12 +173,15 @@ mod hosts {
                 && message.contains("absent"),
             "{message}"
         );
+        manifest("target = [\"macos\"]");
+        let checked = invoke(&p, &["check"]);
+        assert!(checked.status.success(), "{}", diagnostic(&checked));
         for bad in [
             "target = []",
             "target = \"linux\"",
             "targets = [\"linux\"]",
             "target = [\"Windows\"]",
-            "target = [\"macos\"]",
+            "target = [\"freebsd\"]",
             "target = [\"linux\", \"linux\"]",
         ] {
             manifest(bad);
@@ -195,7 +198,7 @@ mod hosts {
     fn projections_cannot_see_each_others_dependencies_or_reuse_their_proofs() {
         let (here, other) = host_pair();
         let p = Project::new(&format!(
-            "#target[{here}]\nuse platform::lib::value;\nfn main() -> i32 {{ value() }}"
+            "#[target({here})]\nuse platform::lib::value;\nfn main() -> i32 {{ value() }}"
         ));
         let child = p.0.join("platform");
         fs::create_dir(&child).unwrap();
@@ -207,7 +210,7 @@ mod hosts {
             message.contains(&here.to_lowercase()) && message.contains("platform::lib::value"),
             "{message}"
         );
-        fs::write(p.0.join("main.hue"), format!("#target[{other}]\nuse platform::lib::value;\n#target[{here}]\nfn value() -> i32 {{ 0 }}\nfn main() -> i32 {{ value() }}")).unwrap();
+        fs::write(p.0.join("main.hue"), format!("#[target({other})]\nuse platform::lib::value;\n#[target({here})]\nfn value() -> i32 {{ 0 }}\nfn main() -> i32 {{ value() }}")).unwrap();
         assert!(invoke(&p, &["lock"]).status.success());
         let lock = fs::read(p.0.join("hue.lock")).unwrap();
         let message = p.rejection(&["--locked"]);
@@ -245,33 +248,33 @@ mod hosts {
     fn grouped_selectors_share_scope_and_nested_selectors_intersect() {
         let p = Project::new(
             r#"
-            #target[Windows: {
-                #target[Linux] use absent::lib::missing;
+            #[target(Windows)] {
+                #[target(Linux)] use absent::lib::missing;
                 fn answer() -> i32 { 1 }
                 struct Host { n: i32 }
-            }]
-            #target[Linux: {
-                #target[Windows: { fn bad() -> i32 { absent::lib::missing() } }]
+            }
+            #[target(Linux)] {
+                #[target(Windows)] { fn bad() -> i32 { absent::lib::missing() } }
                 fn answer() -> i32 { 2 }
                 struct Host { n: i32 }
-            }]
+            }
             trait Open {
-                #target[Windows: { fn open(&self) -> i32; fn extra(&self) -> i32; }]
-                #target[Linux] fn open(&self) -> i32;
+                #[target(Windows)] { fn open(&self) -> i32; fn extra(&self) -> i32; }
+                #[target(Linux)] fn open(&self) -> i32;
             }
             impl Open for Host {
-                #target[Windows: {
+                #[target(Windows)] {
                     fn open(&self) -> i32 { self.n }
                     fn extra(&self) -> i32 { answer() }
-                }]
-                #target[Linux] fn open(&self) -> i32 { self.n }
+                }
+                #[target(Linux)] fn open(&self) -> i32 { self.n }
             }
             impl Host {
-                #target[Windows: {
+                #[target(Windows)] {
                     fn platform(&self) -> i32 { self.open() }
-                    #target[Linux] fn bad(&self) -> i32 { missing::lib::value() }
-                }]
-                #target[Linux] fn platform(&self) -> i32 { self.open() }
+                    #[target(Linux)] fn bad(&self) -> i32 { missing::lib::value() }
+                }
+                #[target(Linux)] fn platform(&self) -> i32 { self.open() }
                 fn shared(&self) -> i32 { self.platform() }
             }
             fn main() -> i32 { let host = Host { n: answer() }; host.shared() }
@@ -292,13 +295,13 @@ mod hosts {
         for (source, cause) in [
             (
                 format!(
-                    "struct Host {{ n:i32 }}\nimpl Host {{\n#target[{other}: {{\nfn open(&self) -> i32 {{ 1 }}\nfn open(&self) -> i32 {{ 2 }}\n}}]\n}}\nfn main() {{}}"
+                    "struct Host {{ n:i32 }}\nimpl Host {{\n#[target({other}: {{\nfn open(&self) -> i32 {{ 1 }}\nfn open(&self) -> i32 {{ 2 }}\n}})]\n}}\nfn main() {{}}"
                 ),
                 "overlapping inherent method 'open'",
             ),
             (
                 format!(
-                    "struct Host {{ n:i32 }}\ntrait Open {{ fn open(&self) -> i32; }}\nimpl Open for Host {{\n#target[{here}] fn open(&self) -> i32 {{ self.n }}\n}}\nfn main() {{}}"
+                    "struct Host {{ n:i32 }}\ntrait Open {{ fn open(&self) -> i32; }}\nimpl Open for Host {{\n#[target({here})] fn open(&self) -> i32 {{ self.n }}\n}}\nfn main() {{}}"
                 ),
                 "missing required method 'open'",
             ),
@@ -327,21 +330,21 @@ mod hosts {
         let p = Project::new(
             r#"
             ffi {
-                #target[Windows: { fn sample() -> i32; fn windows_extra() -> i32; }]
-                #target[Linux] fn sample() -> i32;
+                #[target(Windows)] { fn sample() -> i32; fn windows_extra() -> i32; }
+                #[target(Linux)] fn sample() -> i32;
             }
             enum Event { Quit }
             impl Event::Quit {
-                #target[Windows] fn code(&self) -> i32 { 1 }
-                #target[Linux: { fn code(&self) -> i32 { 2 } }]
+                #[target(Windows)] fn code(&self) -> i32 { 1 }
+                #[target(Linux)] { fn code(&self) -> i32 { 2 } }
             }
             fn main() -> i32 { let quit: Event::Quit = Event::Quit; quit.code() }
         "#,
         );
         let checked = invoke(&p, &["check", "--clean"]);
         assert!(checked.status.success(), "{}", diagnostic(&checked));
-        for directive in ["[#target: { freestanding }]", "#target[freestanding]"] {
-            fs::write(p.0.join("main.hue"), format!("#target[Windows] fn no() {{ missing::lib::value(); }}\n#target[Linux] fn no() {{ missing::lib::value(); }}\n{directive}\nfn main() {{}}")).unwrap();
+        for directive in ["#[target(freestanding)]", "#[target(freestanding)]"] {
+            fs::write(p.0.join("main.hue"), format!("#[target(Windows)] fn no() {{ missing::lib::value(); }}\n#[target(Linux)] fn no() {{ missing::lib::value(); }}\n{directive}\nfn main() {{}}")).unwrap();
             let checked = invoke(&p, &["check", "--repeat", "2"]);
             assert!(checked.status.success(), "{}", diagnostic(&checked));
         }
@@ -350,24 +353,24 @@ mod hosts {
     #[test]
     fn target_blocks_reject_invalid_contents_even_when_inactive() {
         for (source, reason) in [
-            ("#target[Mac: { fn main() {} }]", "Windows or Linux"),
+            ("#[target(Mac)] { fn main() {} }", "Windows, Linux, or MacOS"),
             (
-                "#target[Windows: { #target[freestanding] }] fn main() {}",
-                "outside OS selectors",
+                "#[target(Windows)] { #[target(freestanding)] } fn main() {}",
+                "outside target and feature selectors",
             ),
             (
-                "#target[Linux: { let x = 1; }] fn main() {}",
+                "#[target(Linux)] { let x = 1; } fn main() {}",
                 "Expected a function",
             ),
             (
-                "fn main() { #target[Windows: { let x = 1; }] }",
+                "fn main() { #[target(Windows)] { let x = 1; } }",
                 "not executable statements",
             ),
             (
-                "#target[Windows] #target[Linux] fn main() {}",
-                "one OS selector",
+                "#[target(Windows)] #[target(Linux)] fn main() {}",
+                "one selector per declaration",
             ),
-            ("#target[Linux: {}] fn main() {}", "Expected a declaration"),
+            ("#[target(Linux)] {} fn main() {}", "Expected a declaration"),
         ] {
             let p = Project::new(source);
             let output = invoke(&p, &["check"]);
@@ -448,16 +451,16 @@ fn bundle_compiles_shared_and_host_gated_c_sources() {
         r#"
 use C "shared.c";
 trusted ffi fn shared() -> i32 effects: [];
-#target[Windows: {
+#[target(Windows)] {
     use C "win.c";
     trusted ffi fn win() -> i32 effects: [];
     fn host() -> i32 { win() }
-}]
-#target[Linux: {
+}
+#[target(Linux)] {
     use C "linux.c";
     trusted ffi fn linux_value() -> i32 effects: [];
     fn host() -> i32 { linux_value() }
-}]
+}
 fn main() -> i32 {
     if shared() != 42 || host() != 17 { return 7; }
     0

@@ -1,0 +1,14 @@
+use std::string::inline::InlineString;
+struct Label { name: InlineString<7>, selected: bool }
+fn main()->i32{
+ let text=InlineString<7>::from("é\0😀");
+ if text==None{return 1;}
+ let mut label=Label{name:text.inner(),selected:false};
+ let bytes=label.name.as_bytes();
+ label.selected=true;
+ if bytes.len()!=7||bytes[0]!=195||bytes[2]!=0||bytes[6]!=128{return 2;}
+ if InlineString<6>::from("é\0😀")!=None{return 3;}
+ let blank=InlineString<1>::from("");if blank==None{return 4;}
+ let b=blank.inner();let view=b.as_bytes();if view.len()!=0{return 5;}
+ 0
+}

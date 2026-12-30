@@ -1,5 +1,17 @@
-// Placeholder declaration. Map layout and allocation are not lowered.
-pub struct Map<K, V> {}
+//! Generic collections. Public names describe ownership/capacity, not element types.
+//! Prefer built-in `[T; N]`, `[T]`, `@[T]` and borrowed slices for sequences.
+//! FixedVec/InlineVec remain compatibility types for embedded bounded storage.
+//! Use `data_stack(N)` when an ordinary local growable array needs a hard limit.
+pub use self::fixed_vec::FixedVec;
+pub use self::fixed_map::FixedMap;
+pub use self::fixed_set::FixedSet;
+pub use self::inline_vec::InlineVec;
+pub use self::key::MapKey;
+
+pub use self::map::Map;
+pub use self::map::MapChange;
+pub use self::map::MapRemoved;
+pub use self::set::{Set,SetChange,SetRemoved};
 
 /// Growable hash table with owned UTF-8 keys. Values can be compact scalars
 /// or unit enums, @String, or a boxed self-contained Copy value. Construct
@@ -17,6 +29,13 @@ pub struct Map<K, V> {}
 /// Check insertion directly in a branch to keep views on the failure path.
 pub struct HashMap<V> {}
 
+/// Growable set of owned UTF-8 keys. `HashSet::new()` starts empty.
+/// `try_insert@(key)` returns success (including an existing key); failure
+/// leaves the set unchanged. `contains`, `remove`, and `len` never allocate.
+/// The set uses the same verified hash-table storage without exposing mapped values.
+pub struct HashSet {}
+
+
 
 
 /// Inline, allocation-free storage for N optional values.
@@ -26,20 +45,21 @@ pub struct HashMap<V> {}
 /// try_insert. Use get to copy a value or take to remove it.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::collections::SlotMap;
 ///
 /// fn example() {
 ///     let mut objects: SlotMap<i32; 256> = SlotMap::new();
-///     #assert[objects.capacity() == 256];
+///     #[assert(objects.capacity() == 256)];
 ///     let key = objects.try_insert(42).inner();
-///     #assert[objects.get(key).inner() == 42];
+///     #[assert(objects.get(key).inner() == 42)];
 ///     objects.take(key);
 ///     objects.try_insert(17);
-///     #assert[objects.get(key) == None];
+///     #[assert(objects.get(key) == None)];
 /// }
 /// ```
 pub struct SlotMap<T; N> {}
 
 /// Copyable key issued by SlotMap. A key never grants pointer access.
 pub struct SlotKey {}
+

@@ -122,7 +122,7 @@ pub contract CountCap(n: i32)
     req: [ValidCount(n)]
     ens: [n <= MaxCount()]
 {
-    #assert n <= MaxCount();
+    #[assert(n <= MaxCount())];
 }
 "#,
     )
@@ -185,7 +185,7 @@ fn std_negative_docs_explain_distinct_failures_and_check_the_repairs() {
     let comparison = find("HUE-M009", "VIOLATION");
     assert_eq!(
         comparison["location"]["source_line"],
-        "    #assert_eq[42, 41];"
+        "    #[assert_eq(42, 41)];"
     );
     let unknown = find("HUE-M001", "UNPROVEN");
     assert_eq!(unknown["location"]["source_line"], "    items[i]");
@@ -249,8 +249,8 @@ fn std_negative_docs_explain_distinct_failures_and_check_the_repairs() {
 #[test]
 fn expected_failure_requires_the_right_reason_and_location() {
     let path = std::env::temp_dir().join(format!("hue-negative-docs-{}.hue", std::process::id()));
-    let symbolic = "fn ex(n: usize) {\n    [#assert: { for i in 0..n { i < 4 } }]\n}";
-    let definite = "fn ex() {\n    [#assert: { 1 == 2 }]\n}";
+    let symbolic = "fn ex(n: usize) {\n    #[assert(for i in 0..n { i < 4 })]\n}";
+    let definite = "fn ex() {\n    #[assert(1 == 2)]\n}";
     for (fence, body, passes) in [
         (
             "hue,fail,HUE-M092,UNPROVEN,2,UNSUPPORTED_ANALYSIS",
@@ -266,7 +266,7 @@ fn expected_failure_requires_the_right_reason_and_location() {
         ("hue,fail,HUE-M009,VIOLATION,2", "fn ex() {}", false),
         (
             "hue,fail,HUE-M009,VIOLATION,2",
-            "fn ex() {\n    [#assert: { 1 == 2 }]\n}\nfn twice() { [#assert: { false }] }",
+            "fn ex() {\n    #[assert(1 == 2)]\n}\nfn twice() { #[assert(false)] }",
             false,
         ),
     ] {
@@ -319,7 +319,7 @@ pub fn ordinary() {}
 /// Demonstrates a rejected example.
 /// ```hue,check
 /// fn example() {
-///     [#assert: { 1 == 2 }]
+///     #[assert(1 == 2)]
 /// }
 /// ```
 pub fn invalid_example() {}

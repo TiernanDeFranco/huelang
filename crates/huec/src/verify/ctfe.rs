@@ -2,6 +2,7 @@ use super::{Checked, Checker, Contents, HeapPolicy, State, Value, local_root, sc
 use crate::{
     diag::{Diagnostic, Related, Span},
     ir::{Expr, ExprKind as E, Function, InstrKind, Signature, Terminator, Type},
+    syntax::BinOp,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -11,6 +12,7 @@ use std::{
 const MAX_FUEL: usize = 10_000;
 const MAX_CALL_DEPTH: usize = 32;
 const MAX_FRAME_LOCALS: usize = 4_096;
+const MAX_CONCRETE_INSTANCES: usize = 256;
 
 #[derive(Default)]
 pub(crate) struct StageCache {
@@ -68,6 +70,8 @@ pub(crate) fn fold_staged(
                         | InstrKind::Eval(value)
                         | InstrKind::Assert(value)
                         | InstrKind::AssertProof(value)
+                        | InstrKind::Trust(value, _)
+                        | InstrKind::UncheckedRead(_, value, _)
                         | InstrKind::Destroy(value) => pass.fold(value),
                         InstrKind::Store { place, value, .. } => {
                             pass.fold(place);
@@ -112,8 +116,10 @@ impl Pass<'_> {
             | E::Len(value)
             | E::DataCapacity(value)
             | E::DataPop(value)
+        | E::DataClear(value)
             | E::Inner(value)
             | E::Slice(value)
+            | E::CopySlice(value)
             | E::StringFromBytes(value)
             | E::Borrow { place: value, .. } => self.fold(value),
             E::PackTraitRef { reference, .. } => self.fold(reference),
@@ -133,11 +139,14 @@ impl Pass<'_> {
                     self.fold(value);
                 }
             }
-            E::Binary(_, left, right)
+            E::FillArray(left,right)
+            | E::Binary(_, left, right)
             | E::ArithmeticFits(_, left, right)
             | E::IntBits(_, left, right)
             | E::Index(left, right)
             | E::Push(left, right)
+            | E::DataTruncate(left,right)
+            | E::DataRemove(left,right)
             | E::TryPush(left, right)
             | E::PushWithinCapacity(left, right)
             | E::DataPush {
@@ -173,6 +182,7 @@ impl Pass<'_> {
             | E::HeapArray(args)
             | E::DataArray(args)
             | E::Slots(_, args)
+            | E::Simd(_, args)
             | E::HashMap(_, args)
             | E::OwnedString(_, args)
             | E::MemoryPredicate(_, args) => {
@@ -239,6 +249,7 @@ impl Pass<'_> {
             signatures: self.signatures,
             verified_callees: &[],
             declared_interfaces: false,
+            track_statics: false,
             assume_allocation_success: false,
             heap: HeapPolicy::Hosted,
             allocator: crate::ir::AllocatorMode::Inherit,
@@ -246,10 +257,13 @@ impl Pass<'_> {
             declaration: expr.span,
             locals: &[],
             permission_frame: None,
+            write_limits: Vec::new(),
+            write_paths: None,
             report: Default::default(),
             emitted: BTreeSet::new(),
             established: BTreeSet::new(),
             reached_calls: BTreeSet::new(),
+            range_observer: None,
             proving_assertion: true,
             quantified_steps: 0,
             quantified_counterexample: None,
@@ -258,6 +272,7 @@ impl Pass<'_> {
                 fuel: MAX_FUEL,
                 depth: 0,
                 dependencies: BTreeSet::new(),
+                concrete_instances: HashMap::new(),
             }),
         };
         let result = checker.eval(&mut State::new(0), expr);
@@ -306,6 +321,7 @@ pub(super) struct Run<'a> {
     fuel: usize,
     depth: usize,
     dependencies: BTreeSet<usize>,
+    concrete_instances: HashMap<(usize, Vec<Type>), Arc<Function>>,
 }
 
 impl<'a> Checker<'a> {
@@ -353,15 +369,16 @@ impl<'a> Checker<'a> {
             return Err(());
         }
         if !staged_type(&expr.ty)
-            || matches!(&expr.kind, E::Call(_, _, _, types) if !types.is_empty())
+            || matches!(&expr.kind, E::Call(_, _, _, types) if types.iter().any(|ty| !staged_type(ty)))
+            || matches!(&expr.kind, E::Index(base, _) | E::Len(base) if !matches!(base.ty, Type::Inline(..)) || !staged_type(&base.ty) || local_value_root(base).is_none())
+            || matches!(&expr.kind, E::Field(base, _) if !matches!(base.ty, Type::Record(..)) || !staged_type(&base.ty) || (local_value_root(base).is_none() && !matches!(&base.ty, Type::Record(record) if record.enum_payloads.is_some())))
+            || matches!(&expr.kind,E::Simd(op,args) if !staged_scalar_float(*op,args))
             || matches!(
                 expr.kind,
                 E::Borrow { .. }
                     | E::Alloc(_)
                     | E::Deref(_)
-                    | E::Index(..)
                     | E::Subslice { .. }
-                    | E::Field(..)
                     | E::CallIndirect(..)
                     | E::PackTraitRef { .. }
                     | E::PackTraitOwner { .. }
@@ -371,12 +388,14 @@ impl<'a> Checker<'a> {
                     | E::TraitOwnerData(_)
                     | E::CallTrait { .. }
                     | E::Text(_)
-                    | E::Len(_)
                     | E::Push(..)
                     | E::TryPush(..)
                     | E::PushWithinCapacity(..)
                     | E::DataPush { .. }
                     | E::DataPop(_)
+                    | E::DataClear(_)
+                    | E::DataTruncate(..)
+                    | E::DataRemove(..)
                     | E::DataCapacity(_)
                     | E::Slots(..)
                     | E::HashMap(..)
@@ -387,6 +406,8 @@ impl<'a> Checker<'a> {
                     | E::RawInit { .. }
                     | E::MemoryPredicate(..)
                     | E::Slice(_)
+                    | E::FillArray(..)
+                    | E::CopySlice(_)
                     | E::StringFromBytes(_)
             )
         {
@@ -396,12 +417,12 @@ impl<'a> Checker<'a> {
                 expr.span,
             );
             error.required.push(
-                "Scalar or optional values with no pointer, heap, or external effects".into(),
+                "Bounded scalar, optional, fixed-array, or Copy record/enum values with no pointer, heap, or external effects".into(),
             );
             self.report.diagnostics.push(error);
             return Err(());
         }
-        if let E::Local(id) = expr.kind
+        if let Some(id) = local_value_root(expr).or_else(|| match &expr.kind { E::Len(base) => local_value_root(base), _ => None })
             && local_root(state, id).is_none()
         {
             let mut error = Diagnostic::error(
@@ -424,6 +445,7 @@ impl<'a> Checker<'a> {
         state: &mut State,
         id: usize,
         args: &[Expr],
+        types: &[Type],
         span: Span,
     ) -> Checked<Value> {
         let arguments = args
@@ -435,9 +457,41 @@ impl<'a> Checker<'a> {
             .as_mut()
             .expect("evaluation requires a stage context");
         run.dependencies.insert(id);
-        let function = run.functions[id].as_ref();
+        let original = Arc::clone(&run.functions[id]);
+        if run.depth == MAX_CALL_DEPTH || original.locals.len() > MAX_FRAME_LOCALS {
+            self.stage_error(
+                "HUE-C004",
+                "compile-time evaluation exceeded its call or frame limit",
+                span,
+            );
+            return Err(());
+        }
+        let function = if types.is_empty() && original.signature.type_params == 0 {
+            original
+        } else {
+            let key = (id, types.to_vec());
+            if let Some(function) = run.concrete_instances.get(&key) {
+                Arc::clone(function)
+            } else {
+                if run.concrete_instances.len() == MAX_CONCRETE_INSTANCES {
+                    self.stage_error(
+                        "HUE-C004",
+                        "compile-time evaluation exceeded its concrete generic instance limit",
+                        span,
+                    );
+                    return Err(());
+                }
+                let Some(function) = instantiate_staged(&original, types) else {
+                    self.stage_error("HUE-C001","compile-time generic call requires supported concrete scalar, optional, fixed-array, or Copy record/enum arguments",span);
+                    return Err(());
+                };
+                let function = Arc::new(function);
+                run.concrete_instances.insert(key, Arc::clone(&function));
+                function
+            }
+        };
         let start = self.report.diagnostics.len();
-        let result = self.execute_staged_function(function, arguments, span);
+        let result = self.execute_staged_function(&function, arguments, span);
         if result.is_err() {
             for diagnostic in &mut self.report.diagnostics[start..] {
                 if diagnostic.span != span
@@ -489,7 +543,7 @@ impl<'a> Checker<'a> {
             );
             error
                 .required
-                .push("A function or block with scalar or optional inputs and result".into());
+                .push("A function or block with bounded scalar, optional, fixed-array, or Copy record/enum inputs and result".into());
             error.related.push(Related {
                 span: function.signature.span,
                 message: "Declaration evaluated here".into(),
@@ -530,7 +584,7 @@ impl<'a> Checker<'a> {
                 let allowed = match &instruction.kind {
                     InstrKind::Live(id, _) => staged_type(&function.locals[*id].ty),
                     InstrKind::Store { place, .. } => {
-                        matches!(place.kind, E::Local(_)) && staged_type(&place.ty)
+                        local_value_root(place).is_some() && staged_type(&place.ty)
                     }
                     InstrKind::Destroy(_) => false,
                     _ => true,
@@ -538,13 +592,16 @@ impl<'a> Checker<'a> {
                 if !allowed {
                     self.stage_error(
                         "HUE-C001",
-                        "compile-time code can only change its local scalar or optional values",
+                        "compile-time code can only change its bounded local values",
                         instruction.span,
                     );
                     return Err(());
                 }
-                self.instruction(&mut state, instruction)?;
             }
+            // Use the same invariant-repair batch as runtime verification: adjacent
+            // direct stores may temporarily open a record, but no observer or CFG
+            // edge may see it until all invariant clauses have been restored.
+            self.instructions(&mut state, &block.instructions)?;
             match &block.end {
                 Terminator::Goto(next) => current = *next,
                 Terminator::Branch { condition, yes, no } => {
@@ -608,11 +665,159 @@ impl<'a> Checker<'a> {
     }
 }
 
+// Keep proof-bearing typed CFG intact. Native instantiation intentionally
+// skips proof operands; the compile-time interpreter must still check them.
+fn instantiate_staged(original: &Function, types: &[Type]) -> Option<Function> {
+    if original.signature.type_params != types.len() || types.iter().any(|t| !staged_type(t)) {
+        return None;
+    }
+    let mut f = original.clone();
+    f.signature = crate::generics::instantiate(&f.signature, types);
+    f.signature.type_params = 0;
+    let replace = |ty: &Type| crate::generics::substitute(ty, &|id| types.get(id).cloned());
+    for local in &mut f.locals {
+        local.ty = replace(&local.ty)?;
+    }
+    fn expr(e: &mut Expr, replace: &impl Fn(&Type) -> Option<Type>) -> Result<(), ()> {
+        e.ty = replace(&e.ty).ok_or(())?;
+        match &mut e.kind {
+            E::Call(_, _, _, types) => {
+                for t in types {
+                    *t = replace(t).ok_or(())?;
+                }
+            }
+            E::Old { element, .. } => {
+                if let Some(v) = element {
+                    expr(v, replace)?;
+                }
+            }
+            E::Quantified {
+                start,
+                end,
+                predicate,
+                ..
+            } => {
+                expr(start, replace)?;
+                expr(end, replace)?;
+                expr(predicate, replace)?;
+            }
+            E::Ghost {
+                bindings,
+                condition,
+            } => {
+                for (_, v) in bindings {
+                    expr(v, replace)?;
+                }
+                expr(condition, replace)?;
+            }
+            E::Comptime(v) => expr(v, replace)?,
+            E::ComptimeBlock(_) => return Err(()),
+            _ => {}
+        }
+        crate::ir::runtime_children_mut(e, |v| expr(v, replace))
+    }
+    for b in &mut f.blocks {
+        for i in &mut b.instructions {
+            match &mut i.kind {
+                InstrKind::Live(_, Some(v))
+                | InstrKind::Eval(v)
+                | InstrKind::Assert(v)
+                | InstrKind::AssertProof(v)
+                | InstrKind::Trust(v, _)
+                | InstrKind::UncheckedRead(_, v, _)
+                | InstrKind::Destroy(v) => expr(v, &replace).ok()?,
+                InstrKind::Store { place, value, .. } => {
+                    expr(place, &replace).ok()?;
+                    expr(value, &replace).ok()?;
+                }
+                InstrKind::ApplyContract {
+                    arguments,
+                    guarantees,
+                    ..
+                } => {
+                    for v in arguments.iter_mut().chain(guarantees) {
+                        expr(v, &replace).ok()?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match &mut b.end {
+            Terminator::Branch { condition, .. } | Terminator::Return(condition) => {
+                expr(condition, &replace).ok()?
+            }
+            _ => {}
+        }
+    }
+    Some(f)
+}
+
+// Stage only the scalar IEEE operations for which the evaluator has exact
+// semantics. SIMD vectors, pointer operations and unimplemented intrinsics
+// remain rejected, rather than using abstract unknown values in a computation.
+fn staged_scalar_float(op:crate::ir::SimdOp,args:&[Expr])->bool{
+    use crate::ir::SimdOp::*;
+    args.len()==1&&matches!(args[0].ty,Type::CFloat(32|64))&&matches!(op,
+        FloatAbs|FloatSqrt|FloatFract|FloatTrunc|FloatFloor|FloatCeil|FloatRound|FloatRoundTiesEven|
+        FloatIsNan|FloatIsFinite|FloatIsInfinite|FloatIsSignPositive|FloatIsSignNegative)
+}
+
+// No runtime float theorem proving: this is called only in the concrete staged
+// interpreter. Use the requested precision for every operation, avoiding an
+// f64 intermediate for f32. A computed NaN has target-dependent payload bits,
+// so reject it explicitly instead of silently selecting a representation.
+pub(super) fn float_binary(op:BinOp,width:u8,a:u64,b:u64)->Option<Value>{
+    macro_rules! evaluate {($x:expr,$y:expr)=>{{
+        let (x,y)=($x,$y);
+        match op{
+            BinOp::Eq=>Some(Value::Bool(Some(x==y))),BinOp::Ne=>Some(Value::Bool(Some(x!=y))),
+            BinOp::Lt=>Some(Value::Bool(Some(x<y))),BinOp::Le=>Some(Value::Bool(Some(x<=y))),
+            BinOp::Gt=>Some(Value::Bool(Some(x>y))),BinOp::Ge=>Some(Value::Bool(Some(x>=y))),
+            _=>{let n=match op{BinOp::Add=>x+y,BinOp::Sub=>x-y,BinOp::Mul=>x*y,BinOp::Div=>x/y,_=>return None};
+                (!n.is_nan()).then_some(Value::ForeignFloat(Some(n.to_bits() as u64)))}
+        }
+    }}}
+    match width{32=>evaluate!(f32::from_bits(a as u32),f32::from_bits(b as u32)),64=>evaluate!(f64::from_bits(a),f64::from_bits(b)),_=>None}
+}
+pub(super) fn float_sqrt_fract(width:u8,bits:u64,sqrt:bool)->Option<u64>{
+    match width{
+        32=>{let x=f32::from_bits(bits as u32);let y=if sqrt{x.sqrt()}else{x.fract()};(!y.is_nan()).then_some(y.to_bits() as u64)},
+        64=>{let x=f64::from_bits(bits);let y=if sqrt{x.sqrt()}else{x.fract()};(!y.is_nan()).then_some(y.to_bits())},
+        _=>None,
+    }
+}
+
+// Bound aggregate expansion including nested arrays, even zero-length shapes.
+const MAX_STAGED_VALUE_NODES: usize = 1024;
 fn staged_type(ty: &Type) -> bool {
-    match ty {
-        Type::Int(_) | Type::Bool | Type::Char | Type::Unit => true,
-        Type::Option(inner) => staged_type(inner),
-        _ => false,
+    fn size(ty: &Type, budget: usize) -> Option<usize> {
+        if budget == 0 { return None; }
+        match ty {
+            Type::Int(_) | Type::Bool | Type::Char | Type::Unit | Type::CFloat(32|64) => Some(1),
+            Type::Option(inner) => size(inner, budget - 1)?.checked_add(1),
+            Type::Inline(inner, n) => {
+                let element = size(inner, budget - 1)?;
+                let total = element.checked_mul(*n)?.checked_add(1)?;
+                (total <= budget).then_some(total)
+            }
+            Type::Record(record) if ty.is_copy() && record.prefix.is_none() && !record.scheduled_task => {
+                let mut total = 1;
+                for field in &record.fields {
+                    total += size(&field.ty, budget.checked_sub(total)?)?;
+                }
+                Some(total)
+            }
+            _ => None,
+        }
+    }
+    size(ty, MAX_STAGED_VALUE_NODES).is_some()
+}
+fn local_value_root(expr: &Expr) -> Option<usize> {
+    match &expr.kind {
+        E::Local(id) => Some(*id),
+        E::Index(base, _) if matches!(base.ty, Type::Inline(..)) && staged_type(&base.ty) => local_value_root(base),
+        E::Field(base, _) if matches!(base.ty, Type::Record(..)) && staged_type(&base.ty) => local_value_root(base),
+        _ => None,
     }
 }
 
@@ -657,10 +862,10 @@ mod tests {
         let fixture = Fixture::new();
         fixture.source(
             r#"
-            [#requires: { n >= 0 && n <= 1073741823 }]
+            #[requires(n >= 0 && n <= 1073741823)]
             fn double(n: i32) -> i32 { n * 2 }
 
-            [#requires: { n >= 0 && n <= 1073741823 }]
+            #[requires(n >= 0 && n <= 1073741823)]
             fn maybe(n: i32, present: bool) -> Option<i32> {
                 if present { return double(n); }
                 None
@@ -672,9 +877,9 @@ mod tests {
                     while amount < 12 { amount += 4; }
                     amount
                 };
-                let from_call = #maybe(16, true) ?? 0;
-                let absent = #maybe(16, false);
-                [#assert: { computed == 12 && from_call == 32 && absent == None }]
+                let from_call = #maybe[16, true] ?? 0;
+                let absent = #maybe[16, false];
+                #[assert(computed == 12 && from_call == 32 && absent == None)]
             }
             "#,
         );
@@ -694,8 +899,8 @@ mod tests {
                 fn value(self) -> i32 { self }
             }
             fn check() {
-                let tag = #Tag::i32::value(7);
-                [#assert: { tag == 7 }]
+                let tag = #Tag::i32::value[7];
+                #[assert(tag == 7)]
             }
         "#,
         );
@@ -708,10 +913,10 @@ mod tests {
         let fixture = Fixture::new();
         fixture.source(
             r#"
-            [#requires: { n > 0 }]
+            #[requires(n > 0)]
             fn positive(n: i32) -> i32 { n }
-            fn use_runtime(n: i32) { #positive(n); }
-            fn bad_require() { #positive(0); }
+            fn use_runtime(n: i32) { #positive[n]; }
+            fn bad_require() { #positive[0]; }
             "#,
         );
         let result = fixture.check(&mut Session::default());
@@ -734,7 +939,7 @@ mod tests {
         fixture.source(
             r#"
             fn recurse() -> i32 { recurse() }
-            fn no_finish() { #recurse(); }
+            fn no_finish() { #recurse[]; }
             fn heap() { #{ let x = @8; } }
             "#,
         );
@@ -759,7 +964,7 @@ mod tests {
             fn initialize() {
                 let mut number: i32;
                 init(^mut number, #(65 + 3));
-                #assert number == 68;
+                #[assert(number == 68)];
             }
             ",
         );
@@ -800,8 +1005,8 @@ mod tests {
         let fixture = Fixture::new();
         let source = r#"
             fn use_helper() {
-                let count = #outer();
-                [#assert: { count == 3 }]
+                let count = #outer[];
+                #[assert(count == 3)]
             }
             fn outer() -> i32 { leaf() }
             fn leaf() -> i32 { 3 }

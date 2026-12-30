@@ -1,0 +1,31 @@
+use std::simd::Simd;
+use std::simd::Mask;
+struct Guarded { before:u8, payload:[u8;3], after:u8 }
+fn ignored(p:^[i32;3])->Simd<i32;3> {
+    let mask:Mask<i32;3>=Mask::splat(false);
+    let fallback:Simd<i32;3>=Simd::splat(99);
+    Simd::load_select_ptr_proven(p,mask,fallback)
+}
+fn main()->i32{
+    let a:[i32;3]=[1,2,3];
+    let v=Simd::load_ptr_proven(^a);
+    let mut b:[i32;3]=[9,9,9];
+    Simd::store_ptr_proven(v,^mut b);
+    if b[0]!=1||b[1]!=2||b[2]!=3{return 1;}
+    let mask:Mask<i32;3>=Mask::from_array([true,false,true]);
+    let fallback:Simd<i32;3>=Simd::splat(88);
+    let selected:Simd<i32;3>=Simd::load_select_ptr_proven(^a,mask,fallback);
+    let lanes=Simd::to_array(selected);
+    if lanes[0]!=1||lanes[1]!=88||lanes[2]!=3{return 2;}
+    let mut c:[i32;3]=[7,7,7];
+    Simd::store_select_ptr_proven(selected,^mut c,mask);
+    if c[0]!=1||c[1]!=7||c[2]!=3{return 3;}
+    let mut uninit:[i32;3];
+    let x=Simd::to_array(ignored(^uninit));
+    if x[0]!=99||x[1]!=99||x[2]!=99{return 4;}
+    let mut guarded=Guarded{before:41,payload:[10,20,30],after:42};
+    let odd:Simd<u8;3>=Simd::load_ptr_proven(^guarded.payload);
+    Simd::store_ptr_proven(odd,^mut guarded.payload);
+    if guarded.before!=41||guarded.after!=42||guarded.payload[0]!=10||guarded.payload[1]!=20||guarded.payload[2]!=30{return 5;}
+    0
+}

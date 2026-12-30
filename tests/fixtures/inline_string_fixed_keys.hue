@@ -1,0 +1,24 @@
+#[target(freestanding)]
+use std::string::inline::InlineString;
+use std::collections::{FixedMap,FixedSet,MapKey};
+use std::collections::key::{hash,equal};
+#[derive(MapKey)]
+struct UserKey{name:InlineString<32>,kind:u32}
+fn main()->i32{
+ let x=InlineString<32>::from("α猫");
+ let z=InlineString<32>::from("α猫");
+ let t=InlineString<32>::from("α");
+ let e=InlineString<32>::from("");
+ if x==None||z==None||t==None||e==None{return 1;}
+ let a=x.inner();let b=z.inner();let c=t.inner();let d=e.inner();
+ let mut set=FixedSet::<InlineString<32>;8>::new(d);
+ if !set.insert(a)||!set.insert(b)||!set.insert(c)||set.len()!=2||!set.contains(b){return 2;}
+ let mut map=FixedMap::<InlineString<32>,u64;8>::new(d,0);
+ if !map.insert(a,10)||!map.insert(b,20)||!map.insert(c,30)||map.len()!=2{return 3;}
+ let v=map.get(b);if v==None||v.inner()!=20{return 4;}
+ let k=UserKey{name:a,kind:1};let same=UserKey{name:b,kind:1};let different=UserKey{name:b,kind:2};
+ let mut derived=FixedSet::<UserKey;4>::new(k);
+ if !derived.insert(k)||!derived.insert(same)||!derived.insert(different)||derived.len()!=2{return 5;}
+ if !equal(&k,&same)||hash(&k)!=hash(&same)||equal(&same,&different){return 6;}
+ 0
+}

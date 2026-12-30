@@ -1,0 +1,23 @@
+use C "index.c";
+
+// The reviewed C helper reads only data[3] and returns either 0 or 3.
+// Hue proves the four-byte readable extent. The C result bound is trusted.
+trusted ffi fn hue_find_index(data: ^[u8; 4]) -> u32
+    req: [Readable(data, 4)]
+    ens: [result < 4]
+    effects: [Read(data)];
+
+fn next_index(index: u32) -> u32
+    req: [index < 4]
+    ens: [result == index + 1]
+{
+    index + 1
+}
+
+fn main() -> i32 {
+    let values: [u8; 4] = [11, 22, 33, 44];
+    #[assert(Readable(^values, 4))];
+    let index = hue_find_index(^values);
+    let next = next_index(index);
+    if values[index] == 44 && next == 4 { 0 } else { 1 }
+}

@@ -1,0 +1,47 @@
+use std::io::buffer::empty;
+fn main()->i32{
+    let mut bytes:[u8;8]=[1,2,10,4,5,0,0,0];
+    let mut stream=empty(bytes.len());
+    if !stream.commit(5){return 1;}
+    let line=stream.through(&bytes,10);
+    if !line.ok || line.start!=0 || line.end!=3{return 2;}
+    if !stream.consume(3){return 3;}
+    let range=stream.readable(bytes.len());
+    if !range.ok || range.start!=3 || range.end!=5{return 4;}
+    let range=stream.writable(bytes.len());
+    if !range.ok || range.start!=5 || range.end!=8{return 5;}
+    if stream.commit(4){return 6;}
+    if stream.consume(3){return 7;}
+    if stream.compact(bytes[0..4]){return 8;}
+    if !stream.compact(&mut bytes){return 9;}
+    if bytes[0]!=4 || bytes[1]!=5 || stream.len()!=2{return 10;}
+    let w=stream.writable(bytes.len());
+    if !w.ok || w.start!=2 || w.end!=8{return 11;}
+    let out:&mut [u8]=bytes[w.start..w.end];
+    if out.len()<2{return 12;}
+    out[0]=7;out[1]=10;
+    if !stream.commit(2){return 13;}
+    let line=stream.through(&bytes,10);
+    if !line.ok || line.start!=0 || line.end!=4{return 14;}
+    if !stream.consume(4){return 15;}
+    if !stream.is_empty(){return 15;}
+    let w=stream.writable(bytes.len());
+    if !w.ok || w.start!=0 || w.end!=8{return 16;}
+    let mut zero=empty(0);
+    if zero.commit(1){return 17;}
+    if zero.consume(1){return 17;}
+    if !zero.commit(0){return 18;}
+    if !zero.consume(0){return 18;}
+    let z:u8=0;let mut large:[u8;4096]=[z;4096];
+    let mut window=empty(large.len());
+    if !window.commit(4096){return 19;}
+    let absent=window.through(&large,10);
+    if absent.ok{return 20;}
+    large[4095]=10;
+    let boundary=window.through(&large,10);
+    if !boundary.ok || boundary.end!=4096{return 21;}
+    if !window.consume(4095){return 22;}
+    let tail=window.through(&large,10);
+    if !tail.ok || tail.start!=4095 || tail.end!=4096{return 23;}
+    0
+}

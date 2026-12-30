@@ -7,8 +7,8 @@ macro fn SchemaSize(item: StructSyntax, name: IdentSyntax) -> DeclSyntax {
     quote { fn $(name)() -> usize { $(fields) } }
 }
 
-#SchemaSize[command_words]
-#Serialize[encode_command]
+#[SchemaSize(command_words)]
+#[Serialize(encode_command)]
 struct Command {
     hp: i32,
     gold: i32,
@@ -24,9 +24,9 @@ fn heal_to_full(command: &mut Command)
 fn main() -> i32 {
     let mut command = Command { hp: 19, gold: 7 };
     let known = #std::syntax::field_count[Command];
-    #assert[known == 2 && command_words() == 2];
+    #[assert(known == 2 && command_words() == 2)];
     heal_to_full(&mut command);
-    #assert[: { let gold = command.gold; gold == 7 }];
+    #[assert({ let gold = command.gold; gold == 7 })];
 
     let mut small = [0];
     let error = buffer_error(encode_command(command, &mut small));

@@ -21,8 +21,8 @@ trusted ffi @fn plugin_transform(handle: ^mut (), value: i32, out: &mut i32) -> 
     0
 }
 
-#target[Windows]
+#[target(Windows)]
 @fn main() -> i32 { run_plugin@(CStr::literal("./plugin.dll")) }
 
-#target[Linux]
+#[target(Linux)]
 @fn main() -> i32 { run_plugin@(CStr::literal("./plugin.so")) }

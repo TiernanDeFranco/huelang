@@ -11,7 +11,7 @@ with `hue ir examples/typed_staging --cranelift`.
 - `fields_equal<T>` emits direct field projections through
   `#for field in fields_of[T]` and `field.get(record)`. The two records in
   the example generate two and three comparisons, respectively.
-- `write_pair<T>` uses `#assert[field_count::<T>() == 2]` and generates
+- `write_pair<T>` uses `#[assert(field_count::<T>() == 2)]` and generates
   two writes. The caller's buffer length and the generated writes are still
   checked. Changing the counter step to two produces an out-of-bounds error.
 

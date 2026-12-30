@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use crate::diag::{Diagnostic, Span};
 use crate::target::SourceOs;
@@ -82,7 +82,9 @@ contextual_words! {
     Cancel => "cancel",
     CAbi => "c_abi",
     CDefine => "c_define",
+    Check => "check",
     CInclude => "c_include",
+    IncludeSource => "include_source",
     CLibraryPath => "c_library_path",
     Const => "const",
     Contract => "contract",
@@ -92,6 +94,7 @@ contextual_words! {
     Enum => "enum",
     Export => "export",
     Ffi => "ffi",
+    Feature => "feature",
     From => "from",
     Implies => "implies",
     Inv => "inv",
@@ -101,12 +104,15 @@ contextual_words! {
     Pub => "pub",
     Req => "req",
     Serialize => "serialize",
+    Default => "default",
+    Forward => "forward",
     Spec => "spec",
     Static => "static",
     Symbol => "symbol",
     Target => "target",
     Trust => "trust",
     Trusted => "trusted",
+    Unchecked => "unchecked",
     Type => "type",
 }
 
@@ -114,7 +120,7 @@ const MAX_NESTING: usize = 128;
 const EQUALITY_PRECEDENCE: u8 = 6;
 const MAX_EXPRESSION_CHAIN: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum TokenKind {
     Ident,
@@ -714,12 +720,24 @@ fn decode_literal(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Module {
     pub items: Vec<Item>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {
     #[default]
@@ -746,14 +764,14 @@ impl Visibility {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Item {
     pub visibility: Visibility,
     pub kind: ItemKind,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemKind {
     Function(Function),
     Ffi(Vec<Item>),
@@ -788,9 +806,10 @@ pub enum ItemKind {
         trait_ty: Type,
         target: Type,
     },
+    DeclarationMacro(Attribute),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StaticDecl {
     pub name: String,
     pub constant: bool,
@@ -799,14 +818,14 @@ pub struct StaticDecl {
     pub initial: Expr,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Delimiter {
     Parenthesis,
     Bracket,
     Brace,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TokenTree {
     Token {
         kind: TokenKind,
@@ -828,20 +847,20 @@ impl TokenTree {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MacroDecl {
     pub name: String,
     pub arms: Vec<MacroArm>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MacroArm {
     pub pattern: Vec<TokenTree>,
     pub template: Vec<TokenTree>,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProceduralMacro {
     pub name: String,
     pub params: Vec<SyntaxParam>,
@@ -849,7 +868,7 @@ pub struct ProceduralMacro {
     pub body: Block,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SyntaxParam {
     pub name: String,
     pub variadic: bool,
@@ -857,28 +876,28 @@ pub struct SyntaxParam {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Attribute {
     pub path: Vec<String>,
     pub arguments: Option<Vec<TokenTree>>,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EnumDecl {
     pub name: String,
     pub generics: Vec<String>,
     pub variants: Vec<EnumVariant>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VariantForm {
     Unit,
     Tuple,
     Named,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EnumVariant {
     pub name: String,
     pub visibility: Option<Visibility>,
@@ -887,9 +906,10 @@ pub struct EnumVariant {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StructDecl {
     pub name: String,
+    pub invariants: Vec<Expr>,
     pub generics: Vec<String>,
     pub capacity_param: Option<String>,
     pub c_layout: bool,
@@ -897,66 +917,106 @@ pub struct StructDecl {
     pub fields: Vec<StructField>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StructField {
     pub visibility: Visibility,
     pub name: String,
     pub ty: Type,
     pub serialization: Option<FieldSerialization>,
+    pub forward: bool,
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FieldSerialization {
     Skip(Span),
     Rename { name: String, span: Span },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Directive {
     pub name: String,
     pub argument: Expr,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraitDecl {
     pub associated: Option<String>,
+    #[serde(default)]
+    pub additional_associated: Vec<String>,
     pub name: String,
     pub generics: Vec<String>,
     pub methods: Vec<Method>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl TraitDecl {
+    pub fn associated_names(&self) -> impl Iterator<Item = &String> {
+        self.associated.iter().chain(self.additional_associated.iter())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AssociatedValue {
     Type(Type),
     CLayout(Vec<StructField>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AssociatedDef {
     pub capacity: Option<String>,
     pub name: String,
     pub generics: Vec<String>,
     pub value: AssociatedValue,
+    #[serde(default)]
+    pub additional: Vec<(String, AssociatedValue)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl AssociatedDef {
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.name).chain(self.additional.iter().map(|(name, _)| name))
+    }
+    pub fn into_values(self) -> impl Iterator<Item = (String, AssociatedValue)> {
+        std::iter::once((self.name,self.value)).chain(self.additional)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ImplDecl {
     pub associated: Option<Box<AssociatedDef>>,
+    #[serde(default)]
+    pub plain_generics: Vec<String>,
+    #[serde(default)]
+    pub plain_capacity: Option<String>,
     pub trait_ty: Type,
     pub target: Type,
     pub methods: Vec<Method>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl ImplDecl {
+    pub fn pattern_params(&self) -> (&[String], Option<&str>) {
+        match &self.associated {
+            Some(def) => (&def.generics, def.capacity.as_deref()),
+            None => (&self.plain_generics, self.plain_capacity.as_deref()),
+        }
+    }
+    pub fn is_open_pattern(&self) -> bool {
+        let (types, capacity)=self.pattern_params();
+        !types.is_empty() || capacity.is_some()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InherentImplDecl {
     pub generics: Vec<String>,
+    pub trait_bound: Option<Type>,
+    pub capacity: Option<String>,
     pub target: Type,
     pub methods: Vec<Method>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Method {
     pub visibility: Option<Visibility>,
     pub function: Function,
@@ -964,7 +1024,9 @@ pub struct Method {
     pub span: Span,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AllocationEffect {
     #[default]
@@ -982,7 +1044,7 @@ impl AllocationEffect {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Function {
     pub name: String,
     pub kind: FunctionKind,
@@ -990,6 +1052,7 @@ pub struct Function {
     pub header: Span,
     pub generics: Vec<String>,
     pub copy_generics: Vec<String>,
+    pub value_params: Vec<String>,
     pub trait_bound: Option<Type>,
     pub ffi: Option<FfiInterface>,
     pub foreign: Option<ForeignDeclaration>,
@@ -1005,13 +1068,13 @@ pub struct Function {
 }
 
 /// Proof clauses at suspension and cancellation boundaries.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AsyncContract {
     pub suspend: Vec<Expr>,
     pub cancel: Vec<Expr>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FunctionKind {
     Runtime,
@@ -1020,32 +1083,34 @@ pub enum FunctionKind {
     Spec,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PermissionClause {
     pub entries: Vec<Expr>,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CostClause {
     pub condition: Expr,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ForeignDeclaration {
     pub trust: Option<Directive>,
     pub contract: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum FfiAbi {
     #[default]
     C,
     System,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FfiInterface {
     pub abi: FfiAbi,
     pub library: Option<String>,
@@ -1054,14 +1119,14 @@ pub struct FfiInterface {
     pub trusted_caller: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CSource {
     pub text: String,
     /// The byte range inside the braces, including its original whitespace.
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InlineC {
     pub captures: Vec<String>,
     pub ret: Option<Type>,
@@ -1071,7 +1136,7 @@ pub struct InlineC {
     pub source: CSource,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Param {
     pub name: String,
     pub mutable: bool,
@@ -1079,22 +1144,25 @@ pub struct Param {
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Type {
     pub kind: TypeKind,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TypeKind {
     Named(Vec<String>),
     /// Internal type from a C header, not a spelling in Hue source.
     COpaque {
         tag: String,
+        is_union: bool,
         header: std::sync::Arc<std::path::PathBuf>,
     },
     Generic(Vec<String>, Vec<Type>),
-    CapacityGeneric(Vec<String>, Box<Type>, usize),
+    CapacityGeneric(Vec<String>, Vec<Type>, usize),
+    /// A capacity expression awaiting a compile-time value specialization.
+    CapacityExpression(Vec<String>, Vec<Type>, Box<Expr>),
     Function {
         params: Vec<Type>,
         ret: Box<Type>,
@@ -1105,6 +1173,8 @@ pub enum TypeKind {
     InlineArray(Box<Type>, usize),
     /// Open array receiver/field. Resolved before ordinary type checking.
     ArrayParam(Box<Type>, String),
+    /// Checked integer arithmetic over a specialized extent parameter.
+    ArrayExtent(Box<Type>, Box<Expr>),
     HeapArray(Box<Type>),
     Owner(Box<Type>),
     Slice(Box<Type>),
@@ -1120,20 +1190,20 @@ pub enum TypeKind {
     Error,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub tail: Option<Box<Expr>>,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StmtKind {
     Allocator(Directive),
     Let {
@@ -1149,6 +1219,13 @@ pub enum StmtKind {
     },
     Expr(Expr),
     Assert(Expr),
+    Check(Expr),
+    Trust(Expr, String),
+    UncheckedRead {
+        name: String,
+        value: Expr,
+        reason: String,
+    },
     Return(Option<Expr>),
     RequirementFailed,
     Break,
@@ -1183,37 +1260,50 @@ pub enum StmtKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ForBinding {
     Name(String),
     Product(ProductPattern),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Expr {
     pub kind: ExprKind,
     pub span: Span,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Bare identifier arguments can name either a type or a compile-time value.
+/// Only the resolved declaration can disambiguate a direct call.
+pub(crate) fn bare_type_arguments(arguments: &[Expr]) -> Option<Vec<Type>> {
+    arguments.iter().map(|argument| match &argument.kind {
+        ExprKind::Path(path) if path.len() == 1 => Some(Type {
+            kind: TypeKind::Named(path.clone()), span: argument.span,
+        }),
+        _ => None,
+    }).collect()
+}
+
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Quotation {
     pub tokens: Vec<TokenTree>,
     pub interpolations: Vec<QuoteInterpolation>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QuoteInterpolation {
     pub span: Span,
     pub expression: Expr,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExprKind {
     Int(u128),
     /// The two IEEE widths are rounded independently from decimal source.
     Float {
         single: u32,
         double: u64,
+        decimal: String,
     },
     Char(char),
     Text(String),
@@ -1229,13 +1319,28 @@ pub enum ExprKind {
     None,
     Path(Vec<String>),
     TraitMethodPath(TraitMethodPath),
+    /// A direct function specialization whose integer arguments must be
+    /// resolved by its enclosing value-generic instance.
+    ValuePath {
+        path: Vec<String>,
+        arguments: Vec<Expr>,
+    },
+    /// Explicit mixed type/value direct call. An empty value expression list
+    /// means the path already contains its selected synthetic value member.
+    MixedValuePath {
+        path: Vec<String>, types: Vec<Type>, arguments: Vec<Expr>,
+        // A receiver's associated selector, resolved only once its value
+        // arguments have been specialized.
+        member: Option<String>,
+        method_types: Vec<Type>,
+    },
     Layout(LayoutQuery, Box<Type>),
     FieldsOf(Box<Type>),
     Unit,
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
     /// A local copied into each slot of a specialized fixed array.
-    RepeatLocal(String, String),
+    RepeatLocal(String, Box<Expr>),
     HeapArray(Vec<Expr>),
     Await(Box<Expr>),
     Unary(UnOp, Box<Expr>),
@@ -1267,32 +1372,71 @@ pub enum ExprKind {
         else_expr: Option<Box<Expr>>,
     },
     Error,
+    /// A lexical nonescaping callback literal.
+    ArrowClosure { params: Vec<ClosureParam>, body: Box<Expr> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClosureParam {
+    pub name: String,
+    pub ty: Option<Type>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LayoutQuery {
     Size,
     Align,
     FieldCount,
     Offset(String, Span),
+    IsCopy,
+    NeedsDrop,
+    HasNativeLayout,
+    HasField(String, Span),
+    SameType(Box<Type>),
+    FieldIs(String, Span, Box<Type>),
+    IsArray,
+    ArrayLen,
+    ArrayElementIs(Box<Type>),
+    IsSimd,
+    IsSimdMask,
+    SimdLanes,
+    SimdLaneIs(Box<Type>),
+    IsInteger,
+    IsSignedInteger,
+    IsFloat,
+    TargetHosted,
+    TargetOs(String),
+    TargetArch(String),
+    TargetAbi(String),
+    TargetFeature(String),
+    TargetShaderBackend(String),
+    Implements(Box<Type>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl LayoutQuery {
+    pub(crate) fn is_predicate(&self) -> bool {
+        matches!(self, Self::IsCopy | Self::NeedsDrop | Self::HasNativeLayout | Self::HasField(..) | Self::SameType(..) | Self::FieldIs(..) | Self::IsArray | Self::ArrayElementIs(..) | Self::IsSimd | Self::IsSimdMask | Self::SimdLaneIs(..) | Self::IsInteger | Self::IsSignedInteger | Self::IsFloat | Self::TargetHosted | Self::TargetOs(..) | Self::TargetArch(..) | Self::TargetAbi(..) | Self::TargetFeature(..) | Self::TargetShaderBackend(..) | Self::Implements(..))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraitMethodPath {
     pub trait_path: Vec<String>,
     pub arguments: Vec<Type>,
     pub target: Option<String>,
     pub method: String,
+    pub method_types: Vec<Type>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MatchArm {
     pub pattern: MatchPattern,
     pub span: Span,
     pub value: Expr,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MatchPattern {
     Bool(bool),
     None,
@@ -1304,26 +1448,26 @@ pub enum MatchPattern {
     Wildcard,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VariantPattern {
     Unit,
     Tuple(Vec<PayloadPattern>),
     Named(Vec<NamedPayloadPattern>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProductPattern {
     Tuple(Vec<PayloadPattern>),
     Record(Vec<String>, Vec<NamedPayloadPattern>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PayloadPattern {
     Bind(String),
     Wildcard,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NamedPayloadPattern {
     pub name: String,
     pub pattern: PayloadPattern,
@@ -1364,14 +1508,14 @@ impl ProductPattern {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldInit {
     pub name: String,
     pub span: Span,
     pub value: Expr,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnOp {
     Neg,
     Not,
@@ -1384,7 +1528,7 @@ pub enum UnOp {
     Deref,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BinOp {
     Add,
     Sub,
@@ -1402,7 +1546,7 @@ pub enum BinOp {
     Coalesce,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AssignOp {
     Set,
     Add,
@@ -1432,15 +1576,83 @@ pub(crate) fn parse_tokens_with_staging(
     (parsed.body, parsed.errors, parsed.has_staging)
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CapacityUse {
     pub path: Vec<String>,
-    pub capacity: usize,
+    pub values: Vec<usize>,
     pub span: Span,
+}
+
+/// Evaluate layout arithmetic without runtime work or wrapping. A symbolic
+/// argument must be the exact bound capacity name. The separate computed-size
+/// cap protects AST expansion and verifier memory; literal arrays retain their
+/// existing limits. No runtime calls or other expressions run in a type.
+pub(crate) fn computed_extent(
+    expr: &Expr,
+    binding: Option<(&str, usize)>,
+) -> Result<usize, &'static str> {
+    computed_extent_with(expr, binding.as_slice())
+}
+
+pub(crate) fn computed_extent_with(
+    expr: &Expr,
+    bindings: &[(&str, usize)],
+) -> Result<usize, &'static str> {
+    fn calc(expr: &Expr, bind: &[(&str, usize)]) -> Result<u128, &'static str> {
+        match &expr.kind {
+            ExprKind::Int(n) => Ok(*n),
+            ExprKind::Path(p) if p.len() == 1 => bind
+                .iter()
+                .find(|(name, _)| *name == p[0])
+                .map(|(_, n)| *n as u128)
+                .ok_or("unbound compile-time array extent"),
+            ExprKind::Binary(op, a, b) => {
+                let a = calc(a, bind)?;
+                let b = calc(b, bind)?;
+                let value = match op {
+                    BinOp::Add => a.checked_add(b),
+                    BinOp::Sub => a.checked_sub(b),
+                    BinOp::Mul => a.checked_mul(b),
+                    BinOp::Div => a.checked_div(b),
+                    BinOp::Rem => a.checked_rem(b),
+                    _ => return Err("array extent requires integer +, -, *, / or %"),
+                };
+                value.ok_or("array extent arithmetic overflow, underflow or division by zero")
+            }
+            _ => Err("array extent requires integer arithmetic over its bound constant"),
+        }
+    }
+    let n = calc(expr, bindings)?;
+    if !(1..=4096).contains(&n) {
+        return Err("computed array extent must be 1 to 4096 elements (specialization budget)");
+    }
+    Ok(n as usize)
 }
 
 pub(crate) fn capacity_value(member: &str) -> Option<usize> {
     member.strip_prefix('<')?.strip_suffix('>')?.parse().ok()
+}
+
+pub(crate) fn value_arguments(member: &str) -> Option<Vec<usize>> {
+    let args = member
+        .strip_prefix('<')?
+        .strip_suffix('>')?
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    (args.len() <= 8 && !args.is_empty()).then_some(args)
+}
+
+pub(crate) fn value_member(values: &[usize]) -> String {
+    format!(
+        "<{}>",
+        values
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    )
 }
 
 pub(crate) struct DeclarationParse {
@@ -1458,6 +1670,22 @@ pub(crate) fn parse_declarations(
     text: &str,
     os: Option<SourceOs>,
 ) -> DeclarationParse {
+    parse_declarations_with_features(tokens, text, os, None)
+}
+
+pub(crate) fn parse_declarations_with_features<'a>(
+    tokens: &'a [Token],
+    text: &'a str,
+    os: Option<SourceOs>,
+    features: Option<&'a BTreeSet<String>>,
+) -> DeclarationParse {
+    parse_declarations_with_target(tokens,text,os,features,None)
+}
+
+pub(crate) fn parse_declarations_with_target<'a>(
+    tokens: &'a [Token], text: &'a str, os: Option<SourceOs>,
+    features: Option<&'a BTreeSet<String>>, shader_backend: Option<&'static str>,
+) -> DeclarationParse {
     let Some(mut parser) = parser(tokens, text) else {
         return DeclarationParse {
             body: Module { items: Vec::new() },
@@ -1468,6 +1696,8 @@ pub(crate) fn parse_declarations(
         };
     };
     parser.os = os;
+    parser.features = features;
+    parser.shader_backend = shader_backend;
     DeclarationParse {
         body: parser.module(),
         errors: parser.errors,
@@ -1486,23 +1716,30 @@ fn parser<'a>(tokens: &'a [Token], text: &'a str) -> Option<Parser<'a>> {
         virtual_token: None,
         errors: Vec::new(),
         depth: 0,
+        record_header: false,
         has_staging: false,
         highlighting: None,
         os: None,
+        features: None,
+        shader_backend: None,
         inactive: Vec::new(),
         capacity_uses: Vec::new(),
+        local_imports: Vec::new(),
+        import_scopes: Vec::new(),
+        local_bindings: Vec::new(),
+        import_ranges: Vec::new(),
     })
 }
 
 pub fn parse_expression(file: usize, text: &str) -> (Option<Expr>, Vec<Diagnostic>) {
-    fragment(file, text, |p| p.expr(0))
+    fragment(file, text, |p| p.expr_context(false))
 }
 
 pub(crate) fn parse_staged_expression(
     file: usize,
     text: &str,
 ) -> (Option<Expr>, Vec<Diagnostic>, Vec<CapacityUse>) {
-    fragment_range_with_capacity_uses(file, text, 0, text.len(), |p| p.expr(0))
+    fragment_range_with_capacity_uses(file, text, 0, text.len(), |p| p.expr_context(false))
 }
 
 pub fn parse_type(file: usize, text: &str) -> (Option<Type>, Vec<Diagnostic>) {
@@ -1523,7 +1760,7 @@ pub fn parse_expression_range(
     start: usize,
     end: usize,
 ) -> (Option<Expr>, Vec<Diagnostic>) {
-    fragment_range(file, text, start, end, |p| p.expr(0))
+    fragment_range(file, text, start, end, |p| p.expr_context(false))
 }
 
 pub fn parse_call_arguments_range(
@@ -1619,11 +1856,20 @@ struct Parser<'a> {
     virtual_token: Option<Token>,
     errors: Vec<Diagnostic>,
     depth: usize,
+    // A lone shorthand field would otherwise consume a block header's body.
+    record_header: bool,
     has_staging: bool,
     highlighting: Option<Highlighting>,
     os: Option<SourceOs>,
+    features: Option<&'a BTreeSet<String>>,
+    shader_backend: Option<&'static str>,
     inactive: Vec<Span>,
     capacity_uses: Vec<CapacityUse>,
+    // Lexical aliases resolve to private synthetic imports, never authored module names.
+    local_imports: Vec<Item>,
+    import_scopes: Vec<BTreeMap<String, (String, Span)>>,
+    local_bindings: Vec<(String, Span)>,
+    import_ranges: Vec<(String, Span)>,
 }
 
 impl Parser<'_> {
@@ -1700,6 +1946,7 @@ impl Parser<'_> {
     }
 
     fn highlight_local(&mut self, name: &str, span: Span) {
+        self.local_bindings.push((name.to_owned(), span));
         if let Some(highlighting) = &mut self.highlighting {
             highlighting
                 .locals
@@ -1727,6 +1974,9 @@ impl Parser<'_> {
             self.bump();
             path.push(self.path_member(&path)?);
         }
+        if let Some((alias, _)) = self.import_scopes.iter().rev().find_map(|scope| scope.get(&path[0])) {
+            path[0] = alias.clone();
+        }
         Ok(path)
     }
 
@@ -1741,6 +1991,12 @@ impl Parser<'_> {
     fn trait_method_path(&mut self, trait_path: Vec<String>) -> Parse<ExprKind> {
         use TokenKind::*;
         self.expect(Lt, "`<` before trait arguments")?;
+        if self.direct_mixed_arguments() {
+            return self.mixed_argument_path(trait_path);
+        }
+        if self.direct_value_arguments() {
+            return self.value_argument_path(trait_path);
+        }
         if self.at(Integer) {
             return self.capacity_constructor_path(trait_path);
         }
@@ -1749,41 +2005,233 @@ impl Parser<'_> {
             return Err(());
         }
         let arguments = self.list(Gt, "`>` after trait arguments", Self::ty)?;
+        // A plain explicit type-qualified call has no nested selector.
+        if self.at(LParen) || self.at(At) {
+            return Ok(ExprKind::MixedValuePath{
+                path:trait_path,types:arguments,arguments:Vec::new(),member:Option::None,method_types:Vec::new(),
+            });
+        }
         self.expect(PathSep, "`::` before the trait method selector")?;
         let first = self.name()?;
         let selector = self.previous;
-        let (target, method) = if self.eat(PathSep) {
+        let (target, method) = if self.at(PathSep)
+            && !self.tokens.get(self.at+1).is_some_and(|token|token.kind==Lt)
+        {
+            self.eat(PathSep);
             self.mark(selector, HighlightKind::Type);
             (Some(first), self.name_as(HighlightKind::Method)?)
         } else {
             self.mark(selector, HighlightKind::Method);
             (Option::None, first)
         };
+        let method_types=self.associated_method_types()?;
         Ok(ExprKind::TraitMethodPath(TraitMethodPath {
             trait_path,
             arguments,
             target,
             method,
+            method_types,
         }))
+    }
+
+    fn associated_method_types(&mut self)->Parse<Vec<Type>>{
+        use TokenKind::*;
+        if !self.eat(PathSep){return Ok(Vec::new());}
+        self.expect(Lt,"`<` before associated method arguments")?;
+        if self.at(Gt){self.error(self.peek().span,"Expected an associated method type argument");return Err(());}
+        self.list(Gt,"`>` after associated method arguments",Self::ty)
+    }
+
+    // A top-level semicolon is the unambiguous separator between type
+    // arguments and compile-time integer value arguments. A nested record or
+    // array type may contain its own semicolon and does not select this form.
+    fn direct_mixed_arguments(&self) -> bool {
+        use TokenKind::*;
+        let (mut angles,mut brackets,mut parens)=(0usize,0usize,0usize);
+        for token in self.tokens.iter().skip(self.at).take(512) {
+            match token.kind {
+                Lt => angles+=1,
+                Gt if angles>0 => angles-=1,
+                Gt if brackets==0 && parens==0 => return false,
+                LBracket=>brackets+=1,RBracket if brackets>0=>brackets-=1,
+                LParen=>parens+=1,RParen if parens>0=>parens-=1,
+                Semi if angles==0 && brackets==0 && parens==0=>return true,
+                LBrace|RBrace=>return false,
+                _=>{},
+            }
+        }
+        false
+    }
+
+    fn mixed_argument_path(&mut self,mut path:Vec<String>)->Parse<ExprKind> {
+        use TokenKind::*;
+        let span=self.peek().span;
+        let mut types=Vec::new();
+        loop {
+            types.push(self.ty()?);
+            if types.len()>8 {self.error(span,"A specialization accepts at most eight explicit types");return Err(());}
+            if !self.eat(Comma){break;}
+        }
+        self.expect(Semi,"`;` before compile-time value arguments")?;
+        let mut arguments=Vec::new();
+        loop {
+            arguments.push(self.expr(8)?);
+            if arguments.len()>8 {self.error(span,"A specialization accepts at most eight compile-time values");return Err(());}
+            if !self.eat(Comma)||self.at(Gt){break;}
+        }
+        self.type_gt()?;
+        if let Ok(values)=arguments.iter().map(|e|computed_extent_with(e,&[])).collect::<Result<Vec<_>,_>>() {
+            self.capacity_uses.push(CapacityUse{path:path.clone(),values:values.clone(),span});
+            path.push(value_member(&values));
+            arguments.clear();
+            // Type/value-qualified record-associated call. Preserve the
+            // materialized capacity in the receiver path, not the method's
+            // type argument list.
+            if self.eat(PathSep) {
+                let method=self.name_as(HighlightKind::Method)?;
+                let method_types=self.associated_method_types()?;
+                return Ok(ExprKind::TraitMethodPath(TraitMethodPath{
+                    trait_path:path,arguments:types,target:Option::None,method,method_types,
+                }));
+            }
+        }
+        let member=if self.eat(PathSep){
+            Some(self.name_as(HighlightKind::Method)?)
+        }else{Option::None};
+        let method_types=if member.is_some(){self.associated_method_types()?}else{Vec::new()};
+        Ok(ExprKind::MixedValuePath{path,types,arguments,member,method_types})
+    }
+
+    /// A direct value call has arithmetic tokens and a closing > followed
+    /// by a call. Trait method selection continues to require ::method.
+    fn direct_value_arguments(&self) -> bool {
+        use TokenKind::*;
+        let mut parens = 0usize;
+        for (i, t) in self.tokens.iter().enumerate().skip(self.at).take(512) {
+            match t.kind {
+                LParen => parens += 1,
+                RParen if parens > 0 => parens -= 1,
+                Gt if parens == 0 => {
+                    return self.tokens.get(i + 1).is_some_and(|t| {
+                        t.kind == LParen
+                            || (t.kind == At
+                                && self.tokens.get(i + 2).is_some_and(|n| n.kind == LParen))
+                    });
+                }
+                Ident if crate::traits::is_named_concrete(&self.text[t.span.start..t.span.end]) => return false,
+                Integer | Ident | Plus | Minus | Star | Slash | Percent | Comma => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn value_argument_path(&mut self, mut path: Vec<String>) -> Parse<ExprKind> {
+        use TokenKind::*;
+        let span = self.peek().span;
+        let mut arguments = Vec::new();
+        loop {
+            // Comparisons bind less tightly than arithmetic. In this context
+            // the closing > belongs to the value argument list.
+            arguments.push(self.expr(8)?);
+            if arguments.len() > 8 {
+                self.error(
+                    span,
+                    "A specialization accepts at most eight compile-time values",
+                );
+                return Err(());
+            }
+            if !self.eat(Comma) || self.at(Gt) {
+                break;
+            }
+        }
+        self.type_gt()?;
+        let values = arguments
+            .iter()
+            .map(|e| computed_extent_with(e, &[]))
+            .collect::<Result<Vec<_>, _>>();
+        match values {
+            Ok(values) => {
+                path.push(value_member(&values));
+                self.capacity_uses.push(CapacityUse {
+                    path: path[..path.len() - 1].to_vec(),
+                    values,
+                    span,
+                });
+                Ok(ExprKind::Path(path))
+            }
+            Err(_) => Ok(ExprKind::ValuePath { path, arguments }),
+        }
     }
 
     fn capacity_constructor_path(&mut self, path: Vec<String>) -> Parse<ExprKind> {
         let mut path = self.capacity_path(path)?;
-        self.expect(TokenKind::PathSep, "`::` before the constructor name")?;
-        path.push(self.name_as(HighlightKind::Method)?);
+        if self.eat(TokenKind::PathSep) {
+            path.push(self.name_as(HighlightKind::Method)?);
+        }
         Ok(ExprKind::Path(path))
+    }
+
+    fn target_property_query(&mut self,name:&str,span:Span)->Parse<ExprKind>{
+        use TokenKind::*;
+        self.expect(LParen,"target query argument list")?;
+        let query=if name=="target_hosted"{
+            LayoutQuery::TargetHosted
+        }else{
+            if !self.at(Text){self.error(self.peek().span,"target query needs a literal string");return Err(());}
+            let ExprKind::Text(value)=self.literal()? else {unreachable!()};
+            match name {
+                "target_os" if matches!(value.as_str(),"windows"|"linux"|"macos"|"none")=>LayoutQuery::TargetOs(value),
+                "target_arch" if matches!(value.as_str(),"x86_64"|"aarch64")=>LayoutQuery::TargetArch(value),
+                "target_abi" if matches!(value.as_str(),"win64"|"sysv64"|"aapcs64")=>LayoutQuery::TargetAbi(value),
+                "target_feature" if crate::target::valid_feature_name(&value)=>LayoutQuery::TargetFeature(value),
+                "target_shader_backend" if matches!(value.as_str(),"vulkan"|"d3d12")=>LayoutQuery::TargetShaderBackend(value),
+                _=>{self.error(span,"invalid target query name for this property");return Err(());}
+            }
+        };
+        self.expect(RParen,"closing target query")?;
+        // Target predicates share the typed intrinsic node, with no user type
+        // operand. Unit is a neutral concrete marker for the existing visitor.
+        Ok(ExprKind::Layout(query,Box::new(Type{kind:TypeKind::Unit,span})))
     }
 
     fn layout_query(&mut self, name: &str) -> Parse<ExprKind> {
         use TokenKind::*;
         self.expect(Lt, "`<` before the layout type")?;
         let ty = self.ty()?;
+        let other = if matches!(name, "same_type" | "field_is" | "array_element_is" | "simd_lane_is") {
+            self.expect(Comma, "`,` before the comparison type")?;
+            Some(Box::new(self.ty()?))
+        } else { std::option::Option::None };
         self.expect(Gt, "`>` after the layout type")?;
         self.expect(LParen, "`(` after the layout type")?;
         let query = match name {
             "size_of" => LayoutQuery::Size,
             "align_of" => LayoutQuery::Align,
             "field_count" => LayoutQuery::FieldCount,
+            "is_copy" => LayoutQuery::IsCopy,
+            "needs_drop" => LayoutQuery::NeedsDrop,
+            "has_native_layout" => LayoutQuery::HasNativeLayout,
+            "same_type" => LayoutQuery::SameType(other.expect("parsed comparison type")),
+            "implements" => LayoutQuery::Implements(Box::new(self.ty()?)),
+            "is_array" => LayoutQuery::IsArray,
+            "array_len" => LayoutQuery::ArrayLen,
+            "array_element_is" => LayoutQuery::ArrayElementIs(other.expect("parsed comparison type")),
+            "is_simd" => LayoutQuery::IsSimd,
+            "is_simd_mask" => LayoutQuery::IsSimdMask,
+            "simd_lanes" => LayoutQuery::SimdLanes,
+            "simd_lane_is" => LayoutQuery::SimdLaneIs(other.expect("parsed comparison type")),
+            "is_integer" => LayoutQuery::IsInteger,
+            "is_signed_integer" => LayoutQuery::IsSignedInteger,
+            "is_float" => LayoutQuery::IsFloat,
+            "field_is" => {
+                let field = self.peek().span;
+                LayoutQuery::FieldIs(self.name()?, field, other.expect("parsed comparison type"))
+            }
+            "has_field" => {
+                let field = self.peek().span;
+                LayoutQuery::HasField(self.name()?, field)
+            }
             _ => {
                 let field = self.peek().span;
                 LayoutQuery::Offset(self.name()?, field)
@@ -1817,13 +2265,13 @@ impl Parser<'_> {
             self.error(token.span, "Expected a valid finite floating-point literal");
             return Err(());
         };
-        if !double.is_finite() {
-            self.error(token.span, "Expected a valid finite floating-point literal");
-            return Err(());
-        }
+        // The contextual type may have a larger exponent than binary64.
+        // Keep the decimal spelling so narrow and binary128 formats round
+        // exactly once; ordinary f32/f64 overflow is diagnosed in sema.
         Ok(ExprKind::Float {
             single: single.to_bits(),
             double: double.to_bits(),
+            decimal: source,
         })
     }
 
@@ -1845,9 +2293,63 @@ impl Parser<'_> {
         self.tokens.get(self.at + offset).map(|token| token.kind)
     }
 
+    fn legacy_metadata(&mut self, name: &str, span: Span) {
+        let old = &self.text[span.start..span.end];
+        let replacement = if let Some(open) = old.find('[')
+            && let Some(close) = old.rfind(']')
+            && close > open
+            && !old.starts_with("[#")
+        {
+            let args = old[open+1..close].trim();
+            if args.is_empty() { format!("#[{name}]") }
+            else if (name=="target" || name=="feature") && args.contains(": {") {
+                let (selector, body) = args.split_once(": {").unwrap();
+                format!("#[{name}({})] {{{body}", selector.trim())
+            } else {
+                format!("#[{name}({args})]")
+            }
+        } else if name == "forward" { "#[forward]".into() }
+        else { format!("#[{name}(arguments)]") };
+        let mut d = Diagnostic::error("HUE-P001",
+            format!("'{name}' is a compiler directive or declaration attribute, not a macro invocation"), span);
+        d.help.push(format!("Write {replacement} instead. Macro invocations use #name[arguments]."));
+        self.errors.push(d);
+    }
+
+    fn legacy_metadata_here(&mut self) {
+        let start=self.peek().span;
+        let name_at=self.attribute_name_offset();
+        let token=self.tokens.get(self.at+name_at).copied().unwrap_or(self.peek());
+        let name=self.text[token.span.start..token.span.end].to_owned();
+        let mut end=token.span;
+        let mut depth=0usize;
+        let open=if self.at(TokenKind::LBracket){Some(self.at)}
+            else if self.next(name_at+1)==Some(TokenKind::LBracket){Some(self.at+name_at+1)}
+            else{None};
+        if let Some(open)=open {
+            for t in &self.tokens[open..] {
+                match t.kind {
+                    TokenKind::LBracket=>depth+=1,
+                    TokenKind::RBracket=>{
+                        depth=depth.saturating_sub(1);
+                        if depth==0 {end=t.span;break;}
+                    }
+                    TokenKind::Eof=>break,
+                    _=>{}
+                }
+            }
+        }
+        self.legacy_metadata(&name,start.join(end));
+    }
+
     fn directive_start(&self) -> bool {
         use TokenKind::*;
-        (self.at(LBracket)
+        (self.modern_attribute_start()
+            && self.next(3) == Some(LParen)
+            && matches!(self.next(2), Some(Ident | Requires | Ensures | Assert | Invariant))
+            && !self.next_name_is(2,Word::AssertEq)
+            && !self.next_name_is(2,Word::AssertNe))
+            || (self.at(LBracket)
             && self.next(1) == Some(Hash)
             && (self.next(3) == Some(Colon)
                 || matches!(self.next(2), Some(Requires | Ensures | Assert | Invariant))))
@@ -1855,6 +2357,9 @@ impl Parser<'_> {
                 && self.next(2) == Some(LBracket)
                 && (matches!(self.next(1), Some(Requires | Ensures | Invariant))
                     || self.next_name_is(1, Word::Allocator)
+                    || self.next_name_is(1, Word::Check)
+                    || self.next_name_is(1, Word::Trust)
+                    || self.next_name_is(1, Word::Unchecked)
                     || self.next_name_is(1, Word::Target)
                     || self.next_name_is(1, Word::Asset)))
     }
@@ -1866,12 +2371,13 @@ impl Parser<'_> {
     }
 
     fn proof_comparison_operator(&self) -> Option<BinOp> {
-        if self.next(1) != Some(TokenKind::Ident)
-            || !matches!(self.next(2), Some(TokenKind::LParen | TokenKind::LBracket))
+        let offset=self.attribute_name_offset();
+        if self.next(offset) != Some(TokenKind::Ident)
+            || !matches!(self.next(offset+1), Some(TokenKind::LParen | TokenKind::LBracket))
         {
             return None;
         }
-        let token = self.tokens.get(self.at + 1)?;
+        let token = self.tokens.get(self.at + offset)?;
         let name = &self.text[token.span.start..token.span.end];
         if name == Word::AssertEq.spelling() {
             Some(BinOp::Eq)
@@ -1885,19 +2391,25 @@ impl Parser<'_> {
     fn directive(&mut self) -> Parse<Directive> {
         use TokenKind::*;
         let start = self.peek().span;
+        if !self.modern_attribute_start() {
+            self.legacy_metadata_here();
+        }
         let legacy = self.eat(LBracket);
         self.expect(Hash, "`#` before directive name")?;
+        let modern = !legacy && self.eat(LBracket);
         let token = self.peek();
         if !matches!(token.kind, Ident | Requires | Ensures | Assert | Invariant) {
             self.error(token.span, "Expected a directive name");
             return Err(());
         }
-        self.bump_as(HighlightKind::Keyword);
+        self.bump_as(if modern { HighlightKind::Directive } else { HighlightKind::Keyword });
         let name = self.text[token.span.start..token.span.end].to_owned();
-        if !legacy {
+        if modern {
+            self.expect(LParen, "`(` after bracketed directive name")?;
+        } else if !legacy {
             self.expect(LBracket, "`[` after directive name")?;
         }
-        let wrapped = self.eat(Colon);
+        let wrapped = !modern && self.eat(Colon);
         if legacy && !wrapped {
             self.expect(Colon, "`:` after directive name")?;
         }
@@ -1922,6 +2434,7 @@ impl Parser<'_> {
         } else {
             self.expr(0)?
         };
+        if modern { self.expect(RParen, "`)` after directive argument")?; }
         self.expect(RBracket, "`]` after directive")?;
         if name == "ensures" {
             self.highlight_postcondition(&argument);
@@ -1986,7 +2499,7 @@ impl Parser<'_> {
     }
 
     fn block_item_start(&self) -> bool {
-        !(self.contract_start() && self.next_name_is(1, Word::Implies)
+        !self.at(TokenKind::Use) && !(self.contract_start() && self.next_name_is(1, Word::Implies)
             || self.next_name_is(1, Word::Is)
                 && self.next(2) == Some(TokenKind::Ident)
                 && self.next(3) == Some(TokenKind::PathSep)
@@ -2001,7 +2514,7 @@ impl Parser<'_> {
             return Option::None;
         }
         // Keep legacy [#target: { Windows }] and #target[: { Windows }].
-        let offset = if self.next(3) == Some(Colon) && self.next(4) == Some(LBrace) {
+        let offset = if self.modern_attribute_start() { 4 } else if self.next(3) == Some(Colon) && self.next(4) == Some(LBrace) {
             5
         } else {
             3
@@ -2010,6 +2523,7 @@ impl Parser<'_> {
         match &self.text[span.start..span.end] {
             "Windows" => Some(SourceOs::Windows),
             "Linux" => Some(SourceOs::Linux),
+            "MacOS" | "macOS" => Some(SourceOs::Macos),
             _ => Option::None,
         }
     }
@@ -2023,7 +2537,13 @@ impl Parser<'_> {
         declaration: impl Fn(&mut Self) -> Parse<T> + Copy,
     ) -> Parse<()> {
         use TokenKind::*;
-        let Some(host) = self.os_selector() else {
+        let modern = self.modern_attribute_start();
+        let feature = self.at(Hash) && self.next_name_is(self.attribute_name_offset(), Word::Feature);
+        let host = self.os_selector();
+        if !modern && (feature || host.is_some() && self.next(4)==Some(Colon)) {
+            self.legacy_metadata_here();
+        }
+        if !feature && host.is_none() {
             if self.at(Hash)
                 && self.next_name_is(1, Word::Target)
                 && self.next(2) == Some(LBracket)
@@ -2032,40 +2552,77 @@ impl Parser<'_> {
             {
                 self.error(
                     self.tokens[self.at + 3].span,
-                    "Target blocks require Windows or Linux",
+                    "Target blocks require Windows, Linux, or MacOS",
                 );
                 return Err(());
             }
             out.push(declaration(self)?);
             return Ok(());
-        };
+        }
         let start = self.peek().span;
         let checkpoint = (
             out.len(),
             self.inactive.len(),
             self.has_staging,
             self.capacity_uses.len(),
+            self.local_imports.len(),
+            self.import_ranges.len(),
+            self.local_bindings.len(),
         );
-        let grouped = self.at(Hash) && self.next(4) == Some(Colon);
-        if grouped {
+        let mut grouped = !modern && self.at(Hash) && self.next(4) == Some(Colon);
+        let selected = if feature {
+            self.bump();
+            if modern { self.expect(LBracket, "`[` before feature name")?; }
+            self.bump_as(if modern { HighlightKind::Directive } else { HighlightKind::Keyword });
+            self.expect(if modern { LParen } else { LBracket }, "feature arguments")?;
+            let negate = self.eat(Bang);
+            let token = self.expect(Ident, "a feature identifier")?;
+            let name = &self.text[token.span.start..token.span.end];
+            if !crate::target::valid_feature_name(name) {
+                self.error(
+                    token.span,
+                    "Expected a lowercase ASCII feature identifier (at most 64 bytes)",
+                );
+                return Err(());
+            }
+            let enabled = self
+                .features
+                .is_some_and(|features| features.contains(name));
+            if modern {
+                self.expect(RParen, "`)` after feature name")?;
+                self.expect(RBracket, "`]` after feature selector")?;
+                grouped = self.eat(LBrace);
+            } else {
+                grouped = self.eat(Colon);
+                if grouped {
+                    self.expect(LBrace, "`{` before feature declarations")?;
+                } else {
+                    self.expect(RBracket, "`]` after feature selector")?;
+                }
+            }
+            self.os.is_none() || enabled != negate
+        } else if grouped {
             self.bump();
             self.bump_as(HighlightKind::Keyword);
             self.expect(LBracket, "`[` after #target")?;
             self.bump_as(HighlightKind::Type);
             self.expect(Colon, "`:` after target OS")?;
             self.expect(LBrace, "`{` before target declarations")?;
+            self.os.is_none_or(|os| Some(os) == host)
         } else {
             let directive = self.directive()?;
             if !matches!(&directive.argument.kind, ExprKind::Path(path) if path.len() == 1) {
                 self.error(directive.span, "Expected a single target OS");
                 return Err(());
             }
-        }
+            if modern { grouped = self.eat(LBrace); }
+            self.os.is_none_or(|os| Some(os) == host)
+        };
         self.nested(|p| {
             if p.at(Eof) || p.at(RBrace) {
                 p.error(
                     start,
-                    "Expected a declaration or method after the OS selector",
+                    "Expected a declaration or method after the target or feature selector",
                 );
                 return Err(());
             }
@@ -2074,12 +2631,12 @@ impl Parser<'_> {
                     p.targeted(out, declaration)?;
                 }
                 p.expect(RBrace, "`}` after target declarations")?;
-                p.expect(RBracket, "`]` after target block")?;
+                if !modern { p.expect(RBracket, "`]` after target block")?; }
             } else {
-                if p.os_selector().is_some() {
+                if p.os_selector().is_some() || p.at(Hash) && p.next_name_is(p.attribute_name_offset(), Word::Feature) {
                     p.error(
                         p.peek().span,
-                        "Use one OS selector per declaration; nest selectors inside a target block",
+                        "Use one selector per declaration; nest selectors inside a target or feature block",
                     );
                     return Err(());
                 }
@@ -2087,12 +2644,15 @@ impl Parser<'_> {
             }
             Ok(())
         })?;
-        if self.os.is_some_and(|os| os != host) {
+        if !selected {
             out.truncate(checkpoint.0);
             self.inactive.truncate(checkpoint.1);
             self.inactive.push(self.finish(start));
             self.has_staging = checkpoint.2;
             self.capacity_uses.truncate(checkpoint.3);
+            self.local_imports.truncate(checkpoint.4);
+            self.import_ranges.truncate(checkpoint.5);
+            self.local_bindings.truncate(checkpoint.6);
         }
         Ok(())
     }
@@ -2102,7 +2662,7 @@ impl Parser<'_> {
         if self.depth > 0 && matches!(item.kind, ItemKind::Directive(_)) {
             self.error(
                 item.span,
-                "Project directives must stay outside OS selectors",
+                "Project directives must stay outside target and feature selectors",
             );
             return Err(());
         }
@@ -2141,14 +2701,23 @@ impl Parser<'_> {
                 }
             }
         }
+        // A local binding and an import with the same spelling in overlapping
+        // lexical ranges is ambiguous in Hue; diagnose rather than silently
+        // changing a value reference into an imported function or type.
+        for (name, span) in self.import_ranges.clone() {
+            if self.local_bindings.iter().any(|(binding, range)| binding == &name && range.file == span.file && range.start < span.end && span.start < range.end) {
+                self.error(span, format!("Scoped import `{name}` conflicts with a local binding; alias the import"));
+            }
+        }
+        items.append(&mut self.local_imports);
         Module { items }
     }
 
     fn item(&mut self) -> Parse<Item> {
         use TokenKind::*;
         let start = self.peek().span;
-        if self.at(Hash) && self.next_name_is(1, Word::AssertFail) {
-            self.error(start, "#assert_fail is only allowed in a hue test file");
+        if self.at(Hash) && self.next_name_is(self.attribute_name_offset(), Word::AssertFail) {
+            self.error(start, "#[assert_fail(...)] is only allowed in a hue test file");
             return Err(());
         }
         let mut contracts = (Vec::new(), Vec::new());
@@ -2156,13 +2725,14 @@ impl Parser<'_> {
         let mut c_layout = false;
         let mut minimum_align = Option::None;
         let mut foreign_trust = Option::None;
+        let mut invariants = Vec::new();
         while self.attribute_start() {
             let name = self.attribute_name_offset();
             if self.next_name_is(name, Word::Serialize) && self.next(name + 1) != Some(PathSep) {
                 let attribute = self.attribute()?;
                 self.error(
                     attribute.span,
-                    "#serialize[...] must precede a record field",
+                    "#[serialize(...)] must precede a record field",
                 );
                 return Err(());
             }
@@ -2173,6 +2743,7 @@ impl Parser<'_> {
                 || self.next_name_is(name, Word::Asset)
                 || self.next_name_is(name, Word::Allocator)
                 || self.next_name_is(name, Word::CAbi)
+                || self.next_name_is(name, Word::IncludeSource)
                 || self.next_name_is(name, Word::CInclude)
                 || self.next_name_is(name, Word::CLibraryPath)
                 || self.next_name_is(name, Word::CDefine)
@@ -2190,7 +2761,7 @@ impl Parser<'_> {
                         if c_layout
                             || !matches!(&directive.argument.kind, ExprKind::Path(path) if path.as_slice() == ["C"])
                         {
-                            self.error(directive.span, "Expected one #abi[C] on a struct");
+                            self.error(directive.span, "Expected one #[abi(C)] on a struct");
                             return Err(());
                         }
                         c_layout = true;
@@ -2217,7 +2788,8 @@ impl Parser<'_> {
                         }
                         foreign_trust = Some(directive);
                     }
-                    "assert" | "invariant" => {
+                    "invariant" => invariants.push(directive.argument),
+                    "assert" => {
                         self.error(
                             directive.span,
                             "This verification directive belongs in a function body",
@@ -2225,6 +2797,7 @@ impl Parser<'_> {
                         return Err(());
                     }
                     _ if attributes.is_empty()
+                        && invariants.is_empty()
                         && !c_layout
                         && minimum_align.is_none()
                         && foreign_trust.is_none()
@@ -2246,10 +2819,31 @@ impl Parser<'_> {
                     }
                 }
             } else {
-                attributes.push(self.attribute()?);
+                let modern = self.modern_attribute_start();
+                let attribute = self.attribute()?;
+                // A single brace group inside #Name[...] is a standalone
+                // declaration-block invocation, not an attribute on the next item.
+                if !modern && attributes.is_empty() && invariants.is_empty() && !c_layout
+                    && minimum_align.is_none() && foreign_trust.is_none()
+                    && contracts.0.is_empty() && contracts.1.is_empty()
+                    && matches!(attribute.arguments.as_deref(),
+                        Some([TokenTree::Group { delimiter: Delimiter::Brace, .. }]))
+                {
+                    self.has_staging = true;
+                    return Ok(Item { visibility: Visibility::Private, span: attribute.span,
+                        kind: ItemKind::DeclarationMacro(attribute) });
+                }
+                if !modern {
+                    self.legacy_metadata(&attribute.path.join("::"),attribute.span);
+                }
+                attributes.push(attribute);
             }
         }
         let visibility = self.visibility();
+        if !invariants.is_empty() && !self.at(Struct) {
+            self.error(start, "A type invariant must immediately precede a struct");
+            return Err(());
+        }
         if (c_layout || minimum_align.is_some()) && !self.at(Struct) {
             self.error(
                 start,
@@ -2350,6 +2944,7 @@ impl Parser<'_> {
             }
             Struct => {
                 let mut declaration = self.struct_decl()?;
+                declaration.invariants = invariants;
                 declaration.c_layout = c_layout;
                 declaration.minimum_align = minimum_align;
                 ItemKind::Struct(declaration)
@@ -2525,9 +3120,13 @@ impl Parser<'_> {
         }
     }
 
+    fn modern_attribute_start(&self) -> bool {
+        self.at(TokenKind::Hash) && self.next(1) == Some(TokenKind::LBracket)
+    }
+
     fn attribute_start(&self) -> bool {
         use TokenKind::*;
-        (self.at(LBracket) && self.next(1) == Some(Hash))
+        self.modern_attribute_start() || (self.at(LBracket) && self.next(1) == Some(Hash))
             || (self.at(Hash) && {
                 let mut offset = 1;
                 while self.next(offset + 1) == Some(PathSep) {
@@ -2541,7 +3140,7 @@ impl Parser<'_> {
     }
 
     fn attribute_name_offset(&self) -> usize {
-        if self.at(TokenKind::Hash) { 1 } else { 2 }
+        if self.at(TokenKind::Hash) && !self.modern_attribute_start() { 1 } else { 2 }
     }
 
     fn next_name_is(&self, offset: usize, name: Word) -> bool {
@@ -2556,9 +3155,16 @@ impl Parser<'_> {
         let start = self.peek().span;
         let legacy = self.eat(LBracket);
         self.expect(Hash, "`#` before attribute name")?;
+        let modern = !legacy && self.eat(LBracket);
         let path = self.path()?;
-        self.mark(self.previous, HighlightKind::Macro);
-        let arguments = if legacy {
+        self.mark(self.previous, if modern { HighlightKind::Directive } else { HighlightKind::Macro });
+        let arguments = if modern {
+            let arguments = if self.at(LParen) {
+                Some(self.token_group(Delimiter::Parenthesis)?)
+            } else { Option::None };
+            self.expect(RBracket, "`]` after attribute")?;
+            arguments.filter(|args| !args.is_empty())
+        } else if legacy {
             let arguments = if self.eat(Colon) {
                 Some(self.token_group(Delimiter::Brace)?)
             } else {
@@ -2656,25 +3262,55 @@ impl Parser<'_> {
         let (generics, capacity_param) = self.generic_parameters(true)?;
         self.expect(LBrace, "`{` before struct fields")?;
         let fields = self.list(RBrace, "`}` after struct fields", |p| {
-            let serialization = if p.attribute_start() {
-                let setting = p.field_serialization()?;
-                if p.attribute_start() {
-                    p.error(
-                        p.peek().span,
-                        "A field accepts only one #serialize[...] setting",
-                    );
-                    return Err(());
+            let mut serialization = Option::None;
+            let mut default = Option::None;
+            let mut forward = false;
+            while p.attribute_start() || (p.at(Hash) && p.next_name_is(1, Word::Forward)) {
+                let name = p.attribute_name_offset();
+                if p.at(Hash) && p.next_name_is(name, Word::Forward) {
+                    let start = p.peek().span;
+                    if p.modern_attribute_start() {
+                        let attribute = p.attribute()?;
+                        if attribute.path.len() != 1 || attribute.arguments.is_some() {
+                            p.error(attribute.span, "#[forward] is a marker without arguments");
+                            return Err(());
+                        }
+                    } else {
+                        p.legacy_metadata_here();
+                        p.bump();
+                        p.bump_as(HighlightKind::Directive);
+                        if p.eat(LBracket){p.expect(RBracket,"empty old forward marker")?;}
+                    }
+                    if forward {
+                        p.error(start, "A field accepts only one #forward marker");
+                        return Err(());
+                    }
+                    forward = true;
+                    continue;
                 }
-                Some(setting)
-            } else {
-                Option::None
-            };
+                if p.next_name_is(name, Word::Default) && p.next(name + 1) != Some(TokenKind::PathSep) {
+                    let directive = p.directive()?;
+                    if default.replace(directive.argument).is_some() {
+                        p.error(directive.span, "A field accepts only one #[default(...)] setting");
+                        return Err(());
+                    }
+                } else {
+                    let setting = p.field_serialization()?;
+                    if serialization.replace(setting).is_some() {
+                        p.error(p.peek().span, "A field accepts only one #[serialize(...)] setting");
+                        return Err(());
+                    }
+                }
+            }
             let mut field = p.named_field(Visibility::Private)?;
             field.serialization = serialization;
+            field.forward = forward;
+            field.default = default;
             Ok(field)
         })?;
         Ok(StructDecl {
             name,
+            invariants: Vec::new(),
             generics,
             capacity_param,
             c_layout: false,
@@ -2698,6 +3334,8 @@ impl Parser<'_> {
             name,
             ty,
             serialization: None,
+            forward: false,
+            default: None,
             span: self.finish(start),
         })
     }
@@ -2736,6 +3374,8 @@ impl Parser<'_> {
                     name,
                     ty,
                     serialization: Option::None,
+                    forward: false,
+                    default: Option::None,
                     span: p.finish(start),
                 })
             })?;
@@ -2765,7 +3405,7 @@ impl Parser<'_> {
             let attribute = self.attribute()?;
             self.error(
                 attribute.span,
-                "Record fields accept the #serialize[...] directive",
+                "Record fields accept the #[serialize(...)] directive",
             );
             return Err(());
         }
@@ -2924,9 +3564,22 @@ impl Parser<'_> {
         } else {
             None
         };
+        let mut additional_associated = Vec::new();
+        while associated.is_some() && self.next_name_is(0, Word::Type) {
+            self.bump_as(HighlightKind::Keyword);
+            let output = self.name_as(HighlightKind::Type)?;
+            self.expect(TokenKind::Semi, "`;` after the associated type")?;
+            if generics.contains(&output) || generics.len() >= 8 {
+                self.error(self.peek().span, "duplicate or excessive associated type declarations");
+                return Err(());
+            }
+            generics.push(output.clone());
+            additional_associated.push(output);
+        }
         let methods = self.methods(FunctionContext::Trait)?;
         Ok(TraitDecl {
             associated,
+            additional_associated,
             name,
             generics,
             methods,
@@ -2937,9 +3590,16 @@ impl Parser<'_> {
         use TokenKind::*;
         self.bump();
         let start = self.peek().span;
-        let (generics, capacity) = self.generic_parameters(true)?;
+        let (generics, copy_bounds, trait_bound, values) = self.function_generics()?;
+        if values.len()>1 {
+            self.error(start,"An implementation accepts at most one capacity parameter"); return Err(());
+        }
+        let capacity=values.into_iter().next();
         let leading_type = self.ty()?;
         if self.eat(For) {
+            if trait_bound.is_some() || !copy_bounds.is_empty() {
+                self.error(start,"Bounds on trait implementation headers are not yet supported");return Err(());
+            }
             let target = self.ty()?;
             self.expect(LBrace, "`{` before implementation methods")?;
             let associated = if self.next_name_is(0, Word::Type) {
@@ -2960,38 +3620,52 @@ impl Parser<'_> {
                     AssociatedValue::Type(self.ty()?)
                 };
                 self.expect(Semi, "`;` after the associated type definition")?;
+                let mut additional = Vec::new();
+                while self.next_name_is(0, Word::Type) {
+                    self.bump_as(HighlightKind::Keyword);
+                    let member = self.name_as(HighlightKind::Type)?;
+                    self.expect(Eq, "`=` before the associated type")?;
+                    let member_value = if self.at(Ident)
+                        && &self.text[self.peek().span.start..self.peek().span.end] == "CLayout"
+                        && self.next(1) == Some(LBrace)
+                    {
+                        self.bump_as(HighlightKind::Type);
+                        self.expect(LBrace, "`{` before C layout fields")?;
+                        AssociatedValue::CLayout(self.list(RBrace, "`}` after C layout fields", |p| p.named_field(Visibility::Export))?)
+                    } else { AssociatedValue::Type(self.ty()?) };
+                    self.expect(Semi, "`;` after the associated type definition")?;
+                    if member == name || additional.iter().any(|(prior, _)| prior == &member) || additional.len() >= 7 {
+                        self.error(self.peek().span, "duplicate or excessive associated type definitions");
+                        return Err(());
+                    }
+                    additional.push((member, member_value));
+                }
                 Some(Box::new(AssociatedDef {
-                    capacity,
+                    capacity: capacity.clone(),
                     name,
-                    generics,
+                    generics: generics.clone(),
                     value,
+                    additional,
                 }))
             } else {
-                if !generics.is_empty() || capacity.is_some() {
-                    self.error(start, "Open generic impl headers are unsupported for traits without an associated type. Use concrete trait arguments and a concrete receiver type.");
-                    return Err(());
-                }
                 Option::None
             };
             let methods = self.methods(FunctionContext::Impl)?;
             return Ok(ItemKind::Impl(ImplDecl {
+                plain_generics: if associated.is_none() { generics } else { Vec::new() },
+                plain_capacity: if associated.is_none() { capacity } else { Option::None },
                 associated,
                 trait_ty: leading_type,
                 target,
                 methods,
             }));
         }
-        if capacity.is_some() {
-            self.error(
-                start,
-                "Array extent parameters require an associated type implementation",
-            );
-            return Err(());
-        }
         self.expect(LBrace, "`{` before implementation methods")?;
         let methods = self.methods(FunctionContext::Impl)?;
         Ok(ItemKind::InherentImpl(InherentImplDecl {
             generics,
+            trait_bound,
+            capacity,
             target: leading_type,
             methods,
         }))
@@ -3060,21 +3734,17 @@ impl Parser<'_> {
         Ok((names, capacity))
     }
 
-    fn function_generics(&mut self) -> Parse<(Vec<String>, Vec<String>, Option<Type>)> {
+    fn function_generics(
+        &mut self,
+    ) -> Parse<(Vec<String>, Vec<String>, Option<Type>, Vec<String>)> {
         use TokenKind::*;
         let mut names = Vec::new();
         let mut copy_bounds = Vec::new();
         let mut trait_bound = Option::None;
+        let mut values = Vec::new();
         if self.eat(Lt) {
-            loop {
+            while !self.at(Semi) {
                 let name = self.name()?;
-                if trait_bound.is_some() {
-                    self.error(
-                        self.previous,
-                        "A trait-bound function supports one type parameter",
-                    );
-                    return Err(());
-                }
                 if self.eat(Colon) {
                     let bound = self.ty()?;
                     if matches!(&bound.kind, TypeKind::Named(path) if path == &["Copy"]) {
@@ -3088,7 +3758,7 @@ impl Parser<'_> {
                     } else if !names.is_empty() {
                         self.error(
                             bound.span,
-                            "A trait-bound function supports one type parameter",
+                            "An interface bound must be on the first type parameter; later parameters currently require Copy",
                         );
                         return Err(());
                     } else {
@@ -3096,13 +3766,33 @@ impl Parser<'_> {
                     }
                 }
                 names.push(name);
-                if !self.eat(Comma) || self.at(Gt) || self.at(Ge) {
+                if !self.eat(Comma) || self.at(Gt) || self.at(Ge) || self.at(Semi) {
                     break;
+                }
+            }
+            if self.eat(Semi) {
+                loop {
+                    let name = self.name()?;
+                    if names.contains(&name) || values.contains(&name) {
+                        self.error(self.previous, "A value parameter must have a distinct name");
+                        return Err(());
+                    }
+                    values.push(name);
+                    if values.len() > 8 {
+                        self.error(
+                            self.previous,
+                            "A function accepts at most eight compile-time value parameters",
+                        );
+                        return Err(());
+                    }
+                    if !self.eat(Comma) || self.at(Gt) || self.at(Ge) {
+                        break;
+                    }
                 }
             }
             self.type_gt()?;
         }
-        Ok((names, copy_bounds, trait_bound))
+        Ok((names, copy_bounds, trait_bound, values))
     }
 
     fn ffi_block(&mut self, library: Option<String>, trusted: bool) -> Parse<Vec<Item>> {
@@ -3263,7 +3953,7 @@ impl Parser<'_> {
         self.bump_as(HighlightKind::Keyword);
         self.expect(Colon, "`:` after proof clause name")?;
         self.expect(LBracket, "`[` before proof clauses")?;
-        self.list(RBracket, "`]` after proof clauses", |p| p.expr(0))
+        self.list(RBracket, "`]` after proof clauses", |p| p.expr_context(false))
     }
 
     fn effect_entries(&mut self) -> Parse<Vec<Expr>> {
@@ -3427,7 +4117,16 @@ impl Parser<'_> {
                 HighlightKind::Function
             },
         )?;
-        let (generics, copy_generics, trait_bound) = self.function_generics()?;
+        let (generics, copy_generics, trait_bound, value_params) = self.function_generics()?;
+        if !value_params.is_empty()
+            && (kind != FunctionContext::Free
+                || proof
+                || async_contract.is_some()
+                || trait_bound.is_some())
+        {
+            self.error(self.previous, "Value parameters currently require an ordinary synchronous function with optional Copy type parameters");
+            return Err(());
+        }
         if kind != FunctionContext::Free
             && let Some(bound) = &trait_bound
         {
@@ -3439,6 +4138,16 @@ impl Parser<'_> {
         }
         self.expect(LParen, "`(` after function name")?;
         let params = self.list(RParen, "`)` after parameters", |p| p.param(kind))?;
+        if params
+            .iter()
+            .any(|param| value_params.contains(&param.name))
+        {
+            self.error(
+                self.previous,
+                "A parameter cannot shadow a compile-time value parameter",
+            );
+            return Err(());
+        }
         if proof && let Some(parameter) = params.iter().find(|parameter| parameter.mutable) {
             self.error(parameter.span, "Proof parameter bindings cannot be mutable");
             return Err(());
@@ -3564,23 +4273,32 @@ impl Parser<'_> {
                 cost = Some(Box::new(CostClause { condition, span }));
             } else if self.clause_start(Word::Effects) {
                 let start = self.peek().span;
-                if !trusted || proof {
+                if proof || (!trusted && (!matches!(kind, FunctionContext::Free | FunctionContext::Impl | FunctionContext::Trait)
+                    || async_contract.is_some()
+                    || !value_params.is_empty() || trait_bound.is_some())) {
                     self.error(
                         start,
-                        "An effects list belongs on a trusted FFI import or trusted C block",
+                        "An effects list belongs on a trusted FFI import or a synchronous Hue handle wrapper",
                     );
                     return Err(());
                 }
                 let entries = self.effect_entries()?;
                 let span = self.finish(start);
+                if !trusted && !entries.iter().any(|entry| {
+                    matches!(&entry.kind, ExprKind::Call(callee, _, _)
+                        if matches!(&callee.kind, ExprKind::Path(path) if path.len()==1 && path[0]=="BorrowHandle"))
+                }) {
+                    self.error(span, "An ordinary function effects list requires BorrowHandle");
+                    return Err(());
+                }
                 if permissions.is_some() {
-                    self.error(span, "A trusted FFI import accepts one effects list");
+                    self.error(span, "A function accepts one effects list");
                     return Err(());
                 }
                 permissions = Some(Box::new(PermissionClause { entries, span }));
             } else if matches!(self.peek().kind, Requires | Ensures) {
                 let requires_clause = self.bump().kind == Requires;
-                let condition = self.expr(0)?;
+                let condition = self.expr_context(true)?;
                 if requires_clause {
                     requires.push(condition);
                 } else {
@@ -3680,7 +4398,7 @@ impl Parser<'_> {
         } else {
             FunctionKind::Runtime
         };
-        if self.highlighting.is_some() {
+        {
             let local_scope = requires
                 .iter()
                 .chain(&ensures)
@@ -3690,6 +4408,7 @@ impl Parser<'_> {
             for param in &params {
                 self.highlight_local(&param.name, local_scope);
             }
+            for name in generics.iter().chain(&value_params) { self.highlight_local(name, local_scope); }
         }
         Ok(Method {
             visibility: Option::None,
@@ -3702,6 +4421,7 @@ impl Parser<'_> {
                 header,
                 generics,
                 copy_generics,
+                value_params,
                 trait_bound,
                 ffi,
                 foreign,
@@ -3808,16 +4528,30 @@ impl Parser<'_> {
     // resolved std family can supply members with this spelling.
     fn capacity_path(&mut self, mut path: Vec<String>) -> Parse<Vec<String>> {
         let start = self.peek().span;
-        let capacity = usize::try_from(self.integer()?).map_err(|_| {
-            self.error(start, "Capacity exceeds the frontend size limit");
-        })?;
+        let mut values = Vec::new();
+        loop {
+            let capacity = usize::try_from(self.integer()?).map_err(|_| {
+                self.error(start, "Capacity exceeds the frontend size limit");
+            })?;
+            values.push(capacity);
+            if values.len() > 8 {
+                self.error(
+                    start,
+                    "A specialization accepts at most eight compile-time values",
+                );
+                return Err(());
+            }
+            if !self.eat(TokenKind::Comma) || self.at(TokenKind::Gt) || self.at(TokenKind::Ge) {
+                break;
+            }
+        }
         self.type_gt()?;
+        path.push(value_member(&values));
         self.capacity_uses.push(CapacityUse {
-            path: path.clone(),
-            capacity,
+            path: path[..path.len() - 1].to_vec(),
+            values,
             span: start,
         });
-        path.push(format!("<{capacity}>"));
         Ok(path)
     }
 
@@ -3826,10 +4560,24 @@ impl Parser<'_> {
         let start = self.expect(LBracket, "`[` to open array type")?.span;
         let inner = Box::new(self.ty()?);
         let len = if self.eat(Semi) {
-            if !heap && self.at(Ident) {
-                let name = self.name()?;
-                self.expect(RBracket, "`]` after the array extent parameter")?;
-                return Ok(TypeKind::ArrayParam(inner, name));
+            if !heap {
+                let length = self.expr(0)?;
+                self.expect(RBracket, "`]` after array extent")?;
+                return match &length.kind {
+                    ExprKind::Int(n) => Ok(TypeKind::InlineArray(
+                        inner,
+                        usize::try_from(*n).map_err(|_| {
+                            self.error(length.span, "Array length exceeds the frontend size limit");
+                        })?,
+                    )),
+                    ExprKind::Path(path) if path.len() == 1 => {
+                        Ok(TypeKind::ArrayParam(inner, path[0].clone()))
+                    }
+                    _ => match computed_extent(&length, Option::None) {
+                        Ok(count) => Ok(TypeKind::InlineArray(inner, count)),
+                        Err(_) => Ok(TypeKind::ArrayExtent(inner, Box::new(length))),
+                    },
+                };
             }
             let len = self.integer()?;
             Some(usize::try_from(len).map_err(|_| {
@@ -3955,26 +4703,21 @@ impl Parser<'_> {
                     self.bump();
                     TypeKind::Named(self.capacity_path(path)?)
                 } else if self.eat(Lt) {
-                    let first = self.ty()?;
                     if self.eat(Semi) {
-                        let capacity = usize::try_from(self.integer()?).map_err(|_| {
-                            self.error(self.previous, "Capacity exceeds the frontend size limit");
-                        })?;
-                        self.type_gt()?;
-                        TypeKind::CapacityGeneric(path, Box::new(first), capacity)
+                        self.capacity_expression_type(path, Vec::new(), start)?
                     } else {
-                        let mut args = vec![first];
+                        let mut args=vec![self.ty()?];
                         while self.eat(Comma) {
-                            if self.at(Gt) || self.at(Ge) {
-                                break;
-                            }
+                            if self.at(Gt) || self.at(Ge) || self.at(Semi) {break;}
                             args.push(self.ty()?);
                         }
-                        self.type_gt()?;
-                        if self.eat(PathSep) {
-                            path.push(self.name_as(HighlightKind::Type)?);
+                        if self.eat(Semi) {
+                            self.capacity_expression_type(path,args,start)?
+                        } else {
+                            self.type_gt()?;
+                            if self.eat(PathSep) {path.push(self.name_as(HighlightKind::Type)?);}
+                            TypeKind::Generic(path,args)
                         }
-                        TypeKind::Generic(path, args)
                     }
                 } else {
                     TypeKind::Named(path)
@@ -3993,11 +4736,79 @@ impl Parser<'_> {
         })
     }
 
+    fn capacity_expression_type(&mut self, mut path: Vec<String>, payload: Vec<Type>, span: Span) -> Parse<TypeKind> {
+        let expression = self.expr(8)?;
+        self.type_gt()?;
+        let capacity = if let ExprKind::Int(n) = expression.kind {
+            Some(usize::try_from(n).map_err(|_| self.error(span, "Capacity exceeds the frontend size limit"))?)
+        } else {
+            computed_extent_with(&expression, &[]).ok()
+        };
+        if let Some(capacity) = capacity {
+            self.capacity_uses.push(CapacityUse { path:path.clone(), values:vec![capacity], span });
+            Ok(if !payload.is_empty() {
+                TypeKind::CapacityGeneric(path,payload,capacity)
+            } else {
+                path.push(value_member(&[capacity]));
+                TypeKind::Named(path)
+            })
+        } else {
+            Ok(TypeKind::CapacityExpression(path,payload,Box::new(expression)))
+        }
+    }
+
     fn block(&mut self) -> Parse<Block> {
         self.nested(|parser| parser.block_inner(false))
     }
 
     fn block_inner(&mut self, contract_body: bool) -> Parse<Block> {
+        self.import_scopes.push(BTreeMap::new());
+        let previous=std::mem::replace(&mut self.record_header,false);
+        let block = self.block_contents(contract_body);
+        self.record_header=previous;
+        let scope = self.import_scopes.pop().expect("block scope");
+        if let Ok(body) = &block {
+            for (name, (_, declaration)) in scope {
+                self.import_ranges.push((name, Span::new(declaration.file, declaration.end, body.span.end)));
+            }
+        }
+        block
+    }
+
+    fn block_import(&mut self) -> Parse<()> {
+        use TokenKind::*;
+        let start = self.expect(Use, "use")?.span;
+        if self.at(Ident) && &self.text[self.peek().span.start..self.peek().span.end] == "C" && self.next(1) == Some(Text) {
+            self.error(start, "Import C in a platform module, then use its Hue declarations within the block");
+            return Err(());
+        }
+        let mut imports = Vec::new();
+        self.use_tree(Vec::new(), Visibility::Private, &mut imports)?;
+        self.expect(Semi, "`;` after scoped import")?;
+        for item in imports {
+            let ItemKind::Use { mut path, alias } = item.kind else { unreachable!() };
+            let name = alias.unwrap_or_else(|| path.last().unwrap().clone());
+            if name == "*" {
+                self.error(item.span, "Scoped imports need explicit names or a named import group");
+                continue;
+            }
+            if self.import_scopes.last().is_some_and(|scope| scope.contains_key(&name)) {
+                self.error(item.span, format!("Duplicate scoped import `{name}`"));
+                continue;
+            }
+            if let Some((previous, _)) = self.import_scopes.iter().rev().find_map(|scope| scope.get(&path[0])) {
+                path[0] = previous.clone();
+            }
+            let hidden = format!("$scope_import_{}_{}_{}", start.file, start.start, self.local_imports.len());
+            let declaration = self.finish(start);
+            self.import_scopes.last_mut().unwrap().insert(name, (hidden.clone(), declaration));
+            self.local_imports.push(Item { visibility: Visibility::Private, span: item.span,
+                kind: ItemKind::Use { path, alias: Some(hidden) } });
+        }
+        Ok(())
+    }
+
+    fn block_contents(&mut self, contract_body: bool) -> Parse<Block> {
         use TokenKind::*;
         let start = self.expect(LBrace, "`{` to open a block")?.span;
         let mut stmts = Vec::new();
@@ -4007,7 +4818,11 @@ impl Parser<'_> {
                 continue;
             }
             let before = self.at;
-            if self.directive_start()
+            if self.at(Use) {
+                if self.block_import().is_err() { self.recover_statement(before); }
+                continue;
+            }
+            if self.directive_start() && !self.lexical_selector()
                 || self.proof_assertion_start()
                 || matches!(
                     self.peek().kind,
@@ -4053,12 +4868,12 @@ impl Parser<'_> {
                 self.recover_statement(before);
             }
         }
-        if self.highlighting.is_some() {
+        {
             let end = self.peek().span.start;
             for stmt in &stmts {
                 let scope = Span::new(start.file, stmt.span.end, end);
                 match &stmt.kind {
-                    StmtKind::Let { name, .. } => self.highlight_local(name, scope),
+                    StmtKind::Let { name, .. } | StmtKind::UncheckedRead { name, .. } => self.highlight_local(name, scope),
                     StmtKind::LetDestructure { pattern, .. } => {
                         for name in pattern.bindings() {
                             self.highlight_local(name, scope);
@@ -4134,6 +4949,10 @@ impl Parser<'_> {
         let start = first.span;
         let kind = match first.name.as_str() {
             "assert" => StmtKind::Assert(first.argument),
+            "check" => {
+                self.expect(Semi, "`;` after runtime check")?;
+                StmtKind::Check(first.argument)
+            }
             "invariant" => {
                 let mut invariants = vec![first.argument];
                 while self.directive_start()
@@ -4197,8 +5016,100 @@ impl Parser<'_> {
         })
     }
 
+    fn trust_stmt(&mut self) -> Parse<Stmt> {
+        use TokenKind::*;
+        let start = self.peek().span;
+        if !self.modern_attribute_start() {self.legacy_metadata_here();}
+        self.expect(Hash, "`#` before trust directive")?;
+        let modern = self.eat(LBracket);
+        let trust = self.expect(Ident, "`trust` after `#`")?;
+        if &self.text[trust.span.start..trust.span.end] != Word::Trust.spelling() {
+            self.error(trust.span, "Expected `trust` after `#`");
+            return Err(());
+        }
+        self.mark(trust.span, if modern { HighlightKind::Directive } else { HighlightKind::Keyword });
+        self.expect(if modern { LParen } else { LBracket }, "trust directive arguments")?;
+        let condition = self.expr(0)?;
+        let reason = self.review_reason()?;
+        if modern { self.expect(RParen, "`)` after trust arguments")?; }
+        self.expect(RBracket, "`]` after trust directive")?;
+        self.expect(Semi, "`;` after trust directive")?;
+        Ok(Stmt {
+            kind: StmtKind::Trust(condition, reason),
+            span: self.finish(start),
+        })
+    }
+
+    fn review_reason(&mut self) -> Parse<String> {
+        use TokenKind::*;
+        self.expect(Comma, "comma before the reason")?;
+        let key = self.expect(Ident, "`reason` in directive")?;
+        if &self.text[key.span.start..key.span.end] != "reason" {
+            self.error(key.span, "Expected `reason` in directive");
+            return Err(());
+        }
+        self.expect(Eq, "`=` after reason")?;
+        let reason = self.ffi_text("a reason string")?;
+        if reason.trim().is_empty() {
+            self.error(self.previous, "Reason must be nonblank");
+            return Err(());
+        }
+        Ok(reason)
+    }
+
+    fn unchecked_read_stmt(&mut self) -> Parse<Stmt> {
+        use TokenKind::*;
+        let start = self.peek().span;
+        if !self.modern_attribute_start() {self.legacy_metadata_here();}
+        self.expect(Hash, "`#` before unchecked directive")?;
+        let modern = self.eat(LBracket);
+        let unchecked = self.expect(Ident, "`unchecked` after `#`")?;
+        if &self.text[unchecked.span.start..unchecked.span.end] != Word::Unchecked.spelling() {
+            self.error(unchecked.span, "Expected `unchecked` after `#`");
+            return Err(());
+        }
+        self.mark(unchecked.span, if modern { HighlightKind::Directive } else { HighlightKind::Keyword });
+        self.expect(if modern { LParen } else { LBracket }, "unchecked directive arguments")?;
+        let category = self.expect(Ident, "`bounds` in unchecked directive")?;
+        if &self.text[category.span.start..category.span.end] != "bounds" {
+            self.error(category.span, "Expected `bounds` in unchecked directive");
+            return Err(());
+        }
+        let reason = self.review_reason()?;
+        if modern { self.expect(RParen, "`)` after unchecked arguments")?; }
+        self.expect(RBracket, "`]` after unchecked directive")?;
+        self.expect(Let, "`let` after unchecked directive")?;
+        let name = self.name_as(HighlightKind::Variable)?;
+        if self.at(Colon) {
+            self.error(
+                self.peek().span,
+                "Unchecked reads do not accept a type annotation",
+            );
+            return Err(());
+        }
+        self.expect(Eq, "`=` before unchecked read value")?;
+        let value = self.expr(0)?;
+        self.expect(Semi, "`;` after unchecked read")?;
+        Ok(Stmt {
+            kind: StmtKind::UncheckedRead {
+                name,
+                value,
+                reason,
+            },
+            span: self.finish(start),
+        })
+    }
+
     fn stmt(&mut self) -> Parse<Stmt> {
         use TokenKind::*;
+        let name = self.attribute_name_offset();
+        if self.at(Hash) && self.next_name_is(name, Word::Trust) && matches!(self.next(name+1), Some(LBracket | LParen)) {
+            return self.trust_stmt();
+        }
+        if self.at(Hash) && self.next_name_is(name, Word::Unchecked) && matches!(self.next(name+1), Some(LBracket | LParen))
+        {
+            return self.unchecked_read_stmt();
+        }
         if self.directive_start() {
             return self.directive_stmt();
         }
@@ -4214,9 +5125,12 @@ impl Parser<'_> {
         }
         if self.proof_assertion_start() {
             let comparison = self.proof_comparison_operator();
+            let modern=self.modern_attribute_start();
+            if !modern{self.legacy_metadata_here();}
             self.bump();
-            self.bump_as(HighlightKind::Keyword);
-            let bracket = self.eat(LBracket);
+            if modern{self.expect(LBracket,"opening bracket before proof comparison")?;}
+            self.bump_as(HighlightKind::Directive);
+            let bracket = !modern && self.eat(LBracket);
             let predicate = if let Some(operator) = comparison {
                 if bracket {
                     let left = self.expr(0)?;
@@ -4240,6 +5154,7 @@ impl Parser<'_> {
                     let close = self
                         .expect(RParen, "closing parenthesis after proof comparison")?
                         .span;
+                    if modern{self.expect(RBracket, "closing bracket after proof comparison")?;}
                     self.expect(Semi, "semicolon after proof assertion")?;
                     Expr {
                         span: open.join(close),
@@ -4301,7 +5216,7 @@ impl Parser<'_> {
                 StmtKind::Continue
             }
             While => {
-                let condition = self.expr(0)?;
+                let condition = self.expr_context(true)?;
                 let invariants = self.invariants()?;
                 let body = self.block()?;
                 StmtKind::While {
@@ -4335,11 +5250,14 @@ impl Parser<'_> {
             ForBinding::Name(self.name_as(HighlightKind::Variable)?)
         };
         self.expect(TokenKind::In, "`in` after for binding")?;
-        if staged
-            && self.at(Ident)
-            && self.next(1) == Some(LBracket)
-            && &self.text[self.peek().span.start..self.peek().span.end] == "fields_of"
+        // Canonical staged spelling makes the intrinsic explicit, while keeping
+        // the original fields_of[T] spelling source-compatible inside #for.
+        let offset=usize::from(self.at(Hash));
+        if staged && self.next(offset)==Some(Ident) && self.next(offset+1)==Some(LBracket)
+            && self.tokens.get(self.at+offset).is_some_and(|token|
+                &self.text[token.span.start..token.span.end]=="fields_of")
         {
+            self.eat(Hash);
             let ForBinding::Name(name) = binding else {
                 self.error(binding_span, "A reflected field loop binds one name");
                 return Err(());
@@ -4356,9 +5274,9 @@ impl Parser<'_> {
             self.highlight_local(&name, body.span);
             return Ok(StmtKind::ForFields { name, source, body });
         }
-        let first = self.expr(0)?;
+        let first = self.expr_context(true)?;
         let end = if self.eat(TokenKind::DotDot) {
-            Some(self.expr(0)?)
+            Some(self.expr_context(true)?)
         } else {
             Option::None
         };
@@ -4449,6 +5367,13 @@ impl Parser<'_> {
         })
     }
 
+    fn expr_context(&mut self, header: bool) -> Parse<Expr> {
+        let previous=std::mem::replace(&mut self.record_header,header);
+        let result=self.expr(0);
+        self.record_header=previous;
+        result
+    }
+
     fn expr(&mut self, minimum: u8) -> Parse<Expr> {
         self.nested(|p| p.expr_inner(minimum))
     }
@@ -4462,21 +5387,21 @@ impl Parser<'_> {
             let kind = match self.peek().kind {
                 LParen => {
                     self.bump();
-                    let args = self.list(RParen, "`)` after arguments", |p| p.expr(0))?;
+                    let args = self.list(RParen, "`)` after arguments", |p| p.expr_context(false))?;
                     ExprKind::Call(Box::new(left), args, AllocationEffect::Free)
                 }
                 At if self.lookahead_kind(1) == Some(LParen) => {
                     self.bump();
                     self.bump();
-                    let args = self.list(RParen, "`)` after arguments", |p| p.expr(0))?;
+                    let args = self.list(RParen, "`)` after arguments", |p| p.expr_context(false))?;
                     ExprKind::Call(Box::new(left), args, AllocationEffect::MayAllocate)
                 }
                 LBracket if self.directive_start() => break,
                 LBracket => {
                     self.bump();
-                    let index = self.expr(0)?;
+                    let index = self.expr_context(false)?;
                     if self.eat(DotDot) {
-                        let end = self.expr(0)?;
+                        let end = self.expr_context(false)?;
                         self.expect(RBracket, "`]` after slice range")?;
                         ExprKind::Subslice {
                             base: Box::new(left),
@@ -4504,7 +5429,7 @@ impl Parser<'_> {
                         self.mark(field_span, HighlightKind::Method);
                         self.expect(LParen, "`(` after method name or allocation marker")?;
                         let args =
-                            self.list(RParen, "`)` after method arguments", |p| p.expr(0))?;
+                            self.list(RParen, "`)` after method arguments", |p| p.expr_context(false))?;
                         ExprKind::Method(
                             Box::new(left),
                             name,
@@ -4712,11 +5637,48 @@ impl Parser<'_> {
         })
     }
 
+    // Pure target facts are known before imports are discovered. Parse inactive
+    // branches for syntax errors, but do not publish their synthetic imports or
+    // scan their tokens for modules. Generic/type-dependent conditions still
+    // use ordinary staged evaluation after resolution.
+    fn early_target_condition(&self, expr:&Expr)->Option<bool>{
+        match &expr.kind {
+            ExprKind::Bool(value)=>Some(*value),
+            ExprKind::Layout(LayoutQuery::TargetShaderBackend(name),_)=>self.shader_backend.map(|b|b==name),
+            ExprKind::Layout(LayoutQuery::TargetFeature(name),_)=>self.os.map(|_|self.features.is_some_and(|f|f.contains(name))),
+            ExprKind::Layout(LayoutQuery::TargetOs(name),_)=>self.os.map(|os|os.name()==name),
+            ExprKind::Unary(UnOp::Not,inner)=>self.early_target_condition(inner).map(|v|!v),
+            ExprKind::Binary(BinOp::And,left,right)=>Some(self.early_target_condition(left)?&&self.early_target_condition(right)?),
+            ExprKind::Binary(BinOp::Or,left,right)=>Some(self.early_target_condition(left)?||self.early_target_condition(right)?),
+            _=>None,
+        }
+    }
+
+    fn branch_checkpoint(&self)->(usize,usize,usize,usize,bool,usize){
+        (self.local_imports.len(),self.import_ranges.len(),self.inactive.len(),self.capacity_uses.len(),self.has_staging,self.local_bindings.len())
+    }
+
+    fn discard_branch(&mut self, mark:(usize,usize,usize,usize,bool,usize),span:Span){
+        self.local_imports.truncate(mark.0);
+        self.import_ranges.truncate(mark.1);
+        self.inactive.truncate(mark.2);
+        self.capacity_uses.truncate(mark.3);
+        self.has_staging=mark.4;
+        self.local_bindings.truncate(mark.5);
+        self.inactive.push(span);
+    }
+
     fn if_kind(&mut self, staged: bool) -> Parse<ExprKind> {
         use TokenKind::*;
         self.bump_as(HighlightKind::Keyword);
-        let condition = Box::new(self.expr(0)?);
-        let then_block = self.block()?;
+        let condition = Box::new(self.expr_context(true)?);
+        let selected=if staged && self.os.is_some(){self.early_target_condition(&condition)}else{Option::None};
+        let checkpoint=self.branch_checkpoint();
+        let mut then_block = self.block()?;
+        if selected==Some(false){
+            self.discard_branch(checkpoint,then_block.span);
+            then_block=Block{stmts:vec![],tail:Option::None,span:then_block.span};
+        }
         let has_else = if staged {
             if self.at(Hash) && self.next(1) == Some(Else) {
                 self.bump();
@@ -4745,7 +5707,13 @@ impl Parser<'_> {
                 );
                 return Err(());
             }
-            Some(Box::new(self.nested(Self::prefix)?))
+            let checkpoint=self.branch_checkpoint();
+            let mut branch=self.nested(Self::prefix)?;
+            if selected==Some(true){
+                self.discard_branch(checkpoint,branch.span);
+                branch.kind=ExprKind::Block(Block{stmts:vec![],tail:Option::None,span:branch.span});
+            }
+            Some(Box::new(branch))
         } else {
             Option::None
         };
@@ -4760,7 +5728,7 @@ impl Parser<'_> {
     fn staged_match(&mut self) -> Parse<ExprKind> {
         use TokenKind::*;
         let start = self.bump_as(HighlightKind::Keyword).span;
-        let subject = self.expr(0)?;
+        let subject = self.expr_context(true)?;
         self.expect(LBrace, "opening brace after #match subject")?;
         let mut cases = Vec::new();
         let mut fallback = Option::None;
@@ -4773,7 +5741,7 @@ impl Parser<'_> {
             if self.at(Ident) && &self.text[self.peek().span.start..self.peek().span.end] == "_" {
                 let at = self.bump().span;
                 self.expect(FatArrow, "arrow after the wildcard case")?;
-                fallback = Some((at, self.expr(0)?));
+                fallback = Some((at, self.expr_context(false)?));
                 self.eat(Comma);
                 break;
             }
@@ -4807,7 +5775,7 @@ impl Parser<'_> {
                 (Some(expr), legacy)
             };
             self.expect(FatArrow, "arrow after the #match case")?;
-            let value = self.expr(0)?;
+            let value = self.expr_context(false)?;
             if let Some(MatchPattern::Some(name)) = &legacy {
                 self.highlight_local(name, value.span);
             }
@@ -4900,6 +5868,85 @@ impl Parser<'_> {
         Ok(otherwise.kind)
     }
 
+    fn arrow_closure_starts(&self) -> bool {
+        if !self.at(TokenKind::LParen) { return false; }
+        let mut depth = 0usize;
+        for (i, token) in self.tokens.iter().enumerate().skip(self.at) {
+            match token.kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.tokens.get(i + 1).is_some_and(|t| t.kind == TokenKind::FatArrow);
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn arrow_closure(&mut self) -> Parse<ExprKind> {
+        self.has_staging = true;
+        use TokenKind::*;
+        self.expect(LParen, "closure parameter list")?;
+        let params = self.list(RParen, "closing closure parameter list", |p| {
+            let start = p.peek().span;
+            let name = p.name()?;
+            let ty = if p.eat(Colon) { Some(p.ty()?) } else { Option::None };
+            Ok(ClosureParam { name, ty, span: p.finish(start) })
+        })?;
+        let mut names = std::collections::HashSet::new();
+        for parameter in &params {
+            if !names.insert(parameter.name.as_str()) || parameter.name == "self" {
+                self.error(parameter.span, "duplicate or reserved closure parameter");
+                return Err(());
+            }
+        }
+        self.expect(FatArrow, "arrow after closure parameters")?;
+        let body = Box::new(self.expr(0)?);
+        for parameter in &params { self.highlight_local(&parameter.name, body.span); }
+        Ok(ExprKind::ArrowClosure { params, body })
+    }
+
+    fn feature_block(&mut self) -> Parse<ExprKind> {
+        use TokenKind::*;
+        let start = self.peek().span;
+        let modern = self.modern_attribute_start();
+        let feature = self.next_name_is(self.attribute_name_offset(), Word::Feature);
+        let host = self.os_selector();
+        if !modern { self.legacy_metadata_here(); }
+        self.bump();
+        if modern { self.expect(LBracket, "`[` before scope selector")?; }
+        self.bump_as(if modern { HighlightKind::Directive } else { HighlightKind::Keyword });
+        self.expect(if modern { LParen } else { LBracket }, "scope selector arguments")?;
+        let negate = feature && self.eat(Bang);
+        let token = self.expect(Ident, "feature or target name")?;
+        let name = &self.text[token.span.start..token.span.end];
+        let selected = if feature {
+            if !crate::target::valid_feature_name(name) { self.error(token.span, "Invalid feature name"); return Err(()); }
+            self.os.is_none() || self.features.is_some_and(|f| f.contains(name)) != negate
+        } else { self.os.is_none() || self.os == host };
+        if modern { self.expect(RParen, "`)` after scope selector argument")?; }
+        self.expect(RBracket, "`]` after scope selector")?;
+        let checkpoint = (self.local_imports.len(), self.import_ranges.len(), self.inactive.len(), self.capacity_uses.len(), self.has_staging, self.local_bindings.len());
+        let body = self.block()?;
+        if selected { return Ok(ExprKind::Block(body)); }
+        self.local_imports.truncate(checkpoint.0);
+        self.import_ranges.truncate(checkpoint.1);
+        self.inactive.truncate(checkpoint.2);
+        self.capacity_uses.truncate(checkpoint.3);
+        self.has_staging = checkpoint.4;
+        self.local_bindings.truncate(checkpoint.5);
+        self.inactive.push(self.finish(start));
+        Ok(ExprKind::Block(Block { stmts: vec![], tail: Option::None, span: body.span }))
+    }
+
+    fn lexical_selector(&self) -> bool {
+        self.at(TokenKind::Hash) && (self.next_name_is(self.attribute_name_offset(), Word::Feature) || self.os_selector().is_some())
+    }
+
     fn prefix(&mut self) -> Parse<Expr> {
         use TokenKind::*;
         let start = self.peek().span;
@@ -4907,6 +5954,7 @@ impl Parser<'_> {
             Integer => ExprKind::Int(self.integer()?),
             Float => self.floating()?,
             Char | Text => self.literal()?,
+            Hash if self.lexical_selector() => self.feature_block()?,
             Hash => {
                 self.has_staging = true;
                 self.bump();
@@ -4931,7 +5979,17 @@ impl Parser<'_> {
                         } else {
                             Delimiter::Parenthesis
                         };
-                        self.token_group(delimiter)?
+                        let open=self.peek().span;
+                        let args=self.token_group(delimiter)?;
+                        if delimiter==Delimiter::Parenthesis {
+                            let span=self.finish(start);
+                            let payload=&self.text[open.end..self.previous.start];
+                            let replacement=format!("#{}[{payload}]",path.join("::"));
+                            let mut d=Diagnostic::error("HUE-P001","Macro invocations use square brackets, not parentheses",span);
+                            d.help.push(format!("Write {replacement} instead."));
+                            self.errors.push(d);
+                        }
+                        args
                     };
                     ExprKind::StageInvoke { path, args }
                 } else {
@@ -4977,10 +6035,13 @@ impl Parser<'_> {
                         .variant_paths
                         .push((self.tokens[self.at - 3].span, name_span));
                 }
-                // A block header never starts with a named field and a colon.
-                // Keep ordinary `if value { ... }` and `while value { ... }` unambiguous.
-                if self.eat(PathSep) {
-                    if matches!(path.as_slice(), [name] if matches!(name.as_str(), "size_of" | "align_of" | "offset_of" | "field_count"))
+                // Explicit and comma-delimited fields are unambiguous. A lone
+                // shorthand field cannot consume a control-flow header's block.
+                if self.at(LParen) && matches!(path.as_slice(),[name] if matches!(name.as_str(),"target_os"|"target_arch"|"target_abi"|"target_feature"|"target_hosted"|"target_shader_backend")){
+                    self.mark(name_span,HighlightKind::Function);
+                    self.target_property_query(&path[0],name_span)?
+                } else if self.eat(PathSep) {
+                    if matches!(path.as_slice(), [name] if matches!(name.as_str(), "size_of" | "align_of" | "offset_of" | "field_count" | "is_copy" | "needs_drop" | "has_native_layout" | "has_field" | "same_type" | "field_is" | "is_array" | "array_len" | "array_element_is" | "is_simd" | "is_simd_mask" | "simd_lanes" | "simd_lane_is" | "is_integer" | "is_signed_integer" | "is_float" | "implements"))
                     {
                         self.mark(name_span, HighlightKind::Function);
                         self.layout_query(&path[0])?
@@ -5001,18 +6062,24 @@ impl Parser<'_> {
                         .tokens
                         .get(self.at + 1)
                         .is_some_and(|token| token.kind == Ident)
-                    && self
-                        .tokens
-                        .get(self.at + 2)
-                        .is_some_and(|token| token.kind == Colon)
+                    && self.tokens.get(self.at + 2).is_some_and(|token|
+                        matches!(token.kind,Colon|Comma) || token.kind==RBrace && !self.record_header)
                 {
                     self.mark(name_span, HighlightKind::Type);
                     self.bump();
                     let fields = self.list(RBrace, "`}` after record fields", |p| {
                         let span = p.peek().span;
                         let name = p.name_as(HighlightKind::Property)?;
-                        p.expect(Colon, "`:` after field name")?;
-                        let value = p.expr(0)?;
+                        let value = if p.eat(Colon) {
+                            p.expr_context(false)?
+                        } else if p.at(Comma) || p.at(RBrace) {
+                            let path = p.import_scopes.iter().rev().find_map(|scope|scope.get(&name))
+                                .map(|(alias,_)| vec![alias.clone()]).unwrap_or_else(||vec![name.clone()]);
+                            Expr { kind: ExprKind::Path(path), span }
+                        } else {
+                            p.error(p.peek().span,"Expected `:` or a delimiter after shorthand field");
+                            return Err(());
+                        };
                         Ok(FieldInit { name, span, value })
                     })?;
                     ExprKind::Record(path, fields)
@@ -5032,15 +6099,16 @@ impl Parser<'_> {
                     ExprKind::Path(path)
                 }
             }
+            LParen if self.arrow_closure_starts() => self.arrow_closure()?,
             LParen => {
                 self.bump();
                 if self.eat(RParen) {
                     ExprKind::Unit
                 } else {
-                    let mut expr = self.expr(0)?;
+                    let mut expr = self.expr_context(false)?;
                     if self.eat(Comma) {
                         let mut items = vec![expr];
-                        items.extend(self.list(RParen, "`)` after tuple values", |p| p.expr(0))?);
+                        items.extend(self.list(RParen, "`)` after tuple values", |p| p.expr_context(false))?);
                         ExprKind::Tuple(items)
                     } else {
                         self.expect(RParen, "`)` after expression")?;
@@ -5054,11 +6122,11 @@ impl Parser<'_> {
                 if self.at(Ident) && self.next(1) == Some(Semi) {
                     let value = self.name()?;
                     self.bump();
-                    let count = self.name()?;
+                    let count = self.expr(0)?;
                     self.expect(RBracket, "`]` after repeated local")?;
-                    ExprKind::RepeatLocal(value, count)
+                    ExprKind::RepeatLocal(value, Box::new(count))
                 } else {
-                    ExprKind::Array(self.list(RBracket, "`]` after array elements", |p| p.expr(0))?)
+                    ExprKind::Array(self.list(RBracket, "`]` after array elements", |p| p.expr_context(false))?)
                 }
             }
             For => {
@@ -5067,9 +6135,9 @@ impl Parser<'_> {
                 self.expect(In, "`in` after proof binder")?;
                 let lo = Box::new(self.expr(0)?);
                 self.expect(DotDot, "`..` between proof range bounds")?;
-                let hi = Box::new(self.expr(0)?);
+                let hi = Box::new(self.expr_context(true)?);
                 self.expect(LBrace, "`{` before quantified predicate")?;
-                let predicate = Box::new(self.expr(0)?);
+                let predicate = Box::new(self.expr_context(false)?);
                 self.highlight_local(&binder, predicate.span);
                 self.expect(RBrace, "`}` after quantified predicate")?;
                 ExprKind::Quantified {
@@ -5082,13 +6150,13 @@ impl Parser<'_> {
             LBrace => ExprKind::Block(self.block()?),
             Match => {
                 self.bump();
-                let value = Box::new(self.expr(0)?);
+                let value = Box::new(self.expr_context(true)?);
                 self.expect(LBrace, "`{` before match arms")?;
                 let arms = self.list(RBrace, "`}` after match arms", |p| {
                     let span = p.peek().span;
                     let pattern = p.match_pattern()?;
                     p.expect(FatArrow, "`=>` after match pattern")?;
-                    let value = p.expr(0)?;
+                    let value = p.expr_context(false)?;
                     if let MatchPattern::Some(name) = &pattern {
                         p.highlight_local(name, value.span);
                     }
@@ -5215,7 +6283,7 @@ mod tests {
     #[test]
     fn parses_async_functions_await_precedence_and_proof_clauses() {
         let source = r#"
-            [#requires: { delay > 0 }]
+            #[requires(delay > 0)]
             pub async @fn compute(delay: u64) -> i32
                 inv: [delay > 0]
                 inv cancel: [delay < 10, delay != 7]
@@ -5388,7 +6456,8 @@ mod tests {
                 expression.unwrap().kind,
                 ExprKind::Float {
                     single: (value as f32).to_bits(),
-                    double: value.to_bits()
+                    double: value.to_bits(),
+                    decimal: source.replace('_', "")
                 }
             );
         }
@@ -5396,10 +6465,10 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert!(matches!(
             expression.unwrap().kind,
-            ExprKind::Float { single, double }
+            ExprKind::Float { single, double, .. }
                 if single == 1.0_f32.to_bits() + 1 && (f64::from_bits(double) as f32) == 1.0_f32
         ));
-        for source in ["1e+", "1.0e999"] {
+        for source in ["1e+"] {
             let (_, errors) = parse_expression(0, source);
             assert!(
                 errors
@@ -5600,9 +6669,9 @@ mod tests {
         let (module, errors) = parse(
             0,
             r#"
-            [#c_include: { "include" }]
-            [#c_define: { "COUNT=3" }]
-            [#c_library_path: { "lib" }]
+            #[c_include("include")]
+            #[c_define("COUNT=3")]
+            #[c_library_path("lib")]
             fn main() {}
             "#,
         );
@@ -5670,7 +6739,7 @@ mod tests {
         let source = r#"
             use std::ffi::CInt;
             ffi {
-                [#trust: { scalar_noalloc }]
+                #[trust(scalar_noalloc)]
                 pub fn sample() -> CInt;
             }
             struct ffi { value: CInt }
@@ -5706,7 +6775,7 @@ mod tests {
     fn parses_standalone_ffi_declarations_with_visibility_effect_and_trust() {
         let source = r"
             pub ffi @fn imported() -> i32;
-            [#trust: { scalar_noalloc }]
+            #[trust(scalar_noalloc)]
             ffi fn checked() -> i32;
         ";
         let (module, diagnostics) = parse(0, source);
@@ -5852,6 +6921,7 @@ mod tests {
             fn read<T: pkg::api::Read>(value: &T) { value.read(); }
             fn convert<T: api::Convert<Option<i32>>,>(value: &T) { value.convert(); }
             fn copy<T: Copy, U: Copy>(first: T, second: U) {}
+            fn keyed<T: Read, U: Copy>(key: &T, value: U) -> U { value }
         ";
         let (module, diagnostics) = parse(0, source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -5875,12 +6945,16 @@ mod tests {
         assert_eq!(function(2).copy_generics, ["T", "U"]);
         assert!(function(2).trait_bound.is_none());
 
-        for source in ["fn f<T: Read, U: Copy>() {}", "fn f<T: Copy, U: Read>() {}"] {
+        assert_eq!(function(3).generics, ["T", "U"]);
+        assert_eq!(function(3).copy_generics, ["U"]);
+        assert!(function(3).trait_bound.is_some());
+
+        for source in ["fn f<T: Read, U: Write>() {}", "fn f<T: Copy, U: Read>() {}"] {
             let (_, diagnostics) = parse(0, source);
             assert!(
                 diagnostics
                     .iter()
-                    .any(|diag| diag.message.contains("one type parameter"))
+                    .any(|diag| diag.message.contains("first type parameter"))
             );
         }
     }
@@ -5940,10 +7014,10 @@ mod tests {
             pub macro query {
                 ($a: type) => { Query::<$a>::new() }
                 ($a: type, $b: type) => { Query::<($a, $b)>::new() }
-                ($(($a: type)),*) => { $(#nested($a)),* }
+                ($(($a: type)),*) => { $(#nested[$a]),* }
             }
             fn f() {
-                let items = #pkg::query(Player, [Item; 3]);
+                let items = #pkg::query[Player, [Item; 3]];
                 let staged = #(1 + 2);
                 let block = #{ 3 };
             }
@@ -6012,9 +7086,9 @@ mod tests {
                 let tuple = TypeSyntax::tuple(types);
                 return quote { Query::<$(tuple)>::new() };
             }
-            [#Identifiable]
-            [#script: { game::player }]
-            [#derive: { Copy, Clone }]
+            #[Identifiable]
+            #[script(game::player)]
+            #[derive(Copy, Clone)]
             pub struct Player { pub health: i32, }
         "#;
         let (module, diagnostics) = parse(0, text);
@@ -6055,11 +7129,11 @@ mod tests {
     fn parses_record_serialization_settings_and_keeps_field_spans() {
         let text = r#"
             struct Player {
-                [#serialize: { rename("life\u{2D}total") }]
+                #[serialize(rename("life\u{2D}total"))]
                 pub health: i32,
-                [#serialize: { skip }]
+                #[serialize(skip)]
                 scratch: bool,
-                [#serialize: { rename("") }]
+                #[serialize(rename(""))]
                 empty: i32,
                 gold: i32,
             }
@@ -6081,7 +7155,7 @@ mod tests {
         assert!(matches!(
             scratch.serialization,
             Some(FieldSerialization::Skip(span))
-                if &text[span.start..span.end] == "[#serialize: { skip }]"
+                if &text[span.start..span.end] == "#[serialize(skip)]"
         ));
         assert!(matches!(
             &empty.serialization,
@@ -6094,24 +7168,24 @@ mod tests {
     fn rejects_invalid_record_serialization_settings() {
         for (source, message) in [
             (
-                "[#serialize: { skip }] struct Player { hp: i32 }",
+                "#[serialize(skip)] struct Player { hp: i32 }",
                 "must precede a record field",
             ),
             (
-                r#"struct Player { [#serialize: { skip }] [#serialize: { rename("hp") }] hp: i32 }"#,
+                r#"struct Player { #[serialize(skip)] #[serialize(rename("hp"))] hp: i32 }"#,
                 "accepts only one",
             ),
             (
-                r#"struct Player { [#serialize: { rename(hp) }] hp: i32 }"#,
+                r#"struct Player { #[serialize(rename(hp))] hp: i32 }"#,
                 "with a string literal",
             ),
             (
-                "struct Player { [#serialize: { unknown }] hp: i32 }",
+                "struct Player { #[serialize(unknown)] hp: i32 }",
                 "Expected skip or rename",
             ),
             (
-                "struct Player { [#other: { skip }] hp: i32 }",
-                "Record fields accept the #serialize[...] directive",
+                "struct Player { #[other(skip)] hp: i32 }",
+                "Record fields accept the #[serialize(...)] directive",
             ),
         ] {
             let (_, diagnostics) = parse(0, source);
@@ -6151,7 +7225,7 @@ mod tests {
     #[test]
     fn parses_half_open_quantifier_with_nested_predicates() {
         let source =
-            "[#requires: { true && for j in 0..items.len() { for k in 0..j { items[k] > 0 } } }]
+            "#[requires(true && for j in 0..items.len() { for k in 0..j { items[k] > 0 } })]
             fn count(items: &[i32]) {}";
         let (module, diagnostics) = parse(0, source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -6290,7 +7364,7 @@ mod tests {
 
     #[test]
     fn parser_handles_exported_functions_and_assertions() {
-        let source = "[#requires: { i < 2 }] pub fn f(i: usize) { [#assert: { i < 2 }] [#assert: { i != 3 }] } fn g() {}";
+        let source = "#[requires(i < 2)] pub fn f(i: usize) { #[assert(i < 2)] #[assert(i != 3)] } fn g() {}";
         let (module, diagnostics) = parse(2, source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(module.items[0].visibility.is_exported());
@@ -6303,10 +7377,86 @@ mod tests {
         assert!(matches!(first.kind, StmtKind::Assert(_)));
         assert_eq!(
             &source[first.span.start..first.span.end],
-            "[#assert: { i < 2 }]"
+            "#[assert(i < 2)]"
         );
         assert!(matches!(primitive.body.stmts[1].kind, StmtKind::Assert(_)));
         assert!(matches!(&module.items[1].kind, ItemKind::Function(f) if f.name == "g"));
+    }
+
+    #[test]
+    fn parser_handles_scoped_trust_with_reason() {
+        let source = r#"fn f(n: usize) {
+            #[trust(n < 4, reason = "reviewed reason")];
+            n;
+        }"#;
+        let (module, diagnostics) = parse(0, source);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let ItemKind::Function(function) = &module.items[0].kind else {
+            panic!("expected function")
+        };
+        let StmtKind::Trust(condition, reason) = &function.body.stmts[0].kind else {
+            panic!("expected scoped trust statement")
+        };
+        assert!(matches!(&condition.kind, ExprKind::Binary(BinOp::Lt, ..)));
+        assert_eq!(reason, "reviewed reason");
+    }
+
+    #[test]
+    fn parser_handles_scoped_unchecked_read() {
+        let source = r#"fn read(data: &[u8], i: usize) {
+            #[unchecked(bounds, reason = "validated by caller")] let value = data[i];
+            value;
+        }"#;
+        let (module, diagnostics) = parse(0, source);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let ItemKind::Function(function) = &module.items[0].kind else {
+            panic!("expected function")
+        };
+        let StmtKind::UncheckedRead {
+            name,
+            value,
+            reason,
+        } = &function.body.stmts[0].kind
+        else {
+            panic!("expected unchecked read statement")
+        };
+        assert_eq!(name, "value");
+        assert!(matches!(&value.kind, ExprKind::Index(..)));
+        assert_eq!(reason, "validated by caller");
+    }
+
+    #[test]
+    fn parser_rejects_invalid_scoped_unchecked_read() {
+        for source in [
+            r#"fn f(data: &[u8], i: usize) { #[unchecked(bounds, reason = "")] let value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #[unchecked(alignment, reason = "reviewed")] let value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #[unchecked(bounds, note = "reviewed")] let value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #[unchecked(bounds, reason = "reviewed")] let value = data[i] }"#,
+            r#"fn f(data: &[u8], i: usize) { #[unchecked(bounds, reason = "reviewed")]; let value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #[unchecked(bounds, reason = "reviewed")] let mut value = data[i]; }"#,
+            r#"fn f(data: &[u8], i: usize) { #[unchecked(bounds, reason = "reviewed")] let value: u8 = data[i]; }"#,
+        ] {
+            let (_, diagnostics) = parse(0, source);
+            assert!(
+                !diagnostics.is_empty(),
+                "accepted invalid unchecked read: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn parser_rejects_invalid_scoped_trust_reason_or_terminator() {
+        for source in [
+            r#"fn f(n: usize) { #[trust(n < 4, reason = "")]; }"#,
+            r#"fn f(n: usize) { #[trust(n < 4, reason = "   ")]; }"#,
+            r#"fn f(n: usize) { #[trust(n < 4, reason = "reviewed reason")] }"#,
+            r#"fn f(n: usize) { #[trust(n < 4)]; }"#,
+            r#"fn f(n: usize) { #[trust(n < 4, note = "reviewed reason")]; }"#,
+            r#"fn f(n: usize) { #[trust(n < 4, reason = 1)]; }"#,
+        ] {
+            let (_, diagnostics) = parse(0, source);
+            assert!(!diagnostics.is_empty(), "accepted invalid trust: {source}");
+        }
     }
 
     #[test]
@@ -6320,7 +7470,7 @@ mod tests {
 
     #[test]
     fn parser_handles_imports_contracts_and_nested_options() {
-        let source = "[#requires: { i < items.len() }] [#ensures: { true }] pub fn f(items: &[i32], i: usize) -> Option<i32> { let x: Option<Option<i32>>=None; items[i] } use utilities::f as get;";
+        let source = "#[requires(i < items.len())] #[ensures(true)] pub fn f(items: &[i32], i: usize) -> Option<i32> { let x: Option<Option<i32>>=None; items[i] } use utilities::f as get;";
         let (module, diagnostics) = parse(0, source);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let ItemKind::Function(function) = &module.items[0].kind else {
@@ -6356,15 +7506,15 @@ mod tests {
     #[test]
     fn parser_distinguishes_directives_from_comptime_expressions() {
         let source = r#"
-            [#allocator: { MyAllocator }]
-            [#requires: { n > 0 }]
-            [#ensures: { result > 0 }]
+            #[allocator(MyAllocator)]
+            #[requires(n > 0)]
+            #[ensures(result > 0)]
             fn run(n: i32) -> i32 {
-                [#assert: { n > 0 }]
-                [#invariant: { n > 0 }]
-                [#invariant: { n < 100 }]
+                #[assert(n > 0)]
+                #[invariant(n > 0)]
+                #[invariant(n < 100)]
                 while false {}
-                let x = #double(4) + 1;
+                let x = #double[4] + 1;
                 let y = #{ let x = #3; x };
                 let z = [#4, 2];
                 z[#0]
@@ -6409,16 +7559,16 @@ mod tests {
     #[test]
     fn parser_checks_directive_placement_and_preserves_following_items() {
         let source = r#"
-            [#assert: { true }]
-            [#requires: { true }]
+            #[assert(true)]
+            #[requires(true)]
             struct M { n: i32 }
             fn f() {
-                [#allocator: { A }]
-                [#target: { hosted }]
-                [#invariant: { true }]
+                #[allocator(A)]
+                #[target(hosted)]
+                #[invariant(true)]
                 let value = 1;
-                [#unknown: { value }]
-                [#assert: { value == 1 }]
+                #[unknown(value)]
+                #[assert(value == 1)]
             }
         "#;
         let (module, diagnostics) = parse(0, source);
@@ -6446,7 +7596,7 @@ mod tests {
             pub contract Fits<T>(items: &[T], i: usize) { i < items.len() }
             contract Active(flag: bool) { flag }
 
-            [#requires: { true }]
+            #[requires(true)]
             fn use_item(items: &[i32], n: usize) -> i32
                 req: [predicates::Fits(items, 0), n > 0,]
                 ens: [result == old(items[0])]
@@ -6533,8 +7683,8 @@ mod tests {
                 req: [Positive(n), n <= max_count()]
                 ens: [n <= 99]
             {
-                #assert n <= 99;
-                #assert { let limit = max_count(); n <= limit }
+                #[assert(n <= 99)];
+                #[assert({ let limit = max_count(); n <= limit })]
             }
             trait Stackable {
                 spec fn count(&self) -> u32;
@@ -6691,7 +7841,7 @@ mod tests {
 
     #[test]
     fn pure_declarations_reject_observable_contract_clauses_and_recover() {
-        let source = "spec fn count() -> u32 effects: [] = 1;\nfn recovered() { #assert true; }";
+        let source = "spec fn count() -> u32 effects: [] = 1;\nfn recovered() { #[assert(true)]; }";
         let (module, diagnostics) = parse(0, source);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert!(diagnostics[0].message.contains("trusted FFI import"));
@@ -6707,13 +7857,13 @@ mod tests {
             pub trait Collection<T> {
                 fn len(&self) -> usize;
 
-                [#requires: { i < self.len() }]
+                #[requires(i < self.len())]
                 fn get(&self, i: usize) -> &T;
             }
 
             impl Collection<i32> for [i32; 3] {
                 fn len(&self) -> usize { 3 }
-                [#requires: { i < self.len() }]
+                #[requires(i < self.len())]
                 fn get(&self, i: usize) -> &i32 { &self[i] }
             }
 
@@ -6947,9 +8097,9 @@ mod tests {
 #[test]
 fn staging_flag_tracks_expressions_and_not_directive_markers() {
     for (source, expected) in [
-        ("fn check() { [#assert: { 1 == 1 }] }", false),
-        ("fn check() { [#assert: { #answer() == 1 }] }", true),
-        ("fn check() { let values = [#value(), 2]; }", true),
+        ("fn check() { #[assert(1 == 1)] }", false),
+        ("fn check() { #[assert(#answer[] == 1)] }", true),
+        ("fn check() { let values = [#value[], 2]; }", true),
         ("fn check() { let value = #{ 1 }; }", true),
         ("fn check() { let value = quote { x }; }", true),
     ] {

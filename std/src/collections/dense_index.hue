@@ -1,0 +1,138 @@
+//! Internal dense hash index for typed Set. Map retains its measured hot path.
+use std::collections::key::MapKey;
+pub struct DenseIndex<K>{key:K}
+pub struct Probe {pub found:usize,pub slot:usize,pub stop:bool}
+impl<K:MapKey> DenseIndex<K>{
+fn find_empty_batch(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for i in 0..8{let scan=offset+i;if scan>=cap{return None;}let j=(start+scan)%cap;if j>=bins.len(){return None;}if bins[j]==0{return Option::Some(j);}}
+  None
+}
+fn find_empty_group0(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*8;if first>=cap{return None;}let r=DenseIndex::<K>::find_empty_batch(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group1(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*64;if first>=cap{return None;}let r=DenseIndex::<K>::find_empty_group0(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group2(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*512;if first>=cap{return None;}let r=DenseIndex::<K>::find_empty_group1(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group3(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*4096;if first>=cap{return None;}let r=DenseIndex::<K>::find_empty_group2(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group4(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*32768;if first>=cap{return None;}let r=DenseIndex::<K>::find_empty_group3(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+fn find_empty_group5(bins:&[usize],cap:usize,start:usize,offset:usize)->Option<usize>{
+  if cap==0||cap>2097152||start>=cap||offset>=cap{return None;}
+  for group in 0..8{let first=offset+group*262144;if first>=cap{return None;}let r=DenseIndex::<K>::find_empty_group4(bins,cap,start,first);if r!=None{return r;}}
+  None
+}
+pub fn insert_slot(bins:&mut [usize],hash:u64,dense:usize)->bool {
+ let cap=bins.len();if cap==0||cap>2097152||dense>=1048576{return false;}
+ let mask=cap-1;
+ let start=if cap.bit_and(mask)==0 {usize(hash.bit_and(u64(mask)))}else{usize(hash%u64(cap))};
+ if start<cap&&start<bins.len()&&bins[start]==0{bins[start]=dense+1;return true;}
+ let initial=DenseIndex::<K>::find_empty_batch(bins,cap,start,0);let found=if initial!=None{initial}else{if cap<=8{None}else{DenseIndex::<K>::find_empty_group5(bins,cap,start,8)}};if found==None{return false;}let j=found.inner();if j>=bins.len(){return false;}bins[j]=dense+1;true
+}
+
+ fn inspect_slot(keys:&[K],bins:&[usize],len:usize,key:K,slot:usize,prior:usize,cap:usize)->Probe {
+    if slot>=bins.len()||slot>=cap{return Probe{found:2097153,slot:cap,stop:true};}
+    let entry=bins[slot];
+    if entry==0{let chosen=if prior<cap{prior}else{slot};return Probe{found:2097153,slot:chosen,stop:true};}
+    if entry==2097153 {let chosen=if prior==cap{slot}else{prior};return Probe{found:2097153,slot:chosen,stop:false};}
+    let dense=entry-1;if dense>=keys.len()||dense>=len{return Probe{found:2097153,slot:cap,stop:true};}
+    if (&keys[dense]).equal(&key){return Probe{found:dense,slot:slot,stop:true};}
+    Probe{found:2097153,slot:prior,stop:false}
+ }
+ fn probe_batch(keys:&[K],bins:&[usize],len:usize,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for step in 0..8 {
+      let scan=offset+step;if scan>=cap{break;}
+      let slot=(start+scan)%cap;
+      let p=DenseIndex::<K>::inspect_slot(keys,bins,len,key,slot,vacant,cap);if p.stop{return p;}
+      if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group0(keys:&[K],bins:&[usize],len:usize,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*8;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=DenseIndex::<K>::probe_batch(keys,bins,len,key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group1(keys:&[K],bins:&[usize],len:usize,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*64;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=DenseIndex::<K>::probe_group0(keys,bins,len,key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group2(keys:&[K],bins:&[usize],len:usize,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*512;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=DenseIndex::<K>::probe_group1(keys,bins,len,key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group3(keys:&[K],bins:&[usize],len:usize,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*4096;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=DenseIndex::<K>::probe_group2(keys,bins,len,key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group4(keys:&[K],bins:&[usize],len:usize,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*32768;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=DenseIndex::<K>::probe_group3(keys,bins,len,key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ fn probe_group5(keys:&[K],bins:&[usize],len:usize,key:K,cap:usize,start:usize,offset:usize,prior:usize)->Probe {
+   if cap==0||cap>2097152||start>=cap||offset>=cap||prior>cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let mut vacant=prior;
+   for group in 0..8 {
+     let first=offset+group*262144;if first>=cap{return Probe{found:2097153,slot:vacant,stop:true};}
+     let p=DenseIndex::<K>::probe_group4(keys,bins,len,key,cap,start,first,vacant);if p.stop{return p;}
+     if p.slot>cap{return Probe{found:2097153,slot:cap,stop:true};}vacant=p.slot;
+   }
+   Probe{found:2097153,slot:vacant,stop:false}
+ }
+ pub fn probe_from(keys:&[K],bins:&[usize],len:usize,key:K,cap:usize,start:usize)->Probe {
+  if cap==0||cap>2097152||start>=cap{return Probe{found:2097153,slot:cap,stop:true};}
+   let initial=DenseIndex::<K>::probe_batch(keys,bins,len,key,cap,start,0,cap);
+   if initial.stop||cap<=8{return initial;}
+   DenseIndex::<K>::probe_group5(keys,bins,len,key,cap,start,8,initial.slot)
+ }
+}
+
+
+

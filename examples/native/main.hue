@@ -7,7 +7,7 @@ fn main() -> i32 {
     let second = ^mut readings[0];
     *first = 12;
     *second += 3;
-    #assert[*first == 15];
+    #[assert(*first == 15)];
 
     let offset = #offset[];
     let reading = get_i32(&readings, offset);

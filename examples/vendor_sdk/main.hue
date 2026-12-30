@@ -1,0 +1,48 @@
+use C "vendor_sdk.h";
+use C "vendor_sdk.c";
+use platform::platform_id;
+
+#[abi(C)]
+struct VendorPacket {
+    code: u32,
+    values: [u32; 2],
+}
+
+trait Platform {
+    fn id(self) -> i32 ens: [result >= 1, result <= 2];
+}
+
+struct Device { slot: i32 }
+impl Platform for Device {
+    fn id(self) -> i32 { platform_id() }
+}
+
+ffi export fn hue_sum_packet(packet: VendorPacket) -> u32 {
+    if packet.code == VENDOR_PACKET_CODE && packet.values[0] == 10 && packet.values[1] == 20 { 34 } else { 0 }
+}
+
+ffi fn hue_tick(value: i32) -> i32 abi: C {
+    if value < 0 || value > 100 { 0 } else { value + 7 }
+}
+
+// Vendor C++ -> Hue -> C++ through a C-linkage shim.
+ffi export fn hue_cpp_tick(value: i32) -> i32 abi: C {
+    vendor_cpp_observe(value)
+}
+
+ffi export fn game_main() -> i32 {
+    let device = Device { slot: 0 };
+    let callback = vendor_run(hue_tick, 5);
+    let roundtrip = vendor_cpp_bridge(9);
+    let failure = vendor_cpp_bridge(-1);
+    vendor_report(device.id(), callback, roundtrip, failure)
+}
+
+@fn main() -> i32 {
+    let handle = vendor_handle_new@(33);
+    if handle.is_null() { return 2; }
+    let stored = vendor_handle_value(handle);
+    vendor_handle_release(handle);
+    if stored != 33 { return 3; }
+    game_main()
+}

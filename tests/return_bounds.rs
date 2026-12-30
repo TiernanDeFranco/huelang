@@ -46,7 +46,7 @@ fn directional_return_bounds_do_not_become_equalities_or_lower_bounds() {
             "ens: [result <= a + b]",
             "ens: [result <= a + b, result == a + b]",
         )
-        .replace("return data[i];", "#assert[i == a + b]; return data[i];");
+        .replace("return data[i];", "#[assert(i == a + b)]; return data[i];");
     let exact_checked = check(&mut session, &exact_after_upper);
     assert!(
         exact_checked.diagnostics.is_empty(),
@@ -55,7 +55,7 @@ fn directional_return_bounds_do_not_become_equalities_or_lower_bounds() {
     );
     reject(
         &mut session,
-        &SOURCE.replace("return data[i];", "#assert[i == a + b]; return data[i];"),
+        &SOURCE.replace("return data[i];", "#[assert(i == a + b)]; return data[i];"),
         "HUE-M009",
         "i == a + b",
     );
@@ -75,7 +75,7 @@ fn directional_return_bounds_do_not_become_equalities_or_lower_bounds() {
         &mut session,
         &SOURCE
             .replace("result <= a + b", "result == a + b")
-            .replace("return data[i];", "#assert[i < a + b]; return data[i];"),
+            .replace("return data[i];", "#[assert(i < a + b)]; return data[i];"),
         "HUE-M009",
         "i < a + b",
     );
@@ -97,7 +97,7 @@ fn result_on_the_right_can_be_strictly_smaller_than_the_sum() {
     assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
     reject(
         &mut session,
-        &smaller.replace("return data[i];", "#assert[a <= i]; return data[i];"),
+        &smaller.replace("return data[i];", "#[assert(a <= i)]; return data[i];"),
         "HUE-M009",
         "a <= i",
     );

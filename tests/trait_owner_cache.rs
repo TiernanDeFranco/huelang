@@ -34,7 +34,7 @@ const APP: &str = r"
         if pending == None { return 10; }
         let owner: @Erased = pending.inner();
         let result = read(&*owner);
-        #assert result >= 0;
+        #[assert(result >= 0)];
         ~owner;
         result
     }

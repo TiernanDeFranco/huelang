@@ -1,0 +1,13 @@
+struct Inner { pub n:i32 }
+impl Inner { pub fn read(&self)->i32{self.n} }
+struct Wrapper<T> { #[forward] pub value:T }
+struct Shadow { pub n:i32, #[forward] pub inner:Inner }
+fn main()->i32{
+ let mut w:Wrapper<Inner> = Wrapper{value:Inner{n:7}};
+ w.n=8;
+ let s=Shadow{n:42,inner:Inner{n:3}};
+ if w.read()!=8 || w.value.n!=8 || s.n!=42 || s.inner.n!=3{return 1;}
+ 0
+}
+
+

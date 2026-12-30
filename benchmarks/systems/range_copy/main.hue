@@ -1,0 +1,20 @@
+use C "driver.c";
+use std::clone::copy_within;
+
+#[abi(C)]
+struct Block { bytes: [u8; 256] }
+
+// The C driver supplies its own live, initialized Block and performs the
+// moves sequentially. The entry accepts every scalar range, including invalid ones.
+trusted ffi export fn hue_move(p: ^mut Block, src: usize, dst: usize, count: usize) -> i32
+    req: [Writable(p, 1), Initialized(p, 1)]
+{
+    let data = p.as_mut();
+    if copy_within((*data).bytes[0..256], src, dst, count) { 1 } else { 0 }
+}
+
+// Owns its scratch buffers. Reads the host clock, invokes the export above
+// and prints timings. Receives no pointers into the calling Hue program.
+trusted ffi fn compare_moves() -> i32 effects: [];
+
+fn main() -> i32 { compare_moves() }

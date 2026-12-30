@@ -1,8 +1,17 @@
 # Host builds
 
-`hue build` checks the selected package and its dependencies, optimizes verified Hue IR, and emits code reached from the executable entry or the library's native exports. Hosted builds on x86-64 Windows and Linux default to Cranelift. Other hosts default to C. Firmware and the [experimental APE target](APE.md) select C internally. For ordinary builds, `--backend c` emits C11 and uses `-O0` in development or `-O2 -fno-inline` in release. `--backend cranelift` emits a native object directly and uses Cranelift's `none` optimization level in development or `speed` in release. All four modes use the same verifier and Hue IR optimizer.
+`hue build` checks the selected package and its dependencies, optimizes verified Hue IR, and emits code reached from the executable entry or the library's native exports. Hosted builds on x86-64 Windows and Linux default to Cranelift for development and release. Other hosts default to C. Explicit backend choices still take precedence. Firmware and the [experimental APE target](APE.md) select C internally. For ordinary builds, `--backend c` emits C11 and uses `-O0` in development or `-O2` with ordinary compiler inlining enabled for generated Hue units in release. Foreign and external SDK translation units retain their previous release flags (`-O2 -fno-inline`); the shared C object cache key was versioned. `--backend cranelift` emits a native object directly and uses Cranelift's `none` optimization level in development or `speed` in release. All four modes use the same verifier and Hue IR optimizer.
 
 The entry file's `main` function must take no arguments and have no caller preconditions. A return of `()` maps to host status zero. An `i32` result becomes the host exit status according to the platform's process rules. Windows x64 uses the tools distributed inside the [portable package](PORTABLE_WINDOWS.md). On Unix, the default host C compiler and link driver is `cc`; `--cc` or `HUE_CC` can select another C11 toolchain.
+
+## C and C++ SDK projects
+
+Use [external toolchain targets](EXTERNAL_TARGETS.md) for hosted x86-64
+projects with their own compiler, C++ adapters, platform modules, startup
+objects or linker. Run `hue build examples/vendor_sdk --target examples/vendor_sdk/windows-hue.toml`
+for the [mock project](../examples/vendor_sdk/). The external C pipeline writes
+`<output>.hue/hue_bridge.h` automatically. On supported native C or Cranelift
+executable builds, request the same interface with `--emit-header`.
 
 ## One executable for Windows and Linux
 
@@ -42,6 +51,29 @@ The shared optimizer uses independently proven CFG edges, keeps effectful condit
 Direct native output supports checked integer and Boolean operations, basic control flow, concrete records and fixed arrays, slices, Copy options, direct and resolved indirect calls, raw initialization and verified pointer conversions. It supports the checked C ABI subset, including scalar arguments and results, thin pointers and supported aggregates. Win64 handles register-sized records and larger records passed indirectly. SysV foreign aggregates are limited to a single integer-class eightbyte. Hosted scalar and self-contained fixed-aggregate owners created by `try_alloc@` lower on both backends, including transfer and cleanup. Scoped provider selection specializes direct calls and adds no runtime provider field. Supported record layouts share exact offsets between backends. Supported Hue `ffi export fn` definitions are available as native symbols, including the checked scalar and whole-object raw-pointer subsets. Named static fixed-slot policies support fallible owning allocation and growth within their layout limits. Nested Hue records can transfer supported heap owners, including boxes, growable strings, maps and their optional forms. Cleanup walks initialized fields in reverse declaration order. Moves clear the previous release obligations. The nullable-pointer representation of optional boxes is unchanged. Individual field moves, runtime-created owning providers and custom destructors remain unsupported. General alias-derived SIMD and liveness analysis remain future work.
 
 Native timing JSON includes `optimize_ms`, `lower_ms`, `machine_codegen_ms`, `object_ms`, `c_compile_ms`, and `link_ms`. `emit_ms` covers the remaining emitter work, including C source generation when the build uses it. `c_compile_invocations` counts C compile and preprocess launches. The C backend's existing `codegen_ms` field includes its staged compilation work. [Measured phase timings](../benchmarks/CRANELIFT.md)
+
+## Overlapping byte moves
+
+Hosted Cranelift release builds can lower independently verified
+`std::clone::copy_within<u8>` to the platform's `memmove`. Check the larger
+start against the length, and the count against the shorter suffix.
+Reject bad ranges before computing pointers, even when the count is zero.
+Skip empty and identity moves. No alias-separation premise is required.
+
+This is a backend dependency like the compiler's existing memory-copy
+intrinsics. The proof applies to the Hue function. The lowering, ABI and
+platform routine remain part of the trusted implementation. Inspect
+`hue ir PROJECT --cranelift --release` for `%Memmove` inside this specific
+body. Other functions can independently need the same runtime routine.
+
+The [matcher](../crates/huec/src/native/cranelift/range_copy.rs) checks
+the module, specialization, signature and proof status. A pinned digest
+of the reviewed clone module, normalized for CRLF, also prevents a changed
+implementation from silently receiving the old lowering across compiler
+rebuilds. Review any source change before updating that digest. A mismatch,
+other element type, dev profile or same-named user function retains typed
+code. The C backend uses ordinary C optimization. See
+[measurements](../benchmarks/systems/REPORT.md#overlapping-byte-moves).
 
 ## Bounded native backing
 
@@ -89,15 +121,15 @@ In hosted builds, `trusted C` and `trusted ffi` use the current host x64 toolcha
 
 Successful C compilation currently leaves compiler warnings unreported. Explicit link libraries are passed in canonical name order. Linker archive groups and order-sensitive library lists are outside this build interface.
 
-Inline blocks and file-scope C from a Hue module share one generated C translation unit for that module. The unit includes that module's `.h` imports. A `.c` import is compiled separately and deduplicated by canonical path. Use `#link[static("name")]` or `#link[dynamic("name")]` at the project root to request a library. The selected library and any runtime dynamic dependencies must be available on the host.
+Inline blocks and file-scope C from a Hue module share one generated C translation unit for that module. The unit includes that module's `.h` imports. A `.c` import is compiled separately and deduplicated by canonical path. Use `#[link(static("name"))]` or `#[link(dynamic("name"))]` at the project root to request a library. The selected library and any runtime dynamic dependencies must be available on the host.
 
 Keep project C configuration in the entry file.
 
 ```hue
-#c_include["vendor/include"]
-#c_define["IMAGE_USE_SIMD=0"]
-#c_library_path["vendor/lib"]
-#link[static("image")]
+#[c_include("vendor/include")]
+#[c_define("IMAGE_USE_SIMD=0")]
+#[c_library_path("vendor/lib")]
+#[link(static("image"))]
 ```
 
 Repeat the directives for more directories or macros. Relative paths start at the entry file's directory. Hue preserves include search order and coalesces repeated directories. Conflicting definitions of a project macro report both source locations. Include directories and definitions apply to header analysis and foreign C compilation. Library search directories apply to native linking.
@@ -117,6 +149,8 @@ Add `--allow-c-interface pkg::image::image_width` to restrict explicit trusted e
 
 ## Foreign C object cache
 
+For cross-project caching, including generated C units and complete Cranelift objects, see [centralized build cache](BUILD_CACHE.md).
+
 On Windows with the bundled toolchain, opt in with `--c-cache`. The build workspace's `.hue-native/c-objects` cache holds up to 64 entries and 32 MiB. It keys foreign objects by their exact preprocessed input, toolchain contents, target and optimization profile, and checks object integrity before reuse. Editing a source or included header invalidates objects whose preprocessed input changes. `--clean` bypasses C object reuse. Output JSON includes `native.c_units` and `native.c_cache_hits`. Small inputs may compile faster on the ordinary path because lookup runs preprocessing and checks the toolchain identity.
 
 ## Output ownership
@@ -125,11 +159,11 @@ The requested output path is explicit. Build again with the same path to replace
 
 For an explicit `--out`, the output's parent directory must exist. Hue creates the default `.output` directory when needed. With no `hue.toml`, `hue build file.hue` and `hue run file.hue` put the executable in `.output/dev` or `.output/release` next to the file. For a manifest-less directory, `.output` is relative to that directory, and Hue names the executable after its entry file. It contains a marked `.hue-native` scratch directory. Small builds use one generated C translation unit. Larger builds can split generated C across up to eight units for a target. The overall job budget defaults to the available logical CPUs and also covers parallel package builds and compilation of foreign C units. Use `--jobs 1` to limit a build to one job.
 
-Each build uses a uniquely named staging directory for the header, units, objects and executable. Hue removes it when the build ends and reclaims interrupted staging directories when their output is built again. Default project outputs have individual locks, so different packages can build in the same profile directory. Explicit output paths take an exclusive workspace lock. Concurrent writers to the same output receive a busy error. Object reuse is opt-in and limited to the foreign C cache above.
+Each build uses a uniquely named staging directory for the header, units, objects and executable. Hue removes it when the build ends and reclaims interrupted staging directories when their output is built again. Default project outputs have individual locks, so different packages can build in the same profile directory. Explicit output paths take an exclusive workspace lock. Concurrent writers to the same output receive a busy error. Installed Hue automatically uses the [per-user cache](BUILD_CACHE.md) for supported native objects.
 
 ## Proof storage
 
-Use `--proof-cache FILE` to opt in to reusing strictly verified proofs. The cache is a trusted local compiler artifact. The default cap for one committed snapshot is 16 MiB. Use `--proof-cache-budget BYTES` to lower it. Admission is deterministic, using the current function index, and rebuilding a snapshot drops obsolete proofs. A zero budget clears the committed snapshot when Hue reaches verification. Atomic writes may temporarily hold a second bounded snapshot. Explicitly choosing multiple cache files creates separate budgets.
+Use `--proof-cache FILE` to select a local snapshot instead of the installed per-user cache. The cache is a trusted local compiler artifact. The default cap for one committed snapshot is 16 MiB. Use `--proof-cache-budget BYTES` to lower it. Admission is deterministic, using the current function index, and rebuilding a snapshot drops obsolete proofs. A zero budget clears the committed snapshot when Hue reaches verification. Atomic writes may temporarily hold a second bounded snapshot. Explicitly choosing multiple cache files creates separate budgets.
 
 `hue cache stats FILE --json` reports recognized entries and committed bytes. `hue cache prune FILE` removes a recognized snapshot and clears any staging payload, without deleting another writer's active files or unrelated files. A small lock marker remains. `--clean` skips proof storage entirely. `--timings --json` reports phase times, cache hits, storage budget, retained bytes and entries skipped for size. A proof hit can save verification effort but every native build generates and links the executable from the current typed program.
 
@@ -173,7 +207,7 @@ The explicit CLI form remains available: `hue build --firmware
 x86_64-qemu --out firmware.bin`. For an input without a manifest target,
 that form still requires a freestanding environment in the manifest or a
 source directive. Both selection forms use `sysv64` (LP64), so `std::ffi::CLong`
-is 8 bytes even when Hue runs on Windows. An incompatible source `#c_abi[]`
+is 8 bytes even when Hue runs on Windows. An incompatible source `#[c_abi]`
 is rejected. The toolchain uses bundled Clang and LLD on Windows or Clang and
 LLD on PATH elsewhere. It supplies startup code and byte-memory
 primitives, maps the initial 2 MiB, initializes the stack and BSS, calls Hue

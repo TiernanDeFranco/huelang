@@ -1,0 +1,26 @@
+struct Buffer { bytes:@[u8], tag:u32 }
+struct One { value:i32 }
+struct Pair { x:i32,y:i32 }
+enum Choice { Named { value:i32 }, Empty }
+fn transfer(buffer:Buffer)->Buffer { buffer }
+fn positive(one:One)->bool {one.value>0}
+fn select(flag:bool,value:i32)->i32 {if flag {value} else {0}}
+@fn main()->i32 {
+    let mut bytes:@[u8]=@[];
+    if !bytes.try_push@(42){return 1;}
+    let buffer=Buffer{bytes,tag:7};
+    let moved=transfer(buffer);
+    if moved.bytes.len()!=1||moved.bytes[0]!=42||moved.tag!=7{return 2;}
+    let value=9;
+    let one=One{value};
+    if one.value!=9{return 3;}
+    let x=20;let y=22;
+    let pair=Pair{x,y};
+    let mixed=Pair{x:1,y};
+    if pair.x+pair.y!=42||mixed.x!=1||mixed.y!=22{return 4;}
+    if !positive(One{value}){return 5;}
+    let choice=Choice::Named{value};
+    match choice{Choice::Named{value}=>{if value!=9{return 6;}},_=>{return 7;}};
+    if select(true,42)!=42||select(false,9)!=0{return 8;}
+    0
+}

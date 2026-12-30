@@ -8,7 +8,7 @@ use std::{
 };
 
 const PURE_TASK: &str = r#"
-[#allocator: { Refuse }]
+#[allocator(Refuse)]
 use std::task::{sleep, Poll};
 
 async fn increase(value: u64) -> u64
@@ -106,7 +106,7 @@ async fn load(id: u64) -> Asset req: [id < 100] ens: [result.id == id + 1] {
 "#;
 
 const CHILD_FAILURE: &str = r#"
-[#allocator: { Refuse }]
+#[allocator(Refuse)]
 use std::task::{sleep, Poll};
 use std::result::Result;
 
@@ -122,7 +122,7 @@ async fn parent() -> Result<u64, u64> {
     let second = &mut ordered;
     *first = 1;
     *second = 2;
-    #assert ordered == 2;
+    #[assert(ordered == 2)];
     result
 }
 
@@ -456,6 +456,34 @@ fn timer_expressions_cannot_access_external_storage() {
         "HUE-M097",
         "Timer expression accesses static storage",
     );
+}
+
+#[test]
+fn generic_copy_accepts_cold_recipes_but_rejects_scheduled_handles() {
+    let source = r#"
+        use std::task::sleep;
+        use std::array::get;
+        async fn read(value: u64) -> u64 { await sleep(1); value }
+        fn duplicate<T: Copy>(value: &T) -> T { *value }
+        fn main() -> i32 {
+            let recipe = read(2);
+            let copy = duplicate(&recipe);
+            let mut job = copy.schedule();
+            job.poll(0);
+            0
+        }
+    "#;
+    let good = Fixture::new(source).check();
+    assert!(good.diagnostics.is_empty(), "{:#?}", good.diagnostics);
+    for misuse in [
+        "let mut other = duplicate(&job); other.poll(0); job.poll(1);",
+        "let jobs = [job]; let mut other = get(&jobs, 0); other.poll(0);",
+        "let jobs = [job]; let copies = duplicate(&jobs);",
+    ] {
+        let check = Fixture::new(&source.replace("job.poll(0);", misuse)).check();
+        diagnostic(&check, "HUE-T015", "matching Copy type");
+        assert!(hue::native::emit(&check).is_err());
+    }
 }
 
 #[test]

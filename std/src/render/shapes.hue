@@ -1,0 +1,44 @@
+//! Allocation-free convenience shapes over `std::render::batch`.
+//! Coordinates are top-left pixels. Use `#shapes::line[...]` and related
+//! macros so the caller's live batch handle is checked at the expansion site.
+
+pub macro line {
+    ($batch: expr, $start: ident, $end: ident, $width: expr, $color: expr) => {
+        std::render::batch::line($batch, ($start).x, ($start).y,
+            ($end).x, ($end).y, $width, $color)
+    }
+}
+
+pub macro circle {
+    ($batch: expr, $center: ident, $radius: expr, $color: expr) => {
+        std::render::batch::circle($batch, ($center).x, ($center).y, $radius, 32, $color)
+    }
+}
+
+pub macro circle_segments {
+    ($batch: expr, $center: ident, $radius: expr, $segments: expr, $color: expr) => {
+        std::render::batch::circle($batch, ($center).x, ($center).y, $radius, $segments, $color)
+    }
+}
+
+pub macro rounded_rect {
+    ($batch: expr, $position: ident, $size: ident, $radius: expr, $color: expr) => {
+        std::render::batch::rounded_rect($batch, ($position).x, ($position).y,
+            ($size).x, ($size).y, $radius, 8, $color)
+    }
+}
+
+pub macro rounded_rect_segments {
+    ($batch: expr, $position: ident, $size: ident, $radius: expr, $segments: expr, $color: expr) => {
+        std::render::batch::rounded_rect($batch, ($position).x, ($position).y,
+            ($size).x, ($size).y, $radius, $segments, $color)
+    }
+}
+
+pub macro gradient_rect {
+    ($batch: expr, $position: ident, $size: ident, $top_left: expr, $top_right: expr,
+     $bottom_right: expr, $bottom_left: expr) => {
+        std::render::batch::gradient_rect($batch, ($position).x, ($position).y,
+            ($size).x, ($size).y, $top_left, $top_right, $bottom_right, $bottom_left)
+    }
+}

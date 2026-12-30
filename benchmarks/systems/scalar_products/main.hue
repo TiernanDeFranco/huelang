@@ -1,0 +1,9 @@
+use C "driver.c";
+#[abi(C)]
+struct Frame { bytes:[u8;8192], words:[u64;8192] }
+fn byte_product(values:&mut[u8], gain:u8){for i in 0..values.len(){values[i]=(values[i]%16)*(gain%16);}}
+fn word_product(values:&mut[u64], gain:u64){for i in 0..values.len(){values[i]=(values[i]%4294967296)*(gain%4294967296);}}
+trusted ffi export fn hue_byte(p:^mut Frame,n:usize,gain:u8) req:[Writable(p,1),Initialized(p,1),n<=8192]{let f=p.as_mut();byte_product((*f).bytes[0..n],gain);}
+trusted ffi export fn hue_word(p:^mut Frame,n:usize,gain:u64) req:[Writable(p,1),Initialized(p,1),n<=8192]{let f=p.as_mut();word_product((*f).words[0..n],gain);}
+trusted ffi fn oracle()->i32 effects:[];
+fn main()->i32 {oracle()}

@@ -1,0 +1,16 @@
+//! Matrix-first adapters for the standard batch geometry calls.
+//!
+//! Keep `std::math::Mat4` in application state. The conversion to the
+//! renderer's column-major slice happens only at the call boundary.
+
+pub macro cube {
+    ($batch: expr, $size: expr, $matrix: expr, $color: expr) => {
+        std::render::batch::cube_mat4($batch, $size, $matrix, $color)
+    }
+}
+
+pub macro triangles {
+    ($batch: expr, $xyz: expr, $matrix: expr, $color: expr) => {
+        std::render::batch::triangles_mat4($batch, $xyz, $matrix, $color)
+    }
+}

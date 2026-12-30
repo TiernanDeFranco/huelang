@@ -6,6 +6,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
     time::UNIX_EPOCH,
 };
 
@@ -54,9 +55,16 @@ const ARENA: &str = include_str!("../examples/memory_relationships/arena.hue");
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        let nonce = UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let path =
-            env::temp_dir().join(format!("hue-relationships-{}-{nonce}", std::process::id()));
+        Self::at(UNIX_EPOCH.elapsed().unwrap().as_nanos())
+    }
+
+    fn at(nonce: u128) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!(
+            "hue-relationships-{}-{nonce}-{id}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -65,6 +73,16 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn fixtures_created_in_one_clock_tick_are_independent() {
+    let tick = UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let first = Scratch::at(tick);
+    let second = Scratch::at(tick);
+    assert_ne!(first.0, second.0);
+    drop(first);
+    assert!(second.0.is_dir());
 }
 
 fn example(name: &str) -> PathBuf {
@@ -332,7 +350,7 @@ fn script_state_follows_the_selected_field_even_when_values_match() {
             (
                 good.replace(
                     dispatch,
-                    "dispatch(&a, &mut a.state); #assert[a.state.ticks == 7];",
+                    "dispatch(&a, &mut a.state); #[assert(a.state.ticks == 7)];",
                 ),
                 Some("HUE-M009"),
             ),
@@ -387,7 +405,7 @@ fn get(p: &Pair, c: &Cell) -> i32 req: [SamePlace(&(*p).left, c)] { (*c).x }
 fn forward(p: &Pair, c: &Cell) -> i32 req: [SamePlace(c, &(*p).left)] { get(p, c) }
 fn main() -> i32 {
     let p = Pair { left: Cell { x: 1 }, right: Cell { x: 1 } };
-    #assert[!SamePlace(&p.left, &p.right)];
+    #[assert(!SamePlace(&p.left, &p.right))];
     forward(&p, &p.left)
 }"#;
     check_edits(
@@ -422,14 +440,14 @@ fn set(node: &mut Node, row: &Row)
     req: [SameInstance(node, &(*row).node)]
 {
     (*node).x = 9;
-    #assert[(*row).node.x == 9];
+    #[assert((*row).node.x == 9)];
 }
 fn main() -> i32 {
     let mut row = Row { key: 2, node: Node { x: 1 } };
     let saved = &row.node;
     set(&mut row.node, &row);
-    #assert[row.key == 2];
-    #assert[SameInstance(saved, &row.node)];
+    #[assert(row.key == 2)];
+    #[assert(SameInstance(saved, &row.node))];
     0
 }
 "#;
@@ -465,7 +483,7 @@ fn owner_slots_require_vacancy_on_every_path_before_the_source_move() {
         (good.replace("run(&mut *active);", "let bad = slot.inner();"), Some("HUE-M006")),
         (good.replace("slot = active;", "~active; slot = active;"), Some("HUE-M003")),
         (good.replace("let mut active =", "let observer = &slot; let mut active =")
-             .replace("#assert[slot != None];", "#assert[*observer != None];"), Some("HUE-M003")),
+             .replace("#[assert(slot != None)];", "#[assert(*observer != None)];"), Some("HUE-M003")),
         // Whole local slots only. Replacements through arbitrary references
         // need separate alias/transfer rules.
         ("fn projected(p: &mut Option<@i32>, value: @i32) { *p = value; }".into(), Some("HUE-T013")),

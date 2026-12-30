@@ -1,0 +1,30 @@
+fn fill(count:usize)->i32 req:[count<=100000] {
+    let mut bytes:[u8]=[];
+    for i in 0..count { bytes.push(42); }
+    if bytes.len()!=count { return 1; }
+    if count==0 { return 0; }
+    if bytes[count-1]!=42 { return 2; }
+    let last=bytes.pop();
+    if last==None {return 3;}
+    if last.inner()!=42 {return 4;}
+    bytes.push(7);
+    if bytes[0]!=42 && count>1 {return 5;}
+    0
+}
+fn edge(count:usize)->i32 req:[count<=100000] {
+    let mut bytes:[u8]=data_stack(100000);
+    for i in 0..count {bytes.push(11);}
+    let accepted=bytes.try_push(22);
+    if count==100000 && accepted {return 6;}
+    if count<100000 && !accepted {return 7;}
+    0
+}
+fn main()->i32 {
+    if fill(0)!=0{return 10;}
+    if fill(1)!=0{return 11;}
+    if fill(65537)!=0{return 12;}
+    if fill(100000)!=0{return 13;}
+    if edge(99999)!=0{return 14;}
+    if edge(100000)!=0{return 15;}
+    0
+}

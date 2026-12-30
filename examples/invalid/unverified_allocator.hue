@@ -1,7 +1,7 @@
 use std::memory::Allocator;
 
-#target[freestanding]
-#allocator[MyAllocator]
+#[target(freestanding)]
+#[allocator(MyAllocator)]
 
 @fn main() {
     let mut items = @[1, 2, 3];

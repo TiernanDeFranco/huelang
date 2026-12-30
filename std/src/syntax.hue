@@ -3,6 +3,9 @@ pub struct ExprSyntax {}
 pub struct StmtSyntax {}
 pub struct DeclSyntax {}
 pub struct DeclListSyntax {}
+/// A named record or a brace-delimited list of ordinary typed fields.
+/// Convert it into a declaration with std::syntax::record_from_body.
+pub struct RecordBodySyntax {}
 pub struct IdentSyntax {}
 pub struct TypeSyntax {}
 pub struct AttributeSyntax {}
@@ -16,7 +19,7 @@ pub struct ImplSyntax {}
 /// use std::syntax::Serialize;
 /// use std::result::written_count;
 ///
-/// #Serialize[encode]
+/// #[Serialize(encode)]
 /// struct Position { x: i32, y: i32, }
 ///
 /// fn example() -> usize {
@@ -30,3 +33,57 @@ pub struct StructSyntax {}
 pub macro fn Serialize(item: StructSyntax, name: IdentSyntax) -> DeclSyntax {
     std::syntax::i32_writer(item, name)
 }
+
+/// Declaration builders may use `std::syntax::contextual_first_argument` to
+/// extend nominated short macro invocations with a reference to a fresh Copy
+/// context snapshot from the declaration's first reference parameter. The
+/// normal language type checker verifies the generated context and calls.
+/// Alternatively, contextual_typed_argument(block, short_arity, ContextType,
+/// macro, ...) selects a unique reference parameter by resolved pointee type
+/// (including concrete generic aliases), irrespective of name or position.
+/// If missing, the builder inserts a fresh &mut ContextType parameter first;
+/// ambiguous matching references are rejected. The generated binding is local
+/// and never captured from arbitrary caller locals.
+
+/// Generate a verified constructor for the input record, using per-field defaults.
+pub macro fn Defaults(item: StructSyntax) -> DeclListSyntax {
+    std::syntax::default_constructor(item)
+}
+
+/// Derive a separate verified scalar C representation and conversion functions.
+pub macro fn CReprRecord(item: StructSyntax) -> DeclListSyntax {
+    std::syntax::c_repr_record(item)
+}
+
+/// User-defined derives: `#[derive(Name)]` selects a typed record attribute
+/// `derive_Name(StructSyntax) -> DeclListSyntax` in the resolved declaration's
+/// module (or an explicitly named custom derive). It must generate at least one
+/// implementation; the resulting program is resolved and verified normally.
+/// No compiler-side knowledge of the derived trait's field types is required.
+///
+/// An exported derive may explicitly construct declarations in the record's
+/// module using `std::syntax::quote_in_target(quote { ... })`. Use
+/// `std::syntax::definition_module()` as a path interpolation to reference
+/// public helper types/functions from the macro's own exact module, independent
+/// of caller aliases or similarly named helpers. Unqualified names inside this
+/// explicitly target-scoped quote resolve in the target, just as authored code;
+/// an ordinary quotation does not implicitly gain cross-module capture.
+
+// In a staged #for field in fields_of[Record] loop, field::Type denotes the
+// exact resolved type, including owned fields. Use it in ordinary type
+// annotations or generic arguments (e.g. CodecFor<field::Type>). It is not a
+// runtime reflection descriptor.
+//
+// A procedural record attribute may use
+// std::syntax::for_fields(item, index, quote { ... }) for a bounded syntax
+// fragment repeated over the input fields. Inside the quotation,
+// item.field_type(index) preserves the original authored type syntax;
+// item.field_name(index) and item.field_binding(index) provide the actual
+// field and a deterministic per-field temporary identifier. Interpolate the
+// returned fragment into a full declaration quotation. The declaration is
+// resolved and verified as usual, and partially constructed owners are
+// destroyed on early return. The helper never accepts arbitrary source text.
+
+// function_type_aliases(block, "prefix_", skip) emits exact source-type aliases
+// prefix_<public function>_arg_<i> and prefix_<function>_result. Leading
+// parameters may be skipped, and private functions emit no aliases.

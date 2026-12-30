@@ -103,7 +103,7 @@ fn advance(n: i32) -> i32 req: [n < 9] ens: [result == n + 1] { score(n + 1) }
 fn checked(i: i32) -> i32 {
     if i >= 9 { return -1; }
     let x = advance(i);
-    #assert[x == i + 1];
+    #[assert(x == i + 1)];
     x
 }
 fn main() -> i32 { if checked(8) == 9 && checked(9) == -1 { 0 } else { 1 } }
@@ -142,7 +142,7 @@ fn same_binary_tighter_contract_invalidates_lock_editor_and_proof_cache() {
     p.write("hue.toml", &trusted.replace(", trusted = true", ""));
     p.write(
         "main.hue",
-        "use dep::score::lib::score;\nfn main()->i32 { let v=score(9); #assert[v == 9]; 0 }\n",
+        "use dep::score::lib::score;\nfn main()->i32 { let v=score(9); #[assert(v == 9)]; 0 }\n",
     );
     assert!(p.cli(&["check"], false).contains("trusted = true"));
     p.write("hue.toml", trusted);
@@ -196,7 +196,7 @@ fn same_binary_tighter_contract_invalidates_lock_editor_and_proof_cache() {
     }
     p.write(
         "main.hue",
-        "use dep::score::lib::score;\nfn main()->i32 { let v=score(8); #assert[v == 8]; 0 }\n",
+        "use dep::score::lib::score;\nfn main()->i32 { let v=score(8); #[assert(v == 8)]; 0 }\n",
     );
     assert!(query().contains("req: [n < 9]"));
     p.cli(&cached, true);

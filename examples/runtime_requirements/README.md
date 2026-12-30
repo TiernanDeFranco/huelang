@@ -29,3 +29,18 @@ control flow and may be simplified inside a function, but not every
 caller-side proof selects a specialization. Existing `req` without an
 `else` remains proof-only. Memory predicates such as `Initialized` and
 `Disjoint` do not turn into unchecked runtime assumptions.
+
+## Local guards
+
+Use `#check` for a terminating guard partway through a function.
+
+```hue
+fn selected(values: &[i32; 4], index: usize) -> i32 {
+    #[check(index < 4)];
+    (*values)[index]
+}
+```
+
+The index is proven on the continuing path. The condition itself must be
+safe to evaluate. Replacing it with `(*values)[index] > 0` would try to
+use the index before establishing the bound.

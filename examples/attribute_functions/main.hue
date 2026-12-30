@@ -1,0 +1,33 @@
+use std::syntax::*;
+
+macro fn Bind(item: StructSyntax) -> DeclListSyntax {
+    let state = item.name();
+    let first = item.field_name(0);
+    quote {
+        pub fn script_value(state: $(state)) -> i32 {
+            state.$(first)
+        }
+        pub ffi export fn script_step(state: $(state)) -> $(state) {
+            start(state)
+        }
+    }
+}
+
+#[Bind]
+#[abi(C)]
+pub struct Counter {
+    pub points: i32,
+}
+
+fn start(state: Counter) -> Counter {
+    if state.points < 2147483647 {
+        Counter { points: state.points + 1 }
+    } else {
+        state
+    }
+}
+
+fn main() -> i32 {
+    let counter = script_step(Counter { points: 41 });
+    if script_value(counter) == 42 { 0 } else { 1 }
+}

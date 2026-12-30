@@ -47,6 +47,49 @@ fn ordinary_code_can_import_and_use_std_proofs() {
 }
 
 #[test]
+fn initialized_range_copies_require_valid_storage_and_separation() {
+    let source = r"
+#[target(freestanding)]
+use std::clone::{copy_slice, copy_within};
+fn run() {
+    let mut data = [1, 2, 3, 4];
+    copy_slice(data[0..2], data[2..4]);
+    copy_within(&mut data, 2, 1, 2);
+}
+";
+    let mut session = Session::default();
+    let valid = check(&mut session, source);
+    assert!(valid.diagnostics.is_empty(), "{:#?}", valid.diagnostics);
+    assert!(valid.summaries.iter().all(|s| s.independently_verified()));
+    let call = "copy_slice(data[0..2], data[2..4]);";
+    for (substitute, expected) in [
+        ("copy_slice(data[0..2], data[1..3]);", "HUE-M009"),
+        ("copy_slice(data[0..2], data[2..3]);", "HUE-M009"),
+        (
+            "let mut fresh: [i32; 4]; copy_slice(&data, &mut fresh);",
+            "HUE-M002",
+        ),
+        (
+            "let mut fresh: [i32; 4]; copy_within(&mut fresh, 0, 1, 3);",
+            "HUE-M002",
+        ),
+    ] {
+        let invalid = source.replace(call, substitute);
+        let checked = check(&mut session, &invalid);
+        assert_eq!(
+            checked.diagnostics,
+            check(&mut Session::one_shot(), &invalid).diagnostics
+        );
+        assert!(
+            checked.diagnostics.iter().any(|d| d.code == expected),
+            "{:#?}",
+            checked.diagnostics
+        );
+        assert!(native::emit(&checked).is_err());
+    }
+}
+
+#[test]
 fn rejects_bad_inputs_and_proves_only_the_initialized_prefix() {
     let mut session = Session::default();
     assert!(check(&mut session, SOURCE).diagnostics.is_empty());
@@ -101,7 +144,7 @@ fn spelling_out_the_imported_contract_does_not_change_generated_code() {
             "req: [CanInitialize(slot)]",
             "req: [Writable(slot, 1), Uninitialized(slot, 1)]",
         )
-        .replace("    #assert[ReadablePrefix(ready, used)];\n", "");
+        .replace("    #[assert(ReadablePrefix(ready, used))];\n", "");
     assert_ne!(SOURCE, inline);
     let without = check(&mut session, &inline);
     assert!(
@@ -220,4 +263,111 @@ fn main() -> i32 {"#,
         bad.diagnostics
     );
     assert!(native::emit(&bad).is_err());
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn native_move_only_replaces_the_stock_release_byte_body() {
+    let mut session = Session::default();
+    let source = include_str!("fixtures/std_stress_ranges.hue");
+    let checked = check(&mut session, source);
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let bodies = |check: &Check, release| {
+        let ir = native::emit_cranelift(check, release, true)
+            .unwrap()
+            .code
+            .ir
+            .unwrap();
+        ir.split("; copy_within (")
+            .skip(1)
+            .map(|rest| rest.split_once("\n}").unwrap().0.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let dev = bodies(&checked, false);
+    let release = bodies(&checked, true);
+    // Both the byte and padded record cases are reachable. The padded
+    // record's typed copy must remain, even in release.
+    assert_eq!((dev.len(), release.len()), (2, 2));
+    assert!(!dev.iter().any(|body| body.contains("%Memmove")));
+    assert_eq!(
+        release
+            .iter()
+            .filter(|body| body.contains("%Memmove"))
+            .count(),
+        1
+    );
+    assert!(release.iter().all(|body| !body.contains("trap")));
+    let user = source.replace(
+        "use std::clone::{copy_slice, copy_within};",
+        "use std::clone::copy_slice; fn copy_within<T: Copy>(items: &mut [T], from: usize, to: usize, count: usize) -> bool { count == 0 }",
+    );
+    let custom = check(&mut session, &user);
+    assert!(custom.diagnostics.is_empty(), "{:#?}", custom.diagnostics);
+    let emitted = bodies(&custom, true);
+    assert!(!emitted.is_empty());
+    assert!(!emitted.iter().any(|body| body.contains("%Memmove")));
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn copy_prefix_shares_plain_dev_instances_but_keeps_release_and_padding_specialized() {
+    const EXAMPLE: &str = include_str!("../examples/shared_copy_prefix/main.hue");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shared_copy_prefix/main.hue");
+    let mut session = Session::default();
+    let check = |session: &mut Session, source: &str| {
+        session.check_edited_entry(
+            &path,
+            Settings::default(),
+            &Default::default(),
+            source.to_owned(),
+        )
+    };
+    let checked = check(&mut session, EXAMPLE);
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let dev = native::emit_cranelift(&checked, false, true)
+        .unwrap()
+        .code
+        .ir
+        .unwrap();
+    let release = native::emit_cranelift(&checked, true, true)
+        .unwrap()
+        .code
+        .ir
+        .unwrap();
+    assert_eq!(
+        dev.matches("; hue_copy_prefix_shared\n").count(),
+        1,
+        "{dev}"
+    );
+    assert_eq!(dev.matches("; copy_prefix (").count(), 1, "{dev}");
+    assert_eq!(release.matches("; hue_copy_prefix_shared\n").count(), 0);
+    assert_eq!(release.matches("; copy_prefix (").count(), 5, "{release}");
+
+    let custom = EXAMPLE.replace(
+        "use std::memory::copy_prefix;",
+        &format!("use std::proof::ReadablePrefix;\n{CUSTOM}"),
+    );
+    let checked = check(&mut session, &custom);
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let custom_ir = native::emit_cranelift(&checked, false, true)
+        .unwrap()
+        .code
+        .ir
+        .unwrap();
+    assert!(!custom_ir.contains("hue_copy_prefix_shared"));
+
+    let invalid = EXAMPLE.replace(
+        "let ready: &[T] = dest[0..n];",
+        "let ready: &[T] = dest[0..4];",
+    );
+    let rejected = check(&mut session, &invalid);
+    assert!(
+        rejected
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "HUE-M001")
+    );
+    for release in [false, true] {
+        assert!(native::emit_cranelift(&rejected, release, false).is_err());
+    }
 }

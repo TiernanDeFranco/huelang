@@ -1,4 +1,4 @@
-#target[freestanding]
+#[target(freestanding)]
 use std::collections::buffer::get;
 use std::collections::buffer::try_push;
 
@@ -13,7 +13,7 @@ fn first_score() -> i32 {
     used = try_push(&mut scores, used, 40) ?? used;
 
     let outside = get(&scores, 3);
-    #assert[outside == None];
+    #[assert(outside == None)];
     get(&scores, 0) ?? 0
 }
 
@@ -29,6 +29,6 @@ fn first_entity() -> Option<Entity> {
         return None;
     }
     let outside = get(&entities, 2);
-    #assert[outside == None];
+    #[assert(outside == None)];
     get(&entities, 0)
 }

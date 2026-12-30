@@ -1,0 +1,10 @@
+use C "driver.c";
+#[abi(C)]
+struct State{data:[u32;256]}
+trusted ffi export fn capture_sparse(p:^mut State,x:u32)->u32 req:[Writable(p,1),Initialized(p,1)]{
+    let s=p.as_mut();let snapshot=(*s).data;
+    (*s).data[0]=x;(*s).data[255]=x.bit_xor(123456789);
+    snapshot[0].bit_xor(snapshot[255])
+}
+trusted ffi fn bench()->i32 effects:[];
+fn main()->i32{bench()}

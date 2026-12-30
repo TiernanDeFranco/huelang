@@ -1,0 +1,7 @@
+
+#State[{
+    struct Counter {
+        #[default(42)]
+        hidden: i32,
+    }
+}]

@@ -1,0 +1,360 @@
+//! Allocation-free stream cursor over caller-supplied byte slices.
+//! The position advances only after a complete successful field operation.
+use std::io;
+
+pub struct ByteCursor { offset: usize }
+
+pub struct Read<T> { pub cursor: ByteCursor, pub value: Option<T> }
+pub struct VarRead32 { pub cursor: ByteCursor, pub value: u32, pub error: u8 }
+pub struct VarRead64 { pub cursor: ByteCursor, pub value: u64, pub error: u8 }
+pub struct Range { pub cursor: ByteCursor, pub start: usize, pub end: usize, pub ok: bool }
+
+pub fn start() -> ByteCursor { ByteCursor {offset: 0} }
+
+impl ByteCursor {
+    pub fn position(&self) -> usize ens:[result == self.offset] { self.offset }
+
+    /// Remaining bytes, even if the caller supplies a shorter buffer.
+    pub fn remaining(&self, length:usize) -> usize {
+        if self.offset > length { return 0; }
+        length - self.offset
+    }
+
+    /// Reposition only inside the supplied length, including its end.
+    pub fn seek(&mut self, position:usize, length:usize) -> bool {
+        if position > length { return false; }
+        self.offset = position;
+        true
+    }
+
+    /// Advance if the entire byte range fits. Refusal preserves the cursor.
+    pub fn skip(&mut self, count:usize, length:usize) -> bool {
+        if self.offset > length { return false; }
+        if count > length - self.offset { return false; }
+        self.offset += count;
+        true
+    }
+
+    /// Take a byte range without copying storage. Empty failed ranges are
+    /// always safe to slice; test ok to distinguish them from an empty success.
+    pub fn take(self, count:usize,length:usize)->Range
+        ens:[result.start <= result.end, result.end <= length]
+    {
+        let offset=self.offset;
+        if offset > length { return Range{cursor:self,start:0,end:0,ok:false}; }
+        if count > length-offset { return Range{cursor:self,start:0,end:0,ok:false}; }
+        let end=offset+count;
+        Range{cursor:ByteCursor{offset:end},start:offset,end:end,ok:true}
+    }
+
+    pub fn read_u8(self, bytes:&[u8]) -> Read<u8> {
+        let offset=self.offset;
+        if offset > bytes.len() { return Read{cursor:self,value:None}; }
+        if bytes.len() - offset < 1 { return Read{cursor:self,value:None}; }
+        let value=io::read_u8(bytes,offset);
+        if value == None { return Read{cursor:self,value:None}; }
+        Read{cursor:ByteCursor{offset:offset+1},value:value}
+    }
+
+    pub fn write_u8(self, bytes:&mut [u8], value:u8) -> Option<ByteCursor> {
+        let offset=self.offset;
+        if offset > bytes.len() { return None; }
+        if bytes.len() - offset < 1 { return None; }
+        if !io::write_u8(bytes,offset,value) { return None; }
+        ByteCursor{offset:offset+1}
+    }
+
+    pub fn read_u16_le(self, bytes:&[u8]) -> Read<u16> {
+        let offset=self.offset;
+        if offset > bytes.len() { return Read{cursor:self,value:None}; }
+        if bytes.len() - offset < 2 { return Read{cursor:self,value:None}; }
+        let value=io::read_u16_le(bytes,offset);
+        if value == None { return Read{cursor:self,value:None}; }
+        Read{cursor:ByteCursor{offset:offset+2},value:value}
+    }
+
+    pub fn write_u16_le(self, bytes:&mut [u8], value:u16) -> Option<ByteCursor> {
+        let offset=self.offset;
+        if offset > bytes.len() { return None; }
+        if bytes.len() - offset < 2 { return None; }
+        if !io::write_u16_le(bytes,offset,value) { return None; }
+        ByteCursor{offset:offset+2}
+    }
+
+    pub fn read_u16_be(self, bytes:&[u8]) -> Read<u16> {
+        let offset=self.offset;
+        if offset > bytes.len() { return Read{cursor:self,value:None}; }
+        if bytes.len() - offset < 2 { return Read{cursor:self,value:None}; }
+        let value=io::read_u16_be(bytes,offset);
+        if value == None { return Read{cursor:self,value:None}; }
+        Read{cursor:ByteCursor{offset:offset+2},value:value}
+    }
+
+    pub fn write_u16_be(self, bytes:&mut [u8], value:u16) -> Option<ByteCursor> {
+        let offset=self.offset;
+        if offset > bytes.len() { return None; }
+        if bytes.len() - offset < 2 { return None; }
+        if !io::write_u16_be(bytes,offset,value) { return None; }
+        ByteCursor{offset:offset+2}
+    }
+
+    pub fn read_u32_le(self, bytes:&[u8]) -> Read<u32> {
+        let offset=self.offset;
+        if offset > bytes.len() { return Read{cursor:self,value:None}; }
+        if bytes.len() - offset < 4 { return Read{cursor:self,value:None}; }
+        let value=io::read_u32_le(bytes,offset);
+        if value == None { return Read{cursor:self,value:None}; }
+        Read{cursor:ByteCursor{offset:offset+4},value:value}
+    }
+
+    pub fn write_u32_le(self, bytes:&mut [u8], value:u32) -> Option<ByteCursor> {
+        let offset=self.offset;
+        if offset > bytes.len() { return None; }
+        if bytes.len() - offset < 4 { return None; }
+        if !io::write_u32_le(bytes,offset,value) { return None; }
+        ByteCursor{offset:offset+4}
+    }
+
+    pub fn read_u32_be(self, bytes:&[u8]) -> Read<u32> {
+        let offset=self.offset;
+        if offset > bytes.len() { return Read{cursor:self,value:None}; }
+        if bytes.len() - offset < 4 { return Read{cursor:self,value:None}; }
+        let value=io::read_u32_be(bytes,offset);
+        if value == None { return Read{cursor:self,value:None}; }
+        Read{cursor:ByteCursor{offset:offset+4},value:value}
+    }
+
+    pub fn write_u32_be(self, bytes:&mut [u8], value:u32) -> Option<ByteCursor> {
+        let offset=self.offset;
+        if offset > bytes.len() { return None; }
+        if bytes.len() - offset < 4 { return None; }
+        if !io::write_u32_be(bytes,offset,value) { return None; }
+        ByteCursor{offset:offset+4}
+    }
+
+    pub fn read_u64_le(self, bytes:&[u8]) -> Read<u64> {
+        let offset=self.offset;
+        if offset > bytes.len() { return Read{cursor:self,value:None}; }
+        if bytes.len() - offset < 8 { return Read{cursor:self,value:None}; }
+        let value=io::read_u64_le(bytes,offset);
+        if value == None { return Read{cursor:self,value:None}; }
+        Read{cursor:ByteCursor{offset:offset+8},value:value}
+    }
+
+    pub fn write_u64_le(self, bytes:&mut [u8], value:u64) -> Option<ByteCursor> {
+        let offset=self.offset;
+        if offset > bytes.len() { return None; }
+        if bytes.len() - offset < 8 { return None; }
+        if !io::write_u64_le(bytes,offset,value) { return None; }
+        ByteCursor{offset:offset+8}
+    }
+
+    pub fn read_u64_be(self, bytes:&[u8]) -> Read<u64> {
+        let offset=self.offset;
+        if offset > bytes.len() { return Read{cursor:self,value:None}; }
+        if bytes.len() - offset < 8 { return Read{cursor:self,value:None}; }
+        let value=io::read_u64_be(bytes,offset);
+        if value == None { return Read{cursor:self,value:None}; }
+        Read{cursor:ByteCursor{offset:offset+8},value:value}
+    }
+
+    pub fn write_u64_be(self, bytes:&mut [u8], value:u64) -> Option<ByteCursor> {
+        let offset=self.offset;
+        if offset > bytes.len() { return None; }
+        if bytes.len() - offset < 8 { return None; }
+        if !io::write_u64_be(bytes,offset,value) { return None; }
+        ByteCursor{offset:offset+8}
+    }
+
+    pub fn read_var_u32(self, bytes:&[u8]) -> VarRead32 {
+        let decoded=io::read_var_u32(bytes,self.offset);
+        if decoded.error != 0 {
+            return VarRead32{cursor:self,value:0,error:decoded.error};
+        }
+        VarRead32{cursor:ByteCursor{offset:decoded.next},value:decoded.value,error:0}
+    }
+
+    pub fn write_var_u32(self, bytes:&mut [u8], value:u32) -> Option<ByteCursor> {
+        let next=io::write_var_u32(bytes,self.offset,value);
+        if next == None { return None; }
+        ByteCursor{offset:next.inner()}
+    }
+
+    pub fn read_var_u64(self, bytes:&[u8]) -> VarRead64 {
+        let decoded=io::read_var_u64(bytes,self.offset);
+        if decoded.error != 0 {
+            return VarRead64{cursor:self,value:0,error:decoded.error};
+        }
+        VarRead64{cursor:ByteCursor{offset:decoded.next},value:decoded.value,error:0}
+    }
+
+    pub fn write_var_u64(self, bytes:&mut [u8], value:u64) -> Option<ByteCursor> {
+        let next=io::write_var_u64(bytes,self.offset,value);
+        if next == None { return None; }
+        ByteCursor{offset:next.inner()}
+    }
+
+    // In-place variants use the exact full-extent separation contract.
+    // Callers normally prove it from independently allocated cursor/buffer
+    // storage. No runtime alias check is emitted.
+    pub fn read_next_u8(&mut self, bytes:&[u8]) -> Option<u8>
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=(*self).read_u8(bytes);
+        if decoded.value==None {return None;}
+        self.offset=decoded.cursor.offset;
+        decoded.value
+    }
+
+    pub fn write_next_u8(&mut self, bytes:&mut [u8], value:u8) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_u8(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+    pub fn read_next_u16_le(&mut self, bytes:&[u8]) -> Option<u16>
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=(*self).read_u16_le(bytes);
+        if decoded.value==None {return None;}
+        self.offset=decoded.cursor.offset;
+        decoded.value
+    }
+
+    pub fn write_next_u16_le(&mut self, bytes:&mut [u8], value:u16) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_u16_le(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+    pub fn read_next_u16_be(&mut self, bytes:&[u8]) -> Option<u16>
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=(*self).read_u16_be(bytes);
+        if decoded.value==None {return None;}
+        self.offset=decoded.cursor.offset;
+        decoded.value
+    }
+
+    pub fn write_next_u16_be(&mut self, bytes:&mut [u8], value:u16) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_u16_be(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+    pub fn read_next_u32_le(&mut self, bytes:&[u8]) -> Option<u32>
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=(*self).read_u32_le(bytes);
+        if decoded.value==None {return None;}
+        self.offset=decoded.cursor.offset;
+        decoded.value
+    }
+
+    pub fn write_next_u32_le(&mut self, bytes:&mut [u8], value:u32) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_u32_le(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+    pub fn read_next_u32_be(&mut self, bytes:&[u8]) -> Option<u32>
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=(*self).read_u32_be(bytes);
+        if decoded.value==None {return None;}
+        self.offset=decoded.cursor.offset;
+        decoded.value
+    }
+
+    pub fn write_next_u32_be(&mut self, bytes:&mut [u8], value:u32) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_u32_be(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+    pub fn read_next_u64_le(&mut self, bytes:&[u8]) -> Option<u64>
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=(*self).read_u64_le(bytes);
+        if decoded.value==None {return None;}
+        self.offset=decoded.cursor.offset;
+        decoded.value
+    }
+
+    pub fn write_next_u64_le(&mut self, bytes:&mut [u8], value:u64) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_u64_le(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+    pub fn read_next_u64_be(&mut self, bytes:&[u8]) -> Option<u64>
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=(*self).read_u64_be(bytes);
+        if decoded.value==None {return None;}
+        self.offset=decoded.cursor.offset;
+        decoded.value
+    }
+
+    pub fn write_next_u64_be(&mut self, bytes:&mut [u8], value:u64) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_u64_be(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+    pub fn read_next_var_u32(&mut self, bytes:&[u8]) -> io::VarU32
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=io::read_var_u32(bytes,self.offset);
+        if decoded.error==0 {self.offset=decoded.next;}
+        decoded
+    }
+
+    pub fn write_next_var_u32(&mut self, bytes:&mut [u8], value:u32) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_var_u32(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+    pub fn read_next_var_u64(&mut self, bytes:&[u8]) -> io::VarU64
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let decoded=io::read_var_u64(bytes,self.offset);
+        if decoded.error==0 {self.offset=decoded.next;}
+        decoded
+    }
+
+    pub fn write_next_var_u64(&mut self, bytes:&mut [u8], value:u64) -> bool
+        req:[Disjoint(self,1,bytes,bytes.len())]
+    {
+        let next=(*self).write_var_u64(bytes,value);
+        if next==None {return false;}
+        let updated=next.inner(); self.offset=updated.offset;
+        true
+    }
+
+}

@@ -1,0 +1,18 @@
+
+use api::*;
+struct ScriptObject { unused: u8 }
+#Lifecycle[{
+    fn on_init(ctx: &mut Context) {
+        self.refresh(ctx);
+    }
+}]
+#Methods[{
+    fn refresh(ctx: &mut Context) { (*ctx).value = 42; }
+    pub fn score(ctx: &Context) -> i32 { (*ctx).value }
+}]
+fn main() -> i32 {
+    let script = ScriptObject { unused: 0 };
+    let mut context = Context { value: 0 };
+    script.on_init(&mut context);
+    if script.score(&context) == 42 { 0 } else { 1 }
+}

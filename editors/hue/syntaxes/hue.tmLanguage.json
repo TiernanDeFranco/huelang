@@ -191,7 +191,7 @@
     "directives": {
       "patterns": [
         {
-          "match": "(\\[)\\s*(#)\\s*(\\b(?:target|allocator|asset|derive|serialize|align|layout|abi|c_abi|link|c_include|c_library_path|c_define|trust|assert|assert_eq|assert_ne|assert_fail|requires|ensures|invariant)\\b)(?=\\s*:)",
+          "match": "(\\[)\\s*(#)\\s*(\\b(?:feature|target|allocator|asset|include_source|derive|default|forward|serialize|align|layout|abi|c_abi|link|c_include|c_library_path|c_define|check|trust|unchecked|assert|assert_eq|assert_ne|assert_fail|requires|ensures|invariant)\\b)(?=\\s*:)",
           "captures": {
             "1": {
               "name": "punctuation.section.brackets.begin.hue"
@@ -205,7 +205,7 @@
           }
         },
         {
-          "match": "(#)\\s*(\\b(?:target|allocator|asset|derive|serialize|align|layout|abi|c_abi|link|c_include|c_library_path|c_define|trust|assert|assert_eq|assert_ne|assert_fail|requires|ensures|invariant)\\b)\\s*(\\[)",
+          "match": "(#)\\s*(\\b(?:feature|target|allocator|asset|include_source|derive|default|forward|serialize|align|layout|abi|c_abi|link|c_include|c_library_path|c_define|check|trust|unchecked|assert|assert_eq|assert_ne|assert_fail|requires|ensures|invariant)\\b)\\s*(\\[)",
           "captures": {
             "1": {
               "name": "punctuation.definition.annotation.hue"
@@ -250,6 +250,20 @@
               "name": "punctuation.definition.annotation.hue"
             },
             "2": {
+              "name": "entity.name.type.directive.hue"
+            }
+          }
+        },
+        {
+          "match": "(#)\\s*(\\[)\\s*([A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.annotation.hue"
+            },
+            "2": {
+              "name": "punctuation.section.brackets.begin.hue"
+            },
+            "3": {
               "name": "entity.name.type.directive.hue"
             }
           }
@@ -397,7 +411,7 @@
         },
         {
           "name": "support.function.proof.hue",
-          "match": "\\b(?:old|Allocated|Aligned|Readable|Writable|Initialized|Uninitialized|Disjoint|Read|Write|Call|Spawn|Start|Acquire|Release|BorrowHandle)\\b(?=\\s*\\()"
+          "match": "\\b(?:old|Allocated|Aligned|Readable|Writable|Initialized|Uninitialized|Disjoint|Read|Write|Call|Lend|Spawn|Start|Acquire|Release|BorrowHandle)\\b(?=\\s*\\()"
         },
         {
           "name": "support.constant.proof.hue",

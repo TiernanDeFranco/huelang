@@ -14,13 +14,13 @@ pub fn out_of_memory() -> i32 { 3 }
 /// Check the result for null before use. A successful open needs one close.
 pub trusted ffi @fn open(path: &CStr, status: &mut i32) -> ^mut ()
     symbol: "hue_dylib_open"
-    effects: [Alloc, Read(path), Write(status), Acquire(close)];
+    effects: [Read(path), Write(status), Acquire(close)];
 
 /// Test whether a non-null address resolves, not whether it is callable.
 /// Never returns a pointer into the module.
 pub trusted ffi @fn has(handle: ^mut (), name: &CStr) -> i32
     symbol: "hue_dylib_has"
-    effects: [Alloc, BorrowHandle(handle, close), Read(name)];
+    effects: [BorrowHandle(handle, close), Read(name)];
 
 /// Drop this load reference. No copy of the handle remains usable.
 pub trusted ffi fn close(handle: ^mut ())

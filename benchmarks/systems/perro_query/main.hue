@@ -1,0 +1,32 @@
+use C "query_bench.c";
+
+#[abi(C)]
+struct Frame {
+    x: [f32; 20000],
+    y: [f32; 20000],
+    hits: [u32; 20000],
+}
+
+// Extracted dense positional scan; not the complete Perro node runtime.
+trusted ffi export fn hue_query(p: ^mut Frame, origin: usize) -> usize
+    req: [Writable(p,1), Initialized(p,1), origin < 20000]
+{
+    let frame = p.as_mut();
+    let ox = (*frame).x[origin];
+    let oy = (*frame).y[origin];
+    let mut i: usize = 0;
+    let mut count: usize = 0;
+    while i < 20000 inv: [i <= 20000, count <= i] {
+        let dx = (*frame).x[i] - ox;
+        let dy = (*frame).y[i] - oy;
+        if dx >= -8.0 && dx <= 8.0 && dy >= -8.0 && dy <= 8.0 {
+            (*frame).hits[count] = u32(i);
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+trusted ffi fn run_query_benchmark() -> i32 effects: [];
+fn main() -> i32 { run_query_benchmark() }

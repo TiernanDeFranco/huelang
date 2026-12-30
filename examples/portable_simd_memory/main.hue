@@ -1,0 +1,42 @@
+use std::simd::Simd;
+
+fn load17(src: &[u8]) -> Simd<u8; 17>
+    req: [src.len() >= 17]
+{
+    Simd::from_slice(src)
+}
+
+fn store17(dst: &mut [u8], value: Simd<u8; 17>)
+    req: [dst.len() >= 17]
+{
+    Simd::copy_to_slice(value, dst);
+}
+
+fn load4(src: &[f32]) -> Simd<f32; 4>
+    req: [src.len() >= 4]
+{
+    Simd::from_slice(src)
+}
+
+fn store4(dst: &mut [f32], value: Simd<f32; 4>)
+    req: [dst.len() >= 4]
+{
+    Simd::copy_to_slice(value, dst);
+}
+
+fn main() -> i32 {
+    let src: [u8; 19] = [199, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,255, 187];
+    let mut dst: [u8; 19] = [77,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,88];
+    let v = load17(src[1..18]);
+    let two: Simd<u8; 17> = Simd::splat(2);
+    store17(dst[1..18], Simd::wrapping_mul(v,two));
+    #[assert(dst[0] == 77 && dst[18] == 88)];
+    if dst[0] != 77 || dst[1] != 0 || dst[16] != 30 || dst[17] != 254 || dst[18] != 88 { return 1; }
+    let floats: [f32; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let mut result: [f32; 6] = [8.0, 0.0, 0.0, 0.0, 0.0, 9.0];
+    let v4 = load4(floats[1..5]);
+    let scale: Simd<f32; 4> = Simd::splat(2.0);
+    store4(result[1..5], v4*scale);
+    if result[0] != 8.0 || result[1] != 4.0 || result[4] != 10.0 || result[5] != 9.0 { return 2; }
+    0
+}

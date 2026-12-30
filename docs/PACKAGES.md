@@ -70,7 +70,7 @@ Dependency keys match the declaring package names. A single-package project that
 
 To restrict an external dependency, add a nonempty list of lowercase OS names
 to its existing entry. Omit the field for shared dependencies. A single OS
-still uses a list. Only windows and linux are supported, without duplicates.
+still uses a list. Supported source-host filters are windows, linux and macos, without duplicates.
 
 ```toml
 [dependencies]
@@ -80,8 +80,8 @@ desktop = { path = "../desktop", target = ["windows", "linux"] }
 ```
 
 An inactive dependency's directory need not exist. Match its imports and
-declarations with `#target[Linux]` or `#target[Windows]` before each item,
-or group them under `#target[Linux: { ... }]`. Groups share their containing
+declarations with `#[target(Linux)]` or `#[target(Windows)]` before each item,
+or `#[target(MacOS)]`, or group them under `#[target(Linux)] { ... }`. Groups share their containing
 scope. You can also target a method or a group of methods inside one impl.
 Inactive items still need valid syntax; their names and paths are not resolved. [Portable builds](APE.md) validate each host independently.
 
@@ -93,7 +93,9 @@ Without a manifest, pass an entry file or a directory with a conventional entry.
 
 ## Builds and caches
 
-Native executables built by `hue build` and `hue run` go in the project root's `.output/dev` or `.output/release`. `target/hue` still holds libraries, firmware, portable bundles, and build caches. Set `target_dir` at the project root to put all of them under a custom directory instead. Each selected package has its own proof snapshot in that shared cache directory. `--clean` bypasses persisted proofs and foreign C object reuse. A source or contract edit invalidates affected proofs, including those for dependent calls.
+Installed Hue shares function proofs and supported native objects across projects by default. Use `--shared-cache DIR` or `HUE_CACHE_DIR` to override the per-user location. See [centralized build cache](BUILD_CACHE.md) for isolation, limits, and cache hit reporting.
+
+Native executables built by `hue build` and `hue run` go in the project root's `.output/dev` or `.output/release`. `target/hue` still holds libraries, firmware, portable bundles, and build caches. Set `target_dir` at the project root to put all of them under a custom directory instead. When shared caching is unavailable, each selected package keeps its own proof snapshot in the project cache directory. `--clean` bypasses persisted proofs and foreign C object reuse. A source or contract edit invalidates affected proofs, including those for dependent calls.
 
 An executable gets its package name as its filename and the platform executable suffix. A library build emits `libNAME.a` with its native `ffi export` definitions. A native consumer links the archive and any native libraries the archive calls. Ordinary Hue `pub` declarations cross package boundaries as checked source and are specialized when a consumer builds. A source-only library can produce an empty native archive.
 
@@ -113,7 +115,7 @@ deps = ["engine", "physics"]
 profile = "release"
 ```
 
-The backend can be `"c"` or `"cranelift"`. If omitted, ordinary builds use Cranelift on x86-64 Windows and Linux, and C on other hosts. The profile can be `"dev"` or `"release"`. The C options are `c_includes`, `c_library_paths`, `c_defines`, and `c_cache`. Relative project paths resolve from the root manifest, and package override paths resolve from the package directory. `--backend` and `--release` apply to the selected build. C imports in dependencies resolve beside the declaring Hue module and use the selected target's build settings. Hue verifies foreign interfaces and applies the ordinary build trust policy. [Native build options](NATIVE_BUILD.md) · [Mixed C project](../examples/package_c/)
+The backend can be `"c"` or `"cranelift"`. If omitted, ordinary builds use Cranelift on x86-64 Windows and Linux, and C on other hosts. The profile can be `"dev"` or `"release"`. The C options are `c_includes`, `c_library_paths`, `c_defines`, `c_cache` and the `[build.c_contracts]` table of reviewed effects for automatically generated declarations. Relative project paths resolve from the root manifest, and package override paths resolve from the package directory. `--backend` and `--release` apply to the selected build. C imports in dependencies resolve beside the declaring Hue module and use the selected target's build settings. Hue verifies foreign interfaces and applies the ordinary build trust policy. [Native build options](NATIVE_BUILD.md) · [Mixed C project](../examples/package_c/) · [External toolchains and C++ bridges](EXTERNAL_TARGETS.md)
 
 `hue build --all` shares a worker budget across package builds, C compilation, and Memory Checker work. The default is the number of logical CPUs available to Hue. Set `--jobs N` or project `[build].jobs` to use a different budget. The command-line count takes precedence. A package's configured count can limit its own share when the command line leaves the count to the manifest. Use `--jobs 1` to run one job at a time.
 
@@ -166,3 +168,16 @@ hue build --all --locked
 `hue lock` records the whole project graph in one root `hue.lock`, with relative paths and deterministic package order. `--locked` compares the resolved graph to that file before checking or building. Source edits keep the graph lock valid and are checked independently by the proof cache.
 
 Manifest and lock diagnostics use `HUE-PKG001`. `--timings --json` includes `manifest_ms` for graph discovery. [Filesystem module rules](SPEC.md#source-and-modules)
+
+
+## Named external targets
+
+Declare `[targets]` in the root `hue.toml` to map explicitly selected names to
+local external target manifests. For example, `windows-sdk = "targets/windows-sdk.toml"`
+selects `hue build --target windows-sdk` from the workspace, or
+`hue build PROJECT --target windows-sdk` from another directory. Names are
+lowercase ASCII letters/digits/hyphens/underscores, up to 64 characters, and
+must agree with the target file's name. An explicit `--target ./file.toml`
+remains supported. An unavailable or absent unselected target is harmless;
+its configuration is not evaluated on a normal build. Target configuration
+files are protected from build-output overwrites. See [external target manifests](EXTERNAL_TARGETS.md#target-format-1).

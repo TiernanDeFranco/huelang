@@ -88,15 +88,45 @@ pub enum ExportedItem<'a> {
     Standard(super::StandardItem),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct PathRequest {
     pub path: Vec<String>,
     pub span: Span,
 }
 
+// Built-in numeric spellings resolve to the same checked standard-library
+// nominal records as explicit imports. Keep a single provider map for both
+// lazy discovery and resolution; do not load the whole numeric library for
+// ordinary programs.
+pub(super) fn numeric_type_provider(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "u128" => ("num", "U128"),
+        "i128" => ("num", "I128"),
+        "unorm8" => ("num", "UNorm8"),
+        "unorm16" => ("num", "UNorm16"),
+        "snorm8" => ("num", "SNorm8"),
+        "snorm16" => ("num", "SNorm16"),
+        "f16" => ("num", "F16"),
+        "bf16" => ("num", "BF16"),
+        "f8e5m2" => ("num", "F8E5M2"),
+        "f8e4m3fn" => ("num", "F8E4M3FN"),
+        "f128" => ("num::quad", "F128"),
+        _ => return None,
+    })
+}
+
+pub(super) fn numeric_type_path(path: &[String]) -> Option<Vec<String>> {
+    let (provider, record) = numeric_type_provider(path.first()?)?;
+    let mut resolved = vec!["std".to_owned()];
+    resolved.extend(provider.split("::").map(str::to_owned));
+    resolved.push(record.to_owned());
+    resolved.extend_from_slice(&path[1..]);
+    Some(resolved)
+}
+
 // These trait methods on primitive receivers can be called without naming
 // their module once std is in scope. Check this list against the full audit.
-const PRIMITIVE_METHODS: &[(&str, &str)] = &[("clone", "clone"), ("to_c", "ffi")];
+const PRIMITIVE_METHODS: &[(&str, &str)] = &[("clone", "clone"), ("to_c", "ffi"), ("display", "io::printing"), ("display_radix", "io::printing")];
 
 #[derive(PartialEq, Eq)]
 pub(super) enum StdDiscovery {
@@ -105,10 +135,10 @@ pub(super) enum StdDiscovery {
     Missing,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct StdHints {
     token: Option<Span>,
-    providers: BTreeMap<&'static str, Span>,
+    providers: BTreeMap<String, Span>,
 }
 
 impl StdHints {
@@ -123,6 +153,10 @@ impl StdHints {
             if name == "std" {
                 hints.token.get_or_insert(span);
             }
+            if let Some((provider, _)) = numeric_type_provider(name) {
+                hints.token.get_or_insert(span);
+                hints.providers.entry(provider.into()).or_insert(span);
+            }
             if i > 0
                 && tokens[i - 1].kind == TokenKind::Dot
                 && matches!(
@@ -132,7 +166,7 @@ impl StdHints {
                 && let Some(&(_, provider)) =
                     PRIMITIVE_METHODS.iter().find(|(method, _)| *method == name)
             {
-                hints.providers.entry(provider).or_insert(span);
+                hints.providers.entry(provider.into()).or_insert(span);
             }
         }
         hints
@@ -140,8 +174,7 @@ impl StdHints {
 
     pub(super) fn merge(&mut self, other: &Self) {
         self.token = self.token.or(other.token);
-        self.providers
-            .extend(other.providers.iter().map(|(&name, &span)| (name, span)));
+        self.providers.extend(other.providers.clone());
     }
 }
 
@@ -188,9 +221,18 @@ pub(super) struct Directory {
 
 #[derive(Clone, Default)]
 struct DiskChild {
-    source: Option<PathBuf>,
-    source_link: bool,
+    source: Option<DiskSource>,
+    shader: Option<DiskSource>,
     directory: Option<PathBuf>,
+}
+
+fn generated_source_name(stem: &str) -> String {
+    if let Some(base) = stem.strip_suffix(".gen") { format!("{base}_gen") } else { stem.to_owned() }
+}
+#[derive(Clone)]
+struct DiskSource {
+    path: PathBuf,
+    is_link: bool,
 }
 
 impl Directory {
@@ -204,12 +246,11 @@ impl Directory {
             let file = file?;
             let ty = file.file_type()?;
             let path = file.path();
-            let name = if ty.is_dir() {
-                path.file_name()
-            } else if path.extension().is_some_and(|ext| ext == "hue") {
-                path.file_stem()
-            } else {
-                None
+            let extension = path.extension().and_then(|ext| ext.to_str());
+            let name = match (ty.is_dir(), extension) {
+                (true, _) => path.file_name(),
+                (false, Some("hue" | "huesl")) => path.file_stem(),
+                _ => None,
             };
             let Some(name) = name.and_then(|name| name.to_str()) else {
                 continue;
@@ -220,12 +261,16 @@ impl Directory {
             {
                 continue;
             }
-            let entry = directory.children.entry(name.to_owned()).or_default();
+            let mapped = if ty.is_dir() { name.to_owned() } else { generated_source_name(name) };
+            let entry = directory.children.entry(mapped).or_default();
             if ty.is_dir() {
                 entry.directory = Some(path);
             } else {
-                entry.source = Some(path);
-                entry.source_link = ty.is_symlink();
+                let is_shader = extension == Some("huesl");
+                let source = DiskSource { path, is_link: ty.is_symlink() };
+                let slot = if is_shader { &mut entry.shader } else { &mut entry.source };
+                if slot.is_some() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "generated Hue module name collides with another source file")); }
+                *slot=Some(source);
             }
         }
         Ok(directory)
@@ -273,6 +318,9 @@ impl Project {
         path: &[String],
     ) -> Result<(usize, usize), String> {
         let head = path.first().ok_or_else(|| "empty module path".to_owned())?;
+        if let Some(&root) = self.custom_roots.get(head) {
+            return Ok((root, 1));
+        }
         match ModuleRoot::from_name(head) {
             Some(ModuleRoot::PkgRoot) => Ok((self.root_namespace(from), 1)),
             Some(ModuleRoot::SelfRoot) => Ok((from, 1)),
@@ -354,6 +402,17 @@ impl Project {
         if let Some(binding) = local.or_else(|| scope.children.get(name)) {
             return Some((current, *binding));
         }
+        // An external package's public entry declarations are its top-level
+        // API. Explicit child modules keep precedence; private entry names
+        // are never flattened into the external namespace.
+        if scope.namespace && self.extern_packages.get(&scope.name) == Some(&scope.root)
+            && self.namespaces[&scope.root] == current
+            && let Some(binding) = self.modules[scope.root].names.get(name)
+                .filter(|binding| binding.visibility.is_exported())
+                .filter(|binding| !matches!(binding.symbol, Symbol::Import(id) if Some(id) == skip))
+        {
+            return Some((scope.root, *binding));
+        }
         let namespace = self.root_namespace(current);
         if first {
             if let Some(binding) = self.modules[namespace].children.get(name) {
@@ -403,6 +462,9 @@ impl Project {
                         id,
                         declaration: &self.functions[id].function,
                     },
+                    Target::ValueFunction(id) => {
+                        ExportedItem::GenericFunction(&self.value_functions[id].entry.function)
+                    }
                     Target::BoundFunction(id) => {
                         ExportedItem::GenericFunction(&self.bound_functions[id].function)
                     }
@@ -467,7 +529,7 @@ impl Project {
             } else {
                 &scope.name
             };
-            path.push(name.to_owned());
+            path.push(if module == scope.root { generated_source_name(name) } else { name.to_owned() });
             module = parent;
         }
         path.reverse();
@@ -561,7 +623,11 @@ impl Loader<'_> {
         let scope = &mut self.project.modules[entry];
         scope.parent = Some(parent);
         scope.directory = Some(path.with_extension(""));
-        self.mount_child(parent, stem, entry, Span::new(0, 0, 0));
+        let mapped = generated_source_name(&stem);
+        if mapped != stem && path.with_file_name(format!("{mapped}.hue")).is_file() {
+            self.diagnostics.push(Diagnostic::error("HUE-R003", "generated Hue entry module name collides with a sibling source", Span::default()));
+        }
+        self.mount_child(parent, mapped, entry, Span::new(0, 0, 0));
         entry
     }
 
@@ -584,7 +650,7 @@ impl Loader<'_> {
             let names: Vec<_> = self.directories[&directory]
                 .children
                 .iter()
-                .filter(|(_, child)| child.source.is_some())
+                .filter(|(_, child)| child.source.is_some() || child.shader.is_some())
                 .map(|(name, _)| name.clone())
                 .collect();
             for name in names {
@@ -621,9 +687,8 @@ impl Loader<'_> {
     }
 
     fn ensure_child(&mut self, parent: usize, name: &str, span: Span) {
-        if matches!(name, "pkg" | "self" | "super" | "std" | "dep")
+        if matches!(name, "pkg" | "self" | "super" | "std" | "dep" | "*")
             || self.project.modules[parent].children.contains_key(name)
-            || name == "*"
         {
             return;
         }
@@ -633,6 +698,20 @@ impl Loader<'_> {
         self.index_directory(parent, &directory);
         let child = self.directories[&directory].children.get(name).cloned();
         let Some(child) = child else { return };
+        if let (Some(source), Some(shader)) = (&child.source, &child.shader) {
+            if self.disk_collisions.insert((parent, name.to_owned())) {
+                self.diagnostics.push(Diagnostic::error(
+                    "HUE-R003",
+                    format!(
+                        "module '{name}' has both a Hue source '{}' and a shader source '{}'",
+                        source.path.display(),
+                        shader.path.display()
+                    ),
+                    span,
+                ));
+            }
+            return;
+        }
         if let Some(binding) = self.project.modules[parent].names.get(name) {
             // An import of the child under its own name introduces the same
             // binding in file scope. Other file-local bindings take precedence.
@@ -653,10 +732,15 @@ impl Loader<'_> {
                 return;
             }
         }
-        let path = child.source.as_ref().or(child.directory.as_ref()).unwrap();
+        let source = child.source.or(child.shader);
+        let path = source
+            .as_ref()
+            .map(|source| &source.path)
+            .or(child.directory.as_ref())
+            .unwrap();
         let id = self.add_module(name.to_owned(), path.clone(), Some(parent));
         let scope = &mut self.project.modules[id];
-        scope.namespace = child.source.is_none();
+        scope.namespace = source.is_none();
         scope.directory = child.directory;
         scope.file = span.file;
         self.mount_child(parent, name.to_owned(), id, span);
@@ -666,8 +750,8 @@ impl Loader<'_> {
             kind: DependencyKind::Containment,
             span,
         });
-        if child.source.is_some() {
-            self.read_child_module(id, Some(span), child.source_link);
+        if let Some(source) = source {
+            self.read_child_module(id, Some(span), source.is_link);
         }
     }
 
@@ -711,6 +795,52 @@ impl Loader<'_> {
         ));
     }
 
+    fn unavailable_standard_capability(
+        &self,
+        from: usize,
+        current: usize,
+        name: &str,
+    ) -> Option<String> {
+        // Standard-library source may load its own helper modules. Enforce
+        // the target capability contract at the application boundary so lazy
+        // discovery does not reject unrelated declarations.
+        if self.project.is_std_module(from) {
+            return None;
+        }
+        let root = self.project.std_root?;
+        if self.project.namespaces.get(&root).copied() != Some(current) {
+            return None;
+        }
+        let capability = match name {
+            "io" | "fs" | "os" | "parallel" | "thread" | "compress" | "window" | "dylib"
+            | "net" | "process" => {
+                format!("std::{name}")
+            }
+            _ => return None,
+        };
+        let target = self.external_target.as_ref()?;
+        (!target.capabilities.contains(&capability) && !target.capabilities.contains(name))
+            .then_some(capability)
+    }
+
+    fn report_unavailable_standard_capability(
+        &mut self,
+        from: usize,
+        current: usize,
+        name: &str,
+        span: Span,
+    ) -> bool {
+        let Some(capability) = self.unavailable_standard_capability(from, current, name) else {
+            return false;
+        };
+        self.diagnostics.push(Diagnostic::error(
+            "HUE-R008",
+            format!("'{capability}' is unavailable on the selected external target"),
+            span,
+        ));
+        true
+    }
+
     pub(super) fn discover_paths(&mut self) {
         let mut index = self.discovered_paths;
         loop {
@@ -751,7 +881,14 @@ impl Loader<'_> {
             } else if !self.std_hints.providers.is_empty() {
                 let namespace = self.project.namespaces[&entry];
                 for (name, span) in std::mem::take(&mut self.std_hints.providers) {
-                    self.ensure_child(namespace, name, span);
+                    // Implicit primitive methods may live in a nested std module.
+                    let mut parent = namespace;
+                    for component in name.split("::") {
+                        self.ensure_child(parent, component, span);
+                        let Some(binding) = self.project.modules[parent].children.get(component) else { break; };
+                        let Symbol::Definition(Target::Module(child)) = binding.symbol else { break; };
+                        parent = child;
+                    }
                 }
             } else {
                 break;
@@ -785,6 +922,27 @@ impl Loader<'_> {
         span: Span,
         imports: &mut Vec<usize>,
     ) -> Option<Target> {
+        if let Some(qualified) = numeric_type_path(path) {
+            return self.discover_path(from, &qualified, span, imports);
+        }
+        if let Some(target) = &self.external_target
+            && !self.project.is_std_module(from)
+            && path.first().is_some_and(|name| name == "std")
+            && let Some(capability) = path.get(1).and_then(|name| match name.as_str() {
+                "io" | "fs" | "os" | "parallel" | "thread" | "compress" | "window" | "dylib"
+                | "net" | "process" => Some(format!("std::{name}")),
+                _ => None,
+            })
+            && !target.capabilities.contains(&capability)
+            && !target.capabilities.contains(path[1].as_str())
+        {
+            self.diagnostics.push(Diagnostic::error(
+                "HUE-R008",
+                format!("'{capability}' is unavailable on the selected external target"),
+                span,
+            ));
+            return None;
+        }
         // A path can enter this routine recursively through module aliases.
         if imports.len() >= 128 {
             return None;
@@ -800,6 +958,9 @@ impl Loader<'_> {
         let mut target = Target::Module(current);
         for (step, name) in path[offset..].iter().enumerate() {
             let first = step == 0 && offset == 0;
+            if self.report_unavailable_standard_capability(from, current, name, span) {
+                return None;
+            }
             let skip = imports.last().copied();
             let binding = self.project.path_binding(current, name, first, skip);
             if !first

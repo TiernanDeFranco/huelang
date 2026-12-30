@@ -1,0 +1,512 @@
+fn pow_u0()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=1;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=340282366920938463463374607431768211455;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_u1()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=2;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=166288684251419119401365811423394683030;let r:u128=1;result.quotient==q&&result.remainder==r}
+fn pow_s1()->bool{let a:i128=170141183460469231731687303715884105710;let b:i128=2;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=85070591730234615865843651857942052855;let r:i128=0;result.quotient==q&&result.remainder==r}
+fn pow_u2()->bool{let a:u128=18446744073709551616;let b:u128=4;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4611686018427387904;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s2()->bool{let a:i128=-170141183460469231731687303715884105690;let b:i128=4;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-42535295865117307932921825928971026422;let r:i128=-2;result.quotient==q&&result.remainder==r}
+fn pow_u3()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=8;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=42535295865117307932921825928971026431;let r:u128=7;result.quotient==q&&result.remainder==r}
+fn pow_s3()->bool{let a:i128=170141183460469231731687303715884105676;let b:i128=-8;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-21267647932558653966460912964485513209;let r:i128=4;result.quotient==q&&result.remainder==r}
+fn pow_u4()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=16;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=20786085531427389925170726427924335378;let r:u128=13;result.quotient==q&&result.remainder==r}
+fn pow_s4()->bool{let a:i128=-170141183460469231731687303715884105652;let b:i128=16;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-10633823966279326983230456482242756603;let r:i128=-4;result.quotient==q&&result.remainder==r}
+fn pow_u5()->bool{let a:u128=18446744073709551616;let b:u128=32;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=576460752303423488;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s5()->bool{let a:i128=170141183460469231731687303715884105642;let b:i128=32;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=5316911983139663491615228241121378301;let r:i128=10;result.quotient==q&&result.remainder==r}
+fn pow_u6()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=64;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=5316911983139663491615228241121378303;let r:u128=63;result.quotient==q&&result.remainder==r}
+fn pow_s6()->bool{let a:i128=-170141183460469231731687303715884105614;let b:i128=-64;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=2658455991569831745807614120560689150;let r:i128=-14;result.quotient==q&&result.remainder==r}
+fn pow_u7()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=128;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2598260691428423740646340803490541922;let r:u128=45;result.quotient==q&&result.remainder==r}
+fn pow_s7()->bool{let a:i128=170141183460469231731687303715884105608;let b:i128=128;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1329227995784915872903807060280344575;let r:i128=8;result.quotient==q&&result.remainder==r}
+fn pow_u8()->bool{let a:u128=18446744073709551616;let b:u128=256;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=72057594037927936;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s8()->bool{let a:i128=-170141183460469231731687303715884105576;let b:i128=256;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-664613997892457936451903530140172287;let r:i128=-104;result.quotient==q&&result.remainder==r}
+fn pow_u9()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=512;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=664613997892457936451903530140172287;let r:u128=511;result.quotient==q&&result.remainder==r}
+fn pow_s9()->bool{let a:i128=170141183460469231731687303715884105574;let b:i128=-512;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-332306998946228968225951765070086143;let r:i128=358;result.quotient==q&&result.remainder==r}
+fn pow_u10()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=1024;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=324782586428552967580792600436317740;let r:u128=301;result.quotient==q&&result.remainder==r}
+fn pow_s10()->bool{let a:i128=-170141183460469231731687303715884105538;let b:i128=1024;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-166153499473114484112975882535043071;let r:i128=-834;result.quotient==q&&result.remainder==r}
+fn pow_u11()->bool{let a:u128=18446744073709551616;let b:u128=2048;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=9007199254740992;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s11()->bool{let a:i128=170141183460469231731687303715884105540;let b:i128=2048;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=83076749736557242056487941267521535;let r:i128=1860;result.quotient==q&&result.remainder==r}
+fn pow_u12()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=4096;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=83076749736557242056487941267521535;let r:u128=4095;result.quotient==q&&result.remainder==r}
+fn pow_s12()->bool{let a:i128=-170141183460469231731687303715884105500;let b:i128=-4096;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=41538374868278621028243970633760767;let r:i128=-3868;result.quotient==q&&result.remainder==r}
+fn pow_u13()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=8192;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=40597823303569120947599075054539717;let r:u128=4397;result.quotient==q&&result.remainder==r}
+fn pow_s13()->bool{let a:i128=170141183460469231731687303715884105506;let b:i128=8192;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=20769187434139310514121985316880383;let r:i128=7970;result.quotient==q&&result.remainder==r}
+fn pow_u14()->bool{let a:u128=18446744073709551616;let b:u128=16384;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1125899906842624;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s14()->bool{let a:i128=-170141183460469231731687303715884105462;let b:i128=16384;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-10384593717069655257060992658440191;let r:i128=-16118;result.quotient==q&&result.remainder==r}
+fn pow_u15()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=32768;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=10384593717069655257060992658440191;let r:u128=32767;result.quotient==q&&result.remainder==r}
+fn pow_s15()->bool{let a:i128=170141183460469231731687303715884105472;let b:i128=-32768;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-5192296858534827628530496329220095;let r:i128=32512;result.quotient==q&&result.remainder==r}
+fn pow_u16()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=65536;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=5074727912946140118449884381817464;let r:u128=45357;result.quotient==q&&result.remainder==r}
+fn pow_s16()->bool{let a:i128=-170141183460469231731687303715884105424;let b:i128=65536;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-2596148429267413814265248164610047;let r:i128=-65232;result.quotient==q&&result.remainder==r}
+fn pow_u17()->bool{let a:u128=18446744073709551616;let b:u128=131072;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=140737488355328;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s17()->bool{let a:i128=170141183460469231731687303715884105438;let b:i128=131072;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1298074214633706907132624082305023;let r:i128=130782;result.quotient==q&&result.remainder==r}
+fn pow_u18()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=262144;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1298074214633706907132624082305023;let r:u128=262143;result.quotient==q&&result.remainder==r}
+fn pow_s18()->bool{let a:i128=-170141183460469231731687303715884105386;let b:i128=-262144;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=649037107316853453566312041152511;let r:i128=-261802;result.quotient==q&&result.remainder==r}
+fn pow_u19()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=524288;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=634340989118267514806235547727183;let r:u128=45357;result.quotient==q&&result.remainder==r}
+fn pow_s19()->bool{let a:i128=170141183460469231731687303715884105404;let b:i128=524288;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=324518553658426726783156020576255;let r:i128=523964;result.quotient==q&&result.remainder==r}
+fn pow_u20()->bool{let a:u128=18446744073709551616;let b:u128=1048576;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=17592186044416;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s20()->bool{let a:i128=-170141183460469231731687303715884105348;let b:i128=1048576;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-162259276829213363391578010288127;let r:i128=-1048196;result.quotient==q&&result.remainder==r}
+fn pow_u21()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=2097152;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=162259276829213363391578010288127;let r:u128=2097151;result.quotient==q&&result.remainder==r}
+fn pow_s21()->bool{let a:i128=170141183460469231731687303715884105370;let b:i128=-2097152;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-81129638414606681695789005144063;let r:i128=2096794;result.quotient==q&&result.remainder==r}
+fn pow_u22()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=4194304;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=79292623639783439350779443465897;let r:u128=3715373;result.quotient==q&&result.remainder==r}
+fn pow_s22()->bool{let a:i128=-170141183460469231731687303715884105310;let b:i128=4194304;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-40564819207303340847894502572031;let r:i128=-4193886;result.quotient==q&&result.remainder==r}
+fn pow_u23()->bool{let a:u128=18446744073709551616;let b:u128=8388608;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2199023255552;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s23()->bool{let a:i128=170141183460469231731687303715884105336;let b:i128=8388608;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=20282409603651670423947251286015;let r:i128=8388216;result.quotient==q&&result.remainder==r}
+fn pow_u24()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=16777216;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=20282409603651670423947251286015;let r:u128=16777215;result.quotient==q&&result.remainder==r}
+fn pow_s24()->bool{let a:i128=-170141183460469231731687303715884105272;let b:i128=-16777216;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=10141204801825835211973625643007;let r:i128=-16776760;result.quotient==q&&result.remainder==r}
+fn pow_u25()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=33554432;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=9911577954972929918847430433237;let r:u128=7909677;result.quotient==q&&result.remainder==r}
+fn pow_s25()->bool{let a:i128=170141183460469231731687303715884105302;let b:i128=33554432;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=5070602400912917605986812821503;let r:i128=33554006;result.quotient==q&&result.remainder==r}
+fn pow_u26()->bool{let a:u128=18446744073709551616;let b:u128=67108864;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=274877906944;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s26()->bool{let a:i128=-170141183460469231731687303715884105234;let b:i128=67108864;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-2535301200456458802993406410751;let r:i128=-67108370;result.quotient==q&&result.remainder==r}
+fn pow_u27()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=134217728;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2535301200456458802993406410751;let r:u128=134217727;result.quotient==q&&result.remainder==r}
+fn pow_s27()->bool{let a:i128=170141183460469231731687303715884105268;let b:i128=-134217728;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-1267650600228229401496703205375;let r:i128=134217268;result.quotient==q&&result.remainder==r}
+fn pow_u28()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=268435456;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1238947244371616239855928804154;let r:u128=175681837;result.quotient==q&&result.remainder==r}
+fn pow_s28()->bool{let a:i128=-170141183460469231731687303715884105196;let b:i128=268435456;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-633825300114114700748351602687;let r:i128=-268434924;result.quotient==q&&result.remainder==r}
+fn pow_u29()->bool{let a:u128=18446744073709551616;let b:u128=536870912;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=34359738368;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s29()->bool{let a:i128=170141183460469231731687303715884105234;let b:i128=536870912;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=316912650057057350374175801343;let r:i128=536870418;result.quotient==q&&result.remainder==r}
+fn pow_u30()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=1073741824;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=316912650057057350374175801343;let r:u128=1073741823;result.quotient==q&&result.remainder==r}
+fn pow_s30()->bool{let a:i128=-170141183460469231731687303715884105158;let b:i128=-1073741824;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=158456325028528675187087900671;let r:i128=-1073741254;result.quotient==q&&result.remainder==r}
+fn pow_u31()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=2147483648;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=154868405546452029981991100519;let r:u128=712552749;result.quotient==q&&result.remainder==r}
+fn pow_s31()->bool{let a:i128=170141183460469231731687303715884105200;let b:i128=2147483648;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=79228162514264337593543950335;let r:i128=2147483120;result.quotient==q&&result.remainder==r}
+fn pow_u32()->bool{let a:u128=18446744073709551616;let b:u128=4294967296;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4294967296;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s32()->bool{let a:i128=-170141183460469231731687303715884105120;let b:i128=4294967296;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-39614081257132168796771975167;let r:i128=-4294966688;result.quotient==q&&result.remainder==r}
+fn pow_u33()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=8589934592;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=39614081257132168796771975167;let r:u128=8589934591;result.quotient==q&&result.remainder==r}
+fn pow_s33()->bool{let a:i128=170141183460469231731687303715884105166;let b:i128=-8589934592;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-19807040628566084398385987583;let r:i128=8589934030;result.quotient==q&&result.remainder==r}
+fn pow_u34()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=17179869184;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=19358550693306503747748887564;let r:u128=15744938285;result.quotient==q&&result.remainder==r}
+fn pow_s34()->bool{let a:i128=-170141183460469231731687303715884105082;let b:i128=17179869184;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-9903520314283042199192993791;let r:i128=-17179868538;result.quotient==q&&result.remainder==r}
+fn pow_u35()->bool{let a:u128=18446744073709551616;let b:u128=34359738368;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=536870912;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s35()->bool{let a:i128=170141183460469231731687303715884105132;let b:i128=34359738368;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=4951760157141521099596496895;let r:i128=34359737772;result.quotient==q&&result.remainder==r}
+fn pow_u36()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=68719476736;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4951760157141521099596496895;let r:u128=68719476735;result.quotient==q&&result.remainder==r}
+fn pow_s36()->bool{let a:i128=-170141183460469231731687303715884105044;let b:i128=-68719476736;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=2475880078570760549798248447;let r:i128=-68719476052;result.quotient==q&&result.remainder==r}
+fn pow_u37()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=137438953472;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2419818836663312968468610945;let r:u128=84464415021;result.quotient==q&&result.remainder==r}
+fn pow_s37()->bool{let a:i128=170141183460469231731687303715884105098;let b:i128=137438953472;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1237940039285380274899124223;let r:i128=137438952842;result.quotient==q&&result.remainder==r}
+fn pow_u38()->bool{let a:u128=18446744073709551616;let b:u128=274877906944;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=67108864;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s38()->bool{let a:i128=-170141183460469231731687303715884105006;let b:i128=274877906944;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-618970019642690137449562111;let r:i128=-274877906222;result.quotient==q&&result.remainder==r}
+fn pow_u39()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=549755813888;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=618970019642690137449562111;let r:u128=549755813887;result.quotient==q&&result.remainder==r}
+fn pow_s39()->bool{let a:i128=170141183460469231731687303715884105064;let b:i128=-549755813888;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-309485009821345068724781055;let r:i128=549755813224;result.quotient==q&&result.remainder==r}
+fn pow_u40()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=1099511627776;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=302477354582914121058576368;let r:u128=221903368493;result.quotient==q&&result.remainder==r}
+fn pow_s40()->bool{let a:i128=-170141183460469231731687303715884104968;let b:i128=1099511627776;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-154742504910672534362390527;let r:i128=-1099511627016;result.quotient==q&&result.remainder==r}
+fn pow_u41()->bool{let a:u128=18446744073709551616;let b:u128=2199023255552;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=8388608;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s41()->bool{let a:i128=170141183460469231731687303715884105030;let b:i128=2199023255552;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=77371252455336267181195263;let r:i128=2199023254854;result.quotient==q&&result.remainder==r}
+fn pow_u42()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=4398046511104;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=77371252455336267181195263;let r:u128=4398046511103;result.quotient==q&&result.remainder==r}
+fn pow_s42()->bool{let a:i128=-170141183460469231731687303715884104930;let b:i128=-4398046511104;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=38685626227668133590597631;let r:i128=-4398046510306;result.quotient==q&&result.remainder==r}
+fn pow_u43()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=8796093022208;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=37809669322864265132322046;let r:u128=221903368493;result.quotient==q&&result.remainder==r}
+fn pow_s43()->bool{let a:i128=170141183460469231731687303715884104996;let b:i128=8796093022208;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=19342813113834066795298815;let r:i128=8796093021476;result.quotient==q&&result.remainder==r}
+fn pow_u44()->bool{let a:u128=18446744073709551616;let b:u128=17592186044416;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1048576;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s44()->bool{let a:i128=-170141183460469231731687303715884104892;let b:i128=17592186044416;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-9671406556917033397649407;let r:i128=-17592186043580;result.quotient==q&&result.remainder==r}
+fn pow_u45()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=35184372088832;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=9671406556917033397649407;let r:u128=35184372088831;result.quotient==q&&result.remainder==r}
+fn pow_s45()->bool{let a:i128=170141183460469231731687303715884104962;let b:i128=-35184372088832;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-4835703278458516698824703;let r:i128=35184372088066;result.quotient==q&&result.remainder==r}
+fn pow_u46()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=70368744177664;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4726208665358033141540255;let r:u128=52998461501741;result.quotient==q&&result.remainder==r}
+fn pow_s46()->bool{let a:i128=-170141183460469231731687303715884104854;let b:i128=70368744177664;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-2417851639229258349412351;let r:i128=-70368744176790;result.quotient==q&&result.remainder==r}
+fn pow_u47()->bool{let a:u128=18446744073709551616;let b:u128=140737488355328;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=131072;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s47()->bool{let a:i128=170141183460469231731687303715884104928;let b:i128=140737488355328;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1208925819614629174706175;let r:i128=140737488354528;result.quotient==q&&result.remainder==r}
+fn pow_u48()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=281474976710656;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1208925819614629174706175;let r:u128=281474976710655;result.quotient==q&&result.remainder==r}
+fn pow_s48()->bool{let a:i128=-170141183460469231731687303715884104816;let b:i128=-281474976710656;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=604462909807314587353087;let r:i128=-281474976709744;result.quotient==q&&result.remainder==r}
+fn pow_u49()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=562949953421312;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=590776083169754142692531;let r:u128=545579670745389;result.quotient==q&&result.remainder==r}
+fn pow_s49()->bool{let a:i128=170141183460469231731687303715884104894;let b:i128=562949953421312;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=302231454903657293676543;let r:i128=562949953420478;result.quotient==q&&result.remainder==r}
+fn pow_u50()->bool{let a:u128=18446744073709551616;let b:u128=1125899906842624;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=16384;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s50()->bool{let a:i128=-170141183460469231731687303715884104778;let b:i128=1125899906842624;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-151115727451828646838271;let r:i128=-1125899906841674;result.quotient==q&&result.remainder==r}
+fn pow_u51()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=2251799813685248;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=151115727451828646838271;let r:u128=2251799813685247;result.quotient==q&&result.remainder==r}
+fn pow_s51()->bool{let a:i128=170141183460469231731687303715884104860;let b:i128=-2251799813685248;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-75557863725914323419135;let r:i128=2251799813684380;result.quotient==q&&result.remainder==r}
+fn pow_u52()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=4503599627370496;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=73847010396219267836566;let r:u128=2234429531009325;result.quotient==q&&result.remainder==r}
+fn pow_s52()->bool{let a:i128=-170141183460469231731687303715884104740;let b:i128=4503599627370496;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-37778931862957161709567;let r:i128=-4503599627369508;result.quotient==q&&result.remainder==r}
+fn pow_u53()->bool{let a:u128=18446744073709551616;let b:u128=9007199254740992;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2048;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s53()->bool{let a:i128=170141183460469231731687303715884104826;let b:i128=9007199254740992;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=18889465931478580854783;let r:i128=9007199254740090;result.quotient==q&&result.remainder==r}
+fn pow_u54()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=18014398509481984;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=18889465931478580854783;let r:u128=18014398509481983;result.quotient==q&&result.remainder==r}
+fn pow_s54()->bool{let a:i128=-170141183460469231731687303715884104702;let b:i128=-18014398509481984;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=9444732965739290427391;let r:i128=-18014398509480958;result.quotient==q&&result.remainder==r}
+fn pow_u55()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=36028797018963968;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=9230876299527408479570;let r:u128=29256027295232301;result.quotient==q&&result.remainder==r}
+fn pow_s55()->bool{let a:i128=170141183460469231731687303715884104792;let b:i128=36028797018963968;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=4722366482869645213695;let r:i128=36028797018963032;result.quotient==q&&result.remainder==r}
+fn pow_u56()->bool{let a:u128=18446744073709551616;let b:u128=72057594037927936;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=256;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s56()->bool{let a:i128=-170141183460469231731687303715884104664;let b:i128=72057594037927936;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-2361183241434822606847;let r:i128=-72057594037926872;result.quotient==q&&result.remainder==r}
+fn pow_u57()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=144115188075855872;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2361183241434822606847;let r:u128=144115188075855871;result.quotient==q&&result.remainder==r}
+fn pow_s57()->bool{let a:i128=170141183460469231731687303715884104758;let b:i128=-144115188075855872;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-1180591620717411303423;let r:i128=144115188075854902;result.quotient==q&&result.remainder==r}
+fn pow_u58()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=288230376151711744;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1153859537440926059946;let r:u128=101313621333160237;result.quotient==q&&result.remainder==r}
+fn pow_s58()->bool{let a:i128=-170141183460469231731687303715884104626;let b:i128=288230376151711744;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-590295810358705651711;let r:i128=-288230376151710642;result.quotient==q&&result.remainder==r}
+fn pow_u59()->bool{let a:u128=18446744073709551616;let b:u128=576460752303423488;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=32;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s59()->bool{let a:i128=170141183460469231731687303715884104724;let b:i128=576460752303423488;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=295147905179352825855;let r:i128=576460752303422484;result.quotient==q&&result.remainder==r}
+fn pow_u60()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=1152921504606846976;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=295147905179352825855;let r:u128=1152921504606846975;result.quotient==q&&result.remainder==r}
+fn pow_s60()->bool{let a:i128=-170141183460469231731687303715884104588;let b:i128=-1152921504606846976;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=147573952589676412927;let r:i128=-1152921504606845836;result.quotient==q&&result.remainder==r}
+fn pow_u61()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=2305843009213693952;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=144232442180115757493;let r:u128=677774373636583725;result.quotient==q&&result.remainder==r}
+fn pow_s61()->bool{let a:i128=170141183460469231731687303715884104690;let b:i128=2305843009213693952;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=73786976294838206463;let r:i128=2305843009213692914;result.quotient==q&&result.remainder==r}
+fn pow_u62()->bool{let a:u128=18446744073709551616;let b:u128=4611686018427387904;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4;let r:u128=0;result.quotient==q&&result.remainder==r}
+fn pow_s62()->bool{let a:i128=-170141183460469231731687303715884104550;let b:i128=4611686018427387904;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-36893488147419103231;let r:i128=-4611686018427386726;result.quotient==q&&result.remainder==r}
+fn pow_u63()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=9223372036854775808;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=36893488147419103231;let r:u128=9223372036854775807;result.quotient==q&&result.remainder==r}
+fn pow_s63()->bool{let a:i128=170141183460469231731687303715884104656;let b:i128=-9223372036854775808;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-18446744073709551615;let r:i128=9223372036854774736;result.quotient==q&&result.remainder==r}
+fn pow_u64()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=18446744073709551616;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=18029055272514469686;let r:u128=12206989419705053485;result.quotient==q&&result.remainder==r}
+fn pow_s64()->bool{let a:i128=-170141183460469231731687303715884104512;let b:i128=18446744073709551616;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-9223372036854775807;let r:i128=-18446744073709550400;result.quotient==q&&result.remainder==r}
+fn pow_u65()->bool{let a:u128=18446744073709551616;let b:u128=36893488147419103232;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s65()->bool{let a:i128=170141183460469231731687303715884104622;let b:i128=36893488147419103232;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=4611686018427387903;let r:i128=36893488147419102126;result.quotient==q&&result.remainder==r}
+fn pow_u66()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=73786976294838206464;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4611686018427387903;let r:u128=73786976294838206463;result.quotient==q&&result.remainder==r}
+fn pow_s66()->bool{let a:i128=-170141183460469231731687303715884104474;let b:i128=-73786976294838206464;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=2305843009213693951;let r:i128=-73786976294838205210;result.quotient==q&&result.remainder==r}
+fn pow_u67()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=147573952589676412928;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2253631909064308710;let r:u128=122887453861962363181;result.quotient==q&&result.remainder==r}
+fn pow_s67()->bool{let a:i128=170141183460469231731687303715884104588;let b:i128=147573952589676412928;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1152921504606846975;let r:i128=147573952589676411788;result.quotient==q&&result.remainder==r}
+fn pow_u68()->bool{let a:u128=18446744073709551616;let b:u128=295147905179352825856;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s68()->bool{let a:i128=-170141183460469231731687303715884104436;let b:i128=295147905179352825856;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-576460752303423487;let r:i128=-295147905179352824564;result.quotient==q&&result.remainder==r}
+fn pow_u69()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=590295810358705651712;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=576460752303423487;let r:u128=590295810358705651711;result.quotient==q&&result.remainder==r}
+fn pow_s69()->bool{let a:i128=170141183460469231731687303715884104554;let b:i128=-590295810358705651712;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-288230376151711743;let r:i128=590295810358705650538;result.quotient==q&&result.remainder==r}
+fn pow_u70()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=1180591620717411303424;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=281703988633038588;let r:u128=1008331169400020840749;result.quotient==q&&result.remainder==r}
+fn pow_s70()->bool{let a:i128=-170141183460469231731687303715884104398;let b:i128=1180591620717411303424;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-144115188075855871;let r:i128=-1180591620717411302094;result.quotient==q&&result.remainder==r}
+fn pow_u71()->bool{let a:u128=18446744073709551616;let b:u128=2361183241434822606848;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s71()->bool{let a:i128=170141183460469231731687303715884104520;let b:i128=2361183241434822606848;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=72057594037927935;let r:i128=2361183241434822605640;result.quotient==q&&result.remainder==r}
+fn pow_u72()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=4722366482869645213696;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=72057594037927935;let r:u128=4722366482869645213695;result.quotient==q&&result.remainder==r}
+fn pow_s72()->bool{let a:i128=-170141183460469231731687303715884104360;let b:i128=-4722366482869645213696;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=36028797018963967;let r:i128=-4722366482869645212328;result.quotient==q&&result.remainder==r}
+fn pow_u73()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=9444732965739290427392;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=35212998579129823;let r:u128=5730697652269666054445;result.quotient==q&&result.remainder==r}
+fn pow_s73()->bool{let a:i128=170141183460469231731687303715884104486;let b:i128=9444732965739290427392;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=18014398509481983;let r:i128=9444732965739290426150;result.quotient==q&&result.remainder==r}
+fn pow_u74()->bool{let a:u128=18446744073709551616;let b:u128=18889465931478580854784;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s74()->bool{let a:i128=-170141183460469231731687303715884104322;let b:i128=18889465931478580854784;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-9007199254740991;let r:i128=-18889465931478580853378;result.quotient==q&&result.remainder==r}
+fn pow_u75()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=37778931862957161709568;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=9007199254740991;let r:u128=37778931862957161709567;result.quotient==q&&result.remainder==r}
+fn pow_s75()->bool{let a:i128=170141183460469231731687303715884104452;let b:i128=-37778931862957161709568;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-4503599627370495;let r:i128=37778931862957161708292;result.quotient==q&&result.remainder==r}
+fn pow_u76()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=75557863725914323419136;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4401624822391227;let r:u128=71843828412444699046189;result.quotient==q&&result.remainder==r}
+fn pow_s76()->bool{let a:i128=-170141183460469231731687303715884104284;let b:i128=75557863725914323419136;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-2251799813685247;let r:i128=-75557863725914323417692;result.quotient==q&&result.remainder==r}
+fn pow_u77()->bool{let a:u128=18446744073709551616;let b:u128=151115727451828646838272;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s77()->bool{let a:i128=170141183460469231731687303715884104418;let b:i128=151115727451828646838272;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1125899906842623;let r:i128=151115727451828646836962;result.quotient==q&&result.remainder==r}
+fn pow_u78()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=302231454903657293676544;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1125899906842623;let r:u128=302231454903657293676543;result.quotient==q&&result.remainder==r}
+fn pow_s78()->bool{let a:i128=-170141183460469231731687303715884104246;let b:i128=-302231454903657293676544;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=562949953421311;let r:i128=-302231454903657293675062;result.quotient==q&&result.remainder==r}
+fn pow_u79()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=604462909807314587353088;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=550203102798903;let r:u128=298517419590187669303597;result.quotient==q&&result.remainder==r}
+fn pow_s79()->bool{let a:i128=170141183460469231731687303715884104384;let b:i128=604462909807314587353088;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=281474976710655;let r:i128=604462909807314587351744;result.quotient==q&&result.remainder==r}
+fn pow_u80()->bool{let a:u128=18446744073709551616;let b:u128=1208925819614629174706176;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s80()->bool{let a:i128=-170141183460469231731687303715884104208;let b:i128=1208925819614629174706176;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-140737488355327;let r:i128=-1208925819614629174704656;result.quotient==q&&result.remainder==r}
+fn pow_u81()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=2417851639229258349412352;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=140737488355327;let r:u128=2417851639229258349412351;result.quotient==q&&result.remainder==r}
+fn pow_s81()->bool{let a:i128=170141183460469231731687303715884104350;let b:i128=-2417851639229258349412352;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-70368744177663;let r:i128=2417851639229258349410974;result.quotient==q&&result.remainder==r}
+fn pow_u82()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=4835703278458516698824704;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=68775387849862;let r:u128=4529757788241389780775213;result.quotient==q&&result.remainder==r}
+fn pow_s82()->bool{let a:i128=-170141183460469231731687303715884104170;let b:i128=4835703278458516698824704;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-35184372088831;let r:i128=-4835703278458516698823146;result.quotient==q&&result.remainder==r}
+fn pow_u83()->bool{let a:u128=18446744073709551616;let b:u128=9671406556917033397649408;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s83()->bool{let a:i128=170141183460469231731687303715884104316;let b:i128=9671406556917033397649408;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=17592186044415;let r:i128=9671406556917033397647996;result.quotient==q&&result.remainder==r}
+fn pow_u84()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=19342813113834066795298816;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=17592186044415;let r:u128=19342813113834066795298815;result.quotient==q&&result.remainder==r}
+fn pow_s84()->bool{let a:i128=-170141183460469231731687303715884104132;let b:i128=-19342813113834066795298816;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=8796093022207;let r:i128=-19342813113834066795297220;result.quotient==q&&result.remainder==r}
+fn pow_u85()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=38685626227668133590597632;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=8596923481232;let r:u128=33543977458992489973723437;result.quotient==q&&result.remainder==r}
+fn pow_s85()->bool{let a:i128=170141183460469231731687303715884104282;let b:i128=38685626227668133590597632;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=4398046511103;let r:i128=38685626227668133590596186;result.quotient==q&&result.remainder==r}
+fn pow_u86()->bool{let a:u128=18446744073709551616;let b:u128=77371252455336267181195264;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s86()->bool{let a:i128=-170141183460469231731687303715884104094;let b:i128=77371252455336267181195264;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-2199023255551;let r:i128=-77371252455336267181193630;result.quotient==q&&result.remainder==r}
+fn pow_u87()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=154742504910672534362390528;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2199023255551;let r:u128=154742504910672534362390527;result.quotient==q&&result.remainder==r}
+fn pow_s87()->bool{let a:i128=170141183460469231731687303715884104248;let b:i128=-154742504910672534362390528;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-1099511627775;let r:i128=154742504910672534362389048;result.quotient==q&&result.remainder==r}
+fn pow_u88()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=309485009821345068724781056;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1074615435154;let r:u128=33543977458992489973723437;result.quotient==q&&result.remainder==r}
+fn pow_s88()->bool{let a:i128=-170141183460469231731687303715884104056;let b:i128=309485009821345068724781056;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-549755813887;let r:i128=-309485009821345068724779384;result.quotient==q&&result.remainder==r}
+fn pow_u89()->bool{let a:u128=18446744073709551616;let b:u128=618970019642690137449562112;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s89()->bool{let a:i128=170141183460469231731687303715884104214;let b:i128=618970019642690137449562112;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=274877906943;let r:i128=618970019642690137449560598;result.quotient==q&&result.remainder==r}
+fn pow_u90()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=1237940039285380274899124224;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=274877906943;let r:u128=1237940039285380274899124223;result.quotient==q&&result.remainder==r}
+fn pow_s90()->bool{let a:i128=-170141183460469231731687303715884104018;let b:i128=-1237940039285380274899124224;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=137438953471;let r:i128=-1237940039285380274899122514;result.quotient==q&&result.remainder==r}
+fn pow_u91()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=2475880078570760549798248448;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=134326929394;let r:u128=652513997101682627423285549;result.quotient==q&&result.remainder==r}
+fn pow_s91()->bool{let a:i128=170141183460469231731687303715884104180;let b:i128=2475880078570760549798248448;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=68719476735;let r:i128=2475880078570760549798246900;result.quotient==q&&result.remainder==r}
+fn pow_u92()->bool{let a:u128=18446744073709551616;let b:u128=4951760157141521099596496896;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s92()->bool{let a:i128=-170141183460469231731687303715884103980;let b:i128=4951760157141521099596496896;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-34359738367;let r:i128=-4951760157141521099596495148;result.quotient==q&&result.remainder==r}
+fn pow_u93()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=9903520314283042199192993792;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=34359738367;let r:u128=9903520314283042199192993791;result.quotient==q&&result.remainder==r}
+fn pow_s93()->bool{let a:i128=170141183460469231731687303715884104146;let b:i128=-9903520314283042199192993792;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-17179869183;let r:i128=9903520314283042199192992210;result.quotient==q&&result.remainder==r}
+fn pow_u94()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=19807040628566084398385987584;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=16790866174;let r:u128=5604274154243203727019782445;result.quotient==q&&result.remainder==r}
+fn pow_s94()->bool{let a:i128=-170141183460469231731687303715884103942;let b:i128=19807040628566084398385987584;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-8589934591;let r:i128=-19807040628566084398385985798;result.quotient==q&&result.remainder==r}
+fn pow_u95()->bool{let a:u128=18446744073709551616;let b:u128=39614081257132168796771975168;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s95()->bool{let a:i128=170141183460469231731687303715884104112;let b:i128=39614081257132168796771975168;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=4294967295;let r:i128=39614081257132168796771973552;result.quotient==q&&result.remainder==r}
+fn pow_u96()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=79228162514264337593543950336;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4294967295;let r:u128=79228162514264337593543950335;result.quotient==q&&result.remainder==r}
+fn pow_s96()->bool{let a:i128=-170141183460469231731687303715884103904;let b:i128=-79228162514264337593543950336;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=2147483647;let r:i128=-79228162514264337593543948512;result.quotient==q&&result.remainder==r}
+fn pow_u97()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=158456325028528675187087900672;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2098858271;let r:u128=124446517925639710117335707949;result.quotient==q&&result.remainder==r}
+fn pow_s97()->bool{let a:i128=170141183460469231731687303715884104078;let b:i128=158456325028528675187087900672;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1073741823;let r:i128=158456325028528675187087899022;result.quotient==q&&result.remainder==r}
+fn pow_u98()->bool{let a:u128=18446744073709551616;let b:u128=316912650057057350374175801344;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s98()->bool{let a:i128=-170141183460469231731687303715884103866;let b:i128=316912650057057350374175801344;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-536870911;let r:i128=-316912650057057350374175799482;result.quotient==q&&result.remainder==r}
+fn pow_u99()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=633825300114114700748351602688;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=536870911;let r:u128=633825300114114700748351602687;result.quotient==q&&result.remainder==r}
+fn pow_s99()->bool{let a:i128=170141183460469231731687303715884104044;let b:i128=-633825300114114700748351602688;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-268435455;let r:i128=633825300114114700748351601004;result.quotient==q&&result.remainder==r}
+fn pow_u100()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=1267650600228229401496703205376;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=262357283;let r:u128=1233640793125340436426951012653;result.quotient==q&&result.remainder==r}
+fn pow_s100()->bool{let a:i128=-170141183460469231731687303715884103828;let b:i128=1267650600228229401496703205376;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-134217727;let r:i128=-1267650600228229401496703203476;result.quotient==q&&result.remainder==r}
+fn pow_u101()->bool{let a:u128=18446744073709551616;let b:u128=2535301200456458802993406410752;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s101()->bool{let a:i128=170141183460469231731687303715884104010;let b:i128=2535301200456458802993406410752;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=67108863;let r:i128=2535301200456458802993406409034;result.quotient==q&&result.remainder==r}
+fn pow_u102()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=5070602400912917605986812821504;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=67108863;let r:u128=5070602400912917605986812821503;result.quotient==q&&result.remainder==r}
+fn pow_s102()->bool{let a:i128=-170141183460469231731687303715884103790;let b:i128=-5070602400912917605986812821504;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=33554431;let r:i128=-5070602400912917605986812819566;result.quotient==q&&result.remainder==r}
+fn pow_u103()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=10141204801825835211973625643008;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=32794660;let r:u128=5036592593810028640917060628781;result.quotient==q&&result.remainder==r}
+fn pow_s103()->bool{let a:i128=170141183460469231731687303715884103976;let b:i128=10141204801825835211973625643008;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=16777215;let r:i128=10141204801825835211973625641256;result.quotient==q&&result.remainder==r}
+fn pow_u104()->bool{let a:u128=18446744073709551616;let b:u128=20282409603651670423947251286016;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s104()->bool{let a:i128=-170141183460469231731687303715884103752;let b:i128=20282409603651670423947251286016;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-8388607;let r:i128=-20282409603651670423947251284040;result.quotient==q&&result.remainder==r}
+fn pow_u105()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=40564819207303340847894502572032;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=8388607;let r:u128=40564819207303340847894502572031;result.quotient==q&&result.remainder==r}
+fn pow_s105()->bool{let a:i128=170141183460469231731687303715884103942;let b:i128=-40564819207303340847894502572032;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-4194303;let r:i128=40564819207303340847894502570246;result.quotient==q&&result.remainder==r}
+fn pow_u106()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=81129638414606681695789005144064;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=4099332;let r:u128=45601411801113369488811563200813;result.quotient==q&&result.remainder==r}
+fn pow_s106()->bool{let a:i128=-170141183460469231731687303715884103714;let b:i128=81129638414606681695789005144064;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-2097151;let r:i128=-81129638414606681695789005142050;result.quotient==q&&result.remainder==r}
+fn pow_u107()->bool{let a:u128=18446744073709551616;let b:u128=162259276829213363391578010288128;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s107()->bool{let a:i128=170141183460469231731687303715884103908;let b:i128=162259276829213363391578010288128;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1048575;let r:i128=162259276829213363391578010286308;result.quotient==q&&result.remainder==r}
+fn pow_u108()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=324518553658426726783156020576256;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1048575;let r:u128=324518553658426726783156020576255;result.quotient==q&&result.remainder==r}
+fn pow_s108()->bool{let a:i128=-170141183460469231731687303715884103676;let b:i128=-324518553658426726783156020576256;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=524287;let r:i128=-324518553658426726783156020574204;result.quotient==q&&result.remainder==r}
+fn pow_u109()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=649037107316853453566312041152512;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=512416;let r:u128=370119965459540096271967583777069;result.quotient==q&&result.remainder==r}
+fn pow_s109()->bool{let a:i128=170141183460469231731687303715884103874;let b:i128=649037107316853453566312041152512;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=262143;let r:i128=649037107316853453566312041150658;result.quotient==q&&result.remainder==r}
+fn pow_u110()->bool{let a:u128=18446744073709551616;let b:u128=1298074214633706907132624082305024;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s110()->bool{let a:i128=-170141183460469231731687303715884103638;let b:i128=1298074214633706907132624082305024;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-131071;let r:i128=-1298074214633706907132624082302934;result.quotient==q&&result.remainder==r}
+fn pow_u111()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=2596148429267413814265248164610048;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=131071;let r:u128=2596148429267413814265248164610047;result.quotient==q&&result.remainder==r}
+fn pow_s111()->bool{let a:i128=170141183460469231731687303715884103840;let b:i128=-2596148429267413814265248164610048;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-65535;let r:i128=2596148429267413814265248164608160;result.quotient==q&&result.remainder==r}
+fn pow_u112()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=5192296858534827628530496329220096;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=64052;let r:u128=370119965459540096271967583777069;result.quotient==q&&result.remainder==r}
+fn pow_s112()->bool{let a:i128=-170141183460469231731687303715884103600;let b:i128=5192296858534827628530496329220096;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-32767;let r:i128=-5192296858534827628530496329217968;result.quotient==q&&result.remainder==r}
+fn pow_u113()->bool{let a:u128=18446744073709551616;let b:u128=10384593717069655257060992658440192;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s113()->bool{let a:i128=170141183460469231731687303715884103806;let b:i128=10384593717069655257060992658440192;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=16383;let r:i128=10384593717069655257060992658438270;result.quotient==q&&result.remainder==r}
+fn pow_u114()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=20769187434139310514121985316880384;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=16383;let r:u128=20769187434139310514121985316880383;result.quotient==q&&result.remainder==r}
+fn pow_s114()->bool{let a:i128=-170141183460469231731687303715884103562;let b:i128=-20769187434139310514121985316880384;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=8191;let r:i128=-20769187434139310514121985316878218;result.quotient==q&&result.remainder==r}
+fn pow_u115()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=41538374868278621028243970633760768;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=8006;let r:u128=21139307399598850610393952900657453;result.quotient==q&&result.remainder==r}
+fn pow_s115()->bool{let a:i128=170141183460469231731687303715884103772;let b:i128=41538374868278621028243970633760768;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=4095;let r:i128=41538374868278621028243970633758812;result.quotient==q&&result.remainder==r}
+fn pow_u116()->bool{let a:u128=18446744073709551616;let b:u128=83076749736557242056487941267521536;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s116()->bool{let a:i128=-170141183460469231731687303715884103524;let b:i128=83076749736557242056487941267521536;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-2047;let r:i128=-83076749736557242056487941267519332;result.quotient==q&&result.remainder==r}
+fn pow_u117()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=166153499473114484112975882535043072;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=2047;let r:u128=166153499473114484112975882535043071;result.quotient==q&&result.remainder==r}
+fn pow_s117()->bool{let a:i128=170141183460469231731687303715884103738;let b:i128=-166153499473114484112975882535043072;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-1023;let r:i128=166153499473114484112975882535041082;result.quotient==q&&result.remainder==r}
+fn pow_u118()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=332306998946228968225951765070086144;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1000;let r:u128=270369556609270576779857776703222061;result.quotient==q&&result.remainder==r}
+fn pow_s118()->bool{let a:i128=-170141183460469231731687303715884103486;let b:i128=332306998946228968225951765070086144;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-511;let r:i128=-332306998946228968225951765070083902;result.quotient==q&&result.remainder==r}
+fn pow_u119()->bool{let a:u128=18446744073709551616;let b:u128=664613997892457936451903530140172288;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s119()->bool{let a:i128=170141183460469231731687303715884103704;let b:i128=664613997892457936451903530140172288;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=255;let r:i128=664613997892457936451903530140170264;result.quotient==q&&result.remainder==r}
+fn pow_u120()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=1329227995784915872903807060280344576;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=255;let r:u128=1329227995784915872903807060280344575;result.quotient==q&&result.remainder==r}
+fn pow_s120()->bool{let a:i128=-170141183460469231731687303715884103448;let b:i128=-1329227995784915872903807060280344576;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=127;let r:i128=-1329227995784915872903807060280342296;result.quotient==q&&result.remainder==r}
+fn pow_u121()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=2658455991569831745807614120560689152;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=125;let r:u128=270369556609270576779857776703222061;result.quotient==q&&result.remainder==r}
+fn pow_s121()->bool{let a:i128=170141183460469231731687303715884103670;let b:i128=2658455991569831745807614120560689152;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=63;let r:i128=2658455991569831745807614120560687094;result.quotient==q&&result.remainder==r}
+fn pow_u122()->bool{let a:u128=18446744073709551616;let b:u128=5316911983139663491615228241121378304;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s122()->bool{let a:i128=-170141183460469231731687303715884103410;let b:i128=5316911983139663491615228241121378304;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-31;let r:i128=-5316911983139663491615228241121375986;result.quotient==q&&result.remainder==r}
+fn pow_u123()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=10633823966279326983230456482242756608;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=31;let r:u128=10633823966279326983230456482242756607;result.quotient==q&&result.remainder==r}
+fn pow_s123()->bool{let a:i128=170141183460469231731687303715884103636;let b:i128=-10633823966279326983230456482242756608;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-15;let r:i128=10633823966279326983230456482242754516;result.quotient==q&&result.remainder==r}
+fn pow_u124()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=21267647932558653966460912964485513216;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=15;let r:u128=13562649514458429305817928379506667821;result.quotient==q&&result.remainder==r}
+fn pow_s124()->bool{let a:i128=-170141183460469231731687303715884103372;let b:i128=21267647932558653966460912964485513216;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=-7;let r:i128=-21267647932558653966460912964485510860;result.quotient==q&&result.remainder==r}
+fn pow_u125()->bool{let a:u128=18446744073709551616;let b:u128=42535295865117307932921825928971026432;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=0;let r:u128=18446744073709551616;result.quotient==q&&result.remainder==r}
+fn pow_s125()->bool{let a:i128=170141183460469231731687303715884103602;let b:i128=42535295865117307932921825928971026432;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=3;let r:i128=42535295865117307932921825928971024306;result.quotient==q&&result.remainder==r}
+fn pow_u126()->bool{let a:u128=340282366920938463463374607431768211455;let b:u128=85070591730234615865843651857942052864;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=3;let r:u128=85070591730234615865843651857942052863;result.quotient==q&&result.remainder==r}
+fn pow_s126()->bool{let a:i128=-170141183460469231731687303715884103334;let b:i128=-85070591730234615865843651857942052864;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=1;let r:i128=-85070591730234615865843651857942050470;result.quotient==q&&result.remainder==r}
+fn pow_u127()->bool{let a:u128=332577368502838238802731622846789366061;let b:u128=170141183460469231731687303715884105728;let got=a.div_rem(b);if got==None{return false;}let result=got.inner();let q:u128=1;let r:u128=162436185042369007071044319130905260333;result.quotient==q&&result.remainder==r}
+fn pow_s127()->bool{let a:i128=170141183460469231731687303715884103568;let b:i128=-170141183460469231731687303715884105728;let got=a.checked_div_rem(b);if got==None{return false;}let result=got.inner();let q:i128=0;let r:i128=170141183460469231731687303715884103568;result.quotient==q&&result.remainder==r}
+fn main()->i32{
+if !pow_u0(){return 1;}
+if !pow_u1(){return 2;}
+if !pow_s1(){return 3;}
+if !pow_u2(){return 4;}
+if !pow_s2(){return 5;}
+if !pow_u3(){return 6;}
+if !pow_s3(){return 7;}
+if !pow_u4(){return 8;}
+if !pow_s4(){return 9;}
+if !pow_u5(){return 10;}
+if !pow_s5(){return 11;}
+if !pow_u6(){return 12;}
+if !pow_s6(){return 13;}
+if !pow_u7(){return 14;}
+if !pow_s7(){return 15;}
+if !pow_u8(){return 16;}
+if !pow_s8(){return 17;}
+if !pow_u9(){return 18;}
+if !pow_s9(){return 19;}
+if !pow_u10(){return 20;}
+if !pow_s10(){return 21;}
+if !pow_u11(){return 22;}
+if !pow_s11(){return 23;}
+if !pow_u12(){return 24;}
+if !pow_s12(){return 25;}
+if !pow_u13(){return 26;}
+if !pow_s13(){return 27;}
+if !pow_u14(){return 28;}
+if !pow_s14(){return 29;}
+if !pow_u15(){return 30;}
+if !pow_s15(){return 31;}
+if !pow_u16(){return 32;}
+if !pow_s16(){return 33;}
+if !pow_u17(){return 34;}
+if !pow_s17(){return 35;}
+if !pow_u18(){return 36;}
+if !pow_s18(){return 37;}
+if !pow_u19(){return 38;}
+if !pow_s19(){return 39;}
+if !pow_u20(){return 40;}
+if !pow_s20(){return 41;}
+if !pow_u21(){return 42;}
+if !pow_s21(){return 43;}
+if !pow_u22(){return 44;}
+if !pow_s22(){return 45;}
+if !pow_u23(){return 46;}
+if !pow_s23(){return 47;}
+if !pow_u24(){return 48;}
+if !pow_s24(){return 49;}
+if !pow_u25(){return 50;}
+if !pow_s25(){return 51;}
+if !pow_u26(){return 52;}
+if !pow_s26(){return 53;}
+if !pow_u27(){return 54;}
+if !pow_s27(){return 55;}
+if !pow_u28(){return 56;}
+if !pow_s28(){return 57;}
+if !pow_u29(){return 58;}
+if !pow_s29(){return 59;}
+if !pow_u30(){return 60;}
+if !pow_s30(){return 61;}
+if !pow_u31(){return 62;}
+if !pow_s31(){return 63;}
+if !pow_u32(){return 64;}
+if !pow_s32(){return 65;}
+if !pow_u33(){return 66;}
+if !pow_s33(){return 67;}
+if !pow_u34(){return 68;}
+if !pow_s34(){return 69;}
+if !pow_u35(){return 70;}
+if !pow_s35(){return 71;}
+if !pow_u36(){return 72;}
+if !pow_s36(){return 73;}
+if !pow_u37(){return 74;}
+if !pow_s37(){return 75;}
+if !pow_u38(){return 76;}
+if !pow_s38(){return 77;}
+if !pow_u39(){return 78;}
+if !pow_s39(){return 79;}
+if !pow_u40(){return 80;}
+if !pow_s40(){return 81;}
+if !pow_u41(){return 82;}
+if !pow_s41(){return 83;}
+if !pow_u42(){return 84;}
+if !pow_s42(){return 85;}
+if !pow_u43(){return 86;}
+if !pow_s43(){return 87;}
+if !pow_u44(){return 88;}
+if !pow_s44(){return 89;}
+if !pow_u45(){return 90;}
+if !pow_s45(){return 91;}
+if !pow_u46(){return 92;}
+if !pow_s46(){return 93;}
+if !pow_u47(){return 94;}
+if !pow_s47(){return 95;}
+if !pow_u48(){return 96;}
+if !pow_s48(){return 97;}
+if !pow_u49(){return 98;}
+if !pow_s49(){return 99;}
+if !pow_u50(){return 100;}
+if !pow_s50(){return 101;}
+if !pow_u51(){return 102;}
+if !pow_s51(){return 103;}
+if !pow_u52(){return 104;}
+if !pow_s52(){return 105;}
+if !pow_u53(){return 106;}
+if !pow_s53(){return 107;}
+if !pow_u54(){return 108;}
+if !pow_s54(){return 109;}
+if !pow_u55(){return 110;}
+if !pow_s55(){return 111;}
+if !pow_u56(){return 112;}
+if !pow_s56(){return 113;}
+if !pow_u57(){return 114;}
+if !pow_s57(){return 115;}
+if !pow_u58(){return 116;}
+if !pow_s58(){return 117;}
+if !pow_u59(){return 118;}
+if !pow_s59(){return 119;}
+if !pow_u60(){return 120;}
+if !pow_s60(){return 121;}
+if !pow_u61(){return 122;}
+if !pow_s61(){return 123;}
+if !pow_u62(){return 124;}
+if !pow_s62(){return 125;}
+if !pow_u63(){return 126;}
+if !pow_s63(){return 127;}
+if !pow_u64(){return 128;}
+if !pow_s64(){return 129;}
+if !pow_u65(){return 130;}
+if !pow_s65(){return 131;}
+if !pow_u66(){return 132;}
+if !pow_s66(){return 133;}
+if !pow_u67(){return 134;}
+if !pow_s67(){return 135;}
+if !pow_u68(){return 136;}
+if !pow_s68(){return 137;}
+if !pow_u69(){return 138;}
+if !pow_s69(){return 139;}
+if !pow_u70(){return 140;}
+if !pow_s70(){return 141;}
+if !pow_u71(){return 142;}
+if !pow_s71(){return 143;}
+if !pow_u72(){return 144;}
+if !pow_s72(){return 145;}
+if !pow_u73(){return 146;}
+if !pow_s73(){return 147;}
+if !pow_u74(){return 148;}
+if !pow_s74(){return 149;}
+if !pow_u75(){return 150;}
+if !pow_s75(){return 151;}
+if !pow_u76(){return 152;}
+if !pow_s76(){return 153;}
+if !pow_u77(){return 154;}
+if !pow_s77(){return 155;}
+if !pow_u78(){return 156;}
+if !pow_s78(){return 157;}
+if !pow_u79(){return 158;}
+if !pow_s79(){return 159;}
+if !pow_u80(){return 160;}
+if !pow_s80(){return 161;}
+if !pow_u81(){return 162;}
+if !pow_s81(){return 163;}
+if !pow_u82(){return 164;}
+if !pow_s82(){return 165;}
+if !pow_u83(){return 166;}
+if !pow_s83(){return 167;}
+if !pow_u84(){return 168;}
+if !pow_s84(){return 169;}
+if !pow_u85(){return 170;}
+if !pow_s85(){return 171;}
+if !pow_u86(){return 172;}
+if !pow_s86(){return 173;}
+if !pow_u87(){return 174;}
+if !pow_s87(){return 175;}
+if !pow_u88(){return 176;}
+if !pow_s88(){return 177;}
+if !pow_u89(){return 178;}
+if !pow_s89(){return 179;}
+if !pow_u90(){return 180;}
+if !pow_s90(){return 181;}
+if !pow_u91(){return 182;}
+if !pow_s91(){return 183;}
+if !pow_u92(){return 184;}
+if !pow_s92(){return 185;}
+if !pow_u93(){return 186;}
+if !pow_s93(){return 187;}
+if !pow_u94(){return 188;}
+if !pow_s94(){return 189;}
+if !pow_u95(){return 190;}
+if !pow_s95(){return 191;}
+if !pow_u96(){return 192;}
+if !pow_s96(){return 193;}
+if !pow_u97(){return 194;}
+if !pow_s97(){return 195;}
+if !pow_u98(){return 196;}
+if !pow_s98(){return 197;}
+if !pow_u99(){return 198;}
+if !pow_s99(){return 199;}
+if !pow_u100(){return 200;}
+if !pow_s100(){return 201;}
+if !pow_u101(){return 202;}
+if !pow_s101(){return 203;}
+if !pow_u102(){return 204;}
+if !pow_s102(){return 205;}
+if !pow_u103(){return 206;}
+if !pow_s103(){return 207;}
+if !pow_u104(){return 208;}
+if !pow_s104(){return 209;}
+if !pow_u105(){return 210;}
+if !pow_s105(){return 211;}
+if !pow_u106(){return 212;}
+if !pow_s106(){return 213;}
+if !pow_u107(){return 214;}
+if !pow_s107(){return 215;}
+if !pow_u108(){return 216;}
+if !pow_s108(){return 217;}
+if !pow_u109(){return 218;}
+if !pow_s109(){return 219;}
+if !pow_u110(){return 220;}
+if !pow_s110(){return 221;}
+if !pow_u111(){return 222;}
+if !pow_s111(){return 223;}
+if !pow_u112(){return 224;}
+if !pow_s112(){return 225;}
+if !pow_u113(){return 226;}
+if !pow_s113(){return 227;}
+if !pow_u114(){return 228;}
+if !pow_s114(){return 229;}
+if !pow_u115(){return 230;}
+if !pow_s115(){return 231;}
+if !pow_u116(){return 232;}
+if !pow_s116(){return 233;}
+if !pow_u117(){return 234;}
+if !pow_s117(){return 235;}
+if !pow_u118(){return 236;}
+if !pow_s118(){return 237;}
+if !pow_u119(){return 238;}
+if !pow_s119(){return 239;}
+if !pow_u120(){return 240;}
+if !pow_s120(){return 241;}
+if !pow_u121(){return 242;}
+if !pow_s121(){return 243;}
+if !pow_u122(){return 244;}
+if !pow_s122(){return 245;}
+if !pow_u123(){return 246;}
+if !pow_s123(){return 247;}
+if !pow_u124(){return 248;}
+if !pow_s124(){return 249;}
+if !pow_u125(){return 250;}
+if !pow_s125(){return 251;}
+if !pow_u126(){return 252;}
+if !pow_s126(){return 253;}
+if !pow_u127(){return 254;}
+if !pow_s127(){return 255;}
+0}

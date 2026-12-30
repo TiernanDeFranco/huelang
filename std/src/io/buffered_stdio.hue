@@ -1,0 +1,44 @@
+//! Explicit caller-backed standard stream buffering. No hidden storage,
+//! compaction, extra reads, or write retries beyond the native provider.
+use std::io::buffer::StreamBuffer;
+use std::io::stdio::{read,write_all,write_error_all,ok};
+
+pub struct BufferedTransfer{
+    pub bytes:usize,
+    pub status:i32,
+    pub buffer_ok:bool,
+}
+
+/// Read directly into the writable suffix and publish exactly the progress
+/// returned by the provider, including partial progress before an error.
+pub fn refill(stream:&mut StreamBuffer,storage:&mut [u8])->BufferedTransfer
+    req:[Disjoint(stream,1,storage,storage.len())]
+    ens:[result.bytes<=storage.len()]
+{
+    let r=stream.writable(storage.len());
+    if !r.ok{return BufferedTransfer{bytes:0,status:ok(),buffer_ok:false};}
+    let out:&mut [u8]=storage[r.start..r.end];
+    let limit=out.len();
+    let next=read(out);
+    #[assert(next.bytes<=limit)];
+    #[assert(next.bytes<=storage.len())];
+    if !stream.commit(next.bytes){return BufferedTransfer{bytes:0,status:next.status,buffer_ok:false};}
+    BufferedTransfer{bytes:next.bytes,status:next.status,buffer_ok:true}
+}
+
+/// Send the live prefix and consume exactly the bytes written. The unread
+/// suffix stays published when the provider reports a partial failure.
+pub fn flush(stream:&mut StreamBuffer,storage:&[u8],stderr:bool)->BufferedTransfer
+    req:[Disjoint(stream,1,storage,storage.len())]
+    ens:[result.bytes<=storage.len()]
+{
+    let r=stream.readable(storage.len());
+    if !r.ok{return BufferedTransfer{bytes:0,status:ok(),buffer_ok:false};}
+    let input:&[u8]=storage[r.start..r.end];
+    let limit=input.len();
+    let next=if stderr{write_error_all(input)}else{write_all(input)};
+    #[assert(next.bytes<=limit)];
+    #[assert(next.bytes<=storage.len())];
+    if !stream.consume(next.bytes){return BufferedTransfer{bytes:0,status:next.status,buffer_ok:false};}
+    BufferedTransfer{bytes:next.bytes,status:next.status,buffer_ok:true}
+}

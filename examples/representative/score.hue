@@ -24,6 +24,6 @@ pub fn count_frames() -> i32 {
     for frame in frames inv: [total >= 0] {
         total += frame;
     }
-    #assert[total == 14];
+    #[assert(total == 14)];
     total
 }

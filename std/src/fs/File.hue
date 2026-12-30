@@ -1,5 +1,6 @@
 pub use super::hue_fs_open as open;
 pub use super::hue_fs_create as create;
+pub use super::hue_fs_create_new as create_new;
 pub use super::hue_fs_read as read;
 pub use super::hue_fs_write as write;
 pub use super::hue_fs_seek as seek;
@@ -10,3 +11,13 @@ pub use super::hue_fs_metadata as metadata;
 pub use super::hue_fs_close as close;
 pub use super::read_all;
 pub use super::write_all;
+
+pub use super::hue_fs_read_exact as read_exact;
+pub use super::hue_fs_read_until as read_until;
+pub use super::hue_fs_write_all_bytes as write_all_bytes;
+
+pub use super::hue_fs_open_path as open_path;
+pub use super::hue_fs_create_path as create_path;
+pub use super::hue_fs_create_new_path as create_new_path;
+pub use super::read_all_path;
+pub use super::write_all_path;

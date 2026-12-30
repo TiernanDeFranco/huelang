@@ -1,0 +1,29 @@
+use model::Store;
+use ops;
+
+fn main() -> i32 {
+    let mut store: Store<i32>;
+    store.entities.len = 0;
+    store.components.len = 0;
+    store.selected = 0;
+    store.push(11, 110);
+    store.push(22, 220);
+    store.push(33, 330);
+    store.selected = 3;
+    let before = store.read(2);
+    let removed = store.remove(0);
+    let moved = store.read(0);
+    let entity = store.entities.data[0];
+    let stayed = store.read(1);
+    #[assert(before == 330 && removed == 110 && moved == 330)];
+    #[assert(entity == 33 && stayed == 220 && store.entities.len == 2)];
+    compare(before, removed, moved, entity, stayed, store.selected)
+}
+
+// Observe the emitted values independently of caller proofs.
+fn compare(before: i32, removed: i32, moved: i32, entity: u32, stayed: i32, selected: usize) -> i32 {
+    if before != 330 || removed != 110 { return 1; }
+    if moved != 330 || entity != 33 { return 2; }
+    if stayed != 220 || selected != 1 { return 3; }
+    0
+}

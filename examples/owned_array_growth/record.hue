@@ -1,0 +1,13 @@
+struct Pair{a:i32,b:bool}
+@fn duplicate(mut values:@[Pair])->Option<@[Pair]> req:[values.len()>0] {
+    if !values.try_push@(values[0]){return None;}Option::Some(values)
+}
+@fn main()->i32 {
+    let mut values:@[Pair]=@[];
+    if !values.try_push@(Pair{a:42,b:true}){return 1;}
+    if !values.try_push@(Pair{a:2,b:false}){return 2;}
+    if !values.try_push@(Pair{a:3,b:false}){return 3;}
+    if !values.try_push@(Pair{a:4,b:false}){return 4;}
+    let out=duplicate@(values);if out==None{return 5;}let data=out.inner();if data.len()!=5{return 6;}
+    let tail=data[4];if tail.a!=42||!tail.b{return 7;}0
+}

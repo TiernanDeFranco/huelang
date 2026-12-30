@@ -1,0 +1,12 @@
+use ops::{quadruple, swapped_area, expanded_area};
+fn main()->i32 {
+    let input:[i32;3]=[2,4,8];
+    let result:[i32;12]=quadruple::<1+2>(input);
+    let other:[u8;2]=[5,9];
+    let inferred:[u8;8]=quadruple(other);
+    if result[0]!=2 || result[11]!=8 || result[9]!=2 {return 1;}
+    if inferred[0]!=5 || inferred[7]!=9 || inferred[6]!=5 {return 2;}
+    if swapped_area::<2,3>()!=6 {return 3;}
+    if expanded_area::<2,3>()!=18 {return 4;}
+    0
+}

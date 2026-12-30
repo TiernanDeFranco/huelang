@@ -211,6 +211,11 @@ impl Checker<'_> {
             None,
         )?;
         let (binding, root, length) = self.owned_string_backing(&mut state, owner, span)?;
+        let native_loan = super::native_loan_root(&state, &Value::Owned(root)).is_some();
+        if native_loan && matches!(self.allocation_policy(), HeapPolicy::SlotProvider) {
+            self.unsupported(&state, span, "A native lender's string may grow only under the same hosted allocator contract; custom slot-provider ownership is not established.");
+            return Err(());
+        }
         let suffix = self.eval(&mut state, suffix)?;
         let suffix_length = self.owned_string_input_length(&state, &suffix, span)?;
         self.live_storage(&state, &binding, span, None)?;
@@ -226,6 +231,7 @@ impl Checker<'_> {
             .capacity()
             .map(|capacity| capacity as i128);
         if capacity.is_some_and(|capacity| required.max <= capacity) {
+            if native_loan { self.record_write(&mut state, &binding, span, None)?; }
             state.roots[root].contents = Contents::Live(Value::AbstractArray(required));
             return Ok(PushPaths {
                 success: Some(state),
@@ -244,6 +250,7 @@ impl Checker<'_> {
         }
         state.feasible = false;
         let mut success = state.clone();
+        if native_loan { self.record_write(&mut success, &binding, span, None)?; }
         if can_allocate {
             if !self.allocation_provider(&state, span, capacity != Some(0), true)? {
                 return Err(());
@@ -265,6 +272,17 @@ impl Checker<'_> {
                 symbol: None,
             };
             let new = new_backing(&mut success, length, next_capacity, span);
+            if native_loan {
+                // The returned graph still belongs to the lender. The new backing
+                // is tied to the same exact field and becomes inaccessible at close,
+                // just as the original borrowed backing was.
+                let storage = &mut success.roots[new];
+                storage.heap = false;
+                storage.may_alias_external = true;
+                storage.stable_reads = true;
+                storage.text_backing = Some(Box::new([binding.clone()]));
+                storage.text_origin_only = false;
+            }
             success.roots[root].contents =
                 Contents::Invalid(span, "String growth may relocate the original backing");
             // Replace the exact descriptor. Sibling fields retain their
