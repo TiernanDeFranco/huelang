@@ -47,7 +47,7 @@ pub(super) fn removed_prefix(state:&mut State,contents:Value,index:&Number,item:
     let Value::Int(next)=tracked else{unreachable!();};
     if !assume_less(state,&next,&len,if present{1}else{0}){return None;}
     let removed=if present{Value::Some(Box::new(value))}else{
-        Value::Maybe(Some(Box::new(super::PresentPayload{value,bounds:vec![],absent_bounds:vec![],absent_token:None})))
+        Value::Maybe(Some(Box::new(super::PresentPayload{value,bounds:vec![],absent_bounds:vec![],present_key:None,outcome_token:None})))
     };
     Some(Some((Value::AbstractArray(next),removed)))
 }
@@ -273,7 +273,7 @@ impl Checker<'_> {
                     return Err(());
                 }
                 let removed=if len.min>0 { Value::Some(Box::new(value)) }else{
-                    Value::Maybe(Some(Box::new(super::PresentPayload{value,bounds:vec![],absent_bounds:vec![],absent_token:None})))
+                    Value::Maybe(Some(Box::new(super::PresentPayload{value,bounds:vec![],absent_bounds:vec![],present_key:None,outcome_token:None})))
                 };
                 (Value::AbstractArray(next),removed)
             }

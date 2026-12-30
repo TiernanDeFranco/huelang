@@ -20,7 +20,7 @@ static int net_start(void) { WSADATA info; return WSAStartup(MAKEWORD(2,2), &inf
 static void net_stop(void) { WSACleanup(); }
 static void native_close(NativeSocket s) { closesocket(s); }
 static int native_error(void) { return WSAGetLastError(); }
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <netinet/in.h>
@@ -38,7 +38,7 @@ static void net_stop(void) {}
 static void native_close(NativeSocket s) { close(s); }
 static int native_error(void) { return errno; }
 #else
-#error "std::net requires a hosted Windows or Linux provider"
+#error "std::net requires a hosted Windows, Linux or macOS provider"
 #endif
 
 enum { OK, WOULD_BLOCK, INTERRUPTED, END_STREAM, REFUSED, ADDRESS_IN_USE,
@@ -46,7 +46,7 @@ enum { OK, WOULD_BLOCK, INTERRUPTED, END_STREAM, REFUSED, ADDRESS_IN_USE,
 typedef struct { NativeSocket value; } Handle;
 typedef struct { uint32_t address; uint16_t port; } Endpoint;
 _Static_assert(sizeof(Endpoint)==8 && offsetof(Endpoint,port)==4,"IPv4 endpoint ABI");
-_Static_assert(sizeof(size_t)==8,"std::net uses the x64 Hue ABI");
+_Static_assert(sizeof(size_t)==8,"std::net uses the 64-bit Hue ABI");
 
 static int32_t status_for(int e) {
 #ifdef _WIN32
@@ -77,6 +77,9 @@ static int32_t failure(void) { return status_for(native_error()); }
 static struct sockaddr_in sockaddr_for(uint32_t addr,uint16_t port) {
     struct sockaddr_in result;
     memset(&result,0,sizeof(result));
+#ifdef __APPLE__
+    result.sin_len=sizeof(result);
+#endif
     result.sin_family=AF_INET; result.sin_addr.s_addr=htonl(addr);
     result.sin_port=htons(port); return result;
 }
@@ -233,6 +236,9 @@ _Static_assert(sizeof(Endpoint6)==24 && offsetof(Endpoint6,port)==16 &&
                offsetof(Endpoint6,scope)==20,"IPv6 endpoint ABI");
 static struct sockaddr_in6 sockaddr6_for(const Endpoint6 *ep){
     struct sockaddr_in6 result;memset(&result,0,sizeof(result));
+#ifdef __APPLE__
+    result.sin6_len=sizeof(result);
+#endif
     result.sin6_family=AF_INET6;result.sin6_port=htons(ep->port);
     memcpy(&result.sin6_addr,ep->address,16);result.sin6_scope_id=ep->scope;
     return result;

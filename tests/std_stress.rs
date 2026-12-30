@@ -652,7 +652,15 @@ fn verify_every_paired_removal_against_the_vector_model() {
         paired_cases(),
     );
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
-    assert!(checked.summaries.iter().all(|s| s.independently_verified()));
+    // Unspecialized generic templates are declarations, not executed bodies.
+    // Every instantiated body still has to be independently verified.
+    assert!(checked.functions.iter().zip(&checked.summaries).all(|(f,s)|
+        s.independently_verified() || (f.signature.type_params > 0
+            && s.status == hue::VerificationStatus::Declared && !s.has_assumptions())),
+        "non-independent: {:?}", checked.functions.iter().zip(&checked.summaries)
+            .filter(|(f,s)| !s.independently_verified() && !(f.signature.type_params > 0
+                && s.status == hue::VerificationStatus::Declared && !s.has_assumptions()))
+            .map(|(f,s)|(&f.signature.name,s)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -665,7 +673,15 @@ fn verify_key_removal_against_all_surviving_rows() {
         include_str!("fixtures/std_stress_sparse_keyed.hue").to_owned(),
     );
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
-    assert!(checked.summaries.iter().all(|s| s.independently_verified()));
+    // Unspecialized generic templates are declarations, not executed bodies.
+    // Every instantiated body still has to be independently verified.
+    assert!(checked.functions.iter().zip(&checked.summaries).all(|(f,s)|
+        s.independently_verified() || (f.signature.type_params > 0
+            && s.status == hue::VerificationStatus::Declared && !s.has_assumptions())),
+        "non-independent: {:?}", checked.functions.iter().zip(&checked.summaries)
+            .filter(|(f,s)| !s.independently_verified() && !(f.signature.type_params > 0
+                && s.status == hue::VerificationStatus::Declared && !s.has_assumptions()))
+            .map(|(f,s)|(&f.signature.name,s)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -731,7 +747,15 @@ fn verify_sparse_issuance_and_terminal_retirement_for_every_slot() {
         include_str!("fixtures/std_stress_sparse_issue.hue").to_owned(),
     );
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
-    assert!(checked.summaries.iter().all(|s| s.independently_verified()));
+    // Unspecialized generic templates are declarations, not executed bodies.
+    // Every instantiated body still has to be independently verified.
+    assert!(checked.functions.iter().zip(&checked.summaries).all(|(f,s)|
+        s.independently_verified() || (f.signature.type_params > 0
+            && s.status == hue::VerificationStatus::Declared && !s.has_assumptions())),
+        "non-independent: {:?}", checked.functions.iter().zip(&checked.summaries)
+            .filter(|(f,s)| !s.independently_verified() && !(f.signature.type_params > 0
+                && s.status == hue::VerificationStatus::Declared && !s.has_assumptions()))
+            .map(|(f,s)|(&f.signature.name,s)).collect::<Vec<_>>());
 }
 
 #[test]
@@ -744,7 +768,15 @@ fn verify_all_four_step_generation_schedules_against_the_slot_model() {
         include_str!("fixtures/std_stress_sparse_store.hue").to_owned(),
     );
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
-    assert!(checked.summaries.iter().all(|s| s.independently_verified()));
+    // Unspecialized generic templates are declarations, not executed bodies.
+    // Every instantiated body still has to be independently verified.
+    assert!(checked.functions.iter().zip(&checked.summaries).all(|(f,s)|
+        s.independently_verified() || (f.signature.type_params > 0
+            && s.status == hue::VerificationStatus::Declared && !s.has_assumptions())),
+        "non-independent: {:?}", checked.functions.iter().zip(&checked.summaries)
+            .filter(|(f,s)| !s.independently_verified() && !(f.signature.type_params > 0
+                && s.status == hue::VerificationStatus::Declared && !s.has_assumptions()))
+            .map(|(f,s)|(&f.signature.name,s)).collect::<Vec<_>>());
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]

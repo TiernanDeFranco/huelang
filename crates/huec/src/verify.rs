@@ -6394,7 +6394,8 @@ impl Checker<'_> {
                                     value,
                                     bounds: vec![],
                                     absent_bounds: vec![],
-                                    absent_token: None,
+                                    present_key: None,
+                                    outcome_token: None,
                                 }))))
                             }
                         }

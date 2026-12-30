@@ -2014,7 +2014,7 @@ fn removing_a_dynamic_write_limit_or_repair_invalidates_the_warm_observer() {
                 .any(|d| d["code"] == "HUE-M009"
                     && d["location"]["source_line"]
                         .as_str()
-                        .is_some_and(|line| line.contains("#assert"))),
+                        .is_some_and(|line| line.contains("#[assert("))),
             "{clause}: {}",
             rejected["diagnostics"]
         );

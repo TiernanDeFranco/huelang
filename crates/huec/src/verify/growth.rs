@@ -87,7 +87,7 @@ impl Checker<'_> {
                 }
                 let removed=if length.min>0 {Value::Some(Box::new(unknown))}else{
                     Value::Maybe(Some(Box::new(super::PresentPayload{
-                        value:unknown,bounds:vec![],absent_bounds:vec![],absent_token:None
+                        value:unknown,bounds:vec![],absent_bounds:vec![],present_key:None,outcome_token:None
                     })))
                 };
                 (Value::AbstractArray(new_length),removed)

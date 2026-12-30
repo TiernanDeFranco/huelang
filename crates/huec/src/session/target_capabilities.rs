@@ -35,7 +35,7 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
         || freestanding
         || !matches!(
             result.project.source_os,
-            SourceOs::Windows | SourceOs::Linux
+            SourceOs::Windows | SourceOs::Linux | SourceOs::Macos
         ) {
         (0..result.project.modules.len()).find(|&id| {
             result.project.is_std_module(id) && result.project.qualified_module(id) == "std::net"
@@ -128,7 +128,7 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
                 &parents,
                 id,
                 function.signature.declaration,
-                "std::net requires a hosted Windows or Linux networking provider".into(),
+                "std::net requires a hosted Windows, Linux or macOS networking provider".into(),
             ));
         }
         if process.is_some() && is_process(entry.module) && function.signature.foreign.is_some() {
