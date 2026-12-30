@@ -20,7 +20,7 @@ cranelift-codegen = { version = "0.138", default-features = false, features = ["
 cranelift-frontend = "0.138"
 cranelift-module = "0.138"
 cranelift-object = { version = "0.138", default-features = false }
-naga = { version = "30.0.2", default-features = false, features = ["wgsl-in", "spv-out", "hlsl-out"] }
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in", "spv-out", "hlsl-out", "msl-out"] }
 object = { version = "0.40", default-features = false, features = ["read_core", "archive", "pe", "elf", "macho", "std", "unaligned"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["raw_value"] }

@@ -1,0 +1,6 @@
+@draw var ink: vec4f;
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p = array<vec2f, 3>(vec2f(-1.0,-1.0), vec2f(3.0,-1.0), vec2f(-1.0,3.0));
+    return vec4f(p[i], 0.0, 1.0);
+}
+@fragment fn fragment() -> @location(0) vec4f { return ink; }

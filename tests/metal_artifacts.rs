@@ -1,0 +1,31 @@
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires installed Apple offline Metal SDK and a native GPU"]
+fn metal_artifact_runs_on_native_gpu() {
+    use std::{fs, path::Path, process::Command, time::SystemTime};
+    let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-test-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let fixture=Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/metal");
+    let lib=scratch.join("triangle.metallib");
+    let report=hue::metal_artifact(&fixture.join("triangle.huesl"),&fixture,&lib).unwrap();
+    assert_eq!(report["draw_size"],16);
+    assert_eq!(report["immediates_buffer"],29);
+    let entries=report["entries"].as_array().unwrap();
+    let vertex=entries.iter().find(|e|e["stage"]=="vertex").unwrap()["entry"].as_str().unwrap();
+    let fragment=entries.iter().find(|e|e["stage"]=="fragment").unwrap()["entry"].as_str().unwrap();
+    let executable=scratch.join("gpu-test");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-fobjc-arc","-framework","Foundation","-framework","Metal"])
+        .arg(fixture.join("triangle-gpu.m")).arg("-o").arg(&executable).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("4096 exact RGBA pixels"));
+    // Do not replace a valid artifact when an unsupported shader fails.
+    let before=fs::read(&lib).unwrap();
+    let unsupported=scratch.join("unsupported.huesl");
+    fs::write(&unsupported,"@draw var image: texture_2d<f32>;\n@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f { return vec4f(0.0,0.0,0.0,1.0); }\n@fragment fn fragment()->@location(0) vec4f { return textureLoad(image, vec2i(0),0); }").unwrap();
+    assert!(hue::metal_artifact(&unsupported,&scratch,&lib).is_err());
+    assert_eq!(fs::read(&lib).unwrap(),before);
+    fs::remove_dir_all(scratch).unwrap();
+}

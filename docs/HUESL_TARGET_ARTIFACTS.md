@@ -57,9 +57,15 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
 * D3D12: lower to HLSL, then compile shader stages offline with DXC to DXIL,
   using appropriate shader model and resource layout. Preserve an explicit
   fallback resource-binding variant for devices without descriptor indexing.
-* Metal: lower to MSL with a compatible resource layout and compile via the
-  authorized Apple SDK to metallib for the selected platforms and versions.
-  Keep argument-buffer and fallback modes explicit.
+* Metal: `hue shader path.huesl --backend metal --out path.metallib` uses
+  the Apple macOS SDK to compile validated vertex/fragment HueSL through
+  MSL and AIR into a native Metal library. The initial graphics artifact
+  supports inline draw values in buffer 29, and reports stage entry names,
+  canonical layout ID and artifact hash. Resource bindings, mesh/compute,
+  automatic build imports and the native RHI are not enabled by this first
+  gate. Keep argument-buffer and fallback modes explicit. The native Apple
+  Silicon GPU smoke test checks all 4,096 output pixels and that a failed
+  compile preserves the last valid library.
 * External targets: explicit authorized vendor shader toolchain, SDK identity,
   artifact type and entry/stage/target settings. Fail with a clear actionable
   diagnostic when the requested compiler or SDK is unavailable. Don't infer

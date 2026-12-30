@@ -43,6 +43,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue highlight <file.hue|->
        hue shader FILE.huesl [--root SOURCE_DIR] [--out FILE.hsp|FILE.spv]
        hue shader FILE.huesl --backend d3d12 --dxc FILE --out FILE.hdx|FILE.hue
+       hue shader FILE.huesl --backend metal --out FILE.metallib
        hue test FILE.hue [--json]
        hue lint <file-or-project> [--fix] [options]
        hue query <file-or-project> <name> [options]

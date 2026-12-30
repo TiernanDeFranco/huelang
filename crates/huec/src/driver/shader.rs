@@ -22,7 +22,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<bool, String> {
                 ))
             }
             Some("--backend") if backend.is_none() => {
-                backend = Some(args.next().ok_or("--backend needs vulkan or d3d12")?);
+                backend = Some(args.next().ok_or("--backend needs vulkan, d3d12 or metal")?);
             }
             Some("--dxc") if dxc.is_none() => {
                 dxc = Some(PathBuf::from(args.next().ok_or("--dxc needs an absolute executable path")?));
@@ -51,8 +51,14 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<bool, String> {
             println!("{report:#}");
             return Ok(true);
         }
+        "metal" => {
+            if dxc.is_some() { return Err("--dxc is only valid for d3d12".into()); }
+            let output = output.ok_or("--backend metal requires --out <file.metallib>")?;
+            println!("{:#}", hue::metal_artifact(&input, root, &output)?);
+            return Ok(true);
+        }
         "vulkan" => if dxc.is_some(){return Err("--dxc is only valid for d3d12".into());},
-        _=>return Err("--backend requires vulkan or d3d12".into()),
+        _=>return Err("--backend requires vulkan, d3d12 or metal".into()),
     }
     let (report, data) = hue::shader_artifact(&input, root)?;
     if let Some(output) = output {
