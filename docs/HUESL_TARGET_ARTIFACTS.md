@@ -76,8 +76,9 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   A slot cannot be reused until its command buffer completes. The native test
   holds all three slots in flight, verifies a fourth request skips instead of
   overwriting, then checks the reused address and 16,384 exact rendered pixels.
-  This allocator is internal groundwork for the Metal RHI; the existing generic
-  render device API is not yet backed by Metal. Non-unified devices must use
+  The experimental offscreen Metal RHI uses this allocator for frame uploads.
+  A caller-supplied byte span incurs one memcpy into the mapped GPU buffer;
+  direct writable spans remain an internal allocator API. Non-unified devices must use
   their own upload path; shared memory is not a blanket optimization for static
   textures or GPU-only attachments.
 * External targets: explicit authorized vendor shader toolchain, SDK identity,
@@ -100,4 +101,18 @@ unlit/PBR/shadow/UI/compute passes; compare native color/depth output in matchin
 scenes, test malformed or unsupported targets, stale cache, source-free
 relocation and shader import removal/dead code elimination. Compare CPU preparation,
 GPU timestamp, resource uploads and draw calls across real matched workloads.
-Vulkan and D3D12 graphics have native Windows verification. Metal and console SDK backends remain unimplemented.
+Vulkan and D3D12 graphics have native Windows verification. Metal now has a
+bounded native offscreen RHI provider on Apple unified-memory hardware:
+`rhi_metal_backend()` drives the generic dispatcher with offline `MTLB`
+artifacts, exact entry points, merged direct bindings and required buffer
+minimum sizes/size slots. The host adapter in `rhi_metal.h` is a trusted
+metadata boundary; it does not infer ABI from arbitrary metallib bytes.
+The native RHI test renders four 64×64 frames each for a plain and textured
+triangle (32,768 exact pixels total), including per-frame ring uploads,
+stale and undersized buffer rejection and dynamic out-of-range shader reads.
+It also rejects unsupported attachment formats, depth/blend, swapchain passes,
+and rejects invalid lifetimes. RGBA8 offscreen target readback waits for its
+exact producing command buffer. Window/swapchain integration, high-level Hue
+render device integration, indexed/raster/depth pipelines, other target
+formats, compute, mesh, GPU timing, bindless and discrete-memory support are
+not implemented by this provider. Console SDK backends remain unimplemented.

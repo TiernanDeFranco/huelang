@@ -21,6 +21,15 @@ fn metal_artifact_runs_on_native_gpu() {
     let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("4096 exact RGBA pixels"));
+    // Exercise the same artifact through the backend-neutral RHI dispatcher.
+    let native=Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src/render/native");
+    let rhi_exe=scratch.join("rhi-gpu");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("rhi-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&rhi_exe).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    let output=Command::new(&rhi_exe).arg(&lib).args([vertex,fragment]).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("16384 exact RGBA pixels"));
     // Apple Silicon: allocate reusable mapped Metal storage once and write
     // the actual shader input there. Hold three GPU frames in flight and
     // assert that CPU allocation cannot overwrite them.
@@ -56,5 +65,8 @@ fn metal_artifact_runs_on_native_gpu() {
     let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("8192 exact RGBA pixels"));
+    let output=Command::new(&rhi_exe).arg(&lib).args([vertex,fragment,"textured"]).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("16384 exact RGBA pixels"));
     fs::remove_dir_all(scratch).unwrap();
 }
