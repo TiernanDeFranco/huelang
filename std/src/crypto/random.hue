@@ -1,0 +1,10 @@
+//! System cryptographic randomness. The caller owns the output storage.
+use C "random.c";
+
+trusted ffi @fn hue_crypto_random(out:&mut [u8])->u8 effects:[Write(out)];
+
+/// Fill every byte using the host CSPRNG. On provider failure the output is
+/// zeroed, and false is returned. Never use output when this returns false.
+/// Empty output succeeds. No fallback to the deterministic std::random module.
+/// OS internals may allocate or block; the caller supplies all Hue storage.
+pub @fn fill(out:&mut [u8])->bool { hue_crypto_random@(out)!=0 }

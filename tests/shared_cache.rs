@@ -124,7 +124,7 @@ fn shared_std_rebases_proofs_and_rechecks_the_new_caller() {
     assert_eq!(decision(&bad, "std::array::get_i32"), "persistent_hit");
     let policy = f.verify("a", &["--timings", "--assume-allocation-success"], true);
     assert_eq!(policy["timings"][0]["std_verify_hits"], 0);
-    f.write("a", "main.hue", "#target[freestanding]\nuse std::array::get_i32; fn main() -> i32 { let a = [1,2]; get_i32(&a, 1) }");
+    f.write("a", "main.hue", "#[target(freestanding)]\nuse std::array::get_i32; fn main() -> i32 { let a = [1,2]; get_i32(&a, 1) }");
     let firmware = check("a");
     assert_eq!(firmware["status"], "VERIFIED");
     assert_eq!(firmware["timings"][0]["std_verify_misses"], count);
@@ -177,7 +177,7 @@ fn installed_std_rebases_reached_calls_and_invalidates_same_size_edits() {
     // publish an independent proof of either the leaf or its wrapper.
     let conditional = library.replace(
         "{ i }",
-        r#"{ #trust[i < 3, reason = "external limit"]; i }"#,
+        r#"{ #[trust(i < 3, reason = "external limit")]; i }"#,
     );
     fs::write(dir.join("probe.hue"), conditional).unwrap();
     for _ in 0..2 {
@@ -395,6 +395,9 @@ fn shared_proofs_reuse_relocated_sources_and_keep_edited_variants() {
         "{relocated:#}"
     );
     equivalent(&relocated, &f.verify("b", &["--clean"], false));
+    let stats=&relocated["verification_cache"]["persistent"];
+    assert_eq!(stats["reused_without_reencode"],stats["hits"]);
+    assert_eq!(stats["stored"],0);
     f.write("b", "main.hue", &src.replace("7", "8"));
     let edit = f.verify("b", &[], true);
     assert_ne!(decision(&edit, "pkg::main::independent"), "persistent_hit");
@@ -437,7 +440,7 @@ fn persistent_bodies_recheck_imported_types_calls_and_verification() {
          fn construct() { let m = Meter { used: 2, total: 2 }; }\n",
     );
     call_heavy_module(&mut source);
-    let dep = "#invariant[used <= total]\npub struct Meter { pub used: usize, pub total: usize }\n\
+    let dep = "#[invariant(used <= total)]\npub struct Meter { pub used: usize, pub total: usize }\n\
                pub fn limit(n: i32) -> i32 req: [n <= 2] { n }";
     for project in ["a", "b"] {
         f.write(project, "main.hue", &source);
@@ -560,12 +563,12 @@ fn cached_sparse_observer_needs_the_current_component_write_limit() {
     let f = Fixture::new();
     let mut main = include_str!("fixtures/std_stress_sparse_survival.hue").replace(
         "let previous = (*p).components.data[row];",
-        "let previous = #snapshot((*p).components.data[row]);",
+        "let previous = #snapshot[(*p).components.data[row]];",
     );
     main.push_str("\nmacro snapshot { ($x:expr) => { $x } }\n");
     // Exercise both persistent frontend layers in the observer's module.
     call_heavy_module(&mut main);
-    let main = main.replace("v15 }", "#snapshot(v15) }");
+    let main = main.replace("v15 }", "#snapshot[v15] }");
     let ops = include_str!("../examples/sparse_store/ops.hue");
     for project in ["a", "b"] {
         f.write(project, "main.hue", &main);
@@ -625,7 +628,7 @@ fn cached_sparse_observer_needs_the_current_component_write_limit() {
 fn persistent_bodies_never_import_a_policy_decision() {
     let f = Fixture::new();
     let mut source =
-        String::from("fn main(i: usize) { #trust[i < 4, reason = \"external input\"]; }\n");
+        String::from("fn main(i: usize) { #[trust(i < 4, reason = \"external input\")]; }\n");
     call_heavy_module(&mut source);
     f.write("a", "main.hue", &source);
     let accepted = f.verify("a", &["--timings"], true);
@@ -639,8 +642,8 @@ fn persistent_bodies_never_import_a_policy_decision() {
     assert_eq!(denied["timings"][0]["persistent_type_hits"], 130);
     equivalent(&denied, &f.verify("a", &["--clean", "--deny-trust"], true));
     let unchecked = source.replace(
-        "#trust[i < 4, reason = \"external input\"];",
-        "let a: [i32; 2] = [0,1]; #unchecked[bounds, reason = \"probe\"] let x = a[i];",
+        "#[trust(i < 4, reason = \"external input\")];",
+        "let a: [i32; 2] = [0,1]; #[unchecked(bounds, reason = \"probe\")] let x = a[i];",
     );
     assert_ne!(source, unchecked);
     f.write("a", "main.hue", &unchecked);
@@ -663,7 +666,7 @@ fn pattern_cache_rechecks_expanded_code_and_preserves_origins() {
     let mut source = String::from("use model::score;\n");
     for i in 0..150 {
         source.push_str(&format!(
-            "fn f_{i}() -> i32 ens: [result == 10] {{ #score(1+2,3+4) }}\n"
+            "fn f_{i}() -> i32 ens: [result == 10] {{ #score[1+2,3+4] }}\n"
         ));
     }
     source.push_str("fn main() -> i32 { f_0() }");
@@ -701,7 +704,7 @@ fn pattern_cache_rechecks_expanded_code_and_preserves_origins() {
         d["code"] == "HUE-M007"
             && trace["invocation"]["source_line"]
                 .as_str()
-                .is_some_and(|line| line.contains("#score(1/0,3+4)"))
+                .is_some_and(|line| line.contains("#score[1/0,3+4]"))
             && trace["definition"]["path"]
                 .as_str()
                 .is_some_and(|path| path.ends_with("model.hue"))
@@ -729,12 +732,12 @@ fn pattern_cache_rechecks_expanded_code_and_preserves_origins() {
     check("b", 150, true);
     let nested = source
         .replace("model::score", "model::twice")
-        .replace("#score(1+2,3+4)", "#twice(2+3)");
+        .replace("#score[1+2,3+4]", "#twice[2+3]");
     f.write("b", "main.hue", &nested);
     f.write(
         "b",
         "model.hue",
-        &format!("pub macro twice {{ ($n:expr) => {{ #score($n, $n) }} }} {definition}"),
+        &format!("pub macro twice {{ ($n:expr) => {{ #score[$n, $n] }} }} {definition}"),
     );
     check("b", 0, true);
     check("b", 300, true);
@@ -748,7 +751,7 @@ fn persistent_syntax_rebinds_imports_and_rechecks_policy_and_source() {
         "// padding\n".repeat(12500)
     );
     let helper =
-        "#invariant[used <= total]\npub struct Meter { pub used: usize, pub total: usize }";
+        "#[invariant(used <= total)]\npub struct Meter { pub used: usize, pub total: usize }";
     for project in ["a", "b"] {
         f.write(project, "main.hue", &source);
         f.write(project, "helper.hue", helper);
@@ -776,7 +779,7 @@ fn persistent_syntax_rebinds_imports_and_rechecks_policy_and_source() {
     f.write("b", "main.hue", &source.replace("used: 2", "used: 3"));
     assert_eq!(check("b", 0, &[])["ok"], false);
     let trusted =
-        format!("{source}\nfn gate(i: usize) {{ #trust[i < 4, reason = \"external input\"]; }}");
+        format!("{source}\nfn gate(i: usize) {{ #[trust(i < 4, reason = \"external input\")]; }}");
     f.write("b", "main.hue", &trusted);
     assert_eq!(check("b", 0, &[])["ok"], true);
     assert_eq!(check("b", 1, &["--deny-trust"])["ok"], false);
@@ -790,8 +793,8 @@ fn persistent_syntax_rebinds_imports_and_rechecks_policy_and_source() {
 fn persistent_syntax_keys_the_entry_projection_and_source_index() {
     let f = Fixture::new();
     let child = format!(
-        "{}#target[Windows] pub fn win() -> i32 {{ 7 }}
-        #target[Linux] pub fn linux() -> i32 {{ 9 }}
+        "{}#[target(Windows)] pub fn win() -> i32 {{ 7 }}
+        #[target(Linux)] pub fn linux() -> i32 {{ 9 }}
         pub fn common() -> i32 {{ 1 }}",
         " ".repeat(132000)
     );
@@ -815,7 +818,7 @@ fn persistent_syntax_keys_the_entry_projection_and_source_index() {
         f.write(
             "a",
             "main.hue",
-            &format!("#target[{target}] use {path}; fn main() -> i32 {{ 0 }}"),
+            &format!("#[target({target})] use {path}; fn main() -> i32 {{ 0 }}"),
         );
         let report = f.verify("a", &["--timings"], true);
         assert_eq!(report["ok"], true, "{}", report["diagnostics"]);
@@ -886,7 +889,7 @@ fn persistent_syntax_ignores_corruption_and_contention() {
 fn shared_proof_checks_changed_contracts_and_trust_policy() {
     let f = Fixture::new();
     let source = "use helper::Meter;\nfn main() { let meter = Meter {used: 2, total: 2}; }\nfn unrelated() -> i32 { 9 }";
-    let helper = "contract Fits(a: usize, b: usize) { a <= b }\n#invariant[Fits(used, total)]\npub struct Meter { pub used: usize, pub total: usize }";
+    let helper = "contract Fits(a: usize, b: usize) { a <= b }\n#[invariant(Fits(used, total))]\npub struct Meter { pub used: usize, pub total: usize }";
     for p in ["a", "b"] {
         f.write(p, "main.hue", source);
         f.write(p, "helper.hue", helper);
@@ -903,7 +906,7 @@ fn shared_proof_checks_changed_contracts_and_trust_policy() {
     f.write(
         "b",
         "main.hue",
-        "fn main(i: usize) { #trust[i < 4, reason = \"external input\"]; }",
+        "fn main(i: usize) { #[trust(i < 4, reason = \"external input\")]; }",
     );
     let denied = f.verify("b", &["--deny-trust"], true);
     assert_eq!(denied["ok"], false);
@@ -1081,7 +1084,7 @@ fn cranelift_cache_reuses_objects_but_freshly_checks_and_links() {
         false
     );
     assert_eq!(run("a"), Some(0));
-    f.write("b", "main.hue", "fn main() -> i32 { #assert[false]; 0 }");
+    f.write("b", "main.hue", "fn main() -> i32 { #[assert(false)]; 0 }");
     let invalid = f.run(&cli, "b", &flags, true);
     assert_eq!(invalid["ok"], false, "{invalid:#}");
     assert_eq!(run("b"), Some(7)); // failed build leaves the prior executable intact
@@ -1169,4 +1172,208 @@ fn shared_cache_environment_respects_clean_and_explicit_local_cache() {
     let local = do_verify(&["--proof-cache", "local.proof"]);
     assert_ne!(decision(&local, "pkg::main::main"), "persistent_hit");
     assert!(f.0.join("a/local.proof").is_file());
+}
+
+fn relative_leaf_fixture(source:&str)->String{
+    let mut src=source.to_owned();
+    for i in 0..128{
+        src.push_str(&format!("fn padding_{i}()->i32 {{ 0 }}\n"));
+    }
+    src
+}
+
+#[test]
+fn shared_leaf_proof_rebases_byte_coordinates_after_unrelated_edits() {
+    let f=Fixture::new();
+    let src=relative_leaf_fixture("fn first()->i32 { 7 }\nfn get(a:&[i32], i:usize)->i32 req:[i<a.len()] { a[i] }\nfn main()->i32 { let a=[8]; if first()!=7 {return 1;} get(&a,0) }\n");
+    f.write("a","main.hue",&src);
+    let cold=f.verify("a",&["--deny-trust","--deny-unchecked"],true);
+    assert_eq!(cold["ok"],true,"{cold:#}");
+    let shifted=src.replace("7 }","7 + 0 } // shifted by \u{1f642}");
+    f.write("a","main.hue",&shifted);
+    let cached=f.verify("a",&["--deny-trust","--deny-unchecked"],true);
+    assert_eq!(cached["ok"],true,"{cached:#}");
+    assert_eq!(decision(&cached,"pkg::main::get"),"persistent_hit","{cached:#}");
+    equivalent(&cached,&f.verify("a",&["--clean","--deny-trust","--deny-unchecked"],false));
+    let bad=shifted.replace("i<a.len()","i<=a.len()");
+    f.write("a","main.hue",&bad);
+    let invalid=f.verify("a",&["--deny-trust","--deny-unchecked"],true);
+    assert_eq!(invalid["ok"],false,"{invalid:#}");
+    assert_ne!(decision(&invalid,"pkg::main::get"),"persistent_hit");
+    equivalent(&invalid,&f.verify("a",&["--clean","--deny-trust","--deny-unchecked"],false));
+    f.write("a","main.hue",&src);
+    let undo=f.verify("a",&["--deny-trust","--deny-unchecked"],true);
+    assert_eq!(decision(&undo,"pkg::main::get"),"persistent_hit");
+    equivalent(&undo,&f.verify("a",&["--clean","--deny-trust","--deny-unchecked"],false));
+}
+
+#[test]
+fn shared_relative_projection_distinguishes_literal_operands_cfg_and_type_contracts() {
+    let f=Fixture::new();
+    let src=relative_leaf_fixture("fn read(a:&[i32], i:usize)->i32 req:[i<a.len()] { a[i] }\nfn main()->i32 { let a=[8]; read(&a,0) }\n");
+    f.write("a","main.hue",&src);
+    let cold=f.verify("a",&["--deny-trust","--deny-unchecked"],true);
+    assert_eq!(cold["ok"],true,"{cold:#}");
+    for replacement in [
+        src.replace("a[i] }","if i==0 {return 17;} a[i] }"),
+        src.replace("a[i] }","if i==0 {return 18;} a[i] }"),
+        src.replace("a[i] }","a[i] + 0 }"),
+        src.replace("a[i] }","a[i] - 0 }"),
+        src.replace("i<a.len()","i==0 && i<a.len()"),
+    ] {
+        f.write("a","main.hue",&replacement);
+        let cached=f.verify("a",&["--deny-trust","--deny-unchecked"],true);
+        assert_eq!(cached["ok"],true,"{cached:#}");
+        assert_ne!(decision(&cached,"pkg::main::read"),"persistent_hit","{cached:#}");
+        equivalent(&cached,&f.verify("a",&["--clean","--deny-trust","--deny-unchecked"],false));
+    }
+}
+
+#[test]
+fn small_shared_modules_keep_exact_coordinate_keys() {
+    let f=Fixture::new();
+    let src="fn first()->i32 { 7 }\nfn get(a:&[i32], i:usize)->i32 req:[i<a.len()] { a[i] }\nfn main()->i32 { let a=[8]; if first()!=7 {return 1;} get(&a,0) }\n";
+    f.write("a","main.hue",src);
+    let cold=f.verify("a",&["--deny-trust","--deny-unchecked"],true);
+    assert_eq!(cold["ok"],true,"{cold:#}");
+    f.write("a","main.hue",&src.replace("7 }","7 + 0 }"));
+    let shifted=f.verify("a",&["--deny-trust","--deny-unchecked"],true);
+    assert_eq!(shifted["ok"],true,"{shifted:#}");
+    assert_ne!(decision(&shifted,"pkg::main::get"),"persistent_hit");
+    equivalent(&shifted,&f.verify("a",&["--clean","--deny-trust","--deny-unchecked"],false));
+}
+
+#[test]
+fn parallel_fingerprints_preserve_shared_keys_rebasing_and_dependencies() {
+    let f = Fixture::new();
+    let mut src = String::from("fn first()->i32 { 7 }\nfn read(a:&[i32], i:usize)->i32 req:[i<a.len()] { a[i] }\n");
+    // Two wide dependency layers: eligible source-relative leaves and
+    // absolute keys incorporating completed callee signatures.
+    for i in 0..320 {
+        src.push_str(&format!("fn leaf_{i}(n:i32)->i32 req:[n>=0,n<=100] {{ n+{i} }}\n"));
+        src.push_str(&format!("fn caller_{i}(n:i32)->i32 req:[n>=0,n<=100] {{ leaf_{i}(n) }}\n"));
+    }
+    src.push_str("fn main()->i32 { let a=[8]; if first()!=7 {return 1;} read(&a,0) }\n");
+    f.write("a", "main.hue", &src);
+    f.write("b", "main.hue", &src);
+    let check = |project: &str, jobs: usize, clean: bool| {
+        let mut session = hue::Session::one_shot();
+        session.set_verification_jobs(jobs);
+        session.explain_cache(true);
+        if !clean {
+            session.set_shared_proof_cache_path(f.0.join("proofs.json"));
+        }
+        session.check(&f.0.join(project), hue::Settings::default())
+    };
+    let same = |a: &hue::Check, b: &hue::Check| {
+        assert_eq!(a.functions,b.functions);
+        assert_eq!(a.summaries,b.summaries);
+        assert_eq!(a.diagnostics,b.diagnostics);
+        assert_eq!(a.inferred_contracts,b.inferred_contracts);
+        assert_eq!(a.inferred_requirements,b.inferred_requirements);
+        // All report fields, including sites, effects and rebased coordinates.
+        assert_eq!(format!("{:?}",a.reports),format!("{:?}",b.reports));
+    };
+    let cached = |r: &hue::Check, name: &str| {
+        let id = r.functions.iter().position(|f|f.signature.name==name).unwrap();
+        r.cache_decisions[id] == "persistent_hit"
+    };
+    let cold = check("a", 1, false);
+    assert!(cold.diagnostics.is_empty(), "{:#?}", cold.diagnostics);
+    let warm = check("b", 8, false);
+    same(&warm, &cold);
+    assert_eq!(warm.persistent_cache.unwrap().misses, 0);
+    assert_eq!(cold.persistent_cache.unwrap().fingerprint_workers, 1);
+    assert_eq!(
+        warm.persistent_cache.unwrap().fingerprint_workers > 1,
+        std::thread::available_parallelism().map_or(1, usize::from) > 1
+    );
+    assert!(cached(&warm, "leaf_319"));
+    assert!(cached(&warm, "caller_319"));
+
+    let shifted = src.replace("7 }", "7 + 0 } // shifted by \\u{1f642}");
+    f.write("b", "main.hue", &shifted);
+    let relocated = check("b", 8, false);
+    assert!(relocated.diagnostics.is_empty(), "{:#?}", relocated.diagnostics);
+    assert!(cached(&relocated, "read"));
+    assert!(cached(&relocated, "leaf_319"));
+    same(&relocated, &check("b", 1, true));
+
+    // Proof of read is invalid after the precondition is weakened.
+    let bad = shifted.replace("i<a.len()", "i<=a.len()");
+    f.write("b", "main.hue", &bad);
+    let rejected = check("b", 8, false);
+    assert!(!rejected.diagnostics.is_empty());
+    assert!(!cached(&rejected, "read"));
+    same(&rejected, &check("b", 1, true));
+    f.write("b", "main.hue", &src);
+    let undo = check("b", 1, false);
+    assert_eq!(undo.persistent_cache.unwrap().misses, 0);
+    same(&undo, &cold);
+
+    // Project-local caches always use absolute paths and coordinates.
+    let local = |jobs| {
+        let mut session = hue::Session::one_shot();
+        session.set_verification_jobs(jobs);
+        session.set_proof_cache_path(f.0.join("local.proofs"));
+        session.explain_cache(true);
+        session.check(&f.0.join("a"), hue::Settings::default())
+    };
+    let local_parallel = local(8);
+    assert!(local_parallel.diagnostics.is_empty());
+    let local_serial = local(1);
+    assert_eq!(local_serial.persistent_cache.unwrap().misses, 0);
+    assert!(cached(&local_serial, "leaf_319"));
+    assert!(cached(&local_serial, "caller_319"));
+    same(&local_serial, &local_parallel);
+}
+
+#[test]
+fn persistent_structural_field_queries_recheck_accessibility_and_existence(){
+    let f=Fixture::new();
+    let mut source=String::from("use model::Item; fn main(){#[assert(has_field::<Item>(shown))]; #[assert(!has_field::<Item>(hidden))];}\n");
+    call_heavy_module(&mut source);
+    let initial="pub struct Item{pub shown:i32,hidden:i32}";
+    for project in ["a","b"]{f.write(project,"main.hue",&source);f.write(project,"model.hue",initial);}
+    let check=|project,ok|{let report=f.verify(project,&["--timings","--deny-trust","--deny-unchecked"],true);let clean=f.verify(project,&["--clean","--timings","--deny-trust","--deny-unchecked"],true);equivalent(&report,&clean);assert_eq!(report["ok"],ok,"{}",report["diagnostics"]);report};
+    check("a",true);let hit=check("b",true);assert!(hit["timings"][0]["persistent_type_hits"].as_u64().unwrap()>100);
+    for altered in ["pub struct Item{pub shown:i32,pub hidden:i32}","pub struct Item{pub other:i32,hidden:i32}"] {f.write("b","model.hue",altered);let changed=check("b",false);assert!(changed["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-M009"));}
+    f.write("b","model.hue",initial);check("b",true);
+}
+
+#[test]
+fn persistent_exact_type_queries_track_second_type_dependencies(){
+    let f=Fixture::new();let mut source=String::from("use model::Expected; struct Item{value:i32} fn main(){#[assert(same_type::<i32,Expected>())]; #[assert(field_is::<Item,Expected>(value))];}\n");call_heavy_module(&mut source);
+    for project in ["a","b"] {f.write(project,"main.hue",&source);f.write(project,"model.hue","pub type Expected=i32;");}
+    let check=|project,ok|{let report=f.verify(project,&["--timings","--deny-trust","--deny-unchecked"],true);let clean=f.verify(project,&["--clean","--timings","--deny-trust","--deny-unchecked"],true);equivalent(&report,&clean);assert_eq!(report["ok"],ok,"{}",report["diagnostics"]);report};
+    check("a",true);let hit=check("b",true);assert!(hit["timings"][0]["persistent_type_hits"].as_u64().unwrap()>100);
+    f.write("b","model.hue","pub type Expected=u32;");let changed=check("b",false);assert!(changed["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-M009"));
+    f.write("b","model.hue","pub type Expected=i32;");check("b",true);
+}
+
+#[test]
+fn persistent_shape_queries_track_array_and_lane_type_dependencies(){
+    let f=Fixture::new();
+    let mut source=String::from("use model::{Shape,Lane}; use std::simd::Simd; fn main(){#[assert(array_len::<Shape>()==3)]; #[assert(array_element_is::<Shape,Lane>())]; #[assert(simd_lane_is::<Simd<Lane;4>,i32>())];}\n");
+    call_heavy_module(&mut source);
+    for project in ["a","b"]{f.write(project,"main.hue",&source);f.write(project,"model.hue","pub type Shape=[i32;3]; pub type Lane=i32;");}
+    let check=|project,ok|{let report=f.verify(project,&["--timings","--deny-trust","--deny-unchecked"],true);let clean=f.verify(project,&["--clean","--timings","--deny-trust","--deny-unchecked"],true);equivalent(&report,&clean);assert_eq!(report["ok"],ok,"{}",report["diagnostics"]);report};
+    check("a",true);let hit=check("b",true);assert!(hit["timings"][0]["persistent_type_hits"].as_u64().unwrap()>100);
+    for changed in ["pub type Shape=[i32;4]; pub type Lane=i32;","pub type Shape=[i32;3]; pub type Lane=u32;"]{
+        f.write("b","model.hue",changed);let report=check("b",false);assert!(report["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-M009"));
+    }
+}
+
+#[test]
+fn persistent_trait_queries_revalidate_positive_and_negative_lookup(){
+    let f=Fixture::new();
+    let mut source=String::from("use model::{Marker,Payload}; fn main(){#[assert(implements::<Payload>(Marker<i32>))];#[assert(!implements::<Payload>(Marker<bool>))];}\n");
+    call_heavy_module(&mut source);
+    let initial="pub trait Marker<T>{} pub struct Payload{pub value:i32} impl Marker<i32> for Payload {}";
+    for project in ["a","b"]{f.write(project,"main.hue",&source);f.write(project,"model.hue",initial);}
+    let check=|project,ok|{let report=f.verify(project,&["--timings","--deny-trust","--deny-unchecked"],true);let clean=f.verify(project,&["--clean","--timings","--deny-trust","--deny-unchecked"],true);equivalent(&report,&clean);assert_eq!(report["ok"],ok,"{}",report["diagnostics"]);report};
+    check("a",true);let hit=check("b",true);assert!(hit["timings"][0]["persistent_type_hits"].as_u64().unwrap()>100);
+    for changed in [initial.replace("impl Marker<i32> for Payload {}",""),format!("{initial} impl Marker<bool> for Payload {{}}")]{
+        f.write("b","model.hue",&changed);let result=check("b",false);assert!(result["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-M009"));
+    }
 }

@@ -1,8 +1,9 @@
 //! GNU-style compiler drivers. All paths/arguments are passed without a shell.
 //! Reuse the ordinary verified C emitter, staging area and publication checks.
 use super::*;
-use crate::toolchain::{Driver, Target};
+use crate::toolchain::{Driver, Target, link_slot};
 use hue::ffi::CAbi;
+use std::collections::BTreeMap;
 #[path = "target_object.rs"]
 mod target_object;
 
@@ -39,16 +40,17 @@ fn command(target: &Target, driver: &Driver, dir: &Path) -> Command {
 }
 
 fn abi_guard(abi: CAbi) -> String {
-    let (os, long) = match abi {
-        CAbi::Win64 => ("!defined(_WIN64)", 4),
-        CAbi::Sysv64 => ("defined(_WIN32)", 8),
+    let (arch, os, long) = match abi {
+        CAbi::Win64 => ("(!defined(__x86_64__) && !defined(_M_X64))", "!defined(_WIN64)", 4),
+        CAbi::Sysv64 => ("(!defined(__x86_64__) && !defined(_M_X64))", "defined(_WIN32)", 8),
+        CAbi::Aapcs64 => ("!defined(__aarch64__)", "defined(_WIN32) || defined(__APPLE__)", 8),
     };
     format!(
         r#"#pragma once
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
-#if (!defined(__x86_64__) && !defined(_M_X64)) || {os}
+#if {arch} || {os}
 #error Wrong architecture or operating system for selected Hue ABI
 #endif
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -140,7 +142,7 @@ pub(super) fn compile(
         } else {
             ["-x", "c", "-std=c11"]
         });
-        configure_profile(&mut cmd, options.release);
+        configure_profile(&mut cmd, options.release, false);
         configure_c_flags(
             &mut cmd,
             dir,
@@ -173,26 +175,66 @@ pub(super) fn compile(
     }
     let c_compile_ms = super::super::ms(begin.elapsed());
     let link = Instant::now();
-    let mut cmd = command(target, &tools.linker, dir);
-    cmd.args(&tools.ldflags).args(&tools.startup).args(&objects);
-    for path in &flags.library_dirs {
-        cmd.arg("-L").arg(tool_path(path).as_ref());
-    }
-    // Do not use the host's DLL search, startup objects, or default libraries.
-    for lib in &source.links {
-        let mode = match lib.kind {
-            LinkKind::Static => "-Wl,-Bstatic",
-            LinkKind::Dynamic => "-Wl,-Bdynamic",
-        };
-        cmd.arg(mode).arg(format!("-l{}", lib.name));
-    }
-    if !source.links.is_empty() {
-        cmd.arg("-Wl,-Bdynamic");
-    }
-    for lib in &tools.libraries {
-        cmd.arg(format!("-l{lib}"));
-    }
-    cmd.args(["-o", BINARY]);
+    let cmd = if tools.link_arguments.is_empty() {
+        let mut cmd = command(target, &tools.linker, dir);
+        cmd.args(&tools.ldflags).args(&tools.startup).args(&objects);
+        for path in &flags.library_dirs {
+            cmd.arg("-L").arg(tool_path(path).as_ref());
+        }
+        // Do not use the host's DLL search, startup objects, or default libraries.
+        for lib in &source.links {
+            if let Some(path) = explicit_static_archive(&lib.name, lib.kind)? {
+                cmd.arg(tool_path(&path).as_ref());
+                continue;
+            }
+            let mode = match lib.kind {
+                LinkKind::Static => "-Wl,-Bstatic",
+                LinkKind::Dynamic => "-Wl,-Bdynamic",
+            };
+            cmd.arg(mode).arg(format!("-l{}", lib.name));
+        }
+        if !source.links.is_empty() {
+            cmd.arg("-Wl,-Bdynamic");
+        }
+        for lib in &tools.libraries {
+            cmd.arg(format!("-l{lib}"));
+        }
+        cmd.args(["-o", BINARY]);
+        cmd
+    } else {
+        let mut args = BTreeMap::new();
+        args.insert("output",vec![BINARY.to_owned()]);
+        args.insert("objects",objects.clone());
+        args.insert("startup",tools.startup.clone());
+        args.insert("library_paths",flags.library_dirs.iter().map(|p|tool_path(p).to_string_lossy().into_owned()).collect());
+        args.insert("libraries",tools.libraries.clone());
+        let mut archives=Vec::new(); let mut static_libs=Vec::new(); let mut dynamic_libs=Vec::new();
+        for lib in &source.links {
+            if let Some(path)=explicit_static_archive(&lib.name,lib.kind)? {
+                archives.push(tool_path(&path).to_string_lossy().into_owned());
+            } else {
+                match lib.kind { LinkKind::Static=>static_libs.push(lib.name.clone()), LinkKind::Dynamic=>dynamic_libs.push(lib.name.clone()) }
+            }
+        }
+        args.insert("archives",archives); args.insert("static_libraries",static_libs);args.insert("dynamic_libraries",dynamic_libs);
+        // Explicit SDK argument dialect: do not inject GNU -Wl, -L, -l,
+        // --sysroot, or common C-driver flags into the proprietary linker.
+        let mut cmd=Command::new(&tools.linker.program);
+        cmd.current_dir(tool_path(dir).as_ref()).args(&tools.linker.args).args(&tools.ldflags);
+        let mut seen=BTreeSet::new();
+        for arg in &tools.link_arguments {
+            if let Some((prefix,name,suffix))=link_slot(arg)? {
+                seen.insert(name);
+                for value in &args[name] {cmd.arg(format!("{prefix}{value}{suffix}"));}
+            } else {cmd.arg(arg);}
+        }
+        for (name, values) in args {
+            if !values.is_empty() && !seen.contains(name) {
+                return Err(format!("missing SDK link placeholder {{{name}}} for actual build inputs").into());
+            }
+        }
+        cmd
+    };
     invoke(cmd, &tools.linker.program, "linking external target")?;
     let binary = dir.join(BINARY);
     target_object::inspect(&binary, abi, true)?;

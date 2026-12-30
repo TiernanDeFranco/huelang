@@ -1,0 +1,8 @@
+use C "bench.c";
+ffi export fn divide_power(hi:u64,lo:u64)->u64 {
+    let a:u128= u128::from_words(hi,lo);let b:u128=36893488147419103232;
+    let result=a.div_rem(b);if result==None{return 0;}let out=result.inner();
+    out.quotient.lo.bit_xor(out.remainder.lo)
+}
+trusted ffi fn measure()->i32 effects:[];
+fn main()->i32{measure()}

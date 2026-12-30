@@ -1,0 +1,34 @@
+use C "lender.c";
+#[abi(C)]
+struct State { hits: i32 }
+trusted ffi fn open_state(enabled: i32) -> ^mut State effects: [Loan(close_state)];
+trusted ffi fn close_state(state: ^mut State) effects: [EndLoan(state)];
+trusted ffi fn read_state() -> i32 effects: [];
+macro visit {
+    ($enabled:expr, $callback:expr) => {{
+        let loan = open_state($enabled);
+        if !loan.is_null() {
+            let result = ($callback)(loan.as_mut());
+            close_state(loan);
+            result
+        } else { -1 }
+    }}
+}
+fn update(s: &mut State, amount:i32) -> i32 {
+    if (*s).hits == 40 && amount == 2 { (*s).hits = 42; };
+    (*s).hits
+}
+fn main() -> i32 {
+    let amount = 2;
+    let mut visits = 0;
+    let result = #visit[1, (s) => {
+        visits = 1;
+        update(s, amount)
+    }];
+    let refused = #visit[0, (s) => { visits = 99; (*s).hits }];
+    let again = #visit[1, (s) => {
+        if (*s).hits == 42 && visits == 1 { (*s).hits = 43; };
+        (*s).hits
+    }];
+    if result == 42 && refused == -1 && again == 43 && visits == 1 && read_state() == 43 { 0 } else { 1 }
+}

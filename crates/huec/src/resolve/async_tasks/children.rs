@@ -359,6 +359,8 @@ impl Composition {
             name,
             ty,
             serialization: None,
+            forward: false,
+            default: None,
             span: g.0,
         };
         let mut fields = Vec::new();

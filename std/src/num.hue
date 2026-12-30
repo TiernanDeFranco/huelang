@@ -1,0 +1,907 @@
+//! Allocation-free compact numerical formats. Exact storage is ordinary
+//! fixed-size Hue values; conversions use the compiler's portable numeric
+//! operations rather than a global allocator or a native library.
+use std::simd::Simd;
+
+fn widen(value:f32)->f64 {
+    let input:Simd<f32;1>=Simd::from_array([value]);
+    let output:Simd<f64;1>=Simd::cast(input);
+    Simd::extract(output,0)
+}
+
+// Exact normalized quotient with round-to-nearest, ties-to-even.
+// Callers choose checked/refused or a proven representable domain.
+fn norm_div_round(numerator:u32,denominator:u32,limit:u32)->u32
+    req:[numerator<=65535,denominator<=65535,limit<=65535] ens:[result<=limit]
+{
+    if denominator==0{return 0;}
+    let scaled=numerator*limit;
+    let q=scaled/denominator;let r=scaled%denominator;
+    if q>=limit{return limit;}
+    if r*2>denominator||(r*2==denominator&&q%2==1){return q+1;}
+    q
+}
+
+/// Unsigned [0,1] normalized 8-bit value.
+/// Round f32 input to nearest, ties to even; NaN/out of range is rejected.
+#[abi(C)]
+pub struct UNorm8 { raw:u8 }
+impl UNorm8 {
+    pub fn from_raw(raw:u8)->Self ens:[result.raw==raw] { UNorm8{raw} }
+    pub fn raw(&self)->u8 ens:[result==self.raw] {self.raw}
+    pub fn to_f32(&self)->f32 {
+        let input:Simd<u8;1>=Simd::from_array([self.raw]);
+        let output:Simd<f32;1>=Simd::cast(input);
+        Simd::extract(output,0)/255.0
+    }
+    pub fn try_from_f32(value:f32)->Option<Self> {
+        if !value.is_finite() || value < 0.0 || value > 1.0 {return None;}
+        Option::Some(UNorm8::from_f32_clamped(value))
+    }
+    /// Explicit saturation; NaN maps to zero. Negative signed endpoint is canonical.
+    pub fn from_f32_clamped(value:f32)->Self {
+        if value.is_nan() {return UNorm8{raw:0};}
+        if value < 0.0 {return UNorm8{raw:0};}
+        if value > 1.0 {return UNorm8{raw:255};}
+        let scaled=(widen(value)*255.0).round_ties_even();
+        let input:Simd<f64;1>=Simd::from_array([scaled]);
+        let output:Simd<u8;1>=Simd::cast(input);
+        UNorm8{raw:Simd::extract(output,0)}
+    }
+    pub fn equal(&self,other:Self)->bool {self.raw==other.raw}
+    pub fn less(&self,other:Self)->bool {self.raw<other.raw}
+    pub fn less_equal(&self,other:Self)->bool {self.raw<=other.raw}
+    pub fn greater(&self,other:Self)->bool {self.raw>other.raw}
+    pub fn greater_equal(&self,other:Self)->bool {self.raw>=other.raw}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    /// Closed normalized product, rounded exactly using integer arithmetic.
+    pub fn mul(&self,other:Self)->UNorm8{
+        let p=u32(self.raw)*u32(other.raw);
+        let q=(p+127)/255;
+        UNorm8{raw:u8(q)}
+    }
+    pub fn checked_add(&self,other:Self)->Option<Self>{
+        if self.raw>255-other.raw{return None;}
+        Option::Some(UNorm8{raw:self.raw+other.raw})
+    }
+    pub fn checked_sub(&self,other:Self)->Option<Self>{
+        if self.raw<other.raw{return None;}
+        Option::Some(UNorm8{raw:self.raw-other.raw})
+    }
+    pub fn saturating_add(&self,other:Self)->UNorm8{
+        if self.raw>255-other.raw{return UNorm8{raw:255};}
+        UNorm8{raw:self.raw+other.raw}
+    }
+    pub fn saturating_sub(&self,other:Self)->UNorm8{
+        if self.raw<other.raw{return UNorm8{raw:0};}
+        UNorm8{raw:self.raw-other.raw}
+    }
+    pub fn __op_mul(a:Self,b:Self)->UNorm8{a.mul(b)}
+    pub fn __op_add(a:Self,b:Self)->Self req:[a.raw<=255-b.raw]{UNorm8{raw:a.raw+b.raw}}
+    pub fn __op_sub(a:Self,b:Self)->Self req:[a.raw>=b.raw]{UNorm8{raw:a.raw-b.raw}}
+
+    pub fn checked_div(&self,other:Self)->Option<Self>{
+        if other.raw==0||self.raw>other.raw{return None;}
+        let q=norm_div_round(u32(self.raw),u32(other.raw),255);
+        Option::Some(UNorm8{raw:u8(q)})
+    }
+    pub fn __op_div(a:Self,b:Self)->Self req:[b.raw!=0,a.raw<=b.raw]{
+        let q=norm_div_round(u32(a.raw),u32(b.raw),255);UNorm8{raw:u8(q)}
+    }
+
+}
+
+/// Unsigned [0,1] normalized 16-bit value.
+/// Round f32 input to nearest, ties to even; NaN/out of range is rejected.
+#[abi(C)]
+pub struct UNorm16 { raw:u16 }
+impl UNorm16 {
+    pub fn from_raw(raw:u16)->Self ens:[result.raw==raw] { UNorm16{raw} }
+    pub fn raw(&self)->u16 ens:[result==self.raw] {self.raw}
+    pub fn to_f32(&self)->f32 {
+        let input:Simd<u16;1>=Simd::from_array([self.raw]);
+        let output:Simd<f32;1>=Simd::cast(input);
+        Simd::extract(output,0)/65535.0
+    }
+    pub fn try_from_f32(value:f32)->Option<Self> {
+        if !value.is_finite() || value < 0.0 || value > 1.0 {return None;}
+        Option::Some(UNorm16::from_f32_clamped(value))
+    }
+    /// Explicit saturation; NaN maps to zero. Negative signed endpoint is canonical.
+    pub fn from_f32_clamped(value:f32)->Self {
+        if value.is_nan() {return UNorm16{raw:0};}
+        if value < 0.0 {return UNorm16{raw:0};}
+        if value > 1.0 {return UNorm16{raw:65535};}
+        let scaled=(widen(value)*65535.0).round_ties_even();
+        let input:Simd<f64;1>=Simd::from_array([scaled]);
+        let output:Simd<u16;1>=Simd::cast(input);
+        UNorm16{raw:Simd::extract(output,0)}
+    }
+    pub fn equal(&self,other:Self)->bool {self.raw==other.raw}
+    pub fn less(&self,other:Self)->bool {self.raw<other.raw}
+    pub fn less_equal(&self,other:Self)->bool {self.raw<=other.raw}
+    pub fn greater(&self,other:Self)->bool {self.raw>other.raw}
+    pub fn greater_equal(&self,other:Self)->bool {self.raw>=other.raw}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    /// Closed normalized product, rounded exactly using integer arithmetic.
+    pub fn mul(&self,other:Self)->UNorm16{
+        let p=u32(self.raw)*u32(other.raw);
+        let q=(p+32767)/65535;
+        UNorm16{raw:u16(q)}
+    }
+    pub fn checked_add(&self,other:Self)->Option<Self>{
+        if self.raw>65535-other.raw{return None;}
+        Option::Some(UNorm16{raw:self.raw+other.raw})
+    }
+    pub fn checked_sub(&self,other:Self)->Option<Self>{
+        if self.raw<other.raw{return None;}
+        Option::Some(UNorm16{raw:self.raw-other.raw})
+    }
+    pub fn saturating_add(&self,other:Self)->UNorm16{
+        if self.raw>65535-other.raw{return UNorm16{raw:65535};}
+        UNorm16{raw:self.raw+other.raw}
+    }
+    pub fn saturating_sub(&self,other:Self)->UNorm16{
+        if self.raw<other.raw{return UNorm16{raw:0};}
+        UNorm16{raw:self.raw-other.raw}
+    }
+    pub fn __op_mul(a:Self,b:Self)->UNorm16{a.mul(b)}
+    pub fn __op_add(a:Self,b:Self)->Self req:[a.raw<=65535-b.raw]{UNorm16{raw:a.raw+b.raw}}
+    pub fn __op_sub(a:Self,b:Self)->Self req:[a.raw>=b.raw]{UNorm16{raw:a.raw-b.raw}}
+
+    pub fn checked_div(&self,other:Self)->Option<Self>{
+        if other.raw==0||self.raw>other.raw{return None;}
+        let q=norm_div_round(u32(self.raw),u32(other.raw),65535);
+        Option::Some(UNorm16{raw:u16(q)})
+    }
+    pub fn __op_div(a:Self,b:Self)->Self req:[b.raw!=0,a.raw<=b.raw]{
+        let q=norm_div_round(u32(a.raw),u32(b.raw),65535);UNorm16{raw:u16(q)}
+    }
+
+}
+
+/// Signed [-1,1] normalized 8-bit value.
+/// Round f32 input to nearest, ties to even; NaN/out of range is rejected.
+#[abi(C)]
+pub struct SNorm8 { raw:i8 }
+impl SNorm8 {
+    pub fn from_raw(raw:i8)->Self ens:[result.raw==raw] { SNorm8{raw} }
+    pub fn raw(&self)->i8 ens:[result==self.raw] {self.raw}
+    pub fn to_f32(&self)->f32 {
+        if self.raw == -128 { return -1.0; }
+        let input:Simd<i8;1>=Simd::from_array([self.raw]);
+        let output:Simd<f32;1>=Simd::cast(input);
+        Simd::extract(output,0)/127.0
+    }
+    pub fn try_from_f32(value:f32)->Option<Self> {
+        if !value.is_finite() || value < -1.0 || value > 1.0 {return None;}
+        Option::Some(SNorm8::from_f32_clamped(value))
+    }
+    /// Explicit saturation; NaN maps to zero. Negative signed endpoint is canonical.
+    pub fn from_f32_clamped(value:f32)->Self {
+        if value.is_nan() {return SNorm8{raw:0};}
+        if value < -1.0 {return SNorm8{raw:-127};}
+        if value > 1.0 {return SNorm8{raw:127};}
+        let scaled=(widen(value)*127.0).round_ties_even();
+        let input:Simd<f64;1>=Simd::from_array([scaled]);
+        let output:Simd<i8;1>=Simd::cast(input);
+        SNorm8{raw:Simd::extract(output,0)}
+    }
+    pub fn canonical_raw(&self)->i8 ens:[result>=-127,result<=127]{if self.raw==-128{return -127;}self.raw}
+    pub fn equal(&self,other:Self)->bool {self.canonical_raw()==other.canonical_raw()}
+    pub fn less(&self,other:Self)->bool {self.canonical_raw()<other.canonical_raw()}
+    pub fn less_equal(&self,other:Self)->bool {self.canonical_raw()<=other.canonical_raw()}
+    pub fn greater(&self,other:Self)->bool {self.canonical_raw()>other.canonical_raw()}
+    pub fn greater_equal(&self,other:Self)->bool {self.canonical_raw()>=other.canonical_raw()}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    /// Closed normalized product, rounded exactly on integer magnitudes.
+    pub fn mul(&self,other:Self)->SNorm8{
+        let a=i32(self.canonical_raw());let b=i32(other.canonical_raw());
+        let p=a*b;let magnitude=if p<0{-p}else{p};
+        let q=(magnitude+63)/127;
+        let positive=i8(q);
+        let signed=if p<0{-positive}else{positive};SNorm8{raw:signed}
+    }
+    pub fn checked_add(&self,other:Self)->Option<Self>{
+        let sum=i32(self.canonical_raw())+i32(other.canonical_raw());
+        if sum<-127||sum>127{return None;}
+        Option::Some(SNorm8{raw:i8(sum)})
+    }
+    pub fn checked_sub(&self,other:Self)->Option<Self>{
+        let diff=i32(self.canonical_raw())-i32(other.canonical_raw());
+        if diff<-127||diff>127{return None;}
+        Option::Some(SNorm8{raw:i8(diff)})
+    }
+    pub fn saturating_add(&self,other:Self)->SNorm8{
+        let sum=i32(self.canonical_raw())+i32(other.canonical_raw());
+        if sum<-127{return SNorm8{raw:-127};}if sum>127{return SNorm8{raw:127};}
+        SNorm8{raw:i8(sum)}
+    }
+    pub fn saturating_sub(&self,other:Self)->SNorm8{
+        let diff=i32(self.canonical_raw())-i32(other.canonical_raw());
+        if diff<-127{return SNorm8{raw:-127};}if diff>127{return SNorm8{raw:127};}
+        SNorm8{raw:i8(diff)}
+    }
+    pub fn __op_mul(a:Self,b:Self)->SNorm8{a.mul(b)}
+    pub fn __op_add(a:Self,b:Self)->Self req:[(a.raw==-128&&b.raw>=0)||(b.raw==-128&&a.raw>=0)||(a.raw>=-127&&b.raw>=-127&&i32(a.raw)+i32(b.raw)>=-127&&i32(a.raw)+i32(b.raw)<=127)]{let input:Simd<i32;1>=Simd::from_array([i32(a.canonical_raw())+i32(b.canonical_raw())]);let output:Simd<i8;1>=Simd::cast(input);SNorm8{raw:Simd::extract(output,0)}}
+    pub fn __op_sub(a:Self,b:Self)->Self req:[(a.raw==-128&&b.raw<=0)||(b.raw==-128&&a.raw<=0)||(a.raw>=-127&&b.raw>=-127&&i32(a.raw)-i32(b.raw)>=-127&&i32(a.raw)-i32(b.raw)<=127)]{let input:Simd<i32;1>=Simd::from_array([i32(a.canonical_raw())-i32(b.canonical_raw())]);let output:Simd<i8;1>=Simd::cast(input);SNorm8{raw:Simd::extract(output,0)}}
+    pub fn __op_neg(a:Self)->SNorm8{let x=a.canonical_raw();SNorm8{raw:-x}}
+
+    pub fn checked_div(&self,other:Self)->Option<Self>{
+        let a=i32(self.canonical_raw());let b=i32(other.canonical_raw());
+        let ma=if a<0{-a}else{a};let mb=if b<0{-b}else{b};
+        if mb==0||ma>mb{return None;}
+        let q=norm_div_round(u32(ma),u32(mb),127);
+        let mag=i8(q);let signed=if (a<0)!=(b<0){-mag}else{mag};
+        Option::Some(SNorm8{raw:signed})
+    }
+    pub fn __op_div(a:Self,b:Self)->Self req:[b.raw!=0,
+        b.raw==-128||(a.raw==-128&&(b.raw==127||b.raw==-127))
+        ||(a.raw>=-127&&b.raw>=-127&&((b.raw>0&&i32(a.raw)>=-i32(b.raw)&&a.raw<=b.raw)||(b.raw<0&&a.raw>=b.raw&&i32(a.raw)<=-i32(b.raw))))]{
+        let ar=i32(a.canonical_raw());let br=i32(b.canonical_raw());
+        let ma=if ar<0{-ar}else{ar};let mb=if br<0{-br}else{br};
+        let q=norm_div_round(u32(ma),u32(mb),127);
+        let mag=i8(q);let signed=if (ar<0)!=(br<0){-mag}else{mag};
+        SNorm8{raw:signed}
+    }
+
+}
+
+/// Signed [-1,1] normalized 16-bit value.
+/// Round f32 input to nearest, ties to even; NaN/out of range is rejected.
+#[abi(C)]
+pub struct SNorm16 { raw:i16 }
+impl SNorm16 {
+    pub fn from_raw(raw:i16)->Self ens:[result.raw==raw] { SNorm16{raw} }
+    pub fn raw(&self)->i16 ens:[result==self.raw] {self.raw}
+    pub fn to_f32(&self)->f32 {
+        if self.raw == -32768 { return -1.0; }
+        let input:Simd<i16;1>=Simd::from_array([self.raw]);
+        let output:Simd<f32;1>=Simd::cast(input);
+        Simd::extract(output,0)/32767.0
+    }
+    pub fn try_from_f32(value:f32)->Option<Self> {
+        if !value.is_finite() || value < -1.0 || value > 1.0 {return None;}
+        Option::Some(SNorm16::from_f32_clamped(value))
+    }
+    /// Explicit saturation; NaN maps to zero. Negative signed endpoint is canonical.
+    pub fn from_f32_clamped(value:f32)->Self {
+        if value.is_nan() {return SNorm16{raw:0};}
+        if value < -1.0 {return SNorm16{raw:-32767};}
+        if value > 1.0 {return SNorm16{raw:32767};}
+        let scaled=(widen(value)*32767.0).round_ties_even();
+        let input:Simd<f64;1>=Simd::from_array([scaled]);
+        let output:Simd<i16;1>=Simd::cast(input);
+        SNorm16{raw:Simd::extract(output,0)}
+    }
+    pub fn canonical_raw(&self)->i16 ens:[result>=-32767,result<=32767]{if self.raw==-32768{return -32767;}self.raw}
+    pub fn equal(&self,other:Self)->bool {self.canonical_raw()==other.canonical_raw()}
+    pub fn less(&self,other:Self)->bool {self.canonical_raw()<other.canonical_raw()}
+    pub fn less_equal(&self,other:Self)->bool {self.canonical_raw()<=other.canonical_raw()}
+    pub fn greater(&self,other:Self)->bool {self.canonical_raw()>other.canonical_raw()}
+    pub fn greater_equal(&self,other:Self)->bool {self.canonical_raw()>=other.canonical_raw()}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    /// Closed normalized product, rounded exactly on integer magnitudes.
+    pub fn mul(&self,other:Self)->SNorm16{
+        let a=i32(self.canonical_raw());let b=i32(other.canonical_raw());
+        let p=a*b;let magnitude=if p<0{-p}else{p};
+        let q=(magnitude+16383)/32767;
+        let positive=i16(q);
+        let signed=if p<0{-positive}else{positive};SNorm16{raw:signed}
+    }
+    pub fn checked_add(&self,other:Self)->Option<Self>{
+        let sum=i32(self.canonical_raw())+i32(other.canonical_raw());
+        if sum<-32767||sum>32767{return None;}
+        Option::Some(SNorm16{raw:i16(sum)})
+    }
+    pub fn checked_sub(&self,other:Self)->Option<Self>{
+        let diff=i32(self.canonical_raw())-i32(other.canonical_raw());
+        if diff<-32767||diff>32767{return None;}
+        Option::Some(SNorm16{raw:i16(diff)})
+    }
+    pub fn saturating_add(&self,other:Self)->SNorm16{
+        let sum=i32(self.canonical_raw())+i32(other.canonical_raw());
+        if sum<-32767{return SNorm16{raw:-32767};}if sum>32767{return SNorm16{raw:32767};}
+        SNorm16{raw:i16(sum)}
+    }
+    pub fn saturating_sub(&self,other:Self)->SNorm16{
+        let diff=i32(self.canonical_raw())-i32(other.canonical_raw());
+        if diff<-32767{return SNorm16{raw:-32767};}if diff>32767{return SNorm16{raw:32767};}
+        SNorm16{raw:i16(diff)}
+    }
+    pub fn __op_mul(a:Self,b:Self)->SNorm16{a.mul(b)}
+    pub fn __op_add(a:Self,b:Self)->Self req:[(a.raw==-32768&&b.raw>=0)||(b.raw==-32768&&a.raw>=0)||(a.raw>=-32767&&b.raw>=-32767&&i32(a.raw)+i32(b.raw)>=-32767&&i32(a.raw)+i32(b.raw)<=32767)]{let input:Simd<i32;1>=Simd::from_array([i32(a.canonical_raw())+i32(b.canonical_raw())]);let output:Simd<i16;1>=Simd::cast(input);SNorm16{raw:Simd::extract(output,0)}}
+    pub fn __op_sub(a:Self,b:Self)->Self req:[(a.raw==-32768&&b.raw<=0)||(b.raw==-32768&&a.raw<=0)||(a.raw>=-32767&&b.raw>=-32767&&i32(a.raw)-i32(b.raw)>=-32767&&i32(a.raw)-i32(b.raw)<=32767)]{let input:Simd<i32;1>=Simd::from_array([i32(a.canonical_raw())-i32(b.canonical_raw())]);let output:Simd<i16;1>=Simd::cast(input);SNorm16{raw:Simd::extract(output,0)}}
+    pub fn __op_neg(a:Self)->SNorm16{let x=a.canonical_raw();SNorm16{raw:-x}}
+
+    pub fn checked_div(&self,other:Self)->Option<Self>{
+        let a=i32(self.canonical_raw());let b=i32(other.canonical_raw());
+        let ma=if a<0{-a}else{a};let mb=if b<0{-b}else{b};
+        if mb==0||ma>mb{return None;}
+        let q=norm_div_round(u32(ma),u32(mb),32767);
+        let mag=i16(q);let signed=if (a<0)!=(b<0){-mag}else{mag};
+        Option::Some(SNorm16{raw:signed})
+    }
+    pub fn __op_div(a:Self,b:Self)->Self req:[b.raw!=0,
+        b.raw==-32768||(a.raw==-32768&&(b.raw==32767||b.raw==-32767))
+        ||(a.raw>=-32767&&b.raw>=-32767&&((b.raw>0&&i32(a.raw)>=-i32(b.raw)&&a.raw<=b.raw)||(b.raw<0&&a.raw>=b.raw&&i32(a.raw)<=-i32(b.raw))))]{
+        let ar=i32(a.canonical_raw());let br=i32(b.canonical_raw());
+        let ma=if ar<0{-ar}else{ar};let mb=if br<0{-br}else{br};
+        let q=norm_div_round(u32(ma),u32(mb),32767);
+        let mag=i16(q);let signed=if (ar<0)!=(br<0){-mag}else{mag};
+        SNorm16{raw:signed}
+    }
+
+}
+
+// Wide integer values use two ordinary u64 limbs. Word order is explicit;
+// C ABI is the explicit two-limb record, not a native C __int128 scalar.
+#[abi(C)]
+pub struct U128 { pub lo:u64, pub hi:u64 }
+
+fn product64(a:u64,b:u64)->U128 {
+    let mask:u64=4294967295;
+    let a0=a.bit_and(mask);let a1=a.shr(32);
+    let b0=b.bit_and(mask);let b1=b.shr(32);
+    let p00=a0*b0;let p01=a0*b1;let p10=a1*b0;let p11=a1*b1;
+    let mid=p00.shr(32)+p01.bit_and(mask)+p10.bit_and(mask);
+    U128{lo:p00.bit_and(mask).bit_or(mid.bit_and(mask).shl(32)),hi:p11.wrapping_add(p01.shr(32)).wrapping_add(p10.shr(32)).wrapping_add(mid.shr(32))}
+}
+fn shl_low(value:u64,count:usize)->u64 req:[count<64] {
+    value.wrapping_mul(u64(1).shl(count))
+}
+// Mathematical high word of a 64x64 product. Every term fits u64.
+// Spec functions are expanded into the contract; no runtime work is emitted.
+spec fn product_mid(a:u64,b:u64)->u64 =
+    ((a%4294967296)*(b%4294967296))/4294967296
+    + (((a%4294967296)*(b/4294967296))%4294967296)
+    + (((a/4294967296)*(b%4294967296))%4294967296);
+spec fn product_high(a:u64,b:u64)->u64 =
+    (a/4294967296)*(b/4294967296)
+    + ((a%4294967296)*(b/4294967296))/4294967296
+    + ((a/4294967296)*(b%4294967296))/4294967296
+    + product_mid(a,b)/4294967296;
+contract wide_unsigned_mul_fits(a:U128,b:U128){
+    (a.hi==0&&b.hi==0)
+    || (a.hi==0&&a.lo<=1)||(b.hi==0&&b.lo<=1)
+    || (a.hi==0&&a.lo!=0&&b.hi<=(18446744073709551615-product_high(a.lo,b.lo))/a.lo)
+    || (b.hi==0&&b.lo!=0&&a.hi<=(18446744073709551615-product_high(a.lo,b.lo))/b.lo)
+}
+impl U128 {
+    pub fn from_words(hi:u64,lo:u64)->Self { U128{hi,lo} }
+    pub fn from_u64(value:u64)->Self { U128{hi:0,lo:value} }
+    pub fn zero()->Self { U128{hi:0,lo:0} }
+    pub fn max_value()->Self {U128{hi:18446744073709551615,lo:18446744073709551615}}
+    pub fn is_zero(&self)->bool { self.hi==0 && self.lo==0 }
+    pub fn equal(&self,other:U128)->bool { self.hi==other.hi && self.lo==other.lo }
+    pub fn less(&self,other:U128)->bool {self.hi<other.hi || (self.hi==other.hi && self.lo<other.lo)}
+    pub fn wrapping_add(&self,other:U128)->Self {
+        let lo=self.lo.wrapping_add(other.lo);
+        let high=self.hi.wrapping_add(other.hi);
+        let hi=if lo<self.lo {high.wrapping_add(1)} else {high};
+        U128{hi,lo}
+    }
+    pub fn checked_add(&self,other:U128)->Option<Self> {
+        let out=self.wrapping_add(other);
+        if out.less(*self){return None;}
+        Option::Some(out)
+    }
+    pub fn wrapping_sub(&self,other:U128)->Self {
+        let lo=self.lo.wrapping_sub(other.lo);
+        let high=self.hi.wrapping_sub(other.hi);
+        let hi=if self.lo<other.lo {high.wrapping_sub(1)} else {high};
+        U128{hi,lo}
+    }
+    pub fn checked_sub(&self,other:U128)->Option<Self>{
+        if self.less(other){return None;}
+        Option::Some(self.wrapping_sub(other))
+    }
+    pub fn wrapping_mul(&self,other:U128)->Self {
+        let base=product64(self.lo,other.lo);
+        U128{lo:base.lo,hi:base.hi.wrapping_add(self.hi.wrapping_mul(other.lo)).wrapping_add(other.hi.wrapping_mul(self.lo))}
+    }
+    pub fn checked_mul(&self,other:U128)->Option<Self> {
+        if self.hi!=0 && other.hi!=0{return None;}
+        let base=product64(self.lo,other.lo);
+        let left=product64(self.hi,other.lo);
+        let right=product64(other.hi,self.lo);
+        if left.hi!=0 || right.hi!=0{return None;}
+        let hi1=base.hi.wrapping_add(left.lo);
+        if hi1<base.hi{return None;}
+        let hi=hi1.wrapping_add(right.lo);
+        if hi<hi1{return None;}
+        Option::Some(U128{lo:base.lo,hi})
+    }
+    pub fn bit_and(&self,other:U128)->Self{U128{lo:self.lo.bit_and(other.lo),hi:self.hi.bit_and(other.hi)}}
+    pub fn bit_or(&self,other:U128)->Self{U128{lo:self.lo.bit_or(other.lo),hi:self.hi.bit_or(other.hi)}}
+    pub fn bit_xor(&self,other:U128)->Self{U128{lo:self.lo.bit_xor(other.lo),hi:self.hi.bit_xor(other.hi)}}
+    pub fn shl(&self,count:usize)->Self {
+        if count>=128{return U128::zero();}
+        if count==0{return *self;}
+        if count>=64{return U128{lo:0,hi:shl_low(self.lo,count-64)};}
+        U128{lo:shl_low(self.lo,count),hi:shl_low(self.hi,count).bit_or(self.lo.shr(64-count))}
+    }
+    pub fn shr(&self,count:usize)->Self {
+        if count>=128{return U128::zero();}
+        if count==0{return *self;}
+        if count>=64{return U128{hi:0,lo:self.hi.shr(count-64)};}
+        U128{hi:self.hi.shr(count),lo:self.lo.shr(count).bit_or(shl_low(self.hi,64-count))}
+    }
+    pub fn less_equal(&self,other:Self)->bool {self.less(other)||self.equal(other)}
+    pub fn greater(&self,other:Self)->bool {other.less(*self)}
+    pub fn greater_equal(&self,other:Self)->bool {other.less_equal(*self)}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    // Checked source arithmetic is admitted only when the verifier establishes
+    // the carry/borrow contract. Explicit wrapping operations remain separate.
+    pub fn __op_add(a:Self,b:Self)->Self
+        req:[a.hi<=18446744073709551615-b.hi,
+             a.lo<=18446744073709551615-b.lo || a.hi<18446744073709551615-b.hi]
+    {a.wrapping_add(b)}
+    pub fn __op_sub(a:Self,b:Self)->Self
+        req:[a.hi>b.hi || (a.hi==b.hi && a.lo>=b.lo)]
+    {a.wrapping_sub(b)}
+    // Exact mathematical carry and cross-product proof; no runtime check.
+    pub fn __op_mul(a:Self,b:Self)->Self
+        req:[wide_unsigned_mul_fits(a,b)]
+    {a.wrapping_mul(b)}
+
+}
+
+/// Signed two's complement, using the same bit layout as U128.
+#[abi(C)]
+pub struct I128 { pub bits:U128 }
+// Signed multiplication is checked on the exact magnitude, not on two's
+// complement words. Ghost bindings share repeated values within the proof.
+contract wide_signed_mul_fits(a:I128,b:I128){
+    {
+        let sa:u64=a.bits.hi/9223372036854775808;
+        let sb:u64=b.bits.hi/9223372036854775808;
+        let za:u64=(18446744073709551615-a.bits.lo)/18446744073709551615;
+        let zb:u64=(18446744073709551615-b.bits.lo)/18446744073709551615;
+        let ma:u64=u64(0).wrapping_sub(sa);let ah:u64=a.bits.hi.bit_xor(ma).wrapping_add(sa*za);
+        let mb:u64=u64(0).wrapping_sub(sb);let bh:u64=b.bits.hi.bit_xor(mb).wrapping_add(sb*zb);
+        let al:u64=a.bits.lo.bit_xor(ma).wrapping_add(sa);
+        let bl:u64=b.bits.lo.bit_xor(mb).wrapping_add(sb);
+        let a0:u64=al%4294967296;let a1:u64=al/4294967296;let b0:u64=bl%4294967296;let b1:u64=bl/4294967296;
+        let p00:u64=a0*b0;let p01:u64=a0*b1;let p10:u64=a1*b0;let p11:u64=a1*b1;
+        let mid:u64=p00/4294967296+p01%4294967296+p10%4294967296;
+        let high:u64=p11.wrapping_add(p01/4294967296).wrapping_add(p10/4294967296).wrapping_add(mid/4294967296);
+        let low:u64=al.wrapping_mul(bl);
+        let limit:u64=9223372036854775807+((sa+sb)%2)*((18446744073709551615-low)/18446744073709551615);
+        high<=limit&&(
+            (ah==0&&bh==0)
+            ||(ah==0&&al==0)||(bh==0&&bl==0)
+            ||(ah==0&&al!=0&&bh<=(limit-high)/al)
+            ||(bh==0&&bl!=0&&ah<=(limit-high)/bl))
+    }
+}
+impl I128 {
+    pub fn from_bits(bits:U128)->Self {I128{bits}}
+    pub fn from_i64(value:i64)->Self {
+        let input:Simd<i64;1>=Simd::from_array([value]);
+        let output:Simd<u64;1>=Simd::cast(input);
+        let lo=Simd::extract(output,0);
+        let hi:u64=if value<0 {18446744073709551615}else{0};
+        I128{bits:U128{hi,lo}}
+    }
+    pub fn is_negative(&self)->bool {self.bits.hi.shr(63)!=0}
+    pub fn equal(&self,other:I128)->bool {self.bits.equal(other.bits)}
+    pub fn less(&self,other:I128)->bool {
+        if self.is_negative()!=other.is_negative(){return self.is_negative();}
+        self.bits.less(other.bits)
+    }
+    pub fn wrapping_add(&self,other:I128)->Self{I128{bits:self.bits.wrapping_add(other.bits)}}
+    pub fn wrapping_sub(&self,other:I128)->Self{I128{bits:self.bits.wrapping_sub(other.bits)}}
+    pub fn wrapping_mul(&self,other:I128)->Self{I128{bits:self.bits.wrapping_mul(other.bits)}}
+    pub fn wrapping_neg(&self)->Self{let zero=U128::zero();I128{bits:zero.wrapping_sub(self.bits)}}
+    pub fn checked_add(&self,other:I128)->Option<Self>{
+        let out=self.wrapping_add(other);
+        if self.is_negative()==other.is_negative() && out.is_negative()!=self.is_negative(){return None;}
+        Option::Some(out)
+    }
+    pub fn checked_sub(&self,other:I128)->Option<Self>{
+        let out=self.wrapping_sub(other);
+        if self.is_negative()!=other.is_negative() && out.is_negative()!=self.is_negative(){return None;}
+        Option::Some(out)
+    }
+    pub fn unsigned_abs(&self)->U128 {
+        if self.is_negative(){let neg=self.wrapping_neg();return neg.bits;}
+        self.bits
+    }
+    pub fn checked_mul(&self,other:I128)->Option<Self>{
+        let left=self.unsigned_abs();let right=other.unsigned_abs();
+        let product=left.checked_mul(right);if product==None{return None;}
+        let p=product.inner();
+        let negative=self.is_negative()!=other.is_negative();
+        let limit=if negative{U128{hi:9223372036854775808,lo:0}}else{U128{hi:9223372036854775807,lo:18446744073709551615}};
+        if limit.less(p){return None;}
+        if negative{let zero=U128::zero();return Option::Some(I128{bits:zero.wrapping_sub(p)});}
+        Option::Some(I128{bits:p})
+    }
+    pub fn less_equal(&self,other:Self)->bool {self.less(other)||self.equal(other)}
+    pub fn greater(&self,other:Self)->bool {other.less(*self)}
+    pub fn greater_equal(&self,other:Self)->bool {other.less_equal(*self)}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    pub fn __op_add(a:Self,b:Self)->Self req:[
+        (a.bits.hi<9223372036854775808 && b.bits.hi>=9223372036854775808)
+        || (a.bits.hi>=9223372036854775808 && b.bits.hi<9223372036854775808)
+        || (a.bits.hi<9223372036854775808 && b.bits.hi<9223372036854775808
+            && a.bits.hi<=9223372036854775807-b.bits.hi
+            && (a.bits.lo<=18446744073709551615-b.bits.lo || a.bits.hi<9223372036854775807-b.bits.hi))
+        || (a.bits.hi>=9223372036854775808 && b.bits.hi>=9223372036854775808
+            && (a.bits.hi-9223372036854775808>=18446744073709551615-b.bits.hi+1
+                || (a.bits.hi-9223372036854775808>=18446744073709551615-b.bits.hi
+                    && a.bits.lo>18446744073709551615-b.bits.lo)))
+    ]{a.wrapping_add(b)}
+    pub fn __op_sub(a:Self,b:Self)->Self req:[
+        (a.bits.hi<9223372036854775808 && b.bits.hi<9223372036854775808)
+        || (a.bits.hi>=9223372036854775808 && b.bits.hi>=9223372036854775808)
+        || (a.bits.hi<9223372036854775808 && b.bits.hi>=9223372036854775808
+            && a.bits.hi<=9223372036854775807-(18446744073709551615-b.bits.hi)
+            && (a.bits.lo<b.bits.lo || a.bits.hi<9223372036854775807-(18446744073709551615-b.bits.hi)))
+        || (a.bits.hi>=9223372036854775808 && b.bits.hi<9223372036854775808
+            && a.bits.hi-9223372036854775808>=b.bits.hi
+            && (a.bits.lo>=b.bits.lo || a.bits.hi-9223372036854775808>b.bits.hi))
+    ]{a.wrapping_sub(b)}
+    pub fn __op_neg(a:Self)->Self req:[a.bits.hi!=9223372036854775808||a.bits.lo!=0]{a.wrapping_neg()}
+    pub fn __op_mul(a:Self,b:Self)->Self req:[
+        ((a.bits.hi==0&&a.bits.lo<=9223372036854775807)||(a.bits.hi==18446744073709551615&&a.bits.lo>=9223372036854775808))
+        && ((b.bits.hi==0&&b.bits.lo<=9223372036854775807)||(b.bits.hi==18446744073709551615&&b.bits.lo>=9223372036854775808))
+        || (a.bits.hi==0 && a.bits.lo<=1) || (b.bits.hi==0 && b.bits.lo<=1) || wide_signed_mul_fits(a,b)
+    ]{a.wrapping_mul(b)}
+}
+
+/// Quotient and remainder, without allocation. Division processes fixed
+/// sixteen-bit chunks of the binary long-division recurrence.
+pub struct U128Div { pub quotient:U128, pub remainder:U128 }
+pub struct I128Div { pub quotient:I128, pub remainder:I128 }
+
+fn div_step(state:U128Div,divisor:U128,bit:u64)->U128Div req:[bit<=1] {
+    let carry=state.remainder.hi.shr(63)!=0;
+    let mut shifted=state.remainder.shl(1);
+    shifted.lo=shifted.lo.bit_or(bit);
+    let mut quotient=state.quotient.shl(1);
+    if carry||!shifted.less(divisor){
+        quotient.lo=quotient.lo.bit_or(1);
+        return U128Div{quotient,remainder:shifted.wrapping_sub(divisor)};
+    }
+    U128Div{quotient,remainder:shifted}
+}
+fn div_chunk(numerator:U128,divisor:U128,initial:U128Div,base:usize)->U128Div req:[base<=112] {
+    let mut state=initial;
+    for i in 0..16 {
+        let bits=numerator.shr(127-(base+i));
+        state=div_step(state,divisor,bits.lo.bit_and(1));
+    }
+    state
+}
+// Internal total bit recurrence. Public entry points prove/check the
+// mathematical domain before using it; no runtime failure or unchecked load.
+// Nonzero power-of-two detection and scalar CTZ use the native integer
+// bit operations. For other divisors the complete long division remains.
+fn power_shift(value:U128)->Option<usize>{
+    if value.hi==0{
+        if value.lo==0{return None;}
+        if value.lo.bit_and(value.lo-1)!=0{return None;}
+        let bits:Simd<u64;1>=Simd::from_array([value.lo]);
+        let zeros=Simd::trailing_zeros(bits);
+        let shift=usize(Simd::extract(zeros,0));
+        return Option::Some(shift);
+    }
+    if value.lo!=0{return None;}
+    if value.hi.bit_and(value.hi-1)!=0{return None;}
+    let bits:Simd<u64;1>=Simd::from_array([value.hi]);
+    let zeros=Simd::trailing_zeros(bits);
+    let shift=usize(Simd::extract(zeros,0));
+    if shift>=64{return None;}
+    Option::Some(64+shift)
+}
+fn divide_words(numerator:U128,divisor:U128)->U128Div {
+    if numerator.hi==0&&divisor.hi==0&&divisor.lo!=0{
+        let quotient=numerator.lo/divisor.lo;
+        let remainder=numerator.lo%divisor.lo;
+        return U128Div{quotient:U128{hi:0,lo:quotient},remainder:U128{hi:0,lo:remainder}};
+    }
+    if divisor.hi==0&&divisor.lo==1{
+        return U128Div{quotient:numerator,remainder:U128::zero()};
+    }
+    if numerator.less(divisor){
+        return U128Div{quotient:U128::zero(),remainder:numerator};
+    }
+    let shift=power_shift(divisor);
+    if shift!=None{
+        let mask=divisor.wrapping_sub(U128::from_u64(1));
+        return U128Div{quotient:numerator.shr(shift.inner()),remainder:numerator.bit_and(mask)};
+    }
+    let mut state=U128Div{quotient:U128::zero(),remainder:U128::zero()};
+    for block in 0..8 {state=div_chunk(numerator,divisor,state,block*16);}
+    state
+}
+fn divide_signed_words(a:I128,b:I128)->I128Div{
+    let left=a.unsigned_abs();let right=b.unsigned_abs();
+    let out=divide_words(left,right);
+    let zero=U128::zero();
+    let negative=a.is_negative()!=b.is_negative();
+    let quotient=if negative{zero.wrapping_sub(out.quotient)}else{out.quotient};
+    let remainder=if a.is_negative(){zero.wrapping_sub(out.remainder)}else{out.remainder};
+    I128Div{quotient:I128{bits:quotient},remainder:I128{bits:remainder}}
+}
+impl U128 {
+    pub fn div_rem(&self,divisor:U128)->Option<U128Div>{
+        if divisor.is_zero(){return None;}
+        Option::Some(divide_words(*self,divisor))
+    }
+    pub fn __op_div(a:Self,b:Self)->Self req:[b.hi!=0||b.lo!=0]{let result=divide_words(a,b);result.quotient}
+    pub fn __op_rem(a:Self,b:Self)->Self req:[b.hi!=0||b.lo!=0]{let result=divide_words(a,b);result.remainder}
+}
+impl I128 {
+    pub fn checked_div_rem(&self,divisor:I128)->Option<I128Div>{
+        if divisor.bits.is_zero(){return None;}
+        if self.bits.hi==9223372036854775808&&self.bits.lo==0&&divisor.bits.hi==18446744073709551615&&divisor.bits.lo==18446744073709551615{return None;}
+        Option::Some(divide_signed_words(*self,divisor))
+    }
+    pub fn __op_div(a:Self,b:Self)->Self req:[b.bits.hi!=0||b.bits.lo!=0,
+        a.bits.hi!=9223372036854775808||a.bits.lo!=0||b.bits.hi!=18446744073709551615||b.bits.lo!=18446744073709551615]
+    {let result=divide_signed_words(a,b);result.quotient}
+    pub fn __op_rem(a:Self,b:Self)->Self req:[b.bits.hi!=0||b.bits.lo!=0,
+        a.bits.hi!=9223372036854775808||a.bits.lo!=0||b.bits.hi!=18446744073709551615||b.bits.lo!=18446744073709551615]
+    {let result=divide_signed_words(a,b);result.remainder}
+}
+
+// IEEE reduced-precision encodings. Conversion runs on integer bit patterns
+// so subnormals, signed zero and ties are independent of host rounding mode.
+fn bits64(value:f64)->u64 {
+    let input:Simd<f64;1>=Simd::from_array([value]);
+    let output:Simd<u64;1>=Simd::to_bits(input);
+    Simd::extract(output,0)
+}
+fn float64(raw:u64)->f64 {
+    let input:Simd<u64;1>=Simd::from_array([raw]);
+    let output:Simd<f64;1>=Simd::from_bits(input);
+    Simd::extract(output,0)
+}
+fn narrow_float(value:f64)->f32 {
+    let input:Simd<f64;1>=Simd::from_array([value]);
+    let output:Simd<f32;1>=Simd::cast(input);
+    Simd::extract(output,0)
+}
+fn round_shift_even(value:u64,shift:usize)->u64 {
+    if shift==0{return value;}
+    if shift>=64{return 0;}
+    let quotient=value.shr(shift);
+    let mask=u64(1).shl(shift)-1;
+    let residue=value.bit_and(mask);
+    let half=u64(1).shl(shift-1);
+    if residue>half || (residue==half && quotient.bit_and(1)!=0) {
+        return quotient.wrapping_add(1);
+    }
+    quotient
+}
+fn small_encode(value:f64,eb:usize,fb:usize,bias:i32,finite_only:bool)->u64
+    req:[4<=eb,eb<=8,2<=fb,fb<=10,1<=bias,bias<=127]
+{
+    let raw=bits64(value);
+    let sign=raw.shr(63).shl(eb+fb);
+    let exp_max=u64(1).shl(eb)-1;
+    let unit=u64(1).shl(fb);
+    let frac_mask=unit-1;
+    let exp=raw.shr(52).bit_and(2047);
+    let frac=raw.bit_and(4503599627370495);
+    let inf=exp_max.shl(fb);
+    let maximum=if finite_only {inf.bit_or(frac_mask-1)}else{inf};
+    let nan=if finite_only {inf.bit_or(frac_mask)}else{inf.bit_or(unit.shr(1))};
+    if exp==2047 {
+        let special=if frac!=0{nan}else{maximum};return sign.bit_or(special);
+    }
+    // All binary64 subnormals are below the narrowest supported format.
+    if exp==0{return sign;}
+    let mut target=i32(exp)-1023+bias;
+    let sig=frac.bit_or(4503599627370496);
+    if target<=0 {
+        let shift=52-fb+usize(1-target);
+        let rounded=round_shift_even(sig,shift);
+        return sign.bit_or(rounded);
+    }
+    let mut rounded=round_shift_even(sig,52-fb);
+    if rounded>=unit*2 {rounded=rounded.shr(1);target+=1;}
+    if target>i32(exp_max){return sign.bit_or(maximum);}
+    let result=u64(target).shl(fb).bit_or(rounded.bit_and(frac_mask));
+    if result>maximum{return sign.bit_or(maximum);}
+    sign.bit_or(result)
+}
+fn small_decode(raw:u64,eb:usize,fb:usize,bias:i32,finite_only:bool)->f64
+    req:[4<=eb,eb<=8,2<=fb,fb<=10,1<=bias,bias<=127]
+{
+    let sign=raw.shr(eb+fb).bit_and(1).shl(63);
+    let unit=u64(1).shl(fb);
+    let exp_max=u64(1).shl(eb)-1;
+    let exp=raw.shr(fb).bit_and(exp_max);
+    let mut frac=raw.bit_and(unit-1);
+    if exp==exp_max {
+        if finite_only {
+            if frac==unit-1{return float64(sign.bit_or(9221120237041090560));}
+        }else{
+            if frac==0{return float64(sign.bit_or(9218868437227405312));}
+            return float64(sign.bit_or(9221120237041090560));
+        }
+    }
+    let mut exponent:i32=0;
+    if exp==0 {
+        if frac==0{return float64(sign);}
+        exponent=1-bias;
+        // A nonzero fraction has at most ten bits to normalize.
+        for i in 0..10{
+            if frac<unit {frac=frac.shl(1);exponent-=1;}
+        }
+    }else{
+        exponent=i32(exp)-bias;
+    }
+    let biased=exponent+1023;
+    if biased<1||biased>2046{return float64(9221120237041090560);}
+    let body=u64(biased).shl(52).bit_or(frac.bit_and(unit-1).shl(52-fb));
+    float64(sign.bit_or(body))
+}
+
+/// F16 fixed-size floating representation. Arithmetic rounds through
+/// a wider f64 value and re-quantizes to the target format.
+#[abi(C)]
+pub struct F16 {raw:u16}
+impl F16 {
+    pub fn from_bits(raw:u16)->Self ens:[result.raw==raw] {F16{raw}}
+    pub fn to_bits(&self)->u16 ens:[result==self.raw] {self.raw}
+    pub fn from_f64(value:f64)->Self {F16{raw:u16(small_encode(value,5,10,15,false).bit_and(65535))}}
+    pub fn from_f32(value:f32)->Self {F16::from_f64(widen(value))}
+    pub fn to_f64(&self)->f64 {small_decode(u64(self.raw),5,10,15,false)}
+    pub fn to_f32(&self)->f32 {narrow_float(self.to_f64())}
+    pub fn neg(&self)->Self {F16{raw:self.raw.bit_xor(32768)}}
+    pub fn is_nan(&self)->bool {self.to_f64().is_nan()}
+    pub fn is_finite(&self)->bool {self.to_f64().is_finite()}
+    pub fn add(&self,other:F16)->Self {F16::from_f64(self.to_f64()+other.to_f64())}
+    pub fn sub(&self,other:F16)->Self {F16::from_f64(self.to_f64()-other.to_f64())}
+    pub fn mul(&self,other:F16)->Self {F16::from_f64(self.to_f64()*other.to_f64())}
+    pub fn div(&self,other:F16)->Self {F16::from_f64(self.to_f64()/other.to_f64())}
+    pub fn equal(&self,other:Self)->bool {self.to_f64()==other.to_f64()}
+    pub fn less(&self,other:Self)->bool {self.to_f64()<other.to_f64()}
+    pub fn less_equal(&self,other:Self)->bool {self.to_f64()<=other.to_f64()}
+    pub fn greater(&self,other:Self)->bool {self.to_f64()>other.to_f64()}
+    pub fn greater_equal(&self,other:Self)->bool {self.to_f64()>=other.to_f64()}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    pub fn __op_add(a:Self,b:Self)->Self{a.add(b)}
+    pub fn __op_sub(a:Self,b:Self)->Self{a.sub(b)}
+    pub fn __op_mul(a:Self,b:Self)->Self{a.mul(b)}
+    pub fn __op_div(a:Self,b:Self)->Self{a.div(b)}
+    pub fn __op_neg(a:Self)->Self{a.neg()}
+}
+
+/// BF16 fixed-size floating representation. Arithmetic rounds through
+/// a wider f64 value and re-quantizes to the target format.
+#[abi(C)]
+pub struct BF16 {raw:u16}
+impl BF16 {
+    pub fn from_bits(raw:u16)->Self ens:[result.raw==raw] {BF16{raw}}
+    pub fn to_bits(&self)->u16 ens:[result==self.raw] {self.raw}
+    pub fn from_f64(value:f64)->Self {BF16{raw:u16(small_encode(value,8,7,127,false).bit_and(65535))}}
+    pub fn from_f32(value:f32)->Self {BF16::from_f64(widen(value))}
+    pub fn to_f64(&self)->f64 {small_decode(u64(self.raw),8,7,127,false)}
+    pub fn to_f32(&self)->f32 {narrow_float(self.to_f64())}
+    pub fn neg(&self)->Self {BF16{raw:self.raw.bit_xor(32768)}}
+    pub fn is_nan(&self)->bool {self.to_f64().is_nan()}
+    pub fn is_finite(&self)->bool {self.to_f64().is_finite()}
+    pub fn add(&self,other:BF16)->Self {BF16::from_f64(self.to_f64()+other.to_f64())}
+    pub fn sub(&self,other:BF16)->Self {BF16::from_f64(self.to_f64()-other.to_f64())}
+    pub fn mul(&self,other:BF16)->Self {BF16::from_f64(self.to_f64()*other.to_f64())}
+    pub fn div(&self,other:BF16)->Self {BF16::from_f64(self.to_f64()/other.to_f64())}
+    pub fn equal(&self,other:Self)->bool {self.to_f64()==other.to_f64()}
+    pub fn less(&self,other:Self)->bool {self.to_f64()<other.to_f64()}
+    pub fn less_equal(&self,other:Self)->bool {self.to_f64()<=other.to_f64()}
+    pub fn greater(&self,other:Self)->bool {self.to_f64()>other.to_f64()}
+    pub fn greater_equal(&self,other:Self)->bool {self.to_f64()>=other.to_f64()}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    pub fn __op_add(a:Self,b:Self)->Self{a.add(b)}
+    pub fn __op_sub(a:Self,b:Self)->Self{a.sub(b)}
+    pub fn __op_mul(a:Self,b:Self)->Self{a.mul(b)}
+    pub fn __op_div(a:Self,b:Self)->Self{a.div(b)}
+    pub fn __op_neg(a:Self)->Self{a.neg()}
+}
+
+/// F8E5M2 fixed-size floating representation. Arithmetic rounds through
+/// a wider f64 value and re-quantizes to the target format.
+#[abi(C)]
+pub struct F8E5M2 {raw:u8}
+impl F8E5M2 {
+    pub fn from_bits(raw:u8)->Self ens:[result.raw==raw] {F8E5M2{raw}}
+    pub fn to_bits(&self)->u8 ens:[result==self.raw] {self.raw}
+    pub fn from_f64(value:f64)->Self {F8E5M2{raw:u8(small_encode(value,5,2,15,false).bit_and(255))}}
+    pub fn from_f32(value:f32)->Self {F8E5M2::from_f64(widen(value))}
+    pub fn to_f64(&self)->f64 {small_decode(u64(self.raw),5,2,15,false)}
+    pub fn to_f32(&self)->f32 {narrow_float(self.to_f64())}
+    pub fn neg(&self)->Self {F8E5M2{raw:self.raw.bit_xor(128)}}
+    pub fn is_nan(&self)->bool {self.to_f64().is_nan()}
+    pub fn is_finite(&self)->bool {self.to_f64().is_finite()}
+    pub fn add(&self,other:F8E5M2)->Self {F8E5M2::from_f64(self.to_f64()+other.to_f64())}
+    pub fn sub(&self,other:F8E5M2)->Self {F8E5M2::from_f64(self.to_f64()-other.to_f64())}
+    pub fn mul(&self,other:F8E5M2)->Self {F8E5M2::from_f64(self.to_f64()*other.to_f64())}
+    pub fn div(&self,other:F8E5M2)->Self {F8E5M2::from_f64(self.to_f64()/other.to_f64())}
+    pub fn equal(&self,other:Self)->bool {self.to_f64()==other.to_f64()}
+    pub fn less(&self,other:Self)->bool {self.to_f64()<other.to_f64()}
+    pub fn less_equal(&self,other:Self)->bool {self.to_f64()<=other.to_f64()}
+    pub fn greater(&self,other:Self)->bool {self.to_f64()>other.to_f64()}
+    pub fn greater_equal(&self,other:Self)->bool {self.to_f64()>=other.to_f64()}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    pub fn __op_add(a:Self,b:Self)->Self{a.add(b)}
+    pub fn __op_sub(a:Self,b:Self)->Self{a.sub(b)}
+    pub fn __op_mul(a:Self,b:Self)->Self{a.mul(b)}
+    pub fn __op_div(a:Self,b:Self)->Self{a.div(b)}
+    pub fn __op_neg(a:Self)->Self{a.neg()}
+}
+
+/// F8E4M3FN fixed-size floating representation. Arithmetic rounds through
+/// a wider f64 value and re-quantizes to the target format.
+#[abi(C)]
+pub struct F8E4M3FN {raw:u8}
+impl F8E4M3FN {
+    pub fn from_bits(raw:u8)->Self ens:[result.raw==raw] {F8E4M3FN{raw}}
+    pub fn to_bits(&self)->u8 ens:[result==self.raw] {self.raw}
+    pub fn from_f64(value:f64)->Self {F8E4M3FN{raw:u8(small_encode(value,4,3,7,true).bit_and(255))}}
+    pub fn from_f32(value:f32)->Self {F8E4M3FN::from_f64(widen(value))}
+    pub fn to_f64(&self)->f64 {small_decode(u64(self.raw),4,3,7,true)}
+    pub fn to_f32(&self)->f32 {narrow_float(self.to_f64())}
+    pub fn neg(&self)->Self {F8E4M3FN{raw:self.raw.bit_xor(128)}}
+    pub fn is_nan(&self)->bool {self.to_f64().is_nan()}
+    pub fn is_finite(&self)->bool {self.to_f64().is_finite()}
+    pub fn add(&self,other:F8E4M3FN)->Self {F8E4M3FN::from_f64(self.to_f64()+other.to_f64())}
+    pub fn sub(&self,other:F8E4M3FN)->Self {F8E4M3FN::from_f64(self.to_f64()-other.to_f64())}
+    pub fn mul(&self,other:F8E4M3FN)->Self {F8E4M3FN::from_f64(self.to_f64()*other.to_f64())}
+    pub fn div(&self,other:F8E4M3FN)->Self {F8E4M3FN::from_f64(self.to_f64()/other.to_f64())}
+    pub fn equal(&self,other:Self)->bool {self.to_f64()==other.to_f64()}
+    pub fn less(&self,other:Self)->bool {self.to_f64()<other.to_f64()}
+    pub fn less_equal(&self,other:Self)->bool {self.to_f64()<=other.to_f64()}
+    pub fn greater(&self,other:Self)->bool {self.to_f64()>other.to_f64()}
+    pub fn greater_equal(&self,other:Self)->bool {self.to_f64()>=other.to_f64()}
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    pub fn __op_add(a:Self,b:Self)->Self{a.add(b)}
+    pub fn __op_sub(a:Self,b:Self)->Self{a.sub(b)}
+    pub fn __op_mul(a:Self,b:Self)->Self{a.mul(b)}
+    pub fn __op_div(a:Self,b:Self)->Self{a.div(b)}
+    pub fn __op_neg(a:Self)->Self{a.neg()}
+}

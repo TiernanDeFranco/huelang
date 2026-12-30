@@ -217,7 +217,7 @@ fn primitive_spelling_wins_over_a_conflicting_record_alias() {
         fn main() {
             let value: u64 = 7;
             let reading = protocol::lib::ReadAs::<i32>::u64::read(&value, 0);
-            [#assert: { reading == 1 }]
+            #[assert(reading == 1)]
         }
     "#,
     );
@@ -282,7 +282,7 @@ fn overlap_origins_follow_canonical_order_across_module_traversals() {
 }
 
 #[test]
-fn open_generic_implementation_headers_report_the_supported_boundary() {
+fn open_explicit_trait_argument_implementation_headers_report_the_supported_boundary() {
     let fixture = TemporaryFixture::new();
     fixture.write(
         ADAPTER_A.1,
@@ -297,7 +297,7 @@ fn open_generic_implementation_headers_report_the_supported_boundary() {
             .iter()
             .any(|error| {
                 error["message"].as_str().is_some_and(|message| {
-                    message.contains("Open generic impl headers are unsupported")
+                    message.contains("open impl needs a supported named trait without explicit type arguments")
                 })
             }),
         "{result:#}"
@@ -309,7 +309,7 @@ fn adding_removing_and_editing_implementations_rechecks_before_using_proofs() {
     let fixture = TemporaryFixture::new();
     let app = include_str!("fixtures/coherence/app/main.hue").replace(
         "FlagRead::<bool>::SameData::read(&record, 1);",
-        "let active = FlagRead::<bool>::SameData::read(&record, 1);\n    [#assert: { active }]",
+        "let active = FlagRead::<bool>::SameData::read(&record, 1);\n    #[assert(active)]",
     );
     fixture.write(APP, &app);
     let boolean = include_str!("fixtures/coherence/adapter_b/lib_bool.hue")

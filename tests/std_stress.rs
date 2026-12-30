@@ -222,8 +222,8 @@ fn native_std_stress_matrix() {
             "use std::collections::sparse::next_generation;",
             "use counter::next_generation;",
         )
-        .replace("    #assert[issued == last + 1];", "")
-        .replace("    #assert[issued > last];", "");
+        .replace("    #[assert(issued == last + 1)];", "")
+        .replace("    #[assert(issued > last)];", "");
     let (_, tail) = sparse
         .split_once("pub fn next_generation(last: u32) -> Option<u32>")
         .unwrap();
@@ -486,7 +486,7 @@ fn native_std_stress_matrix() {
     // Exercise the faulty implementation independently of the caller proof.
     let control = occupied
         .lines()
-        .filter(|line| !line.contains("#assert[") || line.contains("watch <"))
+        .filter(|line| !line.contains("#[assert(") || line.contains("watch <"))
         .collect::<Vec<_>>()
         .join("\n")
         .replace(
@@ -510,7 +510,7 @@ fn native_std_stress_matrix() {
     let corrupt = sparse_mutations::overwrite_full(ops);
     let control = insert
         .lines()
-        .filter(|line| !line.contains("#assert[") || line.contains("watch <"))
+        .filter(|line| !line.contains("#[assert(") || line.contains("watch <"))
         .collect::<Vec<_>>()
         .join("\n");
     check_controls(

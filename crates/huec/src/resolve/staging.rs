@@ -11,12 +11,12 @@ use crate::{
     syntax::{self, Block, Expr, ExprKind as E, Function, MacroDecl, StmtKind as S, TokenTree},
 };
 
-use super::{ExpansionRecord, Loader, MacroEntry, MacroKind, Project, Target};
+use super::{Binding, ExpansionRecord, FunctionEntry, Loader, MacroEntry, MacroKind, Project, Symbol, Target};
 
 mod attributes;
 mod pattern_store;
 pub(super) use attributes::{
-    expand_record_attributes, register_strict_simd, specialize_inline_strings,
+    expand_declaration_macros, expand_record_attributes, register_strict_simd, specialize_inline_strings,
 };
 
 const MAX_DEPTH: usize = 32;
@@ -67,6 +67,21 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         .syntax_cache
         .filter(|_| loader.cache.is_none())
         .and_then(|root| pattern_store::Snapshot::open(root, &loader.project, loader.sources));
+    let lend_interfaces = loader.project.functions.iter().enumerate().filter_map(|(id, entry)| {
+        if entry.function.foreign.is_none() { return None; }
+        let frame = entry.function.permissions.as_ref()?;
+        let callback_name = frame.entries.iter().find_map(|effect| {
+            let E::Call(callee, args, _) = &effect.kind else { return None; };
+            if !matches!(&callee.kind, E::Path(path) if path.as_slice() == ["Lend"]) { return None; }
+            let [callback, _environment] = args.as_slice() else { return None; };
+            let E::Path(path) = &callback.kind else { return None; };
+            let [name] = path.as_slice() else { return None; };
+            Some(name.as_str())
+        })?;
+        let index = entry.function.params.iter().position(|param| param.name == callback_name)?;
+        let syntax::TypeKind::Function { params, ret, .. } = &entry.function.params[index].ty.kind else { return None; };
+        Some((id, LendInterface { module: entry.module, callback: index, params: params.clone(), ret: (**ret).clone() }))
+    }).collect();
     let mut functions = std::mem::take(&mut loader.project.functions);
     let mut bound_functions = std::mem::take(&mut loader.project.bound_functions);
     let mut traits = std::mem::take(&mut loader.project.traits);
@@ -95,6 +110,10 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         parse_time: std::time::Duration::ZERO,
         record_types: None,
         capacity_uses: Vec::new(),
+        lend_interfaces,
+        generated_callbacks: Vec::new(),
+        capture_boundaries: Vec::new(),
+        allow_lend_thunk: true,
     };
     for (id, entry) in loader.project.macros.iter().enumerate() {
         match &entry.kind {
@@ -168,7 +187,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         }
     }
 
-    for (module, _, attribute) in &loader.attributes {
+    for (module, _, _, attribute) in &loader.attributes {
         expander.attribute(*module, attribute);
     }
     expander
@@ -188,6 +207,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         misses,
         parse_time,
         capacity_uses,
+        generated_callbacks,
         ..
     } = expander;
     loader.project.expansions = records;
@@ -195,10 +215,27 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
     loader.project.persistent_expansion_hits = disk_hits;
     loader.project.expansion_cache_misses = misses;
     loader.project.parse_time += parse_time;
+    for (module, function) in generated_callbacks {
+        let id = functions.len();
+        let span = function.header;
+        loader.project.modules[module].names.insert(function.name.clone(), Binding {
+            span, visibility: syntax::Visibility::Private, symbol: Symbol::Definition(Target::Function(id)),
+        });
+        functions.push(FunctionEntry { module, function, span, visibility: syntax::Visibility::Private,
+            trait_contract: None, trait_allocation: None, trait_ensures: None, bound_instance: None });
+    }
     loader.project.functions = functions;
     loader.project.bound_functions = bound_functions;
     loader.project.traits = traits;
     loader.capacity_uses.extend(capacity_uses);
+}
+
+#[derive(Clone)]
+struct LendInterface {
+    module: usize,
+    callback: usize,
+    params: Vec<syntax::Type>,
+    ret: syntax::Type,
 }
 
 struct Expander<'a> {
@@ -221,6 +258,10 @@ struct Expander<'a> {
     parse_time: std::time::Duration,
     record_types: Option<crate::reflection::RecordTypes>,
     capacity_uses: Vec<(usize, syntax::CapacityUse)>,
+    lend_interfaces: HashMap<usize, LendInterface>,
+    generated_callbacks: Vec<(usize, Function)>,
+    capture_boundaries: Vec<usize>,
+    allow_lend_thunk: bool,
 }
 
 impl Expander<'_> {
@@ -242,6 +283,9 @@ impl Expander<'_> {
                         | super::StandardItem::SyntaxStruct
                         | super::StandardItem::SyntaxIdent
                         | super::StandardItem::SyntaxDecl
+                        | super::StandardItem::SyntaxDeclList
+                        | super::StandardItem::SyntaxRecordBody
+                        | super::StandardItem::SyntaxFunction
                 )
             )
         };
@@ -318,6 +362,8 @@ impl Expander<'_> {
     }
 
     fn function(&mut self, function: &mut Function) {
+        let prior = self.allow_lend_thunk;
+        self.allow_lend_thunk = function.generics.is_empty() && function.copy_generics.is_empty() && function.value_params.is_empty() && function.trait_bound.is_none();
         self.scopes.push(
             function
                 .params
@@ -342,6 +388,7 @@ impl Expander<'_> {
         }
         self.block(Arc::make_mut(&mut function.body));
         self.scopes.pop();
+        self.allow_lend_thunk = prior;
     }
 
     fn block(&mut self, block: &mut Block) {
@@ -511,11 +558,28 @@ impl Expander<'_> {
                 self.expression(start);
                 self.expression(end);
             }
-            E::Call(callee, arguments, _) | E::Method(callee, _, arguments, _) => {
+            E::Call(callee, arguments, _) => {
                 self.expression(callee);
-                for argument in arguments {
-                    self.expression(argument);
+                let lender = if let E::Path(path) = &callee.kind {
+                    if matches!(path.as_slice(), [name] if self.scopes.iter().rev().any(|scope| scope.contains(name))) { None }
+                    else if let Ok((Target::Function(id), _)) = self.project.lookup(self.module, path) {
+                        self.lend_interfaces.get(&id).cloned()
+                    } else { None }
+                } else { None };
+                for (index, argument) in arguments.iter_mut().enumerate() {
+                    if let Some(interface) = lender.as_ref().filter(|interface| interface.callback == index) {
+                        self.capture_boundaries.push(self.scopes.len());
+                        self.expression(argument);
+                        self.capture_boundaries.pop();
+                        if matches!(argument.kind, E::ArrowClosure { .. }) {
+                            self.lend_thunk(argument, interface);
+                        }
+                    } else { self.expression(argument); }
                 }
+            }
+            E::Method(callee, _, arguments, _) => {
+                self.expression(callee);
+                for argument in arguments { self.expression(argument); }
             }
             E::Quantified {
                 binder,
@@ -546,6 +610,11 @@ impl Expander<'_> {
                     self.scopes.pop();
                 }
             }
+            E::ArrowClosure { params, body } => {
+                self.scopes.push(params.iter().map(|param| param.name.clone()).collect());
+                self.expression(body);
+                self.scopes.pop();
+            }
             E::ComptimeBlock(block) | E::Block(block) => self.block(block),
             E::If {
                 condition,
@@ -567,6 +636,24 @@ impl Expander<'_> {
                 );
                 expr.kind = E::Error;
             }
+            E::ValuePath { arguments, .. } | E::MixedValuePath { arguments, .. } => { for argument in arguments { self.expression(argument); } }
+            E::RepeatLocal(name, count) => {
+                if let Some(scope) = self.scopes.iter().rposition(|scope| scope.contains(name))
+                    && self.capture_boundaries.iter().any(|boundary| scope < *boundary)
+                {
+                    self.error("HUE-X013", "native arrow callback captures an enclosing local; use its explicit environment parameter for now", expr.span);
+                }
+                self.expression(count);
+            }
+            E::Path(path) if !self.capture_boundaries.is_empty() => {
+                if let [name] = path.as_slice() {
+                    if let Some(scope) = self.scopes.iter().rposition(|scope| scope.contains(name))
+                        && self.capture_boundaries.iter().any(|boundary| scope < *boundary)
+                    {
+                        self.error("HUE-X013", "native arrow callback captures an enclosing local; use its explicit environment parameter for now", expr.span);
+                    }
+                }
+            }
             E::Int(_)
             | E::Float { .. }
             | E::Char(_)
@@ -575,12 +662,60 @@ impl Expander<'_> {
             | E::None
             | E::Path(_)
             | E::TraitMethodPath(_)
-            | E::RepeatLocal(..)
             | E::Layout(..)
             | E::FieldsOf(..)
             | E::Unit
             | E::Error => {}
         }
+    }
+
+    fn lend_thunk(&mut self, argument: &mut Expr, interface: &LendInterface) {
+        let E::ArrowClosure { params, body } = &argument.kind else { return; };
+        let span = argument.span;
+        if !self.allow_lend_thunk {
+            self.error("HUE-X013", "native lending arrow generation currently requires a concrete enclosing function", span);
+            return;
+        }
+        if interface.module != self.module && !(matches!(&interface.ret.kind, syntax::TypeKind::Unit) || matches!(&interface.ret.kind, syntax::TypeKind::Named(path) if matches!(path.as_slice(), [name] if matches!(name.as_str(), "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" | "f32" | "f64"))))
+        {
+            self.error("HUE-X013", "native lending arrow result must be a concrete builtin scalar or unit across packages", span);
+            return;
+        }
+        if params.len() != 2 || interface.params.len() != 2 || self.generated_callbacks.len() >= 256 {
+            self.error("HUE-X013", "native lending arrows require two parameters and fit the bounded callback generation budget", span);
+            return;
+        }
+        let types = params.iter().zip(&interface.params).map(|(param, inferred)| {
+            if let Some(ty) = &param.ty { Some(ty.clone()) }
+            else if interface.module == self.module { Some(inferred.clone()) }
+            else { None }
+        }).collect::<Option<Vec<_>>>();
+        let Some(types) = types else {
+            self.error("HUE-X013", "an imported native lending interface currently requires explicit arrow parameter types in the caller", span);
+            return;
+        };
+        let arguments = params.iter().zip(types).map(|(p, ty)| syntax::Param {
+            name: p.name.clone(), mutable: false, ty, span: p.span
+        }).collect::<Vec<_>>();
+        let path = |name: &str| Expr { kind: E::Path(vec![name.to_owned()]), span };
+        let one = || Expr { kind: E::Int(1), span };
+        let requirement = Expr { kind: E::Call(Box::new(path("Disjoint")),
+            vec![path(&arguments[0].name), one(), path(&arguments[1].name), one()],
+            syntax::AllocationEffect::Free), span };
+        let block = match &body.kind {
+            E::Block(block) => block.clone(),
+            _ => Block { stmts: Vec::new(), tail: Some(body.clone()), span: body.span },
+        };
+        let name = format!("<lend-arrow:{}:{}:{}>", span.file, span.start, self.generated_callbacks.len());
+        let function = Function {
+            name: name.clone(), kind: syntax::FunctionKind::Runtime, allocation: syntax::AllocationEffect::Free,
+            header: span, generics: Vec::new(), copy_generics: Vec::new(), value_params: Vec::new(),
+            trait_bound: None, ffi: None, foreign: None, params: arguments, ret: Some(interface.ret.clone()),
+            requires: vec![requirement], ensures: Vec::new(), permissions: None, cost: None,
+            async_contract: None, runtime_requirement: None, body: Arc::new(block),
+        };
+        self.generated_callbacks.push((self.module, function));
+        argument.kind = E::Path(vec![name]);
     }
 
     fn invoke(&mut self, path: Vec<String>, args: Vec<TokenTree>, span: Span) -> Expr {
@@ -592,6 +727,11 @@ impl Expander<'_> {
             if root == "std" && module == "syntax" && matches!(query.as_str(), "field_count" | "field_is_i32"))
         {
             return self.reflect(&path[2], args, span);
+        }
+        if matches!(path.as_slice(), [root, module, query]
+            if root == "std" && module == "syntax" && query == "format_output")
+        {
+            return self.format_output(args, span);
         }
         if matches!(path.as_slice(), [root, module, query]
             if root == "std" && module == "syntax" && matches!(query.as_str(), "asset_len" | "asset_byte"))
@@ -728,6 +868,198 @@ impl Expander<'_> {
         expanded
     }
 
+    /// Stateless syntax builder for source-authored formatting macros. All
+    /// placeholders are resolved before generated syntax enters the normal
+    /// checker. Arguments are bound once, in written order, before any I/O.
+    fn format_output(&mut self, tokens: Vec<TokenTree>, span: Span) -> Expr {
+        let error = Expr { kind: E::Error, span };
+        if self.project.syntax_module.is_none() {
+            self.error("HUE-X017", "format_output requires std::syntax", span);
+            return error;
+        }
+        let Some(first) = tokens.first() else {
+            self.error("HUE-X017", "expected a newline flag and literal format string", span);
+            return error;
+        };
+        let (parsed, diagnostics) = syntax::parse_call_arguments_range(
+            span.file, &self.sources.files[span.file].text,
+            first.span().start, tokens.last().unwrap().span().end,
+        );
+        if !diagnostics.is_empty() {
+            self.diagnostics.extend(diagnostics);
+            return error;
+        }
+        let args = parsed.unwrap_or_default();
+        let [Expr { kind: E::Bool(newline), .. }, Expr { kind: E::Text(format), span: format_span }, values @ ..] = args.as_slice() else {
+            self.error("HUE-X017", "format_output requires a literal Boolean and a literal format string", span);
+            return error;
+        };
+        if values.len() > 32 || format.len() > 16384 {
+            self.error("HUE-X017", "format_output exceeds the bounded argument or literal limit", *format_span);
+            return error;
+        }
+        // Store the parsed typed presenter, never a runtime format string.
+        let mut pieces = Vec::<(String, Option<(usize, Option<(&str,usize,bool,bool)>)>)>::new();
+        let mut literal = String::new();
+        let mut chars = format.chars().peekable();
+        let mut next = 0;
+        let mut used = vec![false; values.len()];
+        let mut named = Vec::<String>::new();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '{' if chars.peek() == Some(&'{') => { chars.next(); literal.push('{'); }
+                '}' if chars.peek() == Some(&'}') => { chars.next(); literal.push('}'); }
+                '{' => {
+                    let mut field = String::new();
+                    while chars.peek().is_some_and(|c| *c != '}') {
+                        field.push(chars.next().unwrap());
+                    }
+                    if chars.next() != Some('}') {
+                        self.error("HUE-X017", "unclosed format placeholder", *format_span);
+                        return error;
+                    }
+                    let spec = if let Some((name, suffix)) = field.split_once(':') {
+                        let mut spec = suffix;
+                        let parsed = if spec.is_empty() {
+                            None
+                        } else {
+                            let prefix = spec.starts_with('#');
+                            if prefix { spec = &spec[1..]; }
+                            let zero = spec.starts_with('0');
+                            if zero { spec = &spec[1..]; }
+                            let Some(kind) = spec.chars().last() else {
+                                self.error("HUE-X017","expected a radix format x, X, b or o",*format_span);
+                                return error;
+                            };
+                            let kind = match kind {
+                                'x' => "LowerHex", 'X' => "UpperHex", 'b' => "Binary", 'o' => "Octal",
+                                _ => {
+                                    self.error("HUE-X017","unsupported format specifier; use x, X, b or o with optional #, zero padding and width",*format_span);
+                                    return error;
+                                }
+                            };
+                            let width_text = &spec[..spec.len()-1];
+                            let width = if width_text.is_empty() { Some(0) } else if width_text.bytes().all(|b| b.is_ascii_digit()) { width_text.parse::<usize>().ok().filter(|&w| w<=128) } else { None };
+                            let Some(width) = width else {
+                                self.error("HUE-X017","radix format width must be a literal integer from 0 through 128",*format_span);
+                                return error;
+                            };
+                            Some((kind,width,prefix,zero))
+                        };
+                        field=name.to_owned();
+                        parsed
+                    } else { None };
+                    let index = if field.is_empty() {
+                        let index = next; next += 1; index
+                    } else if field.bytes().all(|c| c.is_ascii_digit()) {
+                        match field.parse::<usize>() {
+                            Ok(index) => index,
+                            Err(_) => { self.error("HUE-X017", "format argument index is too large", *format_span); return error; }
+                        }
+                    } else if field.as_bytes().first().is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                        && field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        if !self.scopes.iter().rev().any(|scope| scope.contains(&field)) {
+                            self.error("HUE-X017", format!("unknown format capture '{{{field}}}' in this scope"), *format_span);
+                            return error;
+                        }
+                        if let Some(index) = named.iter().position(|name| name == &field) {
+                            values.len() + index
+                        } else {
+                            if values.len() + named.len() >= 32 {
+                                self.error("HUE-X017", "too many format arguments and named captures", *format_span);
+                                return error;
+                            }
+                            let index = values.len() + named.len();
+                            named.push(field.clone());
+                            index
+                        }
+                    } else {
+                        self.error("HUE-X017", "expected {}, a numeric positional placeholder or a named local before the optional format specification", *format_span);
+                        return error;
+                    };
+                    if index >= values.len() && (field.is_empty() || field.bytes().all(|c| c.is_ascii_digit())) {
+                        self.error("HUE-X017", "format placeholder has no corresponding argument", *format_span);
+                        return error;
+                    }
+                    if index < values.len() { used[index] = true; }
+                    pieces.push((std::mem::take(&mut literal), Some((index,spec))));
+                    if pieces.len() > 64 {
+                        self.error("HUE-X017", "too many format placeholders", *format_span);
+                        return error;
+                    }
+                }
+                '}' => { self.error("HUE-X017", "unmatched closing brace in format string", *format_span); return error; }
+                _ => literal.push(ch),
+            }
+        }
+        if used.iter().any(|used| !used) {
+            self.error("HUE-X017", "unused format argument", *format_span);
+            return error;
+        }
+        if *newline { literal.push('\n'); }
+        pieces.push((literal, None));
+        self.attempts += 1;
+        if self.attempts > MAX_INVOCATIONS {
+            self.error("HUE-X006", "format expansion exceeds invocation budget", span);
+            return error;
+        }
+        // Do not capture a caller binding. The prefix is chosen against both
+        // lexical names and the complete unexpanded input text.
+        let input = &self.sources.files[span.file].text;
+        let mut prefix = format!("__hue_format_{}", self.records.len());
+        while input.contains(&prefix) || self.scopes.iter().any(|scope| scope.iter().any(|name| name.starts_with(&prefix))) {
+            prefix.push('_');
+        }
+        let mut generated = String::from("{");
+        let mut origins = Vec::new();
+        for (i, arg) in values.iter().enumerate() {
+            generated.push_str(&format!("let {prefix}_arg{i}=("));
+            let start = generated.len();
+            generated.push_str(&self.sources.files[arg.span.file].text[arg.span.start..arg.span.end]);
+            origins.push(ExpansionToken {start,end:generated.len(),source:arg.span,from_definition:false});
+            generated.push_str(");");
+        }
+        for (i, name) in named.iter().enumerate() {
+            generated.push_str(&format!("let {prefix}_arg{}=(", values.len()+i));
+            let start = generated.len();
+            generated.push_str(name);
+            origins.push(ExpansionToken {start,end:generated.len(),source:*format_span,from_definition:false});
+            generated.push_str(");");
+        }
+        generated.push_str(&format!("let mut {prefix}_status=0;"));
+        for (piece, index) in pieces {
+            if !piece.is_empty() {
+                generated.push_str(&format!("{prefix}_status=std::io::printing::write_literal_after({piece:?},{prefix}_status);"));
+            }
+            if let Some((index,spec))=index {
+                if let Some((kind,width,alternate,zero))=spec {
+                    generated.push_str(&format!("{prefix}_status=std::io::printing::write_radix_after({prefix}_arg{index},{prefix}_status,std::fmt::radix::RadixSpec{{kind:std::fmt::radix::RadixKind::{kind},width:{width},prefix:{alternate},zero:{zero}}});"));
+                } else {
+                    generated.push_str(&format!("{prefix}_status=std::io::printing::write_value_after({prefix}_arg{index},{prefix}_status);"));
+                }
+            }
+        }
+        generated.push_str(&format!("{prefix}_status}}"));
+        if generated.len() > 65536 || generated.len() > MAX_PROJECT_OUTPUT - self.bytes {
+            self.error("HUE-X006", "format expansion exceeds generated source budget", span);
+            return error;
+        }
+        self.bytes += generated.len();
+        let name = "std::syntax::format_output".to_owned();
+        let file = self.sources.add_expansion(
+            PathBuf::from(format!("<format output #{}>", self.records.len()+1)),
+            generated, ExpansionTrace {name:name.clone(), invocation:span, definition:*format_span, input:None, token_origins:origins},
+        );
+        self.records.push(ExpansionRecord {name, invocation:span, definition:*format_span, generated_file:file});
+        let (expanded, diagnostics, capacity_uses) = syntax::parse_staged_expression(file, &self.sources.files[file].text);
+        self.diagnostics.extend(diagnostics);
+        self.capacity_uses.extend(capacity_uses.into_iter().map(|site|(self.module,site)));
+        let Some(mut expanded)=expanded else{return error;};
+        self.expression(&mut expanded);
+        expanded
+    }
+
     fn asset_query(&mut self, query: &str, tokens: Vec<TokenTree>, span: Span) -> Expr {
         let error = Expr {
             kind: E::Error,
@@ -795,7 +1127,7 @@ impl Expander<'_> {
         let Some(asset) = asset else {
             self.error(
                 "HUE-X016",
-                "no matching root #asset[name = \"file\"] declaration",
+                "no matching root #[asset(name = \"file\")] declaration",
                 args[0].span,
             );
             return error;

@@ -1,0 +1,105 @@
+//! Allocation-free 2D and 3D transforms.
+//!
+//! Row-major matrices act on column vectors. Angles are in radians.
+//! Use mul_mat3(parent, local) or mul_mat4(parent, local) for hierarchies.
+
+use std::math::{Vec2, Vec3, Vec4, Mat3, Mat4, dot3, mul_vec3, mul_vec4};
+pub use std::math::{sin, cos, sqrt};
+
+pub struct Transform2D { pub position: Vec2, pub scale: Vec2, pub rotation: f32 }
+pub struct Transform3D { pub position: Vec3, pub scale: Vec3, pub rotation: Vec3 }
+
+fn pi() -> f32 { 3.141592653589793 }
+pub fn radians(degrees_value: f32) -> f32 { degrees_value * pi() / 180.0 }
+pub fn degrees(radians_value: f32) -> f32 { radians_value * 180.0 / pi() }
+
+pub fn length3(value: Vec3) -> f32 { sqrt(dot3(value, value)) }
+pub fn normalize3(value: Vec3) -> Vec3 {
+    let size = length3(value);
+    if size <= 0.0 { return Vec3 { x: 0.0, y: 0.0, z: 0.0 }; }
+    Vec3 { x: value.x / size, y: value.y / size, z: value.z / size }
+}
+pub fn cross3(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+pub fn identity2() -> Mat3 {
+    Mat3 { r0: Vec3 { x: 1.0, y: 0.0, z: 0.0 }, r1: Vec3 { x: 0.0, y: 1.0, z: 0.0 }, r2: Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+}
+pub fn translation2(position: Vec2) -> Mat3 {
+    Mat3 { r0: Vec3 { x: 1.0, y: 0.0, z: position.x }, r1: Vec3 { x: 0.0, y: 1.0, z: position.y }, r2: Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+}
+pub fn rotation2(angle: f32) -> Mat3 {
+    let c = cos(angle); let s = sin(angle);
+    Mat3 { r0: Vec3 { x: c, y: -s, z: 0.0 }, r1: Vec3 { x: s, y: c, z: 0.0 }, r2: Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+}
+pub fn scaling2(scale: Vec2) -> Mat3 {
+    Mat3 { r0: Vec3 { x: scale.x, y: 0.0, z: 0.0 }, r1: Vec3 { x: 0.0, y: scale.y, z: 0.0 }, r2: Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
+}
+pub fn compose2(position: Vec2, angle: f32, scale: Vec2) -> Mat3 {
+    let c = cos(angle); let s = sin(angle);
+    Mat3 {
+        r0: Vec3 { x: c * scale.x, y: -s * scale.y, z: position.x },
+        r1: Vec3 { x: s * scale.x, y: c * scale.y, z: position.y },
+        r2: Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+    }
+}
+pub fn make2(value: Transform2D) -> Mat3 { compose2(value.position, value.rotation, value.scale) }
+pub fn apply2(matrix: Mat3, point: Vec2) -> Vec2 {
+    let value = mul_vec3(matrix, Vec3 { x: point.x, y: point.y, z: 1.0 });
+    if value.z == 0.0 { return Vec2 { x: value.x, y: value.y }; }
+    Vec2 { x: value.x / value.z, y: value.y / value.z }
+}
+pub fn column_major3(matrix: Mat3) -> [f32; 9] {
+    [matrix.r0.x, matrix.r1.x, matrix.r2.x, matrix.r0.y, matrix.r1.y, matrix.r2.y, matrix.r0.z, matrix.r1.z, matrix.r2.z]
+}
+
+pub fn identity4() -> Mat4 {
+    Mat4 { r0: Vec4 { x: 1.0, y: 0.0, z: 0.0, w: 0.0 }, r1: Vec4 { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }, r2: Vec4 { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }, r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+pub fn translation3(position: Vec3) -> Mat4 {
+    Mat4 { r0: Vec4 { x: 1.0, y: 0.0, z: 0.0, w: position.x }, r1: Vec4 { x: 0.0, y: 1.0, z: 0.0, w: position.y }, r2: Vec4 { x: 0.0, y: 0.0, z: 1.0, w: position.z }, r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+pub fn scaling3(scale: Vec3) -> Mat4 {
+    Mat4 { r0: Vec4 { x: scale.x, y: 0.0, z: 0.0, w: 0.0 }, r1: Vec4 { x: 0.0, y: scale.y, z: 0.0, w: 0.0 }, r2: Vec4 { x: 0.0, y: 0.0, z: scale.z, w: 0.0 }, r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+pub fn rotation_x(angle: f32) -> Mat4 {
+    let c = cos(angle); let s = sin(angle);
+    Mat4 { r0: Vec4 { x: 1.0, y: 0.0, z: 0.0, w: 0.0 }, r1: Vec4 { x: 0.0, y: c, z: -s, w: 0.0 }, r2: Vec4 { x: 0.0, y: s, z: c, w: 0.0 }, r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+pub fn rotation_y(angle: f32) -> Mat4 {
+    let c = cos(angle); let s = sin(angle);
+    Mat4 { r0: Vec4 { x: c, y: 0.0, z: s, w: 0.0 }, r1: Vec4 { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }, r2: Vec4 { x: -s, y: 0.0, z: c, w: 0.0 }, r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+pub fn rotation_z(angle: f32) -> Mat4 {
+    let c = cos(angle); let s = sin(angle);
+    Mat4 { r0: Vec4 { x: c, y: -s, z: 0.0, w: 0.0 }, r1: Vec4 { x: s, y: c, z: 0.0, w: 0.0 }, r2: Vec4 { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }, r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+/// Apply rotations about X, Y and Z in that order.
+pub fn euler3(rotation: Vec3) -> Mat4 {
+    compose3(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, rotation, Vec3 { x: 1.0, y: 1.0, z: 1.0 })
+}
+/// T * Rz * Ry * Rx * S, expanded once to skip the known zero and unit entries.
+pub fn compose3(position: Vec3, rotation: Vec3, scale: Vec3) -> Mat4 {
+    let cx = cos(rotation.x); let sx = sin(rotation.x);
+    let cy = cos(rotation.y); let sy = sin(rotation.y);
+    let cz = cos(rotation.z); let sz = sin(rotation.z);
+    let czsy = cz * sy; let szsy = sz * sy;
+    Mat4 {
+        r0: Vec4 { x: cz * cy * scale.x, y: (czsy * sx - sz * cx) * scale.y,
+            z: (czsy * cx + sz * sx) * scale.z, w: position.x },
+        r1: Vec4 { x: sz * cy * scale.x, y: (szsy * sx + cz * cx) * scale.y,
+            z: (szsy * cx - cz * sx) * scale.z, w: position.y },
+        r2: Vec4 { x: -sy * scale.x, y: cy * sx * scale.y, z: cy * cx * scale.z, w: position.z },
+        r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
+    }
+}
+pub fn make3(value: Transform3D) -> Mat4 { compose3(value.position, value.rotation, value.scale) }
+pub fn apply3(matrix: Mat4, point: Vec3) -> Vec3 {
+    let value = mul_vec4(matrix, Vec4 { x: point.x, y: point.y, z: point.z, w: 1.0 });
+    if value.w == 0.0 { return Vec3 { x: value.x, y: value.y, z: value.z }; }
+    Vec3 { x: value.x / value.w, y: value.y / value.w, z: value.z / value.w }
+}
+pub fn column_major4(matrix: Mat4) -> [f32; 16] {
+    [matrix.r0.x, matrix.r1.x, matrix.r2.x, matrix.r3.x, matrix.r0.y, matrix.r1.y, matrix.r2.y, matrix.r3.y, matrix.r0.z, matrix.r1.z, matrix.r2.z, matrix.r3.z, matrix.r0.w, matrix.r1.w, matrix.r2.w, matrix.r3.w]
+}

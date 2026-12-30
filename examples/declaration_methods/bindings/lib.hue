@@ -1,0 +1,12 @@
+
+use std::syntax::*;
+pub struct Context { pub value: i32 }
+pub trait LifecycleTrait {
+    pub fn on_init(self, ctx: &mut Context);
+}
+pub macro fn Lifecycle(block: DeclListSyntax) -> DeclListSyntax {
+    std::syntax::trait_methods(block, pkg::lib::LifecycleTrait, "ScriptObject")
+}
+pub macro fn Methods(block: DeclListSyntax) -> DeclListSyntax {
+    std::syntax::inherent_methods(block, "ScriptObject")
+}

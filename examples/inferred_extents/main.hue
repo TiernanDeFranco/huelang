@@ -1,0 +1,12 @@
+fn half<T:Copy; N>(a:&[T;N*2])->T {a[N-1]}
+fn tail<T:Copy; N,M>(a:&[T;N+M], b:&[T;M])->T {a[N+M-1]}
+fn intersect<T:Copy; N>(a:&[T;N/2], b:&[T;N%2+1])->usize {N}
+fn chain<T:Copy; N,M,K>(a:&[T;N+M], b:&[T;M*2], c:&[T;K+N])->usize {N*M*K}
+fn main()->i32 {
+    let a:[i32;6]=[1,2,3,4,5,6];
+    let b:[i32;2]=[7,8];
+    let c:[i32;4]=[1,2,3,4];
+    let d:[i32;7]=[1,2,3,4,5,6,7];
+    if half(&a)!=3 || tail(&a,&b)!=6 || intersect(&b,&b)!=5 || chain(&a,&c,&d)!=24 {return 1;}
+    0
+}

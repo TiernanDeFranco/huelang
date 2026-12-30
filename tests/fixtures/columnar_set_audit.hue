@@ -1,0 +1,21 @@
+use std::collections::{Set,SetChange,SetRemoved,MapKey};
+struct Key{id:u64}
+impl MapKey for Key{fn hash(&self)->u64{18446744073709551615}fn equal(&self,other:&Key)->bool{self.id==other.id}}
+fn key(i:u64)->Key{Key{id:i}}
+@fn fill(n:usize)->Set<Key>{
+ let mut m=Set::<Key>::new();if n>128{return m;}
+ let mut i:usize=0;
+ while i<n inv:[i<=n,n<=128]{let SetChange{set:next,ok}=m.try_insert@(key(u64(i)));m=next;if !ok{return m;}i+=1;}
+ m
+}
+@fn main()->i32{
+ let s=Set::<Key>::new();if !s.is_empty()||s.capacity()!=0{return 1;}
+ let s=fill@(100);if s.len()!=100||s.capacity()!=128{return 2;}
+ if !s.contains(key(99))||s.contains(key(101)){return 3;}
+ let SetChange{set:s,ok}=s.try_insert@(key(90));if !ok||s.len()!=100{return 4;}
+ let SetRemoved{set:s,removed}=s.remove(key(8));if !removed||s.contains(key(8))||!s.contains(key(99)){return 5;}
+ let SetChange{set:s,ok}=s.try_insert@(key(127));if !ok||s.len()!=100||!s.contains(key(127)){return 6;}
+ let SetRemoved{set:s,removed}=s.remove(key(101));if removed||s.len()!=100{return 7;}
+ let keys=s.keys();if keys.len()!=100||keys[8].id!=99||keys[99].id!=127{return 8;}
+ 0
+}

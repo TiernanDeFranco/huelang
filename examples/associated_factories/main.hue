@@ -1,0 +1,20 @@
+trait Read {type Item;pub fn read(&self)->Item;}
+struct Boxed<T>{value:T}
+impl<T> Read for Boxed<T>{type Item=T;fn read(&self)->T{self.value}}
+fn collect<T:Read>(b:&T)->T::Item{b.read()}
+fn wrap<T:Copy>(value:T)->Boxed<T>{Boxed{value:value}}
+fn copy_box<T:Copy>(source:&Boxed<T>)->Boxed<T>{Boxed{value:source.value}}
+fn combine<A:Copy,B:Copy>(a:A,b:B)->Boxed<(A,B)>{Boxed{value:(a,b)}}
+fn first<T:Copy>(items:&[T;2])->Boxed<T>{Boxed{value:items[0]}}
+fn main()->i32 {
+    let input:u16=42;
+    let b=wrap(input);
+    let c=copy_box(&b);
+    let d=wrap(wrap(17));
+    let values:[u64;2]=[1234,5678];
+    let e=first(&values);
+    let f=combine(input,true);
+    let result=collect(&d);
+    let (number,flag)=collect(&f);
+    if collect(&c)==42 && collect(&result)==17 && collect(&e)==1234 && number==42 && flag {0}else{1}
+}

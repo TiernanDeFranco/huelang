@@ -13,14 +13,14 @@ pub struct Key {
 /// with its table. Passing an older counter can reissue an existing key.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::collections::sparse::{Key, next_generation};
 ///
 /// fn after_remove(old: Key) -> Option<Key> {
 ///     let next = next_generation(old.generation);
 ///     if next == None { return None; }
 ///     let generation = next.inner();
-///     #assert[generation > old.generation];
+///     #[assert(generation > old.generation)];
 ///     Key { slot: old.slot, generation: generation }
 /// }
 /// ```
@@ -41,7 +41,7 @@ pub fn next_generation(last: u32) -> Option<u32>
 /// does not remove a live key, authenticate a table or synchronize threads.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::collections::sparse::advance_generation;
 ///
 /// fn recycle(counters: &mut [u32], slot: usize, other: usize, retired: u32) -> Option<u32>
@@ -76,17 +76,17 @@ pub fn advance_generation(generations: &mut [u32], slot: usize, expected: u32) -
 /// or out-of-date sparse table can miss an existing key.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::collections::sparse::{Key, lookup};
 ///
 /// fn find(rows: &[usize], dense: &[Key], wanted: Key) -> bool {
 ///     let found = lookup(rows, dense, wanted);
 ///     if found == None { return false; }
 ///     let row = found.inner();
-///     #assert[row < dense.len()];
-///     #assert[wanted.slot < rows.len() && rows[wanted.slot] == row];
+///     #[assert(row < dense.len())];
+///     #[assert(wanted.slot < rows.len() && rows[wanted.slot] == row)];
 ///     let actual = dense[row];
-///     #assert[actual.slot == wanted.slot && actual.generation == wanted.generation];
+///     #[assert(actual.slot == wanted.slot && actual.generation == wanted.generation)];
 ///     true
 /// }
 /// ```

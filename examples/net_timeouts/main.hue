@@ -1,0 +1,129 @@
+use std::net;
+use std::os::monotonic_nanos;
+fn waited(start:Option<u64>)->bool{
+    let end=monotonic_nanos();
+    if start==None || end==None{return false;}
+    let before=start.inner();
+    let after=end.inner();
+    if after<before{return false;}
+    after-before>=30000000
+}
+@fn udp4()->i32{
+    let mut status:i32=0;
+    let socket=net::udp_bind@(net::loopback_ipv4(),0,&mut status);
+    if socket.is_null(){return 1;}
+    let mut timeout:u32=999;
+    let mut failed:i32=0;
+    if net::udp_read_timeout(socket,&mut timeout)!=net::ok() || timeout!=0{failed=2;}
+    if net::udp_set_read_timeout(socket,40)!=net::ok(){net::udp_close(socket);return 3;}
+    if net::udp_read_timeout(socket,&mut timeout)!=net::ok() || timeout<40 || timeout>100{failed=4;}
+    if net::udp_set_read_timeout(socket,2147483648)!=net::invalid_input(){failed=5;}
+    if net::udp_read_timeout(socket,&mut timeout)!=net::ok() || timeout<40 || timeout>100{failed=6;}
+    if net::udp_set_write_timeout(socket,120)!=net::ok(){failed=7;}
+    if net::udp_write_timeout(socket,&mut timeout)!=net::ok() || timeout<120 || timeout>200{failed=7;}
+    if net::udp_read_timeout(socket,&mut timeout)!=net::ok() || timeout<40 || timeout>100{failed=8;}
+    let mut bytes:[u8;1]=[7];
+    let mut peer=net::Ipv4Endpoint{address:0,port:0};
+    let began=monotonic_nanos();
+    let n=net::udp_receive(socket,&mut bytes,&mut peer,&mut status);
+    if n!=0 || (status!=net::timed_out() && status!=net::would_block()) || !waited(began){failed=9;}
+    // The UDP socket remains usable after a timed receive. Send to its
+    // own loopback endpoint, then receive the packet with the limit active.
+    let mut local=net::Ipv4Endpoint{address:0,port:0};
+    if net::udp_local(socket,&mut local)!=net::ok(){net::udp_close(socket);return 14;}
+    let payload:[u8;1]=[42];
+    let sent=net::udp_send(socket,local.address,local.port,&payload,&mut status);
+    if sent!=1 || status!=net::ok(){net::udp_close(socket);return 15;}
+    let got=net::udp_receive(socket,&mut bytes,&mut peer,&mut status);
+    if got!=1 || status!=net::ok() || bytes[0]!=42{failed=16;}
+    if net::udp_nonblocking(socket,1)!=net::ok(){net::udp_close(socket);return 17;}
+    let count=net::udp_receive(socket,&mut bytes,&mut peer,&mut status);
+    if count!=0 || status!=net::would_block(){failed=18;}
+    if net::udp_read_timeout(socket,&mut timeout)!=net::ok() || timeout<40 || timeout>100{failed=19;}
+    if net::udp_set_read_timeout(socket,0)!=net::ok(){failed=10;}
+    if net::udp_read_timeout(socket,&mut timeout)!=net::ok() || timeout!=0{failed=10;}
+    if net::udp_set_write_timeout(socket,0)!=net::ok(){failed=11;}
+    if net::udp_write_timeout(socket,&mut timeout)!=net::ok() || timeout!=0{failed=11;}
+    if net::udp_nonblocking(socket,1)!=net::ok(){net::udp_close(socket);return 12;}
+    let count=net::udp_receive(socket,&mut bytes,&mut peer,&mut status);
+    if count!=0 || status!=net::would_block(){failed=13;}
+    net::udp_close(socket);
+    failed
+}
+@fn udp6()->i32{
+    let mut status:i32=0;
+    let ep=net::loopback_ipv6(0);
+    let socket=net::udp6_bind@(&ep,&mut status);
+    if socket.is_null(){return 21;}
+    let mut timeout:u32=999;
+    let mut failed:i32=0;
+    if net::udp6_set_read_timeout(socket,40)!=net::ok(){net::udp6_close(socket);return 22;}
+    if net::udp6_read_timeout(socket,&mut timeout)!=net::ok() || timeout<40 || timeout>100{failed=23;}
+    if net::udp6_set_write_timeout(socket,80)!=net::ok(){failed=24;}
+    if net::udp6_write_timeout(socket,&mut timeout)!=net::ok() || timeout<80 || timeout>150{failed=24;}
+    let mut bytes:[u8;1]=[7];
+    let mut peer=net::loopback_ipv6(0);
+    let began=monotonic_nanos();
+    let n=net::udp6_receive(socket,&mut bytes,&mut peer,&mut status);
+    if n!=0 || (status!=net::timed_out() && status!=net::would_block()) || !waited(began){failed=25;}
+    if net::udp6_set_read_timeout(socket,0)!=net::ok(){failed=26;}
+    if net::udp6_read_timeout(socket,&mut timeout)!=net::ok() || timeout!=0{failed=26;}
+    net::udp6_close(socket);
+    failed
+}
+@fn stream4()->i32{
+    let mut status:i32=0;
+    let mut ep=net::Ipv4Endpoint{address:0,port:0};
+    let listener=net::tcp_listen@(net::loopback_ipv4(),0,2,&mut status);
+    if listener.is_null(){return 31;}
+    if net::tcp_listener_local(listener,&mut ep)!=net::ok(){net::tcp_listener_close(listener);return 32;}
+    let client=net::tcp_connect@(ep.address,ep.port,&mut status);
+    if client.is_null(){net::tcp_listener_close(listener);return 33;}
+    let mut peer=net::Ipv4Endpoint{address:0,port:0};
+    let server=net::tcp_accept@(listener,&mut peer,&mut status);
+    net::tcp_listener_close(listener);
+    if server.is_null(){net::tcp_close(client);return 34;}
+    let mut timeout:u32=999;
+    let mut failed:i32=0;
+    if net::tcp_set_read_timeout(server,40)!=net::ok(){net::tcp_close(client);net::tcp_close(server);return 35;}
+    if net::tcp_read_timeout(server,&mut timeout)!=net::ok() || timeout<40 || timeout>100{failed=36;}
+    if net::tcp_set_write_timeout(client,80)!=net::ok(){failed=37;}
+    if net::tcp_write_timeout(client,&mut timeout)!=net::ok() || timeout<80 || timeout>150{failed=37;}
+    let mut bytes:[u8;1]=[7];
+    let began=monotonic_nanos();
+    let n=net::tcp_read(server,&mut bytes,&mut status);
+    if n!=0 || (status!=net::timed_out() && status!=net::would_block()) || !waited(began){failed=38;}
+    net::tcp_close(client);net::tcp_close(server);
+    failed
+}
+@fn stream6()->i32{
+    let mut status:i32=0;
+    let mut ep=net::loopback_ipv6(0);
+    let listener=net::tcp6_listen@(&ep,2,&mut status);
+    if listener.is_null(){return 51;}
+    if net::tcp6_listener_local(listener,&mut ep)!=net::ok(){net::tcp6_listener_close(listener);return 52;}
+    let client=net::tcp6_connect@(&ep,&mut status);
+    if client.is_null(){net::tcp6_listener_close(listener);return 53;}
+    let mut peer=net::loopback_ipv6(0);
+    let server=net::tcp6_accept@(listener,&mut peer,&mut status);
+    net::tcp6_listener_close(listener);
+    if server.is_null(){net::tcp6_close(client);return 54;}
+    let mut timeout:u32=999;
+    let mut failed:i32=0;
+    if net::tcp6_set_read_timeout(server,40)!=net::ok(){net::tcp6_close(client);net::tcp6_close(server);return 55;}
+    if net::tcp6_read_timeout(server,&mut timeout)!=net::ok() || timeout<40 || timeout>100{failed=56;}
+    if net::tcp6_set_write_timeout(client,80)!=net::ok(){failed=57;}
+    if net::tcp6_write_timeout(client,&mut timeout)!=net::ok() || timeout<80 || timeout>150{failed=57;}
+    let mut bytes:[u8;1]=[7];
+    let began=monotonic_nanos();
+    let n=net::tcp6_read(server,&mut bytes,&mut status);
+    if n!=0 || (status!=net::timed_out() && status!=net::would_block()) || !waited(began){failed=58;}
+    net::tcp6_close(client);net::tcp6_close(server);
+    failed
+}
+@fn main()->i32{
+    let result=udp4@();if result!=0{return result;}
+    let result=udp6@();if result!=0{return result;}
+    let result=stream4@();if result!=0{return result;}
+    stream6@()
+}

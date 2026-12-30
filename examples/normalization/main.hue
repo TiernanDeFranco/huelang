@@ -1,0 +1,19 @@
+use std::math::Vec3;
+use std::math::geometry::{normalize3,Quat};
+fn main()->i32 {
+    let big=normalize3(Vec3{x:3.0e37,y:4.0e37,z:0.0});
+    if big==None{return 1;}let big=big.inner();
+    if (big.x-0.6).abs()>0.00001 || (big.y-0.8).abs()>0.00001 || big.z!=0.0{return 2;}
+    let tiny=normalize3(Vec3{x:3.0e-37,y:4.0e-37,z:0.0});
+    if tiny==None{return 3;}let tiny=tiny.inner();
+    if (tiny.x-0.6).abs()>0.00001 || (tiny.y-0.8).abs()>0.00001{return 4;}
+    if normalize3(Vec3{x:0.0,y:0.0,z:0.0})!=None{return 5;}
+    let negative:f32=-1.0;let nan=negative.sqrt();
+    if normalize3(Vec3{x:nan,y:1.0,z:2.0})!=None{return 6;}
+    let q=Quat{x:0.0,y:0.0,z:3.0e37,w:4.0e37}.normalized();
+    if q==None{return 7;}let q=q.inner();
+    if (q.z-0.6).abs()>0.00001 || (q.w-0.8).abs()>0.00001{return 8;}
+    let q=Quat{x:0.0,y:0.0,z:0.0,w:0.0}.normalized();
+    if q!=None{return 9;}
+    0
+}

@@ -1,0 +1,29 @@
+fn sequential(seed:u32)->u32 req:[seed<=100] {
+ let mut sum:u32=0;
+ {let mut a:[u32]=data_stack(256);a.push(seed);a.push(seed+2); sum+=a[0];}
+ {let mut b:[u32]=data_stack(256);b.push(seed+1);b.push(seed+3); sum+=b[0];}
+ sum
+}
+fn simultaneous(seed:u32)->u32 req:[seed<=100] {
+ let mut a:[u32]=data_stack(256);let mut b:[u32]=data_stack(256);
+ a.push(seed);b.push(seed+1);a[0]+b[0]
+}
+fn exposed(seed:u32)->u32 req:[seed<=100] {
+ let mut sum:u32=0;
+ {let mut a:[u32]=data_stack(256);a.push(seed);let view=a[0..1];sum+=view[0];}
+ {let mut b:[u32]=data_stack(256);b.push(seed+1);sum+=b[0];}
+ sum
+}
+fn different()->i32 {
+ let mut total:i32=0;
+ {let mut a:[u32]=data_stack(256);a.push(42);if a[0]==42{total+=1;}}
+ {let mut b:[i32]=data_stack(256);b.push(-1);if b[0]==-1{total+=1;}}
+ total
+}
+fn branch(flag:bool,seed:u32)->u32 req:[seed<=100] {
+ let mut out:u32=0;
+ if flag {let mut a:[u32]=data_stack(256);a.push(seed);out=a[0];}
+ else {let mut b:[u32]=data_stack(256);b.push(seed+1);out=b[0];}
+ out
+}
+fn main()->i32 {if sequential(11)!=23||simultaneous(11)!=23||exposed(11)!=23||different()!=2||branch(true,11)!=11||branch(false,11)!=12{return 1;}0}

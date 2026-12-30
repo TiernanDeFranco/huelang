@@ -19,7 +19,7 @@
 ///     let view = &*owner;
 ///     let moved = owner;
 ///     let value = read(view);
-///     #assert[value >= 0];
+///     #[assert(value >= 0)];
 ///     ~moved;
 ///     value
 /// }

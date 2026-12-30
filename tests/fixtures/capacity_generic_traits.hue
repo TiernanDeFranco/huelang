@@ -1,0 +1,20 @@
+struct Buffer<T;N>{data:[T;N]}
+struct Counter<;N>{tag:usize}
+trait Counted{fn extent(&self)->usize;}
+trait Fixed{fn fixed(&self)->usize;}
+impl<T> Fixed for Buffer<T;4>{fn fixed(&self)->usize{4}}
+impl<T;N> Counted for Buffer<T;N>{fn extent(&self)->usize{N}}
+impl<;N> Counted for Counter<;N>{fn extent(&self)->usize{N}}
+struct Pair<A,B>{left:A,right:B}
+impl<T,U;N> Counted for Pair<Buffer<T;N>,Buffer<U;N>>{fn extent(&self)->usize{N}}
+fn count<X:Counted>(x:&X)->usize{x.extent()}
+fn main()->i32{
+  let a:Buffer<i32;3> = Buffer{data:[1,2,3]};
+  let b:Buffer<u8;4> = Buffer{data:[5,6,7,8]};
+  let c:Counter<7> = Counter{tag:0};
+  let large:Counter<4096> = Counter{tag:0};
+  let pair:Pair<Buffer<i32;3>,Buffer<u8;3>> = Pair{left:a,right:Buffer{data:[1,2,3]}};
+  if count(&pair)!=3 || (&b).fixed()!=4{return 2;}
+  if (&a).extent()!=3||count(&b)!=4||count(&c)!=7||(&large).extent()!=4096{return 1;}
+  0
+}

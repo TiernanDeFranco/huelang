@@ -37,15 +37,15 @@ fn trial(schedule: usize) -> bool {
         let issued = next_generation(old.generation);
         if issued == None { return false; }
         let fresh_generation = issued.inner();
-        #assert[fresh_generation == old.generation + 1];
-        #assert[fresh_generation > old.generation];
+        #[assert(fresh_generation == old.generation + 1)];
+        #[assert(fresh_generation > old.generation)];
         if old.generation >= 4 || fresh_generation != old.generation + 1 { return false; }
         let advanced = advance_generation(counters[0..8], slot, old.generation);
         if advanced == None || advanced.inner() != fresh_generation { return false; }
-        #assert[counters[slot] == advanced.inner()];
+        #[assert(counters[slot] == advanced.inner())];
         let replay = advance_generation(counters[0..8], slot, old.generation);
-        #assert[replay == None];
-        #assert[counters[slot] == advanced.inner()];
+        #[assert(replay == None)];
+        #[assert(counters[slot] == advanced.inner())];
         if replay != None { return false; }
         gen[victim] = fresh_generation;
         let fresh = Key { slot: slot, generation: advanced.inner() };

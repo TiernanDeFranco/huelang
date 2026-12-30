@@ -1,0 +1,24 @@
+trait Bundle {type First; type Second; pub fn first(&self)->First; pub fn second(&self)->Second;}
+struct Boxed<T> {value:T, other:u8}
+impl<T> Bundle for Boxed<T> {
+    type Second=u8; type First=T;
+    fn first(&self)->T {self.value}
+    fn second(&self)->u8 {self.other}
+}
+struct Context<R,S> {first:R, second:S}
+fn collect<T:Bundle>(api:&T)->Context<T::First,T::Second> {
+    Context {first:api.first(),second:api.second()}
+}
+fn from_parameter(b:&Boxed<u64>)->Context<u64,u8> {
+    collect(b)
+}
+fn factory()->Boxed<u16> { Boxed {value:1234,other:9} }
+fn factory_context()->Context<u16,u8> { let value=factory(); let alias=&value; if value.other==9 {collect(alias)}else{collect(&value)} }
+fn main()->i32 {
+    let b:Boxed<i32>=Boxed {value:42,other:7};
+    let c=collect(&b);
+    let second:Boxed<u64>=Boxed {value:987654321,other:11};
+    let d=from_parameter(&second);
+    let f=factory_context();
+    if f.first==1234 && f.second==9 && c.first==42 && c.second==7 && d.first==987654321 && d.second==11 {0}else{1}
+}

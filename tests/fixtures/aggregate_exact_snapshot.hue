@@ -1,0 +1,15 @@
+struct Blob{bytes:[u8;87]}
+struct Surround{lead:u8,blob:Blob,tail:u8}
+fn change(mut value:Blob,index:usize)->Blob req:[index<87]{
+    value.bytes[index]=99;
+    value
+}
+fn main()->i32{
+    let fill:u8=7;
+    let mut a=Surround{lead:19,blob:Blob{bytes:[fill;87]},tail:23};
+    let original=a.blob;
+    a.blob=change(a.blob,86);
+    if a.lead!=19||a.tail!=23||a.blob.bytes[86]!=99||original.bytes[86]!=7{return 1;}
+    if a.blob.bytes[0]!=7||a.blob.bytes[85]!=7{return 2;}
+    0
+}

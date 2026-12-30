@@ -9,7 +9,7 @@ pub fn empty_i32x4() -> [Option<i32>; 4] {
 /// Returns None when all four slots are occupied.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::collections::slots::empty_i32x4;
 /// use std::collections::slots::try_insert_i32x4;
 /// use std::collections::slots::take_i32x4;
@@ -45,7 +45,7 @@ pub fn try_insert_i32x4(slots: &mut [Option<i32>; 4], value: i32) -> Option<usiz
 /// fn example() {
 ///     let slots = empty_i32x4();
 ///     let outside = get_i32x4(&slots, 4);
-///     #assert[outside == None];
+///     #[assert(outside == None)];
 /// }
 /// ```
 pub fn get_i32x4(slots: &[Option<i32>; 4], index: usize) -> Option<i32>

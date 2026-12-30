@@ -48,7 +48,7 @@ fn main() -> i32 {
     for value in &mut velocity {
         *value = 12;
     }
-    #assert[velocity[0] == 12 && velocity[1] == 12 && velocity[2] == 12];
+    #[assert(velocity[0] == 12 && velocity[1] == 12 && velocity[2] == 12)];
     reset(&mut velocity);
     if velocity[0] != 0 || velocity[1] != 0 || velocity[2] != 0 { return 15; }
 

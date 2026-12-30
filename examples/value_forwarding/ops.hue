@@ -1,0 +1,16 @@
+pub fn duplicate<T: Copy; N>(input:[T;N])->[T;N*2] {
+    let first=input[0];
+    let mut out=[first; N*2];
+    for i in 0..N {
+        out[i]=input[i];
+        out[i+N]=input[i];
+    }
+    out
+}
+pub fn quadruple<T: Copy; N>(input:[T;N])->[T;N*4] {
+    let doubled=duplicate::<N>(input);
+    duplicate::<N*2>(doubled)
+}
+pub fn area<; Rows, Cols>() -> usize { Rows*Cols }
+pub fn swapped_area<; Rows, Cols>() -> usize { area::<Cols,Rows>() }
+pub fn expanded_area<; Rows, Cols>() -> usize { area::<Rows+1,Cols*2>() }

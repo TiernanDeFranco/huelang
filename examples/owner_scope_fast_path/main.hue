@@ -1,0 +1,27 @@
+#[abi(C)]
+struct State { hits:i32 }
+macro with_state_mut {
+    ($state:expr,$callback:expr) => { ($callback)($state) }
+}
+trusted ffi export fn direct(p:^mut State,amount:i32)->i32
+    req:[Writable(p,1),Initialized(p,1)]
+{
+    let s=p.as_mut();
+    if s.hits == 40 && amount == 2 {s.hits=42;};
+    s.hits
+}
+trusted ffi export fn scoped(p:^mut State,amount:i32)->i32
+    req:[Writable(p,1),Initialized(p,1)]
+{
+    #with_state_mut[p.as_mut(),(s)=>{
+        if s.hits == 40 && amount == 2 {s.hits=42;};
+        s.hits
+    }]
+}
+fn main()->i32 {
+    let mut left=State {hits:40};
+    let mut right=State {hits:40};
+    let a=direct(^mut left,2);
+    let b=scoped(^mut right,2);
+    if a==42 && b==42 && left.hits==42 && right.hits==42 {0}else{1}
+}

@@ -1,0 +1,29 @@
+use C "straight.c";
+fn mix(v: u32, mask: u32) -> u32 {
+    let mut t = v.bit_and(65535).shl(7);
+    t = t.bit_xor(v.shr(9));
+    t = t.bit_xor(mask);
+    t
+}
+ffi export fn hue_helper(seed: u32) -> u32 {
+    let mut v = seed;
+    for i in 0..64 {
+        v = mix(v, u32(i).bit_xor(31337));
+    }
+    v
+}
+struct Packet { words: [u32; 64] }
+fn build_packet(seed: u32) -> Packet {
+    Packet { words: [seed.bit_xor(177), seed.bit_xor(3748), seed.bit_xor(7319), seed.bit_xor(10890), seed.bit_xor(14461), seed.bit_xor(18032), seed.bit_xor(21603), seed.bit_xor(25174), seed.bit_xor(28745), seed.bit_xor(32316), seed.bit_xor(35887), seed.bit_xor(39458), seed.bit_xor(43029), seed.bit_xor(46600), seed.bit_xor(50171), seed.bit_xor(53742), seed.bit_xor(57313), seed.bit_xor(60884), seed.bit_xor(64455), seed.bit_xor(2490), seed.bit_xor(6061), seed.bit_xor(9632), seed.bit_xor(13203), seed.bit_xor(16774), seed.bit_xor(20345), seed.bit_xor(23916), seed.bit_xor(27487), seed.bit_xor(31058), seed.bit_xor(34629), seed.bit_xor(38200), seed.bit_xor(41771), seed.bit_xor(45342), seed.bit_xor(48913), seed.bit_xor(52484), seed.bit_xor(56055), seed.bit_xor(59626), seed.bit_xor(63197), seed.bit_xor(1232), seed.bit_xor(4803), seed.bit_xor(8374), seed.bit_xor(11945), seed.bit_xor(15516), seed.bit_xor(19087), seed.bit_xor(22658), seed.bit_xor(26229), seed.bit_xor(29800), seed.bit_xor(33371), seed.bit_xor(36942), seed.bit_xor(40513), seed.bit_xor(44084), seed.bit_xor(47655), seed.bit_xor(51226), seed.bit_xor(54797), seed.bit_xor(58368), seed.bit_xor(61939), seed.bit_xor(65510), seed.bit_xor(3545), seed.bit_xor(7116), seed.bit_xor(10687), seed.bit_xor(14258), seed.bit_xor(17829), seed.bit_xor(21400), seed.bit_xor(24971), seed.bit_xor(28542)] }
+}
+fn checksum(p: &Packet, idx: usize) -> u32
+    req: [idx < 64]
+{
+    p.words[idx].bit_xor(p.words[31]).bit_xor(p.words[63])
+}
+ffi export fn hue_aggregate(seed: u32) -> u32 {
+    let packet = build_packet(seed);
+    checksum(&packet, usize(seed.bit_and(63)))
+}
+trusted ffi fn compare_calls() -> i32 effects: [];
+fn main() -> i32 { compare_calls() }

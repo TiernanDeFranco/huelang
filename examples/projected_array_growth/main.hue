@@ -1,0 +1,33 @@
+use std::alloc::Refuse;
+struct Pair { a:i32,b:bool }
+struct Columns { keys:@[Pair], tags:@[u8] }
+struct Envelope { columns:Columns, id:u32 }
+@fn append(mut envelope:Envelope, value:Pair)->Envelope {
+    let old=envelope.columns.keys.len();
+    let tags=envelope.columns.tags.len();
+    if envelope.columns.keys.try_push@(value) {
+        #[assert(old<envelope.columns.keys.len())];
+        let observed=envelope.columns.keys[old];
+        #[assert(envelope.columns.tags.len()==tags)];
+    } else {
+        #[assert(envelope.columns.keys.len()==old)];
+        #[assert(envelope.columns.tags.len()==tags)];
+    }
+    envelope
+}
+@fn main()->i32 {
+    let mut value=Envelope{columns:Columns{keys:@[],tags:@[]},id:9};
+    if !value.columns.tags.try_push@(7){return 1;}
+    if !value.columns.keys.try_push@(Pair{a:42,b:true}){return 2;}
+    if !value.columns.keys.try_push@(value.columns.keys[0]){return 3;}
+    let mut value={#[allocator(Refuse)] append@(value,Pair{a:3,b:false})};
+    if value.columns.keys.len()!=3||value.columns.tags.len()!=1||value.columns.tags[0]!=7||value.id!=9{return 4;}
+    if !value.columns.keys.try_push@(Pair{a:4,b:false}){return 5;}
+    let value={#[allocator(Refuse)] append@(value,Pair{a:99,b:true})};
+    if value.columns.keys.len()!=4||value.columns.keys[3].a!=4{return 6;}
+    let value=append@(value,Pair{a:5,b:true});
+    if value.columns.keys.len()!=5||value.columns.keys[4].a!=5||!value.columns.keys[4].b{return 7;}
+    if value.columns.tags.len()!=1||value.columns.tags[0]!=7||value.id!=9{return 8;}
+    0
+}
+

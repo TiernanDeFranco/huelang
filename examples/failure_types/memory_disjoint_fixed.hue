@@ -17,7 +17,7 @@ fn main() -> i32 {
 
     // Why this works: the backing ranges are frame[1..4] and frame[4..7].
     // Half-open ranges can touch at 4 without sharing an element.
-    #assert[Disjoint(header, header.len(), payload, payload.len())];
+    #[assert(Disjoint(header, header.len(), payload, payload.len()))];
     write_regions(header, payload);
 
     // Runtime oracle: both region edges land in the right places, and the

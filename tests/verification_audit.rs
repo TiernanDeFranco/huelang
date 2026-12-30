@@ -57,8 +57,8 @@ fn main() -> i32 { 0 }";
 
 const LOCAL_TRUST: &str = r#"
 fn slot(i: usize) -> usize ens: [result < 4] {
-    #trust[i < 4, reason = "Device queue uses two slot bits"];
-    #assert[i < 4];
+    #[trust(i < 4, reason = "Device queue uses two slot bits")];
+    #[assert(i < 4)];
     i
 }
 fn next(i: usize) -> usize ens: [result < 4] { slot(i) }
@@ -108,7 +108,7 @@ fn a_false_premise_cannot_export_an_independent_copy_guarantee() {
         &fixture.entry,
         source.replace(
             "    selected\n",
-            "    #assert[selected == 4];\n    selected\n",
+            "    #[assert(selected == 4)];\n    selected\n",
         ),
     )
     .unwrap();
@@ -195,28 +195,28 @@ fn scalar_trust_has_a_reason_and_transitive_guarantees_stay_conditional() {
 #[test]
 fn trust_cannot_silence_false_unrelated_or_unsafe_claims_or_supply_staged_proof() {
     for (body, code) in [
-        ("#trust[i < 0, reason = \"impossible\"];", "HUE-M101"),
+        ("#[trust(i < 0, reason = \"impossible\")];", "HUE-M101"),
         (
-            "#trust[i < 4, reason = \"two bits\"]; #assert[j < 4];",
+            "#[trust(i < 4, reason = \"two bits\")]; #[assert(j < 4)];",
             "HUE-M009",
         ),
         (
-            "#trust[i < 4, reason = \"two bits\"]; #assert[i < 3];",
+            "#[trust(i < 4, reason = \"two bits\")]; #[assert(i < 3)];",
             "HUE-M009",
         ),
         (
-            "if j > 0 { #trust[i < 4, reason = \"two bits\"]; } #assert[i < 4];",
+            "if j > 0 { #[trust(i < 4, reason = \"two bits\")]; } #[assert(i < 4)];",
             "HUE-M009",
         ),
         (
-            "let mut x = i; #trust[x < 4, reason = \"two bits\"]; x = j; #assert[x < 4];",
+            "let mut x = i; #[trust(x < 4, reason = \"two bits\")]; x = j; #[assert(x < 4)];",
             "HUE-M009",
         ),
         (
-            "let a: [usize; 1] = [i]; #trust[a[j] < 4, reason = \"payload\"];",
+            "let a: [usize; 1] = [i]; #[trust(a[j] < 4, reason = \"payload\")];",
             "HUE-T012",
         ),
-        ("#trust[i + 1 < 4, reason = \"calculation\"];", "HUE-T012"),
+        ("#[trust(i + 1 < 4, reason = \"calculation\")];", "HUE-T012"),
     ] {
         let fixture = Fixture::new(&format!("fn test(i: usize, j: usize) {{ {body} }}"));
         let (ok, report) = fixture.run(&["--audit", "--json"]);
@@ -232,10 +232,10 @@ fn trust_cannot_silence_false_unrelated_or_unsafe_claims_or_supply_staged_proof(
         );
     }
     for source in [
-        r#"contract Bad(i: usize) ens: [i < 4] { #trust[i < 4, reason = "fake"]; }"#,
-        r#"fn foo(i: usize) -> usize { #trust[i < 4, reason = "device"]; i }
-            fn main() { let x = #foo(1); }"#,
-        r#"fn main() { let i = #{ #trust[1 < 4, reason = "stage"]; 1 }; }"#,
+        r#"contract Bad(i: usize) ens: [i < 4] { #[trust(i < 4, reason = "fake")]; }"#,
+        r#"fn foo(i: usize) -> usize { #[trust(i < 4, reason = "device")]; i }
+            fn main() { let x = #foo[1]; }"#,
+        r#"fn main() { let i = #{ #[trust(1 < 4, reason = "stage")]; 1 }; }"#,
     ] {
         let fixture = Fixture::new(source);
         let (ok, report) = fixture.run(&["--audit", "--json"]);
@@ -245,7 +245,7 @@ fn trust_cannot_silence_false_unrelated_or_unsafe_claims_or_supply_staged_proof(
 
 #[test]
 fn dead_local_trust_is_visible_to_policy_and_contributes_no_fact() {
-    let fixture = Fixture::new(r#"fn main() { if false { #trust[0 > 1, reason = "dead"]; } }"#);
+    let fixture = Fixture::new(r#"fn main() { if false { #[trust(0 > 1, reason = "dead")]; } }"#);
     let (ok, report) = fixture.run(&["--audit", "--json"]);
     assert!(ok, "{report:#}");
     assert_eq!(report["status"], "VERIFIED");
@@ -339,7 +339,7 @@ fn invalid_baselines_fail_closed_and_cannot_supply_proof_evidence() {
     assert!(!ok);
     assert_eq!(report["audit"]["policy"]["diagnostic"], "HUE-V017");
     fs::write(&file, original.to_string()).unwrap();
-    fs::write(&fixture.entry, "fn main() { #assert[false]; }").unwrap();
+    fs::write(&fixture.entry, "fn main() { #[assert(false)]; }").unwrap();
     let (ok, report) = fixture.run(&args);
     assert!(!ok);
     assert_eq!(report["audit"]["status"], "REJECTED");
@@ -365,9 +365,9 @@ fn event_stream_cannot_skip_a_requested_policy() {
 #[test]
 fn runtime_guards_and_proved_conditions_are_separate_from_trust() {
     let fixture = Fixture::new(
-        "fn guarded(n: usize) { #check[n < 4]; }
-         fn proved(n: usize) req: [n < 4] { #check[n < 4]; }
-         fn dead() { if false { #check[false]; } return; #check[true]; }
+        "fn guarded(n: usize) { #[check(n < 4)]; }
+         fn proved(n: usize) req: [n < 4] { #[check(n < 4)]; }
+         fn dead() { if false { #[check(false)]; } return; #[check(true)]; }
          fn main() { guarded(1); proved(1); }",
     );
     let (ok, report) = fixture.run(&["--audit", "--deny-trust", "--json"]);
@@ -402,7 +402,7 @@ fn audit_manifest_marks_plain_code_fully_proven_and_has_stable_schema() {
 
 const READ: &str = r#"
 fn read(data: &[i32; 4], i: usize) -> i32 {
-    #unchecked[bounds, reason = "Device selects the lane"] let x = (*data)[i];
+    #[unchecked(bounds, reason = "Device selects the lane")] let x = (*data)[i];
     x
 }
 fn helper(data: &[i32; 4], i: usize) -> i32 { read(data, i) }
@@ -419,17 +419,17 @@ fn proof_trust_and_unchecked_have_no_runtime_bounds_test_but_check_does() {
         ("req: [i < 4]", "(*data)[i]", "VERIFIED", false),
         (
             "",
-            r#"#trust[i < 4, reason = "probe"]; (*data)[i]"#,
+            r#"#[trust(i < 4, reason = "probe")]; (*data)[i]"#,
             "CONDITIONAL",
             false,
         ),
         (
             "",
-            r#"#unchecked[bounds, reason = "probe"] let x = (*data)[i]; x"#,
+            r#"#[unchecked(bounds, reason = "probe")] let x = (*data)[i]; x"#,
             "UNVERIFIED",
             false,
         ),
-        ("", "#check[i < 4]; (*data)[i]", "VERIFIED", true),
+        ("", "#[check(i < 4)]; (*data)[i]", "VERIFIED", true),
     ];
     for (requirement, body, status, guard) in variants {
         let fixture = Fixture::new(&format!(
@@ -497,7 +497,7 @@ fn unchecked_read_cannot_export_a_verified_contract_or_erase_another_requirement
         &f.entry,
         body.replace(
             "read(data, i) }",
-            "let v = read(data, i); #assert[v == 7]; v }",
+            "let v = read(data, i); #[assert(v == 7)]; v }",
         ),
     )
     .unwrap();
@@ -568,7 +568,7 @@ fn single_unchecked_read_is_neither_a_premise_nor_a_proof() {
             .replace("[1,2,3,0]", "[1,2,3,0,5]"),
         READ.replace(
             "    x\n",
-            "    #unchecked[bounds, reason = \"second\"] let y = (*data)[i];\n    x\n",
+            "    #[unchecked(bounds, reason = \"second\")] let y = (*data)[i];\n    x\n",
         ),
         format!("{READ}\nfn another(a: &[i32; 4], j: usize) -> i32 {{ helper(a, j) }}"),
     ] {
@@ -585,23 +585,23 @@ fn single_unchecked_read_is_neither_a_premise_nor_a_proof() {
 
 #[test]
 fn bounds_opt_out_preserves_other_checks_and_publishes_no_index_or_value_fact() {
-    let rule = r#"#unchecked[bounds, reason = "one load"]"#;
+    let rule = r#"#[unchecked(bounds, reason = "one load")]"#;
     for (source, code) in [
         (
-            READ.replace("let x = (*data)[i];", "let x = (*data)[i]; #assert[i < 4];"),
+            READ.replace("let x = (*data)[i];", "let x = (*data)[i]; #[assert(i < 4)];"),
             "HUE-M009",
         ),
         (
             READ.replace(
                 "let x = (*data)[i];",
-                "let x = (*data)[i]; #assert[x == 0];",
+                "let x = (*data)[i]; #[assert(x == 0)];",
             ),
             "HUE-M009",
         ),
         (
             READ.replace(
                 "let x = (*data)[i];",
-                "let x = (*data)[i]; #assert[(*data)[i] == 0];",
+                "let x = (*data)[i]; #[assert((*data)[i] == 0)];",
             ),
             "HUE-M001",
         ),
@@ -646,7 +646,7 @@ fn bounds_opt_out_preserves_other_checks_and_publishes_no_index_or_value_fact() 
     assert_eq!(report["status"], "UNVERIFIED");
     fs::write(
         &f.entry,
-        source.replace("let x = a[i];", "let x = a[i]; #assert[x == 0];"),
+        source.replace("let x = a[i];", "let x = a[i]; #[assert(x == 0)];"),
     )
     .unwrap();
     assert!(!f.run(&["--audit", "--json"]).0);
@@ -656,7 +656,7 @@ fn bounds_opt_out_preserves_other_checks_and_publishes_no_index_or_value_fact() 
 fn dead_unchecked_load_is_inventory_only_and_mixed_policies_stay_separate() {
     let f = Fixture::new(&READ.replace(
         "let x = (*data)[i];",
-        "let x = (*data)[i]; #trust[i < 4, reason = \"lane bits\"];",
+        "let x = (*data)[i]; #[trust(i < 4, reason = \"lane bits\")];",
     ));
     let (ok, report) = f.run(&["--audit", "--json"]);
     assert!(ok, "{report:#}");
@@ -669,7 +669,7 @@ fn dead_unchecked_load_is_inventory_only_and_mixed_policies_stay_separate() {
     fs::write(
         &f.entry,
         r#"fn dead(a: &[i32; 4], i: usize) {
-        if false { #unchecked[bounds, reason = "dead"] let x = (*a)[i]; }
+        if false { #[unchecked(bounds, reason = "dead")] let x = (*a)[i]; }
     }"#,
     )
     .unwrap();
@@ -686,7 +686,7 @@ fn audit_records_foreign_premise_scope_and_deny_policy_is_ci_usable() {
     let fixture = Fixture::new(
         r#"
 ffi {
-    [#trust: { scalar_noalloc }]
+    #[trust(scalar_noalloc)]
     fn foreign() -> i32;
 }
 fn main() -> i32 { foreign() }
@@ -876,4 +876,86 @@ fn audit_records_allocation_assumption_and_malformed_input_never_looks_verified(
     assert!(!output.status.success());
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_ne!(report["status"], "VERIFIED");
+}
+
+#[test]
+fn audit_diff_reports_changes_without_relaxing_baseline_policy() {
+    let safe="fn slot(i:usize)->usize{i} fn main()->i32{0}";
+    let fixture=Fixture::new(safe);
+    let (ok,baseline)=fixture.run(&["--audit","--json"]);
+    assert!(ok);
+    let baseline_file=fixture.root.join("baseline.json");
+    fs::write(&baseline_file,serde_json::to_vec(&baseline).unwrap()).unwrap();
+    let diff_args=["--audit-diff",baseline_file.to_str().unwrap(),"--json"];
+    let (ok,unchanged)=fixture.run(&diff_args);
+    assert!(ok,"{unchanged}");
+    assert_eq!(unchanged["audit"]["diff"]["summary"]["function_changes"],0);
+    assert_eq!(unchanged["audit"]["diff"]["summary"]["site_changes"],0);
+    let trusted=r#"fn slot(i:usize)->usize ens:[result<4]{#[trust(i<4, reason="Device has two slot bits")];i} fn main()->i32{0}"#;
+    fs::write(&fixture.entry,trusted).unwrap();
+    let (ok,changed)=fixture.run(&diff_args);
+    assert!(ok,"{changed}");
+    let diff=&changed["audit"]["diff"];
+    assert_eq!(diff["current_status"],"CONDITIONAL");
+    assert_eq!(diff["review_required"],true);
+    assert!(diff["site_changes"].as_array().unwrap().iter().any(|x|x["kind"]=="added"));
+    assert!(diff["function_changes"].as_array().unwrap().iter().any(|x|x["fields"]["status"]["after"]=="CONDITIONAL"));
+    let (ok,denied)=fixture.run(&["--audit-baseline",baseline_file.to_str().unwrap(),"--json"]);
+    assert!(!ok);
+    assert_eq!(denied["audit"]["policy"]["diagnostic"],"HUE-V016");
+    assert_eq!(denied["audit"]["diff"],*diff);
+    fs::write(&baseline_file,serde_json::to_vec(&changed).unwrap()).unwrap();
+    fs::write(&fixture.entry,safe).unwrap();
+    let (ok,removed)=fixture.run(&["--audit-baseline",baseline_file.to_str().unwrap(),"--json"]);
+    assert!(ok,"{removed}");
+    assert!(removed["audit"]["diff"]["site_changes"].as_array().unwrap().iter().any(|x|x["kind"]=="removed"));
+    assert_eq!(removed["audit"]["diff"]["current_status"],"VERIFIED");
+    assert_eq!(removed["audit"]["diff"]["review_required"],false);
+}
+
+#[test]
+fn audit_diff_tracks_proof_sites_effects_and_checked_guards() {
+    let fixture=Fixture::new("fn work(a:&mut i32){let x=*a;} fn main()->i32{let arr=[1,2];#[assert(1<2)];arr[1]}");
+    let (ok,old)=fixture.run(&["--audit","--json"]);
+    assert!(ok,"{old}");
+    let baseline=fixture.root.join("old.json");
+    fs::write(&baseline,serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(old["audit"]["functions"].as_array().unwrap().iter().any(|f|f["proof_sites"].as_array().is_some_and(|x|!x.is_empty())));
+    fs::write(&fixture.entry,"fn work(a:&mut i32){*a=2;} fn main()->i32{let arr=[1,2];#[assert(0<2)];arr[0]}").unwrap();
+    let (ok,new)=fixture.run(&["--audit-diff",baseline.to_str().unwrap(),"--json"]);
+    assert!(ok,"{new}");
+    let functions=new["audit"]["diff"]["function_changes"].as_array().unwrap();
+    assert!(functions.iter().any(|f|f["fields"]["effects"]["after"]["may_write_pointee"]==true),"{new}");
+    assert!(functions.iter().any(|f|f["fields"]["proof_sites"].is_object()),"{new}");
+    // An old v1 baseline without additive proof/effect fields remains usable.
+    let mut legacy=old.clone();
+    for f in legacy["audit"]["functions"].as_array_mut().unwrap() {
+        let object=f.as_object_mut().unwrap();
+        object.remove("effects");object.remove("proof_sites");
+    }
+    fs::write(&baseline,serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let (ok,compat)=fixture.run(&["--audit-diff",baseline.to_str().unwrap(),"--json"]);
+    assert!(ok,"{compat}");
+    assert_eq!(compat["audit"]["diff"]["baseline_has_effects"],false);
+    assert_eq!(compat["audit"]["diff"]["baseline_has_proof_sites"],false);
+}
+
+#[test]
+fn audit_diff_counts_guard_outcomes_not_just_check_count() {
+    let fixture=Fixture::new("fn guarded(n:usize){#[check(n<4)];} fn main(){guarded(1);}");
+    let (ok,old)=fixture.run(&["--audit","--json"]);
+    assert!(ok,"{old}");
+    let file=fixture.root.join("guard-baseline.json");
+    fs::write(&file,serde_json::to_vec(&old).unwrap()).unwrap();
+    fs::write(&fixture.entry,"fn guarded(n:usize) req:[n<4]{#[check(n<4)];} fn main(){guarded(1);}").unwrap();
+    let (ok,new)=fixture.run(&["--audit-diff",file.to_str().unwrap(),"--json"]);
+    assert!(ok,"{new}");
+    let diff=&new["audit"]["diff"];
+    assert_eq!(diff["checked_cfg_guards"]["before"],diff["checked_cfg_guards"]["after"]);
+    assert!(diff["function_changes"].as_array().unwrap().iter().any(|f|f["fields"]["checked_cfg_guards"].is_object()),"{new}");
+    fs::write(&file,"not JSON").unwrap();
+    let (ok,invalid)=fixture.run(&["--audit-diff",file.to_str().unwrap(),"--json"]);
+    assert!(!ok);
+    assert_eq!(invalid["audit"]["status"],"REJECTED");
+    assert!(invalid["audit"]["diff"]["error"].as_str().is_some());
 }

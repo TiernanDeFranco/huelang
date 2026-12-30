@@ -101,7 +101,7 @@ fn bump() -> bool ens: [count == 1, result == false] { count = 1; false }
 fn test(flag: bool) {
     count = 0;
     if flag && bump() { return; }
-    if flag { #assert[count == 1]; } else { #assert[count == 0]; }
+    if flag { #[assert(count == 1)]; } else { #[assert(count == 0)]; }
 }
 fn main() -> i32 { test(false); test(true); 0 }
 "#;
@@ -109,4 +109,29 @@ fn main() -> i32 { test(false); test(true); 0 }
     verify(&mut session, source);
     let bad = source.replace("count == 1];", "count == 0];");
     reject(&mut session, &bad, "HUE-M009", "count == 0");
+}
+
+#[test]
+fn value_producing_lazy_call_preserves_effects_and_result() {
+    let source = r#"
+fn clear(value: &mut usize) -> bool ens: [*value == 0, result == true] { *value = 0; true }
+fn verify(flag: bool) {
+    let mut index: usize = 3;
+    let did_clear = flag && clear(&mut index);
+    if did_clear { #[assert(index == 0)]; } else { #[assert(index == 3)]; }
+    let did_skip = flag || clear(&mut index);
+    if !flag { #[assert(index == 0)]; }
+    #[assert(did_skip)];
+}
+fn main() -> i32 { verify(false); verify(true); 0 }
+"#;
+    let mut session = Session::default();
+    verify(&mut session, source);
+    let warm = check(&mut session, source);
+    assert!(native::emit(&warm).is_ok());
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    assert!(native::emit_cranelift(&warm, false, false).is_ok());
+    let bad = source.replace("#[assert(index == 3)]", "#[assert(index == 0)]");
+    reject(&mut session, &bad, "HUE-M009", "index == 0");
+    verify(&mut session, source);
 }

@@ -2,7 +2,7 @@ fn select<T: Copy>(items: &[T], i: usize, j: usize, device: usize) -> T
     req: [i < items.len(), j < items.len()]
     ens: [CopiedFrom(result, old(items[i]))]
 {
-    #trust[device < 4, reason = "Two-bit device code"];
+    #[trust(device < 4, reason = "Two-bit device code")];
     if device >= 4 { return items[j]; }
     items[i]
 }

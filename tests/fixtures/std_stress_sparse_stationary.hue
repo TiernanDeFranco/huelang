@@ -19,10 +19,10 @@ fn observe(p: &mut Store<usize>, key: Key, keep: Key) -> Option<usize> {
     if watch >= last { return None; };
     let removed = p.remove(key);
     if removed == None { return None; }
-    #assert[watch < (*p).entities.len];
-    #assert[(*p).sparse.data[keep.slot] == watch];
-    #assert[(*p).entities.data[watch] == keep];
-    #assert[(*p).components.data[watch] == previous];
+    #[assert(watch < (*p).entities.len)];
+    #[assert((*p).sparse.data[keep.slot] == watch)];
+    #[assert((*p).entities.data[watch] == keep)];
+    #[assert((*p).components.data[watch] == previous)];
     (*p).components.data[watch]
 }
 

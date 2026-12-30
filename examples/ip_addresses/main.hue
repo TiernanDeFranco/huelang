@@ -1,0 +1,51 @@
+use std::net::address::{parse_ipv4,parse_ipv6};
+fn equal(a:&[u8;16],b:&[u8;16])->bool{let mut i:usize=0;while i<16{if a[i]!=b[i]{return false;}i+=1;}true}
+fn main()->i32 {
+    let a0:[u8;9]=[49,50,55,46,48,46,48,46,49];
+    let r0=parse_ipv4(&a0);if r0==None{return 1;}if r0.inner()!=2130706433{return 1;}
+    let a1:[u8;7]=[48,46,48,46,48,46,48];
+    let r1=parse_ipv4(&a1);if r1==None{return 2;}if r1.inner()!=0{return 2;}
+    let a2:[u8;15]=[50,53,53,46,50,53,53,46,50,53,53,46,50,53,53];
+    let r2=parse_ipv4(&a2);if r2==None{return 3;}if r2.inner()!=4294967295{return 3;}
+    let a3:[u8;8]=[48,49,46,48,46,48,46,49];
+    if parse_ipv4(&a3)!=None{return 4;}
+    let a4:[u8;9]=[50,53,54,46,48,46,48,46,49];
+    if parse_ipv4(&a4)!=None{return 5;}
+    let a5:[u8;5]=[49,46,50,46,51];
+    if parse_ipv4(&a5)!=None{return 6;}
+    let a6:[u8;9]=[49,46,50,46,51,46,52,46,53];
+    if parse_ipv4(&a6)!=None{return 7;}
+    let a7:[u8;8]=[49,46,50,46,51,46,52,32];
+    if parse_ipv4(&a7)!=None{return 8;}
+    let b0:[u8;3]=[58,58,49];
+    let p0=parse_ipv6(&b0);if p0==None{return 9;}let p0=p0.inner();
+    let e0:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1];if !equal(&p0.bytes,&e0){return 9;}
+    let b1:[u8;2]=[58,58];
+    let p1=parse_ipv6(&b1);if p1==None{return 10;}let p1=p1.inner();
+    let e1:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];if !equal(&p1.bytes,&e1){return 10;}
+    let b2:[u8;11]=[50,48,48,49,58,100,98,56,58,58,49];
+    let p2=parse_ipv6(&b2);if p2==None{return 11;}let p2=p2.inner();
+    let e2:[u8;16]=[32,1,13,184,0,0,0,0,0,0,0,0,0,0,0,1];if !equal(&p2.bytes,&e2){return 11;}
+    let b3:[u8;15]=[49,58,50,58,51,58,52,58,53,58,54,58,55,58,56];
+    let p3=parse_ipv6(&b3);if p3==None{return 12;}let p3=p3.inner();
+    let e3:[u8;16]=[0,1,0,2,0,3,0,4,0,5,0,6,0,7,0,8];if !equal(&p3.bytes,&e3){return 12;}
+    let b4:[u8;16]=[58,58,102,102,102,102,58,49,57,50,46,48,46,50,46,49];
+    let p4=parse_ipv6(&b4);if p4==None{return 13;}let p4=p4.inner();
+    let e4:[u8;16]=[0,0,0,0,0,0,0,0,0,0,255,255,192,0,2,1];if !equal(&p4.bytes,&e4){return 13;}
+    let b5:[u8;21]=[49,58,50,58,51,58,52,58,53,58,54,58,49,57,50,46,48,46,50,46,49];
+    let p5=parse_ipv6(&b5);if p5==None{return 14;}let p5=p5.inner();
+    let e5:[u8;16]=[0,1,0,2,0,3,0,4,0,5,0,6,192,0,2,1];if !equal(&p5.bytes,&e5){return 14;}
+    let b6:[u8;7]=[49,58,58,50,58,58,51];
+    if parse_ipv6(&b6)!=None{return 15;}
+    let b7:[u8;14]=[49,58,50,58,51,58,52,58,53,58,54,58,55,58];
+    if parse_ipv6(&b7)!=None{return 16;}
+    let b8:[u8;17]=[49,58,50,58,51,58,52,58,53,58,54,58,55,58,56,58,58];
+    if parse_ipv6(&b8)!=None{return 17;}
+    let b9:[u8;13]=[49,58,50,58,51,58,52,58,53,58,54,58,55];
+    if parse_ipv6(&b9)!=None{return 18;}
+    let b10:[u8;15]=[58,58,102,102,102,102,58,48,49,46,48,46,48,46,49];
+    if parse_ipv6(&b10)!=None{return 19;}
+    let b11:[u8;5]=[58,58,49,37,50];
+    if parse_ipv6(&b11)!=None{return 20;}
+    0
+}

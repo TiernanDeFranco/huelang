@@ -318,7 +318,7 @@ noinline fn step(seed: u32) u32 {
             r##"
 package main
 import "core:os"
-Arena :: struct #align(16) { data: [64]u8, next: uint, generation: u64, }
+Arena :: struct #align[16] { data: [64]u8, next: uint, generation: u64, }
 Reservation :: struct { offset, bytes: uint, generation: u64, }
 arena :: #force_no_inline proc() -> Arena { return {} }
 reserve :: #force_no_inline proc(a: ^Arena, bytes: uint) -> (Reservation, bool) {

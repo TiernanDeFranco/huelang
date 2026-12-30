@@ -1,0 +1,22 @@
+struct Cell { value:u32 }
+static mut observed:u32=0;
+fn mark(v:u32)->u32 { observed=v; v }
+fn choose(p:&Cell,x:u32,y:u32)->u32 { if x==2 {return p.value.bit_xor(y);} p.value }
+fn flip(p:&mut Cell,x:u32)->u32 { if x==2 {p.value=p.value.bit_xor(3);} p.value }
+fn looped(p:&Cell,n:usize)->u32 req:[n<=4] {let mut x:u32=0;for i in 0..n {x=x.bit_xor(p.value);}x}
+fn effectful(p:&Cell,x:u32)->u32 {let y=mark(x);p.value.bit_xor(y)}
+fn assumed(p:&Cell,x:u32)->u32 {#[trust(x<10, reason = "Explicit example assumption")];p.value.bit_xor(x)}
+fn ordered(p:&Cell)->u32 { choose(p,mark(2),mark(5)) }
+fn branch(p:&mut Cell,flag:bool)->u32 { let mut x:u32=7;if flag{x=flip(p,2);}else{x=flip(p,1);} x.bit_xor(p.value) }
+fn repeat(p:&mut Cell,n:usize)->u32 req:[n<=4] {let mut x:u32=0;for i in 0..n{x=x.bit_xor(flip(p,2));}x}
+fn fallback(p:&Cell)->u32 {looped(p,3).bit_xor(effectful(p,8)).bit_xor(assumed(p,9))}
+fn main()->i32 {
+ let mut p=Cell{value:12};
+ if ordered(&p)!=9 || observed!=5 {return 1;}
+ if branch(&mut p,true)!=0 || p.value!=15{return 2;}
+ if branch(&mut p,false)!=0 || p.value!=15{return 3;}
+ if repeat(&mut p,2)!=3 || p.value!=15{return 4;}
+ if looped(&p,3)!=15 || effectful(&p,8)!=7 || observed!=8{return 5;}
+ if fallback(&p)!=14||observed!=8{return 6;}
+ 0
+}

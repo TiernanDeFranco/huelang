@@ -959,3 +959,528 @@ all 12, wrote zero proofs and retained unrelated entries. Repeat kept
 identical snapshot bytes. The clearest benefit was avoiding repeat work
 on the larger snapshot. Small snapshot wall times varied. Cold runs
 still create lock files and flush new data. No runtime speed claim.
+
+## Fully reachable scene-module build scaling (Windows)
+
+Release host compiler 8631032, Cranelift release, eight-job budget, three fresh trials per size. Unlike the earlier mostly-dead module fixture, all 17 functions per module are invoked by the exact native oracle, and all proofs pass with trust and unchecked denied. Every trial has independent source trees and an isolated shared cache. Same-length and length-changing edits keep the observed binary result; undo and relocated checkout verified all cache hits. Wall time includes process/startup, verification, code generation, linking. Run:
+
+    python benchmarks/systems/scene_build_scale.py --cli target/release/hue.exe --sizes 16,64,256 --trials 3
+
+| Fully reachable functions | Clean ms | Cold cache ms | Warm ms | Cross-checkout ms | Same-length edit ms | Length edit ms | Native codegen clean ms | Warm cache phase ms | Shared cache first-build bytes |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 273 | 127.72 | 139.28 | 92.26 | 114.18 | 137.03 | 141.75 | 26.79 | 8.48 | 192793 |
+| 1089 | 270.80 | 318.04 | 178.41 | 219.04 | 318.45 | 318.66 | 102.05 | 31.08 | 773215 |
+| 4353 | 859.65 | 1031.10 | 501.81 | 641.78 | 1067.44 | 1055.31 | 417.08 | 120.34 | 3144627 |
+
+All 4353 proofs reused on warm/cross-checkout/undo, 1 missed after same-length edit, 18 missed after length edit. Warm verify 2.86ms vs clean 26.19ms; machine codegen skipped entirely. Output 593920 bytes; both edits grow shared cache to 4640187 bytes because separate whole native objects are retained. Edit path still recompiles whole native object; at 4353 functions the native emission phase is the dominant clean/edit hotspot, not the 18 proof misses. Prioritize bounded parallel Cranelift context compilation with deterministic sequential object definition and exact relocation handling; assess per-function machine-code reuse after. Do not drop proof identity or linked tool content merely to improve timings. Synthetic audited scene functions, not whole game build or cross-platform claim.
+
+## Parallel Cranelift native compilation
+
+Matched five alternating clean-build samples per worker mode and size using
+the scene fixture above and two release compiler binaries on Windows x64.
+All exact native oracles passed, with equal executable byte sizes.
+
+| Functions | Previous 8-job wall ms | Parallel 8-job wall ms | Parallel 16-job wall ms | Previous codegen ms | Parallel 16-job codegen ms | Previous peak MiB | Parallel 16-job peak MiB |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 273 | 118.41 | 100.45 | 101.95 | 26.57 | 11.56 | 19.37 | 23.56 |
+| 1089 | 271.14 | 189.66 | 189.88 | 104.07 | 29.14 | 45.76 | 52.74 |
+| 4353 | 856.82 | 540.41 | 509.62 | 410.58 | 87.72 | 148.75 | 161.06 |
+
+Large case is 40.5% faster wall, 4.68x faster machine-code generation, at
+8.3% higher compiler peak working set. Native code/relocations are exact in
+the 160-function structural fixture. Lowering remains serial, batches are
+bounded by function count and IR instruction/value volume, oversized bodies
+are compiled alone, and object definitions preserve source order. Jobs=1
+retains the original serial path. The whole object cache remains reusable
+across job counts. To reproduce after scene_build_scale.py:
+
+    python benchmarks/systems/parallel_codegen_scale.py --root PATH_FROM_SCENE_RUN --baseline OLD_HUE --candidate NEW_HUE
+
+
+## Per-function Cranelift machine-code reuse
+
+Three fresh paired trials per scene size/variant, release compiler, 16 workers,
+exact native oracle and trust/unchecked denied audit. Unique kernels use distinct
+constants, repeated kernels reuse shapes. Changed arithmetic grouping preserves
+the fixture result while invalidating the whole object. Upstream stencil reuse
+does not count the whole-object hit as a function hit.
+
+| Kernels | Functions | Previous cold ms | Stencils cold ms | Previous edit ms | Stencils edit ms | Previous edit codegen ms | Stencils edit codegen ms | Edit native hits / misses |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Unique | 1089 | 247.38 | 255.25 | 253.74 | 232.41 | 30.76 | 6.10 | 1089 / 1 |
+| Unique | 4353 | 722.94 | 725.52 | 742.49 | 671.99 | 86.90 | 19.08 | 4353 / 1 |
+| Repeated | 1089 | 251.68 | 233.37 | 251.92 | 227.79 | 28.63 | 6.11 | 1089 / 1 |
+| Repeated | 4353 | 700.44 | 648.12 | 732.63 | 670.16 | 85.44 | 19.03 | 4353 / 1 |
+
+The large distinct fixture had no intra-build cold stencil hits and was
+essentially flat on cold wall time. The large repeated fixture reused 3951
+stencils within its cold native build. A one-body edit reused every stencil but
+one, cutting native codegen by 4.55x and wall by 9.5% on the 4353-function
+distinct workload. The remaining wall time is largely frontend/proof cache
+work and linking. Distinct fixture cold shared disk 3.15→4.34 MB;
+repeated 3.14→3.18 MB. Distinct edited peak compiler working set
+161.57→156.40 MiB, repeated 160.73→153.40 MiB. Whole-object cache still skips
+native generation and stencil I/O entirely; output oracle remains exact.
+These are synthetic scene workloads, not full engine builds.
+
+    python benchmarks/systems/incremental_stencil_scale.py --baseline PREVIOUS_HUE --candidate NEW_HUE --sizes 64 256 --pairs 3
+
+## Independent body-lowering parallelism
+
+Three interleaved release compiler pairs, Windows x64, eight workers,
+fully reachable strict scene kernels with unique constants. Both modes
+audit with trust/unchecked denied, exercise every native result, and
+check warm/cross-checkout/undo proof and whole-object hits. The parallel
+path is admitted only for one-shot projects with at least 256 source
+functions, no existing body restore batch and no staged generic worklist.
+Signatures and records are resolved first; body workers read the same
+immutable data, report local diagnostics in canonical order, and the
+ordinary proof verification remains mandatory.
+
+| Functions | Old clean ms | New clean ms | Old warm ms | New warm ms | Old clean type ms | New clean type ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 273 | 116.70 | 108.60 | 108.53 | 99.46 | 4.32 | 3.19 |
+| 1089 | 206.16 | 196.44 | 183.20 | 177.41 | 16.60 | 9.56 |
+| 4353 | 550.96 | 499.77 | 506.56 | 466.26 | 63.73 | 30.34 |
+
+The 4353-function case uses 9.3% less clean wall time and 8.0% less warm
+wall time; warm body/type phase falls 63.88 to 29.65 ms. Edited wall
+685.25 to 654.18 ms. Clean peak working set increased from 165.3 to
+169.0 decimal MB (2.2%). Native code and cache behavior were equivalent;
+these are synthetic compiler workloads, not engine runtime speedups.
+
+## Bounded parallel native IR copies
+
+Three alternating pairs with 8 workers, exact native oracles and warm
+proof/native object hits. Precloning does not optimize or verify anything;
+every body still passes normal planning and code generation. A conservative
+reachable-closure gate (512..16,384 functions, at least 75% density,
+bounded aggregate IR size proxy) avoids cloning sparse or extremely large
+projects. Machine text and relocation tests match serial and parallel modes.
+
+| Functions | Old clean ms | New clean ms | Old warm ms | New warm ms | Old clean plan ms | New clean plan ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1089 | 210.21 | 192.58 | 175.82 | 171.00 | 11.02 | 8.27 |
+| 4353 | 517.14 | 487.99 | 488.44 | 461.51 | 45.62 | 29.64 |
+
+The largest case uses 35% less clean native-planning time, 5.6% less
+end-to-end clean wall time, and 5.5% less warm wall time. Warm planning
+43.00 to 30.00 ms; edited wall 673.99 to 643.91 ms. Clean peak working
+set 168.9 to 173.4 decimal MB (+2.7%). Cold cache wall times essentially
+flat; not a runtime speedup or general application promise.
+
+## Parallel exact proof fingerprints
+
+Three alternating release pairs with 8 workers, same proof-key inputs,
+same native oracle output, no trust/unchecked, and zero warm/relocated/undo
+proof misses. Each wide dependency layer computes independent fingerprints
+with up to 8 scratch buffers; serial lookup, policy, and report publication
+remain in original order. Smaller layers stay serial.
+
+| Functions | Old warm ms | New warm ms | Old warm proof-cache ms | New warm proof-cache ms | Old edited ms | New edited ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1089 | 173.77 | 163.38 | 28.79 | 21.24 | 231.31 | 213.14 |
+| 4353 | 465.34 | 405.20 | 115.94 | 56.88 | 650.31 | 583.52 |
+
+The largest case saves 50.9% of warm proof-cache time, 12.9% of full
+warm wall time, and 10.3% of edited wall time. Cold builds 703.97 to
+658.41 ms; warm peak working set 155.65 to 156.92 decimal MB (+0.8%).
+Clean/no-cache builds are essentially unchanged on the large case; no
+claims of improved runtime. Cross-worker tests cover source-relative
+rebasing, absolute/callee keys, edit/undo and invalid contract rejection.
+
+## Versioned full-digest snapshot integrity
+
+The cache-open profile over five warm 4,353-function builds measured a
+2.405 MB proof snapshot: 2.05 ms read, 2.48 ms outer JSON scan,
+8.92 ms SHA-256 integrity hash and 8.76 ms entry-map decode (medians).
+Schema v4 uses full 256-bit BLAKE3 for the same exact entry payload;
+v1/v2 normalized SHA-256 and v3 exact-byte SHA-256 remain recognized
+for inspection and re-verification. No change to proof-key derivation,
+proof admission, policy, or the bounded atomic publication protocol.
+
+| Functions | Old warm ms | New warm ms | Old warm cache ms | New warm cache ms | Old edited ms | New edited ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1089 | 176.59 | 164.12 | 23.05 | 18.95 | 224.95 | 214.81 |
+| 4353 | 419.50 | 397.96 | 58.48 | 47.87 | 604.70 | 556.73 |
+
+Three alternating release pairs, 8 jobs, unchanged native oracle,
+proof policy and complete warm/relocated/undo hits. Large warm cache time
+drops 18.1%, full warm wall time 5.1%, and edited wall time 7.9%. Peak warm
+working set 156.5 to 155.9 MB. Clean builds essentially unchanged;
+the new schema causes a one-time cache rebuild, not application changes.
+
+## Versioned full-digest proof-input fingerprints
+
+The typed proof-input seed, shared layout and std domains are versioned
+for full 256-bit BLAKE3. The exact existing derived hash stream,
+dependency summaries, configuration, relative and absolute fallback,
+independent proof admission and policy are unchanged. Cache rebuild is
+required once across compiler versions; no runtime behavior changes.
+
+| Functions | Old warm ms | New warm ms | Old warm cache ms | New warm cache ms | Old edited ms | New edited ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 273 | 99.25 | 93.53 | 5.89 | 4.30 | 123.89 | 111.41 |
+| 1089 | 167.74 | 153.69 | 19.65 | 12.49 | 218.34 | 201.87 |
+| 4353 | 396.60 | 393.69 | 47.93 | 37.79 | 583.07 | 560.38 |
+
+Three alternating release pairs at 8 jobs, independent proof and native
+execution gates, complete warm/relocated/undo hits. Largest warm cache
+time drops 21.2%, but full warm wall time is effectively flat; cold
+builds 657.00 to 623.59 ms (5.1%) and edited 3.9% lower. Medium warm
+wall improves 8.4%. Large clean and peak memory essentially flat.
+
+## In-place packed record maps
+
+The independently verified synthetic Vec3 integration in
+inplace_integrate/ uses the destination's current record as an operand
+and retains the full-view Disjoint contract for any separate reader.
+The packed paths accept either read order, preserve original expression
+order, and read exactly the current element before writes.
+
+| Vectors | Old Cranelift us | New Cranelift us | Paired C us |
+|---:|---:|---:|---:|
+| 256 | 0.43995 | 0.07545 | 0.03395 |
+| 2048 | 3.48900 | 0.89545 | 0.50725 |
+| 8192 | 14.20815 | 3.71790 | 1.96460 |
+
+Five alternating native process pairs, same exact scalar oracle, 3.82x
+faster at 8,192 (still 1.89x C time). Checked Rust and Hue C same-driver
+runs also pass. Previous interpolation/rotation paths have no material
+regression. See the benchmark README for scope and full verification matrix.
+
+## Strict packed record division
+
+The verified perspective_divide benchmark extracts the pretransformed
+clip.xyz / clip.w operation, not the full renderer. SIMD division
+retains exact IEEE operation order, native fdiv without approximate
+reciprocals, and all existing independently verified memory/effect gates.
+
+| Vertices | Old Cranelift us | New Cranelift us | Paired C us |
+|---:|---:|---:|---:|
+| 256 | 0.55135 | 0.32625 | 0.36685 |
+| 2048 | 4.43325 | 2.60225 | 2.94960 |
+| 8192 | 18.11365 | 10.66870 | 11.92570 |
+
+Five alternating native process pairs, same exact oracle. New kernel
+takes 41.1% less time than old Cranelift and 10.5% less than this paired
+optimized C kernel. Checked Rust was faster at 7.508 us in its separate
+same-driver run. See perspective_divide README for scope and tests.
+
+## Native-width double-precision record maps
+
+The verified record map uses the actual homogeneous f32/f64 element
+width, native 128-bit group (four f32 or two f64), exact byte strides
+and scalar tails. Existing f32 semantics are unchanged. The double_blend
+synthetic in-place f64 interpolation benchmark uses the strict scalar
+oracle and same reviewed C bridge.
+
+| Vectors | Old Cranelift us | New Cranelift us | Paired C us |
+|---:|---:|---:|---:|
+| 256 | 0.49970 | 0.15565 | 0.09695 |
+| 2048 | 4.57900 | 1.70890 | 1.44655 |
+| 8192 | 19.40155 | 9.35240 | 8.09985 |
+
+Five matched alternating native pairs, exact oracle every run. New
+8,192 kernel takes 51.8% less time than the old one, still 15.5% slower
+than paired C. f32 interpolation, in-place integration and perspective
+division have effectively unchanged paired ratios. See double_blend for
+checked Rust and test details.
+
+## Packed unsigned record bitwise operations
+
+Conservatively verified u32 record maps now use I32X4 AND, OR and XOR,
+with exact bit-preserving permutations and current-index reads/stores.
+The record_bitmask benchmark is a synthetic packed-flags update;
+the optimized C comparator spells out the direct operation to avoid the
+foreign C compiler profile's intentional no-inline setting.
+
+| Records | Old Cranelift us | New Cranelift us | Paired C us |
+|---:|---:|---:|---:|
+| 256 | 1.295802 | 0.091204 | 0.057321 |
+| 2048 | 10.506297 | 0.718491 | 0.429435 |
+| 8192 | 41.686407 | 3.602999 | 2.223088 |
+
+Five alternating native process pairs, 11.57x speedup at 8,192, remaining
+1.62x C runtime. Checked Rust and Hue C independently pass the exact
+same oracle. No material regression on prior f32/f64 map kernels.
+
+## Packed checked unsigned record arithmetic and fixed shifts
+
+Record maps independently proved by the existing symbolic verifier may
+also use u32 add/subtract/multiply and constant shifts 0..31. No unchecked
+arithmetic, dynamic shifts, signed or division operations are added. Exact
+quantized channel benchmark (synthetic): 8192 records 43.3520 -> 4.8057 us,
+9.02x; paired C 2.3529 us, still 2.04x slower. Same-driver Hue C 2.182 us,
+checked Rust 2.234 us. Smaller 256/2048 records 1.3510 -> .1426 us and
+10.9396 -> 1.1682 us. All independent exact oracles pass; see record_unorm.
+
+## Packed unsigned 64-bit record maps
+
+The same exact type/memory proof and no-effect gates support u64 I64X2
+bitwise operations, proved add/subtract and constant shifts 0..63.
+Type-preserving shuffles handle 2--4 homogeneous fields, including mixed
+record widths. General u64 multiply/dynamic shifts remain scalar.
+Synthetic four-word flag update: 8192 records 25.8844 -> 6.8299 us (3.79x),
+paired C 4.6176 us; separate checked Rust 4.028 us, Hue C 4.829 us.
+256/2048 0.7605 -> .1695 us and 6.1222 -> 1.5795 us. All exact oracles pass;
+prior floating and u32 paired ratios materially unchanged. See record_mask64.
+
+## Flat packed record short batches and exact tails
+
+Use the minimum complete-record group for flat equivalent component DAGs,
+without changing the large-batch unroll or non-flat / complex paths.
+Native paired u32 four-word flag updates: 2 records 8.15 -> 6.22 ns;
+3 records 9.84 -> 6.36 ns (1.55x); 7 records 11.38 -> 8.14 ns. 31 records
+20.65 -> 18.45 ns; 8192 3.4994 -> 3.5086 us (unchanged). Two-word u32
+2 records 6.22 -> 4.84 ns; 3 records 7.18 -> 5.76 ns; 9 records slight
+regression 6.96 -> 7.45 ns. U64 four-word 9 records 12.94 -> 11.56 ns;
+8192 essentially unchanged. Three-field floating negative control ratios
+unchanged. All exact benchmarks validate C and scalar reference; see flat_tail.
+
+## Packed byte and 16-bit record flags
+
+The exact flat-component DAG matcher now covers u8/u16 homogeneous records,
+with exact I8X16/I16X8 loads/stores, no transposition, and verified scalar
+remainder. U8 uses bitwise/add/subtract; u16 additionally admits proved
+multiply and fixed shifts 0..15. Unadmitted operations stay scalar.
+
+| 8192-record synthetic flag update | Old Cranelift us | New Cranelift us | Paired C us |
+|---|---:|---:|---:|
+| Four u8 fields | 47.430485 | .719040 | .431434 |
+| Four u16 fields | 47.199250 | 1.734983 | 1.076912 |
+
+65.96x and 27.20x improvement respectively; still 1.67x/1.61x paired C.
+Separate same-driver Hue C and checked Rust .424838/.424938 us and
+1.198451/1.172564 us. All independent exact oracles pass; prior f32/f64,
+u32/u64 matched short/large timing ratios essentially unchanged.
+See record_mask8/record_mask16 for reproducible fixtures.
+
+## Native object cache key hashing: preserve exact stream, batch writes
+
+After the SIMD expansion, matched three-pair optimized-release compiler
+measurements on the 4,353-function unique scene graph showed warm builds
+393.91 -> 381.57ms; clean 502.33 -> 492.15ms, edited 544.16 -> 544.59ms.
+All independently checked proof obligations, executable oracles and native
+cache hits passed. Added timing for native object-key hashing, lookup and
+publication to the native JSON report. Hashing was 67.248ms on the 4353
+warm case, lookup 1.032ms; neither compilation nor linking was responsible
+for that hashing cost.
+
+The buffered Key retains the exact byte stream consumed by BLAKE3, without
+changing the hash inputs, schema or key framing. 8KiB fixed stack buffer,
+large blocks bypass it and flush is ordered; `finish()` clones and hashes
+pending bytes without mutation. No key input or verification gate removed.
+
+Matched three alternating optimized release compiler pairs:
+
+| Functions | Warm old wall ms | Warm new wall ms | Key old ms | Key new ms |
+|---:|---:|---:|---:|---:|
+| 273 | 94.35 | 91.84 | 4.13 | 1.75 |
+| 1089 | 164.04 | 148.16 | 17.22 | 8.06 |
+| 4353 | 381.89 | 346.43 | 65.54 | 34.22 |
+
+4353: cold 629.46 -> 571.02ms, undo 387.99 -> 350.22ms; edited
+530.25 -> 526.98ms (essentially flat) and clean 495.16 -> 500.06ms (no
+material difference). Peak warm process working set 156.43 -> 156.18MB;
+cache footprint 4.339444 -> 4.339569MB. All independently verified
+programs, native cache hits and runnable output oracles passed. Relocation
+wall time varied; the key itself improved 66.08 -> 31.80ms on the large
+relocated case. This is not a whole-program optimization or skipped check.
+
+Reproduce using incremental_stencil_scale.py with the same two packaged
+compiler builds, --sizes 16 64 256 --variants unique --jobs 8 --pairs 3.
+Its JSON now records the new key, lookup and publication timings separately
+from codegen, optimization, linking and wall time. Keep the actual toolchain
+and exact source fixture constant.
+Object cache key/lookup/publication are subcomponents of the existing
+emission residual, not additional independent wall-clock phases.
+
+## Installed standard library growth and unreachable native code
+
+Independent Windows packaged-layout experiment (legacy portable manifest,
+compiler and bundled tools copied/linked into disposable fixture roots),
+not a modification to the actual standard library. The installed compiler
+lazily discovers shipped namespace modules. Add 1, 128 and 1,024 synthetic
+modules of 16 simple checked functions each (up to 16,384 functions present
+on disk); the app imports either the ordinary array helper, or one function
+from the synthetic module. Separately import one module containing 1,024
+or 4,096 defined functions. All fixtures independently verified with
+`--deny-trust --deny-unchecked` before building; clean/cold/warm outputs all
+execute correctly, no proof-cache misses or native object misses on warm.
+Three alternating fixture-order trials; native `functions` and image sizes
+are constant across every case, 2 reachable functions and 9,216 bytes.
+
+| Added std content / app | Checked functions | Clean wall ms | Warm wall ms | Warm cache bytes |
+|---|---:|---:|---:|---:|
+| 1 module, unused | 10 | 62.71 | 60.08 | 6,041 |
+| 128 modules, unused | 10 | 61.58 | 59.80 | 6,041 |
+| 1,024 modules, unused | 10 | 66.90 | 61.12 | 6,041 |
+| 1 module, selected | 17 | 61.94 | 62.56 | 7,091 |
+| 1,024 modules, selected | 17 | 62.77 | 65.93 | 7,091 |
+| One selected 1,024-function module | 1,025 | 77.88 | 81.44 | 378,002 |
+| One selected 4,096-function module | 4,097 | 120.36 | 140.13 | 2,259,564 |
+
+When not imported, even a 4,096-function module has no verification or
+object cost: 10 checked functions, 58.98ms warm, 6,041 cache bytes. Directory
+discovery grows from ~1.03 to ~2.05ms on 1,024 files. Imported modules are
+fully checked; native dead-code elimination keeps output constant but the
+large imported module's type/proof/cache processing grows. Warm parse
+cache cuts parse 9.55 -> .079ms for the 4,096-function module; warm proof
+cache overhead 30.30ms, type 14.04ms, object key 5.72ms. The warm build is
+slower than clean here despite all cache hits, a meaningful remaining
+optimization target. A large standard library should therefore be
+fine-grained rather than monolithic. Unknown external std replacements
+use full source discovery to find implicit implementation providers;
+measure their cost separately, don't weaken that resolver guarantee.
+
+Reproduce with `python benchmarks/systems/std_growth.py --cli
+PATH_TO_RELEASE_HUE --packaged --pairs 3`. The fixture is Windows-specific
+and uses only generated disposable roots with exact native output checks.
+Custom replacement comparison (same compiler, override `HUE_STD_PATH`, omit
+`--packaged`, choose `--cases one_module 128_modules`): 1 synthetic module
+loads 330 checked functions even if unused, warm 95.06ms and 125,455 cache
+bytes; 128 modules load 2,362 checked functions (2,048 synthetic), warm
+159.46ms and 865,824 bytes. Clean wall 103.77 -> 153.11ms. Image is still
+9,216 bytes, 2 reachable functions; both native cache hit and exact output
+passed. Two warm proof misses are expected for the conditionally verified
+unused declarations that must not persist. This fallback is deliberate for
+unrecognized replacements, not the shipped library scaling behavior.
+
+## Parallel native object-key fingerprints (v2 framing)
+
+Versioned native cache key hashes the same ordered checked and lowered
+function sequences in canonical 64-entry chunks. Every original Hash
+field, sequence length, chunk index and separate checked/lowered domain is
+represented by full 256-bit BLAKE3 digests. Serialization order and key
+are independent of worker count; bounded workers (max 8, respect jobs)
+only parallelize chunk computation. All remaining source, platform and
+native fields retain their existing key inputs. The cache gate still runs
+verification and native planning first. V2 is a deliberate schema change,
+not a truncation or drop of any key input.
+
+Three alternating optimized-release compiler pairs, matched unique scene
+workloads and exact independent proof/native output checks:
+
+| Functions | Warm buffered wall ms | Warm parallel wall ms | Buffered key ms | Parallel key ms |
+|---:|---:|---:|---:|---:|
+| 273 | 94.05 | 90.21 | 1.69 | 1.37 |
+| 1089 | 150.38 | 146.09 | 7.84 | 3.34 |
+| 4353 | 348.19 | 330.93 | 31.70 | 10.38 |
+
+4353: cold 611.33 -> 569.16ms, edited 532.79 -> 496.41ms, undo
+353.78 -> 330.41ms; peak warm process memory 156.96 -> 156.98MB. Clean
+500.54 -> 517.12ms (no object key work in clean mode, noisy; do not claim
+clean gain). All exact independent audits, cached warm/undo/relocated and
+runnable native results passed. Key alone is 3.05x faster and the warm
+build completed 5% sooner in this matched series. Reproduce with
+incremental_stencil_scale.py, --sizes 16 64 256 --variants unique --jobs 8
+--pairs 3. Core key tests also vary worker count, chunk boundaries, order,
+domain, item changes and multiplicity.
+
+## Proof snapshot phase telemetry and bounded parallel typed decode
+
+Keep the v4 full-payload checksum and all typed Entry validation, including
+legacy schema handling and duplicate keys. The large-entry path only applies
+at >=512KiB, with jobs>1 and up to eight available workers. Parse every raw
+entry occurrence into a sequence (not a map that would discard duplicates),
+then wrap each bounded worker chunk in a JSON object and use the same typed
+BTreeMap decoder. Merge in original order so invalid earlier duplicates are
+rejected and valid last-wins behavior is unchanged. Existing malformed,
+checksum, locking, write/merge, budget and verifier-build gates remain.
+Telemetry separately reports initial snapshot read, envelope, checksum,
+typed entry decode, and shared-merge reread time under cache stats. These are
+subcomponents of cache time, not additional phases to sum into wall time.
+
+Three alternating optimized release pairs after telemetry baseline:
+
+| Functions | Warm old/new wall ms | Old/new snapshot read ms | Old/new typed decode ms |
+|---:|---:|---:|---:|
+| 273 | 97.16 / 89.02 | 1.15 / 1.12 | .56 / .58 |
+| 1089 | 150.32 / 149.37 | 3.75 / 3.27 | 1.99 / 1.68 |
+| 4353 | 347.93 / 338.64 | 14.85 / 12.20 | 8.64 / 6.53 |
+
+Small snapshots take the original path; the small wall fluctuation does
+not represent a real decoder improvement. Large 4353 edited wall
+503.23 -> 488.40ms; second snapshot read 13.28 -> 10.88ms. Cold
+569.01 -> 563.95ms (no existing cache at open, noise); peak warm working
+set 156.87 -> 158.00MB. Packaged selected 4096-function std module warm
+136.61 -> 134.08ms, read 7.86 -> 6.96ms, typed decode 4.61 -> 4.04ms,
+identical 9,216-byte executable. The gain is modest, but the large cache
+read and edit merge phase genuinely improve. All exact independent proof,
+native output and cache reuse oracles pass. Reproduce with
+incremental_stencil_scale.py and std_growth.py --packaged --cases
+one_large_4096. New stats fields are collected by both scripts.
+
+### Clone-free runtime traversal
+
+The immutable analysis visitors for record snapshot eligibility and fused-slice local use counts now share the same exhaustive runtime-child traversal match as the mutable visitor. They do not clone the expression trees just to inspect them. Three alternating same-host pairs at each size (273/1089/4353 unique functions) preserved all correctness and native/proof cache gates. Median clean lowering: 5.22 -> 4.75, 19.54 -> 18.02, 78.51 -> 72.00 ms; edited large lowering 81.11 -> 74.67 ms. Large clean wall 511.02 -> 488.56 ms, edited 488.20 -> 480.13 ms, cold 560.13 -> 564.91 ms (variance in other phases). This is an optimization of the lowering analysis, not a change to generated code or proof behavior. Raw observations: `target/perf-probes/immutable-runtime-walk-paired/1798471877702380100/results.json`.
+
+### Cumulative compiler throughput since serial native code generation
+
+Matched 3 alternating pairs for each of 273, 1089 and 4353 distinct functions; old serial-native host SHA256 `0D708D9ABA54ACD2EA33D76D1E4B83FD9786E285BC3A2E28B32DB407A194B269`, current measured host `D25BCD82FBA8B5A3B812913C2BE481994F05B025AE452D3C055890E5608696C3`, both 8 jobs. Every image executes the exact expected result and independently proves the same source obligations; warm, relocated and undo builds hit the equivalent full cache. Median wall ms:
+
+| Functions | Clean old/new | Cold old/new | Warm old/new | One-body edit old/new |
+|---:|---:|---:|---:|---:|
+| 273 | 124.84 / 112.96 | 141.06 / 128.27 | 96.34 / 94.22 | 141.07 / 113.90 |
+| 1089 | 273.52 / 198.74 | 327.53 / 230.35 | 181.59 / 147.19 | 327.48 / 194.71 |
+| 4353 | 860.27 / 494.00 | 1029.89 / 562.47 | 511.64 / 334.30 | 1058.92 / 492.17 |
+
+Largest edited build machine-code time 404.92 -> 23.94ms, warm peak working set 147.21 -> 157.39MB and warm artifact footprint 3.145 -> 4.340MB. Thus one-body edit 53.5% less wall time, clean 42.6% less, warm 34.7% less; bounded cache and worker storage are explicit tradeoffs, not universal disk savings. No source/check/target differences permitted. Raw `target/perf-probes/whole-roadmap-cumulative/1798472482384471200/results.json`; rerun via `benchmarks/systems/incremental_stencil_scale.py` with old/new executables. This covers changes since the old serial host, not every optimization since Hue began.
+
+### Parallel local native body preparation
+
+The same local body preparation routine is used by the serial planner and bounded dense-closure workers. Only independently verified, ordinary concrete runtime functions without local trait handles are speculatively prepared; specialized entry guards, conditional bodies, trait-dispatch cases and diagnostic fallbacks keep the original serial path. The serial reachability, assumption, dependency, order and ABI gates remain mandatory. Each worker modifies a private cloned function, and unused speculative results do not become emitted code. Three paired trials for each shape preserved all executable/proof/cache oracles. Median optimization/plan phase for 1089 functions 8.39 -> 5.90 ms clean; 4353 functions clean 29.27 -> 20.41, edited 30.11 -> 19.81, warm 29.91 -> 20.91 ms. Large wall clean 493.31 -> 485.24, edited 482.32 -> 472.02, cold 582.07 -> 553.65, warm 328.25 -> 316.76 ms. Warm peak 157.51 -> 156.26 MB. Small graph stays serial. Raw `target/perf-probes/parallel-native-prepare-paired/1798473290454377300/results.json`. Focused dense/sparse/mixed generic+trait+trust fixture matched serial/parallel native text bytes+relocations and C source/header; both normal and instrumented trust modes tested.
+
+### Equal-count installed versus loaded standard-library growth
+
+Windows i9-9900K, release host SHA256 02DAFD1E472F72C804C1107460DDB216FC759839940894B4F5CC3F2F0D92276D (d2c779e), three alternating pairs. Each disposable portable installation imports the same primitive helper. Zero additions versus 4,096 identical new functions distributed across 512 unrelated modules versus all appended to the actual imported primitive module. No std override, no live std modification. All three parse exactly three files and emit two reachable functions / 9,216-byte binaries. Zero/wide check five functions; dense checks 4,101. Independent proof audit confirms the wide unused invalid postcondition is ignored, explicit import rejects with HUE-M009/HUE-M012, and identical invalid body in loaded primitive rejects with HUE-M009.
+
+| Backend | Shape | Clean | Empty private disk | Warm same | Warm second worktree | One-body edit |
+|---|---|---:|---:|---:|---:|---:|
+| Cranelift | zero | 61.33 | 71.59 | 59.91 | 62.31 | 70.00 |
+| Cranelift | wide | 68.41 | 73.81 | 59.45 | 61.48 | 66.89 |
+| Cranelift | dense | 125.41 | 164.46 | 136.27 | 140.43 | 163.83 |
+| C | zero | 151.41 | 249.71 | 186.14 | 186.39 | 239.54 |
+| C | wide | 161.80 | 254.56 | 190.33 | 203.74 | 250.18 |
+| C | dense | 216.72 | 337.96 | 264.16 | 272.27 | 342.93 |
+
+All wall times in milliseconds. Empty private Hue cache is not cold OS filesystem. Cranelift warm zero/wide cache footprint identical 2,803 bytes; dense 2,299,797 bytes. Warm same and relocated hit all 5 or 4,101 proofs, and Cranelift object cache hits; editing the app invalidates precisely one proof, leaving 4 or 4,100 hits, and independently clean output size and execution agree. Warm C reports one preprocess launch and one object hit; the extra modules do not add emitted bodies. Dense warm Cranelift verification 4.19ms, type 13.78ms, cache work 30.07ms, native codegen 0ms. Wide discovery 1.59ms vs 1.05ms zero, not proof growth.
+
+Separate fresh processes with eight check iterations, private cache policy explicitly controlled. In memory-only mode an empty HUE_CACHE_DIR disables persistent reuse while preserving the Session; do not use --clean because it resets the Session each iteration. First pass 0 hits; subsequent seven hit all 5 or 4,101 proofs and parse three files only once. Median eight-pass wall: zero memory-only 21.92ms / private-disk 31.81ms, wide 28.23 / 39.60, dense 510.95 / 612.08. Dense median warm in-memory cache phase 10.50ms vs disk+memory 28.52ms; warm resolve ~8ms and type ~10–12ms. These controls identify actual overhead from adding to an already loaded module, not from the mere installed size of std.
+
+Raw results and verification sentinels: target/perf-probes/std-equal-growth/1798476883418675500/results.json, run.json, sessions-isolated.json. Original session receipts with automatic default cache are kept separately and not presented as cold/in-memory-only. Reproduce both backend/profile controls with benchmarks/systems/std_equal_growth.py --cli PATH_TO_RELEASE_HUE --pairs 3. All fixtures are disposable; actual installed std unchanged.
+
+### Bounded process-local library report relocation
+
+A portable std snapshot previously compared all function/file identifiers for each reused report, then cloned and rebased all relocated proof reports on each app switch. The candidate computes exact identity once per source/settings/heap-matched layout and retains one alternate identifier layout lazily (at most 8,192 reports). If an identifier layout changes again, it replaces the retained alternate; source or policy changes must still miss the original exact snapshot gate. No persistent proof format, checksum or admission change. Both canonical and relocated report counts are exposed in inventory.
+
+Synthetic 4,096 extra functions in loaded primitive, 4,100 portable reports per check, 5 alternating process pairs of 18 application switches (90 checks per compiler), same exact source contents and library settings. Entire proof report Debug representation, summaries, inferred requirements and diagnostics compared against independent fresh checks for both app layouts; all exact. Baseline/candidate median A wall 92.861 / 86.254 ms and cache 19.647 / 13.839 ms; B wall 87.631 / 85.947 ms and cache 15.197 / 13.652 ms. Peak working set 219.28 / 216.98 MB (no peak growth in this measured workload, not a guarantee of no extra retained bytes). Raw target/perf-probes/std-session-probe-paired.json. Reproduce: build the std_session_probe Cargo example in release against each version, retain the two executables, and run std_session_relocation.py --baseline OLD --candidate NEW --pairs 5. This is in-process source verification across worktrees, not fresh CLI native build latency.
+
+### Generated-only Windows C link startup
+
+Same bundled x64 runtime and direct LLD command already used by native Cranelift images is used for generated-only C images without foreign C sources/units, external libraries/HUELIBs, custom C flags or external target. Foreign/mixed paths retain their C driver; native Cranelift path is unchanged. No preprocessing, cache keys, object code, proof checks or runtime semantics are changed.
+
+Five alternating matched process pairs of each shape/profile stage (90 builds), all exact executable exit checks, PE machine/subsystem/COFF/DLL characteristics and imported libraries match baseline. The 15 paired final warm executables also match per-DLL imported symbols.
+
+| Generated-only workload | Warm old/new wall ms | Warm old/new link ms |
+|---|---:|---:|
+| Tiny primitive | 237.34 / 178.23 | 102.89 / 52.29 |
+| Generic inline buffer | 244.24 / 179.87 | 108.33 / 50.04 |
+| Sparse store | 247.20 / 183.40 | 102.60 / 50.44 |
+
+Clean wall 200.02→140.48, 231.22→156.90, 249.00→180.21ms; cold wall 309.49→244.98, 330.54→262.03, 353.93→282.41. The measured gain specifically removes a C-driver link launch, not the exact C preprocessing required by object-cache correctness. Raw target/perf-probes/c-direct-link/1798478078334311100/results.json. Reproduce benchmarks/systems/c_release/direct_link.py with baseline/candidate release CLIs and optional --objdump path.
+
+### Path-sensitive scalar constant propagation
+
+A bounded whole-CFG fixed-point pass follows exact scalar literals through unaliased locals and direct equality/Boolean branches. Equal facts survive joins, conflicting facts and backedges invalidate them. The pass runs only after verification and retains runtime effects; no new trust or unchecked behavior. See `branch_dispatch/` for independent exhaustive opcode/input oracle and five-process paired measurements. At 8,192 calls, three common opcode distributions improve 13.894 -> 11.906, 44.073 -> 37.837, and 17.193 -> 15.404 us; two mostly-fallback distributions are near-neutral (14.889 ->14.711 and 14.713 ->14.589 us). C remains faster in the mostly-fallback distributions. The decoder IR explicitly reduces each selected branch from three multiplies/two additions to one multiply/one addition; binary 11,776 -> 11,264 bytes. Both native backends/profiles and storage modes run the focused equality, join, loop, alias, side-effect and guarded divide tests. Affected regression: 608 passed.
+
+Separate 4,353-function scene/module scale, three alternating pairs, one worker: same 17,670 proof obligations and 42,496-byte output. Clean wall old/new 349.63/348.85 ms; warm314.27/305.66; one-edit324.30/345.62 (observed variability, not claiming faster edits). Clean native lowering5.30/5.50 ms, machine code39.06/39.46. Raw `target/perf-probes/cfg-constants-graph.json`; no significant clean-build slowdown in this test. Runtime and compiler benchmarks were sequential, not concurrent.
+
+### General native loop-invariant expressions
+
+A bounded natural-loop/dominator analysis extracts pure total integer expressions on stable, unaliased scalar operands; identical repeated computations share one binding. Checked operations whose safety depends on entering a loop, memory, calls, effects and strict floating-point operations are excluded. A deliberately adversarial two-field integer record map revealed that appending hoisted bindings past the canonical range initializer prevents vector recognition; corrected placement preserves the suffix (only when no dependency). Corrected focus 8 and native affected237 tests pass, including existing packed code. Initial broad610 tests passed before this correction. The independently modeled gain map has the computation before the loop in actual IR; matched release machine timing was effectively unchanged (8,192 old6.036/new6.002us, C0.442/0.440us). This is not a runtime gain. It reveals a large ordinary scalar-expression vectorization opportunity. 4,353-function graph same17,670 proof obligations/output42,496, clean365.88->350.32ms, warm309.70->319.68, edit314.86->352.45 (edited cache phase66.89->80.08ms, native lowering/machine regeneration zero both). Raw `target/perf-probes/loop-hoist-fixed-graph.json` and `loop-scale/fixed-paired.json`.
+
+### Relational ring-index remainder
+
+For unsigned immutable, unaliased parameter operands the proven one-wrap relation `0<cap && x<2*cap` lets native IR replace `%` with a conditional subtraction without introducing any trust. An unrestricted or conflicting-join path retains real remainder. Scalar lifetime ends may be skipped only when they need no drop; never cross a real destructor or effect. Both internal requirements and actual branch facts are accepted with conservative all-predecessor intersections, and trusted/exported entry requirements do not seed the relation. 131,072 small input pairs, 64 extreme cases, all repeated timed checksums, and the negative control `34 % 17 == 0` pass. 613 affected tests pass. Matched release snapshots at 8,192 calls: cap17 67.359->38.883us, random one-wrap67.343->39.174us, mixed65.621->42.238us, generic69.121->68.229, high-capacity61.975->62.270. Optimized C remains faster in the small-capacity case. Code size11,264 bytes unchanged. The equivalent unsigned subtract branch is visible in the actual native code. Graph 4,353 functions/17,670 obligations/42,496 output: clean354.47->349.93ms, warm308.54->320.82, edit328.25->335.71; native lower5.41->5.40. See ring_index/README and raw `target/perf-probes/one-wrap-graph.json`.

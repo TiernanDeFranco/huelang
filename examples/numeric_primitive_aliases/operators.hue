@@ -1,0 +1,20 @@
+fn f(x:f16,y:f16)->f16{(x+y)*y/x-y}
+fn main()->i32{
+    let a:f16=1.5;let b:f16=0.5;
+    let c:f16=a+b;if c.to_f32()!=2.0{return 1;}
+    let d:f16=f(a,b);if d.to_f32()!=0.16650390625{return 2;}
+    let bf:bf16=1.5;let bg:bf16=2.0;
+    let br=bf*bg;if br.to_f32()!=3.0{return 3;}
+    let p:f8e5m2=1.5;let q:f8e5m2=1.0;if p<=q||p==q||!(p>=q){return 4;}
+    let fp:f8e4m3fn=1.5; let fr:f8e4m3fn=2.0; if fp+fr!=3.5{return 5;}
+    let z:f16=0.0;let nz:f16=-0.0; if z!=nz{return 6;}
+    let nan=f16::from_bits(32256);if nan==nan||!(nan!=nan)||nan<=z||nan>=z||nan<z||nan>z{return 7;}
+    let wide:f128=1.0000000000000000000000000000000002;let one:f128=1.0;
+    let delta=wide-one;if delta<=0.0||wide==one{return 8;}
+    let max:u128=340282366920938463463374607431768211455;let previous:u128=340282366920938463463374607431768211454;
+    if max<=previous||!(max>previous)||max==previous{return 9;}
+    let min:i128=-170141183460469231731687303715884105728;let n:i128=-1;if !(min<n){return 10;}
+    let s=snorm8::from_raw(-128);let t:snorm8=-1.0;if s!=t{return 11;}
+    let o:unorm8=0.5;let r:unorm8=0.25;if o<=r{return 12;}
+    0
+}

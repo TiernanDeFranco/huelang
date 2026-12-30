@@ -16,7 +16,7 @@ fn observe<T: Copy>(p: &mut Store<T>, key: Key, value: T, keep: Key, watch: usiz
 {
     if key.slot == keep.slot {
         let added = p.insert(key, value);
-        #assert[!added];
+        #[assert(!added)];
         return added;
     }
     p.insert(key, value)

@@ -1,0 +1,24 @@
+use std::collections::MapKey;
+struct Key { id:u64 }
+impl MapKey for Key {
+    fn hash(&self)->u64 {self.id}
+    fn equal(&self,other:&Key)->bool{self.id==other.id}
+}
+struct Payload {hits:i32,flag:bool}
+struct Entry<K,V;N>{keys:[K;N],values:[V;N]}
+impl<K:MapKey,V:Copy;N> Entry<K,V;N>{
+    pub fn filled(key:K,value:V)->Self{Entry{keys:[key;N],values:[value;N]}}
+    pub fn capacity(&self)->usize{N}
+    pub fn has(&self,key:&K,index:usize)->bool {if index>=N{return false;}; (&self.keys[index]).equal(key)}
+    pub fn get(&self,key:&K,index:usize)->Option<V>{if self.has(key,index){if index<N{return Option::Some(self.values[index]);}}None}
+    pub fn hash(&self,index:usize)->u64 {if index>=N{return 0;};(&self.keys[index]).hash()}
+}
+fn main()->i32{
+    let t=Entry::<Key,Payload;3>::filled(Key{id:40},Payload{hits:7,flag:true});
+    let first=Key{id:40};let second=Key{id:41};
+    if t.capacity()!=3||!t.has(&first,2)||t.has(&second,2)||t.has(&first,3){return 1;}
+    let value=t.get(&first,0); if value==None{return 2;}let found=value.inner();if found.hits!=7||t.hash(2)!=40{return 3;}
+    let other=Entry::<Key,i32;8>::filled(Key{id:17},21);if other.capacity()!=8||other.hash(7)!=17{return 4;}
+    0
+}
+

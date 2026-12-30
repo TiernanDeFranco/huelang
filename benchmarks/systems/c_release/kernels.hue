@@ -1,0 +1,87 @@
+use C "kernels.c";
+#[abi(C)]
+struct Frame { values: [u32; 4096] }
+ffi export fn hue_scalar(seed: u32) -> u32 {
+    let mut v = seed;
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(7001);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(11100);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(15199);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(19298);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(23397);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(27496);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(31595);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(35694);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(39793);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(43892);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(47991);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(52090);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(56189);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(60288);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(64387);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(2950);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(7049);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(11148);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(15247);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(19346);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(23445);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(27544);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(31643);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(35742);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(39841);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(43940);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(48039);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(52138);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(56237);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(60336);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(64435);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(2998);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(7097);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(11196);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(15295);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(19394);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(23493);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(27592);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(31691);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(35790);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(39889);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(43988);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(48087);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(52186);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(56285);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(60384);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(64483);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(3046);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(7145);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(11244);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(15343);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(19442);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(23541);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(27640);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(31739);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(35838);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(39937);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(44036);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(48135);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(52234);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(56333);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(60432);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(64531);
+    v = v.bit_and(65535).shl(7).bit_xor(v.shr(9)).bit_xor(3094);
+    v
+}
+fn frame_kernel(values: &mut [u32], mask: u32) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i].bit_xor(mask);
+        i += 1;
+    }
+    0
+}
+trusted ffi export fn hue_frame(p: ^mut Frame, mask: u32) -> i32
+    req: [Writable(p, 1), Initialized(p, 1)]
+{
+    let view = p.as_mut();
+    frame_kernel((*view).values[0..4096], mask)
+}
+trusted ffi fn compare_kernels() -> i32 effects: [];
+fn main() -> i32 { compare_kernels() }

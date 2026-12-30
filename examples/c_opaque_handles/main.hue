@@ -12,6 +12,14 @@ trusted ffi fn widget_equal(left: ^Widget, right: ^Widget) -> i32
 trusted ffi fn widget_close(widget: ^mut Widget)
     effects: [Release(widget)];
 
+// A normal Hue wrapper borrows the native resource, without adding a C
+// trust declaration or taking ownership of the caller's release token.
+fn current_value(widget: ^Widget) -> i32
+    effects: [BorrowHandle(widget, widget_close)]
+{
+    widget_read(widget)
+}
+
 @fn read_widget(input: i32) -> i32 {
     let widget = widget_create@(input);
     let alias = widget;
@@ -19,9 +27,15 @@ trusted ffi fn widget_close(widget: ^mut Widget)
     let clone = widget_clone@(alias);
     widget_close(widget);
     if clone.is_null() { return -1; }
-    let value = widget_read(clone);
+    let value = current_value(clone);
     widget_close(clone);
     value
+}
+
+fn compare(a:^Widget,b:^Widget)->i32
+    effects:[BorrowHandle(a,widget_close),BorrowHandle(b,widget_close)]
+{
+    widget_equal(a,b)
 }
 
 @fn compare_widgets() -> bool {
@@ -32,8 +46,8 @@ trusted ffi fn widget_close(widget: ^mut Widget)
         widget_close(first);
         return false;
     }
-    let different = widget_equal(first, second);
-    let same = widget_equal(first, first);
+    let different = compare(first, second);
+    let same = compare(first, first);
     widget_close(first);
     widget_close(second);
     different == 0 && same == 1

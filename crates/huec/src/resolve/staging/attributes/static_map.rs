@@ -42,7 +42,7 @@ pub(super) fn generate(
     let (Some(first), Some(last)) = (args.first(), args.last()) else {
         return Err(error(
             attr.span,
-            "use #static_map[ValueType, (\"key\", value), ...]",
+            "use #[static_map(ValueType, (\"key\", value), ...)]",
         ));
     };
     let (parsed, diagnostics) = syntax::parse_call_arguments_range(
@@ -58,7 +58,7 @@ pub(super) fn generate(
     else {
         return Err(error(
             attr.span,
-            "use #static_map[ValueType, (\"key\", value), ...]",
+            "use #[static_map(ValueType, (\"key\", value), ...)]",
         ));
     };
     let E::Path(ty) = &head.kind else {

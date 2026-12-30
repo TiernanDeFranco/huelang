@@ -12,7 +12,7 @@ pub struct Pool {
 }
 
 /// A coordinate and generation relative to the pool that issued it.
-#invariant[slot < 4]
+#[invariant(slot < 4)]
 pub struct Lease {
     slot: usize,
     generation: u64,
@@ -29,7 +29,7 @@ pub fn allocate(pool: &mut Pool, value: u64) -> Option<Lease>
     for index in 0..(*pool).slots.len() {
         let previous = (*pool).slots[index];
         if !previous.occupied && previous.generation != 18446744073709551615 {
-            #assert[Aligned(^(*pool).slots[index].value)];
+            #[assert(Aligned(^(*pool).slots[index].value))];
             (*pool).slots[index] = Slot { value: value, generation: previous.generation, occupied: true };
             return Lease { slot: index, generation: previous.generation };
         }

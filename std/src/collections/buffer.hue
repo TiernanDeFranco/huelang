@@ -6,19 +6,19 @@
 /// its previous value and remains initialized. Order can change.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::collections::buffer::swap_remove;
 ///
 /// fn example() -> i32 {
 ///     let mut rows = [7, 12, 25, 0];
 ///     let mut used: usize = 3;
 ///     let removed = swap_remove(rows[0..used], 1);
-///     #assert[removed == 12];
-///     #assert[rows[0] == 7];
-///     #assert[rows[1] == 25];
-///     #assert[rows[2] == 25];
+///     #[assert(removed == 12)];
+///     #[assert(rows[0] == 7)];
+///     #[assert(rows[1] == 25)];
+///     #[assert(rows[2] == 25)];
 ///     used -= 1;
-///     #assert[used == 2];
+///     #[assert(used == 2)];
 ///     removed
 /// }
 /// ```
@@ -39,7 +39,7 @@ pub fn swap_remove<T: Copy>(live: &mut [T], index: usize) -> T
 /// backing slice or its slot is already occupied. This function never allocates.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::collections::buffer::get;
 /// use std::collections::buffer::try_push;
 ///
@@ -49,7 +49,7 @@ pub fn swap_remove<T: Copy>(live: &mut [T], index: usize) -> T
 ///     used = try_push(&mut storage, used, 10) ?? used;
 ///     used = try_push(&mut storage, used, 20) ?? used;
 ///     let outside = get(&storage, 2);
-///     #assert[outside == None];
+///     #[assert(outside == None)];
 /// }
 /// ```
 pub fn try_push<T: Copy>(storage: &mut [Option<T>], used: usize, value: T) -> Option<usize>

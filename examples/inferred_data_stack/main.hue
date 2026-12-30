@@ -1,0 +1,41 @@
+fn branch(flag:bool)->i32 {
+    let mut values:[i32]=[];
+    if flag {values.push(10);values.push(20);} else {values.push(30);}
+    values.push(40);
+    if values.len()==2 {values[1]} else {if values.len()==3 {values[2]} else {-1}}
+}
+fn bulk()->i32 {
+    let mut bytes:[u8]=[];
+    for i in 0..65 {bytes.push(u8(i));}
+    if bytes.len()!=65{return -1;}
+    i32(bytes[64])
+}
+fn reused()->i32 {
+    let mut scratch:[u8]=[];
+    for i in 0..65 {scratch.push(u8(i));scratch.pop();}
+    if scratch.len()!=0{return -1;}1
+}
+fn guarded(count:usize)->i32 {
+    if count>65{return -1;}
+    let mut guarded_bytes:[u8]=[];
+    for i in 0..count {guarded_bytes.push(7);}
+    i32(guarded_bytes.len())
+}
+fn contracted(count:usize)->i32 req:[count<=65] {
+    let mut contract_bytes:[u8]=[];
+    for i in 0..count {contract_bytes.push(7);}
+    i32(contract_bytes.len())
+}
+fn exclusive(flag:bool)->i32 {
+    let mut exclusive_bytes:[u8]=[];
+    if flag {for i in 0..65{exclusive_bytes.push(1);}}
+    else {for i in 0..40{exclusive_bytes.push(2);}}
+    i32(exclusive_bytes.len())
+}
+fn main()->i32 {
+    if branch(true)!=40||branch(false)!=40{return 1;}
+    if bulk()!=64{return 2;}
+    if reused()!=1||guarded(65)!=65||guarded(66)!=-1||guarded(0)!=0{return 3;}
+    if contracted(65)!=65||contracted(12)!=12||exclusive(true)!=65||exclusive(false)!=40{return 4;}
+    0
+}

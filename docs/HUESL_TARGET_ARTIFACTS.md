@@ -1,0 +1,83 @@
+# Target-native HueSL artifacts (roadmap)
+
+## Verified now
+
+Graphics .huesl imports are compiled before ordinary Hue type checking. The
+compiler validates, specializes constants, lowers draw resources, generates
+both bindless and fallback SPIR-V variants, embeds them in a Hue Program, and
+generates strongly typed Draw plus pack. No game-time source compilation or
+shader source files are required. hue shader exports the same validated
+graphics bundle or compute SPIR-V for development and compatible hot reload.
+
+D3D12 graphics now have an explicit checked offline path using installed DXC:
+
+```powershell
+hue shader mesh.huesl --backend d3d12 --dxc C:/path/to/dxc.exe --out mesh.hdx
+hue shader mesh.huesl --backend d3d12 --dxc C:/path/to/dxc.exe --out mesh_native.hue
+```
+
+The `.hdx` artifact contains native SM6.0 vertex/fragment bytecode and layout
+reflection. The `.hue` export exposes the same bytecode as `[u32; N]` functions
+`vertex_dxil()` / `fragment_dxil()`, a `Program`, `layout_id()`, `bindings()` and
+the canonical typed `Draw` / `pack` interface. It can be imported like any other
+Hue module. No SPIR-V or HLSL shader compiler is shipped. Both exports validate
+the exact DXIL containers; malformed shader source leaves a prior export intact.
+The current desktop D3D12 descriptor-table ABI is 4096 buffers, 4096 textures,
+2048 samplers. A non-bindless D3D12 variant, compute, mesh shaders and Metal are
+not implemented. Direct `.huesl` imports also support selecting the GPU backend
+independently of CPU code generation:
+
+```powershell
+hue build main.hue --shader-backend d3d12 --dxc C:/path/to/dxc.exe
+```
+
+`use pkg::shaders::mesh;` now yields the DXIL typed interface directly without
+writing a generated `.hue` file into the package. Vulkan remains the default.
+An explicit SDK compiler and, on Windows, both adjacent DXC DLLs are required.
+The in-process and compressed shared disk shader caches key the full composed source, backend/resource ABI,
+and tool identity. A changed transitive import or tool changes the bytecode;
+invalid source or missing tool fails instead of returning a cached shader.
+Perro now uses direct imports by default on D3D12; its two derived shader sources are prepared by the existing variant stage. `target_shader_backend("d3d12")` selects backend-specific scoped imports at compile time.
+
+On the Windows test host, checking four actual Perro mesh/particle/present/shadow imports
+with a new cache took 10.17 s wall time (6.16 s load); three fresh-process warm
+checks averaged 1.31 s (~34 ms load on first warm run). This is a cold/warm
+whole-check comparison, not a runtime speed claim. Four shader artifacts occupied
+87,549 bytes compressed versus 129,267 decoded, and passed cache audit.
+
+## Target-specific compilation contract
+
+Select a shader backend from the build target (not the CPU codegen backend).
+A Hue Cranelift or C executable may use the same Vulkan artifact. Optional
+multi-backend shipping builds embed a named artifact for each chosen backend.
+The loader selects compatible precompiled data; it must never silently compile
+HueSL from source if an artifact or licensed SDK toolchain is missing.
+
+* Vulkan: current validated SPIR-V. Build bindless and fallback variants.
+* D3D12: lower to HLSL, then compile shader stages offline with DXC to DXIL,
+  using appropriate shader model and resource layout. Preserve an explicit
+  fallback resource-binding variant for devices without descriptor indexing.
+* Metal: lower to MSL with a compatible resource layout and compile via the
+  authorized Apple SDK to metallib for the selected platforms and versions.
+  Keep argument-buffer and fallback modes explicit.
+* External targets: explicit authorized vendor shader toolchain, SDK identity,
+  artifact type and entry/stage/target settings. Fail with a clear actionable
+  diagnostic when the requested compiler or SDK is unavailable. Don't infer
+  private console APIs or claim native support without licensed access/testing.
+
+Generated host-facing Draw should retain canonical logical types and fields;
+backend pack may choose a different byte layout/descriptor binding map when
+necessary. Record stage, target, entry point, artifact version, binding
+reflection, layout ID and required features. Shader cache keys must include
+composed import graph, target/backend, variant, shader features, compiler and
+SDK binary/toolchain identity, layout ABI and compiler flags. Atomic artifact
+publishing and reload compatibility checks remain mandatory. Debug sources
+and reflection may be useful but stripped shipping artifacts need only
+bytecode and required resource metadata.
+
+Acceptance: compile independent minimal shaders, then actual translated Perro
+unlit/PBR/shadow/UI/compute passes; compare native color/depth output in matching
+scenes, test malformed or unsupported targets, stale cache, source-free
+relocation and shader import removal/dead code elimination. Compare CPU preparation,
+GPU timestamp, resource uploads and draw calls across real matched workloads.
+Vulkan and D3D12 graphics have native Windows verification. Metal and console SDK backends remain unimplemented.

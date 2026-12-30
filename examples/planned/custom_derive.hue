@@ -12,7 +12,7 @@ macro fn derive_identifiable(item: StructSyntax) -> ImplSyntax {
     };
 }
 
-#derive[Identifiable]
+#[derive(Identifiable)]
 struct Player {
     health: i32,
 }

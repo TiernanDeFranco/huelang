@@ -25,7 +25,7 @@ fn observe(dense: &[Key], wanted: Key, i: usize) -> usize {
     if found == None { return 0; }
     let row = found.inner();
     let actual = dense[row];
-    #assert[actual.slot == wanted.slot && actual.generation == wanted.generation];
+    #[assert(actual.slot == wanted.slot && actual.generation == wanted.generation)];
     row
 }
 
@@ -40,7 +40,7 @@ fn concrete() -> i32 {
     if found == None { return 1; }
     let row = found.inner();
     let actual = dense[row];
-    #assert[actual.slot == 8 && actual.generation == 9];
+    #[assert(actual.slot == 8 && actual.generation == 9)];
     0
 }
 
@@ -167,7 +167,7 @@ fn aliased_writes_kill_pending_and_consumed_matches_even_through_copies() {
             if saved == None {{ return; }}
             let row = saved.inner();
             let actual = dense[row];
-            #assert[actual.slot == wanted.slot && actual.generation == wanted.generation];
+            #[assert(actual.slot == wanted.slot && actual.generation == wanted.generation)];
         }}
     "#
     );
@@ -182,7 +182,7 @@ fn aliased_writes_kill_pending_and_consumed_matches_even_through_copies() {
             let edited = source.replace(point, mutation);
             reject(&edited, "HUE-M009");
             accept(&edited.replace(
-                "#assert[actual.slot == wanted.slot && actual.generation == wanted.generation];",
+                "#[assert(actual.slot == wanted.slot && actual.generation == wanted.generation)];",
                 "",
             ));
         }
@@ -201,7 +201,7 @@ fn changing_the_saved_wanted_key_invalidates_the_lookup_fact() {
             if found == None {{ return 0; }}
             let row = found.inner();
             let actual = dense[row];
-            #assert[actual.slot == changed.slot];
+            #[assert(actual.slot == changed.slot)];
             row
         }}
         "#
@@ -225,7 +225,7 @@ fn implication_requires_the_result_tag_and_no_other_guard() {
         fn caller(rows:&[usize],x:usize, skip:bool) {
             let found=find(rows,x,skip);
             if found==None {return;}
-            #assert[rows[found.inner()]==x];
+            #[assert(rows[found.inner()]==x)];
         }
     "#;
     accept(src);
@@ -234,7 +234,7 @@ fn implication_requires_the_result_tag_and_no_other_guard() {
         "(!skip && result!=None) implies rows",
     );
     reject(&weaker, "HUE-M009");
-    accept(&weaker.replace("#assert[rows[found.inner()]==x];", ""));
+    accept(&weaker.replace("#[assert(rows[found.inner()]==x)];", ""));
 }
 
 #[test]
@@ -246,13 +246,13 @@ fn a_relative_row_does_not_identify_the_same_absolute_cell() {
             let found=lookup(s,view,k);
             if found==None {{return;}}
             let row=found.inner();
-            #assert[row<2];
+            #[assert(row<2)];
             // wrong backing
         }}"#
     );
     accept(&body);
     reject(
-        &body.replace("// wrong backing", "#assert[d[row].slot==k.slot];"),
+        &body.replace("// wrong backing", "#[assert(d[row].slot==k.slot)];"),
         "HUE-M009",
     );
 }
@@ -261,7 +261,7 @@ fn a_relative_row_does_not_identify_the_same_absolute_cell() {
 fn a_saved_match_never_grants_access_to_a_truncated_or_replaced_prefix() {
     let body = format!(
         r#"{STD}
-        #invariant[Initialized(data, len)]
+        #[invariant(Initialized(data, len))]
         struct Column {{ data: [Key; 3], len: usize }}
         fn test(d:&mut Column, k:Key) {{
             let s:[usize;3]=[0,1,2];
@@ -271,7 +271,7 @@ fn a_saved_match_never_grants_access_to_a_truncated_or_replaced_prefix() {
             // refill
             if found==None {{return;}}
             let i=found.inner();
-            #assert[old_view[i]==k];
+            #[assert(old_view[i]==k)];
         }}"#
     );
     accept(&body);
@@ -295,10 +295,10 @@ fn a_successful_lookup_proves_both_projections_only_for_the_supplied_views() {
             if split {{ let scratch = 1; }}
             if saved == None {{return;}}
             let i=saved.inner();
-            #assert[key.slot < s.len()];
-            #assert[s[key.slot]==i];
-            #assert[i < d.len()];
-            #assert[d[i].slot==key.slot && d[i].generation==key.generation];
+            #[assert(key.slot < s.len())];
+            #[assert(s[key.slot]==i)];
+            #[assert(i < d.len())];
+            #[assert(d[i].slot==key.slot && d[i].generation==key.generation)];
         }}"#
     );
     accept(&body);
@@ -327,8 +327,8 @@ fn pending_lookup_is_specific_to_one_call_and_to_the_record_at_call_time() {
             let second = lookup(s,d,b);
             if first == None {{ return; }}
             let i=first.inner();
-            #assert[a.slot<s.len() && s[a.slot]==i];
-            #assert[d[i].slot==a.slot];
+            #[assert(a.slot<s.len() && s[a.slot]==i)];
+            #[assert(d[i].slot==a.slot)];
         }}"#
     );
     accept(&body);
@@ -348,9 +348,9 @@ fn pending_lookup_is_specific_to_one_call_and_to_the_record_at_call_time() {
             // mutation
             if found==None {{return;}}
             let i=found.inner();
-            #assert[d[i].slot==key.slot];
+            #[assert(d[i].slot==key.slot)];
             if key.slot>=2 {{ return; }}
-            #assert[s[key.slot]==i];
+            #[assert(s[key.slot]==i)];
         }}"#
     );
     accept(&stale);
@@ -358,7 +358,7 @@ fn pending_lookup_is_specific_to_one_call_and_to_the_record_at_call_time() {
     accept(
         &stale
             .replace("// mutation", "s[0]=99;")
-            .replace("#assert[s[key.slot]==i];", ""),
+            .replace("#[assert(s[key.slot]==i)];", ""),
     );
 }
 
@@ -380,7 +380,7 @@ fn replay_uses_the_same_successful_result_and_current_slice_cell() {
         "HUE-M009",
     );
     for (from, to) in [
-        ("let copied = a;", "let copied = a; #assert[g[i] > x];"),
+        ("let copied = a;", "let copied = a; #[assert(g[i] > x)];"),
         (
             "let copied = a;",
             "let alias = g[0..g.len()]; alias[i] = x; let copied = a;",
@@ -391,7 +391,7 @@ fn replay_uses_the_same_successful_result_and_current_slice_cell() {
         ),
         (
             "let copied = a;",
-            "let copied = advance_generation(g, i, x); #assert[a != None];",
+            "let copied = advance_generation(g, i, x); #[assert(a != None)];",
         ),
         ("let replay =", "g[i] = x; let replay ="),
         (
@@ -399,8 +399,8 @@ fn replay_uses_the_same_successful_result_and_current_slice_cell() {
             "let replay = advance_generation(g, i, fresh)",
         ),
         (
-            "#assert[replay == None];",
-            "#assert[replay == None]; g[i] = x;",
+            "#[assert(replay == None)];",
+            "#[assert(replay == None)]; g[i] = x;",
         ),
     ] {
         assert!(s.contains(from));
@@ -424,7 +424,7 @@ fn refusing_a_replay_does_not_imply_a_write_free_call() {
         .replace("\r\n", "\n")
         .replace("fn observe", &format!("{change}\nfn observe"))
         .replace("let replay = advance_generation", "let replay = change");
-    let tag_only = s.replace("    #assert[g[i] == fresh];\n    true", "    true");
+    let tag_only = s.replace("    #[assert(g[i] == fresh)];\n    true", "    true");
     accept(&tag_only);
     reject(&s, "HUE-M009");
     reject(
@@ -447,7 +447,7 @@ fn delayed(g: &mut [u32], i: usize, x: u32, y: u32)
     if first == None { return; }
     let saved = first.inner();
     let second = advance_generation(g, i, y);
-    if second == None { #assert[g[i] == saved]; }
+    if second == None { #[assert(g[i] == saved)]; }
 }
 fn main() -> i32 { 0 }"#;
     accept(s);

@@ -1,5 +1,5 @@
 // The compiler generates an inline column store from the row schema.
-#soa[Columns, 7]
+#[soa(Columns, 7)]
 struct Sample {
     x: u32,
     y: u32,
@@ -23,11 +23,11 @@ fn main() -> i32 {
         y: [23, 23, 23, 23, 23, 23, 23],
         tag: [7, 7, 7, 7, 7, 7, 7],
     };
-    #assert size_of::<Sample>() == 12;
-    #assert size_of::<[Sample; 7]>() == 84;
-    #assert size_of::<Columns>() == 84;
-    #assert offset_of::<Columns>(y) == 28;
-    #assert offset_of::<Columns>(tag) == 56;
+    #[assert(size_of::<Sample>() == 12)];
+    #[assert(size_of::<[Sample; 7]>() == 84)];
+    #[assert(size_of::<Columns>() == 84)];
+    #[assert(offset_of::<Columns>(y) == 28)];
+    #[assert(offset_of::<Columns>(tag) == 56)];
 
     let first = Sample { x: 5, y: 13, tag: 17 };
     rows[0] = first;

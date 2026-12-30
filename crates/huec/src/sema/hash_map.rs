@@ -48,17 +48,23 @@ impl Lower<'_> {
         marker: AllocationEffect,
         expected: Option<&Type>,
         span: Span,
+        set: bool,
     ) -> Expr {
         self.type_refs.insert(
             family.to_vec(),
-            TypeDependency::Standard(StandardItem::HashMap),
+            TypeDependency::Standard(if set { StandardItem::HashSet } else { StandardItem::HashMap }),
         );
         self.check_call_marker(marker, AllocationEffect::Free, span, None);
         if !args.is_empty() {
             self.error("HUE-T008", "HashMap::new takes no arguments", span);
             return error_expr(span);
         }
-        if let Some(ty @ Type::HashMap(_)) = expected {
+        if set {
+            return ex(E::HashMap(HashMapOp::New, Vec::new()), Type::HashMap(Box::new(Type::Unit)), span);
+        }
+        if let Some(ty @ Type::HashMap(item)) = expected
+            && **item != Type::Unit
+        {
             return ex(E::HashMap(HashMapOp::New, Vec::new()), ty.clone(), span);
         }
         if expected != Some(&Type::Error) {
@@ -82,10 +88,12 @@ impl Lower<'_> {
         let Type::HashMap(item) = &receiver.ty else {
             unreachable!()
         };
+        let set = **item == Type::Unit;
         let (operation, result, effect) = match (name, args) {
             ("len", []) => (HashMapOp::Len, Type::USIZE, AllocationEffect::Free),
+            ("contains_key" | "contains", [_]) if set => (HashMapOp::ContainsKey, Type::Bool, AllocationEffect::Free),
             ("contains_key", [_]) => (HashMapOp::ContainsKey, Type::Bool, AllocationEffect::Free),
-            ("get", [_]) => {
+            ("get", [_]) if !set => {
                 let value = match item.as_ref() {
                     Type::OwnedString => Type::String,
                     Type::Owner(payload) => payload.as_ref().clone(),
@@ -99,10 +107,11 @@ impl Lower<'_> {
             }
             ("remove", [_]) => (
                 HashMapOp::Remove,
-                Type::Option(item.clone()),
+                Type::Option(if set {Box::new(Type::Bool)}else{item.clone()}),
                 AllocationEffect::Free,
             ),
-            ("try_insert", [_, _]) => {
+            ("try_insert", [_]) if set => (HashMapOp::Insert, Type::Bool, AllocationEffect::MayAllocate),
+            ("try_insert", [_, _]) if !set => {
                 (HashMapOp::Insert, Type::Bool, AllocationEffect::MayAllocate)
             }
             _ => {
@@ -134,8 +143,16 @@ impl Lower<'_> {
         }
         if let Some(value) = args.get(1) {
             operands.push(self.expression(value, Some(item)));
+        } else if set && operation == HashMapOp::Insert {
+            // The opaque set marker has no exposed mapped value. Internally
+            // the existing verified table stores one true Boolean payload.
+            operands.push(ex(E::Bool(true),Type::Bool,span));
         }
         operands.insert(0, receiver);
-        ex(E::HashMap(operation, operands), result, span)
+        let value=ex(E::HashMap(operation, operands), result.clone(), span);
+        if set && operation==HashMapOp::Remove {
+            return ex(E::Binary(crate::syntax::BinOp::Ne,Box::new(value),Box::new(ex(E::None,result,span))),Type::Bool,span);
+        }
+        value
     }
 }

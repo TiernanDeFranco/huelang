@@ -45,6 +45,23 @@ impl From<String> for LookupError {
 }
 
 impl Project {
+    /// Does this exact, visible concrete trait application have one
+    /// selected implementation? Absence is false; ambiguity is an error.
+    pub(crate) fn query_trait_implementation(&self, from:usize, path:&[String], receiver:&str,args:&[String])->Result<bool,LookupError>{
+        let (trait_id,provider)=self.trait_selector(from,path)
+            .ok_or_else(|| LookupError::from(format!("'{}' is not an accessible trait",path.join("::"))))?;
+        let expected=self.traits[trait_id].declaration.generics.len();
+        if expected!=args.len(){return Err(format!("trait '{}' needs {expected} concrete type arguments",path.join("::")).into());}
+        let candidates=self.scoped.implementations.iter().enumerate()
+            .filter(|(id,implementation)|implementation.key.trait_id==trait_id
+                && implementation.key.receiver==receiver
+                && implementation.key.arguments==args
+                && self.implementation_visible(from,*id,provider))
+            .map(|(id,_)|id).collect::<Vec<_>>();
+        if candidates.len()>1{return Err(self.ambiguous(&path.join("::"),candidates));}
+        Ok(!candidates.is_empty())
+    }
+
     pub(crate) fn has_scoped_impls(&self) -> bool {
         self.scoped.has_exports
     }

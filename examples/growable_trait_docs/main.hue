@@ -16,10 +16,10 @@
 ///     if !shapes.try_push@(Tile { score: 6 }) { return 0; }
 ///     let first = &shapes[0];
 ///     if !shapes.try_push@(Tile { score: 8 }) {
-///         #assert[shapes.len() == 4];
+///         #[assert(shapes.len() == 4)];
 ///         return first.score();
 ///     }
-///     #assert[shapes.len() == 5];
+///     #[assert(shapes.len() == 5)];
 ///     shapes[4].score()
 /// }
 /// ```

@@ -1,0 +1,37 @@
+use std::syntax::{StructSyntax,DeclListSyntax};
+use std::string::String;
+struct Maker<T>{unused:u8}
+trait Make{type Value;@fn make(self)->Option<Value>;}
+impl Make for Maker<u64>{type Value=u64;@fn make(self)->Option<Value>{Option::Some(17)}}
+impl Make for Maker<bool>{type Value=bool;@fn make(self)->Option<Value>{Option::Some(true)}}
+impl Make for Maker<@String>{type Value=@String;@fn make(self)->Option<Value>{String::from@("proof")}}
+macro fn derive_Make(item:StructSyntax)->DeclListSyntax{
+    let record=item.name();
+    let builds=std::syntax::for_fields(item,i,quote {
+        let mark:Maker<$(item.field_type(i))>=Maker{unused:0};
+        let pending=mark.make@();if pending==None{return None;}
+        let $(item.field_binding(i))=pending.inner();
+    });
+    let fields=std::syntax::for_fields(item,i,quote {
+        $(item.field_name(i)):$(item.field_binding(i)),
+    });
+    quote {
+        impl Make for Maker<$(record)>{
+            type Value=$(record);
+            @fn make(self)->Option<Value>{
+                $(builds)
+                Option::Some($(record){$(fields)})
+            }
+        }
+    }
+}
+#[derive(Make)]
+struct Settings{enabled:bool,detail:@String}
+#[derive(Make)]
+struct State{serial:u64,title:@String,settings:Settings}
+@fn main()->i32{
+    let m:Maker<State>=Maker{unused:0};
+    let value=m.make@();if value==None{return 1;}let s=value.inner();
+    if s.serial!=17||s.title.as_string()!="proof"||!s.settings.enabled||s.settings.detail.as_string()!="proof"{return 2;}
+    0
+}

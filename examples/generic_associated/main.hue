@@ -1,0 +1,76 @@
+struct Pair<A,B>{a:A,b:B}
+impl<B,A> Pair<A,B>{
+    fn new(a:A,b:B)->Self{Pair{a:a,b:b}}
+    fn first(&self)->A{self.a}
+    fn second(&self)->B{self.b}
+}
+struct Marker<T>{value:u32}
+impl<T> Marker<T>{
+    fn zero()->Self{Marker{value:0}}
+}
+struct Factory<T>{value:T}
+impl<T> Factory<T>{
+    fn pair<U:Copy>(a:T,b:U)->Pair<T,U>{Pair{a:a,b:b}}
+    fn phantom<U:Copy>()->Marker<U>{Marker{value:0}}
+}
+struct Plain{unused:u8}
+impl Plain{
+    fn wrap<U:Copy>(value:U)->Factory<U>{Factory{value:value}}
+}
+struct Buffer<T;N>{data:[T;N]}
+impl<T;N> Buffer<T;N>{
+    fn filled(value:T)->Self{Buffer{data:[value;N]}}
+    fn at(&self,index:usize)->T req:[index<N]{self.data[index]}
+    fn refill(&self,value:T)->Self{Buffer::<T;N>::filled(value)}
+    fn labeled<U:Copy>(value:T,label:U)->Pair<T,U>{Pair{a:value,b:label}}
+}
+impl Buffer<u8;3>{fn zero3()->Self{Buffer{data:[0,0,0]}}}
+struct TypedPair<A,B>{a:A,b:B}
+struct First{x:i32}
+struct Second{x:i32}
+impl<T> TypedPair<T,u8>{fn new(a:T)->Self{TypedPair{a:a,b:8}}}
+impl<T> TypedPair<T,u16>{fn new(a:T)->Self{TypedPair{a:a,b:16}}}
+impl TypedPair<First,bool>{fn identify()->i32{21}}
+impl TypedPair<Second,bool>{fn identify()->i32{22}}
+impl TypedPair<i32,bool>{fn marked<U:Copy>(a:i32,_extra:U)->Self{TypedPair{a:a,b:true}}}
+fn forward_partial<T:Copy>(a:T)->TypedPair<T,u8>{TypedPair::<T,u8>::new(a)}
+fn make<T:Copy;N>(value:T)->Buffer<T;N*2>{Buffer::<T;N*2>::filled(value)}
+fn labeled<T:Copy;N>(x:T)->Pair<T,u8>{Buffer::<T;N>::labeled::<u8>(x,5)}
+fn direct<T:Copy>(x:T)->T{x}
+struct Item{x:i32}
+fn through_type<T:Copy>(x:T)->T{direct::<T>(x)}
+fn through_capacity<T:Copy;N>(x:T)->[T;N]{let y=direct::<T>(x);[y;N]}
+fn extent<;N>()->usize{N}
+fn forward_extent<;N>()->usize{extent::<N>()}
+fn forward<T:Copy>(x:T)->Pair<T,u8>{Pair::<T,u8>::new(x,9)}
+use std::collections::fixed_vec::FixedVec;
+use std::collections::fixed_u64_map::FixedU64Map;
+fn main()->i32{
+    let p=Pair::<i32,u8>::new(42,7);
+    if p.first()!=42 || p.second()!=7{return 1;}
+    let m=Marker::<u64>::zero();if m.value!=0{return 2;}
+    let b=Buffer::<i32;2*3>::filled(23);if b.at(5)!=23{return 3;}
+    let q=forward(71);if q.first()!=71 || q.second()!=9{return 4;}
+    let mut v=FixedVec::<i32;8>::new(0);if !v.try_push(13){return 5;}
+    if (v.get(0)??0)!=13{return 6;}
+    let mut map=FixedU64Map::<i32;4>::new(0);if !map.insert(42,15){return 7;}
+    if (map.get(42)??0)!=15{return 8;}
+    let m=make::<i32;4>(16);if m.at(7)!=16{return 9;}
+    let n=m.refill(71);if n.at(7)!=71{return 10;}
+    let a=Factory::<i32>::pair(42,true);if a.a!=42 || !a.b{return 11;}
+    let b=Plain::wrap(79);if b.value!=79{return 12;}
+    let p=Factory::<i32>::phantom::<u8>();if p.value!=0{return 13;}
+    let b=Plain::wrap::<u16>(77);if b.value!=77{return 14;}
+    let p=Factory::<i32>::pair::<u16>(12,55);if p.a!=12 || p.b!=55{return 15;}
+    let a=labeled::<i32;7>(28);if a.a!=28 || a.b!=5{return 16;}
+    if direct::<u32>(42)!=42{return 17;}
+    let item=through_type(direct::<Item>(Item{x:42}));if item.x!=42{return 18;}
+    let repeated=through_capacity::<i32;3>(7);if repeated[2]!=7{return 19;}
+    if forward_extent::<4>()!=4{return 20;}
+    let a=forward_partial(42);let b=TypedPair::<i32,u16>::new(42);
+    if a.b!=8 || b.b!=16{return 21;}
+    let c=TypedPair::<i32,bool>::marked::<u16>(9,4);if !c.b{return 22;}
+    if TypedPair::<First,bool>::identify()!=21 || TypedPair::<Second,bool>::identify()!=22{return 23;}
+    let z=Buffer::<u8;3>::zero3();if z.data[2]!=0{return 24;}
+    0
+}

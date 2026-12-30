@@ -16,7 +16,7 @@ fn next_index(index: u32) -> u32
 
 fn main() -> i32 {
     let values: [u8; 4] = [11, 22, 33, 44];
-    #assert[Readable(^values, 4)];
+    #[assert(Readable(^values, 4))];
     let index = hue_find_index(^values);
     let next = next_index(index);
     if values[index] == 44 && next == 4 { 0 } else { 1 }

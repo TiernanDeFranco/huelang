@@ -13,7 +13,7 @@ fn tick_count() -> usize {
 
 @fn main() -> i32 {
     let ticks = #tick_count[];
-    #assert[ticks == 2];
+    #[assert(ticks == 2)];
     let spawn = #position[3, 7];
     let mut transform = Transform { layer: 1, position: spawn };
     scene::set_y(&mut transform, 8);

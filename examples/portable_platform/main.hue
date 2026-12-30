@@ -1,0 +1,50 @@
+use protocol::Actions;
+use protocol::Platform;
+use platform::Window;
+use platform::TargetPlatform;
+
+fn tick(actions: Actions) -> i32 {
+    if actions.jump && actions.move_x == 1 { 0 } else { 1 }
+}
+
+// Window is the type exported by the selected target module. Hue specializes
+// the trait call: no runtime target switch or universal handle cast.
+fn run<P: Platform<Window>>(p: P) -> i32 {
+    let window: Window = p.create();
+    tick(p.poll_actions(window))
+}
+
+// The raw-device branches are resolved before import discovery, not a runtime
+// test. Common action mapping remains optional; the game can use real raw APIs.
+#[feature(keyboard_mouse)] {
+    use platform::keyboard_mouse;
+    fn probe_device() -> bool {
+        let window = Platform::<TargetPlatform>::create(TargetPlatform {token:0});
+        let raw = keyboard_mouse(window); raw.mouse_x == 36
+    }
+}
+#[feature(motion)] {
+    use platform::gamepad;
+    fn probe_device() -> bool {
+        let window = Platform::<TargetPlatform>::create(TargetPlatform {token:0});
+        let raw = gamepad(window); raw.motion_x == 12
+    }
+}
+#[feature(analog_triggers)] {
+    use platform::gamepad;
+    fn probe_device() -> bool {
+        let window = Platform::<TargetPlatform>::create(TargetPlatform {token:0});
+        let raw = gamepad(window); raw.trigger == 250
+    }
+}
+#[feature(touchpad)] {
+    use platform::gamepad;
+    fn probe_device() -> bool {
+        let window = Platform::<TargetPlatform>::create(TargetPlatform {token:0});
+        let raw = gamepad(window); raw.touch_active
+    }
+}
+fn main() -> i32 {
+    if !probe_device() { return 2; }
+    run(TargetPlatform { token: 0 })
+}

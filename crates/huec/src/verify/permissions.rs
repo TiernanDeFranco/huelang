@@ -95,6 +95,18 @@ impl Checker<'_> {
             let Some(argument) = arguments.get(read.parameter) else {
                 unreachable!("verified read parameter");
             };
+            if super::can_transfer_owner(&signature.params[read.parameter].ty) {
+                // The summary refers to the complete unique owning graph, not
+                // the address of the by-value descriptor. Map every backing.
+                let mut roots = Vec::new();
+                if !read.projections.is_empty() || !super::owned_roots(state, argument, &mut roots) {
+                    return self.opaque_read(state, span, "The owned read footprint cannot be mapped to its live argument.", callee);
+                }
+                for root in roots {
+                    self.record_read(state, &Place::root(root), span, callee)?;
+                }
+                continue;
+            }
             let argument = if super::text::is_text(&signature.params[read.parameter].ty) {
                 let Some(present) = super::text::present(argument) else {
                     continue;
@@ -142,12 +154,12 @@ impl Checker<'_> {
             state,
             "HUE-M097",
             span,
-            "Timer expression has heap effects",
+            if frame.handle_borrows.is_empty() { "Timer expression has heap effects" } else { "Hue handle wrapper exceeds its declared resource effects" },
             callee.is_none(),
             format!("this operation requires `{effect}`"),
-            "a timer expression without heap allocation or release",
-            "Evaluating the timer delay must not change heap state.",
-            "Compute the delay before constructing the task and pass it as a scalar argument.",
+            if frame.handle_borrows.is_empty() { "a timer expression without heap allocation or release" } else { "the declared resource permissions" },
+            if frame.handle_borrows.is_empty() { "Evaluating the timer delay must not change heap state." } else { "The checked wrapper may not exceed its declared effects." },
+            if frame.handle_borrows.is_empty() { "Compute the delay before constructing the task and pass it as a scalar argument." } else { "Declare the necessary effect or remove the operation; the caller still owns borrowed handles." },
             related(frame.span, callee),
         );
         Err(())
@@ -174,12 +186,12 @@ impl Checker<'_> {
             state,
             "HUE-M097",
             span,
-            "Timer expression has external memory effects",
+            if frame.handle_borrows.is_empty() { "Timer expression has external memory effects" } else { "Hue handle wrapper exceeds its declared memory effects" },
             callee.is_none(),
             format!("the access uses `{effect}({place})`"),
-            "a timer expression that uses only captured scalars and local storage",
-            "The timer expression accesses storage outside its local values.",
-            "Compute the delay from copied scalar arguments.",
+            if frame.handle_borrows.is_empty() { "a timer expression that uses only captured scalars and local storage" } else { "the declared Read and Write permissions" },
+            if frame.handle_borrows.is_empty() { "The timer expression accesses storage outside its local values." } else { "The access is outside the checked wrapper's declared effects." },
+            if frame.handle_borrows.is_empty() { "Compute the delay from copied scalar arguments." } else { "Declare the necessary memory effect or remove the operation." },
             related(frame.span, callee),
         );
         Err(())
@@ -199,10 +211,10 @@ impl Checker<'_> {
             state,
             "HUE-M097",
             span,
-            "Timer expression has unknown effects",
+            if frame.handle_borrows.is_empty() { "Timer expression has unknown effects" } else { "Hue handle wrapper has unknown effects" },
             false,
             String::new(),
-            "a verified effect summary that excludes external memory and heap effects",
+            if frame.handle_borrows.is_empty() { "a verified effect summary that excludes external memory and heap effects" } else { "a verified effect summary within the declared wrapper permissions" },
             reason,
             "Use an operation with compiler-verified memory and resource effects.",
             related(frame.span, callee),
@@ -214,7 +226,7 @@ impl Checker<'_> {
 fn related(frame: Span, callee: Option<Span>) -> Vec<Related> {
     let mut related = vec![Related {
         span: frame,
-        message: "Timer effect limit established here".into(),
+        message: "Declared effect limit established here".into(),
     }];
     if let Some(span) = callee {
         related.push(Related {

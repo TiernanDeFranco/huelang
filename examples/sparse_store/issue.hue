@@ -12,8 +12,8 @@ impl<T> Store<T> {
         let next = (*self).generations.data[slot];
         if next > 4294967295 { return None; }
         let key = Key { slot: slot, generation: u32(next) };
-        #assert[key.slot == slot];
-        #assert[u64(key.generation) == next];
+        #[assert(key.slot == slot)];
+        #[assert(u64(key.generation) == next)];
         if !self.insert(key, value) { return None; }
         key
     }

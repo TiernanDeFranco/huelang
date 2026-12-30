@@ -1,0 +1,42 @@
+use std::simd::Simd;
+use std::simd::Mask;
+
+fn short(a: [f32; 3], b: f32) -> [f32; 3] {
+    let va: Simd<f32; 3> = Simd::from_array(a);
+    let vb: Simd<f32; 3> = Simd::splat(b);
+    Simd::to_array(va * vb + vb)
+}
+
+fn tail(a: [u8; 17], b: u8) -> [u8; 17] {
+    let va: Simd<u8; 17> = Simd::from_array(a);
+    let vb: Simd<u8; 17> = Simd::splat(b);
+    let selected = Mask::select(Simd::gt(va,vb), Simd::wrapping_mul(va,vb), vb);
+    Simd::to_array(selected)
+}
+
+fn main() -> i32 {
+    #[assert(size_of::<Simd<f64; 1>>() == 8)];
+    #[assert(size_of::<Simd<u8; 3>>() == 4)];
+    #[assert(size_of::<Simd<f32; 3>>() == 16)];
+    #[assert(size_of::<Simd<u8; 17>>() == 32)];
+    #[assert(size_of::<Simd<f64; 64>>() == 512)];
+    let values = short([1.0, 2.0, 3.0], 2.0);
+    if values[0] != 4.0 || values[1] != 6.0 || values[2] != 8.0 { return 1; }
+    let result = tail([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,255], 2);
+    if result[0] != 2 || result[15] != 30 || result[16] != 254 { return 2; }
+    let a: Simd<f32; 5> = Simd::from_array([0.0,0.0,0.0,0.0,1.0]);
+    let b: Simd<f32; 5> = Simd::splat(0.0);
+    let m = Simd::gt(a,b);
+    if !Mask::any(m) || Mask::all(m) { return 3; }
+    let n = Mask::bit_not(m);
+    if Mask::any(Mask::bit_and(m,n)) || !Mask::all(Mask::bit_or(m,n)) { return 4; }
+    let x: Simd<f64; 1> = Simd::splat(-0.0);
+    let y: Simd<f64; 1> = Simd::splat(1.0);
+    let z = Simd::to_array(y / x);
+    if z[0] >= 0.0 { return 5; }
+    let zero: Simd<u8; 3> = Simd::splat(0);
+    let ones: Simd<u8; 3> = Simd::splat(255);
+    let all = Simd::gt(ones,zero);
+    if !Mask::all(all) || Mask::any(Mask::bit_not(all)) { return 6; }
+    0
+}

@@ -23,6 +23,7 @@ pub enum HighlightKind {
     Function,
     Method,
     Macro,
+    Directive,
     Constant,
     Parameter,
     Property,

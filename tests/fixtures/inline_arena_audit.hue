@@ -1,0 +1,43 @@
+use std::alloc::InlineArena;
+use std::alloc::scratch;
+fn small()->i32{
+ let mut a=InlineArena<128>::new(); #[assert(align_of::<InlineArena<128>>()==16)];
+ let r=a.reserve(3,16);if r==None{return 1;}let r=r.inner();
+ if scratch::offset(r)!=0||!a.write(r,2,42){return 2;}
+ let s=a.reserve(9,16);if s==None{return 3;}let s=s.inner();
+ if scratch::offset(s)!=16||a.used()!=25{return 4;}
+ let g=a.grow(s,32);if g==None{return 5;}
+ let g=g.inner();let read=a.read(r,2);if a.used()!=48||read==None||read.inner()!=42{return 6;}
+ if a.grow(s,33)!=None||a.reserve(1,3)!=None{return 7;}
+ if !a.reset()||a.read(r,2)!=None||a.read(g,0)!=None{return 8;}
+ 0
+}
+
+
+
+fn large()->i32{
+ let mut a=InlineArena<4096>::new();
+ if a.capacity()!=4096||a.used()!=0{return 10;}
+ let reserved=a.reserve(1,1);if reserved==None{return 11;}let first=reserved.inner();
+ if !a.write(first,0,77){return 12;}
+ let r=a.reserve(4,8);if r==None{return 13;}let r=r.inner();
+ if scratch::offset(r)!=8||a.used()!=12{return 14;}
+ let rest=a.reserve(4080,16);if rest==None{return 15;}let rest=rest.inner();
+ if scratch::offset(rest)!=16||a.used()!=4096{return 16;}
+ if a.reserve(1,1)!=None||a.grow(rest,4081)!=None||a.used()!=4096{return 17;}
+ if !a.write(rest,4079,91)||a.write(rest,4080,92){return 18;}
+ let last=a.read(rest,4079);if last==None||last.inner()!=91{return 19;}
+ if !a.reset()||a.used()!=0||a.read(rest,4079)!=None{return 20;}
+ let again=a.reserve(4096,16);if again==None{return 21;}let again=again.inner();
+ let old=a.read(again,4095);if old==None||old.inner()!=91{return 22;}
+ if a.reserve(4294967295,16)!=None||a.used()!=4096{return 23;}
+ 0
+}
+fn odd()->i32 {
+ let mut a=InlineArena<31>::new();
+ let r=a.reserve(1,2);if r==None{return 24;}
+ let s=a.reserve(27,4);if s==None{return 25;}let s=s.inner();
+ if scratch::offset(s)!=4||a.used()!=31||a.reserve(1,1)!=None{return 26;}
+ 0
+}
+fn main()->i32{let r=small();if r!=0{return r;}let r=large();if r!=0{return r;}odd()}

@@ -20,5 +20,5 @@ fn check_inventory() {
     let first = Item { count: 1 };
     let second = Item { count: 99 };
     let inv = Inventory { slots: [&first, &second], limit: 2 };
-    #assert[ValidInventory(&inv)];
+    #[assert(ValidInventory(&inv))];
 }

@@ -1,0 +1,11 @@
+//! Cryptographic services over reviewed native providers. No deterministic RNG fallback.
+//! Algorithm names identify standardized algorithms, not implementation specialization.
+pub use self::random::fill;
+pub use self::hash::{sha256,hmac_sha256,verify_hmac_sha256,hkdf_extract_sha256,hkdf_expand_sha256};
+pub use self::memory::wipe;
+pub use self::hash::{HashContext,sha256_begin,sha512_begin,hash_update,hash_finish,hash_close,sha512};
+pub use self::hash::{hmac_sha256_begin,hmac_sha512_begin,hmac_finish_verify,hmac_sha512,verify_hmac_sha512};
+pub use self::portable::{blake2b,blake2b_keyed,x25519_public,x25519_shared};
+pub use self::portable::{xchacha20_poly1305_seal,xchacha20_poly1305_open};
+pub use self::portable::{Argon2idParams,argon2id_default_params,argon2id};
+pub use self::signature::{ed25519_public,ed25519_sign,ed25519_verify};

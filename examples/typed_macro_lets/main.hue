@@ -1,0 +1,11 @@
+use pkg::helpers::{typed,filled};
+fn main()->i32 {
+    let result:i32=3;
+    let bytes=9;
+    let value=#typed[i32,result+bytes];
+    if value==None{return 1;}
+    if value.inner()!=12||result!=3||bytes!=9{return 2;}
+    0
+}
+
+@fn owned_example()->Option<@[u64]>{#filled[5,u64(7)]}

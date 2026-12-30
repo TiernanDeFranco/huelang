@@ -1,0 +1,20 @@
+// HOST-ONLY test representation. Not an SDK type or ABI declaration.
+use protocol::Platform;
+use protocol::Actions;
+pub struct TargetPlatform { pub token: i32 }
+pub struct SwitchSurface { handle: u64 }
+pub struct RawController { pub face_down: bool, pub stick_x: i16, pub motion_x: i16 }
+pub fn gamepad(window: SwitchSurface) -> RawController {
+    let axis: i16 = if window.handle == 31 { 127 } else { 0 };
+    RawController { face_down: true, stick_x: axis, motion_x: 12 }
+}
+pub type Window = Platform<TargetPlatform>::Window;
+impl Platform for TargetPlatform {
+    type Window = SwitchSurface;
+    fn create(self) -> SwitchSurface { SwitchSurface { handle: 31 } }
+    fn poll_actions(self, window: SwitchSurface) -> Actions {
+        let input = gamepad(window);
+        let movement = if input.stick_x > 80 { 1 } else { 0 };
+        Actions { jump: input.face_down, move_x: movement }
+    }
+}

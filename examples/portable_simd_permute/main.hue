@@ -1,0 +1,52 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn reverse4(a: Simd<i32; 4>) -> Simd<i32; 4> {
+    Simd::reverse(a)
+}
+fn mix4(a: Simd<i32; 4>, b: Simd<i32; 4>) -> Simd<i32; 4> {
+    Simd::shuffle(a,b,Simd::from_array([0,4,2,6]))
+}
+fn permute(a: Simd<i32; 5>, b: Simd<i32; 5>, idx: Simd<usize; 3>, fallback: Simd<i32; 3>) -> Simd<i32; 3> {
+    Simd::shuffle_or(a,b,idx,fallback)
+}
+fn main() -> i32 {
+    let a: Simd<i32; 4> = Simd::from_array([1,2,3,4]);
+    let ra = Simd::to_array(reverse4(a));
+    if ra[0] != 4 || ra[1] != 3 || ra[2] != 2 || ra[3] != 1 { return 1; }
+    let i: Simd<usize; 2> = Simd::from_array([2,0]);
+    let s = Simd::swizzle(a,i);
+    #[assert(Simd::extract(s,0) == 3 && Simd::extract(s,1) == 1)];
+    let long: Simd<i32; 5> = Simd::from_array([1,2,3,4,5]);
+    let other: Simd<i32; 5> = Simd::from_array([6,7,8,9,10]);
+    let idx: Simd<usize; 3> = Simd::from_array([4,5,18446744073709551615]);
+    let fallback: Simd<i32; 3> = Simd::from_array([100,200,300]);
+    let r = Simd::to_array(permute(long,other,idx,fallback));
+    if r[0] != 5 || r[1] != 6 || r[2] != 300 { return 2; }
+    let valid: Simd<usize; 5> = Simd::from_array([0,9,4,5,8]);
+    let mixed = Simd::shuffle(long,other,valid);
+    #[assert(Simd::extract(mixed,1) == 10 && Simd::extract(mixed,3) == 6)];
+    let m: Mask<i32; 4> = Mask::from_array([true,false,true,false]);
+    let m2 = Mask::swizzle(m,i);
+    #[assert(Mask::test(m2,0) && Mask::test(m2,1))];
+    if Mask::to_bitmask(m2) != 3 { return 3; }
+    let check = Simd::swizzle_or(long,idx,fallback);
+    if Simd::extract(check,0) != 5 || Simd::extract(check,1) != 200 || Simd::extract(check,2) != 300 { return 4; }
+    let hi = Simd::interleave_high(long,other);
+    let lo = Simd::interleave_low(long,other);
+    #[assert(Simd::extract(lo,0)==1 && Simd::extract(lo,1)==6 && Simd::extract(hi,0)==8 && Simd::extract(hi,4)==10)];
+    let l = Simd::to_array(Simd::deinterleave_even(lo,hi));
+    let h = Simd::to_array(Simd::deinterleave_odd(lo,hi));
+    if l[0]!=1 || l[4]!=5 || h[0]!=6 || h[4]!=10 { return 5; }
+    let expand: Simd<i32; 7> = Simd::resize(long,99);
+    if Simd::extract(expand,0)!=1 || Simd::extract(expand,4)!=5 || Simd::extract(expand,5)!=99 || Simd::extract(expand,6)!=99 { return 6; }
+    let shrink: Simd<i32; 2> = Simd::resize(long,88);
+    #[assert(Simd::extract(shrink,0)==1 && Simd::extract(shrink,1)==2)];
+    let reverse_mask=Mask::reverse(m);
+    if Mask::to_bitmask(reverse_mask)!=10 { return 7; }
+    let masks: Mask<i32; 6> = Mask::resize(m,true);
+    if Mask::to_bitmask(masks)!=53 { return 8; }
+    let second: Simd<i32; 4> = Simd::from_array([6,7,8,9]);
+    let mix = Simd::to_array(mix4(a,second));
+    if mix[0]!=1 || mix[1]!=6 || mix[2]!=3 || mix[3]!=8 { return 9; }
+    0
+}

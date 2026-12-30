@@ -11,14 +11,14 @@ pub use hue_std_deflate_encode as encode_raw;
 pub trusted ffi @fn hue_std_deflate_encode(input: &[u8], output: &mut [u8]) -> usize
     req: [Disjoint(input, input.len(), output, output.len())]
     ens: [result > 2147483647 || result <= output.len()]
-    effects: [Read(input), Write(output), Alloc, Dealloc];
+    effects: [Read(input), Write(output), Dealloc];
 
 /// Decode a complete raw DEFLATE stream. Bytes after the stream are rejected.
 pub use hue_std_deflate_decode as decode_raw;
 pub trusted ffi @fn hue_std_deflate_decode(input: &[u8], output: &mut [u8], max_output: usize) -> usize
     req: [Disjoint(input, input.len(), output, output.len())]
     ens: [result > 2147483647 || (result <= output.len() && result <= max_output)]
-    effects: [Read(input), Write(output), Alloc, Dealloc];
+    effects: [Read(input), Write(output), Dealloc];
 
 /// Compress one complete raw DEFLATE stream into initialized storage.
 pub @fn encode_into(input: &[u8], output: &mut [u8]) -> CodecResult
@@ -48,7 +48,7 @@ pub @fn decode_into(input: &[u8], output: &mut [u8], max_output: usize) -> Codec
 /// allocation failure or if max_output exceeds `std::compress::max_region()`.
 pub use hue_std_deflate_open_decoder as open_decoder;
 pub trusted ffi @fn hue_std_deflate_open_decoder(max_output: usize) -> ^mut ()
-    effects: [Alloc, Dealloc, Acquire(hue_std_deflate_close_decoder)];
+    effects: [Dealloc, Acquire(hue_std_deflate_close_decoder)];
 
 /// Release the decoder. Every copy of this handle becomes invalid.
 pub use hue_std_deflate_close_decoder as close_decoder;
@@ -60,7 +60,7 @@ pub trusted ffi fn hue_std_deflate_close_decoder(decoder: ^mut ())
 pub use hue_std_deflate_step as decode_step;
 pub trusted ffi @fn hue_std_deflate_step(decoder: ^mut (), input: &[u8], output: &mut [u8], final_chunk: u8) -> u8
     req: [Disjoint(input, input.len(), output, output.len()), final_chunk <= 1]
-    effects: [BorrowHandle(decoder, hue_std_deflate_close_decoder), Read(input), Write(output), Alloc];
+    effects: [BorrowHandle(decoder, hue_std_deflate_close_decoder), Read(input), Write(output)];
 
 pub use hue_std_deflate_consumed as consumed;
 pub trusted ffi fn hue_std_deflate_consumed(decoder: ^mut ()) -> usize
@@ -75,7 +75,7 @@ pub trusted ffi fn hue_std_deflate_written(decoder: ^mut ()) -> usize
 /// Open a level 1 streaming encoder. The total output is bounded across steps.
 pub use hue_std_deflate_open_encoder as open_encoder;
 pub trusted ffi @fn hue_std_deflate_open_encoder(max_output: usize) -> ^mut ()
-    effects: [Alloc, Dealloc, Acquire(hue_std_deflate_close_encoder)];
+    effects: [Dealloc, Acquire(hue_std_deflate_close_encoder)];
 
 pub use hue_std_deflate_close_encoder as close_encoder;
 pub trusted ffi fn hue_std_deflate_close_encoder(encoder: ^mut ())

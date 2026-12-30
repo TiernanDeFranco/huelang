@@ -25,6 +25,8 @@ struct Manifest {
     backend: String,
     capabilities: BTreeSet<String>,
     #[serde(default)]
+    features: BTreeSet<String>,
+    #[serde(default)]
     modules: BTreeMap<String, String>,
     entry: String,
     entry_symbol: Option<String>,
@@ -89,6 +91,9 @@ pub(crate) struct Tools {
     pub cflags: Vec<String>,
     pub cxxflags: Vec<String>,
     pub ldflags: Vec<String>,
+    /// Optional exact argv template for SDK linkers which are not GNU drivers.
+    /// Each template argument expands to one argv item per value, never a shell.
+    pub link_arguments: Vec<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -106,6 +111,7 @@ pub(crate) struct Target {
     pub frontend: ExternalTarget,
     pub vendor_entry: Option<String>,
     pub generate_main: bool,
+    pub vendor_main: bool,
     pub tools: Tools,
     pub package: Vec<Step>,
     pub deploy: Vec<Step>,
@@ -147,6 +153,23 @@ fn label(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// A single placeholder per argv item. Prefix/suffix are literal, and list
+/// expansion emits one argument per item even when paths contain whitespace.
+pub(crate) fn link_slot(arg: &str) -> Result<Option<(&str, &str, &str)>, String> {
+    let Some((before, tail)) = arg.split_once('{') else {
+        return if arg.contains('}') { Err(format!("invalid SDK link argument '{arg}'")) } else { Ok(None) };
+    };
+    let (name, after) = tail.split_once('}').ok_or_else(|| format!("unclosed SDK link argument '{arg}'"))?;
+    if before.contains('}') || after.contains(['{','}']) || !matches!(name,
+        "output"|"objects"|"startup"|"library_paths"|"libraries"|"archives"|"static_libraries"|"dynamic_libraries") {
+        return Err(format!("invalid SDK link argument '{arg}'"));
+    }
+    if matches!(name, "objects"|"startup"|"archives") && (!before.is_empty() || !after.is_empty()) {
+        return Err(format!("SDK link placeholder {{{name}}} must be a standalone argument"));
+    }
+    Ok(Some((before,name,after)))
+}
+
 impl Target {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -157,23 +180,28 @@ impl Target {
                 "expected target format = 1 and a simple alphanumeric name (also - or _)".into(),
             );
         }
-        if m.arch != "x86_64" || m.backend != "c" || m.environment != "hosted" {
-            return Err(
-                "external targets require arch = 'x86_64', backend = 'c', environment = 'hosted'"
-                    .into(),
-            );
+        if !matches!(m.arch.as_str(), "x86_64" | "aarch64") || m.backend != "c" || m.environment != "hosted" {
+            return Err("external targets require arch = 'x86_64' or 'aarch64', backend = 'c', environment = 'hosted'".into());
         }
         let (abi, os) = match (m.abi.as_str(), m.data_layout.as_str(), m.os.as_str()) {
             ("win64", "llp64-le", "windows") => (CAbi::Win64, SourceOs::Windows),
             ("sysv64", "lp64-le", "linux") => (CAbi::Sysv64, SourceOs::Linux),
             ("win64", "llp64-le", "none") => (CAbi::Win64, SourceOs::Other),
             ("sysv64", "lp64-le", "none") => (CAbi::Sysv64, SourceOs::Other),
-            _ => return Err("incompatible target ABI, data_layout or os: use win64/llp64-le/windows or sysv64/lp64-le/linux, or os = 'none' with a compatible ABI".into()),
+            ("aapcs64", "lp64-le", "linux") => (CAbi::Aapcs64, SourceOs::Linux),
+            ("aapcs64", "lp64-le", "none") => (CAbi::Aapcs64, SourceOs::Other),
+            _ => return Err("incompatible target ABI, data_layout or os: use win64/llp64-le/windows, sysv64/lp64-le/linux, or aapcs64/lp64-le/linux; os = 'none' is also allowed".into()),
         };
+        if m.arch != abi.architecture() { return Err(format!("target arch '{}' is incompatible with {} ABI (requires {})", m.arch, abi.name(), abi.architecture())); }
+        if m.capabilities.contains("virtual_data_stack")
+            && (abi != CAbi::Win64 || os != SourceOs::Windows)
+        {
+            return Err("virtual_data_stack is currently verified only for hosted Windows x86_64".into());
+        }
         let vendor_entry = match (m.entry.as_str(), m.entry_symbol) {
             ("hue", None) => None,
-            ("vendor" | "c-main", Some(symbol)) if identifier(&symbol) => Some(symbol),
-            _ => return Err("entry must be 'hue' without entry_symbol, or 'vendor' / 'c-main' with an exported C entry_symbol".into()),
+            ("vendor" | "c-main" | "vendor-main", Some(symbol)) if identifier(&symbol) => Some(symbol),
+            _ => return Err("entry must be 'hue' without entry_symbol, or 'vendor' / 'c-main' / 'vendor-main' with a C entry_symbol".into()),
         };
         let base = manifest.parent().ok_or("target file has no parent")?;
         let resolve = |raw: &str| -> Result<String, String> {
@@ -194,6 +222,9 @@ impl Target {
                 Ok(tool)
             }
         };
+        if m.features.len() > 256 || m.features.iter().any(|name| !hue::target::valid_feature_name(name)) {
+            return Err("target features require at most 256 lowercase ASCII identifiers, each at most 64 bytes".into());
+        }
         let mut modules = BTreeMap::new();
         for (name, file) in m.modules {
             if !identifier(&name) || name == "std" {
@@ -206,7 +237,9 @@ impl Target {
             let windows = triple
                 .split('-')
                 .any(|s| matches!(s, "windows" | "win32" | "mingw32"));
-            if !triple.starts_with("x86_64-") || windows != (abi == CAbi::Win64) {
+            let apple = triple.split('-').any(|s| matches!(s, "apple" | "darwin" | "macos" | "ios"));
+            if !triple.starts_with(&format!("{}-", abi.architecture())) || windows != (abi == CAbi::Win64)
+                || abi == CAbi::Aapcs64 && apple {
                 return Err(format!(
                     "header_target '{triple}' is incompatible with the selected {} ABI",
                     abi.name()
@@ -260,6 +293,7 @@ impl Target {
             .chain(&mut tools.cflags)
             .chain(&mut tools.cxxflags)
             .chain(&mut tools.ldflags)
+            .chain(&mut tools.link_arguments)
             .chain(&mut tools.cc.args)
             .chain(&mut tools.cxx.args)
             .chain(&mut tools.linker.args)
@@ -285,6 +319,18 @@ impl Target {
                 return Err(format!("unsupported ABI override '{flag}' in target flags"));
             }
         }
+        if !tools.link_arguments.is_empty() {
+            let mut seen = BTreeSet::new();
+            for arg in &tools.link_arguments {
+                if let Some((_,name,_))=link_slot(arg)? {
+                    if !seen.insert(name) { return Err(format!("duplicate SDK link placeholder {{{name}}}")); }
+                }
+            }
+            for (name, required) in [("output",true),("objects",true),("startup",!tools.startup.is_empty()),
+                ("library_paths",!tools.library_paths.is_empty()),("libraries",!tools.libraries.is_empty())] {
+                if required && !seen.contains(name) { return Err(format!("missing SDK link placeholder {{{name}}}")); }
+            }
+        }
         Ok(Self {
             manifest,
             name: m.name,
@@ -292,10 +338,12 @@ impl Target {
             frontend: ExternalTarget {
                 abi,
                 capabilities: m.capabilities,
+                features: m.features,
                 modules,
             },
             vendor_entry,
             generate_main: m.entry == "c-main",
+            vendor_main: m.entry == "vendor-main",
             tools,
             package: m.package,
             deploy: m.deploy,
@@ -339,13 +387,15 @@ impl Target {
 
     pub fn summary(&self) -> Value {
         json!({
-            "name": self.name, "arch":"x86_64", "abi":self.frontend.abi.name(),
+            "name": self.name, "arch":self.frontend.abi.architecture(), "abi":self.frontend.abi.name(),
             "data_layout": if self.frontend.abi == CAbi::Win64 { "llp64-le" } else { "lp64-le" },
             "os":self.os.name(), "environment":"hosted", "backend":"c",
             "capabilities":self.frontend.capabilities,
+            "features":self.frontend.features,
             "modules":self.frontend.modules.keys().collect::<Vec<_>>(),
-            "entry": if self.generate_main { "c-main" } else if self.vendor_entry.is_some() { "vendor" } else { "hue" },
+            "entry": if self.vendor_main { "vendor-main" } else if self.generate_main { "c-main" } else if self.vendor_entry.is_some() { "vendor" } else { "hue" },
             "entry_symbol":self.vendor_entry,
+            "link_mode":if self.tools.link_arguments.is_empty(){"gnu-driver"}else{"sdk-template"},
         })
     }
 

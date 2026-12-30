@@ -32,6 +32,7 @@ pub(super) struct Program<'a> {
     pub(super) root: Span,
     pub(super) strings: bool,
     pub(super) maps: bool,
+    pub(super) math: bool,
     pub(super) slot_providers: BTreeSet<usize>,
     pub(super) slot_payloads: Vec<(Type, Span)>,
     pub(super) slot_arrays: Vec<(Type, usize, Span)>,
@@ -42,6 +43,7 @@ pub(super) struct Program<'a> {
     pub(super) inline: Vec<InlineC>,
     pub(super) promoted_storage: usize,
     pub(super) shared_count_pairs_elided: usize,
+    pub(super) body_copy_workers: usize,
     origins: HashMap<usize, usize>,
     pub(super) address_taken: BTreeSet<usize>,
 }
@@ -147,6 +149,17 @@ fn validate_local_trust(condition: &Expr) -> Result<(), Span> {
 }
 
 impl Program<'_> {
+    /// Only a reached stock argument provider requires argc/argv startup glue.
+    pub(super) fn uses_process_arguments(&self) -> bool {
+        self.functions.iter().any(|f| {
+            if !explicit_extern(&f.signature) { return false; }
+            self.check.project.functions.get(f.id).is_some_and(|entry| {
+                self.check.project.is_std_module(entry.module)
+                    && self.check.project.qualified_module(entry.module) == "std::process::arguments"
+            })
+        })
+    }
+
     pub(super) fn strict_simd_add(
         &self,
         function: &Function,
@@ -158,7 +171,7 @@ impl Program<'_> {
             || self.check.project.ape
             || self.check.project.firmware.is_some()
         {
-            return Err(unsupported(span, "#simd[4] requires hosted x64 Windows or Linux").into());
+            return Err(unsupported(span, "#[simd(4)] requires hosted x64 Windows or Linux").into());
         }
         let view = |ty: &Type, writable| {
             matches!(ty, Type::Ptr { mutable, inner }
@@ -184,6 +197,40 @@ impl Program<'_> {
             return Err(unsupported(span, "invalid typed #simd signature").into());
         }
         Ok(Some(plan))
+    }
+
+    /// Only pass the destination's exclusive-access fact to C for the exact
+    /// verified SIMD loop, not for arbitrary mutable Hue references.
+    pub(super) fn strict_simd_noalias(&self, function: &Function, plan: SimdAdd) -> bool {
+        let origin = self.origin(function.id);
+        if !self.check.summaries[origin].independently_verified() {
+            return false;
+        }
+        let signature = &self.check.functions[origin].signature;
+        // The complete original views, not just a possibly narrower prefix,
+        // must be disjoint. The optimized signature has erased those facts.
+        let disjoint = |first, second| {
+            signature.requires.iter().any(|req| {
+                let E::MemoryPredicate(crate::ir::MemoryPredicate::Disjoint, args) = &req.kind else {
+                    return false;
+                };
+                let [a, a_len, b, b_len] = args.as_slice() else {
+                    return false;
+                };
+                let full_view = |addr: &Expr, len: &Expr, id| {
+                    matches!(addr.kind, E::Local(local) if local == id)
+                        && matches!(&len.kind, E::Len(view) if matches!(view.kind, E::Local(local) if local == id))
+                };
+                (full_view(a, a_len, first) && full_view(b, b_len, second))
+                    || (full_view(a, a_len, second) && full_view(b, b_len, first))
+            })
+        };
+        match plan {
+            // Array inputs are passed by value into the exact checked body.
+            SimdAdd::Array(_) => true,
+            SimdAdd::Slices => disjoint(0, 2) && disjoint(1, 2),
+            SimdAdd::InPlaceSlice => disjoint(0, 1),
+        }
     }
 }
 
@@ -347,11 +394,166 @@ fn entry_guard_proved(check: &Check, target: usize, args: &[Expr]) -> bool {
         _ => false,
     }
 }
+// Local stages use original proof evidence and do not discover new program
+// dependencies. Reachability and assumption gates stay in the serial planner.
+fn prepare_body<'a>(
+    check: &'a Check, function: &mut Function, id: usize, instance: &Instance,
+    optimizations: Optimizations, forwarders: &mut Forwarders<'a>,
+) -> Result<(usize, usize), Diagnostic> {
+    if instance.types.is_empty() && !optimizations.instrument_trust
+        && check.summaries[instance.template].independently_verified()
+    {
+        optimizer::apply_verified_arithmetic(function, &check.reports[instance.template].arithmetic_ranges);
+    }
+    // Reuse the ordinary load emitter. The statement grants no branch
+    // or alias fact and never requests a runtime bounds guard.
+    for block in &mut function.blocks {
+        for instruction in &mut block.instructions {
+            if let I::UncheckedRead(local, read, _) = &instruction.kind {
+                if read.unchecked_array_read().is_none() {
+                    return Err(unsupported(
+                        instruction.span,
+                        "invalid unchecked array read",
+                    ));
+                }
+                instruction.kind = I::Live(*local, Some(read.clone()));
+            }
+        }
+    }
+    if !instance.types.is_empty() {
+        instantiate(function, &instance.types);
+    }
+    if id != instance.template {
+        function.id = id;
+    }
+    devirtualize_locals(check, function, forwarders)?;
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            if let I::Trust(condition, _) = &instruction.kind {
+                validate_local_trust(condition).map_err(|span| {
+                    unsupported(
+                        span,
+                        "native local trust requires an integer-local or literal comparison",
+                    )
+                })?;
+            }
+        }
+    }
+    if !optimizations.instrument_trust {
+        for block in &mut function.blocks {
+            block
+                .instructions
+                .retain(|instruction| !matches!(&instruction.kind, I::Trust(..)));
+        }
+    }
+    let summary = &check.summaries[instance.template];
+    let strict = summary.independently_verified();
+    let mut shared_count_pairs_elided = 0;
+    if strict {
+        shared_count_pairs_elided = shared::legalize_shared(function);
+    }
+    if instance.skip_entry_guard {
+        let Terminator::Branch { yes, .. } = function.blocks[0].end else {
+            unreachable!("entry guard selected for this specialization")
+        };
+        function.blocks[0].end = Terminator::Goto(yes);
+    }
+    let promoted_storage = optimizer::optimize(
+        function,
+        check.proven_branches(instance.template),
+        strict && optimizations.storage_elision,
+        strict && optimizations.storage_elision && !optimizations.instrument_trust,
+        check,
+        strict,
+    );
+    Ok((promoted_storage, shared_count_pairs_elided))
+}
+
+struct BodyCopy {
+    function: Function,
+    prepared: Option<(usize, usize)>,
+}
+
+fn parallel_body_copies(
+    check: &Check,
+    pending: &[(usize, Instance)],
+    jobs: usize,
+    optimizations: Optimizations,
+) -> Option<(Vec<Option<BodyCopy>>, usize)> {
+    let workers = jobs
+        .min(std::thread::available_parallelism().map_or(1, usize::from))
+        .min(8);
+    if workers <= 1 || !(512..=16_384).contains(&check.functions.len()) {
+        return None;
+    }
+    let mut reachable = vec![false; check.functions.len()];
+    let mut todo = pending.iter().map(|(_, instance)| instance.template).collect::<Vec<_>>();
+    // Bound the speculative copies by a conservative size proxy; false
+    // negatives merely use the normal serial clone path.
+    let mut weight = 0usize;
+    while let Some(id) = todo.pop() {
+        if std::mem::replace(reachable.get_mut(id)?, true) {
+            continue;
+        }
+        let body = &check.functions[id];
+        weight = weight.saturating_add(body.locals.len()).saturating_add(body.blocks.len());
+        for block in &body.blocks {
+            weight = weight.saturating_add(block.instructions.len());
+        }
+        if weight > 262_144 {
+            return None;
+        }
+        todo.extend(body.callees.iter().copied());
+        todo.extend(body.address_taken.iter().copied());
+    }
+    let count = reachable.iter().filter(|&&v| v).count();
+    if count < 512 || count < check.functions.len().saturating_mul(3) / 4 {
+        return None;
+    }
+    let chunk = check.functions.len().div_ceil(workers);
+    let copies = std::thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for (bodies, wanted) in check.functions.chunks(chunk).zip(reachable.chunks(chunk)) {
+            tasks.push(scope.spawn(move || {
+                let mut forwarders = HashMap::new();
+                bodies.iter().zip(wanted).map(|(f, &yes)| {
+                    if !yes || f.signature.type_params != 0 || f.signature.foreign.is_some() || f.blocks.is_empty() {
+                        return None;
+                    }
+                    let mut function = (**f).clone();
+                    let mut prepared = None;
+                    // A speculative optimized body is eligible only for the
+                    // exact ordinary instance and independently verified runtime
+                    // functions with no local trait-dispatch work. Any failure
+                    // falls back to the original serial diagnostics and stages.
+                    if check.summaries[f.id].independently_verified()
+                        && check.project.functions[f.id].function.kind == crate::syntax::FunctionKind::Runtime
+                        && !f.locals.iter().any(|local| local.ty.contains_trait_handle())
+                    {
+                        let instance = Instance { template:f.id,types:Vec::new(),allocator:AllocatorMode::Heap,skip_entry_guard:false };
+                        match prepare_body(check,&mut function,f.id,&instance,optimizations,&mut forwarders) {
+                            Ok(counts) => prepared=Some(counts),
+                            Err(_) => function=(**f).clone(),
+                        }
+                    }
+                    Some(BodyCopy { function, prepared })
+                }).collect::<Vec<_>>()
+            }));
+        }
+        let mut copies = Vec::with_capacity(check.functions.len());
+        for task in tasks {
+            copies.extend(task.join().expect("native body copy worker completed"));
+        }
+        copies
+    });
+    Some((copies, check.functions.len().div_ceil(chunk)))
+}
 pub(super) fn prepare(
     check: &Check,
     root: Span,
     entry: Option<usize>,
     optimizations: Optimizations,
+    jobs: usize,
 ) -> Result<Program<'_>, Diagnostic> {
     let root_allocator = check
         .project
@@ -411,11 +613,19 @@ pub(super) fn prepare(
             ));
         }
     }
+    // Prepare independent ordinary bodies concurrently for dense closures.
+    // The normal reachability walk still checks every actually emitted body.
+    // Specialized instances use the same local stages serially.
+    let (mut clones, body_copy_workers) = match parallel_body_copies(check, &pending, jobs, optimizations) {
+        Some((copies, workers)) => (Some(copies), workers),
+        None => (None, 1),
+    };
     let mut external_symbols = BTreeMap::new();
     let mut origins = HashMap::new();
     let mut address_taken = BTreeSet::new();
     let mut strings = false;
     let mut maps = false;
+    let mut math = false;
     let mut functions = Vec::new();
     let mut statics = BTreeMap::new();
     let mut trait_tables = BTreeMap::new();
@@ -484,65 +694,20 @@ pub(super) fn prepare(
                 "function has no supported concrete native body",
             ));
         }
-        let mut function = (**original).clone();
-        // Reuse the ordinary load emitter. The statement grants no branch
-        // or alias fact and never requests a runtime bounds guard.
-        for block in &mut function.blocks {
-            for instruction in &mut block.instructions {
-                if let I::UncheckedRead(local, read, _) = &instruction.kind {
-                    if read.unchecked_array_read().is_none() {
-                        return Err(unsupported(
-                            instruction.span,
-                            "invalid unchecked array read",
-                        ));
-                    }
-                    instruction.kind = I::Live(*local, Some(read.clone()));
-                }
-            }
-        }
-        if !instance.types.is_empty() {
-            instantiate(&mut function, &instance.types);
-        }
-        if id != instance.template {
-            function.id = id;
-            origins.insert(id, instance.template);
-        }
-        devirtualize_locals(check, &mut function, &mut forwarders)?;
-        for block in &function.blocks {
-            for instruction in &block.instructions {
-                if let I::Trust(condition, _) = &instruction.kind {
-                    validate_local_trust(condition).map_err(|span| {
-                        unsupported(
-                            span,
-                            "native local trust requires an integer-local or literal comparison",
-                        )
-                    })?;
-                }
-            }
-        }
-        if !optimizations.instrument_trust {
-            for block in &mut function.blocks {
-                block
-                    .instructions
-                    .retain(|instruction| !matches!(&instruction.kind, I::Trust(..)));
-            }
-        }
-        let summary = &check.summaries[instance.template];
-        let strict = summary.independently_verified();
-        if strict {
-            shared_count_pairs_elided += shared::legalize_shared(&mut function);
-        }
-        if instance.skip_entry_guard {
-            let Terminator::Branch { yes, .. } = function.blocks[0].end else {
-                unreachable!("entry guard selected for this specialization")
-            };
-            function.blocks[0].end = Terminator::Goto(yes);
-        }
-        promoted_storage += optimizer::optimize(
-            &mut function,
-            check.proven_branches(instance.template),
-            strict && optimizations.storage_elision,
-        );
+        let copy = if id == instance.template && instance.types.is_empty() && !instance.skip_entry_guard {
+            clones.as_mut().and_then(|copies| copies.get_mut(id)?.take())
+        } else { None };
+        let (mut function, prepared) = match copy {
+            Some(copy) => (copy.function, copy.prepared),
+            None => ((**original).clone(), None),
+        };
+        let (promoted, elided) = match prepared {
+            Some(counts) => counts,
+            None => prepare_body(check, &mut function, id, &instance, optimizations, &mut forwarders)?,
+        };
+        if id != instance.template { origins.insert(id, instance.template); }
+        promoted_storage += promoted;
+        shared_count_pairs_elided += elided;
         if optimizations.instrument_trust {
             for (block, reachable) in function.blocks.iter().zip(reach(&function.blocks)) {
                 if !reachable {
@@ -594,6 +759,9 @@ pub(super) fn prepare(
                     inline_value_wrapper(check, expr, &mut value_wrappers);
                     devirtualize(check, expr, None, &mut forwarders)?;
                     owner_headers(&expr.ty, &mut strings, &mut maps);
+                    if let E::Simd(op, _) = &expr.kind {
+                        math |= op.hosted_math() || *op == crate::ir::SimdOp::FloatSqrt;
+                    }
                     let skip_entry_guard = match &expr.kind {
                         E::Call(target, args, _, _) => entry_guard_proved(check, *target, args),
                         _ => false,
@@ -655,6 +823,14 @@ pub(super) fn prepare(
                                 expr.span,
                                 "custom slot storage cannot back owning arrays",
                             ));
+                        }
+                        E::CopySlice(_) | E::FillArray(..) if slot_provider.is_some() && allocator != AllocatorMode::Refuse => {
+                            let Type::Option(array)=&expr.ty else {unreachable!()};
+                            let Type::HeapArray(item)=array.as_ref() else {unreachable!()};
+                            let count=crate::layout::value(item).filter(|l|l.size>0&&l.align<=16).map_or(0,|l|(crate::ir::CUSTOM_SLOT_BYTES/l.size) as usize);
+                            if !matches!(allocator,AllocatorMode::SlotProvider(_)) || count==0 {return Err(unsupported(expr.span,"custom copy needs bounded array slots"));}
+                            if !slot_arrays.iter().any(|(ty,_,_)|ty==item.as_ref()){slot_arrays.push(((**item).clone(),count,expr.span));}
+                            return Ok(());
                         }
                         E::TryPush(array, _)
                             if slot_provider.is_some() && allocator != AllocatorMode::Refuse =>
@@ -858,6 +1034,7 @@ pub(super) fn prepare(
         root,
         strings,
         maps,
+        math,
         slot_providers,
         slot_payloads,
         slot_arrays,
@@ -870,6 +1047,7 @@ pub(super) fn prepare(
         address_taken,
         promoted_storage,
         shared_count_pairs_elided,
+        body_copy_workers,
     })
 }
 

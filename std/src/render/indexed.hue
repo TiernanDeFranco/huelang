@@ -1,0 +1,22 @@
+//! Fused push-constant + indexed draw submission.
+//!
+//! This keeps the common Hue call site to one native boundary and one result
+//! branch. The RHI still owns recording-order, pipeline push-size, handle,
+//! index-range, and backend checks.
+
+use std::render::{Device, Buffer, shutdown};
+
+/// Push `words`, then draw from index zero with zero base vertex and first instance in the active pass.
+///
+/// The native RHI preserves its normal result codes and statistics. `words`
+/// must match the currently bound pipeline's push size. Index and instance
+/// bounds remain backend-owned checks.
+pub trusted ffi fn draw(
+    device: Device,
+    words: &[u32],
+    indices: Buffer,
+    index_count: u32,
+    instance_count: u32,
+) -> i32
+    symbol: "hue_render_indexed_submit"
+    effects: [BorrowHandle(device, shutdown), Read(words)];

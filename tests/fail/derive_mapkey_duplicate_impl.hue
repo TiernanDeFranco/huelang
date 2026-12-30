@@ -1,0 +1,5 @@
+use std::collections::MapKey;
+#[derive(MapKey)]
+struct Duplicate{x:u64}
+impl MapKey for Duplicate {fn hash(&self)->u64{0}fn equal(&self,other:&Duplicate)->bool{true}}
+fn main(){}

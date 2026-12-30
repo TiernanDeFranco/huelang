@@ -8,7 +8,7 @@ use std::{
 };
 
 const PURE_TASK: &str = r#"
-[#allocator: { Refuse }]
+#[allocator(Refuse)]
 use std::task::{sleep, Poll};
 
 async fn increase(value: u64) -> u64
@@ -106,7 +106,7 @@ async fn load(id: u64) -> Asset req: [id < 100] ens: [result.id == id + 1] {
 "#;
 
 const CHILD_FAILURE: &str = r#"
-[#allocator: { Refuse }]
+#[allocator(Refuse)]
 use std::task::{sleep, Poll};
 use std::result::Result;
 
@@ -122,7 +122,7 @@ async fn parent() -> Result<u64, u64> {
     let second = &mut ordered;
     *first = 1;
     *second = 2;
-    #assert ordered == 2;
+    #[assert(ordered == 2)];
     result
 }
 

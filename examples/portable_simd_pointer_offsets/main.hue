@@ -1,0 +1,31 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn main()->i32 {
+ let mut a:i32=15;
+ let p:Simd<^mut i32;3>=Simd::splat(^mut a);
+ let zero:Simd<usize;3>=Simd::splat(0);
+ let p=Simd::ptr_wrapping_add(p,zero);
+ let v:Simd<i32;3>=Simd::gather_ptr_vector_proven(Simd::ptr_cast_const(p));
+ let lanes=Simd::to_array(v);
+ if lanes[2]!=15{return 1;}
+ let c=Simd::ptr_cast_const(p);
+ let v:Simd<i32;3>=Simd::gather_ptr_vector_proven(c);
+ let lanes=Simd::to_array(v);if lanes[1]!=15{return 2;}
+ let x:Simd<^u8;3>=Simd::ptr_cast(c);
+ let addr=Simd::ptr_addr(x);
+ if !Mask::all(Simd::eq(addr,Simd::ptr_addr(c))){return 3;}
+ let bits:Simd<usize;3>=Simd::from_array([18446744073709551614,100,0]);
+ let p:Simd<^i32;3>=Simd::ptr_from_addr_unproven(bits);
+ let delta:Simd<i64;3>=Simd::from_array([1,-1,-1]);
+ let moved=Simd::ptr_wrapping_offset(p,delta);
+ let addr=Simd::to_array(Simd::ptr_addr(moved));
+ if addr[0]!=2||addr[1]!=96||addr[2]!=18446744073709551612{return 4;}
+ let b=Simd::ptr_wrapping_byte_offset(p,delta);
+ let addr=Simd::to_array(Simd::ptr_addr(b));
+ if addr[0]!=18446744073709551615||addr[1]!=99||addr[2]!=18446744073709551615{return 5;}
+ let from=Simd::ptr_with_addr_unproven(p,bits);
+ if !Mask::all(Simd::ptr_eq(p,from)){return 6;}
+ 0
+}
+
+

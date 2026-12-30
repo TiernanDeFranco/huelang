@@ -45,10 +45,10 @@ fn from_bytes(bytes: &[u8]) -> Option<string> { bytes.to_string() }
 fn main() -> i32 {
     let literal: string = "é\0🐾";
     let empty = "";
-    #assert[literal.len() == 7];
-    #assert[empty.len() == 0];
+    #[assert(literal.len() == 7)];
+    #[assert(empty.len() == 0)];
     let bytes = literal.bytes();
-    #assert[bytes[2] == 0];
+    #[assert(bytes[2] == 0)];
     let data: [u8; 2] = [195, 169];
     let text = from_bytes(&data) ?? "";
     let kept = keep(text);
@@ -63,13 +63,13 @@ fn main() -> i32 {
 fn main() -> i32 {
     let bytes: [u8; 3] = [237, 160, 128];
     let text = bytes[0..3].to_string();
-    #assert[text == None];
+    #[assert(text == None)];
     0
 }
 "#;
     pass(invalid);
     fail(
-        &invalid.replace("#assert[text == None];", "let view = text.inner();"),
+        &invalid.replace("#[assert(text == None)];", "let view = text.inner();"),
         "HUE-M006",
     );
 }
@@ -82,7 +82,7 @@ fn main() -> i32 {
     let text = data[0..1].to_string() ?? "";
     let bytes = text.bytes();
     data[1] = 255;
-    #assert[bytes[0] == 65];
+    #[assert(bytes[0] == 65)];
     0
 }
 "#;
@@ -97,11 +97,11 @@ fn main() -> i32 {
 fn main() -> i32 {
     let mut data: [u8; 2] = [65, 66];
     let first = data[0..1].to_string() ?? "";
-    #assert[first.len() == 1];
+    #[assert(first.len() == 1)];
     data[0] = 67;
     let second = data[0..1].to_string() ?? "";
     let bytes = second.bytes();
-    #assert[bytes[0] == 67];
+    #[assert(bytes[0] == 67)];
     0
 }
 "#,
@@ -238,7 +238,7 @@ fn static_bytes_are_live_but_not_necessarily_disjoint() {
     fail(
         r#"fn main() -> i32 {
         let x = "a".bytes();
-        #assert[Disjoint(x, 1, x, 1)];
+        #[assert(Disjoint(x, 1, x, 1))];
         0
     }"#,
         "HUE-M009",
@@ -252,7 +252,7 @@ fn static_bytes_are_live_but_not_necessarily_disjoint() {
         let x = "a".bytes();
         let bytes: [u8; 1] = [65];
         let y = choose(true, bytes[0..1].to_string() ?? "").bytes();
-        #assert[Disjoint(x, 1, y, 1)];
+        #[assert(Disjoint(x, 1, y, 1))];
         0
     }"#,
         "HUE-M009",
@@ -330,7 +330,7 @@ fn main() -> i32 {
 #[test]
 fn moving_a_noncopy_parent_ends_the_child_view() {
     let source = r#"
-#inline_string[tiny]
+#[inline_string(tiny)]
 struct Tiny { bytes: [u8; 7], used: usize }
 struct Row { name: Tiny, token: @i32 }
 @fn main() -> i32 {

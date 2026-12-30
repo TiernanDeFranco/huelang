@@ -13,7 +13,7 @@ Static scalar objects live for the process. Their initial values are checked ind
 | Form | Storage and authority |
 | --- | --- |
 | `[T]` | Scope-local owner of a bounded region with a dynamic initialized prefix. Append preserves backing. See [data stacks](DATA_STACKS.md). |
-| `#invariant[Initialized(data, len)]` on a record | In-place array field with a checked live prefix. Append writes one Copy value before publishing its length. A checked slice survives logical truncation and observes subsequent writes. [Inline storage rules](RECORD_INVARIANTS.md#initialized-inline-prefixes) |
+| `#[invariant(Initialized(data, len))]` on a record | In-place array field with a checked live prefix. Append writes one Copy value before publishing its length. A checked slice survives logical truncation and observes subsequent writes. [Inline storage rules](RECORD_INVARIANTS.md#initialized-inline-prefixes) |
 | `T` | An inline value. A binding owns its inline contents. Moving or copying an inline aggregate follows its element types. |
 | `@T` | A unique owner of a heap object containing a `T`. Copying this owner would duplicate release responsibility and is forbidden. `*owner` denotes its object. |
 | `Shared<T, Mode>` | One strong ownership obligation for a shared heap payload. |
@@ -44,7 +44,7 @@ An overlapping write invalidates existing views. Revalidate the modified bytes f
 
 `&place` requires a live initialized place. `&mut place` additionally requires write authority for that place. `^place` and `^mut place` obtain a raw address from an addressable place. The writable form also needs write authority. The compiler records the same provenance and projection for known storage. `*p` denotes the target of a reference, raw pointer or owner. A mutable binding permits replacing its value. A writable reference or raw pointer permits modifying its pointee even when the handle binding is immutable. A write through `@T` requires a writable owner place.
 
-Use references in interfaces that receive live, initialized objects. `^*reference` obtains a raw address with the same tracked target. `raw.as_ref()` and `raw.as_mut()` explicitly produce `&T` and `&mut T` from a sized typed raw address. The checker establishes provenance, lifetime, alignment, bounds and initialization at the conversion. `as_mut()` additionally requires a writable raw address with write permission. `&*raw` and `&mut *raw` establish the same obligations through a dereference and a borrow. The resulting reference retains the address's storage identity, projection and lifetime. Destroying, relocating or ending the storage invalidates access through either form. These conversions require no runtime check.
+Use references in interfaces that receive live, initialized objects. `^*reference` obtains a raw address with the same tracked target. `raw.as_ref()` and `raw.as_mut()` explicitly produce `&T` and `&mut T` from a sized typed raw address. The checker establishes provenance, lifetime, alignment, bounds and initialization at the conversion. `as_mut()` additionally requires a writable raw address with write permission. `&*raw` and `&mut *raw` establish the same obligations through a dereference and a borrow. The resulting reference retains the address's storage identity, projection and lifetime. Destroying, relocating or ending the storage invalidates access through either form. These conversions require no runtime check. A checked writable reference to a sized object can also be passed or bound as a read-only reference to the exact same type; Hue inserts the equivalent of an explicit `&*reference`. Both addresses identify the same live storage, with no copy, allocation, or runtime check. This conversion cannot upgrade permissions, reinterpret a nominal type, or extend the backing lifetime.
 
 `hue lint` suggests references for selected proven raw locals and private read-only parameters. It uses verification evidence for the backing and checks how the address is used. Address observation, escape and exposed interfaces disqualify a suggestion. For a simple local borrow, `hue lint --fix` can rewrite the initializer and reverify the project before saving.
 
@@ -54,11 +54,36 @@ Two writable references or raw pointers may address the same initialized locatio
 
 `base[start..end]` borrows the half-open range of initialized `Copy` elements. Hue proves `start <= end <= base.len()` for the `usize` endpoints. An empty range is valid through the end of the backing. Index `i` in the new view denotes `start + i` in the base. A range taken directly from a named, owned inline array grants element write access, including when the binding uses `let`. Reassigning that binding, assigning through a direct index, and taking `&mut` still require `let mut`. Other places use their existing write authority. Ranges of read-only references and views are read-only. Nested views compose offsets and keep the backing lifetime. Copying a view copies its handle.
 
+A verified function may return a read-only prefix of one direct inline or uniquely owned array field of an immutable caller record. If branches select different zero-based prefix lengths, the returned descriptor supplies the actual captured length, bounded by the caller backing. Distinct backing fields and differing offsets remain rejected by this rule. A caller checks the returned length before indexing; changing a record length field later does not change the already returned descriptor.
+
 The proof-only predicates `SamePlace` and `SameInstance` track two different properties of a reference. Replacing an object or any enclosing object retires the current instance proof, even if the replacement has equal contents. A write confined to a field preserves its parent's instance. A copied reference or a reborrow of the same target retains its original evidence. Borrow the field again from its enclosing storage to identify the replacement. A possible write without a precise footprint can conservatively lose this proof. A missing proof establishes neither the positive predicate nor its negation. [Reference contracts](CONTRACTS.md#memory-predicates)
 
 Views can overlap, including at a location both views write. Each operation checks its own lifetime, bounds and permission. `Disjoint` compares backing coordinates and is available when a contract genuinely needs separate regions. A bounded index captures its possible positions when a pointer is created. Proven disjoint projections retain their facts after a write. Native lowering can remove an unobservable address by promoting the local. Remaining views use an ordinary data pointer and length without exclusive-reference metadata. [Origin tracking and local promotion](MEMORY_OPTIMIZATION.md)
 
+A verified function can now receive two read-only primitive scalar slices and one writable primitive scalar slice when each complete reader extent is proved `Disjoint` from the complete writer extent. Readers may overlap or be the same view. Additional plain scalar and unit-enum arguments carry no pointer authority. This does not add Rust-style exclusivity or infer separation from syntax alone: missing or partial extent obligations are rejected, and calls must prove both obligations. Pointer-bearing payloads, owners and additional writable views do not enter this particular verified interface domain.
+
 Function arguments and aggregate elements evaluate in source order. Indexing selects the base and then evaluates the index. A range selects the backing, evaluates the lower and upper endpoints in that order, and requires that backing to remain live. Assignment selects the destination, reads its old value for compound assignment, evaluates the right operand and writes the result. Function boundary proof checks apply to the evaluated arguments. Short-circuit operators evaluate the right operand only on the path that needs it. Return and value-producing block exits evaluate their result before ending the locals whose scopes they exit.
+
+A direct runtime branch can include a checked writable call, consuming owner, or audited foreign handle operation in a lazy condition. The checker evaluates each feasible `&&`, `||` or `!` path in source order and keeps separate memory and ownership states, including the skipped path. It never replays an effectful operand to infer a fact. For example:
+
+```hue
+fn clear(index: &mut usize) -> bool
+    ens: [*index == 0, result == true]
+{ *index = 0; true }
+
+fn select(flag: bool) -> i32 {
+    let mut index: usize = 1;
+    if flag && clear(&mut index) {
+        let one = [41];
+        return one[index];
+    }
+    let two = [3, 42];
+    two[index]
+}
+```
+
+The first branch proves index zero after the write; the second retains index one because the write was skipped. A direct executable Boolean value such as `let b = flag && clear(&mut index);` now materializes the result as true or false on the corresponding CFG edges, preserving both states through the join. A later `if b` establishes the facts of the evaluated edge; it does not call `clear` again. A conditionally consumed owner must likewise be cleaned up on the skipped edge, and remains unavailable on the consumed edge. Read-only expressions keep their compact form. This does not yet generalize conditional effects nested inside arbitrary operands or compile-time/proof expressions. Excessively branching conditions remain subject to the existing bounded path budget.
+
 
 ## Copy, move and destruction
 
@@ -133,7 +158,7 @@ Erasing a supported concrete value into a bare `Trait` initializes an inline pay
 
 ## Representations and boundaries
 
-On current native x64 targets, supported concrete Copy records have declaration-order fields, padding before fields as required by natural alignment, and trailing padding that rounds their total size up to their alignment. `#align[n]` raises the minimum alignment of a private-ABI record up to 16 bytes. `size_of`, `align_of` and `offset_of` expose compile-time layout constants. Padding does not become initialized user storage. Layout queries confer no permission to reinterpret bytes. `#abi[C]` uses the target C layout instead. The private layout rules permit equivalent C and Cranelift code generation within this target profile.
+On current native x64 targets, supported concrete Copy records have declaration-order fields, padding before fields as required by natural alignment, and trailing padding that rounds their total size up to their alignment. `#[align(n)]` raises the minimum alignment of a private-ABI record up to 16 bytes. `size_of`, `align_of` and `offset_of` expose compile-time layout constants. Padding does not become initialized user storage. Layout queries confer no permission to reinterpret bytes. `#[abi(C)]` uses the target C layout instead. The private layout rules permit equivalent C and Cranelift code generation within this target profile.
 
 Integer widths are explicit, and this frontend currently models `usize` and `isize` as 64-bit. Integer literals may take a contextual integer type when representable. Operands generally require equal types. Current conversions include a payload to a present option and supported array-pointer to slice views. An initialized `char` is a Unicode scalar. `string` contains valid UTF-8. Bool encoding, byte order, alignment values, padding, pointer size, option encoding, niche layouts and external calling conventions are not fixed by this frontend. The semantic contracts remain valid under a future target layout that respects them. No unrestricted numeric, pointer or layout cast is provided here.
 
@@ -142,3 +167,32 @@ Owned workers receive copied scalars. Scoped partition workers may instead borro
 The frontend checks C signatures, target layout and the caller side of supported foreign contracts. A trusted read receives borrowed, aligned, initialized memory over a verified extent and leaves the Hue storage and its authority intact. The assumption that C honors that boundary is visible and transitive. Raw nullable values carry no access authority. [C interoperability](FFI.md)
 
 An explicitly acquired opaque C handle establishes a resource identity and a matching release obligation, not valid Hue-accessible storage. Its null and live states are path-sensitive. A named incomplete C pointee has no value layout, and pointers with distinct header/tag identities cannot substitute for one another. Copies and read-only views share the same lifetime and cannot be read after release. Hue checks every opaque argument in a multi-handle call without attaching runtime metadata. [C-owned handle protocol](FFI.md#callbacks-and-c-owned-handles)
+
+A growable owning `@[T]` with self-contained Copy elements supports
+allocation-free `pop() -> Option<T>` on a mutable local or exact nested field
+of that local. A successful pop returns the last initialized element and
+decrements length without reducing capacity; later append may reuse that
+slot. The verifier invalidates pre-pop views of that backing, not sibling
+fields. Known-empty pop preserves the backing and returns None. An abstract
+possibly-empty pop conservatively ends prior views even if the actual array
+turns out empty; it tracks the remaining initialized extent and a potentially
+present Copy result. A proven nonempty extent establishes presence and the
+strictly smaller length. Non-Copy elements, arbitrary dereferenced owners,
+and exact conditional failure-view refinements remain future extensions.
+
+The irrefutable named product destructure of an ordinary record with exactly
+one owning field and otherwise self-contained Copy siblings consumes the
+whole input. The compiler evaluates the input once, reads Copy fields before
+moving the sole owner regardless of written pattern order, and destroys the
+owner immediately if its pattern is a wildcard. Multiple independent owning
+fields still require atomic splitting rather than partial moves. Generic
+record type arguments are currently limited to Copy data.
+
+Plain closed generic records may specialize a direct type-parameter field to
+an owned String or a growable array of supported Copy elements, using the same
+native record ownership and layout checks as ordinary records. For example,
+`Decoded<@String>` and `Decoded<@[u8]>` can move through concrete Hue functions
+and consume their single owning field by destructuring. Generic function
+type-argument inference, generic enum ownership, embedded parameterized
+non-Copy containers, invariant-bearing templates and C ABI representations
+retain their previous restrictions.

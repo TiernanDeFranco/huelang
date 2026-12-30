@@ -1,0 +1,22 @@
+use std::collections::MapKey;
+use std::collections::map::{Map,MapChange,MapRemoved};
+struct Key{id:u64}
+impl MapKey for Key{fn hash(&self)->u64{18446744073709551615}fn equal(&self,other:&Key)->bool{self.id==other.id}}
+fn key(i:u64)->Key{Key{id:i}}
+@fn fill(n:usize)->Map<Key,u64>{
+ let mut m=Map::<Key,u64>::new();if n>128{return m;}
+ let mut i:usize=0;
+ while i<n inv:[i<=n,n<=128]{let MapChange{map:next,ok}=m.try_insert@(key(u64(i)),u64(i));m=next;if !ok{return m;}i+=1;}
+ m
+}
+@fn main()->i32{
+ let m=fill@(100);if m.len()!=100||m.capacity()!=128{return 1;}
+ let v=m.get(key(99));if v==None||v.inner()!=99{return 2;}
+ let MapRemoved{map:m,previous}=m.remove(key(8));if previous==None||previous.inner()!=8||m.get(key(8))!=None{return 3;}
+ let v=m.get(key(99));if v==None||v.inner()!=99{return 4;}
+ let MapChange{map:m,ok}=m.try_insert@(key(127),1000);if !ok||m.len()!=100{return 5;}
+ let v=m.get(key(127));if v==None||v.inner()!=1000{return 6;}
+ let v=m.get(key(91));if v==None||v.inner()!=91{return 7;}
+ if m.contains(key(101)){return 8;}
+ 0
+}

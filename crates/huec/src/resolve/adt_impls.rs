@@ -117,6 +117,7 @@ pub(super) fn split_variant_impl(
         .into_values()
         .map(|(target, methods)| ImplDecl {
             associated: None,
+                plain_generics: Vec::new(), plain_capacity: None,
             trait_ty: implementation.trait_ty.clone(),
             target,
             methods,
@@ -323,11 +324,11 @@ mod tests {
                     let single: Event<f32>::Quit = Event::Quit;
                     let flag: Event<bool>::Quit = Event::Quit;
                     let direct = (&single).measure();
-                    #assert direct == 31;
+                    #[assert(direct == 31)];
                     let qualified = Measure::FloatQuit::measure(&single);
-                    #assert qualified == 31;
+                    #[assert(qualified == 31)];
                     let bounded = score(&flag);
-                    #assert bounded >= 0;
+                    #[assert(bounded >= 0)];
                     0
                 }
             "

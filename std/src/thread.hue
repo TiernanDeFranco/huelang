@@ -6,7 +6,7 @@ use C "thread/native.c";
 /// Start a worker with a copied input. Null reports that no worker started.
 pub use hue_std_thread_start_u64 as start_u64;
 pub trusted ffi @fn hue_std_thread_start_u64(worker: fn(u64) -> u64, input: u64) -> ^mut ()
-    effects: [Start(worker), Alloc, Dealloc, Acquire(hue_std_thread_close)];
+    effects: [Start(worker), Dealloc, Acquire(hue_std_thread_close)];
 
 /// Join the worker if necessary and read its result. The handle stays live.
 pub use hue_std_thread_wait_u64 as wait_u64;

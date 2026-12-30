@@ -23,7 +23,7 @@ fn main() -> i32 {
     let issued = next_generation(first.generation);
     if issued == None { return 20; }
     let generation = issued.inner();
-    #assert[generation > first.generation];
+    #[assert(generation > first.generation)];
     let reused = Key { slot: first.slot, generation: generation };
     let outside = Key { slot: 8, generation: 1 };
     if store.insert(outside, 900) || store.read(outside) != None { return 16; }
@@ -40,8 +40,8 @@ fn main() -> i32 {
     );
     if third_row == None { return 5; }
     let row = third_row.inner();
-    #assert[store.entities.data[row] == third];
-    #assert[store.sparse.data[third.slot] == row];
+    #[assert(store.entities.data[row] == third)];
+    #[assert(store.sparse.data[third.slot] == row)];
     let checked = store.read(third);
     if checked == None { return 5; }
     let checked_value = checked.inner();
@@ -50,7 +50,7 @@ fn main() -> i32 {
     let before = store.entities.len;
     let removed = store.remove(first);
     if removed == None || removed.inner() != 110 { return 6; }
-    #assert[store.entities.len < before];
+    #[assert(store.entities.len < before)];
     let wrong_generation = Key { slot: 5, generation: 8 };
     let missing = Key { slot: 7, generation: 1 };
     if store.read(first) != None || store.read(reused) != None { return 7; }
@@ -62,7 +62,7 @@ fn main() -> i32 {
     let live = store.entities.len;
     let stale = store.remove(first);
     if stale != None { return 19; }
-    #assert[store.entities.len == live];
+    #[assert(store.entities.len == live)];
     let recycled = store.read(reused);
     if recycled == None || recycled.inner() != 440 { return 10; }
     if store.entities.len == 0 { return 12; }

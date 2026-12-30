@@ -1,0 +1,12 @@
+use C "driver.c";
+#[abi(C)]
+struct State{data:[u32;256]}
+trusted ffi export fn capture_mutable(p:^mut State,x:u32)->u32 req:[Writable(p,1),Initialized(p,1)]{
+    let s=p.as_mut();let mut snapshot=(*s).data;
+    snapshot[0]=snapshot[0].bit_xor(x);
+    (*s).data[0]=x;(*s).data[255]=x.bit_xor(123456789);
+    if x.bit_and(1)==0{snapshot[255]=snapshot[255].bit_xor(7);}
+    snapshot[0].bit_xor(snapshot[255])
+}
+trusted ffi fn bench()->i32 effects:[];
+fn main()->i32{bench()}

@@ -1,0 +1,25 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn main()->i32 {
+ let a:[i32;5]=[10,20,30,40,50];
+ let mut b:[i32;6]=[0,0,0,0,0,0];
+ let idx:Simd<usize;3>=Simd::from_array([2,0,1]);
+ let p:Simd<^i32;3>=Simd::ptrs_from_slice_proven(a[1..4],idx);
+ let v:Simd<i32;3>=Simd::gather_ptr_vector_proven(p);
+ let items=Simd::to_array(v);
+ if items[0]!=40||items[1]!=20||items[2]!=30{return 1;}
+ let q:Simd<^mut i32;3>=Simd::ptrs_from_mut_slice_proven(b[1..4],idx);
+ Simd::scatter_ptr_vector_proven(v,q);
+ if b[0]!=0||b[1]!=20||b[2]!=30||b[3]!=40||b[4]!=0{return 2;}
+ let mask:Mask<i64;3>=Mask::from_bitmask(5);
+ let idx:Simd<usize;3>=Simd::from_array([0,18446744073709551615,2]);
+ let fallback:Simd<^i32;3>=Simd::splat(^a[4]);
+ let r:Simd<^i32;3>=Simd::ptrs_from_slice_select_proven(a[1..4],idx,mask,fallback);
+ let v:Simd<i32;3>=Simd::gather_ptr_vector_proven(r);
+ let items=Simd::to_array(v);
+ if items[0]!=20||items[1]!=50||items[2]!=40{return 3;}
+ let addresses=Simd::ptr_addr(r);
+ let rebuilt:Simd<^i32;3>=Simd::ptr_from_addr_unproven(addresses);
+ if !Mask::all(Simd::ptr_eq(r,rebuilt)){return 4;}
+ 0
+}

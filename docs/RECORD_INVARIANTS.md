@@ -3,8 +3,8 @@
 ```hue
 contract Fits(used: usize, limit: usize) { used <= limit }
 
-#invariant[Fits(len, capacity)]
-#invariant[capacity <= 4]
+#[invariant(Fits(len, capacity))]
+#[invariant(capacity <= 4)]
 struct Bounds { len: usize, capacity: usize }
 
 fn bounds(n: usize, c: usize) -> Bounds
@@ -34,6 +34,25 @@ specializations. The test inspects each reader in dev and release IR.
 All four elements exist before construction. The length describes the live
 prefix of the array and says nothing about uninitialized or external data.
 Invariants over a type parameter itself require a more specific model.
+Signed integer fields support negative bounds, including the minimum literal
+of their declared type. Literals outside the declared integer range are rejected.
+
+```hue
+#[invariant(delta >= -2147483648 && delta <= 2147483647)]
+#[invariant(scale >= 2 && scale <= 2147483647)]
+struct Sample { delta: i64, scale: i64 }
+
+fn normalized(s: &Sample) -> i64 { s.delta / s.scale }
+```
+
+The native optimizer can consume independently verified operand ranges without
+adding a runtime check. In the example, the result and both operands fit a
+signed 32-bit division; they retain their declared i64 interface. If the
+narrower signed division could encounter MIN / -1 (including a remainder
+instruction's hardware trap), the original wider operation remains. The
+verification audit reports available arithmetic optimizer evidence separately
+from proved safety-obligation counts.
+
 
 ## Initialized inline prefixes
 
@@ -42,9 +61,9 @@ initializing the unused suffix. The record, its generic implementation
 and its callers live in separate files.
 
 ```hue
-#invariant[len <= capacity]
-#invariant[capacity <= 4]
-#invariant[Initialized(data, len)]
+#[invariant(len <= capacity)]
+#[invariant(capacity <= 4)]
+#[invariant(Initialized(data, len))]
 struct Buffer<T> { data: [T; 4], len: usize, capacity: usize }
 
 fn example() -> i32 {
@@ -107,10 +126,10 @@ Each child has its own live length and physical capacity. A scalar
 relationship can connect them.
 
 ```hue
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 struct Column<T> { data: [T; 4], len: usize }
 
-#invariant[entities.len == components.len]
+#[invariant(entities.len == components.len)]
 struct Pair<T> { entities: Column<u32>, components: Column<T> }
 
 fn append(p: &mut Pair<i32>, entity: u32, value: i32)
@@ -218,3 +237,4 @@ model compares all pairs in 0 through 3 with a separate Rust order test.
 Both Cranelift profiles check that the generic reader lowers to a load
 without a guard, trap or call. The test does not prescribe an instruction
 count.
+

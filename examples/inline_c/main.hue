@@ -1,13 +1,13 @@
 use C "vendor/image.c";
 use C "vendor/image.h";
 
-#abi[C]
+#[abi(C)]
 struct Image {
     width: i32,
     height: i32,
 }
 
-#abi[C]
+#[abi(C)]
 struct Color {
     r: u8,
     g: u8,

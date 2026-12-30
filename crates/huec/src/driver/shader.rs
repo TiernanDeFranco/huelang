@@ -1,0 +1,83 @@
+use std::{
+    ffi::OsString,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<bool, String> {
+    let input = PathBuf::from(args.next().ok_or("shader expects a .huesl file")?);
+    if input.extension().is_none_or(|s| s != "huesl") {
+        return Err("shader expects a .huesl file".into());
+    }
+    let mut root = None;
+    let mut output = None;
+    let mut backend = None;
+    let mut dxc = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--root") if root.is_none() => {
+                root = Some(PathBuf::from(
+                    args.next().ok_or("--root needs a directory")?,
+                ))
+            }
+            Some("--backend") if backend.is_none() => {
+                backend = Some(args.next().ok_or("--backend needs vulkan or d3d12")?);
+            }
+            Some("--dxc") if dxc.is_none() => {
+                dxc = Some(PathBuf::from(args.next().ok_or("--dxc needs an absolute executable path")?));
+            }
+            Some("--out") if output.is_none() => {
+                output = Some(PathBuf::from(args.next().ok_or("--out needs a path")?))
+            }
+            _ => {
+                return Err(format!(
+                    "unexpected shader argument '{}'",
+                    arg.to_string_lossy()
+                ));
+            }
+        }
+    }
+    let parent = input
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let root = root.as_deref().unwrap_or(parent);
+    match backend.as_ref().map(|v|v.to_str().ok_or("shader backend must be UTF-8")).transpose()?.unwrap_or("vulkan") {
+        "d3d12" => {
+            let dxc=dxc.ok_or("--backend d3d12 requires --dxc <absolute executable path>")?;
+            let output=output.ok_or("--backend d3d12 requires --out <file.hdx>")?;
+            let report=if output.extension().is_some_and(|x| x=="hue"){hue::dxil_module(&input,root,&output,&dxc)?}else{hue::dxil_artifact(&input,root,&output,&dxc)?};
+            println!("{report:#}");
+            return Ok(true);
+        }
+        "vulkan" => if dxc.is_some(){return Err("--dxc is only valid for d3d12".into());},
+        _=>return Err("--backend requires vulkan or d3d12".into()),
+    }
+    let (report, data) = hue::shader_artifact(&input, root)?;
+    if let Some(output) = output {
+        let ext = if report["kind"] == "compute" {
+            "spv"
+        } else {
+            "hsp"
+        };
+        if output.extension().is_none_or(|v| v != ext) {
+            return Err(format!("this shader requires a .{ext} output"));
+        }
+        if data.len() > 16 * 1024 * 1024 {
+            return Err("shader output exceeds 16 MiB".into());
+        }
+        // Publish only complete artifacts, so the renderer can keep its live
+        // pipeline across a failed compilation or an interrupted write.
+        let tmp = output.with_extension(format!("{ext}.{}.tmp", std::process::id()));
+        let mut file = fs::File::create_new(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let result = file.write_all(&data);
+        drop(file);
+        if let Err(error) = result.and_then(|()| fs::rename(&tmp, &output)) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{}: {error}", output.display()));
+        }
+    }
+    println!("{report:#}");
+    Ok(true)
+}

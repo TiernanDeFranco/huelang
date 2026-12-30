@@ -1,0 +1,22 @@
+pub fn lambert(n: vec3f, light: vec3f) -> f32 { return max(dot(n, light), 0.0); }
+pub fn fresnel(f0: vec3f, cos_theta: f32) -> vec3f {
+    let t = 1.0 - clamp(cos_theta, 0.0, 1.0);
+    return f0 + (1.0 - f0) * (t * t * t * t * t);
+}
+fn geometry(c: f32, k: f32) -> f32 { return c / (c * (1.0 - k) + k); }
+// Unit directions pointing away from the surface. Apply radiance and N dot L outside.
+pub fn brdf_ggx(n: vec3f, v: vec3f, l: vec3f, base: vec3f, metallic: f32, roughness: f32) -> vec3f {
+    let nv = lambert(n, v);
+    let nl = lambert(n, l);
+    if nv <= 0.0 || nl <= 0.0 { return vec3f(0.0); }
+    let h = normalize(v + l);
+    let nh = lambert(n, h);
+    let r = clamp(roughness, 0.05, 1.0);
+    let a2 = r * r * r * r;
+    let q = nh * nh * (a2 - 1.0) + 1.0;
+    let d = a2 / (3.14159265 * q * q);
+    let k = (r + 1.0) * (r + 1.0) / 8.0;
+    let f = fresnel(mix(vec3f(0.04), base, metallic), dot(h, v));
+    let g = geometry(nv, k) * geometry(nl, k);
+    return (1.0 - f) * (1.0 - metallic) * base / 3.14159265 + f * (d * g / max(4.0 * nv * nl, 0.00001));
+}

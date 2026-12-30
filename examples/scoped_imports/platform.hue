@@ -1,0 +1,3 @@
+pub struct Value { pub n:i32 }
+pub fn run()->i32 { 19 }
+pub fn make()->Value { Value {n:22} }

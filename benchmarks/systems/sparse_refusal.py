@@ -145,10 +145,10 @@ def generation_variants():
     signature, rest = helper.split("\n    ens: [", 1)
     body = rest[rest.index("\n{"):]
     use = "use std::collections::sparse::next_generation;"
-    if driver.count(use) != 1 or driver.count("#assert[") != 2:
+    if driver.count(use) != 1 or driver.count("#[assert(") != 2:
         raise ValueError("Review generation benchmark after driver edits")
     source = driver.replace(use, helper)
-    control = "\n".join(line for line in source.splitlines() if "#assert[" not in line)
+    control = "\n".join(line for line in source.splitlines() if "#[assert(" not in line)
     return source, control, control.replace(helper, signature + body)
 
 
@@ -167,7 +167,7 @@ def advance_variants():
     control = driver.replace(use, helper).replace(check, """    if issued == None { return 86; }
     if issued.inner() != next { return 86; }""")
     marker = "    if issued.inner() != next"
-    source = control.replace(marker, "    #assert[issued.inner() > last];\n" + marker)
+    source = control.replace(marker, "    #[assert(issued.inner() > last)];\n" + marker)
     return source, control, control.replace(helper, signature + body)
 
 
@@ -181,7 +181,7 @@ def compare(cli, project, scenario="refusal"):
     if scenario == "replay":
         shutil.copyfile(ROOT / "examples/sparse_store/issue.hue", project / "issue.hue")
         source = (ROOT / "tests/fixtures/std_stress_sparse_store.hue").read_text(encoding="utf-8")
-        erased = {"#assert[counters[slot] == advanced.inner()];", "#assert[replay == None];"}
+        erased = {"#[assert(counters[slot] == advanced.inner())];", "#[assert(replay == None)];"}
         lines = source.splitlines(keepends=True)
         control = [line for line in lines if line.strip() not in erased]
         if len(lines) - len(control) != 3:
@@ -196,9 +196,9 @@ def compare(cli, project, scenario="refusal"):
         source = (ROOT / f"tests/fixtures/std_stress_sparse_{scenario}.hue").read_text(encoding="utf-8")
     # Keep the local length and index proofs needed to read the returned cell.
     control = "\n".join(line for line in source.splitlines()
-                        if "#assert[" not in line or ".len ==" in line
+                        if "#[assert(" not in line or ".len ==" in line
                         or "watch <" in line or "victim <" in line)
-    if source.count("#assert[") - control.count("#assert[") != removed:
+    if source.count("#[assert(") - control.count("#[assert(") != removed:
         raise ValueError("Review the control after assertion edits")
     return compare_variants(cli, project, source, control)
 

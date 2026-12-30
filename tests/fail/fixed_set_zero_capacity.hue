@@ -1,0 +1,2 @@
+use std::collections::FixedSet;
+fn main()->i32{let mut s=FixedSet::<u64;0>::new(0);if s.insert(1){1}else{0}}

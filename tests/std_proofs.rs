@@ -49,7 +49,7 @@ fn ordinary_code_can_import_and_use_std_proofs() {
 #[test]
 fn initialized_range_copies_require_valid_storage_and_separation() {
     let source = r"
-#target[freestanding]
+#[target(freestanding)]
 use std::clone::{copy_slice, copy_within};
 fn run() {
     let mut data = [1, 2, 3, 4];
@@ -144,7 +144,7 @@ fn spelling_out_the_imported_contract_does_not_change_generated_code() {
             "req: [CanInitialize(slot)]",
             "req: [Writable(slot, 1), Uninitialized(slot, 1)]",
         )
-        .replace("    #assert[ReadablePrefix(ready, used)];\n", "");
+        .replace("    #[assert(ReadablePrefix(ready, used))];\n", "");
     assert_ne!(SOURCE, inline);
     let without = check(&mut session, &inline);
     assert!(

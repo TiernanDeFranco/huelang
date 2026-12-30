@@ -11,7 +11,7 @@ fn guarded_inline(i: usize) -> i32 {
 // The bound on j applies to i while the equality holds.
 fn through_equality(items: &[i32], i: usize, j: usize) -> i32 {
     if i == j && j < items.len() {
-        #assert[i == j];
+        #[assert(i == j)];
         return items[i + 0];
     }
     0

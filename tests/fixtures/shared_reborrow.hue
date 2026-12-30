@@ -1,0 +1,11 @@
+struct State{hits:i32}
+fn read(s:&State)->i32{s.hits}
+fn update(s:&mut State)->i32{
+ let old=read(s);
+ (*s).hits=9;
+ let view:&State=s;
+ let latest=read(view);
+ if old!=1||latest!=9{return 1;}
+ 0
+}
+fn main()->i32{let mut s=State{hits:1};let code=update(&mut s);if code!=0||s.hits!=9{1}else{0}}

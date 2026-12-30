@@ -1,16 +1,16 @@
-#assert_fail["HUE-M006": {
+#[assert_fail("HUE-M006", {
     use std::collections::buffer;
     fn stale() -> i32 {
         let mut slots: [Option<i32>; 1] = [7];
-        #assert[slots[0] != None];
+        #[assert(slots[0] != None)];
         buffer::take(&mut slots, 0);
         // Empty slot: the old proof of Some predates the take.
         // Inspect the returned option instead, as in take_restore.hue.
         slots[0].inner()
     }
-}]
+})]
 
-#assert_fail["HUE-M006": {
+#[assert_fail("HUE-M006", {
     use std::collections::SlotMap;
     fn recycled() -> i32 {
         let mut slots: SlotMap<i32; 1> = SlotMap::new();
@@ -21,9 +21,9 @@
         // Test for None or retain fresh, as in recycle.hue.
         slots.get(old).inner()
     }
-}]
+})]
 
-#assert_fail["HUE-M009": {
+#[assert_fail("HUE-M009", {
     struct Slot { generation: usize, value: i32 }
     fn recycle(slot: &mut Slot) { (*slot).generation = 9; }
     fn read(slot: &Slot, token: usize) -> i32
@@ -41,9 +41,9 @@
         };
         -1
     }
-}]
+})]
 
-#assert_fail["HUE-M009": {
+#[assert_fail("HUE-M009", {
     fn pick(table: &[i32], index: usize) -> i32
         req: [index < table.len()]
     {
@@ -66,9 +66,9 @@
         };
         -1
     }
-}]
+})]
 
-#assert_fail["HUE-M009": {
+#[assert_fail("HUE-M009", {
     struct State { ticks: i32 }
     struct Script { state: State }
     fn read(script: &Script, state: &State) -> i32
@@ -81,4 +81,4 @@
         // Same type and equal ticks, but this is b's storage.
         read(&a, &b.state)
     }
-}]
+})]

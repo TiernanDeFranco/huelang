@@ -1,0 +1,25 @@
+//! Hosted clocks; the core time types require no operating system.
+use std::time::{Duration,Instant,UnixTime,instant_from_ticks,unix_from_millis};
+use std::os::{monotonic_nanos,unix_millis,sleep_millis};
+
+pub fn now()->Option<Instant> {
+    let value=monotonic_nanos();
+    if value==None{return None;}
+    instant_from_ticks(value.inner())
+}
+pub fn utc_now()->Option<UnixTime> {
+    let value=unix_millis();
+    if value==None{return None;}
+    unix_from_millis(value.inner())
+}
+/// Round nonzero fractional milliseconds up, and refuse durations outside
+/// the portable host sleep range. Actual scheduling is host-dependent.
+pub fn sleep(delay:Duration)->bool {
+    let mut millis=delay.as_millis();
+    if delay.as_nanos()%1000000!=0 {
+        if millis>=4294967294{return false;}
+        millis=millis+1;
+    }
+    if millis>4294967294{return false;}
+    sleep_millis(u32(millis))
+}

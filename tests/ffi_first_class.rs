@@ -167,7 +167,11 @@ fn rejects_incompatible_interfaces_and_unmet_foreign_contracts() {
             "HUE-M041",
         ),
     ] {
-        let result = project.check(source);
+        let result = if code=="HUE-M041" {
+            let path=project.0.join("main.hue");fs::write(&path,source).unwrap();
+            let mut session=Session::default();session.set_source_os(hue::target::SourceOs::Linux);
+            session.check(&path,Settings::default())
+        } else { project.check(source) };
         assert!(
             result.diagnostics.iter().any(|d| d.code == code),
             "{source}\n{:#?}",
@@ -223,7 +227,7 @@ fn native_raw_entry_is_explicit_and_still_checked() {
         ),
         (
             format!(
-                "{update} fn main() {{ let mut value = 1; update(^mut value); #assert value == 1; }}"
+                "{update} fn main() {{ let mut value = 1; update(^mut value); #[assert(value == 1)]; }}"
             ),
             "HUE-M009",
         ),
@@ -241,6 +245,30 @@ fn native_raw_entry_is_explicit_and_still_checked() {
             "{source}\n{:#?}",
             check.diagnostics
         );
+    }
+}
+
+#[test]
+fn disjoint_raw_entry_requires_complete_contracts_and_checks_callers() {
+    let project = Fixture::new();
+    let entry = r#"
+        trusted ffi export fn update(a: ^mut i32, b: ^mut i32) -> i32
+            req: [Writable(a, 1), Initialized(a, 1), Writable(b, 1), Initialized(b, 1), Disjoint(a, 1, b, 1)]
+        { *a = 42; *b = 17; #[assert(*a == 42)]; *a }
+    "#;
+    let valid = project.check(&format!("{entry} fn main() {{ let mut a = 1; let mut b = 2; let n = update(^mut a, ^mut b); }}"));
+    assert!(valid.diagnostics.is_empty(), "{:#?}", valid.diagnostics);
+    assert!(valid.assumes_foreign_contracts());
+    let wrong = entry.replace("#[assert(*a == 42)]", "#[assert(*a == 41)]");
+    let no_disjoint = entry.replace(", Disjoint(a, 1, b, 1)", "");
+    let no_init = entry.replace(", Initialized(b, 1)", "");
+    let no_write = entry.replace(", Writable(b, 1)", "");
+    for source in [wrong, no_disjoint, no_init, no_write,
+        format!("{entry} fn main() {{ let mut a = 1; let n = update(^mut a, ^mut a); }}"),
+        format!("{entry} fn main() {{ let mut a = 1; let mut b = 2; let n = update(^mut a, ^mut b); #[assert(a == 1)]; }}"),
+    ] {
+        let check = project.check(&source);
+        assert!(!check.diagnostics.is_empty(), "unexpectedly verified: {source}");
     }
 }
 
@@ -266,14 +294,14 @@ fn trusted_foreign_boundaries_require_explicit_effects() {
 fn trusted_effects_invalidate_only_the_declared_field_through_a_wrapper() {
     let project = Fixture::new();
     let source = r#"
-        [#abi: { C }]
+        #[abi(C)]
         struct Hud { score: u32, shots_left: u32 }
         trusted ffi fn foreign_score(hud: &mut Hud) effects: [Write(hud.score)];
         fn set_score(hud: &mut Hud) { foreign_score(hud); }
         fn main() {
             let mut hud = Hud { score: 1, shots_left: 4 };
             set_score(&mut hud);
-            #assert hud.shots_left == 4;
+            #[assert(hud.shots_left == 4)];
         }
     "#;
     let check = project.check(source);
@@ -380,7 +408,7 @@ fn crepr_checks_nested_values_and_direct_layout_without_implicit_conversion() {
         use std::result::Result;
         type Word = i32;
         type Maybe = Option<Word>;
-        #layout[C]
+        #[layout(C)]
         struct ScoreEntry { score: i32, id: u32 }
         ffi export fn copy_entry(x: ScoreEntry) -> ScoreEntry { x }
         fn emit(x: Maybe) -> CRepr<Maybe>::Repr { CRepr::<Option<Word>>::to_c(x) }
@@ -692,9 +720,9 @@ fn crepr_failures_follow_declared_fields_without_guessing_a_layout() {
             "HUE-R009", "Repr.ticket.item", "Implement std::ffi::CRepr"),
         ("use std::ffi::CRepr; fn check(x:CRepr<Option<[@i32; 4]>>::Repr) {}",
             "HUE-R009", "Repr.item.items[]", "handle"),
-        ("#layout[C] struct Record { n:u32, owner: @i32 } ffi export fn bad(x:Record) {}",
+        ("#[layout(C)] struct Record { n:u32, owner: @i32 } ffi export fn bad(x:Record) {}",
             "HUE-F002", "Record.owner (@i32)", "call-scoped view"),
-        ("#layout[C] struct Inner { address: ^i32 } #layout[C] struct Outer { payload: [Inner; 2] }
+        ("#[layout(C)] struct Inner { address: ^i32 } #[layout(C)] struct Outer { payload: [Inner; 2] }
           ffi export fn check(x:Outer) {}",
             "HUE-F002", "parameter x.payload[].address (^i32)", "raw address"),
         ("ffi export fn bad(x:Option<i32>)->Option<i32> {x}",

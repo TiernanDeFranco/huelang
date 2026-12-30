@@ -51,6 +51,14 @@ fn hosted_default_respects_the_platform_and_both_explicit_overrides() {
     let default = if direct { "cranelift" } else { "c" };
     assert_eq!(project.build("", &[])["native"]["backend"], default);
     assert_eq!(
+        project.build("", &["--release"])["native"]["backend"],
+        default
+    );
+    assert_eq!(
+        project.build("[build]\nprofile = \"release\"\n", &[])["native"]["backend"],
+        default
+    );
+    assert_eq!(
         project.build("", &["--backend", "c"])["native"]["backend"],
         "c"
     );
@@ -58,7 +66,7 @@ fn hosted_default_respects_the_platform_and_both_explicit_overrides() {
     assert_eq!(project.build(c, &[])["native"]["backend"], "c");
     if direct {
         assert_eq!(
-            project.build(c, &["--backend", "cranelift"])["native"]["backend"],
+            project.build(c, &["--release", "--backend", "cranelift"])["native"]["backend"],
             "cranelift"
         );
     }

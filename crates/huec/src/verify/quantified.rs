@@ -170,13 +170,13 @@ mod tests {
     fn checks_exact_ranges_with_scoped_binders_and_empty_ranges() {
         let check = check(
             r#"
-            [#ensures: { for i in 0..2 { result >= i } }]
+            #[ensures(for i in 0..2 { result >= i })]
             fn small(n: usize) -> usize {
                 let items = [1, 2, 3];
-                [#assert: { for i in 0..items.len() { items[i] > 0 } }]
-                [#assert: { for i in 1..4 { for i in 0..i { i < 3 } } }]
-                [#assert: { for i in n..n { items[i] > 4 } }]
-                [#assert: { !(for i in 0..1 { false }) }]
+                #[assert(for i in 0..items.len() { items[i] > 0 })]
+                #[assert(for i in 1..4 { for i in 0..i { i < 3 } })]
+                #[assert(for i in n..n { items[i] > 4 })]
+                #[assert(!(for i in 0..1 { false }))]
                 1
             }
             "#,
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn rejects_a_false_instance() {
-        let check = check("fn f() { [#assert: { for i in 0..3 { i < 2 } }] }");
+        let check = check("fn f() { #[assert(for i in 0..3 { i < 2 })] }");
         assert_eq!(check.diagnostics[0].code, "HUE-M009");
         assert_eq!(check.diagnostics[0].status.as_deref(), Some("VIOLATION"));
         assert!(
@@ -199,16 +199,16 @@ mod tests {
 
     #[test]
     fn accepts_proven_symbolic_members_and_limits_nested_instances() {
-        let accepted = check("fn f(n: usize) { #assert for index in 0..n { index < n }; }");
+        let accepted = check("fn f(n: usize) { #[assert(for index in 0..n { index < n })]; }");
         assert!(
             accepted.diagnostics.is_empty(),
             "{:#?}",
             accepted.diagnostics
         );
-        let unknown = check("fn f(n: usize) { #assert for index in 0..n { index < 4 }; }");
+        let unknown = check("fn f(n: usize) { #[assert(for index in 0..n { index < 4 })]; }");
         assert_eq!(unknown.diagnostics[0].code, "HUE-M092");
         assert_eq!(unknown.diagnostics[0].status.as_deref(), Some("UNPROVEN"));
-        let limited = check("fn f() { [#assert: { for i in 0..16 { for j in 0..16 { true } } }] }");
+        let limited = check("fn f() { #[assert(for i in 0..16 { for j in 0..16 { true } })] }");
         assert_eq!(limited.diagnostics[0].code, "HUE-M093");
         assert!(limited.diagnostics[0].message.contains("budget"));
     }
@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn checks_quantified_preconditions_at_calls() {
         let function = r#"
-            [#requires: { for i in 0..items.len() { items[i] > 0 } }]
+            #[requires(for i in 0..items.len() { items[i] > 0 })]
             fn positive(items: &[i32; 2]) -> i32 { items[0] }
         "#;
         let accepted = check(&format!(
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn explains_the_unsupported_disjoint_storage_predicate() {
-        let check = check("fn f() { [#assert: { true && disjoint(0, 1) }] }");
+        let check = check("fn f() { #[assert(true && disjoint(0, 1))] }");
         let diagnostic = &check.diagnostics[0];
         assert_eq!(diagnostic.code, "HUE-T012");
         assert!(diagnostic.message.contains("provenance"));

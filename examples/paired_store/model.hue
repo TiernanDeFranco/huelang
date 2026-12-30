@@ -1,13 +1,13 @@
 // Slots at and above len need no initial fill.
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 pub struct Column<T> {
     pkg data: [T; 4],
     pkg len: usize,
 }
 
 // One sparse entry for the selected entity. Zero means absent.
-#invariant[entities.len == components.len]
-#invariant[selected <= entities.len]
+#[invariant(entities.len == components.len)]
+#[invariant(selected <= entities.len)]
 pub struct Store<T> {
     pkg entities: Column<u32>,
     pkg components: Column<T>,

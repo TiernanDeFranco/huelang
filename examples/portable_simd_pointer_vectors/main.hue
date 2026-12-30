@@ -1,0 +1,21 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn main()->i32{
+ let mut a:i32=3;let mut b:i32=7;let mut c:i32=12;
+ let p:Simd<^i32;3>=Simd::from_array([^a,^b,^c]);
+ let q:Simd<^i32;3>=Simd::splat(^a);
+ let mask=Simd::ptr_eq(p,q);
+ if Mask::to_bitmask(mask)!=1{return 1;}
+ if Mask::any(Simd::ptr_is_null(p)){return 2;}
+ let choice:Mask<i64;3>=Mask::from_bitmask(1);let v=Simd::select_ptrs(choice,p,q);
+ let v=Simd::to_array(v);
+ if *v[0]!=3||*v[2]!=3{return 3;}
+ let r:Simd<i32;3>=Simd::gather_ptr_vector_proven(p);
+ let lanes=Simd::to_array(r);
+ if lanes[0]!=3||lanes[1]!=7||lanes[2]!=12{return 4;}
+ let w:Simd<^mut i32;3>=Simd::from_array([^mut c,^mut b,^mut a]);
+ Simd::scatter_ptr_vector_proven(r,w);
+ if c!=3||b!=7||a!=12{return 5;}
+ 0
+}
+

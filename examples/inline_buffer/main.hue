@@ -9,30 +9,30 @@ fn main() -> i32 {
     words.capacity = 4;
     words.push(17);
     words.push(29);
-    #assert[words.len == 2];
+    #[assert(words.len == 2)];
     let left = words.read(0);
     let right = words.read(1);
-    #assert[left == 17 && right == 29];
+    #[assert(left == 17 && right == 29)];
     let view: &[i32] = words.data[0..words.len];
-    #assert[Initialized(view, 2)];
+    #[assert(Initialized(view, 2))];
     words.truncate(1);
     words.push(42);
-    #assert[view[1] == 42];
+    #[assert(view[1] == 42)];
     let reused = view[1];
     let removed = words.remove(0);
     let survivor = words.read(0);
-    #assert[removed == 17 && survivor == 42];
-    #assert[words.len == 1];
+    #[assert(removed == 17 && survivor == 42)];
+    #[assert(words.len == 1)];
     let last = words.remove(0);
-    #assert[last == 42];
-    #assert[words.len == 0];
+    #[assert(last == 42)];
+    #[assert(words.len == 0)];
 
     let mut rows: Buffer<Row>;
     rows.capacity = 3;
     rows.len = 0;
     rows.push(Row { key: 7, value: -11 });
     let first = rows.read(0);
-    #assert[first.key == 7 && first.value == -11];
+    #[assert(first.key == 7 && first.value == -11)];
     compare_values(left, right, reused, removed, survivor, last, first)
 }
 

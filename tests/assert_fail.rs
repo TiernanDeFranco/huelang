@@ -56,15 +56,15 @@ fn accepted_code_wrong_code_and_additional_errors_do_not_pass() {
     let file = Fixture::new();
     for (case, status) in [
         (
-            r#"#assert_fail("HUE-M009") { fn f() { #assert_eq(1, 1); } }"#,
+            r#"#[assert_fail("HUE-M009", { fn f() { #[assert_eq(1, 1)]; } })]"#,
             "UNEXPECTED_SUCCESS",
         ),
         (
-            r#"#assert_fail("HUE-M001") { fn f() { #assert_eq(1, 2); } }"#,
+            r#"#[assert_fail("HUE-M001", { fn f() { #[assert_eq(1, 2)]; } })]"#,
             "WRONG_DIAGNOSTIC",
         ),
         (
-            r#"#assert_fail("HUE-M009") { fn f() { #assert_eq(1, 2); } fn g(a: &[i32], i: usize) -> i32 { return a[i]; } }"#,
+            r#"#[assert_fail("HUE-M009", { fn f() { #[assert_eq(1, 2)]; } fn g(a: &[i32], i: usize) -> i32 { return a[i]; } })]"#,
             "WRONG_DIAGNOSTIC",
         ),
     ] {
@@ -79,9 +79,9 @@ fn malformed_wrappers_and_non_test_source_fail_without_running_any_block() {
     for case in [
         "",
         "fn main() {}",
-        r#"#assert_fail("stuff") { fn f() {} }"#,
+        r#"#[assert_fail("stuff", { fn f() {} })]"#,
         r#"#assert_fail("HUE-M009") { fn f() {}"#,
-        r#"#assert_fail("HUE-M009") { fn f() { #assert_eq(1, 2); } } fn main() {}"#,
+        r#"#[assert_fail("HUE-M009", { fn f() { #[assert_eq(1, 2)]; } })] fn main() {}"#,
     ] {
         let report = file.run(case, "test", false);
         assert_eq!(report["tests"].as_array().unwrap().len(), 0);
@@ -93,7 +93,7 @@ fn malformed_wrappers_and_non_test_source_fail_without_running_any_block() {
 fn unpinned_failure_reports_the_code_but_still_requires_exactly_one_local_failure() {
     let fixture = Fixture::new();
     let found = fixture.run(
-        "#assert_fail { fn f() { #assert_ne(1, 1); } }",
+        "#[assert_fail({ fn f() { #[assert_ne(1, 1)]; } })]",
         "test",
         true,
     );
@@ -101,12 +101,12 @@ fn unpinned_failure_reports_the_code_but_still_requires_exactly_one_local_failur
     assert_eq!(found["tests"][0]["actual_code"], "HUE-M009");
     assert_eq!(found["tests"][0]["status"], "FAILURE_FOUND");
 
-    let accepted = fixture.run("#assert_fail { fn f() {} }", "test", false);
+    let accepted = fixture.run("#[assert_fail({ fn f() {} })]", "test", false);
     assert_eq!(accepted["tests"][0]["status"], "UNEXPECTED_SUCCESS");
     assert!(accepted["tests"][0]["actual_code"].is_null());
 
     let ambiguous = fixture.run(
-        "#assert_fail { fn f() { #assert_ne(1, 1); } fn g() { #assert_eq(2, 3); } }",
+        "#[assert_fail({ fn f() { #[assert_ne(1, 1)]; } fn g() { #[assert_eq(2, 3)]; } })]",
         "test",
         false,
     );
@@ -160,13 +160,13 @@ fn bracketed_proofs_keep_contract_and_runtime_guard_semantics() {
         true,
     );
     let report = file.run(
-        r#"#assert_fail[: {
+        r#"#[assert_fail({
             fn next(index: usize) -> usize req: [index < 3] ens: [result < 4] { index + 1 }
             fn bad() -> usize { next(3) }
-        }]
-        #assert_fail["HUE-M009": {
-            fn bad() { #assert[false]; }
-        }]"#,
+        })]
+        #[assert_fail("HUE-M009", {
+            fn bad() { #[assert(false)]; }
+        })]"#,
         "test",
         true,
     );
@@ -177,16 +177,16 @@ fn bracketed_proofs_keep_contract_and_runtime_guard_semantics() {
 fn bracketed_builtins_and_staged_names_share_the_compiler_path() {
     let file = Fixture::new();
     file.run(
-        r#"#target[freestanding]
-        #align[: { 8 }]
+        r#"#[target(freestanding)]
+        #[align(8)]
         struct Word { value: i32 }
         fn twice(x: i32) -> i32 req: [x >= 0, x <= 100] { x + x }
         macro identity { ($x:expr) => { $x } }
-        #ensures[result == 6]
+        #[ensures(result == 6)]
         fn main() -> i32 {
             let value = #twice[3];
-            #assert_eq[value, #identity[6]];
-            #assert_ne[value, 0];
+            #[assert_eq(value, #identity[6])];
+            #[assert_ne(value, 0)];
             value
         }"#,
         "check",

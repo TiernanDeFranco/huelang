@@ -59,8 +59,8 @@ impl Drop for Fixture {
     }
 }
 
-const MODEL: &str = r#"#invariant[Initialized(data, len)]
-#invariant[len <= 4]
+const MODEL: &str = r#"#[invariant(Initialized(data, len))]
+#[invariant(len <= 4)]
 pub struct Buffer {
     data: [i32; 4],
     pub len: usize,
@@ -83,11 +83,11 @@ const STD_SWAP_REMOVE_CALLER: &str = r#"fn main() -> i32 {
     let mut rows = [7, 12, 25, 0];
     let mut used: usize = 3;
     let removed = model::swap_remove(rows[0..used], 1);
-    #assert[removed == 12];
-    #assert[rows[1] == 25];
-    #assert[rows[2] == 25];
+    #[assert(removed == 12)];
+    #[assert(rows[1] == 25)];
+    #[assert(rows[2] == 25)];
     used -= 1;
-    #assert[used == 2];
+    #[assert(used == 2)];
     removed
 }
 "#;
@@ -105,8 +105,8 @@ const WRITES_MODEL: &str = r#"pub fn write_slot(items: &mut [i32], i: usize, j: 
 const WRITES_CALLER: &str = r#"fn main() -> i32 {
     let mut rows = [10, 20, 30, 40];
     let removed = model::write_slot(rows[1..3], 0, 1);
-    #assert[removed == 20];
-    #assert[rows[2] == 30];
+    #[assert(removed == 20)];
+    #[assert(rows[2] == 30)];
     removed
 }
 "#;
@@ -218,7 +218,7 @@ fn std_swap_remove_contract_edits_invalidate_callers_and_restore_cleanly() {
     equivalent(&warm, &cold);
 
     // Remove only the replacement guarantee. The implementation stays byte
-    // for byte identical, so the caller's #assert[rows[1] == 25] must be
+    // for byte identical, so the caller's #[assert(rows[1] == 25)] must be
     // rechecked and rejected instead of replaying the old caller proof.
     let replacement_clause = "          CopiedFrom(live[index], old(live[live.len() - 1])),";
     assert_eq!(STD_BUFFER.matches(replacement_clause).count(), 1);
@@ -390,7 +390,7 @@ fn replacing_a_proof_with_a_premise_drops_warm_slice_preservation() {
     // Isolate the untouched cell from the independent result postcondition.
     fixture.write(
         "main.hue",
-        &WRITES_CALLER.replace("    #assert[removed == 20];", ""),
+        &WRITES_CALLER.replace("    #[assert(removed == 20)];", ""),
     );
     assert_eq!(fixture.verify(&[])["status"], "VERIFIED");
     let warm = fixture.verify(&[]);
@@ -409,7 +409,7 @@ fn replacing_a_proof_with_a_premise_drops_warm_slice_preservation() {
     assert_eq!(helper(&warm)["verified_ensures"][0], limit);
     let conditional = WRITES_MODEL.replace(
         "items[i] = 17;",
-        r#"#trust[i == j, reason = "Matching sensor slots"];
+        r#"#[trust(i == j, reason = "Matching sensor slots")];
     items[j] = 17;"#,
     );
     fixture.write("model.hue", &conditional);
@@ -433,7 +433,7 @@ fn replacing_a_proof_with_a_premise_drops_warm_slice_preservation() {
 
 #[test]
 fn append_snapshot_edits_invalidate_the_warm_caller() {
-    let model = r#"#invariant[Initialized(data, len)]
+    let model = r#"#[invariant(Initialized(data, len))]
 pub struct Rows<T> { pkg data: [T; 4], pkg len: usize }
 pub fn push<T: Copy>(r: &mut Rows<T>, value: T, other: T)
     req: [(*r).len < 4]
@@ -451,7 +451,7 @@ fn main() -> i32 {
     b.len = 0;
     model::push(&mut b, 7, 8);
     model::push(&mut b, 9, 10);
-    #assert[b.data[0] == 7 && b.data[1] == 9];
+    #[assert(b.data[0] == 7 && b.data[1] == 9)];
     0
 }
 "#;
@@ -481,7 +481,7 @@ fn main() -> i32 {
 fn inline_record_callers_recheck_each_element_guarantee_and_store() {
     // Keep the data field at projection 1 and write row 0 through a
     // symbolic index. Confusing the field and row loses the other row.
-    let model = r#"#invariant[Initialized(data, len)]
+    let model = r#"#[invariant(Initialized(data, len))]
 pub struct Rows<T> { pkg len: usize, pkg data: [T; 4] }
 
 pub fn replace<T: Copy>(r: &mut Rows<T>, i: usize, j: usize, v: T) -> T
@@ -502,8 +502,8 @@ fn main() -> i32 {
     b.data[1] = 8;
     b.len += 1;
     let old_value = model::replace(&mut b, 0, 1, 17);
-    #assert[old_value == 7];
-    #assert[b.data[1] == 8];
+    #[assert(old_value == 7)];
+    #[assert(b.data[1] == 8)];
     old_value
 }
 "#;
@@ -513,13 +513,13 @@ fn main() -> i32 {
         (
             "WritesOnly((*r).data, i)",
             "WritesOnly((*r).data, i, j)",
-            "#assert[b.data[1] == 8]",
+            "#[assert(b.data[1] == 8)]",
             "VERIFIED",
         ),
         (
             ", CopiedFrom(result, old((*r).data[i]))",
             "",
-            "#assert[old_value == 7]",
+            "#[assert(old_value == 7)]",
             "VERIFIED",
         ),
         (
@@ -561,13 +561,13 @@ fn main() -> i32 {
     }
 }
 
-const NESTED_MODEL: &str = r#"#invariant[Initialized(data, len)]
+const NESTED_MODEL: &str = r#"#[invariant(Initialized(data, len))]
 pub struct Column<T> {
     pkg len: usize,
     pkg data: [T; 4],
 }
 
-#invariant[left.len == right.len]
+#[invariant(left.len == right.len)]
 pub struct Pair<T> {
     pkg left: Column<T>,
     pkg right: Column<T>,
@@ -585,8 +585,8 @@ fn check_match(s:&[usize], d:&[Key], key:Key) {
     let found=lookup(s,d,key);
     if found==None {return;}
     let row=found.inner();
-    #assert[key.slot<s.len() && s[key.slot]==row];
-    #assert[d[row].slot==key.slot && d[row].generation==key.generation];
+    #[assert(key.slot<s.len() && s[key.slot]==row)];
+    #[assert(d[row].slot==key.slot && d[row].generation==key.generation)];
 }
 fn main()->i32 {0}"#,
     );
@@ -607,7 +607,7 @@ fn main()->i32 {0}"#,
         (
             "if key.generation != wanted.generation { return None; }",
             r#"let actual=key.generation; let expected=wanted.generation;
-                   #trust[actual==expected, reason="caller validated generation"];"#,
+                   #[trust(actual==expected, reason="caller validated generation")];"#,
         ),
     ] {
         fixture.write("model.hue", model);
@@ -1085,13 +1085,13 @@ fn refusal_samples_require_matching_outcome_and_no_intervening_write() {
     assert_eq!(f.verify(STRICT)["status"], "VERIFIED");
     let before = |stmt: &str| REFUSAL.replace("let outcome", &format!("{stmt} let outcome"));
     for (source, assertion) in [
-        (before("#assert[(*p).entities.len == n];"), "entities.len == n"),
+        (before("#[assert((*p).entities.len == n)];"), "entities.len == n"),
         (REFUSAL.replace("if outcome == None", "if outcome != None"), "entities.len == n"),
         (before("let again = p.remove(key);"), "entities.len == n"),
         (REFUSAL.replace("let outcome = removed;", "let outcome = p.read(key);"), "entities.len == n"),
         (before("(*p).sparse.data[keep.slot] = 4;"), "sparse.data[keep.slot] == watch"),
         (before("let q = p; if watch < (*q).components.len { (*q).components.data[watch] = 77; }"), "components.data[watch] == previous"),
-        (REFUSAL.replace("#assert[(*p).entities.len < n];", "if watch < (*p).components.len { #assert[(*p).components.data[watch] == previous]; }"),"components.data[watch] == previous"),
+        (REFUSAL.replace("#[assert((*p).entities.len < n)];", "if watch < (*p).components.len { #[assert((*p).components.data[watch] == previous)]; }"),"components.data[watch] == previous"),
     ] {
         assert_ne!(source, REFUSAL);
         f.write("main.hue", &source);
@@ -1290,7 +1290,7 @@ fn insertion_needs_separation_live_lengths_and_no_later_alias_store() {
     rejected_observation(&f, "sparse.data[keep.slot] == watch");
     f.write("ops.hue", &ops);
     for predicate in ["added", "!added"] {
-        let assertion = format!("#assert[{predicate}];");
+        let assertion = format!("#[assert({predicate})];");
         f.write(
             "main.hue",
             &INSERT_CALLER.replace(
@@ -1305,7 +1305,7 @@ fn insertion_needs_separation_live_lengths_and_no_later_alias_store() {
         ("components", "value", "CopiedFrom("),
     ] {
         let edited = INSERT_CALLER.replace("    p.insert(key, value)", &format!(
-            "    let q = p; let added = p.insert(key, value);\n    #assert[watch < (*q).entities.len];\n    (*q).{col}.data[watch] = {value};\n    added"));
+            "    let q = p; let added = p.insert(key, value);\n    #[assert(watch < (*q).entities.len)];\n    (*q).{col}.data[watch] = {value};\n    added"));
         f.write("main.hue", &edited);
         rejected_observation(&f, assertion);
     }
@@ -1367,7 +1367,7 @@ fn occupied_public_proof_depends_on_guard_even_with_identical_write_indices() {
             "persistent_hit"
         );
         f.write("ops.hue", &fault);
-        let after = rejected_observation(&f, "#assert[!added]");
+        let after = rejected_observation(&f, "#[assert(!added)]");
         assert_eq!(verification_status(&after, INSERT), "VERIFIED");
         for name in ["writes", "indexed"] {
             assert_eq!(insert_effects(&before)[name], insert_effects(&after)[name]);
@@ -1384,7 +1384,7 @@ fn occupied_public_proof_depends_on_guard_even_with_identical_write_indices() {
         ),
     );
     f.write("ops.hue", &writes_on_refusal);
-    let after = rejected_observation(&f, "#assert[!added]");
+    let after = rejected_observation(&f, "#[assert(!added)]");
     assert_eq!(verification_status(&after, INSERT), "VERIFIED");
     assert!(insert_effects(&after).get("required_vacancy").is_none());
 }
@@ -1395,18 +1395,18 @@ fn occupied_public_calls_require_current_evidence_and_the_exact_slot() {
     for (source, clause) in [
         (
             OCCUPIED.replace("if key.slot != keep.slot { return None; }", ""),
-            "#assert[!added]",
+            "#[assert(!added)]",
         ),
         (
             OCCUPIED.replace("if key.slot != keep.slot", "if key.slot == keep.slot"),
-            "#assert[!added]",
+            "#[assert(!added)]",
         ),
         (
             OCCUPIED.replace(
                 "let added =",
                 "let q = p; (*q).sparse.data[keep.slot] = 4; let added =",
             ),
-            "#assert[!added]",
+            "#[assert(!added)]",
         ),
         (
             OCCUPIED.replace(
@@ -1653,10 +1653,10 @@ fn moving_tail_requires_live_destination_matching_outcome_and_current_samples() 
     let before = |stmt: &str| MOVING.replace("let outcome", &format!("{stmt} let outcome"));
     let inverse = "sparse.data[keep.slot] == victim";
     for (s,assertion) in [
-        (before("#assert[(*p).sparse.data[keep.slot] == victim];"),inverse),
-        (MOVING.replace("if outcome == None { return None; }","if outcome == None { #assert[(*p).sparse.data[keep.slot] == victim]; return None; }"),inverse),
+        (before("#[assert((*p).sparse.data[keep.slot] == victim)];"),inverse),
+        (MOVING.replace("if outcome == None { return None; }","if outcome == None { #[assert((*p).sparse.data[keep.slot] == victim)]; return None; }"),inverse),
         (MOVING.replace("if watch != last { return None; }",""),inverse),
-        (MOVING.replace("if victim >= last { return None; }","").replace("#assert[victim < (*p).entities.len];",""),inverse),
+        (MOVING.replace("if victim >= last { return None; }","").replace("#[assert(victim < (*p).entities.len)];",""),inverse),
         (before("(*p).sparse.data[keep.slot] = 4;"),inverse),
         (before("let q = p; if victim < (*q).components.len { (*q).components.data[victim] = 77; }"),"components.data[victim] == previous"),
         (before("let again = p.remove(key);"),"entities.len == last"),
@@ -1686,7 +1686,7 @@ fn moving_tail_success_without_a_write_cannot_inherit_another_paths_copies() {
     f.write(
         "main.hue",
         &MOVING.replace(
-            "#assert[(*p).entities.len == last];",
+            "#[assert((*p).entities.len == last)];",
             "if victim >= (*p).entities.len { return None; }",
         ),
     );
@@ -1900,8 +1900,8 @@ fn stationary_key_cannot_use_a_post_removal_index_as_an_entry_coordinate() {
     // Isolate the component assertion. The second call overwrites the
     // new last component, which can be the observer's original row.
     let source = STATIONARY
-        .replace("#assert[(*p).sparse.data[keep.slot] == watch];", "")
-        .replace("#assert[(*p).entities.data[watch] == keep];", "");
+        .replace("#[assert((*p).sparse.data[keep.slot] == watch)];", "")
+        .replace("#[assert((*p).entities.data[watch] == keep)];", "");
     f.write("main.hue", &source);
     let ops = include_str!("../examples/sparse_store/ops.hue").to_owned()
         + r#"
@@ -2033,7 +2033,7 @@ fn main() -> i32 {
     pair.right.data[pair.right.len] = 101;
     pair.right.len += 1;
 
-    #assert[pair.left.len == pair.right.len];
+    #[assert(pair.left.len == pair.right.len)];
     0
 }
 "#;
@@ -2048,15 +2048,15 @@ fn nested_child_and_outer_invariant_edits_invalidate_callers() {
         (
             "child invariant",
             model.replace(
-                "#invariant[Initialized(data, len)]",
-                "#invariant[Initialized(data, len)]\n#invariant[len <= 4]",
+                "#[invariant(Initialized(data, len))]",
+                "#[invariant(Initialized(data, len))]\n#[invariant(len <= 4)]",
             ),
         ),
         (
             "outer invariant",
             model.replace(
-                "#invariant[left.len == right.len]",
-                "#invariant[left.len <= right.len]",
+                "#[invariant(left.len == right.len)]",
+                "#[invariant(left.len <= right.len)]",
             ),
         ),
     ] {
@@ -2100,7 +2100,7 @@ fn changing_nested_invariants_or_hiding_unwritten_storage_invalidates_a_warm_con
         ("left.len == right.len", "left.len < right.len", "HUE-M024"),
         (
             "pub struct Column",
-            "#invariant[len <= 0]\npub struct Column",
+            "#[invariant(len <= 0)]\npub struct Column",
             "HUE-M024",
         ),
     ] {

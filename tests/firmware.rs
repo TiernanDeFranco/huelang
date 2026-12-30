@@ -28,7 +28,7 @@ fn firmware_emission_requires_an_explicit_freestanding_target() {
     assert!(native::emit(&checked).is_ok());
     assert!(native::emit_firmware_c(&checked, native::Optimizations::default()).is_err());
 
-    fs::write(&entry, "[#target: { freestanding }] fn main() -> i32 { 0 }").unwrap();
+    fs::write(&entry, "#[target(freestanding)] fn main() -> i32 { 0 }").unwrap();
     let unchecked_target = session.check(&entry, Settings::default());
     assert!(native::emit(&unchecked_target).is_err());
     assert!(native::emit_firmware_c(&unchecked_target, native::Optimizations::default()).is_err());
@@ -46,15 +46,15 @@ fn firmware_storage_omits_hosted_heap_calls_even_before_c_optimization() {
     let fixture = Fixture::new();
     let entry = fixture.0.join("main.hue");
     let empty = r#"
-        #target[freestanding]
+        #[target(freestanding)]
         fn main() {
             let values: @[i32] = @[];
-            #assert[values.len() == 0];
+            #[assert(values.len() == 0)];
         }
     "#;
     let refused = r#"
-        #target[freestanding]
-        #allocator[std::alloc::Refuse]
+        #[target(freestanding)]
+        #[allocator(std::alloc::Refuse)]
         @fn attempt() -> Option<@i32> { try_alloc@(42) }
         @fn main() -> i32 {
             let owner = attempt@();
@@ -65,7 +65,7 @@ fn firmware_storage_omits_hosted_heap_calls_even_before_c_optimization() {
         }
     "#;
     let slots = concat!(
-        "#target[freestanding]\n",
+        "#[target(freestanding)]\n",
         include_str!("../examples/custom_slot_growth/main.hue")
     );
     for (source, uses_slots) in [
@@ -129,7 +129,7 @@ fn rejects_a_reached_unprovided_allocator_before_firmware_emission() {
     let entry = fixture.0.join("main.hue");
     fs::write(
         &entry,
-        "[#target: { freestanding }] @fn main() { let block = try_alloc@(42); }",
+        "#[target(freestanding)] @fn main() { let block = try_alloc@(42); }",
     )
     .unwrap();
     let checked = Session::one_shot().check(&entry, Settings::default());
@@ -186,7 +186,7 @@ fn manifest_recipe_implies_freestanding_and_rejects_conflicts() {
     assert!(!explicit_target.status.success());
     assert!(String::from_utf8_lossy(&explicit_target.stderr).contains("explicit --out"));
 
-    fs::write(&entry, "[#target: { hosted }] fn main() -> i32 { 0 }").unwrap();
+    fs::write(&entry, "#[target(hosted)] fn main() -> i32 { 0 }").unwrap();
     let conflict = json(&hue(&fixture, &["check", "--json"]), false);
     assert_eq!(conflict["diagnostics"][0]["code"], "HUE-R008");
 
@@ -350,14 +350,14 @@ fn manifest_firmware_abi_flows_into_dependencies_and_rejects_conflicting_source(
     let source = r#"
         use std::ffi::CLong;
         use layout::lib::width;
-        [#abi: { C }]
+        #[abi(C)]
         struct Pair { tag: u8, word: CLong }
         fn main() -> i32 {
             let from_dependency = width();
-            #assert from_dependency == 8;
-            #assert size_of::<[CLong; 2]>() == 16;
-            #assert size_of::<Pair>() == 16;
-            #assert offset_of::<Pair>(word) == 8;
+            #[assert(from_dependency == 8)];
+            #[assert(size_of::<[CLong; 2]>() == 16)];
+            #[assert(size_of::<Pair>() == 16)];
+            #[assert(offset_of::<Pair>(word) == 8)];
             0
         }
     "#;
@@ -366,10 +366,10 @@ fn manifest_firmware_abi_flows_into_dependencies_and_rejects_conflicting_source(
     assert_eq!(board["configuration"]["target"], "freestanding");
     assert_eq!(board["configuration"]["c_abi"], "sysv64");
 
-    fs::write(&entry, format!("[#c_abi: {{ sysv64 }}]\n{source}")).unwrap();
+    fs::write(&entry, format!("#[c_abi(sysv64)]\n{source}")).unwrap();
     json(&hue(&fixture, &["check", "--json"]), true);
 
-    fs::write(&entry, format!("[#c_abi: {{ win64 }}]\n{source}")).unwrap();
+    fs::write(&entry, format!("#[c_abi(win64)]\n{source}")).unwrap();
     for command in ["check", "build"] {
         let conflict = json(&hue(&fixture, &[command, "--json"]), false);
         assert!(has_diagnostic(&conflict, "HUE-R008"));
@@ -384,8 +384,8 @@ fn manifest_firmware_abi_flows_into_dependencies_and_rejects_conflicting_source(
     fs::write(&manifest, format!("name = \"app\"\n{dependencies}")).unwrap();
     let hosted_source = format!(
         "use std::ffi::CLong; use layout::lib::width; fn main() -> i32 {{ \
-         let w = width(); #assert w == {host_width}; \
-         #assert size_of::<CLong>() == {host_width}; 0 }}"
+         let w = width(); #[assert(w == {host_width})]; \
+         #[assert(size_of::<CLong>() == {host_width})]; 0 }}"
     );
     fs::write(&entry, hosted_source).unwrap();
     let hosted = json(&hue(&fixture, &["check", "--json"]), true);
@@ -414,7 +414,7 @@ fn both_firmware_build_routes_use_lp64_before_emission() {
     ];
     let source = |width| {
         format!(
-            "use std::ffi::CLong; fn main() -> i32 {{ #assert size_of::<CLong>() == {width}; 0 }}"
+            "use std::ffi::CLong; fn main() -> i32 {{ #[assert(size_of::<CLong>() == {width})]; 0 }}"
         )
     };
     fs::write(&manifest, QEMU_MANIFEST).unwrap();
@@ -431,13 +431,13 @@ fn both_firmware_build_routes_use_lp64_before_emission() {
     fs::remove_file(&manifest).unwrap();
     for (width, code) in [(4, "HUE-M009"), (8, "HUE-R008")] {
         let abi = if width == 8 {
-            "[#c_abi: { win64 }]"
+            "#[c_abi(win64)]"
         } else {
             ""
         };
         fs::write(
             &entry,
-            format!("[#target: {{ freestanding }}]{abi}\n{}", source(width)),
+            format!("#[target(freestanding)]{abi}\n{}", source(width)),
         )
         .unwrap();
         let result = json(&hue(&fixture, &explicit), false);
@@ -446,7 +446,7 @@ fn both_firmware_build_routes_use_lp64_before_emission() {
     if firmware_toolchain_available() {
         fs::write(
             &entry,
-            format!("[#target: {{ freestanding }}]\n{}", source(8)),
+            format!("#[target(freestanding)]\n{}", source(8)),
         )
         .unwrap();
         let board = json(&hue(&fixture, &explicit), true);
@@ -463,7 +463,7 @@ fn firmware_recipe_is_part_of_the_persistent_proof_key() {
     // The board identity itself must still isolate the persistent proofs.
     fs::write(
         fixture.0.join("main.hue"),
-        "[#c_abi: { sysv64 }] fn main() -> i32 { let n = 4; #assert n < 5; 0 }",
+        "#[c_abi(sysv64)] fn main() -> i32 { let n = 4; #[assert(n < 5)]; 0 }",
     )
     .unwrap();
     let args = ["check", "--json", "--proof-cache", "shared.proof"];
@@ -506,7 +506,7 @@ fn firmware_header_parser_uses_the_freestanding_elf_target() {
     .unwrap();
     fs::write(
         fixture.0.join("main.hue"),
-        r#"use C "layout.h"; fn main() -> i32 { #assert size_of::<BoardWord>() == 8; 0 }"#,
+        r#"use C "layout.h"; fn main() -> i32 { #[assert(size_of::<BoardWord>() == 8)]; 0 }"#,
     )
     .unwrap();
     json(&hue(&fixture, &["check", "--json"]), true);
@@ -534,4 +534,50 @@ fn firmware_uses_only_slot_backed_container_helpers() {
             .any(|unit| unit.text.contains("#define HUE_STRING_SLOTS 64"))
     );
     assert!(source.c_sources.is_empty() && source.links.is_empty());
+}
+
+#[test]
+fn large_freestanding_data_stack_never_links_virtual_provider() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("main.hue");
+    fs::write(&entry, format!("#[target(freestanding)]\n{}", include_str!("../examples/virtual_data_stack/main.hue"))).unwrap();
+    let mut session=Session::one_shot();
+    session.set_firmware_target(Some(FirmwareTarget::X86_64Qemu));
+    let checked=session.check(&entry, Settings::default());
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+    let emitted=native::emit_firmware_c(&checked,native::Optimizations::default()).unwrap();
+    assert!(emitted.foreign_units.is_empty() && emitted.links.is_empty());
+    let c=emitted.units.join("\n");
+    assert!(c.contains("hue_data_stack_v"));
+    assert!(!c.contains("hue_ds_begin") && !c.contains("hue_ds_prefix") && !c.contains("malloc("),"{c}");
+}
+
+#[test]
+fn firmware_quad_embeds_only_reviewed_provider() {
+    let fixture=Fixture::new();
+    let entry=fixture.0.join("main.hue");
+    fs::write(&entry,include_str!("../examples/firmware_quad/main.hue")).unwrap();
+    let mut session=Session::one_shot();
+    session.set_firmware_target(Some(FirmwareTarget::X86_64Qemu));
+    let checked=session.check(&entry,Settings::default());
+    assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+    let source=native::emit_firmware_c(&checked,native::Optimizations::default()).unwrap();
+    assert!(source.c_sources.is_empty()&&source.links.is_empty());
+    assert_eq!(source.foreign_units.len(),1);
+    assert!(source.foreign_units[0].text.contains("hue_quad_add("));
+    assert!(!source.foreign_units[0].text.contains("#include \"vendor/"));
+    assert!(!source.foreign_units[0].text.contains("#include \"unity.h\""));
+    if firmware_toolchain_available(){
+        let result=json(&hue(&fixture,&["build","main.hue","--firmware","x86_64-qemu","--out","quad.bin","--json"]),true);
+        assert_eq!(result["firmware"],"x86_64-qemu");
+    }
+    // A lookalike name and unrelated foreign code never acquire that exemption.
+    for bad in [
+        "#[target(freestanding)] trusted ffi fn hue_quad_add(a:u64,b:u64)->u64 effects:[];fn main()->i32{if hue_quad_add(1,2)==3{0}else{1}}",
+        "#[target(freestanding)] trusted ffi fn arbitrary()->u64 effects:[];fn main()->i32{let a:f128=1.5;let b:f128=2.25;let c=a+b;if c==a{return 1;}if arbitrary()==0{0}else{1}}",
+    ]{
+        fs::write(&entry,bad).unwrap();
+        let checked=session.check(&entry,Settings::default());
+        assert!(native::emit_firmware_c(&checked,native::Optimizations::default()).is_err());
+    }
 }

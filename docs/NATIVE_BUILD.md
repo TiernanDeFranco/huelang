@@ -1,6 +1,6 @@
 # Host builds
 
-`hue build` checks the selected package and its dependencies, optimizes verified Hue IR, and emits code reached from the executable entry or the library's native exports. Hosted builds on x86-64 Windows and Linux default to Cranelift. Other hosts default to C. Firmware and the [experimental APE target](APE.md) select C internally. For ordinary builds, `--backend c` emits C11 and uses `-O0` in development or `-O2 -fno-inline` in release. `--backend cranelift` emits a native object directly and uses Cranelift's `none` optimization level in development or `speed` in release. All four modes use the same verifier and Hue IR optimizer.
+`hue build` checks the selected package and its dependencies, optimizes verified Hue IR, and emits code reached from the executable entry or the library's native exports. Hosted builds on x86-64 Windows and Linux default to Cranelift for development and release. Other hosts default to C. Explicit backend choices still take precedence. Firmware and the [experimental APE target](APE.md) select C internally. For ordinary builds, `--backend c` emits C11 and uses `-O0` in development or `-O2` with ordinary compiler inlining enabled for generated Hue units in release. Foreign and external SDK translation units retain their previous release flags (`-O2 -fno-inline`); the shared C object cache key was versioned. `--backend cranelift` emits a native object directly and uses Cranelift's `none` optimization level in development or `speed` in release. All four modes use the same verifier and Hue IR optimizer.
 
 The entry file's `main` function must take no arguments and have no caller preconditions. A return of `()` maps to host status zero. An `i32` result becomes the host exit status according to the platform's process rules. Windows x64 uses the tools distributed inside the [portable package](PORTABLE_WINDOWS.md). On Unix, the default host C compiler and link driver is `cc`; `--cc` or `HUE_CC` can select another C11 toolchain.
 
@@ -121,15 +121,15 @@ In hosted builds, `trusted C` and `trusted ffi` use the current host x64 toolcha
 
 Successful C compilation currently leaves compiler warnings unreported. Explicit link libraries are passed in canonical name order. Linker archive groups and order-sensitive library lists are outside this build interface.
 
-Inline blocks and file-scope C from a Hue module share one generated C translation unit for that module. The unit includes that module's `.h` imports. A `.c` import is compiled separately and deduplicated by canonical path. Use `#link[static("name")]` or `#link[dynamic("name")]` at the project root to request a library. The selected library and any runtime dynamic dependencies must be available on the host.
+Inline blocks and file-scope C from a Hue module share one generated C translation unit for that module. The unit includes that module's `.h` imports. A `.c` import is compiled separately and deduplicated by canonical path. Use `#[link(static("name"))]` or `#[link(dynamic("name"))]` at the project root to request a library. The selected library and any runtime dynamic dependencies must be available on the host.
 
 Keep project C configuration in the entry file.
 
 ```hue
-#c_include["vendor/include"]
-#c_define["IMAGE_USE_SIMD=0"]
-#c_library_path["vendor/lib"]
-#link[static("image")]
+#[c_include("vendor/include")]
+#[c_define("IMAGE_USE_SIMD=0")]
+#[c_library_path("vendor/lib")]
+#[link(static("image"))]
 ```
 
 Repeat the directives for more directories or macros. Relative paths start at the entry file's directory. Hue preserves include search order and coalesces repeated directories. Conflicting definitions of a project macro report both source locations. Include directories and definitions apply to header analysis and foreign C compilation. Library search directories apply to native linking.
@@ -207,7 +207,7 @@ The explicit CLI form remains available: `hue build --firmware
 x86_64-qemu --out firmware.bin`. For an input without a manifest target,
 that form still requires a freestanding environment in the manifest or a
 source directive. Both selection forms use `sysv64` (LP64), so `std::ffi::CLong`
-is 8 bytes even when Hue runs on Windows. An incompatible source `#c_abi[]`
+is 8 bytes even when Hue runs on Windows. An incompatible source `#[c_abi]`
 is rejected. The toolchain uses bundled Clang and LLD on Windows or Clang and
 LLD on PATH elsewhere. It supplies startup code and byte-memory
 primitives, maps the initial 2 MiB, initializes the stack and BSS, calls Hue

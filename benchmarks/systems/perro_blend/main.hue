@@ -1,0 +1,20 @@
+use C "blend_bench.c";
+#[abi(C)]
+struct Vec3 {x:f32,y:f32,z:f32}
+#[abi(C)]
+struct Frame {t:f32,first:[Vec3;8192],second:[Vec3;8192],out:[Vec3;8192]}
+fn blend(t:f32,a:&[Vec3],b:&[Vec3],dst:&mut [Vec3])
+ req:[dst.len()<=a.len(),dst.len()<=b.len(),Disjoint(a,a.len(),dst,dst.len()),Disjoint(b,b.len(),dst,dst.len())]
+{
+ for i in 0..dst.len(){
+  let x=a[i];let y=b[i];
+  dst[i]=Vec3{x:x.x+(y.x-x.x)*t,y:x.y+(y.y-x.y)*t,z:x.z+(y.z-x.z)*t};
+ }
+}
+trusted ffi export fn hue_blend(p:^mut Frame,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{
+ let f=p.as_mut();
+ let t=(*f).t;
+ blend(t,(*f).first[0..count],(*f).second[0..count],(*f).out[0..count]);
+}
+trusted ffi fn run_blend_benchmark()->i32 effects:[];
+fn main()->i32{run_blend_benchmark()}

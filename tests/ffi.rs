@@ -75,10 +75,10 @@ fn checked_c_boundaries_keep_trust_visible_at_each_caller() {
 #[test]
 fn c_layout_matches_both_target_profiles_and_abi_edits_recheck_types() {
     let file = File::new();
-    let source = r"[#c_abi: { PROFILE }]
+    let source = r"#[c_abi(PROFILE)]
 use std::ffi::CLong;
 use std::ffi::CDouble;
-[#abi: { C }]
+#[abi(C)]
 struct Sample { channel: u8, timestamp: CLong, score: CDouble }
 fn read() -> CLong { 4294967296 }
 ";
@@ -113,18 +113,18 @@ fn read() -> CLong { 4294967296 }
 fn invalid_ffi_operations_fail_with_specific_obligations() {
     let file = File::new();
     let mut session = Session::default();
-    let buffer = "[#trust: { read_noalloc(data, n) }] ffi fn read(data: ^i32, n: usize);";
+    let buffer = "#[trust(read_noalloc(data, n))] ffi fn read(data: ^i32, n: usize);";
     for (source, code, status) in [
         (format!("{buffer} fn wrong() {{ let data = [1, 2]; read(&data, 3); }}"), "HUE-F006", Some("VIOLATION")),
         (format!("{buffer} fn missing(data: &[i32], n: usize) {{ read(data, n); }}"), "HUE-F006", Some("UNPROVEN")),
         ("ffi @fn unknown() -> i32; @fn caller() { unknown@(); }".into(), "HUE-F005", Some("UNPROVEN")),
         ("ffi fn unknown() -> i32; fn caller() { unknown(); }".into(), "HUE-F005", Some("UNPROVEN")),
-        ("ffi { [#trust: { read_noalloc(data, n) }] fn wrong(data: ^mut i32, n: usize); }".into(), "HUE-F003", None),
-        ("[#abi: { C }] struct Invalid { reference: &i32 }".into(), "HUE-F002", None),
-        ("ffi { [#trust: { scalar_noalloc }] fn pointer() -> ^i32; } fn wrong() -> i32 { let p = pointer(); *p }".into(), "HUE-M021", Some("UNPROVEN")),
-        ("ffi { [#trust: { scalar_noalloc }] fn value() -> i32; } fn wrong() -> i32 { #value() }".into(), "HUE-C001", None),
+        ("ffi { #[trust(read_noalloc(data, n))] fn wrong(data: ^mut i32, n: usize); }".into(), "HUE-F003", None),
+        ("#[abi(C)] struct Invalid { reference: &i32 }".into(), "HUE-F002", None),
+        ("ffi { #[trust(scalar_noalloc)] fn pointer() -> ^i32; } fn wrong() -> i32 { let p = pointer(); *p }".into(), "HUE-M021", Some("UNPROVEN")),
+        ("ffi { #[trust(scalar_noalloc)] fn value() -> i32; } fn wrong() -> i32 { #value[] }".into(), "HUE-C001", None),
         ("use std::ffi::CStr; fn invalid() { CStr::literal(\"a\\0b\"); }".into(), "HUE-F007", None),
-        ("use std::ffi::CStr; ffi { [#trust: { cstr_noalloc(data) }] fn read(data: ^CStr); } @fn bad() { let text = @CStr::literal(\"Hue\"); let view = &text; ~text; read(view); }".into(), "HUE-M003", Some("VIOLATION")),
+        ("use std::ffi::CStr; ffi { #[trust(cstr_noalloc(data))] fn read(data: ^CStr); } @fn bad() { let text = @CStr::literal(\"Hue\"); let view = &text; ~text; read(view); }".into(), "HUE-M003", Some("VIOLATION")),
     ] {
         file.write(&source);
         let settings = Settings { assume_allocation_success: true };
@@ -200,7 +200,7 @@ fn main() -> i32 { run(callback, 1) }
 fn editing_a_foreign_contract_rechecks_an_unchanged_caller() {
     let file = File::new();
     let source = r#"
-[#trust: { read_noalloc(data, n) }]
+#[trust(read_noalloc(data, n))]
 ffi fn read(data: ^i32, n: usize, m: usize);
 fn caller() { let data = [10, 20]; read(&data, 2, 3); }
 "#;
@@ -225,13 +225,13 @@ fn owned_c_strings_keep_termination_proofs_through_borrow_and_cleanup() {
         r#"
 use std::ffi::CStr;
 ffi {
-    [#trust: { cstr_noalloc(text) }]
+    #[trust(cstr_noalloc(text))]
     fn print(text: ^CStr);
 }
 @fn caller() {
     let owned: @CStr = @CStr::literal("Hue");
     let view = &owned;
-    [#assert: { view.len() == 3 }]
+    #[assert(view.len() == 3)]
     print(view);
     ~owned;
 }

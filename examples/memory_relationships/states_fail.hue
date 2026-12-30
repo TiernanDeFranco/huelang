@@ -1,4 +1,4 @@
-#assert_fail["HUE-M003": {
+#[assert_fail("HUE-M003", {
     fn removed() -> i32 {
         let mut stack: [i32] = [3, 7];
         let view = stack[1..2];
@@ -8,9 +8,9 @@
         // slice after pop. Appending alone is different; see data_stacks.
         view[0]
     }
-}]
+})]
 
-#assert_fail["HUE-M003": {
+#[assert_fail("HUE-M003", {
     fn scope() -> i32 {
         let view = {
             let stack: [i32] = [7];
@@ -20,18 +20,18 @@
         // block or copy out the scalar, as in cleanup.hue.
         view[0]
     }
-}]
+})]
 
-#assert_fail["HUE-M006": {
+#[assert_fail("HUE-M006", {
     @fn request() -> i32 {
         let pending = try_alloc@(42);
         // Refusal is possible. Check for None before taking the owner.
         let owner = pending.inner();
         *owner
     }
-}]
+})]
 
-#assert_fail["HUE-T005": {
+#[assert_fail("HUE-T005", {
     fn readonly() {
         let mut value = 4;
         let reader = &value;
@@ -39,9 +39,9 @@
         // Ask for &mut value where the reference is created.
         *reader = 8;
     }
-}]
+})]
 
-#assert_fail["HUE-M099": {
+#[assert_fail("HUE-M099", {
     enum Event { Quit, Data(i32) }
     fn payload(event: Event::Data) -> i32 { event.0 }
     fn replaced(mut event: Event) -> i32 {
@@ -54,9 +54,9 @@
         }
         0
     }
-}]
+})]
 
-#assert_fail["HUE-F021": {
+#[assert_fail("HUE-F021", {
     use std::parallel::{for_each_pair_u64_mut, pool_close, pool_open};
     fn replace(item: &mut u64, value: u64) { *item = value; }
 
@@ -69,4 +69,4 @@
         for_each_pair_u64_mut@(pool, a[0..2], replace, a[1..3], replace, 4);
         pool_close(pool);
     }
-}]
+})]

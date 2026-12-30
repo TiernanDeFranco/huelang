@@ -18,7 +18,7 @@ pub fn snapshot(root: &Path) -> io::Result<(String, BTreeMap<String, Vec<u8>>)> 
             } else if kind.is_file()
                 && (matches!(
                     path.extension().and_then(|s| s.to_str()),
-                    Some("hue" | "c" | "h" | "inc" | "S" | "md")
+                    Some("hue" | "huesl" | "c" | "cpp" | "def" | "h" | "m" | "inc" | "S" | "md")
                 ) || matches!(
                     name.as_str(),
                     "COPYING" | "LICENSE" | "LICENSE.txt" | "README"

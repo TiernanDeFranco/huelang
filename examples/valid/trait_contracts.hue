@@ -13,6 +13,6 @@ impl Positive<i32> for i32 {
 fn use_trait() -> i32 {
     let value = 3;
     let result = Positive::i32::get(&value, 4);
-    #assert[result >= 0];
+    #[assert(result >= 0)];
     result
 }

@@ -1,0 +1,242 @@
+//! Decode JSON string lexemes into caller storage. Validated UTF-8 input,
+//! strict escape and surrogate semantics, no allocation or temporary heap.
+pub enum DecodeKind{Ok,Invalid,CapacityExceeded,TooLong}
+pub struct Decoded{pub kind:DecodeKind,pub bytes:usize}
+#[invariant(width<=4)]
+struct Unit{data:[u8;4],width:usize,next:usize,valid:bool}
+fn invalid()->Unit{Unit{data:[0,0,0,0],width:0,next:0,valid:false}}
+fn one(ch:u8,next:usize)->Unit{Unit{data:[ch,0,0,0],width:1,next:next,valid:true}}
+fn hex(ch:u8)->Option<u32>{
+    if ch>=48 && ch<=57{return u32(ch-48);}
+    if ch>=65 && ch<=70{return u32(ch-65)+10;}
+    if ch>=97 && ch<=102{return u32(ch-97)+10;}
+    None
+}
+fn hex4(bytes:&[u8])->Option<u32>
+    ens:[result==None || result.inner()<=65535]
+{
+    if bytes.len()<4{return None;}
+    let a=hex(bytes[0]);let b=hex(bytes[1]);let c=hex(bytes[2]);let d=hex(bytes[3]);
+    if a==None||b==None||c==None||d==None{return None;}
+    let a=a.inner();let b=b.inner();let c=c.inner();let d=d.inner();
+    if a>15||b>15||c>15||d>15{return None;}
+    a*4096+b*256+c*16+d
+}
+fn escaped(ch:u8)->Option<u8>{
+    if ch==34||ch==92||ch==47{return ch;}
+    if ch==98{return 8;}
+    if ch==102{return 12;}
+    if ch==110{return 10;}
+    if ch==114{return 13;}
+    if ch==116{return 9;}
+    None
+}
+fn utf8(code:u32,next:usize)->Unit{
+    if code>1114111 || (code>=55296 && code<=57343){return invalid();}
+    if code<=127{return one(u8(code),next);}
+    let b=u8(code.bit_and(63).bit_or(128));
+    if code<=2047{return Unit{data:[u8(code.shr(6).bit_or(192)),b,0,0],width:2,next:next,valid:true};}
+    let c=u8(code.shr(6).bit_and(63).bit_or(128));
+    if code<=65535{return Unit{data:[u8(code.shr(12).bit_or(224)),c,b,0],width:3,next:next,valid:true};}
+    let d=u8(code.shr(12).bit_and(63).bit_or(128));
+    Unit{data:[u8(code.shr(18).bit_or(240)),d,c,b],width:4,next:next,valid:true}
+}
+fn unit(bytes:&[u8],start:usize,end:usize)->Unit
+    req:[bytes.len()<=4096,start<end,end<=bytes.len()]
+{
+    if start>4096{return invalid();}
+    let tail=bytes[start..end];
+    if tail.len()==0{return invalid();}
+    let ch=tail[0];
+    if ch<32||ch==34{return invalid();}
+    // The original string input already validates UTF-8. Copy each raw
+    // byte without decoding/re-encoding a whole unescaped code point.
+    if ch!=92{return one(ch,start+1);}
+    if tail.len()<2{return invalid();}
+    if tail[1]!=117{
+        let escape=escaped(tail[1]);if escape==None{return invalid();}
+        return one(escape.inner(),start+2);
+    }
+    if tail.len()<6{return invalid();}
+    let high=hex4(tail[2..6]);if high==None{return invalid();}
+    let first=high.inner();
+    if first>=55296 && first<=56319{
+        if tail.len()<12 || tail[6]!=92 || tail[7]!=117{return invalid();}
+        let low=hex4(tail[8..12]);if low==None{return invalid();}
+        let second=low.inner();if second<56320 || second>57343{return invalid();}
+        let code=65536+(first-55296)*1024+(second-56320);
+        return utf8(code,start+12);
+    }
+    utf8(first,start+6)
+}
+fn emit_unit(out:&mut [u8],decoded:Unit)->bool{
+    if decoded.width==1{if out.len()<1{return false;}out[0]=decoded.data[0];return true;}
+    if decoded.width==2{if out.len()<2{return false;}out[0]=decoded.data[0];out[1]=decoded.data[1];return true;}
+    if decoded.width==3{if out.len()<3{return false;}out[0]=decoded.data[0];out[1]=decoded.data[1];out[2]=decoded.data[2];return true;}
+    if decoded.width==4{if out.len()<4{return false;}out[0]=decoded.data[0];out[1]=decoded.data[1];out[2]=decoded.data[2];out[3]=decoded.data[3];return true;}
+    false
+}
+#[invariant(position<=4096 && written<=4096)]
+struct Cursor{position:usize,written:usize}
+enum Step{Continue,Done,Invalid,Capacity}
+struct Batch{step:Step,cursor:Cursor}
+fn batch(bytes:&[u8],end:usize,out:&mut [u8],prior:Cursor,emit:bool)->Batch
+    req:[bytes.len()<=4096,end<=bytes.len(),Disjoint(bytes,bytes.len(),out,out.len())]
+{
+    let mut cursor=prior;
+    let mut i:usize=0;
+    while i<32 inv:[i<=32]{
+        if cursor.position==end{return Batch{step:Step::Done,cursor:cursor};}
+        if cursor.position>end{return Batch{step:Step::Invalid,cursor:cursor};}
+        let decoded=unit(bytes,cursor.position,end);
+        if !decoded.valid || decoded.next<=cursor.position || decoded.next>end || decoded.width>4{return Batch{step:Step::Invalid,cursor:cursor};}
+        if cursor.written>4096-decoded.width{return Batch{step:Step::Invalid,cursor:cursor};}
+        if emit{
+            if cursor.written>out.len() || decoded.width>out.len()-cursor.written{return Batch{step:Step::Capacity,cursor:cursor};}
+            let at=cursor.written;
+            if at>out.len(){return Batch{step:Step::Capacity,cursor:cursor};}
+            if !emit_unit(out[at..out.len()],decoded){return Batch{step:Step::Capacity,cursor:cursor};}
+        }
+        cursor.position=decoded.next;cursor.written+=decoded.width;
+        i+=1;
+    }
+    Batch{step:Step::Continue,cursor:cursor}
+}
+fn scan(bytes:&[u8],end:usize,out:&mut [u8],emit:bool)->Decoded
+    req:[bytes.len()<=4096,end<=bytes.len(),Disjoint(bytes,bytes.len(),out,out.len())]
+{
+    let mut cursor=Cursor{position:1,written:0};
+    let mut round:usize=0;
+    while round<129 inv:[round<=129]{
+        let result=batch(bytes,end,out,cursor,emit);
+        cursor=result.cursor;
+        match result.step{
+            Step::Done=>{return Decoded{kind:DecodeKind::Ok,bytes:cursor.written};},
+            Step::Invalid=>{return Decoded{kind:DecodeKind::Invalid,bytes:0};},
+            Step::Capacity=>{return Decoded{kind:DecodeKind::CapacityExceeded,bytes:cursor.written};},
+            Step::Continue=>{},
+        }
+        round+=1;
+    }
+    Decoded{kind:DecodeKind::Invalid,bytes:0}
+}
+/// Decode an entire quoted JSON string lexeme into initialized caller bytes.
+/// On malformed input or insufficient capacity the first (measurement) pass
+/// refuses before modifying output. CapacityExceeded reports required bytes.
+/// The returned bytes are UTF-8, with no terminator added. The current limit
+/// is 4096 input bytes. Unpaired UTF-16 surrogate escapes reject.
+pub fn decode(bytes:&[u8],out:&mut [u8])->Decoded
+    req:[Disjoint(bytes,bytes.len(),out,out.len())]
+{
+    if bytes.len()>4096{return Decoded{kind:DecodeKind::TooLong,bytes:0};}
+    if bytes.to_string()==None{return Decoded{kind:DecodeKind::Invalid,bytes:0};}
+    if bytes.len()<2{return Decoded{kind:DecodeKind::Invalid,bytes:0};}
+    let end=bytes.len()-1;
+    if bytes[0]!=34 || bytes[end]!=34{return Decoded{kind:DecodeKind::Invalid,bytes:0};}
+    let measured=scan(bytes,end,out,false);
+    match measured.kind{DecodeKind::Ok=>{},_=>{return measured;}}
+    if measured.bytes>out.len(){return Decoded{kind:DecodeKind::CapacityExceeded,bytes:measured.bytes};}
+    scan(bytes,end,out,true)
+}
+
+pub enum EncodeKind{Ok,Invalid,CapacityExceeded,TooLong}
+pub struct Encoded{pub kind:EncodeKind,pub bytes:usize}
+fn escape_letter(ch:u8)->Option<u8>{
+    if ch==34||ch==92{return ch;}
+    if ch==8{return 98;}
+    if ch==9{return 116;}
+    if ch==10{return 110;}
+    if ch==12{return 102;}
+    if ch==13{return 114;}
+    None
+}
+fn encoded_width(ch:u8)->usize ens:[result>=1,result<=6]{
+    if escape_letter(ch)!=None{return 2;}
+    if ch<32{return 6;}
+    1
+}
+fn lower_hex(d:u8)->u8 req:[d<16]{
+    if d<10{return 48+d;}
+    87+d
+}
+fn encode_byte(ch:u8,out:&mut [u8])->bool{
+    let letter=escape_letter(ch);
+    if letter!=None{
+        if out.len()<2{return false;}
+        out[0]=92;out[1]=letter.inner();return true;
+    }
+    if ch<32{
+        if out.len()<6{return false;}
+        let high=ch.shr(4);let low=ch.bit_and(15);
+        if high>=16||low>=16{return false;}
+        out[0]=92;out[1]=117;out[2]=48;out[3]=48;out[4]=lower_hex(high);out[5]=lower_hex(low);
+        return true;
+    }
+    if out.len()==0{return false;}
+    out[0]=ch;true
+}
+#[invariant(position<=4096 && written<=24577)]
+struct EncodeCursor{position:usize,written:usize}
+struct EncodeBatch{step:Step,cursor:EncodeCursor}
+fn encode_batch(bytes:&[u8],out:&mut [u8],prior:EncodeCursor,emit:bool)->EncodeBatch
+    req:[bytes.len()<=4096,Disjoint(bytes,bytes.len(),out,out.len())]
+{
+    let mut cursor=prior;
+    let mut i:usize=0;
+    while i<32 inv:[i<=32]{
+        if cursor.position==bytes.len(){return EncodeBatch{step:Step::Done,cursor:cursor};}
+        if cursor.position>=4096{return EncodeBatch{step:Step::Invalid,cursor:cursor};}
+        if cursor.position>=bytes.len(){return EncodeBatch{step:Step::Invalid,cursor:cursor};}
+        let ch=bytes[cursor.position];
+        let width=encoded_width(ch);
+        if width>6||cursor.written>24577-width{return EncodeBatch{step:Step::Invalid,cursor:cursor};}
+        if emit{
+            if cursor.written>out.len()||width>out.len()-cursor.written{return EncodeBatch{step:Step::Capacity,cursor:cursor};}
+            let at=cursor.written;
+            if at>out.len(){return EncodeBatch{step:Step::Capacity,cursor:cursor};}
+            if !encode_byte(ch,out[at..out.len()]){return EncodeBatch{step:Step::Capacity,cursor:cursor};}
+        }
+        cursor.position+=1;cursor.written+=width;
+        i+=1;
+    }
+    EncodeBatch{step:Step::Continue,cursor:cursor}
+}
+fn encode_finish(out:&mut [u8],cursor:EncodeCursor,emit:bool)->Encoded{
+    if emit{
+        if out.len()==0||cursor.written>=out.len(){return Encoded{kind:EncodeKind::CapacityExceeded,bytes:cursor.written+1};}
+        out[0]=34;out[cursor.written]=34;
+    }
+    Encoded{kind:EncodeKind::Ok,bytes:cursor.written+1}
+}
+fn encode_scan(bytes:&[u8],out:&mut [u8],emit:bool)->Encoded
+    req:[bytes.len()<=4096,Disjoint(bytes,bytes.len(),out,out.len())]
+{
+    let mut cursor=EncodeCursor{position:0,written:1};
+    let mut round:usize=0;
+    while round<129 inv:[round<=129]{
+        let result=encode_batch(bytes,out,cursor,emit);
+        cursor=result.cursor;
+        match result.step{
+            Step::Done=>{return encode_finish(out,cursor,emit);},
+            Step::Invalid=>{return Encoded{kind:EncodeKind::Invalid,bytes:0};},
+            Step::Capacity=>{return Encoded{kind:EncodeKind::CapacityExceeded,bytes:cursor.written};},
+            Step::Continue=>{},
+        }
+        round+=1;
+    }
+    Encoded{kind:EncodeKind::Invalid,bytes:0}
+}
+/// Encode validated UTF-8 bytes as one quoted JSON string. Escape quotation,
+/// backslash and ASCII control bytes, preserving non-ASCII UTF-8. No NUL
+/// terminator. On insufficient capacity, report required bytes and leave
+/// output unchanged. Input limited to 4096 bytes; worst case 24578 output.
+pub fn encode(bytes:&[u8],out:&mut [u8])->Encoded
+    req:[Disjoint(bytes,bytes.len(),out,out.len())]
+{
+    if bytes.len()>4096{return Encoded{kind:EncodeKind::TooLong,bytes:0};}
+    if bytes.to_string()==None{return Encoded{kind:EncodeKind::Invalid,bytes:0};}
+    let measured=encode_scan(bytes,out,false);
+    match measured.kind{EncodeKind::Ok=>{},_=>{return measured;}}
+    if measured.bytes>out.len(){return Encoded{kind:EncodeKind::CapacityExceeded,bytes:measured.bytes};}
+    encode_scan(bytes,out,true)
+}

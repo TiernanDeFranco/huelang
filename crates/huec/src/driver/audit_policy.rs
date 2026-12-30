@@ -60,7 +60,12 @@ fn comparable(site: &Value) -> Value {
     copy
 }
 
-fn compare(current: &Value, path: &Path) -> Result<Vec<Value>, String> {
+struct Comparison {
+    policy_changes: Vec<Value>,
+    diff: Value,
+}
+
+fn compare(current: &Value, path: &Path) -> Result<Comparison, String> {
     let raw = fs::read(path).map_err(|e| e.to_string())?;
     let document: Value =
         serde_json::from_slice(raw.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&raw))
@@ -178,7 +183,110 @@ fn compare(current: &Value, path: &Path) -> Result<Vec<Value>, String> {
                 "function":function["function"], "sites":added, "location":function["location"]}));
         }
     }
-    Ok(changes)
+    let mut diff=full_diff(old,current)?;
+    diff["review_required"]=json!(!changes.is_empty());
+    diff["policy_changes"]=json!(changes);
+    Ok(Comparison {policy_changes:changes,diff})
+}
+
+// Informational review delta. A changed obligation count is not itself a
+// weaker proof: an optimizer or source edit may remove the obligation.
+fn normalized_proof_sites(function:&Value)->Option<Value> {
+    let rows=function.get("proof_sites")?.as_array()?;
+    let mut sites=rows.iter().map(|site|json!({"code":site["code"],"source":site["source"]})).collect::<Vec<_>>();
+    sites.sort_by_key(|site|site.to_string());
+    Some(json!(sites))
+}
+
+fn guard_counts(audit:&Value)->BTreeMap<String,BTreeMap<String,usize>> {
+    let mut counts=BTreeMap::<String,BTreeMap<String,usize>>::new();
+    if let Some(guards)=audit["terminating_checks"].as_array() {
+        for guard in guards {
+            if let Some(function)=guard["function"].as_str() {
+                let key=format!("{}:pure={}",guard["outcome"].as_str().unwrap_or("unknown"),guard["pure"]);
+                *counts.entry(function.into()).or_default().entry(key).or_default()+=1;
+            }
+        }
+    }
+    counts
+}
+
+fn full_diff(old:&Value,current:&Value)->Result<Value,String> {
+    let old_sites=index(old,"sites")?;
+    let new_sites=index(current,"sites")?;
+    let old_functions=index(old,"functions")?;
+    let new_functions=index(current,"functions")?;
+    let mut site_changes=Vec::new();
+    for id in old_sites.keys().chain(new_sites.keys()).copied().collect::<BTreeSet<_>>() {
+        let before=old_sites.get(id).copied();
+        let after=new_sites.get(id).copied();
+        let kind=match (before,after) {
+            (None,Some(_))=>"added",
+            (Some(_),None)=>"removed",
+            (Some(a),Some(b)) if comparable(a)!=comparable(b)=>"changed",
+            _=>continue,
+        };
+        site_changes.push(json!({"kind":kind,"id":id,"before":before,"after":after}));
+    }
+    let old_guards=guard_counts(old);
+    let new_guards=guard_counts(current);
+    let mut function_changes=Vec::new();
+    for id in old_functions.keys().chain(new_functions.keys()).copied().collect::<BTreeSet<_>>() {
+        let before=old_functions.get(id).copied();
+        let after=new_functions.get(id).copied();
+        let (Some(a),Some(b))=(before,after) else {
+            function_changes.push(json!({"kind":if before.is_none(){"added"}else{"removed"},"id":id,"before":before,"after":after}));
+            continue;
+        };
+        let mut fields=serde_json::Map::new();
+        for field in ["status","proven_obligations","conditional_obligations","unverified_obligations","diagnostics","transitive_sites","transitive_unchecked_sites","direct_dependencies","effects"] {
+            // Older v1 manifests do not include effects; never infer a change
+            // from an unavailable baseline measurement.
+            if let (Some(x),Some(y))=(a.get(field),b.get(field)) {
+                let canonical=|v:&Value| {
+                    if let Some(items)=v.as_array() {
+                        let mut items=items.clone(); items.sort_by_key(|item|item.to_string()); json!(items)
+                    } else {v.clone()}
+                };
+                if canonical(x)!=canonical(y) {fields.insert(field.into(),json!({"before":x,"after":y}));}
+            }
+        }
+        if let (Some(x),Some(y))=(normalized_proof_sites(a),normalized_proof_sites(b))
+            && x!=y
+        {
+            fields.insert("proof_sites".into(),json!({"before":a["proof_sites"],"after":b["proof_sites"]}));
+        }
+        let name=b["function"].as_str().unwrap_or_default();
+        let empty=BTreeMap::new();
+        let x=old_guards.get(name).unwrap_or(&empty);
+        let y=new_guards.get(name).unwrap_or(&empty);
+        if x!=y {fields.insert("checked_cfg_guards".into(),json!({"before":x,"after":y}));}
+        if !fields.is_empty() {function_changes.push(json!({"kind":"changed","id":id,"function":name,"location":b["location"],"fields":fields}));}
+    }
+    Ok(json!({
+        "schema":"hue.verification-diff.v1",
+        "baseline_status":old["status"],"current_status":current["status"],
+        "baseline_has_proof_sites":old_functions.values().all(|f|f.get("proof_sites").is_some()),
+        "baseline_has_effects":old_functions.values().all(|f|f.get("effects").is_some()),
+        "summary":{"site_changes":site_changes.len(),"function_changes":function_changes.len()},
+        "site_changes":site_changes,"function_changes":function_changes,
+        "checked_cfg_guards":{"before":old["summary"]["terminating_checks"],"after":current["summary"]["terminating_checks"]},
+        "note":"This is a review delta, not a proof of program equivalence. Checked CFG guards are not final machine-code checks."
+    }))
+}
+
+pub(super) fn report_diff(audit:&mut Value,path:&Path)->Option<Diagnostic> {
+    match compare(audit,path) {
+        Ok(comparison)=>{
+            audit["diff"]=comparison.diff;
+            None
+        }
+        Err(reason)=>{
+            audit["status"]=json!("REJECTED");
+            audit["diff"]=json!({"error":reason});
+            Some(Diagnostic::error("HUE-V017",format!("cannot compare audit baseline '{}': {reason}",path.display()),hue::diag::Span::default()))
+        },
+    }
 }
 
 pub(super) fn enforce(
@@ -189,7 +297,9 @@ pub(super) fn enforce(
 ) -> Option<Diagnostic> {
     audit["policy"]["baseline_file"] = json!(path);
     let (code, message) = match compare(audit, path) {
-        Ok(changes) => {
+        Ok(comparison) => {
+            audit["diff"]=comparison.diff;
+            let changes=comparison.policy_changes;
             let first = changes
                 .first()
                 .map(|entry| format!("{} {}", entry["kind"], entry["id"]));

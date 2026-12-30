@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -280,6 +280,10 @@ pub(crate) fn expand_compiled(
         },
         definition_prefix,
         max_bytes: MAX_OUTPUT_BYTES,
+        locals: Vec::new(),
+        used_names: { let mut names = BTreeSet::new(); collect_emitted_names(&emitted, &mut names); names },
+        nonce: (invocation.file, invocation.start),
+        fresh_index: 0,
     };
     output.sequence(&emitted).map_err(|issue| {
         let mut error = invocation_error("HUE-X004", issue.message, invocation, declaration);
@@ -304,6 +308,10 @@ fn render_arguments(trees: &[Tree]) -> Expansion {
         },
         definition_prefix: &[],
         max_bytes: usize::MAX,
+        locals: Vec::new(),
+        used_names: BTreeSet::new(),
+        nonce: (0, 0),
+        fresh_index: 0,
     };
     for tree in trees {
         output
@@ -576,8 +584,7 @@ fn validate_template_token(tree: &Tree) -> Result<(), Box<Diagnostic>> {
     if matches!(
         kind(tree),
         Some(
-            K::Let
-                | K::Match
+            K::Match
                 | K::For
                 | K::Fn
                 | K::Use
@@ -763,6 +770,12 @@ fn fragment_limit(trees: &[Tree], start: usize, capture: CaptureKind) -> usize {
         match kind(tree) {
             Some(K::Lt) if matches!(capture, CaptureKind::Type) => angle_depth += 1,
             Some(K::Gt) if angle_depth != 0 => angle_depth -= 1,
+            Some(K::FatArrow) if matches!(capture, CaptureKind::Expression) && offset > 0
+                && matches!(&trees[start + offset - 1], Tree::Group { delimiter: Delimiter::Parenthesis, .. }) => {
+                // A parenthesized parameter list may begin an arrow closure.
+                // Preserve the shorter prefix as a possible match, and let
+                // the expression parser validate the complete callback.
+            }
             Some(K::Comma | K::Semi | K::FatArrow) if angle_depth == 0 => return start + offset,
             _ => {}
         }
@@ -919,22 +932,52 @@ impl<'a> Emitter<'a> {
     }
 }
 
+fn collect_emitted_names(items: &[Emitted<'_>], names: &mut BTreeSet<String>) {
+    fn tree_names(tree: &Tree, names: &mut BTreeSet<String>) {
+        if let Some(name) = ident(tree) { names.insert(name.to_owned()); }
+        if let Tree::Group { children, .. } = tree {
+            for child in children { tree_names(child, names); }
+        }
+    }
+    for item in items {
+        match item {
+            Emitted::Definition(tree) | Emitted::Captured(tree) => tree_names(tree, names),
+            Emitted::Group(_, items, _) => collect_emitted_names(items, names),
+        }
+    }
+}
+
 struct Output<'a> {
     result: Expansion,
     definition_prefix: &'a [String],
     max_bytes: usize,
+    locals: Vec<BTreeMap<String, String>>,
+    used_names: BTreeSet<String>,
+    nonce: (usize, usize),
+    fresh_index: usize,
 }
 
 impl Output<'_> {
+    fn fresh_local(&mut self) -> String {
+        loop {
+            let name = format!("__hue_macro_local_{}_{}_{}", self.nonce.0, self.nonce.1, self.fresh_index);
+            self.fresh_index += 1;
+            if self.used_names.insert(name.clone()) { return name; }
+        }
+    }
+
     fn sequence(&mut self, emitted: &[Emitted<'_>]) -> Result<(), EmitIssue> {
         let mut index = 0;
+        let mut pending: Option<(String, String, Span)> = None;
         while let Some(item) = emitted.get(index) {
             match item {
                 Emitted::Captured(tree) => self.captured(tree)?,
                 Emitted::Group(delimiter, items, origin) => {
                     let (open, close) = delimiter_tokens(*delimiter);
                     self.token(open, opening(*origin), true)?;
+                    if *delimiter == Delimiter::Brace { self.locals.push(BTreeMap::new()); }
                     self.sequence(items)?;
+                    if *delimiter == Delimiter::Brace { self.locals.pop(); }
                     self.token(close, closing(*origin), true)?;
                 }
                 Emitted::Definition(tree) => {
@@ -946,6 +989,47 @@ impl Output<'_> {
                     else {
                         unreachable!("literal templates store groups separately")
                     };
+                    if *current == K::Let {
+                        if self.locals.is_empty() || pending.is_some() {
+                            return Err(EmitIssue { message: "Definition-written let needs its own braced lexical block and initializer", span: Some(*span) });
+                        }
+                        self.token(text, *span, true)?;
+                        let mut binder = index + 1;
+                        if let Some(Emitted::Definition(Tree::Token { kind: K::Mut, text, span })) = emitted.get(binder) {
+                            self.token(text, *span, true)?;
+                            binder += 1;
+                        }
+                        let Some(Emitted::Definition(Tree::Token { kind: K::Ident, text: name, span: name_span })) = emitted.get(binder) else {
+                            return Err(EmitIssue { message: "Generated let requires one definition-written local identifier", span: Some(*span) });
+                        };
+                        // A typed local is hygienically bound just like an
+                        // inferred one. Require a definition-written initializer
+                        // before the terminating semicolon; type groups and
+                        // captured type syntax are processed normally.
+                        let initializer=match emitted.get(binder+1) {
+                            Some(Emitted::Definition(tree)) if kind(tree)==Some(K::Eq)=>true,
+                            Some(Emitted::Definition(tree)) if kind(tree)==Some(K::Colon)=>emitted.iter().skip(binder+2)
+                                .take_while(|item| !matches!(item,Emitted::Definition(tree) if kind(tree)==Some(K::Semi)))
+                                .any(|item|matches!(item,Emitted::Definition(tree) if kind(tree)==Some(K::Eq))),
+                            _=>false,
+                        };
+                        if matches!(name.as_str(), "self" | "super" | "pkg" | "std" | "dep" | "Self") || !initializer {
+                            return Err(EmitIssue { message: "Generated let needs a simple local name and initializer", span: Some(*name_span) });
+                        }
+                        let fresh = self.fresh_local();
+                        self.token(&fresh, *name_span, true)?;
+                        pending = Some((name.clone(), fresh, *name_span));
+                        index = binder + 1;
+                        continue;
+                    }
+                    if *current == K::Semi {
+                        self.token(text, *span, true)?;
+                        if let Some((name, fresh, _)) = pending.take() {
+                            self.locals.last_mut().expect("generated let has a lexical scope").insert(name, fresh);
+                        }
+                        index += 1;
+                        continue;
+                    }
                     let previous = index
                         .checked_sub(1)
                         .and_then(|i| emitted.get(i))
@@ -954,12 +1038,21 @@ impl Output<'_> {
                     let next = emitted.get(index + 1).and_then(emitted_kind);
                     let leads_path = next == Some(K::PathSep);
                     let field_label = next == Some(K::Colon);
+                    if *current == K::Ident && !follows_path && !field_label && !leads_path
+                        && let Some(local) = self.locals.iter().rev().find_map(|scope| scope.get(text)).cloned()
+                    {
+                        self.token(&local, *span, true)?;
+                        index += 1;
+                        continue;
+                    }
                     if *current == K::Ident && !follows_path && !field_label {
                         match text.as_str() {
                             "pkg" if leads_path => {
                                 self.prefix(1.min(self.definition_prefix.len()), *span, false)?
                             }
                             "std" if leads_path => self.token(text, *span, true)?,
+                            // Language builtins are not module-local names.
+                            "bool" | "char" | "string" | "str" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "f16" | "f32" | "f64" | "f128" | "bf16" | "f8e5m2" | "f8e4m3fn" | "unorm8" | "unorm16" | "snorm8" | "snorm16" | "Option" | "Result" | "data_stack" | "try_alloc" | "try_copy_slice" | "try_filled_array" | "take_owned" | "replace_owned" => self.token(text,*span,true)?,
                             "self" if leads_path => {
                                 self.prefix(self.definition_prefix.len(), *span, false)?
                             }
@@ -1004,6 +1097,7 @@ impl Output<'_> {
             }
             index += 1;
         }
+        if let Some((_,_,span)) = pending { return Err(EmitIssue { message: "Generated let requires a definition-written terminating semicolon", span: Some(span) }); }
         Ok(())
     }
 
@@ -1152,7 +1246,7 @@ mod tests {
     fn expression_captures_remain_grouped_and_use_caller_origins() {
         let expanded = expand(
             "macro product { ($a: expr) => { $a * 2 } }",
-            "#product(1 + 2)",
+            "#product[1 + 2]",
         )
         .unwrap();
         assert_eq!(expanded.text, "( 1 + 2 ) * 2");
@@ -1185,29 +1279,29 @@ mod tests {
     #[test]
     fn selects_different_shapes_and_matches_nested_token_trees() {
         let source = "macro form { ([$x: type]) => { 1 } (($a: expr, $b: expr)) => { $a + $b } }";
-        assert_eq!(expand(source, "#form([Option<i32>])").unwrap().text, "1");
+        assert_eq!(expand(source, "#form[[Option<i32>]]").unwrap().text, "1");
         assert_eq!(
-            expand(source, "#form((2, 5))").unwrap().text,
+            expand(source, "#form[(2, 5)]").unwrap().text,
             "( 2 ) + ( 5 )"
         );
-        assert_eq!(expand(source, "#form([3])").err().unwrap().code, "HUE-X002");
+        assert_eq!(expand(source, "#form[[3]]").err().unwrap().code, "HUE-X002");
     }
 
     #[test]
     fn repeats_typed_captures_and_rejects_mismatched_lengths() {
         let source = "macro list { ($($x: expr),*) => { [$($x),*] } }";
-        assert_eq!(expand(source, "#list()").unwrap().text, "[ ]");
+        assert_eq!(expand(source, "#list[]").unwrap().text, "[ ]");
         assert_eq!(
-            expand(source, "#list(1, 2 + 3, 4)").unwrap().text,
+            expand(source, "#list[1, 2 + 3, 4]").unwrap().text,
             "[ ( 1 ) , ( 2 + 3 ) , ( 4 ) ]"
         );
         let zip = "macro zip { ([$($x: ident),*], [$($y: ident),*]) => { [$($x + $y),*] } }";
         assert_eq!(
-            expand(zip, "#zip([a,b], [c,d])").unwrap().text,
+            expand(zip, "#zip[[a,b], [c,d]]").unwrap().text,
             "[ a + c , b + d ]"
         );
         assert_eq!(
-            expand(zip, "#zip([a,b], [c])").err().unwrap().code,
+            expand(zip, "#zip[[a,b], [c]]").err().unwrap().code,
             "HUE-X004"
         );
     }
@@ -1219,7 +1313,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         let source = "macro list { ($($x: expr),*) => { [$($x),*] } }";
-        let output = expand(source, &format!("#list({values})")).unwrap();
+        let output = expand(source, &format!("#list[{values}]")).unwrap();
         let (expression, errors) = syntax::parse_expression(2, &output.text);
         assert!(errors.is_empty(), "{errors:?}");
         let ExprKind::Array(values) = expression.unwrap().kind else {
@@ -1229,7 +1323,7 @@ mod tests {
 
         let source = "macro pair { ($left: type, $right: type) => { 1 } }";
         assert_eq!(
-            expand(source, "#pair(Pair<i32, bool>, [i32; 3])")
+            expand(source, "#pair[Pair<i32, bool>, [i32; 3]]")
                 .unwrap()
                 .text,
             "1"
@@ -1239,11 +1333,11 @@ mod tests {
     #[test]
     fn reports_ambiguity_for_multiple_arms_and_for_a_single_pattern() {
         let ambiguous = "macro value { ($a: expr) => { 1 } ($a: tt) => { 2 } }";
-        let error = expand(ambiguous, "#value(name)").err().unwrap();
+        let error = expand(ambiguous, "#value[name]").err().unwrap();
         assert_eq!(error.code, "HUE-X003");
         assert_eq!(error.related.len(), 3);
         let split = "macro value { ($a: expr $b: expr) => { 1 } }";
-        let error = expand(split, "#value(8 - 2 - 1)").err().unwrap();
+        let error = expand(split, "#value[8 - 2 - 1]").err().unwrap();
         assert_eq!(error.code, "HUE-X003");
         assert!(
             error
@@ -1259,12 +1353,12 @@ mod tests {
     fn definition_writes_absolute_paths_and_cannot_capture_caller_names() {
         let source =
             "macro call { ($x: expr) => { helper($x) + self::other($x) + super::parent($x) } }";
-        let expanded = expand(source, "#call(helper)").unwrap();
+        let expanded = expand(source, "#call[helper]").unwrap();
         assert_eq!(
             expanded.text,
             "pkg :: defs :: helper ( ( helper ) ) + pkg :: defs :: other ( ( helper ) ) + pkg :: parent ( ( helper ) )"
         );
-        let (declaration, span) = declaration("macro bad { ($x: expr) => { { let x = $x; x } } }");
+        let (declaration, span) = declaration("macro bad { ($x: expr) => { for x in $x {} } }");
         assert_eq!(
             compile(&declaration, span).err().unwrap()[0].code,
             "HUE-X001"
@@ -1276,7 +1370,7 @@ mod tests {
         let (declaration, definition) = declaration(
             "macro call { ($x: expr) => { pkg::first() + self::second() + super::third() + $x } }",
         );
-        let (args, invocation) = args("#call(pkg::caller())");
+        let (args, invocation) = args("#call[pkg::caller()]");
         let compiled = compile(&declaration, definition).unwrap();
         let expanded = expand_compiled(
             &compiled,

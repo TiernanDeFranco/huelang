@@ -17,6 +17,9 @@ use super::{
     generated_source_bytes,
 };
 
+mod declaration_blocks;
+pub(in crate::resolve) use declaration_blocks::expand_declaration_macros;
+use declaration_blocks::allowed_block_declaration;
 mod inline_string;
 mod static_map;
 pub(in crate::resolve) use inline_string::specialize_inline_strings;
@@ -44,11 +47,11 @@ pub(in crate::resolve) fn register_strict_simd(
         }
         (_, Some(_), true) => loader.diagnostics.push(error(
             attr.span,
-            "#simd[4] requires a hosted x64 Windows or Linux build",
+            "#[simd(4)] requires a hosted x64 Windows or Linux build",
         )),
         _ => loader.diagnostics.push(error(
             attr.span,
-            "#simd[4] requires a plain f32 add kernel: the fixed-array for loop or a slice-ref while loop starting at zero, guarded by i < out.len(), with out[i] = a[i] + b[i] or out[i] = out[i] + src[i], then i += 1",
+            "#[simd(4)] requires a plain f32 add kernel: the fixed-array for loop or a slice-ref while loop starting at zero, guarded by i < out.len(), with out[i] = a[i] + b[i] or out[i] = out[i] + src[i], then i += 1",
         )),
     }
 }
@@ -226,7 +229,8 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
     let mut types = None;
     let mut bytes = generated_source_bytes(&loader.project.expansions, loader.sources);
     let mut count = loader.project.expansions.len();
-    for (module, record, attr) in std::mem::take(&mut loader.attributes) {
+    let mut default_records = std::collections::BTreeSet::new();
+    for (module, record, function, mut attr) in std::mem::take(&mut loader.attributes) {
         if attr.path.as_slice() == ["inline_string"] {
             count += 1;
             if count > MAX_INVOCATIONS {
@@ -311,6 +315,40 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
             }
             continue;
         }
+        // User-defined derives are ordinary typed record attributes. The
+        // convention `derive_Name` avoids requiring the compiler to know a
+        // serialization scheme or Perro type. Keep the registered standard
+        // Serialize trait on its existing checked generator.
+        let mut custom_derive = false;
+        if attr.path.as_slice() == ["derive"] {
+            if let Some(mut path) = derive_path(loader, &attr) {
+                let canonical = ["std", "serialize", "Serialize"].map(str::to_owned);
+                let builtin = matches!((loader.project.lookup(module, &canonical),loader.project.lookup(module, &path)),
+                    (Ok((Target::Trait(a),_)),Ok((Target::Trait(b),_))) if a==b);
+                if !builtin {
+                    // Imports may rename a type. Resolve the canonical declaration
+                    // before selecting its derive macro, not the alias spelling.
+                    let identity = match loader.project.lookup(module,&path) {
+                        Ok((Target::Trait(id),_)) => { let t=&loader.project.traits[id]; Some((t.module,t.declaration.name.clone())) },
+                        Ok((Target::Record(id),_)) => { let r=&loader.project.records[id]; Some((r.module,r.declaration.name.clone())) },
+                        _ => None,
+                    };
+                    if let Some((owner,name))=identity {
+                        if let Some(mut canonical)=module_anchor(&loader.project,module,owner) {
+                            canonical.push(format!("derive_{name}")); path=canonical;
+                        } else { path.clear(); }
+                    } else {
+                        let last = path.last_mut().expect("nonempty derive path");
+                        *last = format!("derive_{last}");
+                    }
+                    if matches!(loader.project.lookup(module,&path),Ok((Target::Macro(_),_))) {
+                        attr.path = path;
+                        attr.arguments = Some(Vec::new());
+                        custom_derive = true;
+                    }
+                }
+            }
+        }
         if attr.path.as_slice() == ["derive"] {
             count += 1;
             if count > MAX_INVOCATIONS {
@@ -347,18 +385,54 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
             continue;
         }
         let Ok((Target::Macro(id), _)) = loader.project.lookup(module, &attr.path) else {
-            loader.attributes.push((module, record, attr));
+            loader.attributes.push((module, record, function, attr));
+            continue;
+        };
+        let role = if record.is_some() { StandardItem::SyntaxStruct } else { StandardItem::SyntaxFunction };
+        let Some(id) = loader.project.macro_for_role(id, role) else {
+            loader.diagnostics.push(error(attr.span, "macro has no corresponding attribute role"));
             continue;
         };
         let entry = &loader.project.macros[id];
         let MacroKind::Procedural(procedure) = &entry.kind else {
-            loader.attributes.push((module, record, attr));
+            loader.attributes.push((module, record, function, attr));
             continue;
         };
-        if !supported_signature(&loader.project, entry.module, procedure) {
-            loader.attributes.push((module, record, attr));
+        // Empty declaration-list quotation is a typed metadata macro: no generated
+        // runtime code, no name capture, but the resolved marker is available to tools.
+        if let Some(target) = marker_target(&loader.project, entry.module, procedure) {
+            if custom_derive { loader.diagnostics.push(error(attr.span,"a custom derive must generate an implementation, not only mark the declaration")); continue; }
+            count += 1;
+            if count > MAX_INVOCATIONS {
+                loader.diagnostics.push(Diagnostic::error("HUE-X006", "too many declaration markers", attr.span));
+                break;
+            }
+            if attr.arguments.as_ref().is_some_and(|args| !args.is_empty()) {
+                loader.diagnostics.push(error(attr.span, "this declaration marker takes no arguments"));
+                continue;
+            }
+            let target_span = match target {
+                StandardItem::SyntaxStruct => record.map(|id| loader.project.records[id].span),
+                StandardItem::SyntaxFunction => function.map(|id| loader.project.functions[id].span),
+                _ => None,
+            };
+            let Some(target_span) = target_span else {
+                loader.diagnostics.push(error(attr.span, "declaration marker is attached to the wrong declaration kind"));
+                continue;
+            };
+            let name = format!("{}::{}", loader.project.qualified_module(entry.module), procedure.name);
+            let markers = loader.project.declaration_markers.entry(target_span).or_default();
+            if markers.iter().any(|marker| marker.name == name) {
+                loader.diagnostics.push(error(attr.span, "duplicate declaration marker"));
+                continue;
+            }
+            markers.push(super::super::DeclarationMarker { name, definition: entry.span, invocation: attr.span });
             continue;
         }
+        let Some(named) = supported_signature(&loader.project, entry.module, procedure) else {
+            loader.attributes.push((module, record, function, attr));
+            continue;
+        };
         count += 1;
         if count > MAX_INVOCATIONS {
             loader.diagnostics.push(Diagnostic::error(
@@ -370,7 +444,14 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
         }
         let definition = entry.span;
         let local_quote = entry.module == module;
-        let name = attr.path.join("::");
+        // Resolve an explicit definition-module anchor in the caller's graph.
+        // No dependency is invented and ordinary visibility rules still apply.
+        let definition_path=module_anchor(&loader.project,module,entry.module).map(|path|path.join("::"));
+        if custom_derive && (named || record.is_none()) {
+            loader.diagnostics.push(error(attr.span,"custom derives require a concrete record and a StructSyntax -> DeclListSyntax macro"));
+            continue;
+        }
+        let name = if custom_derive { format!("derive {}",attr.path.join("::")) } else { attr.path.join("::") };
         let result = (|| {
             let id = record.ok_or_else(|| {
                 error(
@@ -378,20 +459,18 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
                     "this generator must be attached to a concrete record",
                 )
             })?;
-            let Some(
-                [
-                    TokenTree::Token {
-                        kind: TokenKind::Ident,
-                        text,
-                        span,
-                    },
-                ],
-            ) = attr.arguments.as_deref()
-            else {
-                return Err(error(
-                    attr.span,
-                    "use one identifier argument for the generated function name",
-                ));
+            let (text, span) = if named {
+                let Some([TokenTree::Token { kind: TokenKind::Ident, text, span }]) =
+                    attr.arguments.as_deref()
+                else {
+                    return Err(error(attr.span, "use one identifier argument for the generated function name"));
+                };
+                (text.as_str(), *span)
+            } else {
+                if attr.arguments.as_ref().is_some_and(|args| !args.is_empty()) {
+                    return Err(error(attr.span, "this declaration-list attribute takes no arguments"));
+                }
+                ("", attr.span)
             };
             let types = types.get_or_insert_with(|| {
                 let (types, errors) = RecordTypes::resolve(&loader.project);
@@ -407,26 +486,26 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
             let record_name = &loader.project.records[id].declaration.name;
             let mut cx = Eval {
                 ident: text,
-                ident_span: *span,
+                ident_span: span,
                 record_name,
                 shape: &shape,
                 sources: loader.sources,
                 local_quote,
-                steps: 256,
+                definition_path: definition_path.as_deref(),
+                steps: 4096,
             };
-            let mut locals = HashMap::from([
-                (procedure.params[0].name.as_str(), Value::Record),
-                (procedure.params[1].name.as_str(), Value::Ident),
-            ]);
-            let Value::Decl(output) = cx.block(&procedure.body, &mut locals, true)? else {
-                return Err(error(
-                    procedure.body.span,
-                    "this macro must return declaration syntax",
-                ));
+            let mut locals = HashMap::from([(procedure.params[0].name.as_str(), Value::Record)]);
+            if named {
+                locals.insert(procedure.params[1].name.as_str(), Value::Ident);
+            }
+            let (output, uses_defaults) = match cx.block(&procedure.body, &mut locals, true)? {
+                Value::Decl(output) => (output, false),
+                Value::DefaultDecl(output) if !named => (output, true),
+                _ => return Err(error(procedure.body.span, "this macro must return declaration syntax")),
             };
-            Ok((output, text.clone()))
+            Ok((output, text.to_owned(), uses_defaults, id))
         })();
-        let (output, expected) = match result {
+        let (output, expected, uses_defaults, record_id) = match result {
             Ok(result) => result,
             Err(diagnostic) => {
                 loader
@@ -435,6 +514,8 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
                 continue;
             }
         };
+        let canonical = format!("{}::{}", loader.project.qualified_module(entry.module), procedure.name);
+        let before = loader.diagnostics.len();
         install(
             loader,
             module,
@@ -443,14 +524,30 @@ pub(in crate::resolve) fn expand_record_attributes(loader: &mut Loader<'_>) {
             definition,
             name,
             &output,
-            GeneratedItem::Function(expected),
+            if named { GeneratedItem::Function(expected) } else if custom_derive { GeneratedItem::Derive } else { GeneratedItem::Declarations },
             &mut bytes,
         );
+        if uses_defaults && loader.diagnostics.len() == before {
+            default_records.insert(record_id);
+            let target_span = loader.project.records[record_id].span;
+            let markers = loader.project.declaration_markers.entry(target_span).or_default();
+            markers.push(super::super::DeclarationMarker { name: canonical, definition, invocation: attr.span });
+        }
+    }
+    for (id, record) in loader.project.records.iter().enumerate() {
+        if default_records.contains(&id) { continue; }
+        for field in record.declaration.fields.iter().filter(|field| field.default.is_some()) {
+            loader.diagnostics.push(error(field.default.as_ref().unwrap().span,
+                "#[default(...)] requires a verified default_constructor record attribute"));
+        }
     }
 }
 
 enum GeneratedItem {
     Function(String),
+    Declarations,
+    Derive,
+    ModuleDeclarations,
     Impl,
     Soa(String),
     StaticMap,
@@ -508,7 +605,8 @@ fn install(
     let (tokens, mut diagnostics) = syntax::lex(file, text);
     loader.project.lex_time += start.elapsed();
     let start = std::time::Instant::now();
-    let mut parsed = syntax::parse_declarations(&tokens, text, None);
+    let features = loader.project.external_target.as_ref().map(|target| &target.features);
+    let mut parsed = syntax::parse_declarations_with_target(&tokens, text, Some(loader.project.source_os), features, Some(loader.project.shader_backend.name()));
     diagnostics.extend(parsed.errors);
     loader.needs_staging |= parsed.has_staging;
     loader.project.parse_time += start.elapsed();
@@ -526,20 +624,42 @@ fn install(
         (GeneratedItem::Function(expected), [item]) => matches!(&item.kind,
                 ItemKind::Function(function) if function.name == expected
                     && function.foreign.is_none()),
+        // Declaration-list macros are additive. They cannot inject imports,
+        // project directives, foreign declarations or recursively staged items.
+        // Generated types, traits and implementations use the normal resolver,
+        // coherence checks and verifier just like authored declarations.
+        (GeneratedItem::ModuleDeclarations, items) => !items.is_empty() && items.len() <= 64
+            && items.iter().all(allowed_block_declaration),
+        (GeneratedItem::Derive, items) => !items.is_empty() && items.len() <= 32
+            && items.iter().any(|item| matches!(item.kind,ItemKind::Impl(_)))
+            && items.iter().all(|item| match &item.kind {
+                ItemKind::Function(function) => function.foreign.is_none(),
+                ItemKind::Struct(_) | ItemKind::Trait(_) | ItemKind::Impl(_) | ItemKind::InherentImpl(_) => true,
+                _ => false,
+            }),
+        (GeneratedItem::Declarations, items) => !items.is_empty() && items.len() <= 128
+            && items.iter().all(|item| match &item.kind {
+                ItemKind::Function(function) => function.foreign.is_none(),
+                ItemKind::Struct(_) | ItemKind::Trait(_) | ItemKind::Impl(_)
+                | ItemKind::InherentImpl(_) => true,
+                _ => false,
+            }),
         (GeneratedItem::Soa(expected), [storage, methods]) => {
             matches!(&storage.kind, ItemKind::Struct(record) if record.name == expected)
                 && matches!(&methods.kind, ItemKind::InherentImpl(_))
         }
-        (GeneratedItem::InlineString, [methods, copy, bytes, text]) => {
+        (GeneratedItem::InlineString, [methods, copy, copy_record, bytes, text]) => {
             matches!(methods.kind, ItemKind::InherentImpl(_))
                 && matches!(copy.kind, ItemKind::Function(_))
+                && matches!(copy_record.kind, ItemKind::Function(_))
                 && matches!(bytes.kind, ItemKind::Function(_))
                 && matches!(text.kind, ItemKind::Function(_))
         }
-        (GeneratedItem::InlineStringSpecialization, [record, methods, copy, bytes, text]) => {
+        (GeneratedItem::InlineStringSpecialization, [record, methods, copy, copy_record, bytes, text]) => {
             matches!(record.kind, ItemKind::Struct(_))
                 && matches!(methods.kind, ItemKind::InherentImpl(_))
                 && matches!(copy.kind, ItemKind::Function(_))
+                && matches!(copy_record.kind, ItemKind::Function(_))
                 && matches!(bytes.kind, ItemKind::Function(_))
                 && matches!(text.kind, ItemKind::Function(_))
         }
@@ -599,7 +719,7 @@ fn generate_soa(
         },
     ] = attr.arguments.as_deref().unwrap_or_default()
     else {
-        return Err(fail(attr.span, "use #soa[StorageName, capacity]"));
+        return Err(fail(attr.span, "use #[soa(StorageName, capacity)]"));
     };
     let Ok(capacity) = size.parse::<u32>() else {
         return Err(fail(*size_span, "#soa needs a positive decimal capacity"));
@@ -693,6 +813,34 @@ fn generate_soa(
     Ok((output, record.span, storage.clone()))
 }
 
+fn module_anchor(project:&Project,caller:usize,definition:usize)->Option<Vec<String>> {
+    let root=project.modules[definition].root;
+    let owner=project.modules[caller].root;
+    let mut candidates=Vec::new();
+    if root==owner { candidates.push(vec!["pkg".to_owned()]); }
+    else if project.is_std_module(definition) { candidates.push(vec!["std".to_owned()]); }
+    else {
+        for (name,package) in &project.extern_packages {
+            if *package==root { candidates.push(vec!["dep".to_owned(),name.clone()]); }
+        }
+    }
+    // Exact module identity and normal dependency visibility govern this path.
+    candidates.into_iter().find_map(|mut path| {
+        path.extend(project.module_path(definition));
+        if matches!(project.lookup(caller,&path),Ok((Target::Module(id),_)) if id==definition) {Some(path)}else{None}
+    })
+}
+
+fn derive_path(loader: &Loader<'_>, attr: &syntax::Attribute) -> Option<Vec<String>> {
+    let args=attr.arguments.as_deref()?;
+    let (first,last)=(args.first()?,args.last()?);
+    let (expressions,diagnostics)=syntax::parse_call_arguments_range(attr.span.file,
+        &loader.sources.files[attr.span.file].text,first.span().start,last.span().end);
+    if !diagnostics.is_empty(){return None;}
+    let expressions=expressions?;
+    match expressions.as_slice(){[Expr{kind:E::Path(path),..}] if !path.is_empty()=>Some(path.clone()),_=>None}
+}
+
 fn derive_serialize(
     loader: &Loader<'_>,
     attr: &syntax::Attribute,
@@ -770,16 +918,40 @@ fn derive_serialize(
     Ok((output, loader.project.traits[registered].span))
 }
 
-fn supported_signature(project: &Project, module: usize, proc: &ProceduralMacro) -> bool {
+fn marker_target(project: &Project, module: usize, proc: &ProceduralMacro) -> Option<StandardItem> {
+    let [input] = proc.params.as_slice() else { return None; };
+    if input.variadic { return None; }
+    let (TypeKind::Named(input), TypeKind::Named(ret)) = (&input.ty.kind, &proc.ret.kind) else { return None; };
+    if project.lookup_standard(module, ret) != Some(StandardItem::SyntaxDeclList) { return None; }
+    let target = project.lookup_standard(module, input)?;
+    if !matches!(target, StandardItem::SyntaxStruct | StandardItem::SyntaxFunction) { return None; }
+    // Deliberately recognize only an authored empty quote, not arbitrary ignored bodies.
+    let quote = match (proc.body.stmts.as_slice(), proc.body.tail.as_deref()) {
+        ([], Some(Expr { kind: E::Quote(quote), .. })) => quote,
+        ([stmt], None) => match &stmt.kind {
+            S::Return(Some(Expr { kind: E::Quote(quote), .. })) => quote,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (quote.tokens.is_empty() && quote.interpolations.is_empty()).then_some(target)
+}
+
+fn supported_signature(project: &Project, module: usize, proc: &ProceduralMacro) -> Option<bool> {
     let syntax_type = |ty: &syntax::Type| match &ty.kind {
         TypeKind::Named(path) => project.lookup_standard(module, path),
         _ => None,
     };
-    matches!(proc.params.as_slice(), [input, name]
-        if !input.variadic && !name.variadic && input.name != name.name
+    match proc.params.as_slice() {
+        [input, name] if !input.variadic && !name.variadic && input.name != name.name
             && syntax_type(&input.ty) == Some(StandardItem::SyntaxStruct)
             && syntax_type(&name.ty) == Some(StandardItem::SyntaxIdent)
-            && syntax_type(&proc.ret) == Some(StandardItem::SyntaxDecl))
+            && syntax_type(&proc.ret) == Some(StandardItem::SyntaxDecl) => Some(true),
+        [input] if !input.variadic
+            && syntax_type(&input.ty) == Some(StandardItem::SyntaxStruct)
+            && syntax_type(&proc.ret) == Some(StandardItem::SyntaxDeclList) => Some(false),
+        _ => None,
+    }
 }
 
 fn error(span: Span, message: impl Into<String>) -> Diagnostic {
@@ -852,11 +1024,17 @@ fn write_words(
 enum Value {
     Record,
     Ident,
+    RecordIdent,
+    DefinitionPath(String),
     FieldIdent(usize),
+    FieldType(usize),
+    FieldBinding(usize),
+    Fragment(Arc<Expansion>),
     WireName(usize),
     Bool(bool),
     Int(u128),
     Decl(Arc<Expansion>),
+    DefaultDecl(Arc<Expansion>),
 }
 
 struct Eval<'a> {
@@ -866,6 +1044,7 @@ struct Eval<'a> {
     shape: &'a RecordShape<'a>,
     sources: &'a Sources,
     local_quote: bool,
+    definition_path: Option<&'a str>,
     steps: usize,
 }
 
@@ -982,8 +1161,9 @@ impl Eval<'_> {
                 }
                 match (name.as_str(), args.as_slice()) {
                     ("field_count", []) => Ok(Value::Int(self.shape.fields.len() as u128)),
+                    ("name", []) => Ok(Value::RecordIdent),
                     (
-                        "field_is_i32" | "field_name" | "field_is_serialized" | "field_wire_name",
+                        "field_is_i32" | "field_name" | "field_is_serialized" | "field_wire_name" | "field_type" | "field_binding",
                         [index],
                     ) => {
                         let Value::Int(n) = self.eval(index, locals)? else {
@@ -998,6 +1178,8 @@ impl Eval<'_> {
                         let field = &self.shape.fields[i];
                         match name.as_str() {
                             "field_name" => Ok(Value::FieldIdent(i)),
+                            "field_type" => Ok(Value::FieldType(i)),
+                            "field_binding" => Ok(Value::FieldBinding(i)),
                             "field_is_serialized" => Ok(Value::Bool(!field.serialization.skipped)),
                             "field_wire_name" if field.serialization.skipped => {
                                 Err(error(index.span, "a skipped field has no wire name"))
@@ -1008,6 +1190,54 @@ impl Eval<'_> {
                     }
                     _ => Err(error(expr.span, "unsupported record reflection operation")),
                 }
+            }
+            E::Call(callee, args, AllocationEffect::Free) if matches!(&callee.kind, E::Path(path) if path.as_slice() == ["std", "syntax", "concat_declarations"]) =>
+            {
+                let [left, right] = args.as_slice() else {
+                    return Err(error(expr.span, "concat_declarations expects two declaration lists"));
+                };
+                let unpack = |value| match value {
+                    Value::Decl(output) => Some((output, false)),
+                    Value::DefaultDecl(output) => Some((output, true)),
+                    _ => None,
+                };
+                let (a, a_default) = unpack(self.eval(left, locals)?)
+                    .ok_or_else(|| error(left.span, "expected declaration syntax"))?;
+                let (b, b_default) = unpack(self.eval(right, locals)?)
+                    .ok_or_else(|| error(right.span, "expected declaration syntax"))?;
+                if a.text.len().checked_add(b.text.len()).and_then(|len| len.checked_add(1)).is_none_or(|len| len > 64 * 1024) {
+                    return Err(error(expr.span, "combined declaration output exceeds source budget"));
+                }
+                let mut output = (*a).clone();
+                if !output.text.ends_with('\n') { output.text.push('\n'); }
+                let shift = output.text.len();
+                output.text.push_str(&b.text);
+                output.origins.extend(b.origins.iter().cloned().map(|mut origin| {
+                    origin.start += shift;
+                    origin.end += shift;
+                    origin
+                }));
+                Ok(if a_default || b_default { Value::DefaultDecl(Arc::new(output)) } else { Value::Decl(Arc::new(output)) })
+            }
+            E::Call(callee, args, AllocationEffect::Free) if matches!(&callee.kind, E::Path(path) if path.as_slice() == ["std", "syntax", "c_repr_record"]) =>
+            {
+                let [record] = args.as_slice() else {
+                    return Err(error(expr.span, "c_repr_record expects one record"));
+                };
+                if !matches!(self.eval(record, locals)?, Value::Record) {
+                    return Err(error(expr.span, "c_repr_record expects the input record"));
+                }
+                self.c_repr_record(expr.span).map(|output| Value::Decl(Arc::new(output)))
+            }
+            E::Call(callee, args, AllocationEffect::Free) if matches!(&callee.kind, E::Path(path) if path.as_slice() == ["std", "syntax", "default_constructor"]) =>
+            {
+                let [record] = args.as_slice() else {
+                    return Err(error(expr.span, "default_constructor expects one record"));
+                };
+                if !matches!(self.eval(record, locals)?, Value::Record) {
+                    return Err(error(expr.span, "default_constructor expects the input record"));
+                }
+                self.default_constructor(expr.span).map(|output| Value::DefaultDecl(Arc::new(output)))
             }
             E::Call(callee, args, AllocationEffect::Free) if matches!(&callee.kind, E::Path(path) if path.as_slice() == ["std", "syntax", "i32_writer"]) =>
             {
@@ -1028,6 +1258,37 @@ impl Eval<'_> {
                 self.writer(expr.span)
                     .map(|output| Value::Decl(Arc::new(output)))
             }
+            E::Call(callee,args,AllocationEffect::Free) if matches!(&callee.kind,E::Path(path) if path.as_slice()==["std","syntax","definition_module"]) => {
+                if !args.is_empty(){return Err(error(expr.span,"definition_module takes no arguments"));}
+                self.definition_path.map(|path|Value::DefinitionPath(path.to_owned())).ok_or_else(||error(expr.span,"macro definition module is not visible through the caller's package graph"))
+            }
+            E::Call(callee,args,AllocationEffect::Free) if matches!(&callee.kind,E::Path(path) if path.as_slice()==["std","syntax","for_fields"]) => {
+                let [record,Expr{kind:E::Path(binder),..},Expr{kind:E::Quote(template),..}]=args.as_slice()
+                    else{return Err(error(expr.span,"for_fields expects a record, index binder and a quotation"));};
+                let [binder]=binder.as_slice() else{return Err(error(expr.span,"field index binder must be one identifier"));};
+                if !matches!(self.eval(record,locals)?,Value::Record){
+                    return Err(error(expr.span,"for_fields expects the input record"));
+                }
+                if self.shape.fields.len()>64{return Err(error(expr.span,"for_fields supports at most 64 fields"));}
+                let mut out=empty_expansion();
+                for i in 0..self.shape.fields.len(){
+                    self.step(expr.span)?;
+                    let mut current=locals.clone();
+                    current.insert(binder.as_str(),Value::Int(i as u128));
+                    let part=self.quote(template,&mut current)?;
+                    if out.text.len().checked_add(part.text.len()).and_then(|n|n.checked_add(1)).is_none_or(|n|n>64*1024){
+                        return Err(error(expr.span,"field fragment exceeds source budget"));
+                    }
+                    let shift=out.text.len();
+                    out.text.push_str(&part.text);out.text.push('\n');
+                    out.origins.extend(part.origins.into_iter().map(|mut o|{o.start+=shift;o.end+=shift;o}));
+                }
+                Ok(Value::Fragment(Arc::new(out)))
+            }
+            E::Call(callee,args,AllocationEffect::Free) if matches!(&callee.kind,E::Path(path) if path.as_slice()==["std","syntax","quote_in_target"]) => {
+                let [Expr{kind:E::Quote(quote),..}]=args.as_slice() else{return Err(error(expr.span,"quote_in_target expects one declaration quotation"));};
+                self.quote(quote,locals).map(|output|Value::Decl(Arc::new(output)))
+            }
             E::Quote(quote) if self.local_quote => self
                 .quote(quote, locals)
                 .map(|output| Value::Decl(Arc::new(output))),
@@ -1040,6 +1301,106 @@ impl Eval<'_> {
                 "expression is outside the bounded attribute evaluator",
             )),
         }
+    }
+
+    fn c_repr_record(&self, origin: Span) -> Result<Expansion, Diagnostic> {
+        // A scalar mirror is a distinct C-ABI value. Codecs do not transmute
+        // or assume the record's private layout. Invariants require a checked
+        // decoder, and are deliberately excluded in this first generator.
+        if self.shape.has_invariants {
+            return Err(error(self.shape.span, "c_repr_record requires a record without invariants; use a checked custom CRepr decoder"));
+        }
+        let mut output = empty_expansion();
+        let name = self.record_name;
+        let native = format!("Native_{name}");
+        let scalar = |field: &crate::reflection::FieldShape<'_>| match field.ty {
+            Type::Bool => Some("u8".to_owned()),
+            Type::Int(int) if matches!(int.bits, 8 | 16 | 32 | 64) => Some(field.ty.to_string()),
+            Type::CFloat(32) => Some("f32".to_owned()),
+            Type::CFloat(64) => Some("f64".to_owned()),
+            _ => None,
+        };
+        writeln!(output.text, "#[abi(C)] pub struct {native} {{").unwrap();
+        for field in &self.shape.fields {
+            let ty = scalar(field).ok_or_else(|| error(field.span,
+                "c_repr_record currently supports integer, float and bool fields only"))?;
+            let start = output.text.len();
+            writeln!(output.text, "    pub {}: {ty},", field.name).unwrap();
+            output.origins.push(Origin { start, end: output.text.len(), source: field.span, from_definition: false });
+        }
+        writeln!(output.text, "}}
+ pub fn c_encode_{name}(value: self::{name}) -> self::{native} {{").unwrap();
+        for (i, field) in self.shape.fields.iter().enumerate() {
+            if *field.ty == Type::Bool {
+                writeln!(output.text, "    let b{i}: u8 = if value.{} {{ 1 }} else {{ 0 }};", field.name).unwrap();
+            }
+        }
+        writeln!(output.text, "    self::{native} {{").unwrap();
+        for (i, field) in self.shape.fields.iter().enumerate() {
+            let value = if *field.ty == Type::Bool { format!("b{i}") } else { format!("value.{}", field.name) };
+            writeln!(output.text, "      {}: {value},", field.name).unwrap();
+        }
+        writeln!(output.text, "    }}
+ }}
+ pub fn c_decode_{name}(raw: self::{native}) -> Option<self::{name}> {{").unwrap();
+        for field in &self.shape.fields {
+            if *field.ty == Type::Bool {
+                writeln!(output.text, "    if raw.{} > 1 {{ return None; }}", field.name).unwrap();
+            }
+        }
+        writeln!(output.text, "    Option::Some(self::{name} {{").unwrap();
+        for field in &self.shape.fields {
+            let value = if *field.ty == Type::Bool { format!("raw.{} == 1", field.name) } else { format!("raw.{}", field.name) };
+            writeln!(output.text, "      {}: {value},", field.name).unwrap();
+        }
+        writeln!(output.text, "    }})
+ }}
+ pub fn c_inactive_{name}() -> self::{native} {{ self::{native} {{").unwrap();
+        for field in &self.shape.fields {
+            let zero = if matches!(field.ty, Type::CFloat(_)) { "0.0" } else { "0" };
+            writeln!(output.text, "      {}: {zero},", field.name).unwrap();
+        }
+        writeln!(output.text, "    }} }}
+ impl std::ffi::CRepr for self::{name} {{
+   type Repr = self::{native};
+   fn to_c(self) -> Repr {{ c_encode_{name}(self) }}
+   fn from_c(raw: Repr) -> Option<Self> {{ c_decode_{name}(raw) }}
+   fn inactive_c() -> Repr {{ c_inactive_{name}() }}
+ }}").unwrap();
+        output.origins.push(Origin { start: 0, end: output.text.len(), source: origin, from_definition: true });
+        Ok(output)
+    }
+
+    fn default_constructor(&self, origin: Span) -> Result<Expansion, Diagnostic> {
+        let mut output = empty_expansion();
+        writeln!(output.text, "pub fn default_{}() -> self::{} {{ self::{} {{", self.record_name, self.record_name, self.record_name).unwrap();
+        for field in &self.shape.fields {
+            let start = output.text.len();
+            write!(output.text, "    {}: ", field.name).unwrap();
+            output.origins.push(Origin { start, end: output.text.len(), source: field.span, from_definition: false });
+            if let Some(expr) = field.default {
+                let first = output.origins.len();
+                append_source(&mut output, self.sources, expr.span);
+                for token in &mut output.origins[first..] { token.from_definition = false; }
+            } else {
+                let zero = match field.ty {
+                    Type::Bool => "false",
+                    Type::CFloat(_) => "0.0",
+                    Type::Int(_) => "0",
+                    Type::Option(_) => "None",
+                    Type::Unit => "()",
+                    _ => return Err(error(field.span, "field needs an explicit #[default(...)] expression")),
+                };
+                let start = output.text.len();
+                output.text.push_str(zero);
+                output.origins.push(Origin { start, end: output.text.len(), source: field.span, from_definition: false });
+            }
+            output.text.push_str(",\n");
+        }
+        let start = output.text.len();
+        output.text.push_str("} }\n");
+        output.origins.push(Origin { start, end: output.text.len(), source: origin, from_definition: true });
+        Ok(output)
     }
 
     fn writer(&self, origin: Span) -> Result<Expansion, Diagnostic> {
@@ -1079,10 +1440,37 @@ impl Eval<'_> {
                             output.text.push_str(self.ident);
                             (self.ident_span, false)
                         }
+                        Value::RecordIdent => {
+                            output.text.push_str(self.record_name);
+                            (self.shape.span, false)
+                        }
+                        Value::DefinitionPath(path) => { output.text.push_str(&path); (interpolation.span,true) }
                         Value::FieldIdent(i) => {
                             let field = &self.shape.fields[i];
                             output.text.push_str(field.name);
                             (field.span, false)
+                        }
+                        Value::FieldType(i) => {
+                            let field=&self.shape.fields[i];
+                            let before=output.origins.len();
+                            append_source(&mut output,self.sources,field.type_span);
+                            for origin in &mut output.origins[before..]{origin.from_definition=false;}
+                            from.start=interpolation.span.end;
+                            continue;
+                        }
+                        Value::FieldBinding(i)=>{
+                            write!(output.text,"__hue_field_{i}").unwrap();
+                            (interpolation.span,true)
+                        }
+                        Value::Fragment(fragment)=>{
+                            if output.text.len().checked_add(fragment.text.len()).is_none_or(|n|n>64*1024){
+                                return Err(error(interpolation.span,"interpolated field fragment exceeds source budget"));
+                            }
+                            let shift=output.text.len();
+                            output.text.push_str(&fragment.text);
+                            output.origins.extend(fragment.origins.iter().cloned().map(|mut o|{o.start+=shift;o.end+=shift;o}));
+                            from.start=interpolation.span.end;
+                            continue;
                         }
                         Value::WireName(i) => {
                             let field = &self.shape.fields[i];

@@ -1,4 +1,4 @@
-#allocator[std::alloc::Heap]
+#[allocator(std::alloc::Heap)]
 
 pub @fn allocate() -> Option<@i32> {
     pkg::main::allocate@(9)

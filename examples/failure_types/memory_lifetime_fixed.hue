@@ -10,12 +10,12 @@ use std::alloc::Refuse;
     let cached_view = first_four;
 
     {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         if readings.try_push@(50) { return 2; };
         // why: refusal leaves the original backing alive and the prefix intact.
         // The saved reference is still valid on this path.
-        #assert[cached_view[0] == 10];
-        #assert[cached_view[3] == 40];
+        #[assert(cached_view[0] == 10)];
+        #[assert(cached_view[3] == 40)];
         if cached_view[0] != 10 || cached_view[3] != 40 { return 3; };
     }
 
@@ -24,8 +24,8 @@ use std::alloc::Refuse;
     let previous_head = cached_view[0];
     if !readings.try_push@(50) { return 4; };
     let current = readings[0..5];
-    #assert[current[0] == 10];
-    #assert[current[4] == 50];
+    #[assert(current[0] == 10)];
+    #[assert(current[4] == 50)];
     if previous_head != 10 || current[0] != 10 || current[3] != 40 || current[4] != 50 {
         return 5;
     };

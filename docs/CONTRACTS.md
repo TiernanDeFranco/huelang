@@ -13,7 +13,40 @@ fn pick(scores: &[i32], index: usize) -> i32
 }
 ```
 
-Hue has three contract clauses. Each element of `req`, `ens` or `inv` is a separate Boolean clause with its own source span. `req` reads call inputs. `ens` is checked on each normal return and can use `result`. `while`, `loop` and `for` support `inv` before the body. The checker proves the invariant on entry and at every reached back edge, including `continue` paths. An error returned as a value still reaches `ens`. Use a test on the result case and `implies` to state a case-specific fact. Runtime `for i in start..end` evaluates the `usize` endpoints once and iterates a half-open range. Its header binder is visible in `inv`, including at the final header. Safe queries over large, symbolic loops can exhaust the proof budget.
+Hue has three Boolean proof clauses: `req`, `ens` and `inv`. They are distinct from the optional effect contract, which describes resource and memory authority, and the optional structural `cost` clause.
+
+### Canonical signature conventions
+
+| Form | Meaning | Where it belongs |
+| --- | --- | --- |
+| `fn` / `@fn` | Allocation-free / may allocate (explicit at call with `@`). | Function declaration and corresponding invocation. |
+| `req: [predicate]` | Caller must establish the input fact before invoking. | Function signature. |
+| `ens: [predicate]` | Callee proves the observable fact on every normal return. | Function signature. |
+| `effects: [effect]` | Permitted or declared external access, release, or native handle protocol; allocation permission comes from the function marker. These are not arbitrary Boolean expressions. | Reviewed trusted FFI and checked ordinary native-handle wrappers. |
+| `cost: [Iterations <= n]` | A supported structural iteration bound, not a duration promise. | Function signature when requested. |
+| `inv: [predicate]` | Fact true at each reached loop header/back edge. | Loop header. |
+| `#[invariant(predicate)]` | Fact maintained by a record whenever it is exposed. | Record declaration. |
+
+Ordinary Hue code does not need to list `Read` or `Write` for every operation. The compiler infers and audits the actual read/write/resource footprints and checks memory authority independently. Explicit effects are especially useful at a native boundary, where the implementation is outside the proof model, or in a checked native-handle adapter, where the body must remain within declared permissions. The current ordinary explicit effect syntax is deliberately limited to such adapters, rather than a requirement on every function.
+
+For example, this is a real standard library native file adapter signature:
+
+```hue
+pub @fn read_into(file: ^mut (), out: &mut [u8]) -> Transfer
+    ens: [result.bytes <= out.len()]
+    effects: [BorrowHandle(file, hue_fs_close), Write(out)]
+{
+    let mut status:i32=0;
+    let bytes=hue_fs_read@(file,out,&mut status);
+    Transfer{bytes:bytes,status:status}
+}
+```
+
+Here `file` names the opaque handle parameter and `hue_fs_close` names the actual trusted C closing function identifying its protocol. It is not a type or a separate object. `BorrowHandle` is not a language-wide Rust-style borrowing rule: it requires the supplied handle to be live and non-null, permits native use, and preserves the caller's ownership and closing obligation. The body cannot release or escape a borrowed handle. `Write(out)` is a permission, not a promise that every byte changes. A postcondition about a returned byte count is still separate. `@fn` also supplies the allocation permission to the effect frame; an explicit `Alloc` is redundant and accepted only for compatibility with existing `@fn` declarations. A plain `fn` cannot declare `Alloc`. Inline trusted C has no function marker of its own, so its own `Alloc` entry remains explicit and requires an enclosing `@fn`. Allocation permission does not promise successful allocation.
+
+At a trusted C declaration, these effects describe the reviewed external implementation and remain visible as conditional evidence in the audit. At an ordinary Hue adapter, the compiler verifies the body's effects instead of trusting the declaration. A checked clause is erased rather than translated into a runtime assertion or ownership token. Use `#check` for a requested runtime guard; use `#trust` only for an explicit audited premise. See [inferred memory effects](WRITE_FRAMES.md), [native handles](FFI.md#callbacks-and-c-owned-handles) and [structural resource bounds](RESOURCE_BOUNDS.md).
+
+Each element of `req`, `ens` or `inv` is a separate Boolean clause with its own source span. `req` reads call inputs. `ens` is checked on each normal return and can use `result`. `while`, `loop` and `for` support `inv` before the body. The checker proves the invariant on entry and at every reached back edge, including `continue` paths. An error returned as a value still reaches `ens`. Use a test on the result case and `implies` to state a case-specific fact. Runtime `for i in start..end` evaluates the `usize` endpoints once and iterates a half-open range. Its header binder is visible in `inv`, including at the final header. Safe queries over large, symbolic loops can exhaust the proof budget.
 
 Clauses are processed in declaration order. Boolean and interval analysis can prove a later requirement from earlier ones. The `ValidCount(n)` predicate below also establishes `Positive(n)`. A caller must establish a clause before the verifier can reuse it. A failed clause supplies no new fact.
 
@@ -34,7 +67,7 @@ fn bump(a: i32) -> i32
 fn checked(i: i32) -> i32 {
     if i >= 10 { return 0; }
     let x = bump(i);
-    #assert[x == i + 1];
+    #[assert(x == i + 1)];
     x
 }
 ```
@@ -89,6 +122,31 @@ The [runnable example](../tests/pass/remaining_length.hue) also uses an early re
 
 The checker tracks a bounded set of expressions. In a read-only `&&` guard, a call on the right can use the left guard and supply its checked result to the true branch. For a pure checked Hue helper, `result <= a + b` allows a caller to use a proven upper bound on the sum. It supplies no matching lower bound. See the [paired examples](REMAINING_SPACE_PROOFS.md#helper-calls).
 
+### Reusing proven slice extents
+
+Once the half-open endpoints are proved against the parent view, the
+resulting subview length is also proved no greater than that parent's
+length. This fact is scoped to the original value identities:
+
+```hue
+fn measure(data:&[u8],start:usize,end:usize)->usize
+    req:[start<=end,end<=data.len()]
+    ens:[result<=data.len()]
+{
+    let part=data[start..end];
+    #[assert(part.len()<=data.len())];
+    part.len()
+}
+```
+
+Nested views can reuse the parent bound. A view's length says nothing
+about an unrelated allocation, and a view may equal its parent length,
+so a strict inequality is not inferred. Bind a transferred subview
+length before a provider call if a later proof depends on it; the earlier
+value must remain available to the verifier. `#assert` is erased from
+native code. The buffered standard-stream adapters use this to remove
+an otherwise redundant transfer-count runtime guard.
+
 ## Related proof facilities
 
 On a struct, [`#invariant`](RECORD_INVARIANTS.md) states a property of
@@ -97,7 +155,7 @@ checked expansion of concrete integer predicates. No loop is implied.
 
 The `requires`, `ensures` and `invariant` forms are aliases, including their directive spellings. `result`, `old`, `implies`, quantified `for`, memory predicates, and ghost `#let` supply expressions or names for proofs. Named `contract` and `spec fn` declarations supply reusable proofs and observations. `#assert` requests a local proof.
 
-`cost` checks a compiler resource bound using loop structure. Staging directives evaluate compile-time code. `effects` and a `#trust[...]` directive describe trusted foreign behavior. Async task invariants use `inv` and the `inv cancel` checkpoint. [Resource bounds](RESOURCE_BOUNDS.md) · [Foreign boundaries](FFI.md) · [Async checkpoints](ASYNC.md) · [Access audit](PERMISSIONS.md)
+`cost` checks a compiler resource bound using loop structure. Staging directives evaluate compile-time code. `effects` and a `#[trust(...)]` directive describe trusted foreign behavior. Async task invariants use `inv` and the `inv cancel` checkpoint. [Resource bounds](RESOURCE_BOUNDS.md) · [Foreign boundaries](FFI.md) · [Async checkpoints](ASYNC.md) · [Access audit](PERMISSIONS.md)
 
 ## Reusable predicates
 
@@ -117,7 +175,7 @@ contract ValidCount(n: i32) {
 }
 
 fn accept(n: i32) req: [ValidCount(n)] {
-    #assert[n <= 99];
+    #[assert(n <= 99)];
 }
 ```
 
@@ -134,7 +192,7 @@ contract AllPositive(items: &[i32; 3]) {
 
 fn check_sample() {
     let items = [1, 2, 3];
-    #assert[AllPositive(&items)];
+    #[assert(AllPositive(&items))];
 }
 ```
 
@@ -151,19 +209,19 @@ contract CountCap(n: i32)
     req: [ValidCount(n)]
     ens: [n <= MaxCount()]
 {
-    #assert[n <= MaxCount()];
+    #[assert(n <= MaxCount())];
 }
 
 fn accept(n: i32) -> i32
     req: [ValidCount(n)]
     ens: [result <= MaxCount()]
 {
-    #assert[CountCap(n)];
+    #[assert(CountCap(n))];
     n
 }
 ```
 
-Use `spec fn` for pure values in a model and `contract` for Boolean predicates and named proofs. A named proof uses `req` and `ens` to state its obligations. A successful use proves the requirements for the supplied values and makes the verified guarantees available at that point. Compose named proofs with `OtherProof(value);` in a proof body or apply one in an ordinary function using `#assert[OtherProof(value)];`. A named proof produces no value. Apply it as a standalone proof statement. Cycles, false guarantees and unproven requirements fail verification. See the [rejected proof](../examples/invalid/false_reusable_proof.hue).
+Use `spec fn` for pure values in a model and `contract` for Boolean predicates and named proofs. A named proof uses `req` and `ens` to state its obligations. A successful use proves the requirements for the supplied values and makes the verified guarantees available at that point. Compose named proofs with `OtherProof(value);` in a proof body or apply one in an ordinary function using `#[assert(OtherProof(value))];`. A named proof produces no value. Apply it as a standalone proof statement. Cycles, false guarantees and unproven requirements fail verification. See the [rejected proof](../examples/invalid/false_reusable_proof.hue).
 
 `spec fn` calls belong in proof contexts. The current subset supports pure, acyclic expression bodies with integer, Boolean, or character results. Named proofs use concrete scalar or supported read-only reference parameters and declare at least one guarantee. Their bodies support assertions and named proof calls. Use an explicit `&*view` to pass a read-only reference when a binding holds a writable reference. Arguments and guarantees must be free of runtime calls and effects. A proof can reason about an argument without knowing its value at compile time. An ordinary staged call through `#expression` or `#{ ... }` needs concrete inputs. Concrete evaluation rejects a reached named proof application because those applications require completed symbolic verification.
 
@@ -227,7 +285,7 @@ The snapshots and `CopiedFrom` have no native representation. See the
 
 ### Initialized record fields
 
-For a record with `#invariant[Initialized(data, len)]`, name the field
+For a record with `#[invariant(Initialized(data, len))]`, name the field
 through a direct reference parameter. Normal field visibility applies,
 including in a separate impl. An entry read uses the entry length, even
 when the body later shrinks the record. A destination is read at exit.
@@ -558,7 +616,7 @@ check both exact advancement and strict increase.
 let issued = next_generation(last);
 if issued == None { return false; }
 let generation = issued.inner();
-#assert[generation == last + 1];
+#[assert(generation == last + 1)];
 ```
 
 For a positive constant offset in `x + k` or `x - k`, the verified
@@ -723,11 +781,11 @@ A trait can declare a pure model method with `spec fn` and a shared predicate wi
 ```hue
 fn main() -> i32 {
     let scores = [4, 7];
-    #assert[: {
+    #[assert({
         let first = scores[0];
         let second = scores[1];
         first <= second
-    }];
+    })];
     scores[1]
 }
 ```
@@ -778,7 +836,7 @@ fn check_player() {
     let address = ^mut player;
     initialize(address, Player { hp: 9, max_hp: 10 });
     let view = address.as_ref();
-    #assert[Readable(view, 1)];
+    #[assert(Readable(view, 1))];
 }
 ```
 

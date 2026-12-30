@@ -37,7 +37,7 @@ pub const LANE: &str = r###"fn lane_NUM(sensor: &Sensor, payload: i32) -> i32
     let address: ^mut i32 = ^mut scratch;
     *address = 7;
     let local_value = read_i32(&*address);
-    [#assert: { *address >= 7 }]
+    #[assert(*address >= 7)]
 
     let calibration = [5, 10];
     let channel: usize = 0;

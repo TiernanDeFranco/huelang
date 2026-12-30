@@ -279,3 +279,24 @@ exit 0
     }
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn window_provider_projection_is_platform_specific() {
+    use hue::{Session, Settings, native, target::SourceOs};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/window_input/main.hue");
+    for (os, provider, dependency) in [
+        (SourceOs::Windows, "window/native.c", None),
+        (SourceOs::Linux, "window/x11.c", Some("X11")),
+        (SourceOs::Macos, "window/cocoa.m", Some("Cocoa.framework")),
+    ] {
+        let mut session = Session::one_shot();
+        session.set_source_os(os);
+        let checked = session.check(&root, Settings::default());
+        assert!(checked.diagnostics.is_empty(), "{os:?}: {:#?}", checked.diagnostics);
+        let emitted = native::emit(&checked).unwrap();
+        let sources=emitted.c_sources.iter().filter(|(p,_)|p.components().any(|c| c.as_os_str()=="window")).collect::<Vec<_>>();
+        assert_eq!(sources.len(),1,"{os:?}: {sources:?}");
+        assert!(sources[0].0.ends_with(provider),"{os:?}: {sources:?}");
+        if let Some(dep)=dependency {assert!(emitted.links.iter().any(|l|l.name==dep),"{os:?}");}
+    }
+}

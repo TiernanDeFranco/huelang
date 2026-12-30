@@ -24,7 +24,7 @@ fn main() -> i32 {
     swap_at(window, 0, 1);
     swap_at(window, 1, 1);
     // This slot is outside the writable view. Its fields stay provable.
-    #assert[rows[0].channel == 1 && rows[0].value == 10];
+    #[assert(rows[0].channel == 1 && rows[0].value == 10)];
     if rows[1].channel != 3 || rows[1].value != -5 { return 5; }
     if rows[2].channel != 2 || rows[2].value != 20 { return 6; }
 

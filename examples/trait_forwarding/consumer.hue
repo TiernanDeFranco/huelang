@@ -7,7 +7,7 @@ pub fn read(value: &Score, first: i8, second: i8) -> i8 {
 }
 
 pub fn forward(value: &Score, first: i8, second: i8) -> i8 {
-    #assert[1 < 2];
+    #[assert(1 < 2)];
     return read(value, first, second);
 }
 

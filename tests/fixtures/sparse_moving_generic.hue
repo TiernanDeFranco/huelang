@@ -18,21 +18,21 @@ fn observe<T: Copy>(p: &mut Store<T>, key: Key, keep: Key, watch: usize, victim:
 {
     let n = (*p).entities.len;
     let last = n - 1;
-    #assert[watch == last];
+    #[assert(watch == last)];
     let target = (*p).sparse.data[key.slot];
-    #assert[target < watch];
-    #assert[target < last];
+    #[assert(target < watch)];
+    #[assert(target < last)];
     let removed = p.remove(key);
     if removed == None {
-        #assert[(*p).entities.len == n];
-        #assert[watch < (*p).entities.len];
-        #assert[(*p).sparse.data[keep.slot] == watch];
+        #[assert((*p).entities.len == n)];
+        #[assert(watch < (*p).entities.len)];
+        #[assert((*p).sparse.data[keep.slot] == watch)];
         return None;
     }
-    #assert[(*p).entities.len == last];
-    #assert[victim < (*p).entities.len];
-    #assert[(*p).sparse.data[keep.slot] == victim];
-    #assert[(*p).entities.data[victim] == keep];
+    #[assert((*p).entities.len == last)];
+    #[assert(victim < (*p).entities.len)];
+    #[assert((*p).sparse.data[keep.slot] == victim)];
+    #[assert((*p).entities.data[victim] == keep)];
     removed
 }
 

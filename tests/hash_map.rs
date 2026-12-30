@@ -67,14 +67,14 @@ fn refused_insert_leaves_a_new_map_empty() {
         use std::collections::HashMap;
         use std::alloc::Refuse;
         @fn main() {
-            #allocator[Refuse]
+            #[allocator(Refuse)]
             let mut map: HashMap<i32> = HashMap::new();
             let inserted = map.try_insert@("key", 4);
-            #assert[!inserted];
+            #[assert(!inserted)];
             let len = map.len();
-            #assert[len == 0];
+            #[assert(len == 0)];
             let item = map.get("key");
-            #assert[item == None];
+            #[assert(item == None)];
         }
         "#,
     );
@@ -161,9 +161,9 @@ fn insertion_ownership_and_map_views_cannot_escape_their_backing() {
             let owner = first.inner();
             let alias = owner.as_string();
             {
-                #allocator[Refuse]
+                #[allocator(Refuse)]
                 let inserted = map.try_insert@("key", owner);
-                #assert[!inserted];
+                #[assert(!inserted)];
             }
             alias.len()
             "#,
@@ -266,4 +266,18 @@ fn a_map_view_cannot_be_returned_after_the_map_is_destroyed() {
         "{:#?}",
         check.diagnostics
     );
+}
+
+#[test]
+fn generic_fixed_map_uses_custom_keys_and_columnar_copy_payloads() {
+    let fixture=Fixture::new();
+    let source=include_str!("../examples/generic_fixed_map/main.hue");
+    let check=fixture.check(source);
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert!(check.functions.iter().zip(&check.summaries).filter(|(f,_)|f.signature.name.contains("impl(std::collections::fixed_map::FixedMap")).all(|(_,s)|!s.effects.may_allocate && !s.effects.may_deallocate));
+    assert!(native::emit(&check).is_ok());
+    #[cfg(all(target_arch="x86_64", any(windows,target_os="linux")))]
+    assert!(native::emit_cranelift(&check,false,false).is_ok());
+    let bad=source.replace("impl MapKey for Key","impl NoKey for Key");
+    assert!(!fixture.check(&bad).diagnostics.is_empty());
 }

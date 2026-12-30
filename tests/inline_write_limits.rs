@@ -4,7 +4,7 @@ use hue::{Check, Session, Settings, native};
 use std::path::Path;
 
 const ROWS: &str = r#"
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 struct Rows<T> { len: usize, data: [T; 4] }
 "#;
 
@@ -285,12 +285,12 @@ fn a_guard_on_the_result_cannot_borrow_the_final_arguments_value() {
             r.len = 0;
             r.data[0] = 3; r.len += 1;
             let n = change(&mut r, 0);
-            #assert[r.data[0] == 3];
+            #[assert(r.data[0] == 3)];
             r.data[0]
         }}
     "#
     );
-    accept(&source.replace("#assert[r.data[0] == 3];", ""));
+    accept(&source.replace("#[assert(r.data[0] == 3)];", ""));
     reject(&source, "HUE-M009");
 }
 
@@ -305,7 +305,7 @@ fn length_dependent_destinations_and_guards_use_exit_values() {
             r.data[2] = 3; r.len += 1;
             let retained: &[i32] = r.data[0..3];
             shrink(&mut r, 2);
-            #assert[retained[2] == 3];
+            #[assert(retained[2] == 3)];
             0
         }
     "#;
@@ -335,7 +335,7 @@ fn length_dependent_destinations_and_guards_use_exit_values() {
         {main}
     "#
     );
-    accept(&mutated.replace("#assert[retained[2] == 3];", ""));
+    accept(&mutated.replace("#[assert(retained[2] == 3)];", ""));
     reject(&mutated, "HUE-M009");
 }
 
@@ -352,12 +352,12 @@ fn separate_impl_returns_the_removed_value_and_fills_only_a_surviving_hole() {
             r.data[1] = 23; r.len += 1;
             r.data[2] = 42; r.len += 1;
             let previous = r.remove(1);
-            #assert[r.len == 2 && previous == 23];
-            #assert[r.data[0] == 17 && r.data[1] == 42];
+            #[assert(r.len == 2 && previous == 23)];
+            #[assert(r.data[0] == 17 && r.data[1] == 42)];
             let last = r.remove(1);
-            #assert[r.len == 1 && last == 42];
+            #[assert(r.len == 1 && last == 42)];
             let kept = r.read(0);
-            #assert[kept == 17];
+            #[assert(kept == 17)];
             0
         }
     "#;
@@ -454,7 +454,7 @@ fn checked_offsets_relate_saved_values_only_on_the_matching_equality() {
         {
             let saved = *n;
             change(n);
-            #assert[*n < saved];
+            #[assert(*n < saved)];
         }
     "#;
     accept(source);
@@ -467,7 +467,7 @@ fn checked_offsets_relate_saved_values_only_on_the_matching_equality() {
         let changed = source
             .replace("*n == old(*n) - 2", clause)
             .replace("*n -= 2;", body);
-        accept(&changed.replace("#assert[*n < saved];", ""));
+        accept(&changed.replace("#[assert(*n < saved)];", ""));
         reject(&changed, "HUE-M009");
     }
     reject(
@@ -574,7 +574,7 @@ fn only_the_direct_writable_initialized_field_can_declare_a_limit() {
     accept(&source);
     reject(&source.replace("&mut Rows", "&Rows"), "HUE-T012");
     reject(
-        &source.replace("#invariant[Initialized(data, len)]", ""),
+        &source.replace("#[invariant(Initialized(data, len))]", ""),
         "HUE-T012",
     );
     for malformed in [

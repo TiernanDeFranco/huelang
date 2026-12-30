@@ -1,0 +1,108 @@
+//! TrueType and OpenType glyph atlases for std::render::batch.
+//! Load once between frames. Printable ASCII and the unique characters in
+//! extra are baked at the requested em size. Draw UTF-8 with a top-left origin.
+//! Missing or unprepared characters use '?' or a blank half-em advance.
+
+#[target(Windows)]
+use C "native/hue_typeface.c";
+use C "native/hue_draw.c";
+use C "native/hue_text_shape.c";
+
+use std::ffi::CStr;
+use std::render::{Device, shutdown};
+use std::render::batch::{Batch, Color, close as close_batch};
+
+pub type Font = ^mut ();
+pub type Shaped = ^mut ();
+
+pub use std::render::text_layout::{Metrics, align_left, align_center, align_right};
+
+/// Load a UTF-8 filesystem path. The returned face owns its atlas.
+#[target(Windows)]
+pub trusted ffi @fn load(
+    device: Device, path: &CStr, pixels: f32, extra: &[u8], status: &mut i32
+) -> Font
+    symbol: "hue_typeface_load"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(path), Read(extra),
+              Write(status), Acquire(close)];
+
+/// Bake a face from a byte slice. The slice can be released after the call.
+#[target(Windows)]
+pub trusted ffi @fn load_bytes(
+    device: Device, bytes: &[u8], pixels: f32, extra: &[u8], status: &mut i32
+) -> Font
+    symbol: "hue_typeface_load_bytes"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(bytes), Read(extra),
+              Write(status), Acquire(close)];
+
+/// Append text to a live batch. A scale of 1 uses the baked size.
+pub trusted ffi fn draw(
+    batch: Batch, face: Font, bytes: &[u8], x: f32, y: f32, scale: f32, color: &Color
+) -> i32
+    symbol: "hue_typeface_draw"
+    effects: [BorrowHandle(batch, close_batch), BorrowHandle(face, close), Read(bytes), Read(color)];
+
+/// Append wrapped UTF-8 text. max_width is in output pixels. A zero width
+/// disables wrapping. Use align_left(), align_center() or align_right().
+pub trusted ffi fn draw_layout(
+    batch: Batch, face: Font, bytes: &[u8], x: f32, y: f32, scale: f32,
+    max_width: f32, align: u32, color: &Color
+) -> i32
+    symbol: "hue_typeface_draw_layout"
+    effects: [BorrowHandle(batch, close_batch), BorrowHandle(face, close), Read(bytes), Read(color)];
+
+pub trusted ffi fn measure(face: Font, bytes: &[u8], scale: f32, out: &mut Metrics) -> i32
+    symbol: "hue_typeface_measure"
+    effects: [BorrowHandle(face, close), Read(bytes), Write(out)];
+
+pub trusted ffi fn measure_layout(
+    face: Font, bytes: &[u8], scale: f32, max_width: f32, out: &mut Metrics
+) -> i32
+    symbol: "hue_typeface_measure_layout"
+    effects: [BorrowHandle(face, close), Read(bytes), Write(out)];
+
+/// Use another face for scalars missing from this face. Both faces must share
+/// the same device. The fallback remains borrowed until the primary closes.
+pub trusted ffi fn set_fallback(face: Font, fallback: Font) -> i32
+    symbol: "hue_typeface_set_fallback"
+    effects: [BorrowHandle(face, close), BorrowHandle(fallback, close)];
+
+/// Release the texture on the originating device, between frames.
+pub trusted ffi fn dispose(device: Device, face: Font) -> i32
+    symbol: "hue_typeface_dispose"
+    effects: [Dealloc, BorrowHandle(device, shutdown), BorrowHandle(face, close)];
+
+/// Release CPU storage. The device reclaims any undisposed atlas on shutdown.
+pub trusted ffi fn close(face: Font)
+    symbol: "hue_typeface_close"
+    effects: [Release(face)];
+
+/// Prepare one complex-script run through Windows Uniscribe. The family name
+/// is UTF-8 and the resulting texture can be drawn repeatedly without shaping.
+pub trusted ffi @fn prepare(
+    device: Device, family: &[u8], bytes: &[u8], pixels: f32, status: &mut i32
+) -> Shaped
+    symbol: "hue_text_shape_prepare"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(family), Read(bytes),
+              Write(status), Acquire(close_shaped)];
+
+pub trusted ffi fn draw_shaped(
+    batch: Batch, shaped: Shaped, x: f32, y: f32, scale: f32, color: &Color
+) -> i32
+    symbol: "hue_text_draw_shaped"
+    effects: [BorrowHandle(batch, close_batch), BorrowHandle(shaped, close_shaped), Read(color)];
+
+pub trusted ffi fn dispose_shaped(device: Device, shaped: Shaped) -> i32
+    symbol: "hue_text_shape_dispose"
+    effects: [Dealloc, BorrowHandle(device, shutdown), BorrowHandle(shaped, close_shaped)];
+
+pub trusted ffi fn close_shaped(shaped: Shaped)
+    symbol: "hue_text_shape_close"
+    effects: [Release(shaped)];
+
+/// Test the native Windows rasterizer provider once before opening a text renderer.
+/// This does not assert a particular font can be loaded; load_bytes remains fallible.
+#[target(Windows)]
+pub trusted ffi @fn available() -> u32
+    symbol: "hue_typeface_available"
+    effects: [Alloc, Dealloc];

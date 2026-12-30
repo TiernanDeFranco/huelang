@@ -1,0 +1,52 @@
+use std::collections::key::{hash,equal};
+fn main()->i32{
+    let k0:u8=0; if hash(&k0)!=0 || !equal(&k0,&k0) {return 1;}
+    let k1:u8=1; if hash(&k1)!=6238072747940578789 || !equal(&k1,&k1) {return 2;}
+    let k2:u8=254; if hash(&k2)!=8063934850937192195 || !equal(&k2,&k2) {return 3;}
+    let k3:u8=255; if hash(&k3)!=3715836577830171958 || !equal(&k3,&k3) {return 4;}
+    let k4:i8=-128; if hash(&k4)!=3715836577830171958 || !equal(&k4,&k4) {return 5;}
+    let k5:i8=-127; if hash(&k5)!=14401292305408362710 || !equal(&k5,&k5) {return 6;}
+    let k6:i8=-2; if hash(&k6)!=2185194620014831856 || !equal(&k6,&k6) {return 7;}
+    let k7:i8=-1; if hash(&k7)!=6238072747940578789 || !equal(&k7,&k7) {return 8;}
+    let k8:i8=0; if hash(&k8)!=0 || !equal(&k8,&k8) {return 9;}
+    let k9:i8=1; if hash(&k9)!=15839785061582574730 || !equal(&k9,&k9) {return 10;}
+    let k10:i8=126; if hash(&k10)!=12721302702356630868 || !equal(&k10,&k10) {return 11;}
+    let k11:i8=127; if hash(&k11)!=8063934850937192195 || !equal(&k11,&k11) {return 12;}
+    let k12:u16=0; if hash(&k12)!=0 || !equal(&k12,&k12) {return 13;}
+    let k13:u16=1; if hash(&k13)!=6238072747940578789 || !equal(&k13,&k13) {return 14;}
+    let k14:u16=65534; if hash(&k14)!=13119907271350728518 || !equal(&k14,&k14) {return 15;}
+    let k15:u16=65535; if hash(&k15)!=12854537838344434805 || !equal(&k15,&k15) {return 16;}
+    let k16:i16=-32768; if hash(&k16)!=12854537838344434805 || !equal(&k16,&k16) {return 17;}
+    let k17:i16=-32767; if hash(&k17)!=14728374289450760716 || !equal(&k17,&k17) {return 18;}
+    let k18:i16=-2; if hash(&k18)!=2185194620014831856 || !equal(&k18,&k18) {return 19;}
+    let k19:i16=-1; if hash(&k19)!=6238072747940578789 || !equal(&k19,&k19) {return 20;}
+    let k20:i16=0; if hash(&k20)!=0 || !equal(&k20,&k20) {return 21;}
+    let k21:i16=1; if hash(&k21)!=15839785061582574730 || !equal(&k21,&k21) {return 22;}
+    let k22:i16=32766; if hash(&k22)!=15729744211740002703 || !equal(&k22,&k22) {return 23;}
+    let k23:i16=32767; if hash(&k23)!=13119907271350728518 || !equal(&k23,&k23) {return 24;}
+    let k24:u32=0; if hash(&k24)!=0 || !equal(&k24,&k24) {return 25;}
+    let k25:u32=1; if hash(&k25)!=6238072747940578789 || !equal(&k25,&k25) {return 26;}
+    let k26:u32=4294967294; if hash(&k26)!=11327417105322913293 || !equal(&k26,&k26) {return 27;}
+    let k27:u32=4294967295; if hash(&k27)!=10030294862651378044 || !equal(&k27,&k27) {return 28;}
+    let k28:i32=-2147483648; if hash(&k28)!=10030294862651378044 || !equal(&k28,&k28) {return 29;}
+    let k29:i32=-2147483647; if hash(&k29)!=2322959085964882948 || !equal(&k29,&k29) {return 30;}
+    let k30:i32=-2; if hash(&k30)!=2185194620014831856 || !equal(&k30,&k30) {return 31;}
+    let k31:i32=-1; if hash(&k31)!=6238072747940578789 || !equal(&k31,&k31) {return 32;}
+    let k32:i32=0; if hash(&k32)!=0 || !equal(&k32,&k32) {return 33;}
+    let k33:i32=1; if hash(&k33)!=15839785061582574730 || !equal(&k33,&k33) {return 34;}
+    let k34:i32=2147483646; if hash(&k34)!=5847252851585247442 || !equal(&k34,&k34) {return 35;}
+    let k35:i32=2147483647; if hash(&k35)!=11327417105322913293 || !equal(&k35,&k35) {return 36;}
+    let k36:u64=0; if hash(&k36)!=0 || !equal(&k36,&k36) {return 37;}
+    let k37:u64=1; if hash(&k37)!=6238072747940578789 || !equal(&k37,&k37) {return 38;}
+    let k38:u64=18446744073709551614; if hash(&k38)!=15719503542151743746 || !equal(&k38,&k38) {return 39;}
+    let k39:u64=18446744073709551615; if hash(&k39)!=13029008266876403067 || !equal(&k39,&k39) {return 40;}
+    let k40:i64=-9223372036854775808; if hash(&k40)!=13029008266876403067 || !equal(&k40,&k40) {return 41;}
+    let k41:i64=-9223372036854775807; if hash(&k41)!=1526906040764138447 || !equal(&k41,&k41) {return 42;}
+    let k42:i64=-2; if hash(&k42)!=2185194620014831856 || !equal(&k42,&k42) {return 43;}
+    let k43:i64=-1; if hash(&k43)!=6238072747940578789 || !equal(&k43,&k43) {return 44;}
+    let k44:i64=0; if hash(&k44)!=0 || !equal(&k44,&k44) {return 45;}
+    let k45:i64=1; if hash(&k45)!=15839785061582574730 || !equal(&k45,&k45) {return 46;}
+    let k46:i64=9223372036854775806; if hash(&k46)!=7799763819819322391 || !equal(&k46,&k46) {return 47;}
+    let k47:i64=9223372036854775807; if hash(&k47)!=15719503542151743746 || !equal(&k47,&k47) {return 48;}
+    0
+}

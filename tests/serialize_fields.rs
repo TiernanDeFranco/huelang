@@ -82,12 +82,12 @@ const FIELDS: &str = r#"
     use std::serialize::Serialize as AsWords;
     use std::syntax::Serialize as NamedWriter;
 
-    [#derive: { AsWords }]
-    [#NamedWriter: { write_player }]
+    #[derive(AsWords)]
+    #[NamedWriter(write_player)]
     struct Player {
-        [#serialize: { skip }]
+        #[serialize(skip)]
         health: bool,
-        [#serialize: { rename("health") }]
+        #[serialize(rename("health"))]
         hp: i32,
         gold: i32,
     }
@@ -187,11 +187,11 @@ fn procedural_macros_can_splice_wire_names_and_observe_skipped_fields() {
             }
         }
 
-        [#Describe: { metadata }]
+        #[Describe(metadata)]
         struct Player {
-            [#serialize: { skip }]
+            #[serialize(skip)]
             transient: bool,
-            [#serialize: { rename("h\"p") }]
+            #[serialize(rename("h\"p"))]
             hp: i32,
         }
         "#,
@@ -213,7 +213,7 @@ fn procedural_macros_can_splice_wire_names_and_observe_skipped_fields() {
 fn duplicate_effective_wire_names_report_both_fields() {
     let source = r#"
         struct Player {
-            [#serialize: { rename("health") }]
+            #[serialize(rename("health"))]
             hp: i32,
             health: i32,
         }
@@ -243,15 +243,15 @@ fn all_skipped_fields_need_no_capacity_check_or_write() {
     let fixture = Fixture::new(
         r"
         use std::serialize::Serialize;
-        [#derive: { Serialize }]
+        #[derive(Serialize)]
         struct Scratch {
-            [#serialize: { skip }]
+            #[serialize(skip)]
             transient: bool,
         }
         fn main() -> i32 {
             let mut out = [42];
             let outcome = Scratch { transient: true }.serialize(&mut out);
-            [#assert: { out[0] == 42 }]
+            #[assert(out[0] == 42)]
             if std::result::written_count(outcome) != None { 0 } else { 1 }
         }
         ",
@@ -272,14 +272,14 @@ fn all_skipped_fields_need_no_capacity_check_or_write() {
 fn a_skip_edit_invalidates_the_generated_serializer_proof() {
     let source = r"
         use std::serialize::Serialize;
-        [#derive: { Serialize }]
+        #[derive(Serialize)]
         struct Player {
             hp: i32,
-            [#serialize: { skip }]
+            #[serialize(skip)]
             gold: i32,
         }
     ";
-    let attribute = "[#serialize: { skip }]";
+    let attribute = "#[serialize(skip)]";
     let fixture = Fixture::new(&source.replace(attribute, &" ".repeat(attribute.len())));
     let check_cached = || {
         let mut session = Session::one_shot();

@@ -1,6 +1,6 @@
 use std::alloc::Refuse;
 
-#allocator[choose_slot]
+#[allocator(choose_slot)]
 
 // Deliberately use just two slots, in this order. The runtime safely
 // refuses an already-occupied candidate even if another slot is free.
@@ -10,7 +10,7 @@ fn choose_slot(bytes: u64, alignment: u64, occupied: u64) -> u64 {
     1
 }
 
-#align[16]
+#[align(16)]
 struct Record {
     a: i32,
     b: i32,
@@ -21,7 +21,7 @@ struct Record {
 }
 
 fn release(owner: @u64) {
-    #allocator[Refuse]
+    #[allocator(Refuse)]
     ~owner;
 }
 

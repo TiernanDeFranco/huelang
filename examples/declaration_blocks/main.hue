@@ -1,0 +1,11 @@
+use api::*;
+#State[{
+    pub struct Counter {
+        #[default(5)]
+        points: i32,
+    }
+}]
+fn main() -> i32 {
+    let c = default_Counter();
+    if c.points == 5 { 0 } else { 1 }
+}

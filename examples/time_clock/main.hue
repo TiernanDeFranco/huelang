@@ -1,0 +1,13 @@
+use std::time::from_nanos;
+use std::time::clock::{now,utc_now,sleep};
+fn main()->i32 {
+    let first=now(); if first==None{return 1;}
+    if !sleep(from_nanos(1000000)){return 2;}
+    let second=now(); if second==None{return 3;}
+    let elapsed=second.inner().duration_since(first.inner());
+    if elapsed==None{return 4;}
+    let wall=utc_now();if wall==None{return 5;}
+    let reading=wall.inner(); if reading.as_millis()==0{return 6;}
+    if sleep(from_nanos(18446744073709551615)){return 7;}
+    0
+}

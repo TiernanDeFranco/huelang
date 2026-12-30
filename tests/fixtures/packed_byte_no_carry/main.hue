@@ -1,0 +1,15 @@
+use C "driver.c";
+#[abi(C)]
+struct Frame { values:[u8;1024] }
+fn exact_limit(values:&mut[u8]){for i in 0..values.len(){values[i]=(values[i]%16)*17;}}
+fn exact_variable(values:&mut[u8],gain:u8){for i in 0..values.len(){values[i]=(values[i]%16)*((gain%16)+1);}}
+fn exact_reversed(values:&mut[u8],gain:u8){for i in 0..values.len(){values[i]=(gain%16)*(values[i]%16);}}
+fn nonuniform_refusal(values:&mut[u8]){for i in 0..values.len(){values[i]=(values[i]%16)*(values[i]/16);}}
+fn contract_refusal(values:&mut[u8],gain:u8) req:[gain<=1]{for i in 0..values.len(){values[i]=values[i]*gain;}}
+trusted ffi export fn call_exact_limit(p:^mut Frame,n:usize) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();exact_limit((*f).values[0..n]);}
+trusted ffi export fn call_exact_variable(p:^mut Frame,n:usize,gain:u8) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();exact_variable((*f).values[0..n],gain);}
+trusted ffi export fn call_exact_reversed(p:^mut Frame,n:usize,gain:u8) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();exact_reversed((*f).values[0..n],gain);}
+trusted ffi export fn call_nonuniform_refusal(p:^mut Frame,n:usize) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();nonuniform_refusal((*f).values[0..n]);}
+trusted ffi export fn call_contract_refusal(p:^mut Frame,n:usize,gain:u8) req:[Writable(p,1),Initialized(p,1),n<=1024,gain<=1]{let f=p.as_mut();contract_refusal((*f).values[0..n],gain);}
+trusted ffi fn oracle()->i32 effects:[];
+fn main()->i32 {oracle()}

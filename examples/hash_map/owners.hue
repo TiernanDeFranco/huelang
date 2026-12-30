@@ -27,7 +27,7 @@ fn remove_number(map: HashMap<@i32>) -> Option<@i32> {
     let rejected = String::from@("will be released");
     if rejected == None { return 6; }
     {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         if text.try_insert@("other", rejected.inner()) { return 7; }
         if view.len() != 5 { return 8; }
     }

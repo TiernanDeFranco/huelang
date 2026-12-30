@@ -1,0 +1,27 @@
+use std::collections::FixedMap;
+use std::collections::MapKey;
+struct Key{n:i32,tag:bool}
+impl MapKey for Key {
+    fn hash(&self)->u64{3}
+    fn equal(&self,other:&Key)->bool{self.n==other.n&&self.tag==other.tag}
+}
+struct Payload{score:i32,flag:bool}
+fn main()->i32{
+    let key=Key{n:0,tag:false};let fill=Payload{score:0,flag:false};
+    let mut map=FixedMap::<Key,Payload;4>::new(key,fill);
+    let a=Key{n:1,tag:false};let b=Key{n:2,tag:true};let c=Key{n:3,tag:false};let d=Key{n:4,tag:true};let e=Key{n:5,tag:false};
+    if !map.insert(a,Payload{score:10,flag:false})||!map.insert(b,Payload{score:20,flag:true})||!map.insert(c,Payload{score:30,flag:false})||!map.insert(d,Payload{score:40,flag:true}){return 1;}
+    if map.len()!=4||map.insert(e,fill)||!map.contains(b){return 2;}
+    if !map.insert(b,Payload{score:24,flag:false}){return 3;}
+    let removed=map.remove(b);if removed==None{return 4;}let v=removed.inner();if v.score!=24||map.contains(b){return 5;}
+    if !map.insert(e,Payload{score:50,flag:true})||map.len()!=4{return 6;}
+    let value=map.get(d);if value==None{return 7;}let value=value.inner();if value.score!=40{return 8;}
+    let keys=map.keys();let values=map.values();if keys.len()!=4||values.len()!=4{return 9;}
+    let key:usize=0;let zero:usize=0;
+    if keys[key].n!=1||values[zero].score!=10{return 10;}
+    map.clear();if !map.is_empty()||map.get(a)!=None{return 11;}
+    let mut integers=FixedMap::<u64,i32;3>::new(0,0);if !integers.insert(18446744073709551615,13){return 12;}
+    let x=integers.get(18446744073709551615);if x==None||x.inner()!=13{return 13;}
+    0
+}
+

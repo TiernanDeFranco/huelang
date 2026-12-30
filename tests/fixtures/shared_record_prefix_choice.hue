@@ -1,0 +1,13 @@
+struct Data {items:[u8;4],len:usize}
+fn prefix(s:&Data)->&[u8] {if s.len>4{return s.items[0..0];} s.items[0..s.len]}
+fn main()->i32{
+ let mut d=Data{items:[10,20,30,40],len:3};
+ let view=prefix(&d);
+ if view.len()!=3{return 1;}
+ d.len=0;d.items[2]=99;
+ #[assert(view.len()==3)];
+ if view[0]!=10||view[2]!=99{return 2;}
+ let invalid=Data{items:[1,2,3,4],len:9};
+ if prefix(&invalid).len()!=0{return 3;}
+ 0
+}

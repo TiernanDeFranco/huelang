@@ -1,0 +1,25 @@
+use std::simd::Simd;
+use std::simd::Mask;
+fn main()->i32 {
+ let mut a:i32=10;let mut b:i32=20;let mut c:i32=30;
+ let p:[&i32;3]=[&a,&b,&c];
+ let v:Simd<i32;3>=Simd::gather_refs(p);
+ let items=Simd::to_array(v);
+ #[assert(items[0]==10&&items[2]==30)];
+ if items[1]!=20{return 1;}
+ let out:[&mut i32;3]=[&mut a,&mut b,&mut a];
+ let v:Simd<i32;3>=Simd::from_array([1,2,3]);
+ Simd::scatter_refs(v,out);
+ #[assert(a==3&&b==2)];
+ if a!=3||b!=2{return 2;}
+ let raw:[^i32;3]=[^c,^b,^a];
+ let mask:Mask<i32;3>=Mask::from_array([true,false,true]);
+ let fallback:Simd<i32;3>=Simd::splat(77);
+ let v:Simd<i32;3>=Simd::gather_ptrs_select_proven(raw,mask,fallback);
+ let items=Simd::to_array(v);
+ if items[0]!=30||items[1]!=77||items[2]!=3{return 3;}
+ let raw:[^mut i32;3]=[^mut c,^mut b,^mut a];
+ Simd::scatter_ptrs_select_proven(v,raw,mask);
+ if a!=3||b!=2||c!=30{return 4;}
+ 0
+}

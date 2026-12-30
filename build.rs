@@ -23,7 +23,30 @@ fn hash_path(path: &Path, hash: &mut Sha256) {
     }
 }
 
+// The firmware backend may link only this exact compiler-bundled arithmetic
+// provider, never arbitrary user-provided C. Expand quoted includes at compiler
+// build time so the native SDK has no dependency on a mutable std directory.
+fn expand_quad(path: &Path, root: &Path, out: &mut String, depth: usize) {
+    assert!(depth < 32 && path.starts_with(root), "invalid bundled quad inclusion");
+    let source=fs::read_to_string(path).expect("read bundled SoftFloat source");
+    for line in source.lines() {
+        if let Some(name)=line.trim().strip_prefix("#include \"").and_then(|s| s.strip_suffix('"')) {
+            let child=path.parent().unwrap().join(name).canonicalize().expect("resolve bundled Quad include");
+            expand_quad(&child,root,out,depth+1);
+        } else {
+            out.push_str(line);out.push('\n');
+        }
+    }
+}
+fn bundle_quad_firmware() {
+    let root=Path::new("std/src/num").canonicalize().expect("bundled numeric source");
+    let mut source=String::new();
+    expand_quad(&root.join("quad.c"),&root,&mut source,0);
+    fs::write(Path::new(&env::var_os("OUT_DIR").unwrap()).join("hue_quad_firmware.c"),source)
+        .expect("write bundled SoftFloat firmware unit");
+}
 fn main() {
+    bundle_quad_firmware();
     // Recursive parsing, syntax decoding and verification share the CLI's
     // main stack. Reserve address space for bounded expression chains.
     // This affects the host compiler only, never a generated Hue binary.

@@ -17,16 +17,16 @@ fn observe(p: &mut Store<usize>, key: Key, keep: Key) -> Option<usize> {
     let removed = p.remove(key);
     let outcome = removed;
     if outcome == None {
-        #assert[(*p).entities.len == n];
-        #assert[(*p).components.len == old_count];
-        #assert[watch < (*p).entities.len];
-        #assert[(*p).sparse.data[keep.slot] == watch];
-        #assert[(*p).entities.data[watch] == keep];
-        #assert[(*p).components.data[watch] == previous];
+        #[assert((*p).entities.len == n)];
+        #[assert((*p).components.len == old_count)];
+        #[assert(watch < (*p).entities.len)];
+        #[assert((*p).sparse.data[keep.slot] == watch)];
+        #[assert((*p).entities.data[watch] == keep)];
+        #[assert((*p).components.data[watch] == previous)];
         return (*p).components.data[watch];
     }
-    #assert[(*p).entities.len < n];
-    #assert[(*p).components.len < old_count];
+    #[assert((*p).entities.len < n)];
+    #[assert((*p).components.len < old_count)];
     None
 }
 

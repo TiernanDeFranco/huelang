@@ -1,0 +1,15 @@
+use models::{ByteBag, Packet, PacketBag};
+use generic::forward;
+fn main() -> i32 {
+    let bytes=ByteBag{value: 42};
+    let packets=PacketBag{packet:Packet{x:13,y:29}};
+    let a=forward(&bytes,0);
+    let b=forward(&packets,0);
+    let none=forward(&bytes,1);
+    let none_packet=forward(&packets,1);
+    match a { Some(v) => { if v!=42 { return 1; } }, None => { return 2; } };
+    match b { Some(v) => { if v.x!=13 || v.y!=29 { return 3; } }, None => { return 4; } };
+    match none { Some(_) => { return 5; }, None => {} };
+    match none_packet { Some(_) => { return 6; }, None => {} };
+    0
+}

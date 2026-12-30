@@ -1,0 +1,28 @@
+use std::collections::FixedVec;
+use std::collections::InlineVec;
+use std::string::InlineString;
+use std::string::compact::CompactString;
+use std::array::{len,last_index,get};
+use std::memory::read;
+use std::option::{or,is_some};
+struct Row{value:u64,ok:bool}
+fn main()->i32{
+    let r=Row{value:42,ok:true};
+    let mut rows=FixedVec::<Row;8>::new(r);
+    if !rows.try_push(r){return 1;}
+    let a=[r,r];
+    let rr=read(&r);
+    let n:Option<Row>=None;
+    let recovered=or(n,r);
+    let present:Option<Row>=r;
+    let last=get(&a,last_index(&a));
+    if len(&a)!=2 || rr.value!=42 || recovered.value!=42 || !is_some(present) || !last.ok{return 2;}
+    let mut numbers=FixedVec::<u16;4>::new(0);
+    if !numbers.try_push(17) || (numbers.get(0)??0)!=17{return 3;}
+    let text=InlineString::<12>::from("Hue");
+    if text==None{return 4;}
+    let mut stack:InlineVec<u32;4>;
+    stack.len=0;
+    if !stack.try_push(91) || (stack.get(0)??0)!=91{return 5;}
+    0
+}

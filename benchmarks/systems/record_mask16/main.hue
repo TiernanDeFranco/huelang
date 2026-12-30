@@ -1,0 +1,23 @@
+use C "mask_bench.c";
+#[abi(C)]
+struct Words {a:u16,b:u16,c:u16,d:u16}
+#[abi(C)]
+struct Frame {keep:u16,set:u16,toggle:u16,words:[Words;8192]}
+struct Rule {keep:u16,set:u16,toggle:u16}
+fn mask(p:Rule,dst:&mut[Words]){
+ for i in 0..dst.len(){
+  let w=dst[i];
+  dst[i]=Words{
+    a:w.a.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),
+    b:w.b.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),
+    c:w.c.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle),
+    d:w.d.bit_and(p.keep).bit_or(p.set).bit_xor(p.toggle)};
+ }
+}
+trusted ffi export fn hue_mask(p:^mut Frame,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{
+ let f=p.as_mut();
+ let rule=Rule{keep:(*f).keep,set:(*f).set,toggle:(*f).toggle};
+ mask(rule,(*f).words[0..count]);
+}
+trusted ffi fn run_mask_benchmark()->i32 effects:[];
+fn main()->i32{run_mask_benchmark()}

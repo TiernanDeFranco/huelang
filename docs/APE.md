@@ -106,23 +106,23 @@ linux_marker = { path = "../linux_marker", target = ["linux"] }
 ```
 
 ```hue
-#target[Windows: {
+#[target(Windows)] {
     use windows_marker::lib::marker as windows_byte;
     fn expected() -> u8 { 87 }
-}]
+}
 
-#target[Linux: {
+#[target(Linux)] {
     use linux_marker::lib::marker as linux_byte;
     fn expected() -> u8 { 76 }
-}]
+}
 
 struct Host { expected: u8 }
 
 impl Host {
-    #target[Windows]
+    #[target(Windows)]
     fn open(&self) -> u8 { windows_byte() }
 
-    #target[Linux]
+    #[target(Linux)]
     fn open(&self) -> u8 { linux_byte() }
 
     fn matches(&self, byte: u8) -> bool { self.expected == byte }
@@ -136,14 +136,14 @@ the shared `matches` method. A block works inside an impl too:
 
 ```hue
 impl Host {
-    #target[Windows: {
+    #[target(Windows)] {
         fn open(&self) -> u8 { windows_byte() }
         fn is_windows(&self) -> bool { true }
-    }]
-    #target[Linux: {
+    }
+    #[target(Linux)] {
         fn open(&self) -> u8 { linux_byte() }
         fn is_windows(&self) -> bool { false }
-    }]
+    }
 
     fn matches(&self, byte: u8) -> bool { self.expected == byte }
 }
@@ -155,7 +155,7 @@ method must be present on each selected host.
 Nested blocks intersect: a Linux declaration inside a Windows block is never
 active. Syntax is checked even in inactive code. Select whole declarations or
 members of trait, impl (including variant impl) and FFI lists, not individual
-fields or executable statements. Project directives such as `#target[freestanding]`
+fields or executable statements. Project directives such as `#[target(freestanding)]`
 stay outside the blocks. Source selection never grants permission to use an
 unsupported native API in a bundle.
 

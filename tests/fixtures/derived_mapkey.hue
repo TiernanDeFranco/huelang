@@ -1,0 +1,18 @@
+use std::collections::{MapKey,Map,MapChange,Set,SetChange,FixedSet};
+#[derive(MapKey)]
+struct Coord{x:i32,y:i32}
+#[derive(MapKey)]
+struct Item{coord:Coord,active:bool,id:u64}
+fn item(x:i32,y:i32,active:bool,id:u64)->Item{Item{coord:Coord{x:x,y:y},active:active,id:id}}
+@fn main()->i32{
+ let a=item(1,2,true,11);let b=item(1,2,true,11);let c=item(2,1,true,11);
+ if !(&a).equal(&b)||(&a).hash()!=(&b).hash()||(&a).equal(&c){return 1;}
+ let m=Map::<Item,u64>::new();
+ let MapChange{map:m,ok}=m.try_insert@(a,42);if !ok{return 2;}
+ let v=m.get(b);if v==None||v.inner()!=42||m.contains(c){return 3;}
+ let mut s=FixedSet::<Item;4>::new(a);
+ if !s.insert(a)||!s.contains(b)||s.contains(c){return 4;}
+ let SetChange{set:t,ok}=Set::<Item>::new().try_insert@(a);
+ if !ok||!t.contains(b)||t.contains(c){return 5;}
+ 0
+}

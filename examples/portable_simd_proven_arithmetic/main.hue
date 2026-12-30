@@ -1,0 +1,63 @@
+use std::simd::Simd;
+fn div_good(a: Simd<i32; 3>, b: Simd<i32; 3>) -> Simd<i32; 3>
+    req: [Simd::extract(b,0)>0,Simd::extract(b,1)>0,Simd::extract(b,2)>0]
+{
+    Simd::div(a,b)
+}
+fn div_fallback(a: Simd<i64; 3>, b: Simd<i64; 3>, fallback: Simd<i64; 3>) -> Simd<i64; 3> {
+    Simd::div_or(a,b,fallback)
+}
+fn add_good(a: Simd<i8; 3>,b:Simd<i8;3>) -> Simd<i8;3>
+    req: [Simd::extract(a,0)>=0,Simd::extract(a,0)<=30,Simd::extract(a,1)>=0,Simd::extract(a,1)<=30,Simd::extract(a,2)>=0,Simd::extract(a,2)<=30,Simd::extract(b,0)>=0,Simd::extract(b,0)<=30,Simd::extract(b,1)>=0,Simd::extract(b,1)<=30,Simd::extract(b,2)>=0,Simd::extract(b,2)<=30]
+{
+    Simd::add(a,b)
+}
+fn fallback_mul(a:Simd<i64;3>,b:Simd<i64;3>,f:Simd<i64;3>)->Simd<i64;3>{Simd::mul_or(a,b,f)}
+fn fallback_add(a:Simd<i64;3>,b:Simd<i64;3>,f:Simd<i64;3>)->Simd<i64;3>{Simd::add_or(a,b,f)}
+fn fallback_sub(a:Simd<i64;3>,b:Simd<i64;3>,f:Simd<i64;3>)->Simd<i64;3>{Simd::sub_or(a,b,f)}
+fn main() -> i32 {
+    let a: Simd<i32;3> = Simd::from_array([15,-17,9]);
+    let b: Simd<i32;3> = Simd::from_array([3,2,4]);
+    let d=Simd::to_array(div_good(a,b));
+    if d[0]!=5 || d[1]!=-8 || d[2]!=2{return 1;}
+    let x=Simd::add(a,b);
+    #[assert(Simd::extract(x,0)==18 && Simd::extract(x,1)==-15)];
+    let lo: Simd<i32;3> = Simd::splat(-10);
+    let hi: Simd<i32;3> = Simd::splat(10);
+    let c=Simd::clamp(a,lo,hi);
+    if Simd::extract(c,0)!=10 || Simd::extract(c,1)!=-10 || Simd::extract(c,2)!=9{return 2;}
+    let a64: Simd<i64;3> = Simd::from_array([-9223372036854775808,123,9]);
+    let b64: Simd<i64;3> = Simd::from_array([-1,0,2]);
+    let f: Simd<i64;3> = Simd::from_array([77,88,99]);
+    let q=Simd::to_array(div_fallback(a64,b64,f));
+    if q[0]!=77 || q[1]!=88 || q[2]!=4{return 3;}
+    let r=Simd::rem_or(a64,b64,f);
+    if Simd::extract(r,0)!=77 || Simd::extract(r,1)!=88 || Simd::extract(r,2)!=1{return 4;}
+    let sa:Simd<i8;3> = Simd::from_array([10,20,30]);
+    let sb:Simd<i8;3> = Simd::from_array([1,2,3]);
+    let sv=add_good(sa,sb);
+    if Simd::extract(sv,0)!=11 || Simd::extract(sv,2)!=33{return 5;}
+    let prod=Simd::mul(sa,sb);
+    let diff=Simd::sub(sa,sb);
+    #[assert(Simd::extract(prod,2)==90 && Simd::extract(diff,2)==27)];
+    if Simd::extract(prod,0)!=10 || Simd::extract(diff,1)!=18{return 10;}
+    let v1:Simd<i64;3> = Simd::from_array([-9223372036854775808,9223372036854775807,9]);
+    let v2:Simd<i64;3> = Simd::from_array([-1,2,2]);
+    let m=fallback_mul(v1,v2,f);
+    let add=fallback_add(v1,v2,f);
+    let sub=fallback_sub(v1,v2,f);
+    if Simd::extract(m,0)!=77 || Simd::extract(m,1)!=88 || Simd::extract(m,2)!=18{return 6;}
+    if Simd::extract(add,0)!=77 || Simd::extract(add,1)!=88 || Simd::extract(add,2)!=11{return 7;}
+    if Simd::extract(sub,0)!=-9223372036854775807 || Simd::extract(sub,1)!=9223372036854775805 || Simd::extract(sub,2)!=7{return 8;}
+    let u:Simd<u64;3> = Simd::from_array([18446744073709551615,18446744073709551615,5]);
+    let v:Simd<u64;3> = Simd::from_array([18446744073709551615,0,3]);
+    let uf:Simd<u64;3> = Simd::splat(999);
+    let um=Simd::mul_or(u,v,uf);
+    #[assert(Simd::extract(um,0)==999 && Simd::extract(um,1)==0 && Simd::extract(um,2)==15)];
+    let ill_lo:Simd<i32;3> = Simd::from_array([1,10,0]);
+    let ill_hi:Simd<i32;3> = Simd::from_array([0,20,9]);
+    let fallback:Simd<i32;3> = Simd::splat(333);
+    let cl=Simd::clamp_or(a,ill_lo,ill_hi,fallback);
+    if Simd::extract(cl,0)!=333 || Simd::extract(cl,1)!=10 || Simd::extract(cl,2)!=9{return 9;}
+    0
+}

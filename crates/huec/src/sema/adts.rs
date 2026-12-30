@@ -46,6 +46,7 @@ pub(super) fn tuple_type(types: Vec<Type>, span: Span, errors: &mut Vec<Diagnost
         .into_iter()
         .enumerate()
         .map(|(index, ty)| ir::RecordField {
+            forward: false,
             name: index.to_string(),
             ty,
             visibility: Visibility::Export,
@@ -98,7 +99,7 @@ impl Lower<'_> {
         path: &ast::TraitMethodPath,
         span: Span,
     ) -> Option<(Vec<String>, usize, usize, Type)> {
-        if path.target.is_some() {
+        if path.target.is_some() || !path.method_types.is_empty() {
             return None;
         }
         let module = self.proof_scope_module();
@@ -118,24 +119,14 @@ impl Lower<'_> {
             );
             return Some((variant, parent, 0, Type::Error));
         };
-        let ty = resolved_type(
+        let ty = self.type_in_body(
             &ast::Type {
                 kind: ast::TypeKind::Generic(path.trait_path.clone(), path.arguments.clone()),
                 span,
             },
-            self.errors,
-            self.project,
             module,
-            self.record_types,
-            &self.project.functions[self.id].function.generics,
-            &mut self.type_refs,
         );
-        Some((
-            variant,
-            parent,
-            tag,
-            substitute_bound_receiver(ty, self.bound_receiver()),
-        ))
+        Some((variant, parent, tag, ty))
     }
 
     pub(super) fn variant_parent(&self, ty: &Type) -> Option<Type> {
@@ -201,12 +192,18 @@ impl Lower<'_> {
             );
             return;
         };
-        if record.enum_payloads.is_some() || !value.ty.is_copy() {
-            self.error("HUE-T017", "let destructuring requires an irrefutable Copy product; match an enum to select its variant", span);
+        // Use ordinary whole-product consumption for the sole owning field,
+        // after projecting every Copy sibling. Multiple independent owning
+        // fields still require an atomic split/partial-move implementation.
+        let owner_count=record.fields.iter().filter(|f| f.ty.needs_drop()).count();
+        let single_owner=owner_count==1 && record.fields.iter().all(|f| f.ty.is_copy()||f.ty.needs_drop())
+            && record.invariants.is_empty() && record.prefix.is_none() && !record.scheduled_task;
+        if record.enum_payloads.is_some() || !(value.ty.is_copy()||single_owner) {
+            self.error("HUE-T017", "let destructuring requires an irrefutable Copy product or a plain product with one owning field; match an enum to select its variant", span);
             return;
         }
         let module = self.proof_scope_module();
-        let resolved: Vec<_> = match pattern {
+        let mut resolved: Vec<_> = match pattern {
             Pattern::Tuple(fields) if record.tuple && fields.len() == record.fields.len() => {
                 fields.iter().enumerate().collect()
             }
@@ -291,15 +288,22 @@ impl Lower<'_> {
         }
         let input = self.reserve("<destructure input>", value.ty.clone(), false, span, true);
         self.emit(I::Live(input, Some(value)), span);
+        if single_owner {
+            // Field expressions are side-effect-free projections of the
+            // already evaluated input. Read Copy values before the one move,
+            // independent of pattern field order.
+            resolved.sort_by_key(|(index,_)| record.fields[*index].ty.needs_drop());
+        }
         for (index, pattern) in resolved {
+            let ty = record.fields[index].ty.clone();
             if let P::Bind(name) = pattern {
-                let ty = record.fields[index].ty.clone();
-                let value = ex(
-                    K::Field(Box::new(self.local(input, span)), index),
-                    ty.clone(),
-                    span,
-                );
+                let value = ex(K::Field(Box::new(self.local(input, span)), index),ty.clone(),span);
                 self.bind(name, ty, false, Some(value), span);
+            } else if single_owner && ty.needs_drop() {
+                // A discarded owner is consumed and destroyed at the
+                // destructuring point, not leaked or consumed a second time.
+                let value=ex(K::Field(Box::new(self.local(input,span)),index),ty,span);
+                self.emit(I::Eval(value),span);
             }
         }
     }
@@ -525,6 +529,21 @@ impl Lower<'_> {
     }
 
     pub(super) fn coerce_enum(&mut self, value: &Expr, expected: &Type) -> Option<Expr> {
+        // A shared parent reference narrows to the address of the selected
+        // union payload, not a temporary copy. The verifier establishes and
+        // retains the tag guard for the resulting storage projection.
+        if let (Type::Ptr { mutable: false, inner }, Type::Ptr { mutable: false, inner: target }) = (&value.ty, expected)
+            && let (Type::Record(actual), Type::Record(variant)) = (inner.as_ref(), target.as_ref())
+            && inner.needs_drop()
+            && let Some((name, tag)) = &variant.enum_variant
+            && actual.name == *name && actual.module == variant.module && actual.type_args == variant.type_args
+            && let Some(field) = actual.enum_payloads.as_ref()?.get(*tag).copied().flatten()
+        {
+            let span = value.span;
+            let base = ex(K::Deref(Box::new(value.clone())), inner.as_ref().clone(), span);
+            let place = ex(K::Field(Box::new(base), field), target.as_ref().clone(), span);
+            return Some(ex(K::Borrow { mutable: false, raw: false, place: Box::new(place) }, expected.clone(), span));
+        }
         let (Type::Record(actual), Type::Record(target)) = (&value.ty, expected) else {
             return None;
         };
@@ -577,7 +596,7 @@ impl Lower<'_> {
     ) -> bool {
         if !field.visibility.is_exported() {
             self.restricted_fields
-                .insert((module, record.module, field.visibility));
+                .insert((module, record.module, field.visibility, true));
         }
         if !self
             .project

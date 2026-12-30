@@ -1,4 +1,4 @@
-#assert_fail["HUE-M001": {
+#[assert_fail("HUE-M001", {
     struct Cursor { index: usize }
 
     fn advance(cursor: &mut Cursor, end: usize) {
@@ -14,4 +14,4 @@
         // cursor field through its reference, so the guard no longer protects it.
         values[(*cursor).index]
     }
-}]
+})]

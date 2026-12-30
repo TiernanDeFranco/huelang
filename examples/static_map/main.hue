@@ -1,14 +1,12 @@
 // Key strings are decoded at build time. Running code only sees UTF-8 bytes.
 enum Keyword { Function, Let, Return, Accent, Empty }
 
-#static_map[
-    Keyword,
+#[static_map(Keyword,
     ("fn", Keyword::Function),
     ("let", Keyword::Let),
     ("return", Keyword::Return),
     ("é", Keyword::Accent),
-    ("", Keyword::Empty),
-]
+    ("", Keyword::Empty),)]
 struct Keywords { marker: bool }
 
 fn classify(keywords: &Keywords, key: &[u8]) -> i32 {

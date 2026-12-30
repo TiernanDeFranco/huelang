@@ -1,0 +1,159 @@
+//! Allocation-free fixed-capacity u64-key hash map with Copy values.
+//! Linear probing; empty and deleted slots are distinct. All storage is
+//! initialized, data never moves on insertion or deletion. Not a secure hash.
+#[invariant(len<=N)]
+pub struct FixedU64Map<V;N>{
+    keys:[u64;N],
+    values:[V;N],
+    tags:[u8;N],
+    len:usize,
+}
+pub fn empty<V:Copy;N>(fill:V)->FixedU64Map<V;N>
+    ens:[result.len==0]
+{
+    let zero_key:u64=0;let zero_tag:u8=0;
+    FixedU64Map{keys:[zero_key;N],values:[fill;N],tags:[zero_tag;N],len:0}
+}
+struct ProbeResult {found:usize,vacant:usize,stop:bool}
+impl<V;N> FixedU64Map<V;N>{
+    /// Direct inline constructor with initialized Copy backing values.
+    pub fn new(fill:V)->Self ens:[result.len==0] {
+        let zero_key:u64=0;let zero_tag:u8=0;
+        FixedU64Map{keys:[zero_key;N],values:[fill;N],tags:[zero_tag;N],len:0}
+    }
+    pub fn len(&self)->usize ens:[result==self.len]{self.len}
+    pub fn capacity(&self)->usize{N}
+    pub fn is_empty(&self)->bool{self.len==0}
+
+    fn start(&self,key:u64)->usize
+        ens:[result<N]
+    {
+        let z=key.bit_xor(key.shr(30)).wrapping_mul(13787848793156543929);
+        let z=z.bit_xor(z.shr(27)).wrapping_mul(10723151780598845931);
+        let mixed=z.bit_xor(z.shr(31));
+        usize(mixed%u64(N))
+    }
+
+    // A bounded scan segment gives the verifier one small proof instead of
+    // a path-state graph proportional to the complete table. The cursor never
+    // restarts probing; each segment resumes at its exact logical offset.
+    fn probe_batch(&self,key:u64,start:usize,offset:usize,prior:usize)->ProbeResult
+        req:[start<N,offset<N,prior<=N]
+        ens:[result.found<=N,result.vacant<=N]
+    {
+        let mut vacant=prior;
+        let mut i:usize=0;
+        while i<32 inv:[i<=32,vacant<=N] {
+            let probe=offset+i;
+            if probe>=N{break;}
+            let slot=(start+probe)%N;
+            let tag=self.tags[slot];
+            if tag==1 && self.keys[slot]==key {
+                return ProbeResult{found:slot,vacant:vacant,stop:true};
+            }
+            if vacant==N && tag!=1{vacant=slot;}
+            if tag==0{return ProbeResult{found:N,vacant:vacant,stop:true};}
+            i+=1;
+        }
+        ProbeResult{found:N,vacant:vacant,stop:false}
+    }
+    fn probe(&self,key:u64)->ProbeResult
+        ens:[result.found<=N,result.vacant<=N]
+    {
+        let start=self.start(key);
+        let mut vacant:usize=N;
+        let mut batch:usize=0;
+        let batches:usize=(N+31)/32;
+        while batch<batches inv:[batch<=batches,vacant<=N] {
+            let offset=batch*32;
+            if offset>=N{break;}
+            let outcome=self.probe_batch(key,start,offset,vacant);
+            if outcome.stop{return outcome;}
+            vacant=outcome.vacant;
+            batch+=1;
+        }
+        ProbeResult{found:N,vacant:vacant,stop:false}
+    }
+    fn find(&self,key:u64)->Option<usize>
+        ens:[result==None || result.inner()<N]
+    {
+        // Small maps specialize to the original direct scan, with no
+        // segment calls or cursor result materialization at runtime.
+        if N<=128 {
+            let start=self.start(key);
+            let mut probes:usize=0;
+            while probes<N inv:[probes<=N] {
+                let slot=(start+probes)%N;
+                let tag=self.tags[slot];
+                if tag==0{return None;}
+                if tag==1 && self.keys[slot]==key{return slot;}
+                probes+=1;
+            }
+            return None;
+        }
+        let result=self.probe(key);
+        if result.found>=N{return None;}
+        result.found
+    }
+    pub fn get(&self,key:u64)->Option<V>{
+        let found=self.find(key);
+        if found==None{return None;}
+        self.values[found.inner()]
+    }
+    pub fn contains(&self,key:u64)->bool{self.find(key)!=None}
+
+    /// Update existing keys even at full capacity. No change on refusal.
+    pub fn insert(&mut self,key:u64,value:V)->bool{
+        if N<=64 {
+            let start=self.start(key);
+            let mut probes:usize=0;
+            let mut vacant:usize=N;
+            while probes<N inv:[probes<=N,vacant<=N] {
+                let slot=(start+probes)%N;
+                let tag=self.tags[slot];
+                if tag==1 {
+                    if self.keys[slot]==key {
+                        self.values[slot]=value;
+                        return true;
+                    }
+                }else{
+                    if vacant==N{vacant=slot;}
+                    if tag==0{break;}
+                }
+                probes+=1;
+            }
+            if self.len>=N || vacant>=N{return false;}
+            self.keys[vacant]=key;
+            self.values[vacant]=value;
+            self.tags[vacant]=1;
+            self.len+=1;
+            return true;
+        }
+        let outcome=self.probe(key);
+        if outcome.found<N {
+            self.values[outcome.found]=value;
+            return true;
+        }
+        if self.len>=N || outcome.vacant>=N{return false;}
+        let target=outcome.vacant;
+        self.keys[target]=key;
+        self.values[target]=value;
+        self.tags[target]=1;
+        self.len+=1;
+        true
+    }
+    pub fn remove(&mut self,key:u64)->Option<V>{
+        if self.len==0{return None;}
+        let found=self.find(key);
+        if found==None{return None;}
+        let slot=found.inner();
+        let removed=self.values[slot];
+        self.tags[slot]=2;
+        self.len-=1;
+        removed
+    }
+    pub fn clear(&mut self){
+        let zero_tag:u8=0;self.tags=[zero_tag;N];
+        self.len=0;
+    }
+}

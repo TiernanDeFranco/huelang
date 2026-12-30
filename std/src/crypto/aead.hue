@@ -1,0 +1,68 @@
+//! AES-256-GCM authenticated encryption through an explicitly scoped native key.
+//! Ciphertext includes a full trailing authentication tag; no plaintext is
+//! published unless the provider verifies the complete tag.
+use C "aead.c";
+
+pub type Aes256GcmKey=^mut ();
+
+/// Exactly 96 bits, as required by this AES-GCM API. A nonce must never be
+/// reused with the same encryption key, including across processes/restarts.
+#[abi(C)]
+pub struct GcmNonce {pub bytes:[u8;12]}
+
+/// Import a 32-byte AES key into a native provider. Null means failure.
+/// A successful non-null handle must be closed exactly once.
+pub trusted ffi @fn aes256_gcm_key(key:&[u8])->Aes256GcmKey
+    symbol:"hue_aes256_gcm_open"
+    req:[key.len()==32]
+    effects:[Read(key),Acquire(aes256_gcm_close)];
+
+pub trusted ffi fn aes256_gcm_close(key:Aes256GcmKey)
+    symbol:"hue_aes256_gcm_close"
+    effects:[Release(key)];
+
+trusted ffi @fn hue_aes256_gcm_seal(key:Aes256GcmKey,n0:u32,n1:u32,n2:u32,aad:&[u8],plain:&[u8],out:&mut [u8])->u8
+    req:[out.len()>=16,out.len()-16==plain.len(),
+         Disjoint(aad,aad.len(),out,out.len()),Disjoint(plain,plain.len(),out,out.len())]
+    effects:[BorrowHandle(key,aes256_gcm_close),Read(aad),Read(plain),Write(out)];
+
+trusted ffi @fn hue_aes256_gcm_open_message(key:Aes256GcmKey,n0:u32,n1:u32,n2:u32,aad:&[u8],cipher:&[u8],out:&mut [u8])->u8
+    req:[cipher.len()>=16,cipher.len()-16==out.len(),
+         Disjoint(aad,aad.len(),out,out.len()),Disjoint(cipher,cipher.len(),out,out.len())]
+    effects:[BorrowHandle(key,aes256_gcm_close),Read(aad),Read(cipher),Write(out)];
+
+// The public nonce remains typed bytes. Pure bit packing supplies native
+// scalar ABI arguments without passing extra aliased views or layout padding.
+fn word(a:u8,b:u8,c:u8,d:u8)->u32 {
+    u32(a).bit_or(u32(b).shl(8)).bit_or(u32(c).shl(16)).bit_or(u32(d).shl(24))
+}
+
+/// Encrypt and authenticate using a unique nonce for this key. Output must
+/// contain exactly plaintext.len()+16 bytes, otherwise false and unchanged.
+/// The last 16 bytes are the tag. AAD is authenticated but not encrypted.
+pub @fn aes256_gcm_seal(key:Aes256GcmKey,nonce:GcmNonce,aad:&[u8],plain:&[u8],out:&mut [u8])->bool
+    req:[Disjoint(aad,aad.len(),out,out.len()),Disjoint(plain,plain.len(),out,out.len())]
+    effects:[BorrowHandle(key,aes256_gcm_close),Read(aad),Read(plain),Write(out)]
+{
+    if out.len()<16{return false;}
+    if out.len()-16!=plain.len(){return false;}
+    let n0=word(nonce.bytes[0],nonce.bytes[1],nonce.bytes[2],nonce.bytes[3]);
+    let n1=word(nonce.bytes[4],nonce.bytes[5],nonce.bytes[6],nonce.bytes[7]);
+    let n2=word(nonce.bytes[8],nonce.bytes[9],nonce.bytes[10],nonce.bytes[11]);
+    hue_aes256_gcm_seal@(key,n0,n1,n2,aad,plain,out)!=0
+}
+
+/// Authenticate a full ciphertext and tag before copying any plaintext to out.
+/// False leaves output unchanged, including on authentication or provider error.
+pub @fn aes256_gcm_open(key:Aes256GcmKey,nonce:GcmNonce,aad:&[u8],cipher:&[u8],out:&mut [u8])->bool
+    req:[Disjoint(aad,aad.len(),out,out.len()),Disjoint(cipher,cipher.len(),out,out.len())]
+    effects:[BorrowHandle(key,aes256_gcm_close),Read(aad),Read(cipher),Write(out)]
+{
+    if cipher.len()<16{return false;}
+    if cipher.len()-16!=out.len(){return false;}
+    let n0=word(nonce.bytes[0],nonce.bytes[1],nonce.bytes[2],nonce.bytes[3]);
+    let n1=word(nonce.bytes[4],nonce.bytes[5],nonce.bytes[6],nonce.bytes[7]);
+    let n2=word(nonce.bytes[8],nonce.bytes[9],nonce.bytes[10],nonce.bytes[11]);
+    hue_aes256_gcm_open_message@(key,n0,n1,n2,aad,cipher,out)!=0
+}
+pub use super::portable::{xchacha20_poly1305_seal,xchacha20_poly1305_open};

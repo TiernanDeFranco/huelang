@@ -1,0 +1,15 @@
+//! Explicit pipeline reload for trusted local HueSL build output.
+use C "native/hue_reload.c";
+
+use std::ffi::CStr;
+use std::render::{Device, Pipeline, PipelineState, shutdown};
+
+/// Load a .hsp bundle between frames and swap in a pipeline with the given
+/// layout ID. The current handle survives a read, validation or swap failure.
+pub trusted ffi @fn pipeline(
+    device: Device, path: &CStr, layout_id: u64, state: &PipelineState,
+    current: &mut Pipeline
+) -> i32
+    symbol: "hue_render_reload_pipeline"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(path),
+              Read(state), Read(current), Write(current)];

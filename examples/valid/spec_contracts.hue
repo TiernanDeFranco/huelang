@@ -14,14 +14,14 @@ contract CountCap(n: i32)
     req: [ValidCount(n)]
     ens: [n <= MaxCount()]
 {
-    #assert[n <= MaxCount()];
+    #[assert(n <= MaxCount())];
 }
 
 fn accept(n: i32) -> i32
     req: [ValidCount(n), Positive(n)]
     ens: [result <= MaxCount()]
 {
-    #assert[CountCap(n)];
+    #[assert(CountCap(n))];
     n
 }
 
@@ -36,6 +36,6 @@ fn main() -> i32 {
     let staged_count = #{ 9 };
     let items = [3, 7, staged_count];
     let n = pick(&items, 2);
-    #assert[Positive(n) implies n <= MaxCount()];
+    #[assert(Positive(n) implies n <= MaxCount())];
     if accept(n) == 9 { 0 } else { 1 }
 }

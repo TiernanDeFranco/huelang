@@ -1,2 +1,2 @@
-[#target: { freestanding }]
+#[target(freestanding)]
 use std::os::Clock;

@@ -1,0 +1,25 @@
+use std::string::compact::{compact_empty,compact_string,compact_append};
+@fn main()->i32 {
+    let initial=compact_empty();
+    let small=compact_append@(initial,"12345678901234567890123");
+    if !small.appended {return 1;}
+    let v=small.value;
+    if !v.is_inline() || v.len()!=23 {return 2;}
+    let result=compact_append@(v,"4");
+    if !result.appended {
+        let old=result.value;
+        if old.len()!=23 || !old.is_inline() || (old.byte_at(22)??0)!=51 {return 3;}
+        return 11;
+    }
+    let long=result.value;
+    if long.is_inline() || long.len()!=24 || (long.byte_at(23)??0)!=52 {return 4;}
+    let next=compact_append@(long,"5");
+    if !next.appended {
+        let old=next.value;
+        if old.len()!=24 || (old.byte_at(23)??0)!=52 {return 5;}
+        return 12;
+    }
+    let final_value=next.value;
+    if final_value.len()!=25 || (final_value.byte_at(24)??0)!=53 {return 6;}
+    0
+}

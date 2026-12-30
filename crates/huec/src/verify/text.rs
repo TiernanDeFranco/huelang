@@ -77,13 +77,13 @@ fn backing<'a>(state: &'a State, place: &'a Place) -> &'a [Place] {
 }
 
 pub(super) fn backing_is_live(state: &State, place: &Place) -> bool {
-    state.roots[place.root]
+    place.variant_is_live(state) && state.roots[place.root]
         .text_backing
         .as_ref()
         .is_none_or(|sources| {
             sources
                 .iter()
-                .all(|origin| matches!(state.roots[origin.root].contents, Contents::Live(_)))
+                .all(|origin| matches!(state.roots[origin.root].contents, Contents::Live(_)) && origin.variant_is_live(state))
         })
 }
 
@@ -97,7 +97,7 @@ fn checked_length(state: &State, place: &Place) -> Option<Number> {
         .or_else(|| place.array_len(state))
 }
 
-fn known_bytes(state: &State, place: &Place) -> Option<Vec<u8>> {
+pub(super) fn known_bytes(state: &State, place: &Place) -> Option<Vec<u8>> {
     let Value::Array(bytes) = peek_place(state, place)? else {
         return None;
     };
@@ -128,6 +128,7 @@ fn byte_selector(state: &State, place: &Place) -> Option<Selector> {
     Some(Selector {
         first: usize::try_from(start.min).unwrap_or(0),
         last: usize::try_from(start.max + (len.max - 1).max(0)).unwrap_or(usize::MAX),
+        tag: None,
     })
 }
 
@@ -138,12 +139,13 @@ fn separated(state: &State, left: &Place, right: &Place) -> bool {
         if !left.may_alias_external || !right.may_alias_external {
             return true;
         }
-        let left = left.entry_parameter.map(|id| id.get() - 1);
-        let right = right.entry_parameter.map(|id| id.get() - 1);
-        return state.disjoint_entry_views.iter().flatten().any(|&(a, b)| {
+        let left = left.owned_parameter.or_else(|| left.entry_parameter.map(|id| id.get() - 1));
+        let right = right.owned_parameter.or_else(|| right.entry_parameter.map(|id| id.get() - 1));
+        return state.disjoint_entry_views.iter().any(|&(a, b)| {
             (left == Some(a) && right == Some(b)) || (left == Some(b) && right == Some(a))
         });
     }
+    if left.variant_guard().is_some() || right.variant_guard().is_some() { return false; }
     left.selectors
         .iter()
         .copied()
@@ -161,6 +163,7 @@ fn separated(state: &State, left: &Place, right: &Place) -> bool {
 // Place effects and memory predicates must compare original storage identities,
 // not the abstract descriptor objects that carry their lengths.
 pub(super) fn separate_backing(state: &State, left: &Place, right: &Place) -> bool {
+    if state.roots[left.root].text_origin_only || state.roots[right.root].text_origin_only { return false; }
     backing(state, left).iter().all(|left| {
         backing(state, right)
             .iter()
@@ -177,6 +180,7 @@ impl State {
             .filter_map(|(id, storage)| {
                 (matches!(storage.contents, Contents::Live(_))
                     && storage.text_backing.as_ref().is_some_and(|sources| {
+                        if storage.text_origin_only && (self.roots[written.root].heap || self.roots[written.root].may_alias_external || self.statics.definition(written.root).is_some()) { return true; }
                         sources
                             .iter()
                             .any(|source| !separated(self, source, written))
@@ -243,6 +247,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Value {
         let may_be_literal = sources.iter().any(|s| state.roots[s.root].may_be_literal);
+        let origin_only = sources.iter().any(|s| state.roots[s.root].text_origin_only || s.variant_guard().is_some());
         let mut basis = Vec::new();
         for source in sources {
             for origin in backing(state, source) {
@@ -270,6 +275,7 @@ impl Checker<'_> {
         let root = state.allocate(span, Contents::Live(contents));
         let storage = &mut state.roots[root];
         storage.text_backing = Some(basis.into_boxed_slice());
+        storage.text_origin_only = origin_only;
         storage.may_be_literal = may_be_literal;
         storage.may_alias_external = externally_visible;
         storage.stable_reads = stable;
@@ -327,6 +333,7 @@ impl Checker<'_> {
             return Ok(payload.value);
         }
         let fallback = self.eval(&mut absent, right)?;
+        if self.track_statics {super::forget_conditional_static_writes(state, right, self.signatures, span);}
         let fallback = self.check_string(&absent, &fallback, span)?;
         let source = self.check_string(state, &payload.value, span)?;
         let mut sources = backing(state, &source.place).to_vec();
@@ -412,6 +419,7 @@ impl Checker<'_> {
     ) -> Checked<()> {
         let mut next = TextReturn {
             may_be_literal: false,
+            origin_only: false,
             sources: Vec::new(),
             may_be_absent: matches!(value, Value::None | Value::Maybe(_)),
             extent: None,
@@ -421,8 +429,18 @@ impl Checker<'_> {
                 unreachable!("returned string has a tracked descriptor");
             };
             next.may_be_literal = state.roots[view.place.root].may_be_literal;
+            next.origin_only = state.roots[view.place.root].text_origin_only;
             for origin in backing(state, &view.place) {
-                let Some(path) = frames::access_path(state, origin, self.locals) else {
+                // A guarded payload is tied to the entire parent. Do not
+                // export the union's logical field index as an address claim.
+                let whole;
+                let origin = if origin.variant_guard().is_some() {
+                    next.origin_only = true;
+                    whole = Place::root(origin.root);
+                    &whole
+                } else { origin };
+                let Some(path) = frames::access_path(state, origin, self.locals)
+                    .filter(|_| state.roots[origin.root].owned_parameter.is_none()) else {
                     self.fail(
                         state,
                         "HUE-M004",
@@ -466,11 +484,13 @@ impl Checker<'_> {
         }
         let summary = self.report.text_return.get_or_insert_with(|| TextReturn {
             may_be_literal: false,
+            origin_only: false,
             sources: Vec::new(),
             may_be_absent: false,
             extent: None,
         });
         summary.may_be_literal |= next.may_be_literal;
+        summary.origin_only |= next.origin_only;
         summary.sources.append(&mut next.sources);
         summary.sources.sort();
         summary.sources.dedup();
@@ -552,6 +572,7 @@ impl Checker<'_> {
         let value = self.string_view(state, &sources, length, span);
         if let Value::Pointer(pointer) = &value {
             state.roots[pointer.place.root].may_be_literal |= summary.may_be_literal;
+            state.roots[pointer.place.root].text_origin_only |= summary.origin_only;
         }
         Ok(if matches!(ty, Type::Option(_)) {
             optional(value, summary.may_be_absent)

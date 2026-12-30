@@ -1,0 +1,20 @@
+use std::alloc::Refuse;
+struct Outcome {bytes:@[u8],success:bool}
+@fn append(mut data:@[u8],value:u8)->Outcome {
+    let old=data.len();
+    if data.try_push@(value){#[assert(old<data.len())];let observed=data[old];if observed!=value{return Outcome{bytes:data,success:false};}return Outcome{bytes:data,success:true};}
+    #[assert(data.len()==old)];
+    Outcome{bytes:data,success:false}
+}
+@fn main()->i32 {
+    let mut data:@[u8]=@[];if !data.try_push@(7){return 1;}
+    let result={#[allocator(Refuse)] append@(data,9)};
+    if !result.success||result.bytes.len()!=2{return 2;}if result.bytes[0]!=7||result.bytes[1]!=9{return 3;}
+    let mut full:@[u8]=@[];if !full.try_push@(1){return 4;}if !full.try_push@(2){return 4;}if !full.try_push@(3){return 4;}if !full.try_push@(4){return 4;}
+    let refused={#[allocator(Refuse)] append@(full,99)};
+    if refused.success||refused.bytes.len()!=4{return 5;}if refused.bytes[3]!=4{return 6;}
+    let mut grown:@[u8]=@[];if !grown.try_push@(1){return 7;}if !grown.try_push@(2){return 7;}if !grown.try_push@(3){return 7;}if !grown.try_push@(4){return 7;}
+    let outcome=append@(grown,5);if !outcome.success||outcome.bytes.len()!=5{return 8;}if outcome.bytes[4]!=5{return 9;}
+    0
+}
+

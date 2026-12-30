@@ -1,0 +1,147 @@
+use C "driver.c";
+fn fill_u16(values:&mut[u16]){for i in 0..values.len(){values[i]=43947;}}
+#[abi(C)]
+struct Bu16_255{a:[u16;255]}
+trusted ffi export fn f_u16_255(p:^mut Bu16_255,count:usize) req:[Writable(p,1),Initialized(p,1),count<=255]{let f=p.as_mut();fill_u16((*f).a[0..count]);}
+#[abi(C)]
+struct Bu16_256{a:[u16;256]}
+trusted ffi export fn f_u16_256(p:^mut Bu16_256,count:usize) req:[Writable(p,1),Initialized(p,1),count<=256]{let f=p.as_mut();fill_u16((*f).a[0..count]);}
+#[abi(C)]
+struct Bu16_257{a:[u16;257]}
+trusted ffi export fn f_u16_257(p:^mut Bu16_257,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();fill_u16((*f).a[0..count]);}
+#[abi(C)]
+struct Bu16_512{a:[u16;512]}
+trusted ffi export fn f_u16_512(p:^mut Bu16_512,count:usize) req:[Writable(p,1),Initialized(p,1),count<=512]{let f=p.as_mut();fill_u16((*f).a[0..count]);}
+#[abi(C)]
+struct Bu16_1025{a:[u16;1025]}
+trusted ffi export fn f_u16_1025(p:^mut Bu16_1025,count:usize) req:[Writable(p,1),Initialized(p,1),count<=1025]{let f=p.as_mut();fill_u16((*f).a[0..count]);}
+fn fill_u32(values:&mut[u32]){for i in 0..values.len(){values[i]=16843009;}}
+#[abi(C)]
+struct Bu32_127{a:[u32;127]}
+trusted ffi export fn f_u32_127(p:^mut Bu32_127,count:usize) req:[Writable(p,1),Initialized(p,1),count<=127]{let f=p.as_mut();fill_u32((*f).a[0..count]);}
+#[abi(C)]
+struct Bu32_128{a:[u32;128]}
+trusted ffi export fn f_u32_128(p:^mut Bu32_128,count:usize) req:[Writable(p,1),Initialized(p,1),count<=128]{let f=p.as_mut();fill_u32((*f).a[0..count]);}
+#[abi(C)]
+struct Bu32_129{a:[u32;129]}
+trusted ffi export fn f_u32_129(p:^mut Bu32_129,count:usize) req:[Writable(p,1),Initialized(p,1),count<=129]{let f=p.as_mut();fill_u32((*f).a[0..count]);}
+#[abi(C)]
+struct Bu32_256{a:[u32;256]}
+trusted ffi export fn f_u32_256(p:^mut Bu32_256,count:usize) req:[Writable(p,1),Initialized(p,1),count<=256]{let f=p.as_mut();fill_u32((*f).a[0..count]);}
+#[abi(C)]
+struct Bu32_513{a:[u32;513]}
+trusted ffi export fn f_u32_513(p:^mut Bu32_513,count:usize) req:[Writable(p,1),Initialized(p,1),count<=513]{let f=p.as_mut();fill_u32((*f).a[0..count]);}
+fn fill_u64(values:&mut[u64]){for i in 0..values.len(){values[i]=18446744073709551615;}}
+#[abi(C)]
+struct Bu64_63{a:[u64;63]}
+trusted ffi export fn f_u64_63(p:^mut Bu64_63,count:usize) req:[Writable(p,1),Initialized(p,1),count<=63]{let f=p.as_mut();fill_u64((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64_64{a:[u64;64]}
+trusted ffi export fn f_u64_64(p:^mut Bu64_64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=64]{let f=p.as_mut();fill_u64((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64_65{a:[u64;65]}
+trusted ffi export fn f_u64_65(p:^mut Bu64_65,count:usize) req:[Writable(p,1),Initialized(p,1),count<=65]{let f=p.as_mut();fill_u64((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64_128{a:[u64;128]}
+trusted ffi export fn f_u64_128(p:^mut Bu64_128,count:usize) req:[Writable(p,1),Initialized(p,1),count<=128]{let f=p.as_mut();fill_u64((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64_257{a:[u64;257]}
+trusted ffi export fn f_u64_257(p:^mut Bu64_257,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();fill_u64((*f).a[0..count]);}
+fn fill_i16(values:&mut[i16]){for i in 0..values.len(){values[i]=-1;}}
+#[abi(C)]
+struct Bi16_255{a:[i16;255]}
+trusted ffi export fn f_i16_255(p:^mut Bi16_255,count:usize) req:[Writable(p,1),Initialized(p,1),count<=255]{let f=p.as_mut();fill_i16((*f).a[0..count]);}
+#[abi(C)]
+struct Bi16_256{a:[i16;256]}
+trusted ffi export fn f_i16_256(p:^mut Bi16_256,count:usize) req:[Writable(p,1),Initialized(p,1),count<=256]{let f=p.as_mut();fill_i16((*f).a[0..count]);}
+#[abi(C)]
+struct Bi16_257{a:[i16;257]}
+trusted ffi export fn f_i16_257(p:^mut Bi16_257,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();fill_i16((*f).a[0..count]);}
+#[abi(C)]
+struct Bi16_512{a:[i16;512]}
+trusted ffi export fn f_i16_512(p:^mut Bi16_512,count:usize) req:[Writable(p,1),Initialized(p,1),count<=512]{let f=p.as_mut();fill_i16((*f).a[0..count]);}
+#[abi(C)]
+struct Bi16_1025{a:[i16;1025]}
+trusted ffi export fn f_i16_1025(p:^mut Bi16_1025,count:usize) req:[Writable(p,1),Initialized(p,1),count<=1025]{let f=p.as_mut();fill_i16((*f).a[0..count]);}
+fn fill_i32(values:&mut[i32]){for i in 0..values.len(){values[i]=2139062143;}}
+#[abi(C)]
+struct Bi32_127{a:[i32;127]}
+trusted ffi export fn f_i32_127(p:^mut Bi32_127,count:usize) req:[Writable(p,1),Initialized(p,1),count<=127]{let f=p.as_mut();fill_i32((*f).a[0..count]);}
+#[abi(C)]
+struct Bi32_128{a:[i32;128]}
+trusted ffi export fn f_i32_128(p:^mut Bi32_128,count:usize) req:[Writable(p,1),Initialized(p,1),count<=128]{let f=p.as_mut();fill_i32((*f).a[0..count]);}
+#[abi(C)]
+struct Bi32_129{a:[i32;129]}
+trusted ffi export fn f_i32_129(p:^mut Bi32_129,count:usize) req:[Writable(p,1),Initialized(p,1),count<=129]{let f=p.as_mut();fill_i32((*f).a[0..count]);}
+#[abi(C)]
+struct Bi32_256{a:[i32;256]}
+trusted ffi export fn f_i32_256(p:^mut Bi32_256,count:usize) req:[Writable(p,1),Initialized(p,1),count<=256]{let f=p.as_mut();fill_i32((*f).a[0..count]);}
+#[abi(C)]
+struct Bi32_513{a:[i32;513]}
+trusted ffi export fn f_i32_513(p:^mut Bi32_513,count:usize) req:[Writable(p,1),Initialized(p,1),count<=513]{let f=p.as_mut();fill_i32((*f).a[0..count]);}
+fn fill_i64(values:&mut[i64]){for i in 0..values.len(){values[i]=-1;}}
+#[abi(C)]
+struct Bi64_63{a:[i64;63]}
+trusted ffi export fn f_i64_63(p:^mut Bi64_63,count:usize) req:[Writable(p,1),Initialized(p,1),count<=63]{let f=p.as_mut();fill_i64((*f).a[0..count]);}
+#[abi(C)]
+struct Bi64_64{a:[i64;64]}
+trusted ffi export fn f_i64_64(p:^mut Bi64_64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=64]{let f=p.as_mut();fill_i64((*f).a[0..count]);}
+#[abi(C)]
+struct Bi64_65{a:[i64;65]}
+trusted ffi export fn f_i64_65(p:^mut Bi64_65,count:usize) req:[Writable(p,1),Initialized(p,1),count<=65]{let f=p.as_mut();fill_i64((*f).a[0..count]);}
+#[abi(C)]
+struct Bi64_128{a:[i64;128]}
+trusted ffi export fn f_i64_128(p:^mut Bi64_128,count:usize) req:[Writable(p,1),Initialized(p,1),count<=128]{let f=p.as_mut();fill_i64((*f).a[0..count]);}
+#[abi(C)]
+struct Bi64_257{a:[i64;257]}
+trusted ffi export fn f_i64_257(p:^mut Bi64_257,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();fill_i64((*f).a[0..count]);}
+fn fill_u64mixed(values:&mut[u64]){for i in 0..values.len(){values[i]=1234605616436508552;}}
+#[abi(C)]
+struct Bu64mixed_63{a:[u64;63]}
+trusted ffi export fn f_u64mixed_63(p:^mut Bu64mixed_63,count:usize) req:[Writable(p,1),Initialized(p,1),count<=63]{let f=p.as_mut();fill_u64mixed((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64mixed_64{a:[u64;64]}
+trusted ffi export fn f_u64mixed_64(p:^mut Bu64mixed_64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=64]{let f=p.as_mut();fill_u64mixed((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64mixed_65{a:[u64;65]}
+trusted ffi export fn f_u64mixed_65(p:^mut Bu64mixed_65,count:usize) req:[Writable(p,1),Initialized(p,1),count<=65]{let f=p.as_mut();fill_u64mixed((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64mixed_128{a:[u64;128]}
+trusted ffi export fn f_u64mixed_128(p:^mut Bu64mixed_128,count:usize) req:[Writable(p,1),Initialized(p,1),count<=128]{let f=p.as_mut();fill_u64mixed((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64mixed_257{a:[u64;257]}
+trusted ffi export fn f_u64mixed_257(p:^mut Bu64mixed_257,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();fill_u64mixed((*f).a[0..count]);}
+fn fill_u64zero(values:&mut[u64]){for i in 0..values.len(){values[i]=0;}}
+#[abi(C)]
+struct Bu64zero_63{a:[u64;63]}
+trusted ffi export fn f_u64zero_63(p:^mut Bu64zero_63,count:usize) req:[Writable(p,1),Initialized(p,1),count<=63]{let f=p.as_mut();fill_u64zero((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64zero_64{a:[u64;64]}
+trusted ffi export fn f_u64zero_64(p:^mut Bu64zero_64,count:usize) req:[Writable(p,1),Initialized(p,1),count<=64]{let f=p.as_mut();fill_u64zero((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64zero_65{a:[u64;65]}
+trusted ffi export fn f_u64zero_65(p:^mut Bu64zero_65,count:usize) req:[Writable(p,1),Initialized(p,1),count<=65]{let f=p.as_mut();fill_u64zero((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64zero_128{a:[u64;128]}
+trusted ffi export fn f_u64zero_128(p:^mut Bu64zero_128,count:usize) req:[Writable(p,1),Initialized(p,1),count<=128]{let f=p.as_mut();fill_u64zero((*f).a[0..count]);}
+#[abi(C)]
+struct Bu64zero_257{a:[u64;257]}
+trusted ffi export fn f_u64zero_257(p:^mut Bu64zero_257,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();fill_u64zero((*f).a[0..count]);}
+fn fill_u16mixed(values:&mut[u16]){for i in 0..values.len(){values[i]=258;}}
+#[abi(C)]
+struct Bu16mixed_255{a:[u16;255]}
+trusted ffi export fn f_u16mixed_255(p:^mut Bu16mixed_255,count:usize) req:[Writable(p,1),Initialized(p,1),count<=255]{let f=p.as_mut();fill_u16mixed((*f).a[0..count]);}
+#[abi(C)]
+struct Bu16mixed_256{a:[u16;256]}
+trusted ffi export fn f_u16mixed_256(p:^mut Bu16mixed_256,count:usize) req:[Writable(p,1),Initialized(p,1),count<=256]{let f=p.as_mut();fill_u16mixed((*f).a[0..count]);}
+#[abi(C)]
+struct Bu16mixed_257{a:[u16;257]}
+trusted ffi export fn f_u16mixed_257(p:^mut Bu16mixed_257,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();fill_u16mixed((*f).a[0..count]);}
+#[abi(C)]
+struct Bu16mixed_512{a:[u16;512]}
+trusted ffi export fn f_u16mixed_512(p:^mut Bu16mixed_512,count:usize) req:[Writable(p,1),Initialized(p,1),count<=512]{let f=p.as_mut();fill_u16mixed((*f).a[0..count]);}
+#[abi(C)]
+struct Bu16mixed_1025{a:[u16;1025]}
+trusted ffi export fn f_u16mixed_1025(p:^mut Bu16mixed_1025,count:usize) req:[Writable(p,1),Initialized(p,1),count<=1025]{let f=p.as_mut();fill_u16mixed((*f).a[0..count]);}
+trusted ffi fn run_tests()->i32 effects:[];
+fn main()->i32{run_tests()}

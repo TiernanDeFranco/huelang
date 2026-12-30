@@ -57,7 +57,7 @@ fn aliases_and_callers_preserve_proven_disjoint_fields() {
         fn main() -> i32 {
             let mut player = Player { hp: 3, money: 72 };
             heal(&mut player);
-            [#assert: { player.money == 72 }]
+            #[assert(player.money == 72)]
             player.money
         }
         "#,
@@ -123,12 +123,12 @@ fn exact_effects_follow_subslice_offsets_through_calls() {
             let read: &[i32] = values[0..4];
             put_second(values[1..3]);
             guarded(values[0..0]);
-            #assert read[0] == 1 && read[1] == 2 && read[3] == 4;
+            #[assert(read[0] == 1 && read[1] == 2 && read[3] == 4)];
         }
         fn shifted(start: usize) req: [start >= 1, start <= 2] {
             let values = [1, 2, 3, 4];
             put_first(values[start..start + 2]);
-            #assert values[0] == 1 && values[3] == 4;
+            #[assert(values[0] == 1 && values[3] == 4)];
         }
         "#,
     );
@@ -156,10 +156,10 @@ fn bounded_alias_writes_preserve_disjoint_slots_but_forget_possible_targets() {
             let mut current = index;
             let alias = &mut view[current];
             let other = &values[3];
-            #assert Disjoint(alias, 1, other, 1);
+            #[assert(Disjoint(alias, 1, other, 1))];
             current = 2;
             change(alias);
-            #assert values[0] == 10 && *other == 40;
+            #[assert(values[0] == 10 && *other == 40)];
         }
         "#;
     let check = checked(source);
@@ -168,8 +168,8 @@ fn bounded_alias_writes_preserve_disjoint_slots_but_forget_possible_targets() {
     assert!(direct.diagnostics.is_empty(), "{:#?}", direct.diagnostics);
 
     let stale = checked(&source.replace(
-        "#assert values[0] == 10 && *other == 40;",
-        "#assert values[1] == 20;",
+        "#[assert(values[0] == 10 && *other == 40)];",
+        "#[assert(values[1] == 20)];",
     ));
     assert_eq!(stale.diagnostics.len(), 1, "{:#?}", stale.diagnostics);
     assert_eq!(stale.diagnostics[0].status.as_deref(), Some("UNPROVEN"));
@@ -184,7 +184,7 @@ fn inferred_fixed_array_effects_keep_other_fields_and_slots() {
         fn example() {
             let mut values = [Pair { x: 4, y: 7 }, Pair { x: 8, y: 12 }];
             write(&mut values);
-            #assert values[0].x == 4 && values[1].y == 12;
+            #[assert(values[0].x == 4 && values[1].y == 12)];
         }
         "#,
     );
@@ -241,7 +241,7 @@ fn changed_slice_effects_reverify_warm_callers() {
         fn example() {
             let values = [1, 2, 3, 4];
             put(values[1..3]);
-            #assert values[2] == 3;
+            #[assert(values[2] == 3)];
         }
         "#;
     let fixture = Fixture::new(source);
@@ -278,7 +278,7 @@ fn write_footprints_round_trip_and_edit_invalidation_matches_clean() {
         fn example() {
             let mut hud = Hud { score: 0, shots_left: 3 };
             update_hud(&mut hud, 40);
-            #assert hud.shots_left == 3;
+            #[assert(hud.shots_left == 3)];
         }
     "#;
     let fixture = Fixture::new(source);
@@ -323,7 +323,7 @@ fn package_effect_edits_invalidate_persistent_callers() {
         fn main() {
             let mut hud = Hud { score: 0, shots_left: 3 };
             update(&mut hud, 42);
-            #assert hud.shots_left == 3;
+            #[assert(hud.shots_left == 3)];
         }
     "#,
     );

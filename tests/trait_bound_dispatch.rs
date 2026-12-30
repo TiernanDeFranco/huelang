@@ -23,7 +23,7 @@ const PROTOCOL: &str = r"
     pub fn guarded<T: pkg::lib::Read<usize>>(item: &T, channel: usize) {
         if channel < 2 {
             let score = item.read(channel);
-            [#assert: { score >= 1 }]
+            #[assert(score >= 1)]
         }
     }
 ";
@@ -57,7 +57,7 @@ const ADAPTER: &str = r"
         let high = model::lib::High { levels: [20, 24] };
         let lower = protocol::lib::checked(&low, 1);
         let upper = protocol::lib::checked(&high, 1);
-        [#assert: { lower >= 1 && upper >= 1 }]
+        #[assert(lower >= 1 && upper >= 1)]
         protocol::lib::guarded(&low, 80);
         protocol::lib::guarded(&high, 0);
     }
@@ -136,7 +136,7 @@ fn bound_lookup_rejects_missing_implementation_and_missing_effect_marker() {
         @fn main() {
             let value = Sensor { id: 5 };
             let result = dispatch@(&value);
-            [#assert: { result == 7 }]
+            #[assert(result == 7)]
         }
     ";
     let fixture = Fixture::new(source);
@@ -179,7 +179,7 @@ fn changing_a_selected_implementation_invalidates_the_warm_proof() {
         fn main() {
             let sensor = Sensor { id: 8 };
             let result = dispatch(&sensor);
-            [#assert: { result == 1 }]
+            #[assert(result == 1)]
         }
     ";
     let fixture = Fixture::new(source);
@@ -293,4 +293,117 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn bounded_receiver_preserves_independent_copy_parameters() {
+    let source = r"
+        trait Key { fn enabled(&self) -> bool; }
+        struct Enabled { value: i32 }
+        struct Disabled { value: i32 }
+        struct Payload { pub a: i32, pub b: bool }
+        impl Key for Enabled { fn enabled(&self) -> bool { true } }
+        impl Key for Disabled { fn enabled(&self) -> bool { false } }
+        fn select<K: Key, V: Copy>(key: &K, value: V) -> Option<V> {
+            let local: V = value;
+            if key.enabled() { Option::Some(local) } else { None }
+        }
+        fn main() -> i32 {
+            let yes = Enabled { value: 1 };
+            let no = Disabled { value: 0 };
+            let input: u64 = 7;
+            let a: Option<u64> = select(&yes, input);
+            let record: Option<Payload> = select(&yes, Payload { a: 42, b: true });
+            let rejected: Option<bool> = select(&no, true);
+            match a { Some(v) => { if v != 7 { return 1; } }, None => { return 2; } };
+            match record { Some(p) => { if p.a != 42 || !p.b { return 3; } }, None => { return 4; } };
+            match rejected { Some(_) => { return 5; }, None => {} };
+            0
+        }
+    ";
+    let fixture = Fixture::new(source);
+    let mut session = Session::default();
+    let check = session.check(&fixture.entry(), Settings::default());
+    assert_verified(&check);
+    let instance = check.functions.iter().find(|f| f.signature.name.starts_with("select::<") && f.signature.name.contains("Enabled")).unwrap();
+    assert_eq!(instance.signature.type_params, 1);
+    assert_eq!(instance.callees.len(), 1);
+    fixture.write("main.hue", &source.replace("select<K: Key, V: Copy>", "select<K: Key, V>"));
+    let bad = session.check(&fixture.entry(), Settings::default());
+    assert!(bad.diagnostics.iter().any(|d| d.code == "HUE-R009" && d.message.contains("require Copy")));
+}
+
+#[test]
+fn bound_witness_projects_from_a_nominal_record_parameter() {
+    let source = include_str!("../examples/generic_keyed_record/main.hue");
+    let fixture = Fixture::new(source);
+    let mut session = Session::default();
+    let check = session.check(&fixture.entry(), Settings::default());
+    assert_verified(&check);
+    for method in ["select", "reversed"] {
+        let instance = check.functions.iter().find(|f| f.signature.name.starts_with(&format!("{method}::<")) && f.signature.name.contains("Enabled")).unwrap();
+        assert_eq!(instance.signature.type_params, 1);
+        assert_eq!(instance.callees.len(), 1);
+        assert!(check.functions[instance.callees[0]].signature.name.ends_with("Enabled::enabled"));
+    }
+    let missing = source.replace("key:Enabled{value:1},value:Payload", "key:7,value:Payload");
+    fixture.write("main.hue", &missing);
+    let bad = session.check(&fixture.entry(), Settings::default());
+    assert!(bad.diagnostics.iter().any(|d| d.code == "HUE-T015" && d.message.contains("no matching trait implementation")));
+    let wrong = source.replace("select(&a)", "select(&c)");
+    fixture.write("main.hue", &wrong);
+    let bad = session.check(&fixture.entry(), Settings::default());
+    assert!(bad.diagnostics.iter().any(|d| d.code == "HUE-T015" && d.message.contains("no matching trait implementation")));
+}
+
+#[test]
+fn inherent_interface_bound_uses_static_witness_for_nominal_receiver(){
+    let source=include_str!("../examples/bounded_inherent/main.hue");
+    let f=Fixture::new(source);let mut session=Session::default();
+    let checked=session.check(&f.entry(),Settings::default());assert_verified(&checked);
+    let actual=checked.functions.iter().filter(|func|func.signature.name.contains("::lookup::<")&&func.signature.name.contains("::Key")).collect::<Vec<_>>();
+    assert_eq!(actual.len(),2,"{actual:?}");
+    for method in actual {
+        assert_eq!(method.signature.type_params,1);assert!(method.callees.iter().any(|&id|checked.functions[id].signature.name.ends_with("Key::equal")));
+    }
+    let bad=source.replace("struct Key { x:u64 }","struct Key { x:u64 }\nstruct Missing { x:u64 }")
+        .replace("let k=Key{x:12}","let k=Missing{x:12}").replace("Entry::<Key,Payload>::new(Key{x:12},Payload{a:42,b:true})","Entry{key:Missing{x:12},value:Payload{a:42,b:true}}");
+    f.write("main.hue",&bad);let missing=session.check(&f.entry(),Settings::default());
+    assert!(missing.diagnostics.iter().any(|d|d.message.contains("no visible matching trait implementation")),"{:#?}",missing.diagnostics);
+    f.write("main.hue",&format!("{source}\nimpl<K,V> Entry<K,V> {{ pub fn lookup(&self,key:&K)->Option<V>{{None}} }}"));
+    let overlap=session.check(&f.entry(),Settings::default());assert!(overlap.diagnostics.iter().any(|d|d.message.contains("overlapping inherent method")),"{:#?}",overlap.diagnostics);
+    let missing_constructor=source.replace("struct Key { x:u64 }","struct Key { x:u64 }\nstruct Missing {x:u64}")
+        .replace("Entry::<Key,Payload>::key_supported()","Entry::<Missing,Payload>::key_supported()");
+    f.write("main.hue",&missing_constructor);let bad=session.check(&f.entry(),Settings::default());
+    assert!(bad.diagnostics.iter().any(|d|d.message.contains("associated function or visible trait witness")),"{:#?}",bad.diagnostics);
+    f.write("main.hue",source);assert_verified(&session.check(&f.entry(),Settings::default()));
+}
+
+#[test]
+fn inherent_interface_bound_selects_witness_in_caller_package(){
+    let f=Fixture::new(r#"
+use protocol::lib::{Key,Entry};use model::lib::Foreign;
+impl Key for Foreign {fn enabled(&self)->bool{true}}
+fn main()->i32{
+ let a=Entry::<Foreign,i32>::new(Foreign{n:7},42);
+ if !Entry::<Foreign,i32>::key_supported(){return 3;}
+ let result=a.select();if result==None{return 1;}if result.inner()!=42{return 2;}0
+}
+"#);
+    f.write("protocol.hue",r#"
+pub trait Key{pub fn enabled(&self)->bool;}
+pub struct Entry<K,V>{pub key:K,pub value:V}
+impl<K:Key,V:Copy> Entry<K,V>{
+ pub fn new(key:K,value:V)->Self{Entry{key:key,value:value}}
+ pub fn key_supported()->bool{true}
+ pub fn select(&self)->Option<V>{if (&(*self).key).enabled(){Option::Some((*self).value)}else{None}}
+}
+"#);
+    f.write("model.hue","pub struct Foreign {pub n:i32}");
+    let packages=f.packages();let mut session=Session::default();
+    let check=session.check_with_externs(&f.entry(),Settings::default(),&packages);assert_verified(&check);
+    let instance=check.functions.iter().find(|f|f.signature.name.contains("::select::<")&&f.signature.name.contains("Foreign")).unwrap();
+    assert_eq!(instance.signature.type_params,1);assert!(instance.callees.iter().any(|&id|check.functions[id].signature.name.ends_with("Foreign::enabled")));
+    let src=fs::read_to_string(f.entry()).unwrap();f.write("main.hue",&src.replace("impl Key for Foreign {fn enabled(&self)->bool{true}}",""));
+    let bad=session.check_with_externs(&f.entry(),Settings::default(),&packages);assert!(bad.diagnostics.iter().any(|d|d.message.contains("associated function or visible trait witness")||d.message.contains("no visible trait witness")||d.message.contains("no visible matching trait implementation")),"{:#?}",bad.diagnostics);
 }

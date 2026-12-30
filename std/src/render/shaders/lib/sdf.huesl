@@ -1,0 +1,14 @@
+pub fn circle(p: vec2f, radius: f32) -> f32 { return length(p) - radius; }
+pub fn rounded_box(p: vec2f, half_extent: vec2f, radius: f32) -> f32 {
+    let q = abs(p) - half_extent + radius;
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+pub fn segment(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+    let ab = b - a;
+    let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-20), 0.0, 1.0);
+    return length(p - (a + t * ab));
+}
+pub fn coverage(distance_to_edge: f32) -> f32 {
+    let w = max(fwidth(distance_to_edge), 0.00001);
+    return clamp(0.5 - distance_to_edge / w, 0.0, 1.0);
+}

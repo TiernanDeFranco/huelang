@@ -1,0 +1,50 @@
+struct Entry {
+    pub first: u64,
+    pub second: u64,
+    pub rest: [u64;6],
+}
+
+fn region(round: u64) -> i32 {
+    let mut entries: [Entry] = data_stack(1024);
+    entries.push(Entry { first: round, second: 7, rest: [0,0,0,0,0,0] });
+    let first = entries[0..1];
+    let mut alternate: [Entry] = data_stack(1024);
+    alternate.push(Entry { first: 99, second: 11, rest: [0,0,0,0,0,0] });
+    for i in 0..70 {
+        entries.push(Entry { first: u64(i), second: 17, rest: [0,0,0,0,0,0] });
+    }
+    if first[0].first != round { return 1; }
+    first[0].second = 22;
+    if entries[0].second != 22 { return 2; }
+    if alternate[0].first != 99 { return 3; }
+    if !entries.try_push(Entry { first: 123, second: 456, rest: [0,0,0,0,0,0] }) { return 4; }
+    let last = entries.pop();
+    if last == None { return 5; }
+    let taken = last.inner();
+    if taken.first != 123 { return 6; }
+    if entries.len() != 71 { return 7; }
+    0
+}
+
+fn scope_edges() -> i32 {
+    for i in 0..4 {
+        let mut local: [Entry] = data_stack(1024);
+        local.push(Entry { first: u64(i), second: 0, rest: [0,0,0,0,0,0] });
+        if i == 0 { continue; }
+        if local[0].first != u64(i) { return 8; }
+        if i == 2 { break; }
+    }
+    0
+}
+
+fn main() -> i32 {
+    if scope_edges() != 0 { return 8; }
+    for i in 0..3 {
+        let result = region(u64(i));
+        if result != 0 { return result; }
+    }
+    0
+}
+
+
+

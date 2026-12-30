@@ -1,0 +1,17 @@
+use std::string::String;
+struct Read { text:@String, next:usize }
+@fn decode(value:string,next:usize)->Option<Read>{
+    let text=String::from@(value);if text==None{return None;}
+    Option::Some(Read{text:text.inner(),next})
+}
+@fn main()->i32{
+    let read=decode@("hello",5);if read==None{return 1;}
+    let Read{text, next}=read.inner();
+    if text.len()!=5||next!=5{return 2;}~text;
+    let read=decode@("world",9);if read==None{return 3;}
+    let Read{next:position,text:message}=read.inner();
+    if position!=9||message.as_string()!="world"{return 4;}~message;
+    let read=decode@("discard",7);if read==None{return 5;}
+    let Read{text:_,next:discarded}=read.inner();if discarded!=7{return 6;}
+    0
+}

@@ -1,0 +1,11 @@
+fn sum(a:u128,b:u128)->u128 req:[a.hi<18446744073709551615-b.hi]{a+b}
+fn diff(a:u128,b:u128)->u128 req:[a.hi>b.hi]{a-b}
+fn main()->i32{
+    let a:u128=18446744073709551615;let b:u128=1;
+    let c=a+b;if c.hi!=1||c.lo!=0{return 1;}
+    let d=c-b;if d!=a{return 2;}
+    let e=sum(a,b);if e!=c{return 3;}
+    let f=diff(c,b);if f!=a{return 4;}
+    let g:f16=1.5;let h=-g;if h.to_bits()!=48640{return 5;}
+    0
+}

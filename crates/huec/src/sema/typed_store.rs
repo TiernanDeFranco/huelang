@@ -216,6 +216,7 @@ fn key(
     hash.update(env!("HUE_PROOF_BUILD").as_bytes());
     hash.update(&[
         project.source_os as u8,
+        project.shader_backend.key(),
         project.target as u8,
         project.c_abi as u8,
         project.ape as u8,

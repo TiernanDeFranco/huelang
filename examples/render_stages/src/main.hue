@@ -1,0 +1,165 @@
+#[link(dynamic("vulkan-1"))]
+use C "demo.c";
+use pkg::map;
+use pkg::triangle;
+use pkg::post;
+use std::ffi::CStr;
+use std::math::{Vec3, mul_mat4};
+use std::os::sleep_millis;
+use std::render;
+use std::render::{capture, color as colors, compute, reload, target, transform, vulkan};
+use std::window;
+
+trusted ffi fn stage_flag(name: &CStr) -> u32 effects: [Read(name)];
+trusted ffi fn stage_last_frame() -> u32 effects: [];
+trusted ffi @fn stage_report(status: i32, bindless: u32, mesh: u32, gpu: u32, draws: u64, gpu_ns: u64)
+    effects: [Alloc, Dealloc];
+
+macro require_ok {
+    ($device: expr, $window: expr, $status: expr) => {
+        if $status != 0 {
+            stage_report@($status, 0, 0, 0, 0, 0);
+            render::shutdown($device);
+            window::close($window);
+            return $status;
+        }
+    }
+}
+
+@fn main() -> i32 {
+    let mut status: i32 = 0;
+    let window = window::create@(CStr::literal("Hue shader stages"), 800, 600, &mut status);
+    if window.is_null() { return 2; }
+    let device = vulkan::open@(window, stage_flag(CStr::literal("HUE_RENDER_FALLBACK")), 1, &mut status);
+    if device.is_null() {
+        window::close(window);
+        return 3;
+    }
+    let caps = render::capabilities(device);
+    let force_cpu = stage_flag(CStr::literal("HUE_RENDER_CPU"));
+    let force_vertex = stage_flag(CStr::literal("HUE_RENDER_VERTEX"));
+    let mesh = mesh_enabled(caps.mesh_shaders, force_vertex);
+
+    // A partial workgroup, including unsigned wraparound. The reference loop
+    // and compute shader are generated from the same HueSL function.
+    let input: [u32; 5] = [0, 8, 65536, 2147483648, 4294967295];
+    let mut output: [u32; 5] = [0, 0, 0, 0, 0];
+    let mut kernel = compute::empty();
+    let words = map::compute_spirv();
+    status = compute::prepare@(device, &words, map::workgroup_size(), 5, force_cpu, &mut kernel);
+    #require_ok[device, window, status];
+    let gpu = kernel.handle;
+    let result = #compute::run[device, kernel, map, &input, &mut output];
+    #require_ok[device, window, result];
+    status = compute::dispose(device, &mut kernel);
+    #require_ok[device, window, status];
+    if output[0] != map::cpu(input[0], 0) || output[1] != map::cpu(input[1], 1) ||
+       output[2] != map::cpu(input[2], 2) || output[3] != map::cpu(input[3], 3) ||
+       output[4] != map::cpu(input[4], 4) {
+        render::shutdown(device);
+        window::close(window);
+        return -8;
+    }
+
+    let vertices: [f32; 12] = [
+         0.0, -0.8, 0.5, 1.0,  0.8, 0.7, 0.5, 1.0,  -0.8, 0.7, 0.5, 1.0,
+    ];
+    let mut buffer: render::Buffer = 0;
+    let mut color: render::Texture = 0;
+    let mut surface: target::Target = 0;
+    let mut sampler: render::Sampler = 0;
+    let mut pipeline: render::Pipeline = 0;
+    let mut output_pipeline: render::Pipeline = 0;
+    status = render::create_float_buffer@(device, &vertices, &mut buffer);
+    #require_ok[device, window, status];
+    status = target::create@(device, 512, 512, 1, target::format_rgba8_srgb(), &mut surface, &mut color);
+    #require_ok[device, window, status];
+    status = render::create_sampler@(device, render::linear(), render::clamp(), &mut sampler);
+    #require_ok[device, window, status];
+    let shader = triangle::program();
+    let state = render::PipelineState { depth_test: 0, alpha_blend: 0 };
+    if force_vertex == 1 {
+        status = #render::pipeline[device, shader, &mut pipeline];
+    } else {
+        status = #render::mesh_pipeline[device, shader, &state, &mut pipeline];
+    }
+    #require_ok[device, window, status];
+    let final_shader = post::program();
+    status = #render::pipeline[device, final_shader, &mut output_pipeline];
+    #require_ok[device, window, status];
+    if stage_flag(CStr::literal("HUE_RENDER_RELOAD")) == 1 {
+        status = reload::pipeline@(device, CStr::literal("post.hsp"), post::layout_id(),
+            &state, &mut output_pipeline);
+        #require_ok[device, window, status];
+    }
+    let _ = render::name_resource(device, render::pipeline_resource(), pipeline, CStr::literal("Triangle"));
+    let ink = colors::to_linear(colors::rgba(0.95, 0.55, 0.22, 1.0));
+    let model = transform::rotation_z(transform::radians(12.0));
+    let fit = transform::scaling3(Vec3 { x: 0.75, y: 1.0, z: 1.0 });
+    let draw = triangle::pack(triangle::Draw {
+        positions: triangle::buffer(buffer),
+        transform: mul_mat4(fit, model),
+        ink: colors::to_vec4(ink),
+    });
+    let grade = post::pack(post::Draw {
+        scene: post::texture(color), filtering: post::sampler(sampler), exposure: 0.15,
+    });
+
+    let mut event = window::WindowEvent { kind: 0, key: 0, width: 0, height: 0 };
+    while true {
+        if window::poll(window, &mut event) != 0 {
+            if event.kind == window::closed() || (event.kind == window::key_down() && event.key == 27) {
+                break;
+            }
+            if event.kind == window::key_down() && event.key == 82 {
+                let changed = reload::pipeline@(device, CStr::literal("post.hsp"), post::layout_id(),
+                    &state, &mut output_pipeline);
+                if changed != 0 { stage_report@(changed, caps.bindless, mesh, gpu, 0, 0); }
+            }
+        }
+        let frame = render::begin_frame@(device);
+        if frame == render::skip_frame() {
+            let _ = sleep_millis(16);
+        } else {
+            status = frame;
+            #require_ok[device, window, status];
+            let _ = render::marker(device, CStr::literal("Offscreen"));
+            status = target::begin(device, surface, 0.02, 0.04, 0.08, 1.0);
+            #require_ok[device, window, status];
+            status = render::set_pipeline(device, pipeline);
+            #require_ok[device, window, status];
+            status = render::push_constants(device, &draw);
+            #require_ok[device, window, status];
+            status = render::draw_mesh(device, 1, 3);
+            #require_ok[device, window, status];
+            status = target::end(device);
+            #require_ok[device, window, status];
+            status = render::begin_pass(device, 0.0, 0.0, 0.0, 1.0);
+            #require_ok[device, window, status];
+            status = render::set_pipeline(device, output_pipeline);
+            #require_ok[device, window, status];
+            status = render::push_constants(device, &grade);
+            #require_ok[device, window, status];
+            status = render::draw(device, 3, 0);
+            #require_ok[device, window, status];
+            status = render::end_pass(device);
+            #require_ok[device, window, status];
+            status = render::end_frame(device);
+            #require_ok[device, window, status];
+            if stage_last_frame() != 0 { break; }
+        }
+    }
+    let stats = render::stats(device);
+    if status == 0 && stage_flag(CStr::literal("HUE_RENDER_CAPTURE")) == 1 {
+        status = capture::save_bmp@(device, surface, 512, 512, CStr::literal("triangle.bmp"));
+    }
+    stage_report@(status, caps.bindless, mesh, gpu, stats.draws, stats.gpu_ns);
+    render::shutdown(device);
+    window::close(window);
+    status
+}
+
+fn mesh_enabled(available: u32, force_vertex: u32) -> u32 {
+    if force_vertex == 1 { return 0; }
+    available
+}

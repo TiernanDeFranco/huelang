@@ -1,0 +1,41 @@
+//! Process environment and working-directory snapshots, copied into caller buffers.
+//! Windows uses UTF-8; POSIX preserves native bytes. No shell or path search.
+use C "environment.c";
+use std::ffi::CStr;
+
+pub struct ReadResult {pub bytes:usize,pub status:i32}
+pub fn ok()->i32{0}
+pub fn invalid_input()->i32{2}
+pub fn out_of_memory()->i32{3}
+pub fn not_found()->i32{4}
+pub fn permission_denied()->i32{5}
+pub fn host_failure()->i32{6}
+pub fn capacity_exceeded()->i32{7}
+
+trusted ffi @fn hue_environment_get(name:&CStr,out:&mut [u8],status:&mut i32)->usize
+    ens: [result<=out.len()]
+    effects: [Read(name),Write(out),Write(status)];
+trusted ffi @fn hue_environment_cwd(out:&mut [u8],status:&mut i32)->usize
+    ens: [result<=out.len()]
+    effects: [Write(out),Write(status)];
+
+/// Copy precisely the value bytes (no trailing NUL).
+/// Missing variables and short buffers return zero bytes, with distinct status.
+/// Concurrent mutation of process environment through foreign APIs is unsupported.
+pub @fn get(name:&CStr,out:&mut [u8])->ReadResult
+    ens: [result.bytes<=out.len()]
+{
+    let mut status=0;
+    let bytes=hue_environment_get@(name,out,&mut status);
+    ReadResult{bytes:bytes,status:status}
+}
+
+/// Copy the current working directory as a snapshot, without a trailing NUL.
+/// The process directory can be changed by foreign code independently.
+pub @fn current_dir(out:&mut [u8])->ReadResult
+    ens: [result.bytes<=out.len()]
+{
+    let mut status=0;
+    let bytes=hue_environment_cwd@(out,&mut status);
+    ReadResult{bytes:bytes,status:status}
+}

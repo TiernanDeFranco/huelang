@@ -98,8 +98,8 @@ fn panic_is_an_exit_not_a_proof_waiver() {
 fn deliberate_local_checks_refine_only_the_continuing_path() {
     let source = r#"
         fn read(xs: &[i32; 4], i: usize) -> i32 {
-            #check[i < 4];
-            #assert[i < 4];
+            #[check(i < 4)];
+            #[assert(i < 4)];
             (*xs)[i]
         }
         fn main() -> i32 {
@@ -134,12 +134,12 @@ fn deliberate_local_checks_refine_only_the_continuing_path() {
         }
     }
     for bad in [
-        source.replace("#check[i < 4];", "#check[i <= 4];"),
-        source.replace("#check[i < 4];", "#check[(*xs)[i] == 1];"),
-        source.replace("#check[i < 4];", "#check[i];"),
-        source.replace("#check[i < 4];", "if i == 0 { #check[i < 4]; }"),
-        "contract False(x: usize) ens: [x < 4] { #check[x < 4]; }".into(),
-        "fn staged() { let x = #{ #check[true]; 1 }; }".into(),
+        source.replace("#[check(i < 4)];", "#[check(i <= 4)];"),
+        source.replace("#[check(i < 4)];", "#[check((*xs)[i] == 1)];"),
+        source.replace("#[check(i < 4)];", "#[check(i)];"),
+        source.replace("#[check(i < 4)];", "if i == 0 { #[check(i < 4)]; }"),
+        "contract False(x: usize) ens: [x < 4] { #[check(x < 4)]; }".into(),
+        "fn staged() { let x = #{ #[check(true)]; 1 }; }".into(),
     ] {
         let checked = check(&bad);
         assert!(!checked.diagnostics.is_empty(), "{bad}");

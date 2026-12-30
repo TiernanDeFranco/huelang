@@ -231,6 +231,15 @@ impl Context<'_> {
                 None,
             ));
         }
+        if let E::Unary(ast::UnOp::Neg, inner) = &expr.kind
+            && let E::Int(magnitude) = inner.kind
+        {
+            let value = i128::try_from(magnitude)
+                .ok()
+                .and_then(i128::checked_neg)
+                .ok_or("literal out of range")?;
+            return Ok((Operand::Literal(value), None));
+        }
         let mut names = Vec::new();
         let mut base = expr;
         while let E::Field(parent, name, _) = &base.kind {
@@ -283,7 +292,7 @@ fn compatible(operand: &Operand, actual: Option<Int>, expected: Int) -> Lowered<
     if actual.is_some_and(|ty| ty != expected) {
         return Err("integer types in the invariant must match");
     }
-    if matches!(operand, Operand::Literal(n) if *n > expected.limits().1) {
+    if matches!(operand, Operand::Literal(n) if *n < expected.limits().0 || *n > expected.limits().1) {
         return Err("integer literal outside the field's range");
     }
     Ok(())

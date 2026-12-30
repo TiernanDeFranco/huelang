@@ -1,6 +1,20 @@
 use super::{AllocationEffect, Expr, K, Lower, Span, Type, ast, error_expr, ex};
 use crate::ir::{Int, OwnedStringOp as Op};
 
+/// A string inside a typed, live owning record or checked reference is a
+/// stable place just like a local field. This is only a shape restriction:
+/// the verifier still proves backing identity, bounds and access lifetime.
+fn stable_string_place(expr: &Expr) -> bool {
+    match &expr.kind {
+        K::Local(_) => true,
+        K::Field(base, _) => stable_string_place(base),
+        K::Deref(base) => {
+            (base.ty.boxed_payload().is_some() || matches!(base.ty, Type::Ptr { .. }))
+                && stable_string_place(base)
+        }
+        _ => false,
+    }
+}
 impl Lower<'_> {
     pub(super) fn owned_string_constructor(
         &mut self,
@@ -85,7 +99,8 @@ impl Lower<'_> {
                 return error_expr(span);
             }
         };
-        if !receiver.local_field_path() {
+        let shared_variant_field = matches!(&receiver.kind, K::Field(base, _) if matches!(&base.kind, K::Deref(pointer) if matches!(&pointer.ty, Type::Ptr { mutable: false, inner } if matches!(inner.as_ref(), Type::Record(record) if record.enum_variant.is_some()))));
+        if !stable_string_place(&receiver) && !shared_variant_field {
             self.error(
                 "HUE-T005",
                 "bind the @String owner before borrowing it",
@@ -109,7 +124,7 @@ impl Lower<'_> {
             self.error("HUE-T012", "try_append@ is a runtime operation", span);
             return error_expr(span);
         }
-        if !receiver.local_field_path() || !self.writable(&receiver) {
+        if !stable_string_place(&receiver) || !self.writable(&receiver) {
             self.error(
                 "HUE-T005",
                 "try_append requires a mutable @String local or field",

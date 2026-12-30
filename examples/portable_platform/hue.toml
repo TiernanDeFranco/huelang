@@ -1,0 +1,12 @@
+name = "portable_platform"
+entry = "main.hue"
+
+[targets]
+desktop-windows-stub = "desktop-windows-stub.toml"
+switch2-windows-stub = "switch2-windows-stub.toml"
+xbox-windows-stub = "xbox-windows-stub.toml"
+ps5-windows-stub = "ps5-windows-stub.toml"
+desktop-linux-stub = "desktop-linux-stub.toml"
+switch2-linux-stub = "switch2-linux-stub.toml"
+xbox-linux-stub = "xbox-linux-stub.toml"
+ps5-linux-stub = "ps5-linux-stub.toml"

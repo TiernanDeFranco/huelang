@@ -67,8 +67,8 @@ At a call site that has proved `n <= 512`:
 let mut buffer: [usize; 512];
 let written = indices(buffer[0..n]);
 let ready: &[usize] = buffer[0..written];
-#assert[written == n];
-#assert[Initialized(ready, written)];
+#[assert(written == n)];
+#[assert(Initialized(ready, written))];
 ```
 
 The destination expression is special only as a direct argument to a verified

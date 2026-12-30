@@ -1,13 +1,13 @@
 // A two-row ECS fixture. Entity 7 stays live. Entity 11 can be removed.
 // The scalar sparse entry locates entity 7. Tag identity is checked separately.
-#invariant[len <= 2]
+#[invariant(len <= 2)]
 struct Entities { len: usize, data: [u32; 2] }
 
-#invariant[len <= 2]
+#[invariant(len <= 2)]
 struct Components { len: usize, data: [i32; 2] }
 
-#invariant[entities.len == components.len]
-#invariant[player < entities.len]
+#[invariant(entities.len == components.len)]
+#[invariant(player < entities.len)]
 struct ComponentStore {
     entities: Entities,
     components: Components,
@@ -15,7 +15,7 @@ struct ComponentStore {
 }
 
 fn player_score(s: &ComponentStore) -> i32 {
-    #assert[(*s).player < (*s).components.len];
+    #[assert((*s).player < (*s).components.len)];
     (*s).components.data[(*s).player]
 }
 
@@ -40,8 +40,8 @@ fn main() -> i32 {
     };
     if player_score(&s) != 42 { return 1; }
     remove_npc(&mut s);
-    #assert[s.entities.len == s.components.len];
-    #assert[s.player < s.components.len];
+    #[assert(s.entities.len == s.components.len)];
+    #[assert(s.player < s.components.len)];
     if s.entities.data[0] != 7 { return 2; }
     if player_score(&s) != 42 { return 3; }
     0

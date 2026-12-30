@@ -32,7 +32,7 @@ fn empty() -> usize {
     let values: @[u32] = @[];
     let length = values.len();
     ~values;
-    #assert length == 0;
+    #[assert(length == 0)];
     length
 }
 "#,
@@ -59,11 +59,11 @@ fn outcomes_track_lengths_and_keep_prior_views_on_refusal() {
     {FULL_ARRAY_SETUP}
     let appended = values.try_push@(8);
     if !appended {{
-        #assert values.len() == 4;
-        #assert view[3] == 7;
+        #[assert(values.len() == 4)];
+        #[assert(view[3] == 7)];
         return view[0];
     }}
-    #assert values.len() == 5;
+    #[assert(values.len() == 5)];
     values[4]
 }}
 "#,
@@ -105,12 +105,10 @@ fn cached_growth_rechecks_a_view_moved_to_the_success_edge() {
     let disk = cache().check(&entry, settings);
     let clean = Session::default().check(&entry, settings);
     fs::remove_dir_all(dir).unwrap();
-    assert!(
-        clean
-            .diagnostics
-            .iter()
-            .any(|error| error.code == "HUE-M003")
-    );
+    assert!(clean
+        .diagnostics
+        .iter()
+        .any(|error| error.code == "HUE-M003"));
     assert_eq!(memory.diagnostics, clean.diagnostics);
     assert_eq!(disk.diagnostics, clean.diagnostics);
 }
@@ -157,15 +155,15 @@ use std::alloc::Refuse;
 @fn grow() -> i32 {
     let mut values: @[i32] = @[];
     {
-        [#allocator: { Refuse }]
+        #[allocator(Refuse)]
         if values.try_push@(3) { return values[99]; }
-        #assert values.len() == 0;
+        #[assert(values.len() == 0)];
     }
     if !values.try_push@(4) { return 0; }
     {
-        [#allocator: { Refuse }]
+        #[allocator(Refuse)]
         if !values.try_push@(5) { return values[99]; }
-        #assert values.len() == 2;
+        #[assert(values.len() == 2)];
     }
     values[1]
 }
@@ -234,7 +232,7 @@ use std::alloc::Refuse;
     let offered: @Shape = pending.inner();
     let reference = &*offered;
     {{
-        [#allocator: {{ Refuse }}]
+        #[allocator(Refuse)]
         if values.try_push@(offered) {{ return 1; }}
         return reference.measure();
     }}

@@ -14,12 +14,13 @@ pub(in crate::resolve) fn specialize_inline_strings(loader: &mut Loader<'_>) {
     }
     let mut pending = BTreeMap::new();
     for (caller, site) in std::mem::take(&mut loader.capacity_uses) {
-        if CAPACITIES.contains(&site.capacity)
-            && !loader.project.inline_strings.contains_key(&site.capacity)
+        if let [capacity] = site.values.as_slice()
+            && CAPACITIES.contains(capacity)
+            && !loader.project.inline_strings.contains_key(capacity)
             && let Ok((Target::Standard(StandardItem::InlineString, owner), _)) =
                 loader.project.lookup(caller, &site.path)
         {
-            pending.entry(site.capacity).or_insert((owner, site.span));
+            pending.entry(*capacity).or_insert((owner, site.span));
         }
     }
     if pending.is_empty() {
@@ -103,7 +104,7 @@ pub(super) fn generate(
     else {
         return Err(Box::new(error(
             attr.span,
-            "use #inline_string[constructor_name]",
+            "use #[inline_string(constructor_name)]",
         )));
     };
     let decl = &record.declaration;
@@ -161,6 +162,12 @@ fn write_implementation(out: &mut Expansion, name: &str, n: usize, ctor: &str, a
         if index >= self.used || index >= {n} {{ return None; }}
         self.bytes[index]
     }}
+
+    {access}fn as_bytes(&self) -> &[u8] {{
+        let used = self.used;
+        if used > {n} {{ return self.bytes[0..0]; }}
+        self.bytes[0..used]
+    }}
     {access}fn as_string(&self) -> string {{
         let used = self.used;
         if used > {n} {{ return ""; }}
@@ -177,16 +184,20 @@ fn {ctor}__copy(dst: &mut [u8], src: &[u8])
         i += 1;
     }}
 }}
-{access}fn {ctor}(input: &[u8]) -> Option<self::{name}> {{
+fn {ctor}__copy_record(input: &[u8]) -> Option<self::{name}> {{
     let used = input.len();
     if used > {n} {{ return None; }}
-    if input.to_string() == None {{ return None; }}
     let mut bytes: [u8; {n}] = [{zeroes}];
     self::{ctor}__copy(bytes[0..used], input);
     self::{name} {{ bytes: bytes, used: used }}
 }}
+{access}fn {ctor}(input: &[u8]) -> Option<self::{name}> {{
+    if input.len() > {n} {{ return None; }}
+    if input.to_string() == None {{ return None; }}
+    self::{ctor}__copy_record(input)
+}}
 {access}fn {ctor}_from(input: string) -> Option<self::{name}> {{
-    self::{ctor}(input.bytes())
+    self::{ctor}__copy_record(input.bytes())
 }}
 "#
     )

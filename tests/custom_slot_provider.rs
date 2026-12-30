@@ -29,7 +29,7 @@ fn checked_slot_policy_accepts_hosted_and_freestanding() {
     let entry = fixture.0.join("main.hue");
     for source in [
         EXAMPLE.to_owned(),
-        format!("[#target: {{ freestanding }}]\n{EXAMPLE}"),
+        format!("#[target(freestanding)]\n{EXAMPLE}"),
     ] {
         fs::write(&entry, source).unwrap();
         let check = Session::default().check(&entry, Settings::default());
@@ -59,7 +59,7 @@ fn malformed_hook_and_unsupported_ownership_are_rejected() {
         ),
         (
             format!(
-                "{slots} struct Arena {{ cursor: u64 }} @fn main() {{ let local = Arena {{ cursor: 0 }}; {{ [#allocator: {{ local }}] let a = try_alloc@(1); }} }}"
+                "{slots} struct Arena {{ cursor: u64 }} @fn main() {{ let local = Arena {{ cursor: 0 }}; {{ #[allocator(local)] let a = try_alloc@(1); }} }}"
             ),
             "HUE-M014",
         ),
@@ -82,12 +82,12 @@ fn malformed_hook_and_unsupported_ownership_are_rejected() {
         ),
         (
             format!(
-                "{slots} @fn main() {{ [#allocator: {{ std::alloc::Heap }}] let a = try_alloc@(1); }}"
+                "{slots} @fn main() {{ #[allocator(std::alloc::Heap)] let a = try_alloc@(1); }}"
             ),
             "HUE-M013",
         ),
     ] {
-        fs::write(&path, format!("[#allocator: {{ select }}]\n{source}")).unwrap();
+        fs::write(&path, format!("#[allocator(select)]\n{source}")).unwrap();
         let check = Session::default().check(&path, Settings::default());
         assert!(
             check

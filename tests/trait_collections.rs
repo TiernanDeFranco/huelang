@@ -126,7 +126,7 @@ fn edited_trait_guarantee_invalidates_dynamic_caller_proof() {
         use shapes::Score;
         fn use_score(value: &Score) {
             let score = value.score();
-            #assert score <= 4;
+            #[assert(score <= 4)];
         }
         fn main() {
             let tile = shapes::Tile { code: 7 };

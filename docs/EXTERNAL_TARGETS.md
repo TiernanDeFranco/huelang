@@ -72,7 +72,7 @@ with `@ ` for an allocation-capable interface.
 ```toml
 [build.c_contracts]
 vendor_run = "effects: [Call(arg0)]"
-vendor_handle_new = "@ effects: [Alloc, Acquire(vendor_handle_release)]"
+vendor_handle_new = "@ effects: [Acquire(vendor_handle_release)]"
 vendor_handle_value = "effects: [BorrowHandle(arg0, vendor_handle_release)]"
 vendor_handle_release = "effects: [Release(arg0)]"
 ```
@@ -111,7 +111,7 @@ each successful acquisition once. A release invalidates all aliases. See
 Mark a checked native definition `ffi export fn`. The default symbol is its
 function name. Use `symbol: "game_main"` for a different linker name.
 `abi: C` and `abi: System` both select the platform convention on these profiles.
-Use `#abi[C]` on named Copy records. Ordinary exports must accept all ABI-valid
+Use `#[abi(C)]` on named Copy records. Ordinary exports must accept all ABI-valid
 inputs and satisfy the verifier's allocation, state and reentry restrictions.
 A checked executable export can depend on reviewed external calls. Such an
 export stays conditional. Trusted raw caller contracts require a checked wrapper
@@ -149,8 +149,28 @@ An arbitrary function pointer from native code does not become a verified Hue ca
 
 ## Target format 1
 
-Select an explicit TOML file with `--target FILE` for one executable in a
-`hue.toml` project. Paths in the target resolve relative to that file.
+Select an explicit TOML file with `--target FILE` or a named profile with
+`--target NAME` for one executable in a `hue.toml` project. Paths in the target
+resolve relative to that file. To declare named targets in the package manifest:
+
+```toml
+[targets]
+windows-sdk = "targets/windows-sdk.toml"
+controller-stub = "targets/controller-stub.toml"
+```
+
+The lowercase ASCII key must match the selected target manifest's `name`.
+Paths are local relative `.toml` files; selecting a profile explicitly loads
+only that manifest, and a missing unused SDK does not break another build.
+Use an explicit `./path.toml` to bypass name selection. Unknown names fail
+with the declared choices. Native outputs are isolated under the selected
+target's name. The compiler does not load the SDK or execute a tool simply
+because the profile is declared.
+
+See [typed platform stubs](../examples/portable_platform/) for distinct
+window types, keyboard/mouse versus controller raw device APIs, optional
+portable game actions, and the same statically specialized game loop. These
+are hosted x86-64 test adapters, not proprietary console SDK support.
 Tool names without a directory use PATH. A driver can also be an argv array
 whose first element names the program and remaining elements are fixed arguments.
 Hue never splits command strings or launches a shell for these steps. **Review
@@ -189,24 +209,66 @@ cxxflags = []
 ldflags = []
 ```
 
-* Use `win64`, `llp64-le`, `windows` with COFF/PE64 or `sysv64`, `lp64-le`,
-  `linux` with ELF64. `os = "none"` disables OS selection while retaining
-  the declared hosted ABI, object format and runtime requirements. Other
-  architectures, data layouts, runtimes and custom calling conventions need
-  compiler support. External targets exclude APE, firmware, prebuilt host
-  `.huelib` dependencies and Cranelift. `run` checks the host OS and architecture.
+* Supported profiles: `arch = "x86_64"`, `win64`, `llp64-le`, `windows`
+  with COFF/PE64; `arch = "x86_64"`, `sysv64`, `lp64-le`, `linux` with ELF64;
+  and `arch = "aarch64"`, `aapcs64`, `lp64-le`, `linux` with little-endian
+  AArch64 ELF64. `os = "none"` disables OS selection while retaining the
+  declared hosted ABI, object format and runtime requirements. The compiler
+  checks architecture consistency, generated C layout assertions, and object
+  and image format; the external compiler implements register classification.
+  Apple and Windows ARM64 are not this AAPCS64 ELF profile. External targets
+  exclude APE, firmware, prebuilt host `.huelib` dependencies and Cranelift.
+  `run` checks the host OS and architecture.
+* [AArch64 cross-build fixture](../examples/aarch64_sdk/) demonstrates a generic
+  ELF/AAPCS64 C SDK adapter, an imported LP64 scalar, a C record passed and
+  returned by value, and a generated bridge. It is cross-linked with Clang
+  and LLD, not executed on ARM64 in the Windows gate. This does not implement
+  or validate a proprietary console runtime or SDK.
 * `entry = "hue"` uses Hue's ordinary `main` and omits `entry_symbol`.
   `"vendor"` emits the export closure and requires a native startup file or
   adapter to call the named export. `"c-main"` generates a C `main(void)`
   that calls the specified `int32_t(void)` export. A compile-time type check
   rejects incompatible signatures. Avoid supplying a second main.
+* `entry = "vendor-main"` maps ordinary Hue `main.hue` onto the C-linkage
+  symbol required by an SDK startup object, without an authored `ffi export`
+  wrapper or separate C/C++ launcher. For example:
+
+  ```hue
+  use C "sdk.h";
+  fn main() -> i32 { sdk_value(40) }
+  ```
+
+  ```toml
+  entry = "vendor-main"
+  entry_symbol = "sdk_game_main"
+  ```
+
+  Hue generates `int32_t sdk_game_main(void)` and its C/C++ bridge declaration;
+  an ordinary `fn main() { ... }` returns zero. Allocating `@fn main` works as
+  with hosted main. The SDK supplies the real startup and must invoke this
+  entry exactly once on its initialization thread. No implicit process argv
+  exists in this mode; use the ordinary hosted entry or a typed explicit SDK
+  adapter for other signatures/calling conventions. This is a target contract,
+  not a claim about actual console SDK startup signatures.
 * `[modules]` maps a logical root to a Hue file. Application code can use
   `use platform::platform_id;` in all builds. The selected file must export
   that function. The fixture's ordinary `Platform` trait requires a result
   from 1 through 2 and the concrete `Device` implementation checks that
   contract. Selection happens during resolution with no runtime switch.
+* `features = ["keyboard_mouse", "gamepad"]` selects project-defined compile-time
+  feature switches. They are independent from the standard capability allow-list;
+  naming a feature `heap` or `io` grants no access to those APIs. Unlisted features
+  are false. Names are lowercase ASCII identifiers up to 64 bytes, at most 256
+  per profile. Use `#[feature(keyboard_mouse)]` before one declaration/import/method,
+  `#[feature(!keyboard_mouse)]` for its absence, or
+  `#[feature(keyboard_mouse)] { ... }` for a group. Nest in `#[target(Windows)] { ... }`
+  or vice versa to intersect conditions. The compiler parses inactive syntax
+  but excludes its declarations and paths before module discovery; a reference
+  to an inactive API outside a selected branch is a normal resolution error.
+  Plain targets have no custom features. Profile features appear in verification
+  audits and participate in shared and session source-cache identities.
 * Capabilities gate optional standard modules `io`, `fs`, `os`, `parallel`,
-  `thread`, `compress`, `window`, `dylib` (also accepted as `std::io`, etc.).
+  `thread`, `compress`, `window`, `dylib`, `net`, `process` (also accepted as `std::io`, etc.).
   Existing OS restrictions still apply. Omitting `heap` selects the existing
   heap prohibition, including foreign effects that Hue cannot certify.
   Capabilities are compile-time checks on Hue code. They cannot sandbox a native SDK.
@@ -294,3 +356,144 @@ Inspect `objdump -f` and `nm -g --defined-only` on unstripped images. The fixtur
 checks plain C symbols and program results. Device startup, packaging, deployment,
 console ABI compatibility and production SDK behavior require independent tests
 with authorized tools and hardware.
+
+### Compile-time target properties inside functions
+
+The selected target can also be queried in ordinary expressions, proof
+assertions and staged branches, including generic specialization:
+
+    fn device_class<T: Copy>(value:T)->i32 {
+        #if target_feature("keyboard_mouse") { 1 }
+        #else { 2 }
+    }
+
+`target_os("windows" | "linux" | "macos" | "none")` describes the
+selected source projection (freestanding reports none). `target_arch`
+takes x86_64 or aarch64; `target_abi` takes win64, sysv64 or aapcs64.
+They describe the selected ABI, not the machine running the compiler.
+`target_hosted()` reports the selected source environment.
+`target_feature("name")` is true only for a feature declared by the
+selected external target profile; an ordinary host has no custom features.
+`target_shader_backend("vulkan" | "d3d12")` reports the explicit GPU compiler
+selection (Vulkan by default), independently of the CPU backend. It does not
+probe the GPU or add a runtime dependency. A staged `#if` whose condition is
+known from literal target facts (`target_shader_backend`, `target_feature`,
+`target_os`, Boolean literals and Boolean operations) checks syntax on both
+sides but discovers scoped imports only in the selected branch:
+
+    #if target_shader_backend("d3d12") {
+        use pkg::shaders::mesh::vertex_dxil;
+        let code = vertex_dxil();
+    } #else {
+        use pkg::shaders::mesh::vertex_bindless;
+        let code = vertex_bindless();
+    }
+
+Type-dependent staged conditions still use the normal specialization pass;
+this early import selection is deliberately limited to known target facts.
+Property names must be literal strings; invalid property spellings are
+diagnosed. All results are compile-time Boolean constants, not API calls
+or runtime detection. Custom features never grant OS capabilities or
+bypass the compiler's target gate.
+
+Tests switch Windows/Linux and feature profiles on identical source
+with persistent caching, reject changed assertions, verify AArch64
+profile queries on an x64 compiler, and check that host native C and
+Cranelift specialization contain no runtime target branch.
+
+### SDK linker argument dialect
+
+The default target invokes a GNU-compatible link driver. A licensed SDK
+may instead provide a linker with different switches. Set optional typed
+`[toolchain].link_arguments` to describe its exact argv; no shell, generated
+build system or per-game launcher is necessary. For example, a COFF SDK
+with a Microsoft-style linker (illustrative SDK paths):
+
+```toml
+[toolchain]
+cc = "${SDK_CC}"
+linker = "${SDK_LINKER}"
+startup = ["${SDK_STARTUP_OBJ}"]
+library_paths = ["${SDK_LIB_PATH}"]
+libraries = ["kernel32"]
+ldflags = ["/SUBSYSTEM:CONSOLE", "/MACHINE:X64", "/ENTRY:sdk_start"]
+link_arguments = ["{startup}", "{objects}", "/LIBPATH:{library_paths}", "{libraries}.lib", "/OUT:{output}"]
+```
+
+Each placeholder occurs at most once. `{output}` and `{objects}` are required;
+`{startup}`, `{library_paths}`, and `{libraries}` are required for corresponding
+nonempty build inputs. For authored `#link` directives, `{archives}` expands
+explicit static archive paths; `{static_libraries}` and `{dynamic_libraries}`
+expand their respective named libraries, using the SDK-specific prefix/suffix
+chosen by the target author. Missing groups for actual link inputs fail the
+build; no libraries or objects are silently omitted. The target author chooses
+semantically correct linker arguments for static versus dynamic libraries.
+Paths containing spaces remain a single argument. Object, startup and archive
+placeholders must be standalone. Other placeholders can have a literal
+prefix/suffix, e.g. `/OUT:{output}`. SDK-specific linker driver arguments and
+`ldflags` are passed as-authored; Hue does not inject GNU linker flags,
+C compiler flags or `--sysroot` in this mode. Compilation stays in the
+existing GNU-compatible C/C++ driver dialect. The actual SDK ABI, proprietary
+format and compiler/linker support must still match a Hue-supported target;
+no proprietary console SDK was used here.
+
+Verified Windows x86-64: actual Microsoft `link.exe` and actual Windows SDK
+Kernel32 import library, a separately compiled mock vendor startup object,
+ordinary Hue `main` mapped to the vendor entry, and a call back into the
+startup object's SDK function. Development and release PE images execute
+with exit status 29. The test also rejects an unmapped dynamic library before
+linking and malformed/missing/duplicate placeholder manifests, and all 13
+external-target tests pass. No proprietary console runtime tested.
+
+### Lexical imports in a target entry point
+
+Ordinary Hue `use` declarations may be written inside function bodies or nested
+blocks. They import explicit names, modules, aliases or named groups from the
+selected source graph. Their names exist from the declaration to the end of that
+block, not at module scope. A nested block may import a different name with the
+same spelling; an overlapping local value/type binding is rejected rather than
+silently changing the meaning of a program. Glob and direct `use C` imports
+remain module-level; wrap SDK headers in a Hue platform module.
+
+The existing declaration selectors also eliminate imports in whole inactive
+functions. In a function, `#[feature(name)] { ... }`, `#[feature(!name)] { ... }` and
+`#[target(Windows)] { ... }` are lexical blocks selected before source discovery.
+An inactive body is syntax-checked but contributes neither imports, native
+modules, nor runtime operations. The block must be used as a statement when
+inactive (its value is unit). For example, a generated engine entry could use:
+
+```hue
+#[feature(switch)]
+@fn main() -> i32 {
+    use pkg::platform::switch::run;
+    run@()
+}
+
+#[feature(desktop)]
+@fn main() -> i32 {
+    use pkg::platform::desktop::run;
+    run@()
+}
+```
+
+No SDK implementation is required to verify the *other* feature profile. Actual
+SDK bindings, native libraries, startup symbol and link arguments remain in the
+selected platform module and target recipe. Ordinary runtime `if` branches are
+not dependency gates: both branches must resolve. A typed `#if` evaluated later
+in specialization is also not a replacement for source-discovery selectors.
+
+### Generated loose-source entry and Windows native data regions
+
+For a generated single Hue entry, use an explicit target TOML path, an explicit output, and ordinary source dependencies: `hue build generated.hue --target ./sdk.toml --extern api=path/to/lib.hue --out game.exe`. Named profiles, workspace locking, packaging and deployment remain project operations. The external target ABI, hosted mode, resource capabilities and heap policy still apply to the generated entry and dependencies. The SDK manifest and compiler inputs remain protected from output replacement.
+
+A verified hosted Windows x86_64 SDK target can explicitly declare `virtual_data_stack` among its capabilities. This allows the same guarded, lazily committed private VirtualAlloc backing as native Windows Hue. Without it, external targets retain conservative fixed-storage limits. Linux/console/other SDK declarations cannot enable this Windows-specific capability. It does not turn large logical data-stack capacity into a physical stack frame or implicit heap allocation.
+
+### Offline D3D12 shader artifacts
+
+Choose the native shader target independently of the CPU compiler backend:
+
+```powershell
+hue shader material.huesl --backend d3d12 --dxc C:/path/to/dxc.exe --out material.hdx
+```
+
+The compiler composes and validates the same HueSL source and draw layout as its SPIR-V path, normalizes vertex clip Y in typed IR, lowers supported reflected resources to shader-model 6.0 descriptor tables, and compiles both stages using the installed absolute DXC executable. HDX1 carries exact bytecode extents, ABI layout ID and draw bindings; the JSON records source-graph and DXC executable/companion DLL hashes. Missing tools, unsupported compute/mesh entries, invalid source, or invalid containers fail before replacing a previous artifact. D3D12 uses the current 4096 buffer/4096 texture/2048 sampler table ABI. Vulkan remains the default shader command. No HLSL or DXC is needed in the shipped game.

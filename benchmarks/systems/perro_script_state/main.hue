@@ -1,0 +1,45 @@
+use C "state_bench.c";
+#[abi(C)]
+struct State { frame:u64, hp:i32, pos:[f32;3] }
+#[abi(C)]
+struct Entry { id:u64, tag:u64, state:State }
+#[abi(C)]
+struct Table { sparse:[u32;50001], dense:[Entry;50000] }
+// A known typed owner has no erased lookup or runtime type discrimination.
+fn typed_frame(s:&State)->u64 { s.frame }
+trusted ffi export fn hue_owner_read(p:^mut State)->u64 req:[Writable(p,1),Initialized(p,1)] {let s=p.as_mut();typed_frame(&*s)}
+// Dense slot cache with a full generation-bearing identity check, then sparse fallback.
+// Identical typed record storage is used by all three language implementations.
+fn find_frame(t:&Table,id:u64,cached:u32)->u64 {
+ let mut i=usize(cached);
+ if i>=50000 || t.dense[i].id!=id {
+   let slot=usize(id.bit_and(4294967295));
+   if slot>=50001{return 0;}
+   i=usize(t.sparse[slot]);
+   if i>=50000 || t.dense[i].id!=id{return 0;}
+ }
+ if t.dense[i].tag!=17{return 0;}
+ t.dense[i].state.frame
+}
+trusted ffi export fn hue_state_read(p:^mut Table,id:u64,cached:u32)->u64 req:[Writable(p,1),Initialized(p,1)] {let t=p.as_mut();find_frame(&*t,id,cached)}
+fn touch_owner(s:&mut State) { if s.frame==18446744073709551615 {s.frame=0;}else{s.frame+=1;} }
+trusted ffi export fn hue_owner_mut(p:^mut State)->u64 req:[Writable(p,1),Initialized(p,1)] {let s=p.as_mut();touch_owner(s);(*s).frame}
+fn touch_frame(t:&mut Table,id:u64,cached:u32)->u64 {
+ let mut i=usize(cached);
+ if i>=50000 || t.dense[i].id!=id {
+   let slot=usize(id.bit_and(4294967295));
+   if slot>=50001{return 0;}
+   i=usize(t.sparse[slot]);
+   if i>=50000 || t.dense[i].id!=id{return 0;}
+ }
+ if t.dense[i].tag!=17{return 0;}
+ let old=t.dense[i].state.frame; let next:u64=if old==18446744073709551615{0}else{old+1};
+ t.dense[i].state.frame=next; next
+}
+trusted ffi export fn hue_state_mut(p:^mut Table,id:u64,cached:u32)->u64 req:[Writable(p,1),Initialized(p,1)] {let t=p.as_mut();touch_frame(t,id,cached)}
+trusted ffi fn run_state_bench()->i32 effects:[];
+fn main()->i32{run_state_bench()}
+
+
+
+

@@ -13,7 +13,7 @@
 ///
 /// fn example() -> i32 {
 ///     let sample = [7, 11];
-///     #assert[InBounds(&sample, 1)];
+///     #[assert(InBounds(&sample, 1))];
 ///     get(&sample, 1)
 /// }
 /// ```
@@ -23,8 +23,8 @@
 /// ```hue,check
 /// fn check_score() {
 ///     let score = 12 + 30;
-///     #assert_eq[score, 42];
-///     #assert_ne[score, 0];
+///     #[assert_eq(score, 42)];
+///     #[assert_ne(score, 0)];
 /// }
 /// ```
 ///
@@ -33,7 +33,7 @@
 ///
 /// ```hue,fail,HUE-M009,VIOLATION,2
 /// fn wrong_score() {
-///     #assert_eq[42, 41];
+///     #[assert_eq(42, 41)];
 /// }
 /// ```
 pub contract InBounds<T>(items: &[T], index: usize) {

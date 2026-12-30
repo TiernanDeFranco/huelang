@@ -1,0 +1,137 @@
+use std::json::{next,Kind};
+fn id(kind:Kind)->usize{match kind{Kind::End=>0,Kind::Invalid=>1,Kind::ObjectBegin=>2,Kind::ObjectEnd=>3,Kind::ArrayBegin=>4,Kind::ArrayEnd=>5,Kind::Colon=>6,Kind::Comma=>7,Kind::String=>8,Kind::Number=>9,Kind::True=>10,Kind::False=>11,Kind::Null=>12}}
+fn expect(text:string,offset:usize,start:usize,end:usize,kind:usize)->bool{
+    let tok=next(text,offset);id(tok.kind)==kind && tok.start==start && tok.end==end
+}
+fn case_0()->bool{let p:[u8;1]=[0];let text=p[0..0].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,0){return false;}true}
+fn case_1()->bool{let p:[u8;4]=[32,9,13,10];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,4,4,0){return false;}true}
+fn case_2()->bool{let p:[u8;2]=[123,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,2,3){return false;}if !expect(text,2,2,2,0){return false;}true}
+fn case_3()->bool{let p:[u8;2]=[91,93];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,4){return false;}if !expect(text,1,1,2,5){return false;}if !expect(text,2,2,2,0){return false;}true}
+fn case_4()->bool{let p:[u8;39]=[32,123,34,97,34,58,116,114,117,101,44,34,98,34,58,91,110,117,108,108,44,102,97,108,115,101,44,45,48,44,49,46,50,101,45,51,93,125,32];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,1,2,2){return false;}if !expect(text,2,2,5,8){return false;}if !expect(text,5,5,6,6){return false;}if !expect(text,6,6,10,10){return false;}if !expect(text,10,10,11,7){return false;}if !expect(text,11,11,14,8){return false;}if !expect(text,14,14,15,6){return false;}if !expect(text,15,15,16,4){return false;}if !expect(text,16,16,20,12){return false;}if !expect(text,20,20,21,7){return false;}if !expect(text,21,21,26,11){return false;}if !expect(text,26,26,27,7){return false;}if !expect(text,27,27,29,9){return false;}if !expect(text,29,29,30,7){return false;}if !expect(text,30,30,36,9){return false;}if !expect(text,36,36,37,5){return false;}if !expect(text,37,37,38,3){return false;}if !expect(text,38,39,39,0){return false;}true}
+fn case_5()->bool{let p:[u8;14]=[34,92,117,68,56,51,68,92,117,68,69,48,48,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,14,8){return false;}if !expect(text,14,14,14,0){return false;}true}
+fn case_6()->bool{let p:[u8;18]=[34,92,110,92,114,92,116,92,98,92,102,92,47,92,92,92,34,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,18,8){return false;}if !expect(text,18,18,18,0){return false;}true}
+fn case_7()->bool{let p:[u8;14]=[34,99,97,102,195,169,233,155,170,240,159,152,128,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,14,8){return false;}if !expect(text,14,14,14,0){return false;}true}
+fn case_8()->bool{let p:[u8;71]=[34,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,92,117,49,50,51,52,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,98,92,110,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,71,8){return false;}if !expect(text,71,71,71,0){return false;}true}
+fn case_9()->bool{let p:[u8;141]=[57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,57,46,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,49,101,43,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50,50];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,141,9){return false;}if !expect(text,141,141,141,0){return false;}true}
+fn case_10()->bool{let p:[u8;69]=[32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,116,114,117,101];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,65,69,10){return false;}if !expect(text,69,69,69,0){return false;}true}
+fn case_11()->bool{let p:[u8;9]=[32,45,49,50,46,51,101,43,52];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,1,9,9){return false;}if !expect(text,9,9,9,0){return false;}true}
+fn case_12()->bool{let p:[u8;23]=[91,48,44,45,48,44,48,46,48,44,45,51,69,43,55,44,52,50,44,51,101,48,93];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,4){return false;}if !expect(text,1,1,2,9){return false;}if !expect(text,2,2,3,7){return false;}if !expect(text,3,3,5,9){return false;}if !expect(text,5,5,6,7){return false;}if !expect(text,6,6,9,9){return false;}if !expect(text,9,9,10,7){return false;}if !expect(text,10,10,15,9){return false;}if !expect(text,15,15,16,7){return false;}if !expect(text,16,16,18,9){return false;}if !expect(text,18,18,19,7){return false;}if !expect(text,19,19,22,9){return false;}if !expect(text,22,22,23,5){return false;}if !expect(text,23,23,23,0){return false;}true}
+fn case_13()->bool{let p:[u8;58]=[123,34,97,108,112,104,97,34,58,91,45,53,56,48,44,116,114,117,101,44,57,46,56,55,48,52,57,50,55,49,50,57,57,48,49,50,54,101,45,49,48,44,34,92,117,100,56,51,99,92,117,100,102,48,56,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,8,8){return false;}if !expect(text,8,8,9,6){return false;}if !expect(text,9,9,10,4){return false;}if !expect(text,10,10,14,9){return false;}if !expect(text,14,14,15,7){return false;}if !expect(text,15,15,19,10){return false;}if !expect(text,19,19,20,7){return false;}if !expect(text,20,20,41,9){return false;}if !expect(text,41,41,42,7){return false;}if !expect(text,42,42,56,8){return false;}if !expect(text,56,56,57,5){return false;}if !expect(text,57,57,58,3){return false;}if !expect(text,58,58,58,0){return false;}true}
+fn case_14()->bool{let p:[u8;99]=[123,34,113,117,111,116,101,92,34,34,58,91,57,54,50,44,102,97,108,115,101,44,55,49,57,53,54,51,46,53,50,53,50,50,55,56,51,57,56,44,34,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,10,8){return false;}if !expect(text,10,10,11,6){return false;}if !expect(text,11,11,12,4){return false;}if !expect(text,12,12,15,9){return false;}if !expect(text,15,15,16,7){return false;}if !expect(text,16,16,21,11){return false;}if !expect(text,21,21,22,7){return false;}if !expect(text,22,22,39,9){return false;}if !expect(text,39,39,40,7){return false;}if !expect(text,40,40,97,8){return false;}if !expect(text,97,97,98,5){return false;}if !expect(text,98,98,99,3){return false;}if !expect(text,99,99,99,0){return false;}true}
+fn case_15()->bool{let p:[u8;67]=[123,34,97,108,112,104,97,34,58,91,57,54,56,44,102,97,108,115,101,44,56,46,49,48,53,56,54,50,53,48,49,52,49,57,53,101,45,49,48,44,34,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,8,8){return false;}if !expect(text,8,8,9,6){return false;}if !expect(text,9,9,10,4){return false;}if !expect(text,10,10,13,9){return false;}if !expect(text,13,13,14,7){return false;}if !expect(text,14,14,19,11){return false;}if !expect(text,19,19,20,7){return false;}if !expect(text,20,20,39,9){return false;}if !expect(text,39,39,40,7){return false;}if !expect(text,40,40,65,8){return false;}if !expect(text,65,65,66,5){return false;}if !expect(text,66,66,67,3){return false;}if !expect(text,67,67,67,0){return false;}true}
+fn case_16()->bool{let p:[u8;55]=[123,34,92,117,48,51,98,50,34,58,91,57,48,53,44,116,114,117,101,44,49,57,49,51,55,53,56,51,56,46,53,52,52,49,52,49,51,50,44,34,92,117,100,56,51,99,92,117,100,102,48,56,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,9,8){return false;}if !expect(text,9,9,10,6){return false;}if !expect(text,10,10,11,4){return false;}if !expect(text,11,11,14,9){return false;}if !expect(text,14,14,15,7){return false;}if !expect(text,15,15,19,10){return false;}if !expect(text,19,19,20,7){return false;}if !expect(text,20,20,38,9){return false;}if !expect(text,38,38,39,7){return false;}if !expect(text,39,39,53,8){return false;}if !expect(text,53,53,54,5){return false;}if !expect(text,54,54,55,3){return false;}if !expect(text,55,55,55,0){return false;}true}
+fn case_17()->bool{let p:[u8;48]=[123,34,113,117,111,116,101,92,34,34,58,91,45,55,49,54,44,110,117,108,108,44,56,53,51,52,56,49,50,57,51,46,56,56,51,51,57,56,50,44,34,240,159,140,136,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,10,8){return false;}if !expect(text,10,10,11,6){return false;}if !expect(text,11,11,12,4){return false;}if !expect(text,12,12,16,9){return false;}if !expect(text,16,16,17,7){return false;}if !expect(text,17,17,21,12){return false;}if !expect(text,21,21,22,7){return false;}if !expect(text,22,22,39,9){return false;}if !expect(text,39,39,40,7){return false;}if !expect(text,40,40,46,8){return false;}if !expect(text,46,46,47,5){return false;}if !expect(text,47,47,48,3){return false;}if !expect(text,48,48,48,0){return false;}true}
+fn case_18()->bool{let p:[u8;44]=[123,34,92,117,48,51,98,50,34,58,91,57,51,50,44,116,114,117,101,44,51,56,52,55,53,51,49,52,54,46,57,48,49,57,49,54,50,44,34,120,120,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,9,8){return false;}if !expect(text,9,9,10,6){return false;}if !expect(text,10,10,11,4){return false;}if !expect(text,11,11,14,9){return false;}if !expect(text,14,14,15,7){return false;}if !expect(text,15,15,19,10){return false;}if !expect(text,19,19,20,7){return false;}if !expect(text,20,20,37,9){return false;}if !expect(text,37,37,38,7){return false;}if !expect(text,38,38,42,8){return false;}if !expect(text,42,42,43,5){return false;}if !expect(text,43,43,44,3){return false;}if !expect(text,44,44,44,0){return false;}true}
+fn case_19()->bool{let p:[u8;48]=[123,34,112,97,116,104,92,92,120,34,58,91,45,55,55,54,44,116,114,117,101,44,57,55,51,57,54,55,48,50,57,46,50,55,53,53,57,50,56,44,34,92,110,92,116,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,10,8){return false;}if !expect(text,10,10,11,6){return false;}if !expect(text,11,11,12,4){return false;}if !expect(text,12,12,16,9){return false;}if !expect(text,16,16,17,7){return false;}if !expect(text,17,17,21,10){return false;}if !expect(text,21,21,22,7){return false;}if !expect(text,22,22,39,9){return false;}if !expect(text,39,39,40,7){return false;}if !expect(text,40,40,46,8){return false;}if !expect(text,46,46,47,5){return false;}if !expect(text,47,47,48,3){return false;}if !expect(text,48,48,48,0){return false;}true}
+fn case_20()->bool{let p:[u8;47]=[123,34,112,97,116,104,92,92,120,34,58,91,51,55,57,44,116,114,117,101,44,56,50,51,56,54,51,53,56,46,53,48,50,56,51,48,49,54,44,34,92,110,92,116,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,10,8){return false;}if !expect(text,10,10,11,6){return false;}if !expect(text,11,11,12,4){return false;}if !expect(text,12,12,15,9){return false;}if !expect(text,15,15,16,7){return false;}if !expect(text,16,16,20,10){return false;}if !expect(text,20,20,21,7){return false;}if !expect(text,21,21,38,9){return false;}if !expect(text,38,38,39,7){return false;}if !expect(text,39,39,45,8){return false;}if !expect(text,45,45,46,5){return false;}if !expect(text,46,46,47,3){return false;}if !expect(text,47,47,47,0){return false;}true}
+fn case_21()->bool{let p:[u8;88]=[123,34,112,97,116,104,92,92,120,34,58,91,45,49,52,44,116,114,117,101,44,57,48,52,55,48,52,53,53,48,46,48,56,56,54,54,51,51,44,34,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,10,8){return false;}if !expect(text,10,10,11,6){return false;}if !expect(text,11,11,12,4){return false;}if !expect(text,12,12,15,9){return false;}if !expect(text,15,15,16,7){return false;}if !expect(text,16,16,20,10){return false;}if !expect(text,20,20,21,7){return false;}if !expect(text,21,21,38,9){return false;}if !expect(text,38,38,39,7){return false;}if !expect(text,39,39,86,8){return false;}if !expect(text,86,86,87,5){return false;}if !expect(text,87,87,88,3){return false;}if !expect(text,88,88,88,0){return false;}true}
+fn case_22()->bool{let p:[u8;44]=[123,34,97,108,112,104,97,34,58,91,51,52,44,116,114,117,101,44,53,52,56,49,51,49,49,48,50,46,51,50,57,48,52,57,53,44,34,92,110,92,116,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,8,8){return false;}if !expect(text,8,8,9,6){return false;}if !expect(text,9,9,10,4){return false;}if !expect(text,10,10,12,9){return false;}if !expect(text,12,12,13,7){return false;}if !expect(text,13,13,17,10){return false;}if !expect(text,17,17,18,7){return false;}if !expect(text,18,18,35,9){return false;}if !expect(text,35,35,36,7){return false;}if !expect(text,36,36,42,8){return false;}if !expect(text,42,42,43,5){return false;}if !expect(text,43,43,44,3){return false;}if !expect(text,44,44,44,0){return false;}true}
+fn case_23()->bool{let p:[u8;60]=[123,34,92,117,48,51,98,50,34,58,91,45,50,50,49,44,102,97,108,115,101,44,57,46,53,48,50,48,51,55,52,49,53,48,53,55,56,55,56,101,45,49,48,44,34,92,117,100,56,51,99,92,117,100,102,48,56,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,9,8){return false;}if !expect(text,9,9,10,6){return false;}if !expect(text,10,10,11,4){return false;}if !expect(text,11,11,15,9){return false;}if !expect(text,15,15,16,7){return false;}if !expect(text,16,16,21,11){return false;}if !expect(text,21,21,22,7){return false;}if !expect(text,22,22,43,9){return false;}if !expect(text,43,43,44,7){return false;}if !expect(text,44,44,58,8){return false;}if !expect(text,58,58,59,5){return false;}if !expect(text,59,59,60,3){return false;}if !expect(text,60,60,60,0){return false;}true}
+fn case_24()->bool{let p:[u8;46]=[123,34,97,108,112,104,97,34,58,91,57,51,52,44,110,117,108,108,44,54,51,50,51,52,52,48,48,53,46,50,57,53,51,50,54,53,44,34,120,120,120,120,120,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,8,8){return false;}if !expect(text,8,8,9,6){return false;}if !expect(text,9,9,10,4){return false;}if !expect(text,10,10,13,9){return false;}if !expect(text,13,13,14,7){return false;}if !expect(text,14,14,18,12){return false;}if !expect(text,18,18,19,7){return false;}if !expect(text,19,19,36,9){return false;}if !expect(text,36,36,37,7){return false;}if !expect(text,37,37,44,8){return false;}if !expect(text,44,44,45,5){return false;}if !expect(text,45,45,46,3){return false;}if !expect(text,46,46,46,0){return false;}true}
+fn case_25()->bool{let p:[u8;63]=[123,34,113,117,111,116,101,92,34,34,58,91,55,48,53,44,116,114,117,101,44,49,46,52,49,54,51,51,52,52,57,49,55,49,54,48,49,53,101,45,49,48,44,34,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,120,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,10,8){return false;}if !expect(text,10,10,11,6){return false;}if !expect(text,11,11,12,4){return false;}if !expect(text,12,12,15,9){return false;}if !expect(text,15,15,16,7){return false;}if !expect(text,16,16,20,10){return false;}if !expect(text,20,20,21,7){return false;}if !expect(text,21,21,42,9){return false;}if !expect(text,42,42,43,7){return false;}if !expect(text,43,43,61,8){return false;}if !expect(text,61,61,62,5){return false;}if !expect(text,62,62,63,3){return false;}if !expect(text,63,63,63,0){return false;}true}
+fn case_26()->bool{let p:[u8;48]=[123,34,112,97,116,104,92,92,120,34,58,91,45,57,52,57,44,110,117,108,108,44,54,55,52,50,50,55,54,52,52,46,54,54,48,53,56,52,54,44,34,92,110,92,116,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,10,8){return false;}if !expect(text,10,10,11,6){return false;}if !expect(text,11,11,12,4){return false;}if !expect(text,12,12,16,9){return false;}if !expect(text,16,16,17,7){return false;}if !expect(text,17,17,21,12){return false;}if !expect(text,21,21,22,7){return false;}if !expect(text,22,22,39,9){return false;}if !expect(text,39,39,40,7){return false;}if !expect(text,40,40,46,8){return false;}if !expect(text,46,46,47,5){return false;}if !expect(text,47,47,48,3){return false;}if !expect(text,48,48,48,0){return false;}true}
+fn case_27()->bool{let p:[u8;50]=[123,34,97,108,112,104,97,34,58,91,55,55,50,44,102,97,108,115,101,44,54,46,52,53,57,51,56,52,52,50,49,53,48,51,56,54,50,101,45,49,48,44,34,240,159,140,136,34,93,125];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,1,2){return false;}if !expect(text,1,1,8,8){return false;}if !expect(text,8,8,9,6){return false;}if !expect(text,9,9,10,4){return false;}if !expect(text,10,10,13,9){return false;}if !expect(text,13,13,14,7){return false;}if !expect(text,14,14,19,11){return false;}if !expect(text,19,19,20,7){return false;}if !expect(text,20,20,41,9){return false;}if !expect(text,41,41,42,7){return false;}if !expect(text,42,42,48,8){return false;}if !expect(text,48,48,49,5){return false;}if !expect(text,49,49,50,3){return false;}if !expect(text,50,50,50,0){return false;}true}
+fn case_28()->bool{let p:[u8;1]=[45];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_29()->bool{let p:[u8;2]=[43,49];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_30()->bool{let p:[u8;2]=[48,49];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_31()->bool{let p:[u8;3]=[45,48,49];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_32()->bool{let p:[u8;2]=[49,46];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_33()->bool{let p:[u8;2]=[49,101];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_34()->bool{let p:[u8;3]=[49,101,43];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_35()->bool{let p:[u8;3]=[49,101,45];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_36()->bool{let p:[u8;5]=[49,101,43,45,50];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_37()->bool{let p:[u8;2]=[49,120];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_38()->bool{let p:[u8;5]=[49,116,114,117,101];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_39()->bool{let p:[u8;3]=[116,114,117];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_40()->bool{let p:[u8;5]=[116,114,117,101,120];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_41()->bool{let p:[u8;4]=[102,97,108,115];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_42()->bool{let p:[u8;5]=[110,117,108,108,48];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_43()->bool{let p:[u8;3]=[78,97,78];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_44()->bool{let p:[u8;8]=[73,110,102,105,110,105,116,121];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_45()->bool{let p:[u8;1]=[34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_46()->bool{let p:[u8;4]=[34,97,98,99];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_47()->bool{let p:[u8;4]=[34,92,120,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_48()->bool{let p:[u8;6]=[34,92,117,49,50,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_49()->bool{let p:[u8;8]=[34,92,117,49,50,120,52,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_50()->bool{let p:[u8;6]=[34,92,117,49,50,51];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_51()->bool{let p:[u8;5]=[34,97,98,99,92];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_52()->bool{let p:[u8;5]=[34,97,10,98,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_53()->bool{let p:[u8;5]=[34,97,0,98,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_54()->bool{let p:[u8;1]=[0];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_55()->bool{let p:[u8;38]=[34,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,92,117,49,50,103,52,34];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn case_56()->bool{let p:[u8;91]=[34,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97,97];let text=p[0..p.len()].to_string();if text==None{return false;}let text=text.inner();if !expect(text,0,0,0,1){return false;}true}
+fn long<;N>()->bool{
+    let ch:u8=97;let mut p:[u8;N]=[ch;N];
+    if N<2{return false;}
+    p[0]=34;p[N-1]=34;
+    let text=p[0..p.len()].to_string();if text==None{return false;}
+    expect(text.inner(),0,0,N,8)
+}
+fn span_len(text:string)->usize{
+    let tok=next(text,0);
+    let bytes=text.bytes();
+    let token=bytes[tok.start..tok.end];
+    token.len()
+}
+fn main()->i32{
+    if !case_0(){return 1;}
+    if !case_1(){return 2;}
+    if !case_2(){return 3;}
+    if !case_3(){return 4;}
+    if !case_4(){return 5;}
+    if !case_5(){return 6;}
+    if !case_6(){return 7;}
+    if !case_7(){return 8;}
+    if !case_8(){return 9;}
+    if !case_9(){return 10;}
+    if !case_10(){return 11;}
+    if !case_11(){return 12;}
+    if !case_12(){return 13;}
+    if !case_13(){return 14;}
+    if !case_14(){return 15;}
+    if !case_15(){return 16;}
+    if !case_16(){return 17;}
+    if !case_17(){return 18;}
+    if !case_18(){return 19;}
+    if !case_19(){return 20;}
+    if !case_20(){return 21;}
+    if !case_21(){return 22;}
+    if !case_22(){return 23;}
+    if !case_23(){return 24;}
+    if !case_24(){return 25;}
+    if !case_25(){return 26;}
+    if !case_26(){return 27;}
+    if !case_27(){return 28;}
+    if !case_28(){return 29;}
+    if !case_29(){return 30;}
+    if !case_30(){return 31;}
+    if !case_31(){return 32;}
+    if !case_32(){return 33;}
+    if !case_33(){return 34;}
+    if !case_34(){return 35;}
+    if !case_35(){return 36;}
+    if !case_36(){return 37;}
+    if !case_37(){return 38;}
+    if !case_38(){return 39;}
+    if !case_39(){return 40;}
+    if !case_40(){return 41;}
+    if !case_41(){return 42;}
+    if !case_42(){return 43;}
+    if !case_43(){return 44;}
+    if !case_44(){return 45;}
+    if !case_45(){return 46;}
+    if !case_46(){return 47;}
+    if !case_47(){return 48;}
+    if !case_48(){return 49;}
+    if !case_49(){return 50;}
+    if !case_50(){return 51;}
+    if !case_51(){return 52;}
+    if !case_52(){return 53;}
+    if !case_53(){return 54;}
+    if !case_54(){return 55;}
+    if !case_55(){return 56;}
+    if !case_56(){return 57;}
+    if !long::<4096>(){return 58;}
+    if span_len("true")!=4{return 59;}
+    0
+}

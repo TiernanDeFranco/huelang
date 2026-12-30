@@ -1,0 +1,66 @@
+use std::simd::Simd;
+
+struct Packet { v: Simd<f32; 4>, label: i32 }
+
+fn add(a: Simd<f32; 4>, b: Simd<f32; 4>) -> Simd<f32; 4> { a + b }
+
+fn combine(a: [f32; 4], b: f32) -> [f32; 4] {
+    let va: Simd<f32; 4> = Simd::from_array(a);
+    let vb: Simd<f32; 4> = Simd::splat(b);
+    let result = Packet { v: add(va * vb, vb), label: 17 };
+    Simd::to_array(result.v)
+}
+
+fn combine64(a: [f64; 2], b: f64) -> [f64; 2] {
+    let va: Simd<f64; 2> = Simd::from_array(a);
+    let vb: Simd<f64; 2> = Simd::splat(b);
+    Simd::to_array((va - vb) / vb)
+}
+
+fn set_count(counter: &mut i32, next: i32) -> f32 {
+    *counter = next;
+    5.0
+}
+
+fn step(counter: &mut i32) -> f32 {
+    if *counter == 0 {
+        *counter = 1;
+        2.0
+    } else if *counter == 1 {
+        *counter = 2;
+        3.0
+    } else {
+        *counter = 3;
+        100.0
+    }
+}
+
+fn main() -> i32 {
+    #[assert(size_of::<Simd<f32; 4>>() == 16)];
+    #[assert(align_of::<Simd<f32; 4>>() == 16)];
+    #[assert(size_of::<Simd<f64; 2>>() == 16)];
+    #[assert(align_of::<Simd<f64; 2>>() == 16)];
+    let a = combine([1.0, 2.0, 3.0, 4.0], 2.0);
+    if a[0] != 4.0 || a[1] != 6.0 || a[2] != 8.0 || a[3] != 10.0 { return 1; }
+    let b = combine64([8.0, 10.0], 2.0);
+    if b[0] != 3.0 || b[1] != 4.0 { return 2; }
+    let mut count = 0;
+    // Even when a vector expression is discarded its operand's effects matter.
+    let unused: Simd<f32; 4> = Simd::splat(set_count(&mut count, 7));
+    if count != 7 { return 3; }
+    let c: Simd<f32; 4> = Simd::splat(set_count(&mut count, 8)) + Simd::splat(set_count(&mut count, 9));
+    let values = Simd::to_array(c);
+    if count != 9 || values[0] != 10.0 || values[3] != 10.0 { return 4; }
+    let mut steps = 0;
+    let v: Simd<f32; 4> = Simd::splat(step(&mut steps)) - Simd::splat(step(&mut steps));
+    let result = Simd::to_array(v);
+    if steps != 2 || result[0] != -1.0 || result[3] != -1.0 { return 5; }
+
+    let zeros: Simd<f32; 4> = Simd::from_array([0.0, -0.0, 0.0, -0.0]);
+    let ones: Simd<f32; 4> = Simd::splat(1.0);
+    let infinity = Simd::to_array(ones / zeros);
+    if infinity[0] <= 0.0 || infinity[1] >= 0.0 { return 6; }
+    let nan = Simd::to_array(zeros / zeros);
+    if nan[0] == nan[0] || nan[3] == nan[3] { return 7; }
+    0
+}

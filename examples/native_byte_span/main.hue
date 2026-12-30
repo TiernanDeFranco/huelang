@@ -1,0 +1,24 @@
+use std::string::String;
+use C "caller.c";
+trusted ffi @fn run_checks()->i32 effects:[Alloc,Dealloc];
+trusted ffi export @fn inspect_bytes(data:&[u8])->i32 {
+    let value=String::from_bytes@(data);
+    if value==None{return -1;}
+    let owned=value.inner();
+    let text=owned.as_string();
+    let result=if data.len()==0 {0} else if data.len()==5 && data[1]==0 && data[2]==195 && data[3]==169 && text.len()==5 {42} else {-2};
+    ~owned;
+    result
+}
+struct TextBox { text:@String, marker:i32 }
+trusted ffi export @fn create_text(data:&[u8], marker:i32)->Option<@TextBox> {
+    let decoded=String::from_bytes@(data);
+    if decoded==None{return None;}
+    try_alloc@(TextBox{text:decoded.inner(),marker:marker})
+}
+trusted ffi export fn read_text(p:^TextBox)->i32 req:[Readable(p,1),Initialized(p,1)] {
+    let state=p.as_ref();
+    if (*state).text.len()==5 {(*state).marker} else {-1}
+}
+trusted ffi export fn destroy_text(owner:@TextBox){~owner;}
+@fn main()->i32 {run_checks@()}

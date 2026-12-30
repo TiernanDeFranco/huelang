@@ -1,0 +1,35 @@
+use std::simd::Mask;
+use std::simd::Simd;
+
+fn frombits(bits: u64) -> Mask<f32; 5> {
+    Mask::from_bitmask(bits)
+}
+fn bitset(mask: Mask<f32; 5>) -> u64 {
+    Mask::to_bitmask(mask)
+}
+fn main() -> i32 {
+    let m: Mask<f32; 5> = Mask::from_array([true,false,true,false,true]);
+    let bits = Mask::to_bitmask(m);
+    #[assert(bits == 21)];
+    if bitset(m) != 21 { return 1; }
+    let mask = frombits(18446744073709551610);
+    let flags = Mask::to_array(mask);
+    if flags[0] || !flags[1] || flags[2] || !flags[3] || !flags[4] { return 2; }
+    let flipped = Mask::bit_not(m);
+    let reversed = Mask::to_array(flipped);
+    #[assert(!reversed[0] && reversed[1] && !reversed[2] && reversed[3] && !reversed[4])];
+    if Mask::to_bitmask(flipped) != 10 { return 3; }
+    let yes: Mask<u8; 64> = Mask::splat(true);
+    let no: Mask<u8; 64> = Mask::splat(false);
+    let high: Mask<u8; 64> = Mask::from_bitmask(9223372036854775808);
+    if Mask::to_bitmask(yes) != 18446744073709551615 || Mask::to_bitmask(no) != 0 || Mask::to_bitmask(high) != 9223372036854775808 { return 4; }
+    if !Mask::all(yes) || Mask::any(no) || !Mask::any(high) || Mask::all(high) { return 5; }
+    let af = Mask::to_array(high);
+    if af[0] || !af[63] { return 6; }
+    let mask4: Mask<i32; 4> = Mask::from_array([false,true,true,false]);
+    let v: Simd<i32; 4> = Simd::from_array([1,2,3,4]);
+    let neg: Simd<i32; 4> = Simd::splat(99);
+    let result = Simd::to_array(Mask::select(mask4,v,neg));
+    if result[0] != 99 || result[1] != 2 || result[2] != 3 || result[3] != 99 { return 7; }
+    0
+}

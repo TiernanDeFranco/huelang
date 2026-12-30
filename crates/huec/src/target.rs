@@ -14,7 +14,30 @@ use std::{
 pub struct ExternalTarget {
     pub abi: CAbi,
     pub capabilities: BTreeSet<String>,
+    /// Project-defined compile-time switches, independent of std capability permissions.
+    pub features: BTreeSet<String>,
     pub modules: BTreeMap<String, PathBuf>,
+}
+
+/// Features are simple source identifiers, never paths, flags, or permissions.
+pub fn valid_feature_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= 64 && bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Exact stable identity for source projection caches. Empty profiles share
+/// the ordinary host projection; sorted length-framed names cannot collide
+/// through concatenation or ordering.
+pub(crate) fn feature_key(target: Option<&ExternalTarget>) -> [u8; 32] {
+    let Some(target) = target.filter(|t| !t.features.is_empty()) else {return [0; 32];};
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"Hue target features v1\0");
+    for name in &target.features {
+        hash.update(&(name.len() as u64).to_le_bytes());
+        hash.update(name.as_bytes());
+    }
+    *hash.finalize().as_bytes()
 }
 
 impl ExternalTarget {
@@ -22,6 +45,7 @@ impl ExternalTarget {
         Self {
             abi,
             capabilities: BTreeSet::new(),
+            features: BTreeSet::new(),
             modules: BTreeMap::new(),
         }
     }
@@ -64,6 +88,7 @@ pub enum SourceOs {
     Windows,
     Linux,
     Other,
+    Macos,
 }
 
 impl Default for SourceOs {
@@ -71,6 +96,7 @@ impl Default for SourceOs {
         match std::env::consts::OS {
             "windows" => Self::Windows,
             "linux" => Self::Linux,
+            "macos" => Self::Macos,
             _ => Self::Other,
         }
     }
@@ -82,13 +108,14 @@ impl SourceOs {
             Self::Windows => "windows",
             Self::Linux => "linux",
             Self::Other => "none",
+            Self::Macos => "macos",
         }
     }
     pub fn counterpart(self) -> Option<Self> {
         match self {
             Self::Windows => Some(Self::Linux),
             Self::Linux => Some(Self::Windows),
-            Self::Other => None,
+            Self::Other | Self::Macos => None,
         }
     }
 }

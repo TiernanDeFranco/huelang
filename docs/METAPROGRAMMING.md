@@ -6,13 +6,13 @@ Hue uses the same staging marker for compile-time values and macro invocations. 
 | --- | --- |
 | `#expression` | Evaluate a supported typed expression and substitute its value |
 | `#{ ... }` | Evaluate an isolated typed block and substitute its result |
-| `#assert[condition];` | Prove a condition using the verifier's facts about the current program state |
+| `#[assert(condition)];` | Prove a condition using the verifier's facts about the current program state |
 | `#name[...]` | Resolve the name. Expand a declarative macro or evaluate an ordinary function call |
 | `macro name { ... }` | Define a token-tree pattern macro that expands to one expression |
 | `macro fn`, `quote { ... }` | Execute the bounded record attribute subset. Other procedural forms parse |
 | `#Name[name]` | Run a supported record attribute and add one function |
-| `#Name[]` | Parse and resolve a parameterless attribute. Execution is planned |
-| `#derive[Serialize]` | Generate a normal `std::serialize::Serialize` implementation for a compatible record |
+| `#Name[]` | Run a supported parameterless record attribute returning a list of checked declarations |
+| `#[derive(Serialize)]` | Generate a normal `std::serialize::Serialize` implementation for a compatible record |
 
 The phases are module discovery, declaration generation against resolved record shapes, final import resolution, declarative expression expansion, trait resolution and semantic lowering, typed value evaluation, then project verification. An earlier import lookup is used by record attributes. Generated names participate in the final import pass. A typed compile-time value can replace its staged site. All generated syntax goes through ordinary semantic and memory checking.
 
@@ -36,15 +36,80 @@ fn example() -> i32 {
 }
 ```
 
-Use-site `#` requests staging without a special declaration on the callee. A call to an `@fn` interface still spells its postfix marker, such as `#helper@(false)`. The evaluator supports scalar paths and rejects reached heap operations. The folded site contributes no runtime allocation effect. The evaluator executes the typed control-flow graph with exact signed and unsigned integers, booleans, characters, unit and supported optional values. It supports local mutation, branches, loops, ordinary helper calls and resolved concrete trait methods with eligible signatures. It checks arithmetic, initialization and contracts with the compiler's existing verification rules. A normal `None` is a value. Runtime locals cannot be captured. Create a binding inside the compile-time block or pass a literal or another staged value.
+Use-site `#` requests staging without a special declaration on the callee. A call to an `@fn` interface still spells its postfix marker, such as `#helper@(false)`. The evaluator supports exact scalar and bounded aggregate paths and rejects reached heap operations. The folded site contributes no runtime allocation effect. The evaluator executes the typed control-flow graph with exact signed and unsigned integers, booleans, characters, unit, supported optional values, bounded nested fixed arrays, plain records, and Copy enums. It supports local mutation, branches, loops, ordinary helper calls, resolved concrete trait methods, and ordinary Copy-generic functions specialized with concrete scalar, eligible optional, bounded fixed-array, plain record, or Copy enum types. A generic call evaluates the specialized contracts and CFG, including nested generic calls and value specialization, without emitting a runtime call. It checks arithmetic, initialization and contracts with the compiler's existing verification rules. A normal `None` is a value. Runtime locals cannot be captured. Create a binding inside the compile-time block or pass a literal or another staged value.
 
 Use `#assert` for symbolic reasoning about runtime data. A `contract` or `spec fn` can depend on a runtime parameter inside a proof. A staged computation needs an available concrete value and cannot directly call a specification declaration. Staged code can check inlined predicate clauses. A reached named proof application requires a completed symbolic proof and is rejected during concrete evaluation. See [proof contracts](CONTRACTS.md).
 
+Scalar `f32` and `f64` are also supported in staged calls, local values,
+fixed arrays, and plain records. Arithmetic `+`, `-`, `*`, `/` evaluates
+at the operand precision (no f64 intermediate for f32), with exact bits
+substituted at the stage site. Comparisons, unary negation, absolute value,
+square root, fractional part, truncation/floor/ceil/round/ties-even and
+classification are supported. Arithmetic producing NaN is diagnosed rather
+than inventing a target-dependent NaN payload. Signed zero, subnormal and
+infinity behavior are exercised against native C/Cranelift on Windows.
+This is concrete compile-time evaluation, not a new general symbolic theorem
+prover for runtime floating-point computations. Vector intrinsics and
+unimplemented floating operations remain unsupported at stage sites.
+
+For example, an array computed by a staged floating-point loop can become
+an ordinary constant array; the immutable scalar-table promotion may then
+place dynamic index-only reads in read-only data on either native backend.
+
 A compile-time block owns its local scope. Its value is its tail expression or unit. Only functions support `return`. Stage sites in unreachable runtime code still require evaluation. A nested stage site inside staged code executes when its enclosing evaluation reaches it. The frontend checks every ordinary function independently for its supported runtime inputs. Staging a call with one valid argument does not establish safety for other inputs.
 
-The initial evaluator excludes pointers, heap allocation, text and array operations, ownership transfers and external effects. Stage sites are supported in ordinary function bodies. Evaluation in proof predicates and type expressions, generalized generic calls, and runtime-local capture remain unsupported. Evaluation uses at most 10,000 steps, 32 call frames and 4,096 local slots per frame. A resource limit or failed proof becomes a compiler diagnostic.
+The evaluator excludes pointers, heap allocation, text, ownership-bearing record/enum operations, ownership transfers and external effects. Fixed arrays may be constructed, passed and returned by value, and local arrays support bounds-checked reads, writes, nesting and length queries. Each concrete value is limited to 1,024 aggregate-tree nodes, counting elements and their containers. A returned array, plain record, or Copy enum is substituted as a constant aggregate expression, not a runtime computation. Plain records can contain other eligible records, arrays and options; local field mutation uses the same declared-invariant verification and adjacent direct-store repair rules as ordinary runtime code. Copy enums may be constructed, matched, narrowed with a verified active tag, passed to generic functions and returned as constants: only the active payload and exact discriminant are emitted. Owning sums, ownership-bearing records, pointer payloads, uninitialized prefixes, and scheduled task state are excluded. Runtime local aggregates and unchecked accesses remain unavailable. Stage sites are supported in ordinary function bodies. Evaluation in proof predicates and type expressions, generic calls with unsupported payload types, embedded staged blocks in generic callees, and runtime-local capture remain unsupported. Evaluation uses at most 10,000 steps, 32 call frames and 4,096 local slots per frame and at most 256 distinct concrete generic instances per evaluation. Concrete bodies are reused inside the evaluation; the stage cache records original callee identities. A resource limit or failed proof becomes a compiler diagnostic.
 
 Successful sites are cached by their exact typed expression and the typed bodies of functions actually called. Import and macro changes enter the typed input through normal resolution. A callee body edit invalidates its evaluated dependents even when the ordinary call contract is unchanged.
+
+### Concrete type property predicates
+
+`is_copy::<T>()`, `needs_drop::<T>()`, and `has_native_layout::<T>()` produce Boolean constants derived from a resolved concrete Hue type. Use them in ordinary expressions, `#assert`, or `#if` in specialized bodies:
+
+```hue
+fn storage_kind<T: Copy>(value: T) -> i32 {
+    #if is_copy::<T>() && has_native_layout::<T>() { 1 } #else { 2 }
+}
+fn validate_owner() {
+    #[assert(needs_drop::<@u8>())];
+}
+```
+
+`is_copy` reflects the compiler's Copy classification; `needs_drop` reflects compiler-managed destruction, not external C-resource cleanup. `has_native_layout` is the non-diagnostic predicate for whether `size_of`/`align_of` expose a concrete native value layout. A true result is not permission to reinterpret bytes, ignore invariants, or establish ABI compatibility. The predicates inspect types without evaluating values or performing allocation. `#if` selects only the concrete branch before normal proof and native lowering. Ordinary `if` retains ordinary type checking; explicit staging remains appropriate when only the selected branch is valid. Generic argument restrictions are unchanged.
+
+`has_field::<T>(name)` asks whether a concrete named struct has the named field and that field is accessible from the current source module. A missing or inaccessible field, tuple, enum, pointer, or other non-struct type returns false. Invalid type expressions still diagnose normally. For example:
+
+```hue
+fn points<T: Copy>(item: T) -> i32 {
+    #if has_field::<T>(value) {
+        item.value
+    } #else {
+        0
+    }
+}
+```
+
+Only the selected branch is checked after specialization; the field itself must still have the appropriate type. `has_field` does not grant access to private fields or prove the type of a field. Ordinary runtime `if` does not relax type checking. Cached bodies track record identity and positive and negative visibility results.
+
+`same_type::<T,U>()` compares resolved concrete type identity (not layout equivalence). `field_is::<T,U>(name)` additionally checks whether an accessible named field in `T` has exactly type `U`. It returns false if the field is inaccessible, missing, or has a different type. For instance:
+
+```hue
+fn points<T: Copy>(item: T) -> i32 {
+    #if field_is::<T,i32>(value) { item.value } #else { 0 }
+}
+```
+
+This prevents selecting a branch for a same-named field with a different type. A type alias compares equal to its resolved type; different nominal records with identical layouts do not. Both type operands participate in generic specialization and cache dependency tracking. Invalid type operands are errors, even when the field is absent. This is not a cast: the selected branch still undergoes normal type, visibility and proof checks.
+
+`implements::<T>(Trait<Args>)` queries the exact concrete receiver and explicit trait arguments using normal scoped implementation selection. It folds to a Boolean constant, without runtime dispatch. For example, where `Marker<i32>` is a declared trait:
+
+```hue
+fn choose<T: Copy>(value: T) -> i32 {
+    #if implements::<T>(Marker<i32>) { 13 } #else { 29 }
+}
+```
+
+No visible implementation yields `false`; ambiguous providers are diagnosed. Module-qualified traits and an explicit `use impl` selection follow the same rules as ordinary trait calls. Every selected branch remains subject to normal type and memory checking. The query supports resolved concrete implementation identities (not arbitrary unmaterialized associated-output projections); use `is_copy::<T>()` for the compiler's built-in Copy classification. Both positive and negative lookup dependencies are revalidated during warm and persistent cache reuse.
 
 ## Declarative syntax
 
@@ -71,9 +136,15 @@ A pattern sees the invocation's token trees, including nested delimiter groups. 
 
 A call must match exactly one arm and one capture partition. Source order makes search and diagnostics deterministic. Multiple successful matches are errors. Arm order cannot silently select an ambiguous result. Literal template tokens and captured trees are emitted with their origins. Expression captures keep their grouping so substitution does not change precedence. The generated expression passes through the ordinary parser, resolver, type checker and Memory Checker. Templates can construct records with named fields. Field labels belong to the record and keep their spelling, while the type path uses ordinary template name resolution.
 
-Macros share a module namespace with functions and use `pkg`, `pub` and `use`, including supported aliases and reexports. A local binding shadows an unqualified staged name. Captured syntax uses the caller's names. A template-written `pkg::` path starts at the macro's defining package root. A `std::` path starts at the standard library root. Unqualified paths, `self::` and `super::` use the definition's module context. Ordinary path visibility still applies. Definition-written bindings and declarations are refused pending full hygienic generation. A generated expression must establish its own memory proof.
+Macros share a module namespace with functions and use `pkg`, `pub` and `use`, including supported aliases and reexports. A local binding shadows an unqualified staged name. Captured syntax uses the caller's names. A template-written `pkg::` path starts at the macro's defining package root. A `std::` path starts at the standard library root. Unqualified paths, `self::` and `super::` use the definition's module context. Ordinary path visibility still applies. Definition-written inferred `let name = expr;` and `let mut name = expr;` bindings are supported within explicit brace groups. Their identifiers are fresh per expansion, lexical, and visible only after the initializer and semicolon. Captured caller syntax is not renamed; nested template scopes may shadow template locals. Typed or destructured template bindings, definition-written loops with binders, and other declaration forms remain unsupported. A generated expression must establish its own memory proof.
 
 Compiled patterns and results are cached in the checking session. A result key includes the selected definition, invocation token trees and definition module path. Expanded code still resolves all its dependencies against the current project. Matching is limited to 1,024 definition trees, 512 argument trees, 256 live match states, 24,000 work units, and 4,096 output trees or 64 KiB. A project allows up to 4,096 invocations, 32 nested expansions and 2 MiB of generated text. Repeating one definition with the same input in an active expansion reports a cycle. Combined expression nesting is also bounded. `hue expand` shows generated expressions, and `--json` includes source ranges and token origins. Errors in generated code include a trace to the invocation and definition.
+
+The hosted standard-library `print` and `println` pattern macros use the
+compiler's bounded `std::syntax::format_output` expression syntax builder.
+It resolves literal format placeholders during expansion and emits ordinary,
+verified typed output calls. It is not a general procedural expression
+evaluator; see [formatted stdout](STANDARD_LIBRARY.md#compile-time-formatted-stdout).
 
 ## Procedural syntax and quotation
 
@@ -100,15 +171,15 @@ macro fn Width(item: StructSyntax, name: IdentSyntax) -> DeclSyntax {
     quote { fn $(name)() -> usize { $(count) } }
 }
 
-#Width[packet_words]
-#Serialize[encode_packet]
+#[Width(packet_words)]
+#[Serialize(encode_packet)]
 struct Packet {
     entity: i32,
     health: i32,
 }
 ```
 
-The evaluator accepts immutable local bindings, Boolean branches, scalar comparisons, record queries, and a final declaration result. It has a 256-step limit per invocation. The record supports `field_count()`, `field_is_i32(index)`, and `field_name(index)` in declaration order. An index outside the record is a compilation error. An alias type that resolves to i32 counts as i32.
+The evaluator accepts immutable local bindings, Boolean branches, scalar comparisons, record queries, and a final declaration result. It has a 256-step limit per invocation. The record supports `name()` (a record identifier), `field_count()`, `field_is_i32(index)`, and `field_name(index)` in declaration order. An index outside the record is a compilation error. An alias type that resolves to i32 counts as i32.
 
 `quote` inserts integer and Boolean values, the supplied output identifier, a field identifier, or a field's wire name as one string literal through `$(expression)`. Quoted declarations are restricted to attributes defined in the record's module, so definition and invocation share a module scope. A generated function owns its local scope. Wire names are escaped as literal data. The result adds one function with the supplied name. The source record remains intact. Expansion records preserve the quote, attribute invocation, input record, and source field tokens.
 
@@ -118,7 +189,125 @@ Ordinary code can query `#std::syntax::field_count[Packet]` and `#std::syntax::f
 
 ## Attributes and derivation
 
-`#Name[]` parses a custom attribute with no explicit argument payload. The executable record form is `#Name[identifier]`. Multiple supported attributes add functions in source order. Each sees the same declared record shape.
+`#Name[identifier]` executes the named single-function form, while `#Name[]` can execute a parameterless local record generator returning `DeclListSyntax`. Each sees the same declared record shape; the original record is preserved and generated functions are inserted in declaration order. The list may add up to 32 ordinary function, struct, trait, inherent implementation or trait implementation declarations, including verified ABI exports, with the regular source/output budgets. It cannot introduce foreign declarations, imports, statements at module scope or recursively applied attributes.
+
+```hue
+use std::syntax::*;
+
+macro fn Bind(item: StructSyntax) -> DeclListSyntax {
+    let state = item.name();
+    let first = item.field_name(0);
+    quote {
+        pub fn script_value(state: $(state)) -> i32 { state.$(first) }
+        pub ffi export fn script_step(state: $(state)) -> $(state) {
+            start(state)
+        }
+    }
+}
+
+#[Bind]
+#[abi(C)]
+pub struct Counter { pub points: i32 }
+```
+
+The generated functions resolve and verify exactly as handwritten code, retain quote/input origins, and may call other functions in the same module. The complete [native example](../examples/attribute_functions/main.hue) supplies `start` and invokes both generated functions. Quote expansion still deliberately requires the macro and record to be in the same module; general cross-package quotation hygiene and function-targeted code generation remain future work. In addition to functions, a generator can create a behavior object, trait and both kinds of implementation in one additive expansion. See the [generated behavior example](../examples/generated_behavior/main.hue); the generated lifecycle implementation and inherent method work on independently initialized state instances and undergo ordinary coherence and proof checks.
+
+### Typed metadata attributes
+
+An external library can publish typed, parameterless declaration markers:
+
+```hue
+use std::syntax::*;
+pub macro fn State(item: StructSyntax) -> DeclListSyntax { quote {} }
+pub macro fn Lifecycle(item: FunctionSyntax) -> DeclListSyntax { quote {} }
+pub macro fn Method(item: FunctionSyntax) -> DeclListSyntax { quote {} }
+```
+
+The exact empty quotation (or `return quote {};`) deliberately produces no declarations, while the compiler retains the resolved annotation on its target. Users can import these macros and write `#[State]` on a concrete record or `#Lifecycle[]` / `#Method[]` on an ordinary function. No runtime work or code-generation trust is introduced. Wrong declaration kind, arguments, duplicate annotations and unsupported nonempty function quotation are diagnostics. Both `hue query` and `hue symbols --json` report each marker's qualified name and definition/invocation locations in the declaration's `markers` array, enabling external build generators to consume compiler-validated metadata. An empty quotation is a marker, not an arbitrary ignored macro body.
+
+### Generated record defaults
+
+### Typed field iteration
+
+The original `#for field in fields_of[T]` spelling stays accepted. The explicit
+`#fields_of[T]` spelling marks this as a typed compile-time intrinsic, not a
+runtime function or ordinary user-defined macro.
+
+Inside a concrete named-struct `#for field in #fields_of[T]` loop, the binder
+is compile-time metadata, not a runtime descriptor:
+
+```hue
+use std::io::printing::println;
+
+fn describe<T: Copy>(value: T) -> i32 {
+    #for field in #fields_of[T] {
+        #if field.is_copy() && !field.needs_drop() {
+            let status = #println["{}: {} = {}", field.index(), field.name(), field.get(value)];
+            if status != 0 { return status; }
+        }
+    }
+    0
+}
+```
+
+`name()` emits a static string literal; `index()` emits the zero-based
+declaration-order `usize`; `is_copy()` and `needs_drop()` emit Boolean type
+properties and can select staged branches. `get(value)` remains a typed
+field projection, with normal access, ownership and proof checks. The index
+is not a byte offset. This expansion creates no runtime reflection table,
+field iterator, or dynamic type dispatch. All fields must be accessible
+from the expansion scope; a private field is not silently enumerated or
+exposed. Tuple and enum iteration remain unsupported.
+
+Within a staged condition, `field.type_of() == i32` (or `!=`) compares
+the actual resolved field type with a named type, alias, generic type
+parameter, or another reflected field type. Only the selected branch
+is checked, so a single generic loop can implement different typed
+operations without casts or runtime type tests:
+
+```hue
+fn describe<T: Copy>(value: T) {
+    #for field in #fields_of[T] {
+        #if field.type_of() == bool {
+            #println["{} = boolean {}", field.name(), field.get(value)];
+        } #else {
+            #println["{} = {}", field.name(), field.get(value)];
+        }
+    }
+}
+```
+
+A type alias matches its resolved type. Nominal records with identical
+layout remain distinct. This is a compile-time type operand, not a runtime
+value, and is currently restricted to `#if` equality/inequality against
+named types (including generic parameters) or another field type. Ordinary
+runtime conditions or attempts to store the type operand are rejected.
+
+
+The generic standard-library `#[Defaults]` attribute (or a user macro calling `std::syntax::default_constructor(item)`) generates an ordinary verified `default_RecordName()` function in the record's own module. It can therefore initialize private fields without exposing them. Annotate a field using `#[default(expression)]`; integer, float, Boolean, unit and optional fields have a zero/false/none fallback, while other types initially require an explicit expression. The expression is checked with the same type, initialization, arithmetic and record invariants as authored constructor code. A field default without a constructor generator is rejected rather than ignored.
+
+```hue
+use std::syntax::Defaults;
+#[Defaults]
+struct Counter {
+    #[default(5)]
+    points: i32,
+    ready: bool,
+}
+
+fn example() -> i32 {
+    let counter = default_Counter();
+    counter.points
+}
+```
+
+An external API may instead publish `pub macro fn State(item: StructSyntax) -> DeclListSyntax { std::syntax::default_constructor(item) }`. The generated function and the resolved State marker are both visible to the compiler's tooling. Field-level `#default` and `#serialize` can coexist; `hue query` exposes each explicit default expression's source text as metadata. This does not change normal explicit record literals or impose a runtime initialization policy. See the [field defaults example](../examples/field_defaults/main.hue).
+
+### Verified scalar C representation
+
+`std::syntax::CReprRecord` (or the generic builder `std::syntax::c_repr_record(item)`) generates a distinct C-layout mirror `Native_RecordName`, typed conversion helpers, and an ordinary implementation of `std::ffi::CRepr`. The authored record keeps its original Hue layout and access modifiers. The generator supports concrete records of integer, floating-point and Boolean fields without record invariants. Booleans use an explicit `u8` mirror; decoding rejects other values rather than reinterpreting invalid representations. Other field types and invariant-bearing values require a verified custom decoder.
+
+The `std::syntax::concat_declarations(a, b)` builder composes two additive declaration lists before normal checking, for example defaults plus a C representation. Input declaration, expansions, traits, and layouts are independently verified. See [the executable mixed scalar example](../examples/record_crepr/main.hue) and its [C ABI oracle](../examples/record_crepr/oracle.c). This is a field-value conversion, not a claim of equal native layouts or unchecked transmutation.
 
 The proposed attribute protocol threads one primary declaration through attributes in source order from top to bottom. A result may preserve or replace the primary declaration and include an ordered sequence of additional declarations. Suppressing the primary declaration is an explicit result and cannot leave later attributes without a target. Extra declarations enter expansion in emitted order. Reserved directives and proof obligations on a surviving primary declaration stay attached and must still be checked. Shapes that cannot preserve them require a diagnostic. See the planned [script registration attribute](../examples/planned/script_registration.hue).
 
@@ -127,7 +316,7 @@ The proposed attribute protocol threads one primary declaration through attribut
 ```hue
 use std::serialize::Serialize;
 
-#derive[Serialize]
+#[derive(Serialize)]
 struct Player { hp: i32, gold: i32, }
 ```
 
@@ -136,11 +325,11 @@ struct Player { hp: i32, gold: i32, }
 #### Field settings
 
 ```hue
-#derive[std::serialize::Serialize]
+#[derive(std::serialize::Serialize)]
 struct Player {
-    #serialize[rename("health")]
+    #[serialize(rename("health"))]
     hp: i32,
-    #serialize[skip]
+    #[serialize(skip)]
     menu_open: bool,
     gold: i32,
 }
@@ -162,8 +351,44 @@ Stages have no ambient filesystem, environment, clock or network access. Declare
 
 ## Declared byte assets
 
-An entry file can declare `#asset[level = "data/level.txt"]`. The path is relative to the entry file's directory. Absolute paths, parent traversal, files resolving outside that directory, and nonregular files are rejected. A project can declare up to 64 assets and read at most 1 MiB in total. Dependencies cannot declare build assets or query the entry package's assets from their own bodies.
+An entry file can declare `#[asset(level = "data/level.txt")]`. The path is relative to the entry file's directory. Absolute paths, parent traversal, files resolving outside that directory, and nonregular files are rejected. A project can declare up to 64 assets and read at most 1 MiB in total. Dependencies cannot declare build assets or query the entry package's assets from their own bodies.
 
 `#std::syntax::asset_len[level]` and `#std::syntax::asset_byte[level, 0]` fold to integer literals. `asset_byte` takes a literal index and rejects reads past the declared input. These compiler queries expose a snapshot of bytes. Ordinary compile-time assertions can prove properties of the resulting values. No runtime input or validation code is emitted for the query. The asset manifest in JSON check output includes the path, byte count, SHA-256, and declaration location. Each check reads fresh bytes and semantic proof keys reflect the staged values observed by a function, so unobserved edits need not discard its proof.
 
 The [verified game example](../examples/verified_game/main.hue) verifies two digit fields for a spawn count and exit count. Directory traversal, arbitrary file I/O from Hue, and general structured asset loading are future capabilities. Runtime inputs must establish their own contracts.
+
+### Canonical generated record aliases
+
+A declaration macro can retain the user's record name while giving generated adapters a stable, module-local type name. `std::syntax::record_alias(record, "Alias")` emits a private alias for one ordinary concrete, nongeneric struct. `std::syntax::record_default_alias(record, "Alias")` emits a private `default_Alias()` forwarding to the ordinary `default_Original()` constructor from the standard default builder. Compose the two using `concat_declarations`; they do not replace or duplicate the original record. When the requested alias already matches the original name, the builders emit no extra declarations. The resulting aliases and constructor calls pass the same resolver, type checks, and verifier as handwritten code. A missing constructor, name collision or nonconcrete record is rejected. A macro from another package resolves the actual type in the invocation module; the original record's canonical marker and layout remain unchanged.
+
+```hue
+macro fn State(block: DeclListSyntax) -> DeclListSyntax {
+    let record = block.single_struct();
+    let typed = std::syntax::annotate_record(std::syntax::c_layout_record(record), pkg::lib::StateDefaults);
+    let alias = std::syntax::record_alias(record, "ScriptState");
+    let ctor = std::syntax::record_default_alias(record, "ScriptState");
+    std::syntax::concat_declarations(typed, std::syntax::concat_declarations(alias, ctor))
+}
+```
+
+Here `StateDefaults` is a normal public procedural attribute built with `std::syntax::default_constructor`, not a hard-coded engine feature. Generated adapter bodies can use `ScriptState` without requiring the actual script type to have that name. The concrete state still determines both proof and native layout.
+
+### One procedural macro name, two declaration roles
+
+A package can define one record-attribute and one declaration-block macro with the same name, provided both have identical visibility, exactly one nonvariadic input and return `DeclListSyntax`. The compiler resolves the actual `std::syntax::StructSyntax` versus `std::syntax::DeclListSyntax` types (including imported aliases). The invocation form selects the role; no runtime overload or dispatch is generated. A name has one exported public binding, and expansion records retain the exact selected definition span.
+
+```hue
+macro fn State(item: StructSyntax) -> DeclListSyntax {
+    std::syntax::default_constructor(item)
+}
+macro fn State(block: DeclListSyntax) -> DeclListSyntax {
+    std::syntax::annotate_record(std::syntax::c_layout_record(block.single_struct()), pkg::main::State)
+}
+#[State]
+struct Old { #[default(40)] hits:i32 }
+#State[{ struct New { #[default(2)] bonus:i32 } }]
+```
+
+The `annotate_record` builder explicitly selects the attribute role, including when called by the same-name block role. Reversing declaration order does not change behavior. Duplicate roles, third overloads, mismatched visibility, pattern/procedural combinations and fake syntax types are rejected. This is a narrowly defined source metaprogramming feature, not general value-based function overloading. Binary native libraries expose ABI interfaces, not procedural macro source.
+
+The method declaration builders also accept an optional literal receiver mode: `inherent_methods(block, "State", "mut")` inserts `&mut self`; `"shared"` inserts `&self`; `"value"` or omission retains the existing by-value receiver. For `trait_methods(block, trait, "State", "mut", ConcreteAPI)` the receiver mode precedes the concrete trait type arguments. The generated reference receivers are ordinary typed method receivers and must satisfy the selected trait and normal verifier rules. No state copy or allocation is implied. A private alias resolving to the actual nominal record can serve as the adapter receiver name.

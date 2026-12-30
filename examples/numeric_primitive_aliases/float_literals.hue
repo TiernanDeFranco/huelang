@@ -1,0 +1,26 @@
+fn main()->i32 {
+    let a:f16=1.00048828125;
+    let b:f16=1.000488281250000000000000000001;
+    let c:f16=0.000000029802322387695312500000001;
+    let d:bf16=1.00390625;
+    let e:bf16=1.003906250000000000000000000001;
+    let f:f8e5m2=1.125;
+    let g:f8e4m3fn=1.062500000000000000000000001;
+    let n:unorm8=0.5;
+    let o:unorm16=0.5;
+    let p:snorm8=-0.5;
+    let q:snorm16=-0.5;
+    let r:f128=1.0000000000000000000000000000000002;
+    let big:f128=1e4932;
+    let small:f128=-1e-6000;
+    let z:f16=-0.0;
+    let one:f128=1;
+    if a.to_bits()!=15360||b.to_bits()!=15361||c.to_bits()!=1{return 1;}
+    if d.to_bits()!=16256||e.to_bits()!=16257{return 2;}
+    if f.to_bits()!=60||g.to_bits()!=57{return 3;}
+    if n.raw()!=128||o.raw()!=32768||p.raw()!=-64||q.raw()!=-16384{return 4;}
+    if r.lo!=1||r.hi!=4611404543450677248||!big.is_finite(){return 5;}
+    if small.hi!=9223372036854775808||small.lo!=0||z.to_bits()!=32768{return 6;}
+    if one.hi!=4611404543450677248||one.lo!=0{return 7;}
+    0
+}

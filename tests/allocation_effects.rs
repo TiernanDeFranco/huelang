@@ -123,7 +123,7 @@ fn indirect_calls_preserve_effects_and_the_targets_memory_contract() {
     let source = r#"
         fn pure() -> i32 { 9 }
         @fn marked() -> i32 { 7 }
-        [#requires: { i < items.len() }]
+        #[requires(i < items.len())]
         fn at(items: &[i32], i: usize) -> i32 { items[i] }
         fn run() -> i32 {
             let callback: fn() -> i32 = pure;
@@ -214,7 +214,7 @@ fn heap_effects_of_staging_and_generated_code_are_checked_in_their_own_phase() {
         }
         fn staged() -> i32 { #maybe@(false) }
         macro owned { () => { @42 } }
-        @fn generated() { let local = #owned(); }
+        @fn generated() { let local = #owned[]; }
     "#;
     let check = fixture.check(source, HOSTED);
     assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);

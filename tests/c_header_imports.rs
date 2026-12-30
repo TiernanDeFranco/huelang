@@ -31,8 +31,8 @@ void register_pointer_callback(ImagePointerCallback callback);
 "#;
 
 const CONFIG: &str = r#"
-[#c_include: { "config" }]
-[#c_define: { "USE_WIDE=1" }]
+#[c_include("config")]
+#[c_define("USE_WIDE=1")]
 use C "vendor/image.h";
 "#;
 
@@ -285,7 +285,7 @@ fn a_changed_header_constant_invalidates_only_proofs_that_use_it() {
         r#"
         use C "bounds.h";
         fn observed() -> i32 {
-            #assert MAX_WIDTH == 7;
+            #[assert(MAX_WIDTH == 7)];
             MAX_WIDTH
         }
         fn unrelated(input: i32) -> i32 { input }

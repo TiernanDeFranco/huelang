@@ -1,0 +1,9 @@
+struct Payload {items:[u32;9]}
+fn rotate(src:&Payload)->Payload {Payload{items:[src.items[1],src.items[2],src.items[3],src.items[4],src.items[5],src.items[6],src.items[7],src.items[8],src.items[0]]}}
+fn exercise(seed:u32)->i32 req:[seed<=100] {
+ let mut x=Payload{items:[seed,seed+11,seed+22,seed+33,seed+44,seed+55,seed+66,seed+77,seed+88]};
+ x=rotate(&x);
+ if x.items[0]!=seed+11||x.items[7]!=seed+88||x.items[8]!=seed{return 1;}
+ 0
+}
+fn main()->i32{if exercise(11)!=0{return 1;} exercise(97)}

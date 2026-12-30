@@ -1,0 +1,34 @@
+use C "rotate_bench.c";
+#[abi(C)]
+struct Vec3 { x:f32,y:f32,z:f32 }
+#[abi(C)]
+struct Quat { x:f32,y:f32,z:f32,w:f32 }
+#[abi(C)]
+struct Parent { position:Vec3,scale:Vec3,rotation:Quat }
+#[abi(C)]
+struct Frame { parent:Parent, local:[Vec3;8192], world:[Vec3;8192] }
+// Position component of Perro Transform3D::compose, after its quaternion
+// normalization. One synthetic wide sibling batch under a common parent.
+fn propagate(parent:Parent,src:&[Vec3],dst:&mut [Vec3])
+ req:[dst.len()<=src.len(),Disjoint(src,src.len(),dst,dst.len())]
+{
+ let q=parent.rotation;
+ let b2=(q.x*q.x+q.y*q.y)+q.z*q.z;
+ let ww=q.w*q.w-b2;let tw=q.w*2.0;
+ for i in 0..dst.len(){
+  let v=src[i];
+  let x=parent.scale.x*v.x;let y=parent.scale.y*v.y;let z=parent.scale.z*v.z;
+  let d=((x*q.x+y*q.y)+z*q.z)*2.0;
+  let rx=(x*ww+q.x*d)+(q.y*z-q.z*y)*tw;
+  let ry=(y*ww+q.y*d)+(q.z*x-q.x*z)*tw;
+  let rz=(z*ww+q.z*d)+(q.x*y-q.y*x)*tw;
+  dst[i]=Vec3{x:parent.position.x+rx,y:parent.position.y+ry,z:parent.position.z+rz};
+ }
+}
+trusted ffi export fn hue_rotate(p:^mut Frame,count:usize) req:[Writable(p,1),Initialized(p,1),count<=8192]{
+ let f=p.as_mut();
+ let parent=(*f).parent;
+ propagate(parent,(*f).local[0..count],(*f).world[0..count]);
+}
+trusted ffi fn run_rotate_benchmark()->i32 effects:[];
+fn main()->i32{run_rotate_benchmark()}

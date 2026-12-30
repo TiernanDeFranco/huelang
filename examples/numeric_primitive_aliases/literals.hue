@@ -1,0 +1,15 @@
+fn main()->i32{
+    let max:u128=340282366920938463463374607431768211455;
+    let min:i128=-170141183460469231731687303715884105728;
+    let signed_max:i128=170141183460469231731687303715884105727;
+    let neg:i128=-1;
+    let zero:u128=0;
+    if max.hi!=18446744073709551615||max.lo!=18446744073709551615{return 1;}
+    if min.bits.hi!=9223372036854775808||min.bits.lo!=0{return 2;}
+    if signed_max.bits.hi!=9223372036854775807||signed_max.bits.lo!=18446744073709551615{return 3;}
+    if neg.bits.hi!=18446744073709551615||neg.bits.lo!=18446744073709551615{return 4;}
+    if !zero.is_zero(){return 5;}
+    let array:[u128;2]=[18446744073709551616,340282366920938463463374607431768211455];
+    if array[0].hi!=1||array[0].lo!=0||!array[1].equal(max){return 6;}
+    0
+}

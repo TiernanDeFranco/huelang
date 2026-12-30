@@ -1,0 +1,60 @@
+use std::collections::fixed_u64_map::{FixedU64Map,empty};
+struct Row {hits:i32,flags:u8}
+fn full_cycle()->bool {
+    let mut map:FixedU64Map<i32;64>=empty::<i32;64>(0);
+    let mut i:usize=0;
+    while i<64 {
+        if !map.insert(u64(i),7){return false;}
+        i+=1;
+    }
+    if map.len()!=64{return false;}
+    let refused=map.insert(99,8);if refused{return false;}
+    i=0;
+    while i<64 {
+        let removed=map.remove(u64(i));
+        if (removed??0)!=7{return false;}
+        i+=1;
+    }
+    if !map.is_empty(){return false;}
+    let reinserted=map.insert(99,8);
+    reinserted && (map.get(99)??0)==8
+}
+fn odd_cycle()->bool {
+    let mut map:FixedU64Map<i32;129>=empty::<i32;129>(0);
+    let mut i:usize=0;
+    while i<129 {
+        if !map.insert(u64(i),7){return false;}
+        i+=1;
+    }
+    if map.len()!=129{return false;}
+    let refused=map.insert(999,8);if refused{return false;}
+    i=0;
+    while i<129 {
+        let removed=map.remove(u64(i));
+        if (removed??0)!=7{return false;}
+        i+=1;
+    }
+    if !map.is_empty(){return false;}
+    let reinserted=map.insert(999,8);
+    reinserted && (map.get(999)??0)==8
+}
+fn main()->i32 {
+    let mut map:FixedU64Map<i32;3>=empty::<i32;3>(0);
+    let a=map.insert(10,31);let b=map.insert(0,11);let c=map.insert(18446744073709551615,99);
+    if !a || !b || !c{return 1;}
+    let full=map.insert(11,7);if map.len()!=3 || full{return 2;}
+    let updated=map.insert(0,22);if !updated || (map.get(0)??0)!=22{return 3;}
+    let gone=map.remove(0);if (gone??0)!=22 || map.contains(0) || map.len()!=2{return 4;}
+    let inserted=map.insert(11,77);if !inserted || (map.get(11)??0)!=77 || (map.get(10)??0)!=31 || (map.get(18446744073709551615)??0)!=99{return 5;}
+    if map.remove(0)!=None{return 6;}
+    map.clear();
+    if !map.is_empty() || map.contains(11){return 7;}
+    let mut large:FixedU64Map<i32;4096>=empty::<i32;4096>(0);
+    let inserted=large.insert(42,17);if !inserted || (large.get(42)??0)!=17{return 8;}
+    if !full_cycle() || !odd_cycle(){return 9;}
+    let mut rows:FixedU64Map<Row;4>=empty::<Row;4>(Row{hits:0,flags:0});
+    let stored=rows.insert(7,Row{hits:42,flags:3});if !stored{return 10;}
+    let row=rows.get(7);if row==None{return 11;}let row=row.inner();
+    if row.hits!=42 || row.flags!=3{return 12;}
+    0
+}

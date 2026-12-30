@@ -119,6 +119,7 @@ impl ExternalParser {
 pub fn clang_ast(clang: &Path, header: &Path, abi: CAbi) -> Result<Vec<u8>, String> {
     let target = match abi {
         CAbi::Sysv64 => "x86_64-unknown-linux-gnu",
+        CAbi::Aapcs64 => "aarch64-unknown-linux-gnu",
         CAbi::Win64 => "x86_64-pc-windows-msvc",
     };
     read_ast(
@@ -169,6 +170,7 @@ fn bundled_parser(
             WINDOWS_C_TARGET
         }
         (None, CAbi::Sysv64) => "x86_64-unknown-linux-gnu",
+        (None, CAbi::Aapcs64) => "aarch64-unknown-linux-gnu",
     };
     Ok((command, target))
 }
@@ -212,6 +214,7 @@ fn parser_command(
     let target = match (firmware, abi) {
         (Some(firmware), _) => firmware.clang_triple(),
         (None, CAbi::Sysv64) => "x86_64-unknown-linux-gnu",
+        (None, CAbi::Aapcs64) => "aarch64-unknown-linux-gnu",
         (None, CAbi::Win64) => "x86_64-w64-windows-gnu",
     };
     Ok((Command::new(clang), target))
@@ -572,7 +575,7 @@ fn collect(
     let path = header.display().to_string();
     let provenance = Provenance { path: &path, text };
     let mut generated = Generated {
-        source: format!("#c_abi[{}]\n\n", abi.name()),
+        source: format!("#[c_abi({})]\n\n", abi.name()),
         diagnostics: Vec::new(),
         declarations: Vec::new(),
     };
@@ -861,7 +864,7 @@ fn function_parts(signature: &str) -> Result<(&str, &str), String> {
 
 fn record(decl: &Value, types: &Types<'_>) -> Result<String, String> {
     let name = checked_type_name(decl["name"].as_str().unwrap_or(""))?;
-    let mut code = format!("#abi[C]\npub struct {name} {{\n");
+    let mut code = format!("#[abi(C)]\npub struct {name} {{\n");
     let mut fields = 0;
     for member in children(decl) {
         if member["kind"] != "FieldDecl" || member["isBitfield"] == true {
@@ -1177,7 +1180,7 @@ impl Types<'_> {
             "void" => result,
             "signed char" | "unsigned char" | "short" | "unsigned short" | "int"
             | "unsigned int" | "float" | "double" => true,
-            "long" | "unsigned long" => self.abi == CAbi::Sysv64,
+            "long" | "unsigned long" => self.abi != CAbi::Win64,
             "long long" | "unsigned long long" => self.abi == CAbi::Win64,
             _ => false,
         };

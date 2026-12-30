@@ -1,4 +1,4 @@
-#assert_fail["HUE-M002": {
+#[assert_fail("HUE-M002", {
     fn indices(dst: &mut [usize]) -> usize
         req: [Writable(dst, dst.len()), Uninitialized(dst, dst.len())]
         ens: [result == dst.len(), Initialized(dst, result)]
@@ -18,9 +18,9 @@
         // unwritten slot. Consume data[0..n], not data[n].
         data[n]
     }
-}]
+})]
 
-#assert_fail["HUE-M090": {
+#[assert_fail("HUE-M090", {
     fn skip_first(dst: &mut [usize])
         req: [Uninitialized(dst, dst.len())]
         ens: [Initialized(dst, dst.len())]
@@ -33,9 +33,9 @@
             i += 1;
         }
     }
-}]
+})]
 
-#assert_fail["HUE-M009": {
+#[assert_fail("HUE-M009", {
     fn initialize(p: ^mut i32)
         req: [Writable(p, 1), Uninitialized(p, 1)]
         ens: [Initialized(p, 1)]
@@ -51,4 +51,4 @@
         // Use an ordinary write through p.as_mut() instead.
         initialize(p);
     }
-}]
+})]

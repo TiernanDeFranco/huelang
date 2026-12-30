@@ -64,14 +64,14 @@ fn bounded_alias_reads_writes_and_local_effects_compose() {
             req: [(*player).gold >= 0]
             ens: [(*player).gold >= 0]
         {
-            [#assert: { (*player).gold >= 0 }]
+            #[assert((*player).gold >= 0)]
             10
         }
         fn main() -> i32 {
             let mut player = Player { hp: 3, gold: 72 };
             let mut values = [1, 2, 3];
             replace_first(&mut values);
-            [#assert: { player.gold == 72 }]
+            #[assert(player.gold == 72)]
             heal(&mut player)
         }
     "#,
@@ -107,7 +107,7 @@ fn unseen_calls_publish_unknown_effects() {
     let check = checked(
         r#"
         ffi {
-            [#trust: { scalar_noalloc }]
+            #[trust(scalar_noalloc)]
             fn foreign() -> i32;
         }
         fn relay() -> i32 { foreign() }
@@ -142,7 +142,7 @@ fn native_emission_erases_proof_clauses() {
             req: [x <= 10]
             ens: [result == x]
         {
-            [#assert: { x <= 10 }]
+            #[assert(x <= 10)]
             x
         }
         fn main() -> i32 { value(6) }
@@ -180,9 +180,9 @@ fn access_authority_does_not_come_from_effect_annotations() {
             let first = &mut hud;
             let second = &mut *first;
             first.score = 10;
-            #assert second.score == 10;
+            #[assert(second.score == 10)];
             second.shots_left = 2;
-            #assert first.score == 10 && first.shots_left == 2;
+            #[assert(first.score == 10 && first.shots_left == 2)];
         }
     "#,
     );

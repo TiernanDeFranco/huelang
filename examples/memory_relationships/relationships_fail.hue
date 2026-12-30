@@ -1,4 +1,4 @@
-#assert_fail["HUE-M001": {
+#[assert_fail("HUE-M001", {
     struct Arena { words: [i32; 4], used: usize }
     fn lookup(arena: &Arena, key: usize) -> i32 {
         // Missing link: used is an ordinary scalar and could exceed four.
@@ -6,9 +6,9 @@
         if key < (*arena).used { return (*arena).words[key]; }
         0
     }
-}]
+})]
 
-#assert_fail["HUE-M006": {
+#[assert_fail("HUE-M006", {
     fn stale_tag() -> i32 {
         let mut selected: Option<i32> = 3;
         let alias = &mut selected;
@@ -20,9 +20,9 @@
         }
         0
     }
-}]
+})]
 
-#assert_fail["HUE-M009": {
+#[assert_fail("HUE-M009", {
     static mut count: u32 = 0;
     fn bump()
         req: [count < 255]
@@ -35,11 +35,11 @@
         bump();
         // Stale static: the callee explicitly promises a changed value.
         // Compare with before + 1, as in the static_storage project.
-        #assert[count == before];
+        #[assert(count == before)];
     }
-}]
+})]
 
-#assert_fail["HUE-M001": {
+#[assert_fail("HUE-M001", {
     fn copy_prefix(src: &[i32], dst: &mut [i32])
         req: [Disjoint(src, src.len(), dst, dst.len())]
         req: [Uninitialized(dst, dst.len())]
@@ -53,9 +53,9 @@
             i += 1;
         }
     }
-}]
+})]
 
-#assert_fail["HUE-M007": {
+#[assert_fail("HUE-M007", {
     fn increment(src: &[i32], dst: &mut [i32])
         req: [dst.len() <= src.len(), Disjoint(src, src.len(), dst, dst.len())]
         req: [Uninitialized(dst, dst.len())]
@@ -69,4 +69,4 @@
             i += 1;
         }
     }
-}]
+})]

@@ -105,10 +105,10 @@ fn direct_and_forwarded_contracts_use_entry_indices_and_backing_offsets() {
         fn main() -> i32 {{
             let mut rows = [-9, 10, 20, 30, -8];
             guard(rows[1..4], 1, 0);
-            #assert[rows[1] == 10 && rows[3] == 30];
+            #[assert(rows[1] == 10 && rows[3] == 30)];
             guard(rows[1..4], 1, 1);
             first(rows[1..4]);
-            #assert[rows[0] == -9 && rows[3] == 30 && rows[4] == -8];
+            #[assert(rows[0] == -9 && rows[3] == 30 && rows[4] == -8)];
             0
         }}
         "#
@@ -159,7 +159,7 @@ fn two_indices_may_coincide_and_only_their_values_are_forgotten() {
             let mut rows = [1, 2, 3, 4];
             fill(rows[1..4], 0, 2, 5);
             fill(rows[1..4], 0, 0, 6);
-            #assert[rows[0] == 1 && rows[2] == 3];
+            #[assert(rows[0] == 1 && rows[2] == 3)];
             0
         }
     "#;
@@ -192,7 +192,7 @@ fn caller_facts_match_every_pair_of_stores_in_every_four_cell_window() {
                             fn main() -> i32 {{
                                 let mut rows = [0, 1, 2, 3];
                                 fill(rows[{start}..{end}], {a}, {b}, 99);
-                                #assert[rows[{cell}] == {cell}];
+                                #[assert(rows[{cell}] == {cell})];
                                 0
                             }}
                         "#
@@ -302,7 +302,7 @@ fn separately_bounded_writable_slices_need_disjoint_entry_ranges() {
         fn main() -> i32 {
             let mut x = [3, 4, 5, 6];
             pair(x[0..2], x[2..4], 1);
-            #assert[x[0] == 3 && x[2] == 5];
+            #[assert(x[0] == 3 && x[2] == 5)];
             0
         }
     "#;
@@ -321,7 +321,7 @@ fn separately_bounded_writable_slices_need_disjoint_entry_ranges() {
 
 #[test]
 fn trust_cannot_publish_an_independent_write_limit() {
-    let premise = r#"{ #trust[i == j, reason = "Matching hardware slot"]; items[j] = items[i]; }"#;
+    let premise = r#"{ #[trust(i == j, reason = "Matching hardware slot")]; items[j] = items[i]; }"#;
     let source = format!("{GUARD} {premise}");
     let checked = check(&source);
     assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
@@ -330,7 +330,7 @@ fn trust_cannot_publish_an_independent_write_limit() {
     reject(
         &format!(
             "{source} fn main() -> i32 {{
-        let mut x = [3, 4]; guard(&mut x, 0, 1); #assert[x[1] == 4]; 0
+        let mut x = [3, 4]; guard(&mut x, 0, 1); #[assert(x[1] == 4)]; 0
     }}"
         ),
         "HUE-M009",

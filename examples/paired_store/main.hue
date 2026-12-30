@@ -15,8 +15,8 @@ fn main() -> i32 {
     let moved = store.read(0);
     let entity = store.entities.data[0];
     let stayed = store.read(1);
-    #assert[before == 330 && removed == 110 && moved == 330];
-    #assert[entity == 33 && stayed == 220 && store.entities.len == 2];
+    #[assert(before == 330 && removed == 110 && moved == 330)];
+    #[assert(entity == 33 && stayed == 220 && store.entities.len == 2)];
     compare(before, removed, moved, entity, stayed, store.selected)
 }
 

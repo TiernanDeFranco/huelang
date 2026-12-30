@@ -16,6 +16,7 @@ fn example() -> PathBuf {
 
 fn options() -> Optimizations {
     Optimizations {
+        target_cpu: hue::native::TargetCpu::Baseline,
         instrument_trust: true,
         ..Default::default()
     }
@@ -23,7 +24,7 @@ fn options() -> Optimizations {
 
 const SCALAR: &str = r#"
 fn read(a: &[i32; 4], slot: usize) -> i32 {
-    #trust[slot < 4, reason = "Hardware reports a two-bit slot"];
+    #[trust(slot < 4, reason = "Hardware reports a two-bit slot")];
     (*a)[slot]
 }
 fn main() -> i32 {
@@ -45,6 +46,7 @@ fn scalar_trust_is_erased_by_default_and_checked_before_access_on_request() {
     assert!(check.runtime_entry_summary().unwrap().assumes_local_trust);
     for instrument in [false, true] {
         let opts = Optimizations {
+            target_cpu: hue::native::TargetCpu::Baseline,
             instrument_trust: instrument,
             ..Default::default()
         };
@@ -90,7 +92,7 @@ fn instrumented_scalar_premise_fails_before_use_on_both_backends() {
             let scalar = format!(
                 r#"
                 fn inspect(slot: usize, limit: usize) -> i32 {{
-                    #trust[slot < limit, reason = "two-bit slot"];
+                    #[trust(slot < limit, reason = "two-bit slot")];
                     0
                 }}
                 fn main() -> i32 {{ inspect({input}, 4) }}

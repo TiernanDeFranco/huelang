@@ -1,6 +1,6 @@
-//! Hosted release lowering for the reviewed byte specialization of copy_within.
+//! Hosted release lowering for the reviewed primitive scalar specialization of copy_within.
 use super::{
-    Function, FunctionBuilder, InstBuilder, Int, IntCC, Module, ObjectModule, Program, Type, types,
+    Function, FunctionBuilder, InstBuilder, IntCC, Module, ObjectModule, Program, Type, types,
 };
 use crate::resolve::TargetKind;
 use sha2::{Digest, Sha256};
@@ -8,17 +8,17 @@ use sha2::{Digest, Sha256};
 // Pin the reviewed implementation across compiler rebuilds too. A modified
 // library, even one preserving the signature and proof status, uses its own
 // body until its semantics have been reviewed and tested again.
-const CLONE_SHA256: &str = "275bc886a039e61553fe73307aa4262c8c3245357ee98fae0358526269bca928";
+const CLONE_SHA256: &str = "8b9f1d12fd2644ed8f91a3661863f4501a31a9acd12defb75e3c9d970a48a42c";
 
 fn reviewed(source: &str) -> bool {
     let digest = Sha256::digest(source.replace("\r\n", "\n").as_bytes());
     format!("{digest:x}") == CLONE_SHA256
 }
 
-pub(super) fn eligible(program: &Program<'_>, function: &Function) -> bool {
+pub(super) fn eligible(program: &Program<'_>, function: &Function) -> Option<u8> {
     let origin = program.origin(function.id);
     if origin == function.id {
-        return false;
+        return None;
     }
     let original = &program.check.functions[origin].signature;
     let project = &program.check.project;
@@ -34,22 +34,24 @@ pub(super) fn eligible(program: &Program<'_>, function: &Function) -> bool {
         || function.signature.ffi.is_some()
         || function.signature.ret != Type::Bool
     {
-        return false;
+        return None;
     }
     let [items, from, to, count] = function.signature.params.as_slice() else {
-        return false;
+        return None;
     };
-    let byte = Type::Int(Int {
-        signed: false,
-        bits: 8,
-    });
-    matches!(&items.ty, Type::Ptr { mutable: true, inner }
-        if matches!(inner.as_ref(), Type::Slice(element) if **element == byte))
-        && [from, to, count].iter().all(|p| p.ty == Type::USIZE)
-        && reviewed(&program.check.sources.files[project.modules[module].file].text)
+    if ![from, to, count].iter().all(|p| p.ty == Type::USIZE)
+        || !reviewed(&program.check.sources.files[project.modules[module].file].text)
+    { return None; }
+    let Type::Ptr { mutable: true, inner } = &items.ty else { return None; };
+    let Type::Slice(element) = inner.as_ref() else { return None; };
+    match element.as_ref() {
+        Type::Int(int) if matches!(int.bits, 8 | 16 | 32 | 64) => Some(int.bits / 8),
+        Type::CFloat(bits @ (32 | 64)) => Some(*bits / 8),
+        _ => None,
+    }
 }
 
-pub(super) fn lower(builder: &mut FunctionBuilder<'_>, module: &ObjectModule) {
+pub(super) fn lower(builder: &mut FunctionBuilder<'_>, module: &ObjectModule, width: u8) {
     let entry = builder.create_block();
     let lengths = builder.create_block();
     let valid = builder.create_block();
@@ -62,7 +64,13 @@ pub(super) fn lower(builder: &mut FunctionBuilder<'_>, module: &ObjectModule) {
     // The larger start determines the smaller suffix. Check even an empty
     // range before subtracting, and form no addresses on the failure path.
     let last = builder.ins().umax(from, to);
-    let outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, last, len);
+    let mut outside = builder.ins().icmp(IntCC::UnsignedGreaterThan, last, len);
+    if width > 1 {
+        // All valid slice extents fit native address arithmetic. Refuse a
+        // malformed foreign extent before scaling offsets or the byte count.
+        let oversized = builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, len, (u64::MAX / u64::from(width)) as i64);
+        outside = builder.ins().bor(outside, oversized);
+    }
     builder.ins().brif(outside, invalid, &[], lengths, &[]);
     builder.switch_to_block(lengths);
     let room = builder.ins().isub(len, last);
@@ -74,6 +82,10 @@ pub(super) fn lower(builder: &mut FunctionBuilder<'_>, module: &ObjectModule) {
     let done = builder.ins().bor(empty, same);
     builder.ins().brif(done, success, &[], copy, &[]);
     builder.switch_to_block(copy);
+    let (from, to, count) = if width == 1 { (from, to, count) } else {
+        let shift = i64::from(width.trailing_zeros());
+        (builder.ins().ishl_imm_u(from, shift), builder.ins().ishl_imm_u(to, shift), builder.ins().ishl_imm_u(count, shift))
+    };
     let src = builder.ins().iadd(base, from);
     let dst = builder.ins().iadd(base, to);
     builder.call_memmove(module.target_config(), dst, src, count);

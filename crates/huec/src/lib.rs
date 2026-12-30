@@ -1,5 +1,9 @@
 pub mod adt_layout;
 mod blob_cache;
+#[doc(hidden)]
+pub mod cache_codec;
+#[doc(hidden)]
+pub mod cache_limits;
 mod call_graph;
 pub mod compiler_events;
 pub mod diag;
@@ -16,6 +20,8 @@ pub mod reflection;
 pub mod resolve;
 pub mod sema;
 mod session;
+mod shader;
+pub use shader::{shader_artifact, dxil_artifact, dxil_module, ShaderBackend};
 mod summaries;
 pub mod syntax;
 pub mod target;

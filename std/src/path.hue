@@ -1,2 +1,214 @@
-// Placeholder declaration. Path layout and target encoding are planned.
+//! Pure lexical paths over caller-provided bytes. No allocation, OS calls,
+//! case folding, path resolution, or UTF-8 assumption.
+// The opaque Path type remains reserved for the eventual owned/native view.
 pub struct Path {}
+
+pub enum Style { Posix, Windows }
+pub enum RootKind { Relative, Posix, DriveAbsolute, DriveRelative, Rooted, Unc }
+
+/// Half-open byte offsets into the unchanged input. `root_end` and
+/// `parent_end` describe prefixes; name and stem start at `name_start`.
+/// On a missing filename all three filename offsets equal `root_end`.
+/// An extension is present only when `extension_start < name_end`.
+#[invariant(root_end<=parent_end && parent_end<=name_start && name_start<=stem_end && stem_end<=extension_start && extension_start<=name_end)]
+pub struct Parts {
+    pub root: RootKind,
+    pub root_end: usize,
+    pub parent_end: usize,
+    pub name_start: usize,
+    pub name_end: usize,
+    pub stem_end: usize,
+    pub extension_start: usize,
+}
+
+fn sep(ch:u8,windows:bool)->bool {ch==47 || (windows && ch==92)}
+fn letter(ch:u8)->bool {(ch>=65 && ch<=90) || (ch>=97 && ch<=122)}
+// The current lexical API explicitly bounds the maximum input to 4096 bytes.
+// Small modular scans keep verification independent of the full path length.
+fn matches(ch:u8,windows:bool,mode:u8)->bool {
+    if mode==0{return !sep(ch,windows);}
+    if mode==1{return sep(ch,windows);}
+    if mode==2{return ch==46;}
+    ch==0
+}
+struct Scan {position:usize,done:bool}
+fn forward_batch(bytes:&[u8],base:usize,windows:bool,mode:u8)->Scan
+    req:[bytes.len()<=4096,base<=bytes.len()]
+    ens:[result.position<=bytes.len()]
+{
+    let mut i:usize=0;
+    while i<32 inv:[i<=32] {
+        let pos=base+i;
+        if pos>=bytes.len(){return Scan{position:bytes.len(),done:true};}
+        if matches(bytes[pos],windows,mode){return Scan{position:pos,done:true};}
+        i+=1;
+    }
+    Scan{position:0,done:false}
+}
+fn forward(bytes:&[u8],start:usize,windows:bool,mode:u8)->usize
+    req:[bytes.len()<=4096,start<=bytes.len()]
+    ens:[result>=start,result<=bytes.len()]
+{
+    let mut batch:usize=0;
+    while batch<128 inv:[batch<=128] {
+        let pos=start+batch*32;
+        if pos>=bytes.len(){return bytes.len();}
+        let found=forward_batch(bytes,pos,windows,mode);
+        if found.done {
+            if found.position<start || found.position>bytes.len(){return bytes.len();}
+            return found.position;
+        }
+        batch+=1;
+    }
+    bytes.len()
+}
+fn reverse_batch(bytes:&[u8],base:usize,root:usize,windows:bool,mode:u8)->Scan
+    req:[bytes.len()<=4096,root<=base,base<=bytes.len()]
+    ens:[result.position<=bytes.len()]
+{
+    let mut i:usize=0;
+    while i<32 inv:[i<=32] {
+        if i>=base || i>=base-root{return Scan{position:root,done:true};}
+        let remaining=base-i;
+        if remaining==0{return Scan{position:root,done:true};}
+        let pos=remaining-1;
+        if pos>=bytes.len(){return Scan{position:root,done:true};}
+        if matches(bytes[pos],windows,mode){return Scan{position:pos+1,done:true};}
+        i+=1;
+    }
+    Scan{position:0,done:false}
+}
+fn reverse(bytes:&[u8],end:usize,root:usize,windows:bool,mode:u8)->usize
+    req:[bytes.len()<=4096,root<=end,end<=bytes.len()]
+    ens:[result>=root,result<=end]
+{
+    let mut batch:usize=0;
+    while batch<128 inv:[batch<=128] {
+        let offset=batch*32;
+        if offset>=end || offset>=end-root{return root;}
+        let base=end-offset;
+        if base<root || base>bytes.len(){return root;}
+        let found=reverse_batch(bytes,base,root,windows,mode);
+        if found.done {
+            if found.position<root || found.position>end{return root;}
+            return found.position;
+        }
+        batch+=1;
+    }
+    root
+}
+fn skip_sep(bytes:&[u8],start:usize,windows:bool)->usize
+    req:[bytes.len()<=4096,start<=bytes.len()]
+    ens:[result>=start,result<=bytes.len()]
+{forward(bytes,start,windows,0)}
+fn skip_name(bytes:&[u8],start:usize,windows:bool)->usize
+    req:[bytes.len()<=4096,start<=bytes.len()]
+    ens:[result>=start,result<=bytes.len()]
+{forward(bytes,start,windows,1)}
+fn trim_sep(bytes:&[u8],end:usize,root:usize,windows:bool)->usize
+    req:[bytes.len()<=4096,root<=end,end<=bytes.len()]
+    ens:[result>=root,result<=end]
+{reverse(bytes,end,root,windows,0)}
+fn trim_name(bytes:&[u8],end:usize,root:usize,windows:bool)->usize
+    req:[bytes.len()<=4096,root<=end,end<=bytes.len()]
+    ens:[result>=root,result<=end]
+{reverse(bytes,end,root,windows,1)}
+fn last_dot(bytes:&[u8],start:usize,end:usize)->usize
+    req:[bytes.len()<=4096,start<=end,end<=bytes.len()]
+    ens:[result>=start,result<=end]
+{
+    let position=reverse(bytes,end,start,false,2);
+    if position<=start || position>end{return end;}
+    position-1
+}
+struct Root {kind:RootKind,end:usize,valid:bool}
+fn invalid()->Root{Root{kind:RootKind::Relative,end:0,valid:false}}
+fn root(bytes:&[u8], windows:bool)->Root
+    req:[bytes.len()<=4096]
+{
+    if bytes.len()==0{return Root{kind:RootKind::Relative,end:0,valid:true};}
+    if !windows {
+        if bytes[0]==47{return Root{kind:RootKind::Posix,end:skip_sep(bytes,0,false),valid:true};}
+        return Root{kind:RootKind::Relative,end:0,valid:true};
+    }
+    if bytes.len()>=2 && letter(bytes[0]) && bytes[1]==58 {
+        if bytes.len()>=3 && sep(bytes[2],true) {
+            return Root{kind:RootKind::DriveAbsolute,end:skip_sep(bytes,2,true),valid:true};
+        }
+        return Root{kind:RootKind::DriveRelative,end:2,valid:true};
+    }
+    if !sep(bytes[0],true){return Root{kind:RootKind::Relative,end:0,valid:true};}
+    if bytes.len()<2 || !sep(bytes[1],true){return Root{kind:RootKind::Rooted,end:1,valid:true};}
+    // Device paths have distinct namespace rules; never classify as UNC.
+    if bytes.len()<3{return invalid();}
+    if bytes.len()>=4 && (bytes[2]==63 || bytes[2]==46) && sep(bytes[3],true){return invalid();}
+    let server=skip_name(bytes,2,true);
+    if server==2 || server>=bytes.len(){return invalid();}
+    let share_start=skip_sep(bytes,server,true);
+    let share=skip_name(bytes,share_start,true);
+    if share==share_start{return invalid();}
+    Root{kind:RootKind::Unc,end:skip_sep(bytes,share,true),valid:true}
+}
+
+/// Reject input longer than 4096 bytes, NUL, incomplete UNC roots, and Windows device namespaces.
+/// Trailing separators do not form a name; dot components are unchanged.
+/// A leading or trailing dot alone does not introduce an extension.
+pub fn split(bytes:&[u8],style:Style)->Option<Parts>{
+    if bytes.len()>4096{return None;}
+    if forward(bytes,0,false,3)!=bytes.len(){return None;}
+    let windows=match style{Style::Posix=>false,Style::Windows=>true};
+    let prefix=root(bytes,windows);
+    if !prefix.valid || prefix.end>bytes.len(){return None;}
+    let end=trim_sep(bytes,bytes.len(),prefix.end,windows);
+    if end<prefix.end || end>bytes.len(){return None;}
+    let start=trim_name(bytes,end,prefix.end,windows);
+    let parent=trim_sep(bytes,start,prefix.end,windows);
+    let dot=last_dot(bytes,start,end);
+    let mut stem=end;let mut extension=end;
+    if dot>start && dot<end {
+        if dot+1<end {stem=dot;extension=dot+1;}
+    }
+    Parts{root:prefix.kind,root_end:prefix.end,parent_end:parent,name_start:start,name_end:end,stem_end:stem,extension_start:extension}
+}
+
+/// Lexical join preserves dot components and does not grant filesystem access.
+pub enum JoinKind { Ok, Invalid, RootedChild, CapacityExceeded, TooLong }
+pub struct Joined { pub kind:JoinKind, pub bytes:usize, pub required:usize }
+fn join_refusal(kind:JoinKind)->Joined ens:[result.bytes==0,result.required==0]{Joined{kind:kind,bytes:0,required:0}}
+
+fn copy_into(source:&[u8],destination:&mut [u8])
+    req:[source.len()<=destination.len(),Disjoint(source,source.len(),destination,destination.len())]
+{
+    std::clone::copy_slice(source,destination[0..source.len()]);
+}
+
+/// Append a relative child using the selected style. Absolute, rooted and
+/// drive-qualified children are rejected instead of replacing the base.
+/// Both input views may alias one another, but not the output. Refusal
+/// preserves the caller's output. No NUL terminator is added.
+pub fn join_relative(base:&[u8],child:&[u8],out:&mut [u8],style:Style)->Joined
+    req:[Disjoint(base,base.len(),out,out.len()),Disjoint(child,child.len(),out,out.len())]
+    ens:[result.bytes<=out.len(),result.bytes<=result.required]
+{
+    let a=base.len();let b=child.len();
+    if a>4096 || b>4096{return join_refusal(JoinKind::TooLong);}
+    if forward(base,0,false,3)!=a || forward(child,0,false,3)!=b{return join_refusal(JoinKind::Invalid);}
+    let windows=match style{Style::Posix=>false,Style::Windows=>true};
+    let prefix=root(base,windows);let suffix=root(child,windows);
+    if !prefix.valid || !suffix.valid{return join_refusal(JoinKind::Invalid);}
+    if suffix.kind!=RootKind::Relative{return join_refusal(JoinKind::RootedChild);}
+    let mut extra:usize=0;
+    if a>0 && b>0 {
+        if !sep(base[a-1],windows) && !(prefix.kind==RootKind::DriveRelative && a==2) {extra=1;}
+    }
+    let middle=a+extra;
+    let total=middle+b;
+    if total>4096{return join_refusal(JoinKind::TooLong);}
+    if a>out.len() || middle>out.len() || total>out.len(){return Joined{kind:JoinKind::CapacityExceeded,bytes:0,required:total};}
+    let tail=out[middle..out.len()];
+    if tail.len()<b{return Joined{kind:JoinKind::CapacityExceeded,bytes:0,required:total};}
+    copy_into(base,out);
+    if extra==1 {if windows{out[a]=92;}else{out[a]=47;}}
+    copy_into(child,tail);
+    Joined{kind:JoinKind::Ok,bytes:total,required:total}
+}

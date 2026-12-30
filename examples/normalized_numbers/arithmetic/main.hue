@@ -1,0 +1,31 @@
+use C "oracle.c";
+use std::num::{UNorm8,UNorm16,SNorm8,SNorm16};
+ffi export fn mul_u8(a:u8,b:u8)->u8{let x=UNorm8::from_raw(a);let y=UNorm8::from_raw(b);let z=x*y;z.raw()}
+ffi export fn mul_u16(a:u16,b:u16)->u16{let x=UNorm16::from_raw(a);let y=UNorm16::from_raw(b);let z=x*y;z.raw()}
+ffi export fn mul_s8(a:i8,b:i8)->i8{let x=SNorm8::from_raw(a);let y=SNorm8::from_raw(b);let z=x*y;z.raw()}
+ffi export fn mul_s16(a:i16,b:i16)->i16{let x=SNorm16::from_raw(a);let y=SNorm16::from_raw(b);let z=x*y;z.raw()}
+ffi export fn add_u8(a:u8,b:u8)->i32{let x=UNorm8::from_raw(a);let y=UNorm8::from_raw(b);let v=x.checked_add(y);if v==None{return 999999;}let z=v.inner();i32(z.raw())}
+ffi export fn sub_u8(a:u8,b:u8)->i32{let x=UNorm8::from_raw(a);let y=UNorm8::from_raw(b);let v=x.checked_sub(y);if v==None{return 999999;}let z=v.inner();i32(z.raw())}
+ffi export fn add_s8(a:i8,b:i8)->i32{let x=SNorm8::from_raw(a);let y=SNorm8::from_raw(b);let v=x.checked_add(y);if v==None{return 999999;}let z=v.inner();i32(z.raw())}
+ffi export fn sub_s8(a:i8,b:i8)->i32{let x=SNorm8::from_raw(a);let y=SNorm8::from_raw(b);let v=x.checked_sub(y);if v==None{return 999999;}let z=v.inner();i32(z.raw())}
+ffi export fn sat_add_u8(a:u8,b:u8)->u8{let x=UNorm8::from_raw(a);let y=UNorm8::from_raw(b);let z=x.saturating_add(y);z.raw()}
+ffi export fn sat_sub_u8(a:u8,b:u8)->u8{let x=UNorm8::from_raw(a);let y=UNorm8::from_raw(b);let z=x.saturating_sub(y);z.raw()}
+ffi export fn sat_add_s8(a:i8,b:i8)->i8{let x=SNorm8::from_raw(a);let y=SNorm8::from_raw(b);let z=x.saturating_add(y);z.raw()}
+ffi export fn sat_sub_s8(a:i8,b:i8)->i8{let x=SNorm8::from_raw(a);let y=SNorm8::from_raw(b);let z=x.saturating_sub(y);z.raw()}
+ffi export fn div_u8(a:u8,b:u8)->i32{let x=UNorm8::from_raw(a);let y=UNorm8::from_raw(b);let v=x.checked_div(y);if v==None{return 999999;}let z=v.inner();i32(z.raw())}
+ffi export fn div_s8(a:i8,b:i8)->i32{let x=SNorm8::from_raw(a);let y=SNorm8::from_raw(b);let v=x.checked_div(y);if v==None{return 999999;}let z=v.inner();i32(z.raw())}
+ffi export fn div_u16(a:u16,b:u16)->i32{let x=UNorm16::from_raw(a);let y=UNorm16::from_raw(b);let v=x.checked_div(y);if v==None{return 999999;}let z=v.inner();i32(z.raw())}
+ffi export fn div_s16(a:i16,b:i16)->i32{let x=SNorm16::from_raw(a);let y=SNorm16::from_raw(b);let v=x.checked_div(y);if v==None{return 999999;}let z=v.inner();i32(z.raw())}
+ffi export fn compare_s8(a:i8,b:i8)->i32{let x=SNorm8::from_raw(a);let y=SNorm8::from_raw(b);if x==y{return 0;}if x<y{return -1;}1}
+trusted ffi fn oracle()->i32 effects:[];
+fn main()->i32{
+    let a:unorm8=0.25;let b:unorm8=0.5;let c=a+b;if c.raw()!=192{return 10;}
+    let e=b-a;if e.raw()!=64{return 11;}
+    let x:snorm8=-0.5;let y:snorm8=0.25;let z=x+y;if z.raw()!=-32{return 12;}
+    let w=y-x;if w.raw()!=96{return 13;}
+    let p=-x;if p.raw()!=64{return 14;}
+    let m=SNorm8::from_raw(-128);let zero=m-m;if zero.raw()!=0{return 16;}let a=m+y;if a.raw()!=-95{return 17;}
+    let num:unorm8=0.25;let denom:unorm8=0.5;let v=num/denom;if v.raw()!=128{return 18;}
+    let q=y/x;if q.raw()!=-64{return 19;}let q2=m/m;if q2.raw()!=127{return 20;}
+    oracle()
+}

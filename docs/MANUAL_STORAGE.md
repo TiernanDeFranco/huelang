@@ -35,7 +35,7 @@ fn label() -> Option<u8> {
 `std::alloc::scratch` provides a byte arena over initialized storage supplied by the caller. Unlike the inline 64-byte `StackArena`, the caller chooses the capacity, up to the 32-bit coordinate limit. Unlike the low-level `FixedBuffer` cursor, this API commits successful reservations itself and tracks reset generations.
 
 ```hue
-#target[freestanding]
+#[target(freestanding)]
 use std::alloc::scratch;
 
 fn first_byte() -> Option<u8> {
@@ -65,3 +65,58 @@ Reservations and leases are copyable coordinates relative to the explicit storag
 Ordinary local and caller-supplied versions check without a hosted allocator. Neither backend emits heap allocation or runtime proof code for the example. Generation comparisons are deliberate runtime state checks. [Run the example](../examples/manual_storage/README.md)
 
 The current static initializer model is scalar-only. Pass an arena by reference across modules while its backing remains live. Persistent static arena records require native aggregate static initialization and effect support.
+
+### Verified shared-slice forwarding
+
+A function may return a read-only `&[T]` parameter unchanged or a proven subrange
+when every successful return names the same initialized caller-backed slice and window.
+Its offset and length can be constants or copies of immutable scalar entry arguments. The compiler carries the original backing,
+offset, length, and lifetime through the call, including nested forwarding; no new allocation
+or runtime lifetime/bounds check is needed. Writes to the original backing remain observable
+through the view, so this is not a snapshot. Nested windows compose with the caller-supplied view offset, not with the beginning of
+its allocation. A length copied from a caller argument captures its evaluated value;
+reassigning that local afterwards does not change the returned descriptor.
+
+```hue
+fn view(data: &[i32], n:usize) -> &[i32]
+    req:[n <= data.len()] ens:[result.len() == n] { data[0..n] }
+
+fn main() -> i32 {
+    let mut data: [i32; 4] = [10, 20, 30, 40];
+    let mut n: usize = 2;
+    let selected = view(data[1..3], n);
+    n = 1;
+    #[assert(selected.len() == 2)];
+    data[1] = 99;
+    if selected[0] == 99 { 0 } else { 1 }
+}
+```
+
+Scope: a read-only slice argument with initialized Copy elements only; endpoints must
+reduce to supported constants or immutable scalar arguments. Derived arithmetic window
+expressions, mutable slice returns, record projections, two possible backing arguments
+or windows, and references into callee-local storage still fail verification. The compiler retains
+a caller-relative result summary and excludes these proof reports from persistent reuse
+until that summary is serialized; dependency identity includes the summary for live sessions.
+
+### Generic inline arena
+
+`std::alloc::InlineArena<N>` wraps the caller-backed scratch cursor in N initialized bytes of 16-byte-aligned inline storage, with no heap fallback. On the current compiler, positive capacities up to 4096 bytes are supported. Reserve 1, 2, 4, 8 or 16-byte alignment; failed requests leave the previous cursor and bytes unchanged. The compiler verifies that the backing starts at offset zero and the record alignment is 16.
+
+```hue
+use std::alloc::InlineArena;
+use std::alloc::scratch;
+
+fn example()->Option<u8> {
+    let mut arena = InlineArena<1024>::new();
+    let region = arena.reserve(20,16);
+    if region==None {return None;}
+    let region=region.inner();
+    if !arena.write(region,0,42){return None;}
+    arena.read(region,0)
+}
+```
+
+`grow(region, size)` can extend only the exact last reservation; the old shorter copy continues to name its original prefix until reset. `reset()` increments the cursor generation and rejects previous regions; it does not scrub old bytes. `scratch::offset(region)` and `scratch::len(region)` give coordinates. Regions are relative coordinates, not globally unique arena identities. Keep each region with its originating arena. Callers must provide appropriately aligned backing when using `scratch::reserve_aligned` directly.
+
+

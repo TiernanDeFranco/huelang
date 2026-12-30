@@ -91,7 +91,9 @@ fn collect_old<'a>(expr: &'a Expr, requests: &mut Vec<&'a Expr>) {
             add(start);
             add(end);
         }
-        E::MemoryPredicate(_, args) | E::Slots(_, args) => args.iter().for_each(add),
+        E::MemoryPredicate(_, args) | E::Simd(_, args) | E::Slots(_, args) => {
+            args.iter().for_each(add)
+        }
         E::InlineC(block) => block.arguments.iter().for_each(add),
         E::Quantified {
             start,

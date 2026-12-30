@@ -1,0 +1,11 @@
+fn main()->i32 {
+    let mut bytes:[u8]=data_stack(2147483648);
+    bytes.push(42);
+    let first=bytes[0..1];
+    for i in 0..65 { bytes.push(u8(i)); }
+    if first[0]!=42 || bytes[65]!=64 || bytes.capacity()!=2147483648 {return 1;}
+    let mut words:[u64]=data_stack(268435456);
+    words.push(142);
+    if words[0]!=142 || bytes[0]!=42 {return 2;}
+    0
+}

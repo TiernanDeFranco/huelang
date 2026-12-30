@@ -3,7 +3,7 @@
 //! duplicate-prone value, and compares all eight physical slots with a model.
 use std::collections::buffer::swap_remove;
 
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 struct Dense<T> {
     data: [T; 8],
     len: usize,

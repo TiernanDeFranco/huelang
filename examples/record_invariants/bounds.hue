@@ -1,7 +1,7 @@
 pub contract Fits(len: usize, capacity: usize) { len <= capacity }
 
-#invariant[Fits(len, capacity)]
-#invariant[capacity <= 4]
+#[invariant(Fits(len, capacity))]
+#[invariant(capacity <= 4)]
 pub struct Bounds {
     pub len: usize,
     pub capacity: usize,

@@ -1,0 +1,14 @@
+use C "scale.c";
+#[abi(C)]
+struct Frame { samples:[u32;8192] }
+// Apply a run-time gain coefficient to a byte-range signal, kept in wide scratch storage.
+fn process(samples:&mut[u32],gain:u8) {
+ for i in 0..samples.len() {
+  samples[i]=(samples[i]%256)*(u32(gain)*53+7)+(u32(gain)*53+7);
+ }
+}
+trusted ffi export fn hue_scale(p:^mut Frame,count:usize,gain:u8) req:[Writable(p,1),Initialized(p,1),count<=8192] {
+ let f=p.as_mut(); process((*f).samples[0..count],gain);
+}
+trusted ffi fn run_scale()->i32 effects:[];
+fn main()->i32 {run_scale()}

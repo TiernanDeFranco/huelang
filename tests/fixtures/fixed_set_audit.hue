@@ -1,0 +1,28 @@
+use std::collections::{FixedSet,MapKey};
+struct Key { id:u64 }
+impl MapKey for Key {
+ fn hash(&self)->u64{18446744073709551615}
+ fn equal(&self,other:&Key)->bool{self.id==other.id}
+}
+fn key(id:u64)->Key{Key{id}}
+fn small()->i32{
+ let mut set=FixedSet::<u64;3>::new(0);
+ if set.capacity()!=3||!set.is_empty(){return 1;}
+ if !set.insert(7)||!set.insert(2)||!set.insert(3){return 2;}
+ if set.insert(4)||!set.insert(7)||set.len()!=3{return 3;}
+ if !set.remove(2)||set.remove(2)||!set.contains(3)||set.contains(2){return 4;}
+ if !set.insert(4)||set.len()!=3{return 5;}
+ let keys=set.keys();if keys.len()!=3||keys[1]!=3||keys[2]!=4{return 6;}
+ set.clear();if !set.is_empty()||set.contains(7)||!set.insert(8){return 7;}
+ 0
+}
+fn big()->i32{
+ let mut set=FixedSet::<Key;65>::new(key(0));
+ for i in 0..65 {if !set.insert(key(u64(i))){return 8;}}
+ if set.len()!=65||set.insert(key(65))||!set.contains(key(64)){return 9;}
+ if !set.remove(key(8))||set.contains(key(8))||!set.contains(key(64)){return 10;}
+ if !set.insert(key(65))||!set.contains(key(65))||!set.insert(key(64))||set.len()!=65{return 11;}
+ let keys=set.keys();if keys.len()!=65||keys[8].id!=64||keys[64].id!=65{return 12;}
+ 0
+}
+fn main()->i32{let result=small();if result!=0{return result;}big()}

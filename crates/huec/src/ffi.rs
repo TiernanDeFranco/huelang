@@ -6,14 +6,20 @@ pub mod bindgen;
 impl CAbi {
     pub(crate) const fn long_bytes(self) -> u8 {
         match self {
-            Self::Sysv64 => 8,
+            Self::Sysv64 | Self::Aapcs64 => 8,
             Self::Win64 => 4,
         }
+    }
+
+    /// The external C ABI selects an explicit instruction set, not the build host.
+    pub fn architecture(self) -> &'static str {
+        match self { Self::Aapcs64 => "aarch64", _ => "x86_64" }
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Sysv64 => "sysv64",
+            Self::Aapcs64 => "aapcs64",
             Self::Win64 => "win64",
         }
     }
@@ -24,6 +30,7 @@ impl CAbi {
 pub enum CAbi {
     Sysv64,
     Win64,
+    Aapcs64,
 }
 
 impl Default for CAbi {
@@ -95,7 +102,7 @@ impl FfiLibrary {
             normalize(".dll", false, LinkKind::Dynamic)
         } else if lower.ends_with(".lib") && abi == CAbi::Win64 {
             normalize(".lib", false, LinkKind::Static)
-        } else if lower.ends_with(".so") && abi == CAbi::Sysv64 {
+        } else if lower.ends_with(".so") && abi != CAbi::Win64 {
             normalize(".so", true, LinkKind::Dynamic)
         } else if lower.ends_with(".a") {
             normalize(".a", true, LinkKind::Static)
@@ -273,9 +280,46 @@ pub(crate) fn c_thread_entry(ty: &Type) -> bool {
         if params.iter().all(c_scalar) && (**ret == Type::Unit || c_scalar(ret)))
 }
 
+/// A synchronous foreign lender must supply a valid initialized reference
+/// to a closed C-layout value, disjoint from the caller's environment.
+/// The environment is the very same tracked mutable reference passed to C.
+/// Scalar-only payloads and results prevent a borrowed pointer from escaping.
+pub(crate) fn c_lent_object(ty: &Type) -> bool {
+    fn closed(ty: &Type) -> bool {
+        match ty {
+            Type::Record(record) => record.c_layout.is_some() && record.invariants.is_empty()
+                && record.prefix.is_none() && record.enum_payloads.is_none()
+                && record.enum_variant.is_none() && !record.unit_enum && !record.fields.is_empty()
+                && record.fields.iter().all(|field| closed(&field.ty)),
+            Type::Inline(element, count) => *count != 0 && closed(element),
+            _ => c_scalar(ty),
+        }
+    }
+    // A whole-object Disjoint(..., 1, ..., 1) must cover each referent.
+    (matches!(ty, Type::Record(_)) || c_scalar(ty)) && closed(ty)
+}
+
+pub(crate) fn c_scoped_loan(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::RawPtr { mutable: true, inner } if c_lent_object(inner) || ty.is_private_record_loan() => Some(inner),
+        _ => None,
+    }
+}
+
+pub(crate) fn c_lent_callback(ty: &Type) -> Option<&Type> {
+    let Type::Function { params, ret, allocation } = ty else { return None; };
+    if *allocation != crate::syntax::AllocationEffect::Free || !(**ret == Type::Unit || c_scalar(ret)) {
+        return None;
+    }
+    let [Type::Ptr { inner: object, .. }, environment @ Type::Ptr { mutable: true, inner: env }] = params.as_slice() else {
+        return None;
+    };
+    (c_lent_object(object) && c_lent_object(env)).then_some(environment)
+}
+
 /// Both callback protocols use a thin native function pointer.
 pub(crate) fn c_callback_type(ty: &Type) -> bool {
-    c_scalar_callback(ty) || c_partition_callback(ty).is_some()
+    c_scalar_callback(ty) || c_partition_callback(ty).is_some() || c_lent_callback(ty).is_some()
 }
 
 pub(crate) fn type_layout(ty: &Type) -> Option<(u64, u64)> {

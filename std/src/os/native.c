@@ -13,6 +13,10 @@
 
 #define HUE_NANOS_PER_SECOND UINT64_C(1000000000)
 
+double hue_os_nanos_as_f64(uint64_t nanos) {
+    return (double)nanos;
+}
+
 static uint8_t combine_nanos(uint64_t seconds, uint64_t nanos, uint64_t *out) {
     if (nanos >= HUE_NANOS_PER_SECOND ||
         seconds > (UINT64_MAX - nanos) / HUE_NANOS_PER_SECOND) return 0;

@@ -1,0 +1,10 @@
+use std::crypto::wipe;
+fn main()->i32{
+    let guard:u8=165;
+    let mut b:[u8;34]=[guard;34];
+    wipe(b[1..33]);
+    if b[0]!=guard||b[33]!=guard{return 1;}
+    for i in 1..33 {if b[i]!=0{return 2;}}
+    wipe(b[0..0]);
+    if b[0]==guard{0}else{3}
+}

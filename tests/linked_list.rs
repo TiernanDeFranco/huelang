@@ -107,7 +107,7 @@ fn asserting_the_transferred_relationship_adds_no_runtime_code() {
     let with = check(&mut session, SOURCE);
     let without = check(
         &mut session,
-        &SOURCE.replace("    #assert[SameSuccessor(relinked, victim)];\n", ""),
+        &SOURCE.replace("    #[assert(SameSuccessor(relinked, victim))];\n", ""),
     );
     assert!(with.diagnostics.is_empty() && without.diagnostics.is_empty());
     assert_eq!(

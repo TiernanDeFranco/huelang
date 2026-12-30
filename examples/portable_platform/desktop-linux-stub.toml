@@ -1,0 +1,18 @@
+# HOST-ONLY stub: never selects a real game console SDK.
+format = 1
+name = "desktop-linux-stub"
+arch = "x86_64"
+abi = "sysv64"
+data_layout = "lp64-le"
+os = "linux"
+environment = "hosted"
+backend = "c"
+capabilities = []
+features = ["keyboard_mouse", "gamepad"]
+entry = "hue"
+[modules]
+protocol = "protocol.hue"
+platform = "desktop.hue"
+[toolchain]
+cc = "gcc"
+linker = "gcc"

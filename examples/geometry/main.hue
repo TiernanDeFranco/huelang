@@ -1,0 +1,22 @@
+use std::math::{Vec3,mul_vec3};
+use std::math::geometry::{cross,scale3,lerp3,length_squared3,identity3,Quat,quat_identity,quat_axis_half_angle};
+fn main()->i32 {
+    let x=Vec3{x:1.0,y:0.0,z:0.0};let y=Vec3{x:0.0,y:1.0,z:0.0};
+    let z=cross(x,y);if z.x!=0.0 || z.y!=0.0 || z.z!=1.0{return 1;}
+    let v=Vec3{x:2.0,y:3.0,z:4.0};let same=mul_vec3(identity3(),v);
+    if same.x!=2.0 || same.y!=3.0 || same.z!=4.0{return 2;}
+    let doubled=scale3(v,2.0);if length_squared3(doubled)!=116.0{return 3;}
+    let middle=lerp3(x,y,0.5);if middle.x!=0.5 || middle.y!=0.5 || middle.z!=0.0{return 4;}
+    let identity=quat_identity();let unchanged=identity.transform(v);
+    if unchanged.x!=2.0 || unchanged.y!=3.0 || unchanged.z!=4.0{return 5;}
+    let half_turn=quat_axis_half_angle(z,1.0,0.0);
+    let turned=half_turn.transform(v);if turned.x!=-2.0 || turned.y!=-3.0 || turned.z!=4.0{return 6;}
+    let twice=half_turn.mul(half_turn).transform(v);if twice.x!=2.0 || twice.y!=3.0 || twice.z!=4.0{return 7;}
+    let q=Quat{x:1.0,y:2.0,z:3.0,w:4.0};
+    let product=q.mul(q.conjugate());if product.x!=0.0 || product.y!=0.0 || product.z!=0.0 || product.w!=30.0{return 8;}
+    if q.norm_squared()!=30.0{return 9;}
+    let quarter=quat_axis_half_angle(z,0.70710678118,0.70710678118);
+    let rotated=quarter.rotate_unit(x);
+    if rotated.x < -0.00001 || rotated.x > 0.00001 || rotated.y<0.99999 || rotated.y>1.00001 || rotated.z!=0.0{return 10;}
+    0
+}

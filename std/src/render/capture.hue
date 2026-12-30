@@ -1,0 +1,15 @@
+//! Save an idle offscreen target as a top-down 24-bit BMP.
+//! Call after the frame has ended. The call allocates a temporary readback
+//! buffer and performs no work in the active render pass.
+
+use C "native/hue_capture.c";
+use std::ffi::CStr;
+use std::render::{Device, shutdown};
+use std::render::target::Target;
+
+pub trusted ffi @fn save_bmp(
+    device: Device, target: Target, width: u32, height: u32, path: &CStr
+) -> i32
+    symbol: "hue_render_capture_save_bmp"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(path)];
+

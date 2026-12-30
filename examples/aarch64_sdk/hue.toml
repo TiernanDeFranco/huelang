@@ -1,0 +1,6 @@
+name = "arm64_sdk_fixture"
+entry = "main.hue"
+[targets]
+arm64-stub = "arm64.toml"
+[build.c_contracts]
+sdk_scalar = "effects: []"

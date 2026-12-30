@@ -14,7 +14,7 @@ fn update_hud(hud: &mut Hud, score: u32) {
 fn example() {
     let mut hud = Hud { score: 0, shots_left: 3 };
     update_hud(&mut hud, 10);
-    #assert[hud.shots_left == 3];
+    #[assert(hud.shots_left == 3)];
 }
 ```
 
@@ -22,7 +22,7 @@ The verifier records the store to `hud.score` and maps it through `update_hud`. 
 
 The checker preserves exact record-field and element effects when it can prove the projection. Through a slice argument it maps exact indices and bounded offsets back to the backing allocation. At a modular call boundary an unresolved index can widen to the containing slice or array. Callers reuse completed summaries across modules and packages. An unknown effect widens the affected storage. A missing summary cannot justify retaining facts about storage that an opaque call may change.
 
-`hue verify --json` reports `read_footprint`, `write_footprint`, `static_effects` and resource effects. Footprint paths identify a zero-based parameter slot and field or element projections. An empty projection denotes the whole pointee. `unknown: true` denotes effects the checker could not bound. Trusted foreign declarations report their audited metadata as `foreign_effects`.
+`hue verify --json` reports `read_footprint`, `write_footprint`, `static_effects` and resource effects. Footprint paths identify a zero-based parameter slot and field or element projections. An empty projection denotes the whole pointee. `unknown: true` denotes effects the checker could not bound. Trusted foreign declarations report their audited metadata as `foreign_effects`. Ordinary native-handle wrappers may use an explicit, compiler-checked `effects` ceiling and report it as `checked_effects`, including named closing protocols in the audit. The allocation entry is derived from `@fn`, never required twice in a declaration; explicit legacy `Alloc` on `@fn` is accepted. This does not change normal inferred footprints or introduce Rust-style borrowing for ordinary references. See the [canonical signature conventions](CONTRACTS.md#canonical-signature-conventions).
 
 For a dynamic slice index, [`WritesOnly`](CONTRACTS.md#slice-write-limits)
 can refine a broad inferred effect. For example, `WritesOnly(items, i)`

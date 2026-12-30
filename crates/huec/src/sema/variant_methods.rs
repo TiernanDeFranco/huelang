@@ -16,6 +16,7 @@ pub(super) fn inherent_target(
     project: &Project,
     signatures: &[Signature],
     module: usize,
+    caller: usize,
     receiver: &Type,
     method: &str,
 ) -> Result<Option<InherentCandidate>, String> {
@@ -28,7 +29,9 @@ pub(super) fn inherent_target(
         return Ok(None);
     };
     let mut visible = None;
+    let mut bounded = Vec::new();
     let mut denied = None;
+    project.request_capacity_method(module,&record.name,&record.type_args,method,false);
     for id in project.inherent_methods(&record.name, method) {
         let signature = &signatures[id];
         let Some(parameter) = signature.params.first() else {
@@ -64,6 +67,10 @@ pub(super) fn inherent_target(
             denied = Some(reason);
             continue;
         }
+        if project.functions[id].bound_instance.is_some() {
+            bounded.push(InherentCandidate{id,adaptation});
+            continue;
+        }
         if visible.is_some() {
             return Err(format!(
                 "ambiguous inherent method '{method}' on {receiver}"
@@ -71,10 +78,20 @@ pub(super) fn inherent_target(
         }
         visible = Some(InherentCandidate { id, adaptation });
     }
+    if !bounded.is_empty() {
+        if visible.is_some(){return Err(format!("ambiguous inherent method '{method}' on {receiver}"));}
+        let forwarded=project.functions[caller].bound_instance.as_ref().map(|instance|instance.implementation);
+        let selected=project.choose_bound_instance(module,bounded.iter().map(|c|c.id),forwarded)
+            .map_err(|_|format!("ambiguous trait implementation for inherent method '{method}' on {receiver}"))?;
+        if let Some(id)=selected{return Ok(bounded.into_iter().find(|c|c.id==id));}
+    }
     if visible.is_none()
         && let Some(reason) = denied
     {
         return Err(format!("method '{method}' {reason}"));
+    }
+    if visible.is_none() && project.has_bound_inherent(&record.name,&record.type_args,method) {
+        return Err(format!("no visible matching trait implementation for inherent method '{method}' on {receiver}"));
     }
     Ok(visible)
 }
@@ -94,6 +111,7 @@ impl Lower<'_> {
             self.project,
             self.signatures,
             self.proof_scope_module(),
+            self.id,
             &parent,
             name,
         ) {

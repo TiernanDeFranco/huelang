@@ -1,6 +1,6 @@
 // Borrowed views pass only address and length. Trim inputs to the ranges
 // the operation needs when their full backing windows would overlap.
-#simd[4]
+#[simd(4)]
 fn add(a: &[f32], b: &[f32], out: &mut [f32])
     req: [out.len() <= a.len(), out.len() <= b.len()]
     req: [Disjoint(a, a.len(), out, out.len()), Disjoint(b, b.len(), out, out.len())]
@@ -12,7 +12,7 @@ fn add(a: &[f32], b: &[f32], out: &mut [f32])
     }
 }
 
-[#align: { 16 }]
+#[align(16)]
 struct Storage {
     values: [f32; 13],
 }
@@ -38,8 +38,8 @@ fn exercise(n: usize) -> bool
 }
 
 fn main() -> i32 {
-    #assert align_of::<Storage>() == 16;
-    #assert offset_of::<Storage>(values) == 0;
+    #[assert(align_of::<Storage>() == 16)];
+    #[assert(offset_of::<Storage>(values) == 0)];
     if !exercise(0) || !exercise(3) || !exercise(4) || !exercise(5) || !exercise(9) { return 1; }
     // Both readers are identical. The output is adjacent in the same array.
     let mut shared: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0];

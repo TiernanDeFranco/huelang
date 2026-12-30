@@ -1,0 +1,16 @@
+#ifndef HUE_BAKED_FONT_FORMAT_H
+#define HUE_BAKED_FONT_FORMAT_H
+
+#include <stdint.h>
+
+#define HUE_BAKED_FONT_MAGIC_0 ((uint8_t)'H')
+#define HUE_BAKED_FONT_MAGIC_1 ((uint8_t)'U')
+#define HUE_BAKED_FONT_MAGIC_2 ((uint8_t)'F')
+#define HUE_BAKED_FONT_MAGIC_3 ((uint8_t)'1')
+#define HUE_BAKED_FONT_VERSION 1u
+#define HUE_BAKED_FONT_HEADER_BYTES 52u
+#define HUE_BAKED_FONT_GLYPH_BYTES 40u
+#define HUE_BAKED_FONT_MAX_GLYPHS 512u
+#define HUE_BAKED_FONT_MAX_ATLAS 4096u
+
+#endif

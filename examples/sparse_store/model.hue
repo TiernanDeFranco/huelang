@@ -1,13 +1,13 @@
 // Dense keys and components share one initialized prefix.
 use std::collections::sparse::Key;
 
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 pub struct Column<T> {
     pkg data: [T; 4],
     pkg len: usize,
 }
 
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 pub struct SparseColumn {
     pkg data: [usize; 8],
     pkg len: usize,
@@ -15,15 +15,15 @@ pub struct SparseColumn {
 
 // The minimum admissible generation per sparse slot. One extra bit
 // distinguishes never issued (0) from exhausted (2^32).
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 pub struct Generations {
     pkg data: [u64; 8],
     pkg len: usize,
 }
 
-#invariant[generations.len == sparse.len]
-#invariant[entities.len == components.len]
-#invariant[sparse.len <= 8]
+#[invariant(generations.len == sparse.len)]
+#[invariant(entities.len == components.len)]
+#[invariant(sparse.len <= 8)]
 pub struct Store<T> {
     pkg entities: Column<Key>,
     pkg components: Column<T>,

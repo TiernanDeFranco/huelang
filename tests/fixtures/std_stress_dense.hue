@@ -2,7 +2,7 @@
 //! Include a padded record so both generic calling conventions run.
 use std::collections::buffer::swap_remove;
 
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 struct Dense<T> {
     data: [T; 8],
     len: usize,
@@ -85,6 +85,6 @@ fn main() -> i32 {
     if first.tag != 2 || first.payload != 8001 { return 2; }
     let second = rows.remove(0);
     if second.tag != 3 || second.payload != 8002 { return 3; }
-    #assert[rows.len == 0];
+    #[assert(rows.len == 0)];
     0
 }

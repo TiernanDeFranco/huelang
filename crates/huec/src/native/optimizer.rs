@@ -13,12 +13,20 @@ use crate::{
 
 use super::plan;
 
+mod loop_hoist;
+mod one_wrap;
 mod promotion;
+mod range_narrow;
+
+pub(super) use range_narrow::apply_verified_arithmetic;
 
 pub(super) fn optimize(
     function: &mut Function,
     proofs: &[ProvenBranch],
     storage_elision: bool,
+    ordinary_frame_reuse:bool,
+    check: &crate::Check,
+    independently_verified: bool,
 ) -> usize {
     let promoted = if storage_elision {
         promotion::promote(function)
@@ -70,6 +78,14 @@ pub(super) fn optimize(
         .zip(&promotable)
         .map(|(&count, &promotable)| count == 1 && promotable)
         .collect();
+    // Preserve independent proof facts even when their runtime condition is
+    // deleted below. Typed expression identities retain their original local
+    // IDs until compaction; no source-text reconstruction is involved.
+    let proof_edges: Vec<_> = proofs.iter().filter(|p|independently_verified && p.condition_is_pure).filter_map(|p| {
+        let Terminator::Branch{condition,..}=&function.blocks.get(p.block)?.end else{return None};
+        Some((p.block,condition.clone(),p.taken))
+    }).collect();
+    let entries = cfg_constant_entries(function, &promotable, &proof_edges);
     let mut environment = vec![None; function.locals.len()];
     let mut copy_users = HashMap::new();
 
@@ -83,7 +99,11 @@ pub(super) fn optimize(
                     | I::ApplyContract { .. }
             )
         });
-        environment.fill(None);
+        if let Some(entry) = entries.as_ref().and_then(|entries| entries[id].as_ref()) {
+            environment.copy_from_slice(entry);
+        } else {
+            environment.fill(None);
+        }
         copy_users.clear();
         for instr in &mut block.instructions {
             match &mut instr.kind {
@@ -158,15 +178,253 @@ pub(super) fn optimize(
             block.end = Terminator::Unreachable;
         }
     }
+    one_wrap::reduce(function, &stable, &promotable, independently_verified, &proof_edges);
+    range_narrow::narrow(function, &promotable, check, independently_verified, &proof_edges);
     let mut elidable = promotable;
     for id in literal_aggregates {
         elidable[id] = true;
     }
     eliminate_dead_locals(function, &elidable);
+    let mut hoistable = stable.clone();
+    // By-value plain integer record parameters are initialized, immutable
+    // throughout the loop, and cannot be reached through an escaped address.
+    // Only independent verification authorizes type-invariant field bounds.
+    if independently_verified {
+        for (id, local) in function.locals.iter().enumerate().take(function.signature.params.len()) {
+            if definitions[id] == 1 && !observable[id]
+                && let Type::Record(record) = &local.ty
+                && record.enum_payloads.is_none() && record.enum_variant.is_none()
+                && !record.unit_enum && record.prefix.is_none() && !record.scheduled_task
+                && record.fields.iter().all(|f| matches!(f.ty, Type::Int(_)))
+            {
+                hoistable[id] = true;
+            }
+        }
+    }
+    loop_hoist::hoist(function, &hoistable);
+    // Copy-local Ends are erased by compaction. Color after all proof-driven
+    // passes, but before dropping these lexical lifetime boundaries.
+    if ordinary_frame_reuse && let Some(colored)=super::frame_reuse::ordinary(function){*function=colored;}
     compact_locals(function);
     erase_signature(&mut function.signature);
     function.iteration_bound = None;
     promoted
+}
+
+// Conservative whole-CFG scalar constant facts. Every entry starts unknown;
+// joins retain only equal facts on all reached incoming edges. Bounded work
+// rejects optimization rather than using an incomplete fixed point.
+fn eval_constant(e: &Expr, env: &[Option<Value>]) -> Option<Value> {
+    if let Some(v) = value(e) {
+        return Some(v);
+    }
+    match &e.kind {
+        E::Local(id) => env[*id],
+        E::Not(v) => match eval_constant(v, env)? {
+            Value::Bool(x) => Some(Value::Bool(!x)),
+            _ => None,
+        },
+        E::Neg(v) => match eval_constant(v, env)? {
+            Value::Int(x) => safe_integer(x.checked_neg()?, &e.ty),
+            _ => None,
+        },
+        E::IntCast(v) => match eval_constant(v, env)? {
+            Value::Int(x) => safe_integer(x, &e.ty),
+            Value::Char(ch) => safe_integer(ch as u32 as i128, &e.ty),
+            _ => None,
+        },
+        E::Binary(op, a, b) => {
+            let left = eval_constant(a, env)?;
+            match (op, left) {
+                (BinOp::And, Value::Bool(false)) => return Some(Value::Bool(false)),
+                (BinOp::Or, Value::Bool(true)) => return Some(Value::Bool(true)),
+                _ => {}
+            }
+            let right = eval_constant(b, env)?;
+            let av = Expr {
+                kind: expression(left, a),
+                ty: a.ty.clone(),
+                span: a.span,
+            };
+            let bv = Expr {
+                kind: expression(right, b),
+                ty: b.ty.clone(),
+                span: b.span,
+            };
+            binary(*op, &av, &bv, &e.ty)
+        }
+        E::Static(storage) if !storage.mutable => match storage.initial {
+            ScalarStatic::Int(n) if i32::try_from(n).is_ok() => Some(Value::Int(n)),
+            ScalarStatic::Bool(v) => Some(Value::Bool(v)),
+            ScalarStatic::Char(v) => Some(Value::Char(v)),
+            _ => None,
+        },
+        E::Len(v) if matches!(v.kind, E::Local(_)) => {
+            let t = match &v.ty {
+                Type::Ptr { inner, .. } => inner.as_ref(),
+                t => t,
+            };
+            match t {
+                Type::Inline(_, n) => Some(Value::Int(*n as i128)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+fn transfer_constants(instr: &Instr, env: &mut [Option<Value>], eligible: &[bool]) {
+    match &instr.kind {
+        I::Live(id, initializer) => {
+            env[*id] = if eligible[*id] {
+                initializer.as_ref().and_then(|e| eval_constant(e, env))
+            } else {
+                None
+            };
+        }
+        I::Store { place, value, op } if matches!(place.kind, E::Local(_)) => {
+            let E::Local(id) = place.kind else {
+                unreachable!()
+            };
+            let known = if eligible[id] {
+                if *op == AssignOp::Set {
+                    eval_constant(value, env)
+                } else if let (Some(op), Some(old), Some(new)) = (
+                    assignment_operation(*op),
+                    env[id],
+                    eval_constant(value, env),
+                ) {
+                    let a = Expr {
+                        kind: expression(old, place),
+                        ty: place.ty.clone(),
+                        span: place.span,
+                    };
+                    let b = Expr {
+                        kind: expression(new, value),
+                        ty: value.ty.clone(),
+                        span: value.span,
+                    };
+                    binary(op, &a, &b, &place.ty)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            env[id] = known;
+        }
+        I::End(id) => env[*id] = None,
+        _ => {}
+    }
+}
+fn refine_branch(
+    condition: &Expr,
+    taken: bool,
+    env: &mut [Option<Value>],
+    eligible: &[bool],
+) -> bool {
+    let (id, fact) = match &condition.kind {
+        E::Local(id) if condition.ty == Type::Bool => (*id, Value::Bool(taken)),
+        E::Not(inner) => return refine_branch(inner, !taken, env, eligible),
+        E::Binary(op, a, b) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+            let equal = (*op == BinOp::Eq) == taken;
+            let (id, known) = match (&a.kind, &b.kind) {
+                (E::Local(id), _) => (*id, eval_constant(b, env)),
+                (_, E::Local(id)) => (*id, eval_constant(a, env)),
+                _ => return true,
+            };
+            match (equal, known) {
+                (true, Some(v)) => (id, v),
+                (false, Some(Value::Bool(v))) => (id, Value::Bool(!v)),
+                _ => return true,
+            }
+        }
+        _ => return true,
+    };
+    if !eligible[id] {
+        return true;
+    }
+    if env[id].is_some_and(|old| old != fact) {
+        return false;
+    }
+    env[id] = Some(fact);
+    true
+}
+fn cfg_constant_entries(
+    function: &Function,
+    eligible: &[bool],
+    proof_edges: &[(usize,Expr,bool)],
+) -> Option<Vec<Option<Vec<Option<Value>>>>> {
+    use std::collections::VecDeque;
+    let blocks = function.blocks.len();
+    let locals = eligible.len();
+    if blocks < 3
+        || blocks > 128
+        || blocks.checked_mul(locals)? > 32768
+        || !function
+            .blocks
+            .iter()
+            .any(|b| matches!(b.end, Terminator::Branch { .. }))
+    {
+        return None;
+    }
+    let mut entries = vec![None; blocks];
+    entries[0] = Some(vec![None; locals]);
+    let mut queued = vec![false; blocks];
+    queued[0] = true;
+    let mut work = VecDeque::from([0]);
+    let mut visits = 0usize;
+    while let Some(id) = work.pop_front() {
+        visits += 1;
+        if visits > blocks.saturating_mul(16) {
+            return None;
+        }
+        queued[id] = false;
+        let mut state = entries[id].as_ref()?.clone();
+        let b = &function.blocks[id];
+        for instr in &b.instructions {
+            transfer_constants(instr, &mut state, eligible);
+        }
+        let mut propagate = |target: usize, state: Vec<Option<Value>>| {
+            let changed = if let Some(prior) = entries[target].as_mut() {
+                let mut changed = false;
+                for (before, after) in prior.iter_mut().zip(state) {
+                    if before.is_some() && *before != after {
+                        *before = None;
+                        changed = true;
+                    }
+                }
+                changed
+            } else {
+                entries[target] = Some(state);
+                true
+            };
+            if changed && !queued[target] {
+                queued[target] = true;
+                work.push_back(target);
+            }
+        };
+        match &b.end {
+            Terminator::Goto(to) => propagate(*to, state),
+            Terminator::Branch { condition, yes, no } => {
+                if let Ok(at)=proof_edges.binary_search_by_key(&id,|p|p.0) {
+                    let (_,original,taken)=&proof_edges[at];
+                    if refine_branch(original,*taken,&mut state,eligible){propagate(if *taken{*yes}else{*no},state);}
+                } else if let Some(Value::Bool(taken)) = eval_constant(condition, &state) {
+                    propagate(if taken { *yes } else { *no }, state)
+                } else {
+                    let mut other = state.clone();
+                    if refine_branch(condition, true, &mut other, eligible) {
+                        propagate(*yes, other);
+                    }
+                    if refine_branch(condition, false, &mut state, eligible) {
+                        propagate(*no, state);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(entries)
 }
 
 fn branch_evaluation(condition: &Expr, taken: bool) -> Expr {
@@ -300,7 +558,7 @@ fn visit(expr: &mut Expr, action: &mut impl FnMut(&mut Expr)) {
     .unwrap();
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Value {
     Int(i128),
     Bool(bool),
@@ -396,6 +654,7 @@ fn fold(expr: &mut Expr, environment: &[Option<Value>]) {
         E::Neg(inner) => integer_unary(expr, inner),
         E::IntCast(inner) => match value(inner) {
             Some(Value::Int(number)) => safe_integer(number, &expr.ty),
+            Some(Value::Char(ch)) => safe_integer(ch as u32 as i128, &expr.ty),
             _ => None,
         },
         E::Binary(op, left, right) => binary(*op, left, right, &expr.ty),
@@ -576,7 +835,7 @@ fn compact_locals(function: &mut Function) {
         for instruction in &block.instructions {
             match instruction.kind {
                 I::Live(id, Some(_)) => used[id] = true,
-                I::End(id) if function.locals[id].ty.needs_drop() => used[id] = true,
+                I::End(id) if function.locals[id].ty.needs_drop() || matches!(function.locals[id].ty, Type::DataArray(..)) => used[id] = true,
                 _ => {}
             }
         }
@@ -592,7 +851,7 @@ fn compact_locals(function: &mut Function) {
     .unwrap();
     for block in &mut function.blocks {
         block.instructions.retain(|instr| match instr.kind {
-            I::End(id) => function.locals[id].ty.needs_drop(),
+            I::End(id) => function.locals[id].ty.needs_drop() || matches!(function.locals[id].ty, Type::DataArray(..)),
             I::Live(id, None) => used[id],
             _ => true,
         });

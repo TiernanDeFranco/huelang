@@ -19,7 +19,7 @@ impl<T> Store<T> {
         if (*self).sparse.data[key.slot] < (*self).entities.len { return false; };
         let generation = u64(key.generation);
         if generation < (*self).generations.data[key.slot] { return false; }
-        #assert[generation + 1 > (*self).generations.data[key.slot]];
+        #[assert(generation + 1 > (*self).generations.data[key.slot])];
         let next = (*self).entities.len;
         (*self).entities.data[(*self).entities.len] = key;
         (*self).entities.len += 1;
@@ -38,8 +38,8 @@ impl<T> Store<T> {
         );
         if row == None { return None; };
         let index = row.inner();
-        #assert[(*self).entities.data[index] == key];
-        #assert[(*self).sparse.data[key.slot] == index];
+        #[assert((*self).entities.data[index] == key)];
+        #[assert((*self).sparse.data[key.slot] == index)];
         (*self).components.data[index]
     }
 
@@ -58,8 +58,8 @@ impl<T> Store<T> {
         );
         if row == None { return None; };
         let index = row.inner();
-        #assert[(*self).entities.data[index] == key];
-        #assert[(*self).sparse.data[key.slot] == index];
+        #[assert((*self).entities.data[index] == key)];
+        #[assert((*self).sparse.data[key.slot] == index)];
         let last = (*self).entities.len - 1;
         if index < last {
             let moved = (*self).entities.data[last];
@@ -102,9 +102,9 @@ impl<T> Store<T> {
         (*self).sparse.data[removed_key.slot] = 4;
         if index < last {
             (*self).sparse.data[moved.slot] = index;
-            #assert[(*self).entities.data[index] == moved];
-            #assert[(*self).sparse.data[moved.slot] == index];
-            #assert[(*self).sparse.data[removed_key.slot] == 4];
+            #[assert((*self).entities.data[index] == moved)];
+            #[assert((*self).sparse.data[moved.slot] == index)];
+            #[assert((*self).sparse.data[removed_key.slot] == 4)];
         };
         (*self).entities.len = last;
         (*self).components.len = last;

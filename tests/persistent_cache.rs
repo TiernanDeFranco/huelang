@@ -11,10 +11,21 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("hue-persistent-{}-{id}", std::process::id()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        // A previous interrupted test process can leave its fixture behind.
+        // Never reuse or delete it when the OS assigns the same PID again.
+        let stamp = std::time::SystemTime::UNIX_EPOCH
+            .elapsed().unwrap_or_default().as_nanos();
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "hue-persistent-{}-{stamp}-{id}", std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("cannot create persistent cache fixture: {error}"),
+            }
+        }
     }
 
     fn write(&self, name: &str, source: &str) {
@@ -79,7 +90,7 @@ fn unchecked_sites_never_enter_independent_proof_cache_or_grant_replay_facts() {
     let project = Fixture::new();
     let source = r#"fn read(i: usize) -> i32 {
         let a: [i32; 2] = [0,1];
-        #unchecked[bounds, reason = "probe"] let x = a[i];
+        #[unchecked(bounds, reason = "probe")] let x = a[i];
         x
     }
     fn main() -> i32 { read(0) }
@@ -95,7 +106,7 @@ fn unchecked_sites_never_enter_independent_proof_cache_or_grant_replay_facts() {
     }
     project.write(
         "main.hue",
-        &source.replace("let x = a[i];", "let x = a[i]; #assert[i < 2];"),
+        &source.replace("let x = a[i];", "let x = a[i]; #[assert(i < 2)];"),
     );
     let bad = project.verify(&["--audit"]);
     assert_eq!(bad["ok"], false);
@@ -106,10 +117,10 @@ fn unchecked_sites_never_enter_independent_proof_cache_or_grant_replay_facts() {
 fn trusted_scalar_and_its_callers_do_not_round_trip_as_independent_proofs() {
     let project = Fixture::new();
     let source = r#"fn slot(i: usize) -> usize ens: [result < 4] {
-        #trust[i < 4, reason = "device field"];
+        #[trust(i < 4, reason = "device field")];
         i
     }
-    fn main() { let i = slot(2); #assert[i < 4]; }
+    fn main() { let i = slot(2); #[assert(i < 4)]; }
     fn unrelated() -> usize { 9 }"#;
     project.write("main.hue", source);
     let cold = project.verify(&["--audit"]);
@@ -140,7 +151,7 @@ fn changing_only_the_predicate_body_invalidates_record_obligations() {
         fn unrelated() -> i32 { 9 }",
     );
     let model = "contract Fits(a: usize, b: usize) { a <= b }
-        #invariant[Fits(used, total)]
+        #[invariant(Fits(used, total))]
         pub struct Meter { pub used: usize, pub total: usize }";
     project.write("helper.hue", model);
     let cold = project.verify(&[]);
@@ -160,7 +171,7 @@ fn changing_only_the_predicate_body_invalidates_record_obligations() {
 #[test]
 fn data_stack_capacity_proofs_round_trip_and_invalidate_on_capacity_change() {
     let project = Fixture::new();
-    let source = "fn main() { let mut a: [i32] = data_stack(2); a.push(1); a.push(2); #assert a.len() == a.capacity(); }\n\
+    let source = "fn main() { let mut a: [i32] = data_stack(2); a.push(1); a.push(2); #[assert(a.len() == a.capacity())]; }\n\
                   fn unrelated() -> i32 { 9 }";
     project.write("main.hue", source);
     let cold = project.verify(&[]);
@@ -309,7 +320,7 @@ fn option_presence_and_checked_scalar_update_requirements_round_trip() {
          fn main() {\n\
              let mut position = 10;\n\
              translate(&mut position, 5);\n\
-             [#assert: { position == 15 }]\n\
+             #[assert(position == 15)]\n\
          }",
     );
     let cold = project.verify(&[]);
@@ -337,7 +348,7 @@ fn proof_file_survives_processes_and_rechecks_only_affected_interfaces() {
     );
     project.write(
         "helper.hue",
-        "[#ensures: { result >= 0 }] pub fn value() -> i32 { 1 }",
+        "#[ensures(result >= 0)] pub fn value() -> i32 { 1 }",
     );
 
     let cold = project.verify(&[]);
@@ -355,7 +366,7 @@ fn proof_file_survives_processes_and_rechecks_only_affected_interfaces() {
 
     project.write(
         "helper.hue",
-        "[#ensures: { result >= 0 }] pub fn value() -> i32 { 12 }",
+        "#[ensures(result >= 0)] pub fn value() -> i32 { 12 }",
     );
     let edit = project.verify(&[]);
     assert_eq!(
@@ -368,7 +379,7 @@ fn proof_file_survives_processes_and_rechecks_only_affected_interfaces() {
 
     project.write(
         "helper.hue",
-        "[#ensures: { result >= 2 }] pub fn value() -> i32 { 12 }",
+        "#[ensures(result >= 2)] pub fn value() -> i32 { 12 }",
     );
     let edit = project.verify(&[]);
     assert_eq!(
@@ -381,7 +392,7 @@ fn proof_file_survives_processes_and_rechecks_only_affected_interfaces() {
 
     project.write(
         "helper.hue",
-        "[#ensures: { result >= 2 }] pub fn value() -> i32 { 0 }",
+        "#[ensures(result >= 2)] pub fn value() -> i32 { 0 }",
     );
     let broken = project.verify(&[]);
     assert_eq!(broken["ok"], false);
@@ -411,9 +422,11 @@ fn disk_proofs_match_configuration_and_reject_corrupt_data() {
 
     let path = project.0.join("proofs.json");
     let original = fs::read(&path).unwrap();
-    let mut version: Value = serde_json::from_slice(&original).unwrap();
-    version["build"] = "old".into();
-    fs::write(&path, serde_json::to_vec(&version).unwrap()).unwrap();
+    let version: Value = serde_json::from_slice(&original).unwrap();
+    let build=version["build"].as_str().unwrap();
+    // Change only the header; v4 checks the integrity of the exact entries payload.
+    let changed=String::from_utf8(original).unwrap().replacen(&format!("\"build\":\"{build}\""),"\"build\":\"old\"",1);
+    fs::write(&path,changed).unwrap();
     let changed = project.verify(&[]);
     assert_eq!(
         changed["verification_cache"]["persistent"]["status"],
@@ -442,24 +455,38 @@ fn old_cache_schema_rechecks_then_replaces_the_cache() {
     let cold = project.verify(&[]);
     assert_eq!(cold["ok"], true);
     let path = project.0.join("proofs.json");
-    let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(old["schema"], "hue-proof-cache-v2");
-    assert!(old["entries"]["0"]["proof"].get("requirements").is_none());
-    old["schema"] = "hue-proof-cache-v1".into();
-    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    for schema in ["hue-proof-cache-v3", "hue-proof-cache-v2", "hue-proof-cache-v1"] {
+        use sha2::{Digest, Sha256};
+        #[derive(serde::Deserialize)]
+        struct Snapshot<'a> {
+            schema: String,
+            build: String,
+            #[serde(borrow)]
+            entries: &'a serde_json::value::RawValue,
+        }
+        let bytes = fs::read(&path).unwrap();
+        let old: Snapshot<'_> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(old.schema, "hue-proof-cache-v4");
+        let entries: Value = serde_json::from_str(old.entries.get()).unwrap();
+        assert!(entries["0"]["proof"].get("requirements").is_none());
+        // The canonical writer's payload is also the old normalized encoding
+        // for this single-entry fixture. Construct an actual SHA-256 snapshot.
+        let checksum = format!("{:x}", Sha256::digest(old.entries.get().as_bytes()));
+        let header = serde_json::json!({"schema":schema,"build":old.build,"checksum":checksum});
+        let header = serde_json::to_string(&header).unwrap();
+        let historical = format!("{},\"entries\":{}}}", &header[..header.len()-1], old.entries.get());
+        fs::write(&path, historical).unwrap();
+        let rebuilt = project.verify(&[]);
+        assert_eq!(rebuilt["verification_cache"]["persistent"]["status"],"verifier_changed");
+        assert_eq!(rebuilt["verification_cache"]["persistent"]["hits"],0);
+        let replacement: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(replacement["schema"],"hue-proof-cache-v4");
+        let warm=project.verify(&[]);
+        assert_eq!(decision(&warm,"pkg::main::value"),"persistent_hit");
+        equivalent(&warm,&rebuilt);
+        equivalent(&warm,&project.verify(&["--clean"]));
+    }
 
-    let rebuilt = project.verify(&[]);
-    assert_eq!(
-        rebuilt["verification_cache"]["persistent"]["status"],
-        "verifier_changed"
-    );
-    assert_eq!(rebuilt["verification_cache"]["persistent"]["hits"], 0);
-    let replacement: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(replacement["schema"], "hue-proof-cache-v2");
-    let warm = project.verify(&[]);
-    assert_eq!(decision(&warm, "pkg::main::value"), "persistent_hit");
-    equivalent(&warm, &rebuilt);
-    equivalent(&warm, &project.verify(&["--clean"]));
 }
 
 #[test]
@@ -533,8 +560,8 @@ fn persistent_named_proofs_depend_on_verified_interfaces_and_model_expressions()
 use helper;
 use helper::Bridge;
 fn verify(a: i32, b: i32, c: i32, d: i32) req: [a <= b, b <= c, c <= d] {
-    #assert Bridge(a, b, c);
-    #assert a <= d;
+    #[assert(Bridge(a, b, c))];
+    #[assert(a <= d)];
 }
 fn unrelated() -> i32 { 7 }
 "#,
@@ -544,7 +571,7 @@ spec fn Model(n: i32) -> i32 = n;
 pub contract Bridge(a: i32, b: i32, c: i32)
     req: [a <= b, b <= c]
     ens: [Model(a) <= c]
-{ #assert a <= c; }
+{ #[assert(a <= c)]; }
 "#;
     project.write("helper.hue", helper);
     let cold = project.verify(&[]);
@@ -555,7 +582,7 @@ pub contract Bridge(a: i32, b: i32, c: i32)
 
     project.write(
         "helper.hue",
-        &helper.replace("#assert a <= c", "#assert b <= c"),
+        &helper.replace("#[assert(a <= c)]", "#[assert(b <= c)]"),
     );
     let local = project.verify(&[]);
     equivalent(&local, &project.verify(&["--clean"]));
@@ -604,4 +631,70 @@ fn new_modules_and_layout_edits_keep_unrelated_proofs() {
         "persistent_key_changed"
     );
     equivalent(&edited, &project.verify(&["--clean"]));
+}
+
+#[test]
+fn v3_digest_checks_the_exact_encoded_entries_payload(){
+    let project=Fixture::new();
+    project.write("main.hue","fn value()->i32{9}");
+    let checked=project.verify(&[]);
+    assert_eq!(checked["ok"],true);
+    let path=project.0.join("proofs.json");
+    let original=fs::read_to_string(&path).unwrap();
+    let changed=original.replacen("\"entries\":{","\"entries\":{ ",1);
+    assert_ne!(changed,original);
+    fs::write(&path,&changed).unwrap();
+    let invalid=project.verify(&[]);
+    assert_eq!(invalid["verification_cache"]["persistent"]["status"],"invalid");
+    assert_eq!(invalid["verification_cache"]["persistent"]["hits"],0);
+    assert_eq!(fs::read_to_string(&path).unwrap(),changed);
+    equivalent(&invalid,&project.verify(&["--clean"]));
+}
+
+#[test]
+fn snapshot_checksum_algorithm_and_exact_payload_are_schema_specific() {
+    use sha2::{Digest, Sha256};
+    #[derive(serde::Deserialize)]
+    struct Snapshot<'a> {
+        schema: String,
+        build: String,
+        checksum: String,
+        #[serde(borrow)]
+        entries: &'a serde_json::value::RawValue,
+    }
+    let project = Fixture::new();
+    project.write("main.hue", "fn first()->i32 { 7 } fn second()->i32 { 9 }");
+    assert_eq!(project.verify(&[])["ok"], true);
+    let path = project.0.join("proofs.json");
+    let bytes = fs::read(&path).unwrap();
+    let snapshot: Snapshot<'_> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(snapshot.schema, "hue-proof-cache-v4");
+    let payload = snapshot.entries.get();
+    assert_eq!(snapshot.checksum, blake3::hash(payload.as_bytes()).to_hex().to_string());
+    let sha = format!("{:x}", Sha256::digest(payload.as_bytes()));
+    let envelope = |schema: &str, checksum: &str, payload: &str| {
+        format!(
+            "{{\"schema\":\"{schema}\",\"build\":\"{}\",\"checksum\":\"{checksum}\",\"entries\":{payload}}}",
+            snapshot.build
+        )
+    };
+    let audit = |schema, checksum, payload, status| {
+        let candidate = envelope(schema, checksum, payload);
+        fs::write(&path, &candidate).unwrap();
+        let inventory = hue::inspect_proof_cache(&path).unwrap();
+        assert_eq!(inventory.status, status);
+        assert_eq!(fs::read(&path).unwrap(), candidate.as_bytes());
+    };
+    audit("hue-proof-cache-v4", &snapshot.checksum, payload, "loaded");
+    audit("hue-proof-cache-v4", &sha, payload, "invalid");
+    audit("hue-proof-cache-v3", &sha, payload, "verifier_changed");
+    audit("hue-proof-cache-v3", &snapshot.checksum, payload, "invalid");
+    // Whitespace inside the entries object preserves JSON meaning but not its
+    // exact hashed bytes, and must be rejected under both raw-payload schemas.
+    let shifted = payload.replacen('{', "{ ", 1);
+    audit("hue-proof-cache-v4", &snapshot.checksum, &shifted, "invalid");
+    audit("hue-proof-cache-v3", &sha, &shifted, "invalid");
+    // Correctly recomputing the digest permits the exact alternate encoding.
+    let shifted_digest = blake3::hash(shifted.as_bytes()).to_hex().to_string();
+    audit("hue-proof-cache-v4", &shifted_digest, &shifted, "loaded");
 }

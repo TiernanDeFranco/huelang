@@ -184,7 +184,7 @@ fn rejected_producers_and_callers_do_not_acquire_prefix_facts() {
             PRODUCER.to_owned(),
             CALLER
                 .replace("let written =", "let raw = ^mut buffer; let written =")
-                .replace("last(ready)", "#assert[Initialized(raw, 512)]; last(ready)"),
+                .replace("last(ready)", "#[assert(Initialized(raw, 512))]; last(ready)"),
             "HUE-M009",
         ),
     ] {
@@ -205,13 +205,13 @@ fn rejected_producers_and_callers_do_not_acquire_prefix_facts() {
 fn prefix_keeps_identity_through_reborrows_and_other_checked_writes() {
     let dir = Scratch::new();
     let caller = CALLER.replace("fn sample(", "fn set(data: &mut [usize]) { if data.len() > 0 { data[0] = 7; } }\nfn sample(")
-        .replace("last(ready)", "set(buffer[0..written]); #assert[buffer.len() == 512]; #assert[Readable(ready, n)]; last(ready)");
+        .replace("last(ready)", "set(buffer[0..written]); #[assert(buffer.len() == 512)]; #[assert(Readable(ready, n))]; last(ready)");
     let mut session = Session::default();
     let checked = dir.check(&mut session, PRODUCER, &caller);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     let stale = caller.replace(
         "set(buffer[0..written]);",
-        "if ready.len() > 0 { if ready[0] == 0 { set(buffer[0..written]); #assert[ready[0] == 0]; } }",
+        "if ready.len() > 0 { if ready[0] == 0 { set(buffer[0..written]); #[assert(ready[0] == 0)]; } }",
     );
     let bad = dir.check(&mut session, PRODUCER, &stale);
     assert!(

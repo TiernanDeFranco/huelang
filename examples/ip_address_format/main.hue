@@ -1,0 +1,20 @@
+use std::net::address::{parse_ipv4,parse_ipv6,format_ipv4,format_ipv6_expanded,Ipv6Address};
+use std::net::address::{ipv4_endpoint,ipv6_endpoint};
+fn main()->i32{
+    let a=format_ipv4(2130706433);
+    if a.len!=9{return 1;}
+    let parsed=parse_ipv4(a.bytes[0..a.len]);
+    if parsed==None{return 2;}if parsed.inner()!=2130706433{return 3;}
+    let b=format_ipv4(4294967295);
+    if b.len!=15{return 4;}let max=parse_ipv4(b.bytes[0..b.len]);
+    if max==None{return 5;}if max.inner()!=4294967295{return 6;}
+    let v=Ipv6Address{bytes:[32,1,13,184,0,0,0,0,0,0,0,0,0,0,0,1]};
+    let text=format_ipv6_expanded(v);
+    let q=parse_ipv6(&text);if q==None{return 7;}let q=q.inner();
+    let mut i:usize=0;while i<16{if v.bytes[i]!=q.bytes[i]{return 8;}i+=1;}
+    let e4=ipv4_endpoint(a.bytes[0..a.len],8080);if e4==None{return 9;}let e4=e4.inner();
+    if e4.address!=2130706433 || e4.port!=8080{return 10;}
+    let e6=ipv6_endpoint(&text,443,2);if e6==None{return 11;}let e6=e6.inner();
+    if e6.port!=443 || e6.scope!=2 || e6.address[15]!=1{return 12;}
+    0
+}

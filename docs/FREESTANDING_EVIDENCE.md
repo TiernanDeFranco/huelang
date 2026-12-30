@@ -28,7 +28,7 @@ separate test and must pass.
 On Windows x64 the [generation driver](../tests/fixtures/std_stress_generations.hue)
 also linked as a 348-byte x86_64-qemu image. To reproduce, copy the
 `core_freestanding` manifest into a fresh directory, put the driver at
-`src/main.hue` with `#target[freestanding]` on a new first line and run
+`src/main.hue` with `#[target(freestanding)]` on a new first line and run
 `hue build DIR --clean --out generations.bin` with the matching portable
 compiler. The source directive selects the freestanding environment.
 Selecting the firmware recipe alone on the hosted source fails with

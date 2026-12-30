@@ -1,0 +1,27 @@
+use C "driver.c";
+#[abi(C)]
+struct Words16 {a:u16,b:u16,c:u16,d:u16}
+#[abi(C)]
+struct Frame16 {words:[Words16;257]}
+#[abi(C)]
+struct Words32 {a:u32,b:u32,c:u32,d:u32}
+#[abi(C)]
+struct Frame32 {words:[Words32;257]}
+fn low16(dst:&mut[Words16]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words16{a:w.a.bit_and(255)*257,b:w.b.bit_and(255)*257,c:w.c.bit_and(255)*257,d:w.d.bit_and(255)*257};}}
+trusted ffi export fn call_low16(p:^mut Frame16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();low16((*f).words[0..count]);}
+fn high16(dst:&mut[Words16]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words16{a:257*w.a.shr(8).bit_and(255),b:257*w.b.shr(8).bit_and(255),c:257*w.c.shr(8).bit_and(255),d:257*w.d.shr(8).bit_and(255)};}}
+trusted ffi export fn call_high16(p:^mut Frame16,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();high16((*f).words[0..count]);}
+fn low32(dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:w.a.bit_and(255)*257,b:w.b.bit_and(255)*257,c:w.c.bit_and(255)*257,d:w.d.bit_and(255)*257};}}
+trusted ffi export fn call_low32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();low32((*f).words[0..count]);}
+fn middle32(dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:65793*w.a.shr(16).bit_and(255),b:65793*w.b.shr(16).bit_and(255),c:65793*w.c.shr(16).bit_and(255),d:65793*w.d.shr(16).bit_and(255)};}}
+trusted ffi export fn call_middle32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();middle32((*f).words[0..count]);}
+fn high32(dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:w.a.shr(24).bit_and(255)*16843009,b:w.b.shr(24).bit_and(255)*16843009,c:w.c.shr(24).bit_and(255)*16843009,d:w.d.shr(24).bit_and(255)*16843009};}}
+trusted ffi export fn call_high32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();high32((*f).words[0..count]);}
+fn odd_shift32(dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:257*w.a.shr(5).bit_and(255),b:257*w.b.shr(5).bit_and(255),c:257*w.c.shr(5).bit_and(255),d:257*w.d.shr(5).bit_and(255)};}}
+trusted ffi export fn call_odd_shift32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();odd_shift32((*f).words[0..count]);}
+fn narrow_mask32(dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:w.a.shr(16).bit_and(127)*257,b:w.b.shr(16).bit_and(127)*257,c:w.c.shr(16).bit_and(127)*257,d:w.d.shr(16).bit_and(127)*257};}}
+trusted ffi export fn call_narrow_mask32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();narrow_mask32((*f).words[0..count]);}
+fn other_factor32(dst:&mut[Words32]){for i in 0..dst.len(){let w=dst[i];dst[i]=Words32{a:258*w.a.shr(16).bit_and(255),b:258*w.b.shr(16).bit_and(255),c:258*w.c.shr(16).bit_and(255),d:258*w.d.shr(16).bit_and(255)};}}
+trusted ffi export fn call_other_factor32(p:^mut Frame32,count:usize) req:[Writable(p,1),Initialized(p,1),count<=257]{let f=p.as_mut();other_factor32((*f).words[0..count]);}
+trusted ffi fn run_oracles()->i32 effects:[];
+fn main()->i32{run_oracles()}

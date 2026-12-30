@@ -18,14 +18,14 @@ fn slot_from_input(index: usize) -> usize
 fn pick(user_index: usize) -> i32 {
     let slots = [10, 20, 30, 40];
     let known = next_slot(2); // Pass: 2 < 3.
-    #assert[known < 4];      // From next_slot's ens.
+    #[assert(known < 4)];      // From next_slot's ens.
     // next_slot(3);        // Fail: the req is false.
     // next_slot(user_index); // Fail: the caller hasn't proved the req.
     let checked = slot_from_input(user_index);
-    #assert[: {
+    #[assert({
         let count: usize = 4;
         checked < count
-    }];
+    })];
     slots[checked]
 }
 

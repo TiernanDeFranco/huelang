@@ -1,0 +1,15 @@
+struct Buffer<T;N>{data:[T;N]}
+impl<T;N> Buffer<T;N>{
+    fn filled(value:T)->Self{let data:[T;N]=[value;N];Buffer{data:data}}
+    fn grow(&self,value:T)->Buffer<T;N*2>{Buffer::<T;N*2>::filled(value)}
+    fn expand(value:T)->Buffer<T;N*2>{let data:[T;N*2]=[value;N*2];Buffer{data:data}}
+    fn size(&self)->usize{N}
+}
+fn main()->i32{
+    let b:Buffer<i32;3> = Buffer{data:[1,2,3]};
+    let larger=b.grow(7);let twice=larger.grow(9);
+    let other=Buffer::<i32;5>::expand(11);
+    #[assert(larger.data.len()==6 && twice.data.len()==12 && other.data.len()==10)];
+    if larger.size()!=6||twice.size()!=12||other.size()!=10||larger.data[5]!=7||twice.data[11]!=9||other.data[9]!=11{return 1;}
+    0
+}

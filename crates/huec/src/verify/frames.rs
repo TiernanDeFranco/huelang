@@ -23,6 +23,10 @@ impl Checker<'_> {
         callee: Option<Span>,
         index: Option<&Number>,
     ) -> Checked<()> {
+        if place.variant_guard().is_some() {
+            self.unsupported(state, span, "A shared active-variant projection cannot be written.");
+            return Err(());
+        }
         self.check_slice_write(state, Some(place), index, span, callee)?;
         state.invalidate_written_text(place, span);
         if let Some(definition) = state.statics.definition(place.root) {
@@ -80,8 +84,13 @@ impl Checker<'_> {
 }
 
 pub(super) fn access_path(state: &State, place: &Place, locals: &[Local]) -> Option<WritePath> {
+    if let Some(parameter) = state.roots[place.root].owned_parameter {
+        return Some(WritePath { parameter, projections: Vec::new() });
+    }
     let parameter = state.roots[place.root].entry_parameter?.get() - 1;
     if matches!(locals[parameter].ty, Type::TraitRef(_))
+        || locals[parameter].ty.is_opaque_owner_transfer()
+        || locals[parameter].ty.is_opaque_owner_borrow()
         || super::text::is_text(&locals[parameter].ty)
     {
         return Some(WritePath {

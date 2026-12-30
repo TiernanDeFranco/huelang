@@ -1,0 +1,101 @@
+use std::math::Vec3;
+use std::math::geometry::Quat;
+fn main()->i32 {
+    let q0=Quat{x:-1.0,y:-1.0,z:-5.0,w:-4.0};let p0=q0.transform(Vec3{x:3.0,y:0.0,z:2.0});
+    if p0.x!=9.0 || p0.y!=130.0 || p0.z!=84.0{return 1;}
+    let q1=Quat{x:-4.0,y:-1.0,z:-2.0,w:2.0};let p1=q1.transform(Vec3{x:2.0,y:3.0,z:4.0});
+    if p1.x!=126.0 || p1.y!=35.0 || p1.z!=-32.0{return 2;}
+    let q2=Quat{x:4.0,y:-5.0,z:-5.0,w:-1.0};let p2=q2.transform(Vec3{x:-2.0,y:0.0,z:-5.0});
+    if p2.x!=216.0 || p2.y!=-230.0 || p2.z!=175.0{return 3;}
+    let q3=Quat{x:1.0,y:-4.0,z:3.0,w:-5.0};let p3=q3.transform(Vec3{x:3.0,y:2.0,z:-2.0});
+    if p3.x!=-45.0 || p3.y!=-24.0 || p3.z!=-204.0{return 4;}
+    let q4=Quat{x:-2.0,y:3.0,z:-2.0,w:0.0};let p4=q4.transform(Vec3{x:-1.0,y:-2.0,z:4.0});
+    if p4.x!=65.0 || p4.y!=-38.0 || p4.z!=-20.0{return 5;}
+    let q5=Quat{x:-4.0,y:-3.0,z:1.0,w:0.0};let p5=q5.transform(Vec3{x:-4.0,y:-1.0,z:3.0});
+    if p5.x!=-72.0 || p5.y!=-106.0 || p5.z!=-34.0{return 6;}
+    let q6=Quat{x:0.0,y:3.0,z:-1.0,w:5.0};let p6=q6.transform(Vec3{x:2.0,y:-5.0,z:0.0});
+    if p6.x!=-20.0 || p6.y!=-185.0 || p6.z!=-30.0{return 7;}
+    let q7=Quat{x:-5.0,y:-2.0,z:3.0,w:1.0};let p7=q7.transform(Vec3{x:-2.0,y:-5.0,z:3.0});
+    if p7.x!=-198.0 || p7.y!=87.0 || p7.z!=105.0{return 8;}
+    let q8=Quat{x:-1.0,y:-5.0,z:5.0,w:2.0};let p8=q8.transform(Vec3{x:1.0,y:1.0,z:3.0});
+    if p8.x!=-145.0 || p8.y!=-105.0 || p8.z!=-35.0{return 9;}
+    let q9=Quat{x:-3.0,y:4.0,z:2.0,w:2.0};let p9=q9.transform(Vec3{x:-1.0,y:3.0,z:-4.0});
+    if p9.x!=-105.0 || p9.y!=-75.0 || p9.z!=108.0{return 10;}
+    let q10=Quat{x:0.0,y:4.0,z:-4.0,w:-5.0};let p10=q10.transform(Vec3{x:-1.0,y:5.0,z:3.0});
+    if p10.x!=-313.0 || p10.y!=-11.0 || p10.z!=-125.0{return 11;}
+    let q11=Quat{x:4.0,y:3.0,z:-4.0,w:-1.0};let p11=q11.transform(Vec3{x:-5.0,y:-3.0,z:1.0});
+    if p11.x!=-46.0 || p11.y!=-110.0 || p11.z!=218.0{return 12;}
+    let q12=Quat{x:-4.0,y:-5.0,z:-4.0,w:-3.0};let p12=q12.transform(Vec3{x:5.0,y:-1.0,z:5.0});
+    if p12.x!=214.0 || p12.y!=398.0 || p12.z!=-134.0{return 13;}
+    let q13=Quat{x:1.0,y:2.0,z:-3.0,w:5.0};let p13=q13.transform(Vec3{x:0.0,y:3.0,z:-4.0});
+    if p13.x!=46.0 || p13.y!=145.0 || p13.z!=-122.0{return 14;}
+    let q14=Quat{x:-1.0,y:4.0,z:4.0,w:2.0};let p14=q14.transform(Vec3{x:5.0,y:1.0,z:1.0});
+    if p14.x!=-151.0 || p14.y!=79.0 || p14.z!=-89.0{return 15;}
+    let q15=Quat{x:-5.0,y:1.0,z:-1.0,w:1.0};let p15=q15.transform(Vec3{x:3.0,y:4.0,z:-4.0});
+    if p15.x!=-8.0 || p15.y!=-164.0 || p15.z!=72.0{return 16;}
+    let q16=Quat{x:5.0,y:0.0,z:-1.0,w:-1.0};let p16=q16.transform(Vec3{x:-3.0,y:-1.0,z:5.0});
+    if p16.x!=-123.0 || p16.y!=69.0 || p16.z!=-75.0{return 17;}
+    let q17=Quat{x:5.0,y:-4.0,z:1.0,w:0.0};let p17=q17.transform(Vec3{x:5.0,y:4.0,z:2.0});
+    if p17.x!=-100.0 || p17.y!=-256.0 || p17.z!=-62.0{return 18;}
+    let q18=Quat{x:-5.0,y:-2.0,z:-3.0,w:1.0};let p18=q18.transform(Vec3{x:5.0,y:-4.0,z:-4.0});
+    if p18.x!=-143.0 || p18.y!=98.0 || p18.z!=238.0{return 19;}
+    let q19=Quat{x:2.0,y:-1.0,z:0.0,w:0.0};let p19=q19.transform(Vec3{x:0.0,y:-3.0,z:-3.0});
+    if p19.x!=12.0 || p19.y!=9.0 || p19.z!=15.0{return 20;}
+    let q20=Quat{x:-1.0,y:1.0,z:3.0,w:5.0};let p20=q20.transform(Vec3{x:0.0,y:0.0,z:-2.0});
+    if p20.x!=-8.0 || p20.y!=-32.0 || p20.z!=-64.0{return 21;}
+    let q21=Quat{x:-2.0,y:4.0,z:-1.0,w:2.0};let p21=q21.transform(Vec3{x:4.0,y:2.0,z:-2.0});
+    if p21.x!=-100.0 || p21.y!=-50.0 || p21.z!=-50.0{return 22;}
+    let q22=Quat{x:1.0,y:4.0,z:0.0,w:4.0};let p22=q22.transform(Vec3{x:-5.0,y:0.0,z:3.0});
+    if p22.x!=91.0 || p22.y!=-64.0 || p22.z!=157.0{return 23;}
+    let q23=Quat{x:0.0,y:-3.0,z:-3.0,w:0.0};let p23=q23.transform(Vec3{x:5.0,y:-5.0,z:4.0});
+    if p23.x!=-90.0 || p23.y!=72.0 || p23.z!=-90.0{return 24;}
+    let q24=Quat{x:1.0,y:-3.0,z:1.0,w:-4.0};let p24=q24.transform(Vec3{x:2.0,y:5.0,z:5.0});
+    if p24.x!=154.0 || p24.y!=97.0 || p24.z!=-79.0{return 25;}
+    let q25=Quat{x:3.0,y:-1.0,z:-3.0,w:-2.0};let p25=q25.transform(Vec3{x:3.0,y:4.0,z:1.0});
+    if p25.x!=-77.0 || p25.y!=-16.0 || p25.z!=-87.0{return 26;}
+    let q26=Quat{x:5.0,y:-1.0,z:-5.0,w:3.0};let p26=q26.transform(Vec3{x:-5.0,y:3.0,z:-1.0});
+    if p26.x!=76.0 || p26.y!=100.0 || p26.z!=332.0{return 27;}
+    let q27=Quat{x:-1.0,y:4.0,z:3.0,w:-2.0};let p27=q27.transform(Vec3{x:-4.0,y:-5.0,z:-3.0});
+    if p27.x!=126.0 || p27.y!=-30.0 || p27.z!=-168.0{return 28;}
+    let q28=Quat{x:-1.0,y:4.0,z:-5.0,w:-1.0};let p28=q28.transform(Vec3{x:3.0,y:3.0,z:2.0});
+    if p28.x!=-167.0 || p28.y!=-105.0 || p28.z!=-42.0{return 29;}
+    let q29=Quat{x:3.0,y:1.0,z:2.0,w:-4.0};let p29=q29.transform(Vec3{x:-1.0,y:5.0,z:-5.0});
+    if p29.x!=70.0 || p29.y!=-110.0 || p29.z!=-170.0{return 30;}
+    let q30=Quat{x:1.0,y:4.0,z:-2.0,w:5.0};let p30=q30.transform(Vec3{x:-3.0,y:4.0,z:3.0});
+    if p30.x!=202.0 || p30.y!=102.0 || p30.z!=144.0{return 31;}
+    let q31=Quat{x:0.0,y:-4.0,z:3.0,w:3.0};let p31=q31.transform(Vec3{x:4.0,y:-4.0,z:-4.0});
+    if p31.x!=104.0 || p31.y!=104.0 || p31.z!=184.0{return 32;}
+    let q32=Quat{x:-5.0,y:-4.0,z:-1.0,w:1.0};let p32=q32.transform(Vec3{x:0.0,y:-5.0,z:-4.0});
+    if p32.x!=-218.0 || p32.y!=-27.0 || p32.z!=166.0{return 33;}
+    let q33=Quat{x:-2.0,y:0.0,z:-3.0,w:-5.0};let p33=q33.transform(Vec3{x:5.0,y:-3.0,z:3.0});
+    if p33.x!=226.0 || p33.y!=54.0 || p33.z!=90.0{return 34;}
+    let q34=Quat{x:0.0,y:-2.0,z:4.0,w:-1.0};let p34=q34.transform(Vec3{x:3.0,y:2.0,z:3.0});
+    if p34.x!=-29.0 || p34.y!=-94.0 || p34.z!=-5.0{return 35;}
+    let q35=Quat{x:-4.0,y:-3.0,z:-2.0,w:1.0};let p35=q35.transform(Vec3{x:-2.0,y:-1.0,z:-1.0});
+    if p35.x!=-46.0 || p35.y!=-50.0 || p35.z!=-28.0{return 36;}
+    let q36=Quat{x:2.0,y:5.0,z:0.0,w:3.0};let p36=q36.transform(Vec3{x:2.0,y:-5.0,z:4.0});
+    if p36.x!=-4.0 || p36.y!=-158.0 || p36.z!=-200.0{return 37;}
+    let q37=Quat{x:-1.0,y:1.0,z:-3.0,w:3.0};let p37=q37.transform(Vec3{x:2.0,y:-4.0,z:3.0});
+    if p37.x!=-28.0 || p37.y!=-40.0 || p37.z!=96.0{return 38;}
+    let q38=Quat{x:5.0,y:4.0,z:5.0,w:3.0};let p38=q38.transform(Vec3{x:1.0,y:1.0,z:2.0});
+    if p38.x!=151.0 || p38.y!=65.0 || p38.z!=82.0{return 39;}
+    let q39=Quat{x:5.0,y:-5.0,z:-2.0,w:5.0};let p39=q39.transform(Vec3{x:2.0,y:-3.0,z:-4.0});
+    if p39.x!=412.0 || p39.y!=-83.0 || p39.z!=-66.0{return 40;}
+    let q40=Quat{x:1.0,y:-2.0,z:4.0,w:4.0};let p40=q40.transform(Vec3{x:1.0,y:-4.0,z:-4.0});
+    if p40.x!=173.0 || p40.y!=112.0 || p40.z!=-52.0{return 41;}
+    let q41=Quat{x:-5.0,y:-2.0,z:5.0,w:3.0};let p41=q41.transform(Vec3{x:-2.0,y:-3.0,z:-1.0});
+    if p41.x!=82.0 || p41.y!=1.0 || p41.z!=221.0{return 42;}
+    let q42=Quat{x:0.0,y:0.0,z:1.0,w:0.0};let p42=q42.transform(Vec3{x:-2.0,y:0.0,z:0.0});
+    if p42.x!=2.0 || p42.y!=0.0 || p42.z!=0.0{return 43;}
+    let q43=Quat{x:4.0,y:-4.0,z:3.0,w:-1.0};let p43=q43.transform(Vec3{x:-4.0,y:2.0,z:5.0});
+    if p43.x!=140.0 || p43.y!=56.0 || p43.z!=-238.0{return 44;}
+    let q44=Quat{x:2.0,y:-1.0,z:-1.0,w:4.0};let p44=q44.transform(Vec3{x:5.0,y:0.0,z:4.0});
+    if p44.x!=42.0 || p44.y!=-116.0 || p44.z!=68.0{return 45;}
+    let q45=Quat{x:-3.0,y:-2.0,z:3.0,w:-5.0};let p45=q45.transform(Vec3{x:-4.0,y:-5.0,z:-2.0});
+    if p45.x!=-298.0 || p45.y!=101.0 || p45.z!=20.0{return 46;}
+    let q46=Quat{x:-3.0,y:0.0,z:-5.0,w:3.0};let p46=q46.transform(Vec3{x:0.0,y:-2.0,z:-5.0});
+    if p46.x!=-210.0 || p46.y!=-40.0 || p46.z!=-89.0{return 47;}
+    let q47=Quat{x:3.0,y:-2.0,z:4.0,w:4.0};let p47=q47.transform(Vec3{x:-5.0,y:-5.0,z:-1.0});
+    if p47.x!=187.0 || p47.y!=-35.0 || p47.z!=-259.0{return 48;}
+    0
+}

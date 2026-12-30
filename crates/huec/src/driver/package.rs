@@ -83,6 +83,8 @@ struct Manifest {
     dependencies: BTreeMap<String, ExternalSpec>,
     #[serde(default)]
     packages: BTreeMap<String, PackageSpec>,
+    #[serde(default)]
+    targets: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -342,6 +344,7 @@ struct Configuration {
     jobs: Option<usize>,
     members: BTreeMap<String, Package>,
     externals: BTreeMap<String, ExternalSpec>,
+    target_files: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Default)]
@@ -571,6 +574,10 @@ impl Project {
         }
         let inputs = std::iter::once(path.clone())
             .chain(graph.configurations.keys().cloned())
+            .chain(graph.configurations.values().flat_map(|c| c.target_files.values())
+                .filter_map(|p| fs::canonicalize(p).ok().or_else(|| {
+                    Some(fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?))
+                })))
             .chain(
                 graph
                     .packages
@@ -877,6 +884,7 @@ impl Configuration {
         check_name(path, &manifest.name)?;
         check_version(path, manifest.version.as_deref())?;
         let base = path.parent().unwrap();
+        let target_files = target_files(path, &manifest.targets)?;
         let (output_dir, executable_dir) = if let Some(dir) = &manifest.target_dir {
             let dir = local_path(path, base, dir)?;
             (dir.clone(), dir)
@@ -938,12 +946,12 @@ impl Configuration {
                 && (hosts.is_empty()
                     || hosts
                         .iter()
-                        .any(|v| !matches!(v.as_str(), "windows" | "linux"))
+                        .any(|v| !matches!(v.as_str(), "windows" | "linux" | "macos"))
                     || hosts.iter().collect::<BTreeSet<_>>().len() != hosts.len())
             {
                 return Err(Error::manifest(
                     path,
-                    format!("dependency '{name}' target must list unique hosts: windows, linux"),
+                    format!("dependency '{name}' target must list unique hosts: windows, linux, macos"),
                 ));
             }
             if names.contains(name) {
@@ -1136,6 +1144,7 @@ impl Configuration {
             jobs: build.jobs,
             members,
             externals: manifest.dependencies,
+            target_files,
         })
     }
 }
@@ -1338,6 +1347,35 @@ fn local_path(manifest: &Path, base: &Path, path: &Path) -> Result<PathBuf, Erro
         ));
     }
     Ok(base.join(path))
+}
+
+/// Simple project-selected target names cannot be confused with paths.
+pub(super) fn target_label(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn target_files(manifest: &Path, targets: &BTreeMap<String, PathBuf>) -> Result<BTreeMap<String, PathBuf>, Error> {
+    targets.iter().map(|(name, path)| {
+        if !target_label(name) || path.extension().and_then(|v| v.to_str()) != Some("toml") {
+            return Err(Error::manifest(manifest, format!("target '{name}' must use a lowercase ASCII name and a relative .toml file")));
+        }
+        Ok((name.clone(), local_path(manifest, manifest.parent().unwrap(), path)?))
+    }).collect()
+}
+
+/// Resolve the explicitly selected alias before loading the OS-filtered graph.
+/// Merely declaring a target never loads its SDK or executes its commands.
+pub(super) fn named_target(project: &Path, name: &str) -> Result<PathBuf, Error> {
+    let manifest = manifest_path(project)?;
+    let bytes = bounded_bytes(&manifest).map_err(|error| Error::manifest(&manifest, error))?;
+    let text = std::str::from_utf8(&bytes).map_err(|error| Error::manifest(&manifest, error.to_string()))?;
+    let data: Manifest = toml::from_str(text).map_err(|error| Error::manifest(&manifest, error.to_string()))?;
+    if data.format.is_some_and(|format| format != MANIFEST_FORMAT) {
+        return Err(Error::manifest(&manifest, "unsupported package manifest format"));
+    }
+    let files = target_files(&manifest, &data.targets)?;
+    files.get(name).cloned().ok_or_else(|| Error::manifest(&manifest, format!("unknown target '{name}'; declared targets: {}. Use --target ./file.toml for a direct manifest.", files.keys().cloned().collect::<Vec<_>>().join(", "))))
 }
 
 fn manifest_path(path: &Path) -> Result<PathBuf, Error> {

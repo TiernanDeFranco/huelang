@@ -1,0 +1,17 @@
+use C "driver.c";
+#[abi(C)]
+struct Frame { values:[u64;1024] }
+fn narrow_first(values:&mut[u64],gain:u32){for i in 0..values.len(){values[i]=(values[i]%4294967296)*u64(gain);}}
+fn narrow_both(values:&mut[u64]){for i in 0..values.len(){values[i]=(values[i]%4294967296)*(values[i]/4294967296);}}
+fn wide_refusal(values:&mut[u64],gain:u16){for i in 0..values.len(){values[i]=(values[i]%1099511627776)*u64(gain);}}
+fn carry_refusal(values:&mut[u64],gain:u16){for i in 0..values.len(){values[i]=(values[i]%4294967296+1)*u64(gain);}}
+fn affine_narrow(values:&mut[u64],gain:u32){for i in 0..values.len(){values[i]=values[i].bit_or(u64(gain)).bit_xor(1024).bit_and(4294967295)*u64(gain);}}
+fn dead_narrow(values:&mut[u64],gain:u32){for i in 0..values.len(){let unused=(values[i]%4294967296)*u64(gain);values[i]=values[i].bit_xor(1);}}
+trusted ffi export fn call_affine_narrow(p:^mut Frame,n:usize,gain:u32) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();affine_narrow((*f).values[0..n],gain);}
+trusted ffi export fn call_dead_narrow(p:^mut Frame,n:usize,gain:u32) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();dead_narrow((*f).values[0..n],gain);}
+trusted ffi export fn call_narrow_first(p:^mut Frame,n:usize,gain:u32) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();narrow_first((*f).values[0..n],gain);}
+trusted ffi export fn call_narrow_both(p:^mut Frame,n:usize) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();narrow_both((*f).values[0..n]);}
+trusted ffi export fn call_wide_dword_refusal(p:^mut Frame,n:usize,gain:u16) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();wide_refusal((*f).values[0..n],gain);}
+trusted ffi export fn call_carry_dword_refusal(p:^mut Frame,n:usize,gain:u16) req:[Writable(p,1),Initialized(p,1),n<=1024]{let f=p.as_mut();carry_refusal((*f).values[0..n],gain);}
+trusted ffi fn oracle()->i32 effects:[];
+fn main()->i32 {oracle()}

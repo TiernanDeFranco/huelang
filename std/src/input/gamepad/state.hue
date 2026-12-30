@@ -1,0 +1,14 @@
+/// One coherent controller snapshot. Buttons use the documented mask below.
+/// Positive stick Y is up. Triggers are independent 0..255 values.
+#[abi(C)]
+pub struct State {
+    pub packet:u32,
+    pub buttons:u16,
+    pub left_x:i16,
+    pub left_y:i16,
+    pub right_x:i16,
+    pub right_y:i16,
+    pub left_trigger:u8,
+    pub right_trigger:u8,
+}
+

@@ -1,0 +1,30 @@
+//! Explicit inline scratch arena with compile-time byte capacity.
+//! No implicit heap fallback. Regions are coordinates relative to this arena,
+//! not universal identity tokens. A reset invalidates the previous generation.
+use std::alloc::scratch::{Scratch,Region};
+use std::alloc::scratch;
+#[align(16)]
+pub struct InlineArena<;N>{
+    bytes:[u8;N],
+    cursor:Scratch,
+}
+impl<;N> InlineArena<;N>{
+    pub fn new()->Self{#[assert(align_of::<InlineArena<;N>>()==16)];#[assert(offset_of::<InlineArena<;N>>(bytes)==0)];let zero:u8=0;InlineArena{bytes:[zero;N],cursor:scratch::new()}}
+    pub fn capacity(&self)->usize{N}
+    pub fn used(&self)->u32{scratch::used(&self.cursor)}
+    pub fn reserve(&mut self,size:u32,alignment:u32)->Option<Region>{
+        scratch::reserve_aligned(&mut self.cursor,N,size,alignment)
+    }
+    pub fn grow(&mut self,region:Region,size:u32)->Option<Region>{
+        scratch::grow(&mut self.cursor,N,region,size)
+    }
+    pub fn reset(&mut self)->bool{scratch::reset(&mut self.cursor)}
+    pub fn read(&self,region:Region,index:u32)->Option<u8>{
+        scratch::read(self.cursor,&self.bytes,region,index)
+    }
+    pub fn write(&mut self,region:Region,index:u32,byte:u8)->bool{
+        scratch::write(self.cursor,&mut self.bytes,region,index,byte)
+    }
+}
+
+

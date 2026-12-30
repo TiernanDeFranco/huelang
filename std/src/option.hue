@@ -13,7 +13,7 @@
 /// fn recover() -> i32 {
 ///     let value: Option<i32> = None;
 ///     let result = value ?? 42;
-///     #assert[result == 42];
+///     #[assert(result == 42)];
 ///     result
 /// }
 /// ```
@@ -32,3 +32,8 @@ pub fn or_i32(value: Option<i32>, fallback: i32) -> i32 {
 pub fn is_some_i32(value: Option<i32>) -> bool {
     value != None
 }
+
+/// Use the fallback when a Copy value is absent. Equivalent to `value ?? fallback`.
+pub fn or<T:Copy>(value:Option<T>,fallback:T)->T {value??fallback}
+/// Whether an option contains a Copy value.
+pub fn is_some<T:Copy>(value:Option<T>)->bool {value!=None}

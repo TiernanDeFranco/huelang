@@ -1,0 +1,62 @@
+use std::process::arguments;
+use std::fs;
+use std::io::stdio;
+use std::fmt;
+use std::fs::File;
+use std::json::{validate,ValidationKind};
+
+struct Outcome{code:i32,offset:usize}
+fn exit_code(code:i32)->Outcome{Outcome{code:code,offset:0}}
+@fn validate_path<;N>()->Outcome{
+    let mut status:i32=0;
+    if arguments::count(&mut status)!=2||status!=0{return exit_code(2);}
+    let zero:u8=0;
+    let mut path:[u8;N]=[zero;N];
+    let arg=arguments::get(1,&mut path);
+    if arg.status!=0||arg.bytes==0||arg.bytes>path.len(){return exit_code(3);}
+    let mut input:[u8;N]=[zero;N];
+    let loaded=File::read_all_path@(path[0..arg.bytes],&mut input);
+    if loaded.status==fs::capacity_exceeded(){return exit_code(4);}
+    if loaded.status!=fs::ok(){return exit_code(3);}
+    if loaded.bytes>input.len(){return exit_code(4);}
+    let text=input[0..loaded.bytes].to_string();
+    if text==None{return exit_code(5);}
+    let result=validate(text.inner());
+    match result.kind{
+        ValidationKind::Valid=>exit_code(0),
+        ValidationKind::Invalid=>Outcome{code:6,offset:result.offset},
+        ValidationKind::DepthExceeded=>Outcome{code:7,offset:result.offset},
+        ValidationKind::TooLong=>exit_code(4),
+    }
+}
+fn diagnostic(code:i32)->string{
+    if code==0{return "valid JSON\n";}
+    if code==2{return "usage: json-validate FILE\n";}
+    if code==3{return "cannot read path\n";}
+    if code==4{return "input exceeds capacity\n";}
+    if code==5{return "invalid UTF-8\n";}
+    if code==6{return "invalid JSON structure\n";}
+    if code==7{return "JSON nesting exceeds limit\n";}
+    "unexpected error\n"
+}
+fn report(result:Outcome)->i32{
+    let code=result.code;
+    if code==6||code==7{
+        let message:string=if code==6{"invalid JSON at byte "}else{"JSON nesting exceeds limit at byte "};
+        let prefix=stdio::write_error_text(message);
+        let number=fmt::u64_decimal(u64(result.offset));
+        let digits=stdio::write_error_all(number.bytes[number.start..21]);
+        let newline=stdio::write_error_text("\n");
+        return code;
+    }
+    let message=diagnostic(code);
+    if code==0{
+        let write=stdio::write_text(message);
+        if write.status!=stdio::ok(){return 8;}
+    }else{
+        let write=stdio::write_error_text(message);
+    }
+    code
+}
+@fn main()->i32{report(validate_path::<4096>@())}
+

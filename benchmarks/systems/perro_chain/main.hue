@@ -1,0 +1,27 @@
+use C "chain_bench.c";
+#[abi(C)]
+struct Vec3 { x:f32, y:f32, z:f32 }
+#[abi(C)]
+struct Frame { translations:[Vec3;8192], world:[Vec3;8192] }
+// Identity rotations, unit scales, parent[i] == i - 1. Exact sequential
+// translation component of the Perro chain fixture, including cached output.
+fn propagate(src:&[Vec3], dst:&mut [Vec3])
+    req:[dst.len()>0,src.len()>0,dst.len()<=src.len(), Disjoint(src,src.len(),dst,dst.len())]
+{
+    let mut sum=src[0];
+    dst[0]=sum;
+    for i in 1..dst.len() {
+        let v=src[i];
+        sum=Vec3 {x:sum.x+v.x,y:sum.y+v.y,z:sum.z+v.z};
+        dst[i]=sum;
+    }
+}
+trusted ffi export fn hue_chain(p:^mut Frame,count:usize)
+    req:[Writable(p,1),Initialized(p,1),count<=8192]
+{
+    if count==0 {return;}
+    let f=p.as_mut();
+    propagate((*f).translations[0..count],(*f).world[0..count]);
+}
+trusted ffi fn run_chain_benchmark()->i32 effects:[];
+fn main()->i32 {run_chain_benchmark()}

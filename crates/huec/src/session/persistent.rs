@@ -12,22 +12,29 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, Metadata, OpenOptions, TryLockError},
     hash::{Hash, Hasher},
     io::{self, Read, Write as _},
     path::{Path, PathBuf},
 };
 
+mod relative;
 mod standard;
 use super::LibraryLayout;
+use relative::Relative;
 
-const SCHEMA: &str = "hue-proof-cache-v2";
-const PREVIOUS_SCHEMA: &str = "hue-proof-cache-v1";
+const SCHEMA: &str = "hue-proof-cache-v4";
+const RAW_SHA_SCHEMA: &str = "hue-proof-cache-v3";
+const PREVIOUS_SCHEMA: &str = "hue-proof-cache-v2";
+const LEGACY_SCHEMA: &str = "hue-proof-cache-v1";
 const BUILD: &str = env!("HUE_PROOF_BUILD");
 pub const DEFAULT_PROOF_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const LOCK_MARKER: &[u8] = b"Hue proof cache lock v1\n";
-const SNAPSHOT_PREFIX: &[u8] = b"{\"schema\":\"hue-proof-cache-v2\",";
+const SNAPSHOT_PREFIX: &[u8] = b"{\"schema\":\"hue-proof-cache-v4\",";
+const RAW_SHA_PREFIX: &[u8] = b"{\"schema\":\"hue-proof-cache-v3\",";
+const PREVIOUS_PREFIX: &[u8] = b"{\"schema\":\"hue-proof-cache-v2\",";
+const LEGACY_PREFIX: &[u8] = b"{\"schema\":\"hue-proof-cache-v1\",";
 
 #[derive(Deserialize, PartialEq, Serialize)]
 struct Entry {
@@ -35,12 +42,19 @@ struct Entry {
     proof: StoredProof,
 }
 
-#[derive(Deserialize, Serialize)]
 struct CacheFile {
     schema: String,
     build: String,
-    checksum: String,
     entries: BTreeMap<usize, Entry>,
+}
+
+#[derive(Deserialize)]
+struct RawCacheFile<'a> {
+    schema: String,
+    build: String,
+    checksum: String,
+    #[serde(borrow)]
+    entries: &'a serde_json::value::RawValue,
 }
 
 #[derive(Serialize)]
@@ -60,14 +74,30 @@ pub struct PersistentCacheStats {
     pub budget_bytes: usize,
     pub bytes_before: u64,
     pub bytes_after: u64,
+    /// Logical decoded snapshot bytes; budgets apply to these, not compressed storage.
+    pub decoded_bytes_before: u64,
+    pub decoded_bytes_after: u64,
     pub retained: usize,
     pub skipped_for_budget: usize,
+    /// Shared snapshot entries already validated and reused without re-encoding.
+    pub reused_without_reencode: usize,
+    /// Maximum concurrent fingerprint workers used in a verification layer.
+    pub fingerprint_workers: usize,
+    /// Time spent reading the snapshot at open, including exact validation.
+    pub snapshot_read_ms: f64,
+    pub snapshot_envelope_ms: f64,
+    pub snapshot_checksum_ms: f64,
+    pub snapshot_entries_ms: f64,
+    pub snapshot_merge_read_ms: f64,
+    /// Exact committed snapshot matched the already validated reader snapshot.
+    pub snapshot_merge_reused: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ProofCacheInventory {
     pub status: &'static str,
     pub bytes: u64,
+    pub decoded_bytes: u64,
     pub entries: usize,
 }
 
@@ -84,6 +114,10 @@ pub(super) struct DiskCache {
     shared: bool,
     shared_ready: bool,
     shared_entries: BTreeMap<usize, Entry>,
+    restored: BTreeSet<usize>,
+    reused_current: BTreeSet<usize>,
+    decode_jobs: usize,
+    initial_snapshot_digest: Option<[u8; 32]>,
 }
 
 impl DiskCache {
@@ -91,7 +125,11 @@ impl DiskCache {
         (self.lock.is_some() || self.shared_ready) && self.entry_limit > 1
     }
 
+    #[cfg(test)]
     pub fn open_with_budget(path: &Path, budget_bytes: usize) -> Self {
+        Self::open_with_budget_jobs(path, budget_bytes, 1)
+    }
+    pub fn open_with_budget_jobs(path: &Path, budget_bytes: usize, jobs: usize) -> Self {
         let budget_bytes = budget_bytes.min(DEFAULT_PROOF_CACHE_BYTES);
         let mut cache = Self {
             path: path.to_owned(),
@@ -111,6 +149,10 @@ impl DiskCache {
             shared: false,
             shared_ready: false,
             shared_entries: BTreeMap::new(),
+            restored: BTreeSet::new(),
+            reused_current: BTreeSet::new(),
+            decode_jobs: jobs.max(1),
+            initial_snapshot_digest: None,
         };
         let result = CachePaths::for_snapshot(path).and_then(|paths| paths.lock(path, true));
         let lock = match result {
@@ -124,7 +166,14 @@ impl DiskCache {
                 return cache;
             }
         };
-        let (inventory, file) = match read_snapshot(path) {
+        let snapshot_start = std::time::Instant::now();
+        let mut snapshot_timing = SnapshotTiming::default();
+        let snapshot = read_snapshot_timed(path, &mut snapshot_timing, jobs);
+        cache.stats.snapshot_read_ms = snapshot_start.elapsed().as_secs_f64() * 1000.0;
+        cache.stats.snapshot_envelope_ms = snapshot_timing.envelope_ms;
+        cache.stats.snapshot_checksum_ms = snapshot_timing.checksum_ms;
+        cache.stats.snapshot_entries_ms = snapshot_timing.entries_ms;
+        let (inventory, file) = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 cache.stats.status = if error.kind() == io::ErrorKind::InvalidInput {
@@ -137,11 +186,14 @@ impl DiskCache {
         };
         cache.stats.bytes_before = inventory.bytes;
         cache.stats.bytes_after = inventory.bytes;
+        cache.stats.decoded_bytes_before = inventory.decoded_bytes;
+        cache.stats.decoded_bytes_after = inventory.decoded_bytes;
         cache.stats.retained = inventory.entries;
         match inventory.status {
             "missing" => {}
             "loaded" => {
                 cache.stats.status = "loaded";
+                cache.initial_snapshot_digest = snapshot_timing.digest;
                 cache.previous = file.expect("loaded snapshot").entries;
             }
             "verifier_changed" => {
@@ -163,8 +215,12 @@ impl DiskCache {
 
     /// A shared cache retains distinct fingerprints across projects and edits.
     /// The full fingerprint is always checked, even on a truncated-key collision.
+    #[cfg(test)]
     pub fn open_shared(path: &Path, budget: usize) -> Self {
-        let mut disk = Self::open_with_budget(path, budget);
+        Self::open_shared_jobs(path, budget, 1)
+    }
+    pub fn open_shared_jobs(path: &Path, budget: usize, jobs: usize) -> Self {
+        let mut disk = Self::open_with_budget_jobs(path, budget, jobs);
         disk.shared = true;
         // Shared workers need not hold a single lock during verification.
         // Reopen the latest snapshot and merge at publication instead.
@@ -189,16 +245,32 @@ impl DiskCache {
         can_infer: bool,
     ) -> Result<FunctionProof, &'static str> {
         let fingerprint = key.digest.as_str();
-        let proof = match self.previous.get(&self.key(id, fingerprint)) {
-            Some(entry) if entry.fingerprint != fingerprint => Err("persistent_key_changed"),
-            Some(entry) => entry
-                .proof
-                .decode(function, sources, can_infer, key.library)
-                .ok_or("persistent_invalid_entry"),
-            None => Err("persistent_entry_missing"),
+        let disk_key = self.key(id, fingerprint);
+        let read = |digest: &str, relocation: Option<Relative>| {
+            let disk_key = self.key(id, digest);
+            match self.previous.get(&disk_key) {
+                Some(entry) if entry.fingerprint != digest => Err("persistent_key_changed"),
+                Some(entry) => entry
+                    .proof
+                    .decode(function, sources, can_infer, key.library, relocation)
+                    .ok_or("persistent_invalid_entry"),
+                None => Err("persistent_entry_missing"),
+            }
         };
+        let mut proof = read(fingerprint, key.relative);
+        let mut restored_key = disk_key;
+        if proof.is_err()
+            && !self.previous.is_empty()
+            && let Some(absolute) = key.absolute_digest(function)
+        {
+            proof = read(&absolute, None);
+            restored_key = self.key(id, &absolute);
+        }
         if proof.is_ok() {
             self.stats.hits += 1;
+            if self.shared {
+                self.restored.insert(restored_key);
+            }
         } else {
             self.stats.misses += 1;
         }
@@ -216,6 +288,23 @@ impl DiskCache {
         if self.lock.is_none() && !self.shared_ready {
             return;
         }
+        // A decoded disk hit is already represented in the snapshot. The
+        // caller has independently completed current policy/eligibility checks.
+        // Preserve the original payload (including localized std coordinates)
+        // and only move it into the priority publication set if a write is needed.
+        let disk_key = self.key(id, &key.digest);
+        if self.shared
+            && self.restored.contains(&disk_key)
+            && self
+                .previous
+                .get(&disk_key)
+                .is_some_and(|e| e.fingerprint == key.digest)
+        {
+            if self.reused_current.insert(disk_key) {
+                self.stats.reused_without_reencode += 1;
+            }
+            return;
+        }
         let Some(mut proof) = StoredProof::encode(function, report, requirements) else {
             return;
         };
@@ -224,7 +313,17 @@ impl DiskCache {
         {
             return;
         }
-        let fingerprint = key.digest;
+        let fingerprint = if let Some(relative) = key.relative {
+            if relative.localize(&mut proof).is_some() {
+                key.digest
+            } else if let Some(absolute) = key.absolute_digest(function) {
+                absolute
+            } else {
+                return;
+            }
+        } else {
+            key.digest
+        };
         let key = self.key(id, &fingerprint);
         let entry = Entry { fingerprint, proof };
         if self.shared {
@@ -264,7 +363,7 @@ impl DiskCache {
     // matched at open. In particular, don't undo a concurrent prune.
     fn unchanged_shared(&self) -> bool {
         !self.changed
-            && self.stats.bytes_before <= self.stats.budget_bytes as u64
+            && self.stats.decoded_bytes_before <= self.stats.budget_bytes as u64
             && self
                 .shared_entries
                 .iter()
@@ -313,32 +412,60 @@ impl DiskCache {
             if self.unchanged_shared() {
                 return self.stats;
             }
-            // Release the read snapshot before loading the latest committed
-            // entries under the writer lock.
-            self.previous.clear();
+            // Keep this run's validated reused entries in priority order,
+            // without encoding or cloning them on the read-only path.
+            for id in std::mem::take(&mut self.reused_current) {
+                if let Some(entry) = self.previous.remove(&id) {
+                    self.shared_entries.entry(id).or_insert(entry);
+                }
+            }
+            // Preserve the decoded read snapshot until we compare actual
+            // committed bytes under the writer lock. If anything changed,
+            // drop it before decoding the latest entries as previously.
             let latest = CachePaths::for_snapshot(&self.path)
                 .and_then(|paths| paths.lock(&self.path, true))
                 .and_then(|lock| {
-                    let (inventory, file) = read_snapshot(&self.path)?;
+                    let merge_start = std::time::Instant::now();
+                    let raw = read_snapshot_bytes(&self.path)?;
+                    let reusable = self.initial_snapshot_digest.is_some_and(|expected| {
+                        raw.as_ref().and_then(|r| r.bytes.as_deref())
+                            .is_some_and(|b| blake3::hash(b).as_bytes() == &expected)
+                    });
+                    let (inventory, file) = if reusable {
+                        (ProofCacheInventory {
+                            status: "loaded",
+                            bytes: raw.as_ref().unwrap().length,
+                            decoded_bytes: self.stats.decoded_bytes_before,
+                            entries: self.stats.retained,
+                        }, None)
+                    } else {
+                        self.previous.clear();
+                        decode_snapshot_inventory(raw, &mut SnapshotTiming::default(), self.decode_jobs)
+                    };
+                    self.stats.snapshot_merge_read_ms = merge_start.elapsed().as_secs_f64() * 1000.0;
                     if !matches!(inventory.status, "missing" | "loaded" | "verifier_changed") {
                         return Err(io::Error::other("unrecognized shared proof cache"));
                     }
                     lock.clear_staging()?;
-                    Ok((lock, inventory, file))
+                    Ok((lock, inventory, file, reusable))
                 });
-            let Ok((lock, inventory, file)) = latest else {
+            let Ok((lock, inventory, file, reusable)) = latest else {
                 self.stats.write_failed = true;
                 return self.stats;
             };
             self.lock = Some(lock);
             self.stats.bytes_after = inventory.bytes;
+            self.stats.decoded_bytes_after = inventory.decoded_bytes;
             self.stats.retained = inventory.entries;
             self.changed = inventory.status == "verifier_changed";
-            self.previous = if inventory.status == "loaded" {
-                file.expect("loaded snapshot").entries
-            } else {
-                BTreeMap::new()
-            };
+            self.stats.snapshot_merge_reused = reusable;
+            if !reusable {
+                self.previous = if inventory.status == "loaded" {
+                    file.expect("loaded snapshot").entries
+                } else {
+                    BTreeMap::new()
+                };
+            }
 
             self.merge_shared();
         }
@@ -347,19 +474,20 @@ impl DiskCache {
         };
         if !self.changed
             && self.previous.is_empty()
-            && self.stats.bytes_after <= self.stats.budget_bytes as u64
+            && self.stats.decoded_bytes_after <= self.stats.budget_bytes as u64
         {
             return self.stats;
         }
         let result = if self.entry_count == 0 {
-            remove_regular_file(&self.path).map(|()| 0)
+            remove_regular_file(&self.path).map(|()| (0,0))
         } else {
             self.entries.push(b'}');
-            lock.publish(&self.path, &self.entries)
+            lock.publish(&self.path, &self.entries, self.shared)
         };
         match result {
-            Ok(bytes) => {
+            Ok((bytes, decoded_bytes)) => {
                 self.stats.bytes_after = bytes;
+                self.stats.decoded_bytes_after = decoded_bytes;
                 self.stats.stored = self.entry_count;
                 self.stats.retained = self.entry_count;
             }
@@ -408,42 +536,191 @@ fn cache_header(checksum: &str) -> Vec<u8> {
     header
 }
 
-fn read_snapshot(path: &Path) -> io::Result<(ProofCacheInventory, Option<CacheFile>)> {
-    let Some(metadata) = regular_metadata(path)? else {
-        return Ok((missing_inventory(), None));
+// Preserve every entry occurrence, including duplicate keys. A BTreeMap
+// of RawValue would discard an earlier malformed duplicate before the
+// typed parser could reject it. Re-wrap complete entry values in a JSON
+// object per chunk so serde sees the same nesting and Entry schema.
+struct RawEntries<'a>(Vec<(usize, &'a serde_json::value::RawValue)>);
+impl<'de> Deserialize<'de> for RawEntries<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = RawEntries<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a proof entry object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut out = Vec::new();
+                while let Some(item) =
+                    map.next_entry::<usize, &'de serde_json::value::RawValue>()?
+                {
+                    out.push(item);
+                }
+                Ok(RawEntries(out))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+fn decode_entries_parallel(payload: &str, jobs: usize) -> Option<BTreeMap<usize, Entry>> {
+    use std::fmt::Write as _;
+    let entries = serde_json::from_str::<RawEntries<'_>>(payload).ok()?.0;
+    if entries.is_empty() {
+        return Some(BTreeMap::new());
+    }
+    let workers = jobs
+        .min(8)
+        .min(std::thread::available_parallelism().map_or(1, usize::from))
+        .min(entries.len().div_ceil(256))
+        .max(1);
+    let chunk = entries.len().div_ceil(workers);
+    let decode = |slice: &[(usize, &serde_json::value::RawValue)]| {
+        let mut text =
+            String::with_capacity(slice.iter().map(|(_, v)| v.get().len() + 24).sum::<usize>() + 2);
+        text.push('{');
+        for (i, (id, value)) in slice.iter().enumerate() {
+            if i > 0 {
+                text.push(',');
+            }
+            write!(&mut text, "\"{id}\":").ok()?;
+            text.push_str(value.get());
+        }
+        text.push('}');
+        serde_json::from_str::<BTreeMap<usize, Entry>>(&text).ok()
     };
-    let mut bytes = Vec::new();
-    let mut file = None;
-    if metadata.len() <= DEFAULT_PROOF_CACHE_BYTES as u64 {
-        File::open(path)?
-            .take((DEFAULT_PROOF_CACHE_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
+    if workers <= 1 {
+        return decode(&entries);
+    }
+    std::thread::scope(|scope| {
+        let decode = &decode;
+        let threads = entries
+            .chunks(chunk)
+            .map(|slice| scope.spawn(move || decode(slice)))
+            .collect::<Vec<_>>();
+        let mut out = BTreeMap::new();
+        for thread in threads {
+            out.extend(thread.join().ok()??);
+        }
+        Some(out)
+    })
+}
+
+#[derive(Default)]
+struct SnapshotTiming {
+    envelope_ms: f64,
+    checksum_ms: f64,
+    entries_ms: f64,
+    digest: Option<[u8; 32]>,
+}
+fn decode_snapshot(bytes: &[u8], timing: &mut SnapshotTiming, jobs: usize) -> Option<CacheFile> {
+    let start = std::time::Instant::now();
+    let raw = serde_json::from_slice::<RawCacheFile<'_>>(bytes);
+    timing.envelope_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let raw = raw.ok()?;
+    if !matches!(
+        raw.schema.as_str(),
+        SCHEMA | RAW_SHA_SCHEMA | PREVIOUS_SCHEMA | LEGACY_SCHEMA
+    ) {
+        return None;
+    }
+    // v4 and v3 check the exact JSON payload bytes written by CacheLock::publish.
+    // v4 uses the same full 256-bit BLAKE3 digest as other build-cache artifacts;
+    // v3 retains SHA-256. Older schemas hash the re-encoded normalized map.
+    let payload = raw.entries.get().as_bytes();
+    let start = std::time::Instant::now();
+    let raw_checksum = match raw.schema.as_str() {
+        SCHEMA => Some(blake3::hash(payload).to_hex().to_string()),
+        RAW_SHA_SCHEMA => Some(format!("{:x}", Sha256::digest(payload))),
+        _ => None,
+    };
+    timing.checksum_ms = start.elapsed().as_secs_f64() * 1000.0;
+    if raw_checksum
+        .as_ref()
+        .is_some_and(|digest| digest != &raw.checksum)
+    {
+        return None;
+    }
+    let start = std::time::Instant::now();
+    let entries = if raw.schema == SCHEMA && jobs > 1 && payload.len() >= 512 * 1024 {
+        decode_entries_parallel(raw.entries.get(), jobs)
+    } else {
+        serde_json::from_str::<BTreeMap<usize, Entry>>(raw.entries.get()).ok()
+    };
+    timing.entries_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let entries = entries?;
+    if raw_checksum.is_none() && raw.checksum != checksum(&entries) {
+        return None;
+    }
+    Some(CacheFile {
+        schema: raw.schema,
+        build: raw.build,
+        entries,
+    })
+}
+
+fn read_snapshot(path: &Path) -> io::Result<(ProofCacheInventory, Option<CacheFile>)> {
+    read_snapshot_timed(path, &mut SnapshotTiming::default(), 1)
+}
+struct SnapshotBytes {
+    length: u64,
+    bytes: Option<Vec<u8>>,
+}
+
+fn read_snapshot_bytes(path: &Path) -> io::Result<Option<SnapshotBytes>> {
+    let Some(metadata) = regular_metadata(path)? else { return Ok(None); };
+    let length = metadata.len();
+    let mut raw = SnapshotBytes { length, bytes: None };
+    if length <= DEFAULT_PROOF_CACHE_BYTES as u64 {
+        let mut bytes = Vec::new();
+        File::open(path)?.take((DEFAULT_PROOF_CACHE_BYTES + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.len() <= DEFAULT_PROOF_CACHE_BYTES {
-            file = serde_json::from_slice::<CacheFile>(&bytes)
-                .ok()
-                .filter(|file| {
-                    matches!(file.schema.as_str(), SCHEMA | PREVIOUS_SCHEMA)
-                        && file.checksum == checksum(&file.entries)
-                });
+            raw.bytes = Some(bytes);
         }
     }
+    Ok(Some(raw))
+}
+
+fn decode_snapshot_inventory(
+    raw: Option<SnapshotBytes>, timing: &mut SnapshotTiming, jobs: usize,
+) -> (ProofCacheInventory, Option<CacheFile>) {
+    let Some(raw) = raw else { return (missing_inventory(), None); };
+    let physical_digest = raw.bytes.as_deref().map(|b| *blake3::hash(b).as_bytes());
+    let decoded = raw.bytes.and_then(|b| crate::cache_codec::decode(b, DEFAULT_PROOF_CACHE_BYTES).ok());
+    let decoded_bytes = decoded.as_ref().map_or(0, |b| b.len() as u64);
+    let file = decoded.as_deref().and_then(|bytes| decode_snapshot(bytes, timing, jobs));
     let status = match &file {
         Some(file) if file.schema == SCHEMA && file.build == BUILD => "loaded",
         Some(_) => "verifier_changed",
         None => "invalid",
     };
+    // Hash every byte, not just the stored checksum header. Reuse is only
+    // possible after full original checksum/schema/entry validation.
+    if status == "loaded" {
+        timing.digest = physical_digest;
+    }
     let inventory = ProofCacheInventory {
         status,
-        bytes: metadata.len(),
+        bytes: raw.length,
+        decoded_bytes,
         entries: file.as_ref().map_or(0, |file| file.entries.len()),
     };
-    Ok((inventory, file))
+    (inventory, file)
+}
+
+fn read_snapshot_timed(
+    path: &Path, timing: &mut SnapshotTiming, jobs: usize,
+) -> io::Result<(ProofCacheInventory, Option<CacheFile>)> {
+    Ok(decode_snapshot_inventory(read_snapshot_bytes(path)?, timing, jobs))
 }
 
 fn missing_inventory() -> ProofCacheInventory {
     ProofCacheInventory {
         status: "missing",
         bytes: 0,
+        decoded_bytes: 0,
         entries: 0,
     }
 }
@@ -589,7 +866,17 @@ impl CacheLock {
             File::open(&self.staging)?
                 .take(SNAPSHOT_PREFIX.len() as u64)
                 .read_to_end(&mut prefix)?;
-            if !SNAPSHOT_PREFIX.starts_with(&prefix) {
+            if ![
+                SNAPSHOT_PREFIX,
+                RAW_SHA_PREFIX,
+                PREVIOUS_PREFIX,
+                LEGACY_PREFIX,
+            ]
+            .iter()
+            .any(|format| format.starts_with(&prefix))
+                && !prefix.starts_with(crate::cache_codec::MAGIC)
+                && !crate::cache_codec::MAGIC.starts_with(&prefix)
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "unrecognized proof cache staging file",
@@ -599,23 +886,33 @@ impl CacheLock {
         remove_regular_file(&self.staging)
     }
 
-    fn publish(&self, path: &Path, entries: &[u8]) -> io::Result<u64> {
-        let header = cache_header(&format!("{:x}", Sha256::digest(entries)));
+    fn publish(&self, path: &Path, entries: &[u8], shared: bool) -> io::Result<(u64,u64)> {
+        let header = cache_header(&blake3::hash(entries).to_hex());
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&self.staging)?;
-        let result = file
-            .write_all(&header)
-            .and_then(|()| file.write_all(entries))
-            .and_then(|()| file.write_all(b"}"))
-            .and_then(|()| file.sync_all());
+        let decoded_size = header.len() + entries.len() + 1;
+        let (result, stored_size) = if shared {
+            let mut raw = Vec::with_capacity(decoded_size);
+            raw.extend_from_slice(&header);
+            raw.extend_from_slice(entries);
+            raw.push(b'}');
+            let encoded = crate::cache_codec::encode(&raw);
+            let size = encoded.len();
+            (file.write_all(&encoded).and_then(|()| file.sync_all()), size)
+        } else {
+            (file.write_all(&header)
+                .and_then(|()| file.write_all(entries))
+                .and_then(|()| file.write_all(b"}"))
+                .and_then(|()| file.sync_all()), decoded_size)
+        };
         drop(file);
         let result = result.and_then(|()| fs::rename(&self.staging, path));
         if result.is_err() {
             let _ = self.clear_staging();
         }
-        result.map(|()| (header.len() + entries.len() + 1) as u64)
+        result.map(|()| (stored_size as u64, decoded_size as u64))
     }
 }
 
@@ -626,6 +923,7 @@ pub(super) fn trusted(summary: FunctionSummary) -> bool {
 pub(super) fn eligible(report: &Report) -> bool {
     report.diagnostics.is_empty()
         && report.text_return.is_none()
+        && report.slice_return.is_none()
         && report.allocation_assumptions.is_empty()
         && report.local_trust.is_empty()
         && report.unchecked_bounds.is_empty()
@@ -668,6 +966,26 @@ pub(super) fn fingerprint<'a>(
     }
     scratch.0.clear();
     let module = &project.modules[project.functions[function.id].module];
+    if configuration.shared
+        && !can_infer
+        && function.callees.is_empty()
+        && configuration.relative_modules[project.functions[function.id].module]
+        && function.signature.declaration.file == module.file
+    {
+        let name = project.qualified_module(project.functions[function.id].module);
+        ("relative-leaf-v2", &name, can_infer).hash(scratch);
+        if let Some(relative) = Relative::hash(function, scratch) {
+            let mut hash = configuration.seed.clone();
+            hash.update(&scratch.0);
+            return Some(Fingerprint {
+                digest: hash.finalize().to_hex().to_string(),
+                library: None,
+                relative: Some(relative),
+                absolute_fallback: Some((&configuration.seed, name)),
+            });
+        }
+        scratch.0.clear();
+    }
     if configuration.shared {
         (
             project.qualified_module(project.functions[function.id].module),
@@ -703,9 +1021,12 @@ pub(super) fn fingerprint<'a>(
     }
     let mut hash = configuration.seed.clone();
     hash.update(&scratch.0);
+    let absolute = hash.finalize().to_hex().to_string();
     Some(Fingerprint {
-        digest: format!("{:x}", hash.finalize()),
+        digest: absolute,
         library: None,
+        relative: None,
+        absolute_fallback: None,
     })
 }
 
@@ -713,12 +1034,27 @@ pub(super) fn fingerprint<'a>(
 pub(super) struct Fingerprint<'a> {
     digest: String,
     library: Option<&'a LibraryLayout>,
+    relative: Option<Relative>,
+    absolute_fallback: Option<(&'a blake3::Hasher, String)>,
+}
+
+impl Fingerprint<'_> {
+    fn absolute_digest(&self, function: &Function) -> Option<String> {
+        let (seed, name) = self.absolute_fallback.as_ref()?;
+        debug_assert!(function.callees.is_empty());
+        let mut scratch = FingerprintBytes::default();
+        (name, false, function).hash(&mut scratch);
+        let mut hash = (*seed).clone();
+        hash.update(&scratch.0);
+        Some(hash.finalize().to_hex().to_string())
+    }
 }
 
 pub(super) struct FingerprintConfiguration {
-    seed: Sha256,
+    seed: blake3::Hasher,
     shared: bool,
     standard: Option<standard::Standard>,
+    relative_modules: Vec<bool>,
 }
 
 impl FingerprintConfiguration {
@@ -727,14 +1063,15 @@ impl FingerprintConfiguration {
         heap: &HeapConfiguration,
         externs: &BTreeMap<String, PathBuf>,
     ) -> Self {
-        let framed = format!("typed-v1 {BUILD} {settings:?} {heap:?} {externs:?}");
-        let mut hash = Sha256::new();
-        hash.update(framed.len().to_le_bytes());
+        let framed = format!("typed-blake3-v2 {BUILD} {settings:?} {heap:?} {externs:?}");
+        let mut hash = blake3::Hasher::new();
+        hash.update(&framed.len().to_le_bytes());
         hash.update(framed.as_bytes());
         Self {
             seed: hash,
             shared: false,
             standard: None,
+            relative_modules: Vec::new(),
         }
     }
 
@@ -749,6 +1086,14 @@ impl FingerprintConfiguration {
     ) -> Self {
         self.standard =
             standard::Standard::discover(self.seed.clone(), project, sources, functions);
+        // Source shifts in small modules invalidate few proofs, while the
+        // extra coordinate projection applies to every warm hit. Admit only
+        // large modules, where a single edit can displace hundreds of proofs.
+        let mut counts = vec![0usize; project.modules.len()];
+        for function in functions {
+            counts[project.functions[function.id].module] += 1;
+        }
+        self.relative_modules = counts.into_iter().map(|count| count >= 128).collect();
         let mut layout = FingerprintBytes::default();
         let mut mapped = std::collections::BTreeSet::new();
         for (id, module) in project.modules.iter().enumerate() {
@@ -773,9 +1118,10 @@ impl FingerprintConfiguration {
                 (&file.path, file.text.as_str()).hash(&mut layout);
             }
         }
-        self.seed.update(b"shared-typed-v1");
+        self.seed.update(b"shared-typed-v2");
         self.seed.update(&layout.0);
-        self.seed.update(format!("{:?}", project.external_target));
+        self.seed
+            .update(format!("{:?}", project.external_target).as_bytes());
         self.shared = true;
         self
     }
@@ -810,6 +1156,8 @@ impl io::Write for CacheDigestWriter {
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct StoredProof {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    arithmetic_ranges: Vec<StoredArithmeticRange>,
     proven: Vec<(String, [usize; 3])>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     proven_branches: Vec<(usize, bool, usize)>,
@@ -830,6 +1178,17 @@ struct StoredProof {
     requirements: Vec<StoredRequirement>,
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+struct StoredArithmeticRange {
+    at: Coordinates,
+    op: crate::syntax::BinOp,
+    int: crate::ir::Int,
+    left_min: i128,
+    left_max: i128,
+    right_min: i128,
+    right_max: i128,
+}
+
 impl StoredProof {
     fn encode(
         function: &Function,
@@ -837,6 +1196,11 @@ impl StoredProof {
         requirements: &[LiftedRequirement],
     ) -> Option<Self> {
         Some(Self {
+            arithmetic_ranges: report.arithmetic_ranges.iter().map(|fact| StoredArithmeticRange {
+                at: coordinates(fact.span), op: fact.op, int: fact.int,
+                left_min: fact.left_min, left_max: fact.left_max,
+                right_min: fact.right_min, right_max: fact.right_max,
+            }).collect(),
             proven: report
                 .proven_sites
                 .iter()
@@ -874,7 +1238,13 @@ impl StoredProof {
         sources: &Sources,
         can_infer: bool,
         library: Option<&LibraryLayout>,
+        relative: Option<Relative>,
     ) -> Option<FunctionProof> {
+        if relative.is_some()
+            && (!self.requirements.is_empty() || !self.calls.is_empty() || library.is_some())
+        {
+            return None;
+        }
         if !self.write_footprint.valid_for(&function.signature)
             || !self.read_footprint.valid_for(&function.signature)
             || (!can_infer && !self.requirements.is_empty())
@@ -885,6 +1255,9 @@ impl StoredProof {
         let span = |mut coords: Coordinates| {
             if let Some(layout) = library {
                 coords[0] = *layout.files.get(coords[0])?;
+            }
+            if let Some(relative) = relative {
+                coords = relative.absolute(coords)?;
             }
             checked_span(sources, coords)
         };
@@ -932,7 +1305,20 @@ impl StoredProof {
             .iter()
             .map(|&(block, taken, states)| ProvenBranch::from_block(function, block, taken, states))
             .collect::<Option<Vec<_>>>()?;
+        let mut arithmetic_ranges = self.arithmetic_ranges.iter().map(|fact| {
+            Some(crate::verify::arithmetic_ranges::ArithmeticRangeFact {
+                span: span(fact.at)?, op: fact.op, int: fact.int,
+                left_min: fact.left_min, left_max: fact.left_max,
+                right_min: fact.right_min, right_max: fact.right_max,
+            })
+        }).collect::<Option<Vec<_>>>()?;
+        if arithmetic_ranges.iter().any(|fact| !fact.valid()) { return None; }
+        arithmetic_ranges.sort_by_key(|fact| fact.key());
+        if !crate::verify::arithmetic_ranges::Observer::validate_for(function, &arithmetic_ranges) {
+            return None;
+        }
         let report = Report {
+            arithmetic_ranges,
             proven: proven_sites.len(),
             proven_sites,
             states: self.states,
@@ -1237,6 +1623,7 @@ mod tests {
         Entry {
             fingerprint: "a".repeat(64),
             proof: StoredProof {
+                arithmetic_ranges: Vec::new(),
                 proven: Vec::new(),
                 proven_branches: Vec::new(),
                 states: 2,
@@ -1337,6 +1724,75 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[test]
+    fn shared_merge_reuses_only_the_exact_validated_snapshot() {
+        let dir = TestDirectory::new();
+        let path = dir.0.join("shared.json");
+        let budget = DEFAULT_PROOF_CACHE_BYTES;
+        shared(&path, budget, &[1, 2]).finish();
+        let mut edited = shared(&path, budget, &[3]);
+        edited.reused_current.insert(1);
+        let stats = edited.finish();
+        assert!(stats.snapshot_merge_reused && !stats.write_failed);
+        assert_eq!(keys(&path), [1, 2, 3]);
+
+        // An intervening writer must never be lost even if the older reader
+        // has already validated its own proofs.
+        let earlier = shared(&path, budget, &[5]);
+        assert!(shared(&path, budget, &[4]).finish().snapshot_merge_reused);
+        let stats = earlier.finish();
+        assert!(!stats.snapshot_merge_reused && !stats.write_failed);
+        assert_eq!(keys(&path), [1, 2, 3, 4, 5]);
+
+        // Corruption of a payload with its old envelope/checksum unchanged
+        // must not match the reader's full-snapshot digest.
+        let pending = shared(&path, budget, &[6]);
+        let mut damaged = fs::read(&path).unwrap();
+        let tail = damaged.len() - 4;
+        damaged[tail] ^= 1;
+        fs::write(&path, &damaged).unwrap();
+        let stats = pending.finish();
+        assert!(!stats.snapshot_merge_reused && stats.write_failed);
+        assert_eq!(fs::read(&path).unwrap(), damaged);
+        assert_eq!(inspect_proof_cache(&path).unwrap().status, "invalid");
+    }
+
+    #[test]
+    fn parallel_snapshot_entry_decode_preserves_validation_and_duplicates() {
+        let rows = (0..1100)
+            .map(|i| {
+                let mut entry = test_entry();
+                entry.fingerprint = format!("{i:064x}");
+                (i, entry)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let payload = serde_json::to_string(&rows).unwrap();
+        for jobs in [1, 2, 4, 8, 16] {
+            assert!(decode_entries_parallel(&payload, jobs).as_ref() == Some(&rows));
+        }
+        let a = serde_json::to_string(&rows[&0]).unwrap();
+        let b = serde_json::to_string(&rows[&1]).unwrap();
+        let duplicate = format!("{{\"1\":{a},\"1\":{b}}}");
+        assert!(
+            decode_entries_parallel(&duplicate, 8).as_ref()
+                == serde_json::from_str::<BTreeMap<usize, Entry>>(&duplicate)
+                    .ok()
+                    .as_ref()
+        );
+        let invalid = format!("{{\"1\":{{}},\"1\":{b}}}");
+        assert!(decode_entries_parallel(&invalid, 8).is_none());
+        assert!(serde_json::from_str::<BTreeMap<usize, Entry>>(&invalid).is_err());
+        let bad_key = format!("{{\"not-a-number\":{a}}}");
+        assert!(decode_entries_parallel(&bad_key, 8).is_none());
+        // Force both occurrences into distinct canonical chunks/workers.
+        let cross_worker = format!("{},\"0\":{b}}}", &payload[..payload.len() - 1]);
+        let expected = serde_json::from_str::<BTreeMap<usize, Entry>>(&cross_worker).unwrap();
+        assert!(decode_entries_parallel(&cross_worker, 8).as_ref() == Some(&expected));
+        assert!(expected.get(&0) == rows.get(&1));
+        let invalid_first = format!("{{\"0\":{{}},{}", &payload[1..]);
+        assert!(decode_entries_parallel(&invalid_first, 8).is_none());
+        assert!(serde_json::from_str::<BTreeMap<usize, Entry>>(&invalid_first).is_err());
+    }
     fn store_entries(path: &Path, budget: usize, ids: &[usize]) -> PersistentCacheStats {
         let mut disk = DiskCache::open_with_budget(path, budget);
         for &id in ids {

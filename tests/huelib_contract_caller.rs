@@ -20,12 +20,12 @@ const GUARDED: &str = r#"use dep::math::lib::b;
 fn consume(i: i32) -> i32 {
     if i >= 10 { return 0; }
     let x = b(i);
-    #assert[x == i + 1];
-    #assert[x > i];
-    #assert[x <= 10];
+    #[assert(x == i + 1)];
+    #[assert(x > i)];
+    #[assert(x <= 10)];
     x
 }
-fn main() -> i32 { let v = b(2); #assert[v == 3]; 0 }
+fn main() -> i32 { let v = b(2); #[assert(v == 3)]; 0 }
 "#;
 
 fn interface(limit: i64, offset: i64) -> String {
@@ -125,7 +125,7 @@ fn imported_contract_is_a_checked_call_with_conditional_return_facts() {
         Default::default(),
         GUARDED.replace(
             "let x = b(i);",
-            "let y = b(i); let x = b(i); #assert[x == y];",
+            "let y = b(i); let x = b(i); #[assert(x == y)];",
         ),
     );
     assert!(
@@ -202,8 +202,8 @@ fn reversed_subtraction_uses_the_right_argument_and_requires_a_pure_call() {
 fn previous(other: i32, n: i32) -> i32 req: [n > 0] ens: [n - 1 == result] { n - 1 }
 fn check(i: i32, j: i32) req: [i > 0, j > 0] {
     let x = previous(i, j);
-    #assert[x == j - 1];
-    #assert[x < j];
+    #[assert(x == j - 1)];
+    #[assert(x < j)];
 }
 fn main() {}"#;
     let mut session = dir.cached();
@@ -227,7 +227,7 @@ fn verified_source_offset_survives_wrappers_and_only_valid_cache_hits() {
     let path = dir.0.join("main.hue");
     let source = wrapped(SOURCE_BUMP).replace(
         "let x = step(i);",
-        "let y = b(i); let x = step(i); #assert[x == y];",
+        "let y = b(i); let x = step(i); #[assert(x == y)];",
     );
     fs::write(&path, &source).unwrap();
     let check = |s: &mut Session| s.check(&path, Default::default());
@@ -334,7 +334,7 @@ fn offset_direction_matters_and_non_equality_is_not_exact() {
         .replace("i >= 10", "i <= 0")
         .replace("i + 1", "i - 1")
         .replace("x > i", "x < i")
-        .replace("#assert[x <= 10];", "")
+        .replace("#[assert(x <= 10)];", "")
         .replace("v == 3", "v == 1");
     let graph = dir.graph(declaration.clone());
     let valid = dir

@@ -123,7 +123,7 @@ fn foreign_boundary(result: &hue::Check, id: usize, name: &str) -> Option<Value>
         }
         value
     };
-    let parameters: Vec<_> = signature
+    let mut parameters: Vec<_> = signature
         .params
         .iter()
         .enumerate()
@@ -167,6 +167,20 @@ fn foreign_boundary(result: &hue::Check, id: usize, name: &str) -> Option<Value>
             .and_then(|file| file.text.get(frame.span.start..frame.span.end))
             .map_or(Value::Null, |text| json!(text.replace("\r\n", "\n")));
         effects.as_object_mut().unwrap().remove("span");
+    }
+    let is_loan_open = effects["handle"]["Loan"].is_object();
+    let loan_close_parameter = effects["handle"]["EndLoan"]["parameter"].as_u64().map(|n| n as usize);
+    let mut return_shape = type_shape(&signature.ret);
+    let mut ownership_parameters = signature.params.iter().map(|parameter| type_shape(&parameter.ty)).collect::<Vec<_>>();
+    if is_loan_open {
+        return_shape["ownership"] = json!("exclusive_foreign_loan");
+        return_shape["lifetime"] = json!("until_matching_endloan_on_nonnull_path");
+    }
+    if let Some(index) = loan_close_parameter {
+        for shape in [&mut parameters[index], &mut ownership_parameters[index]] {
+            shape["ownership"] = json!("consumes_foreign_loan_token_not_storage");
+            shape["lifetime"] = json!("invalidates_all_loan_aliases");
+        }
     }
     let requirements: Vec<_> = signature
         .requires
@@ -234,18 +248,19 @@ fn foreign_boundary(result: &hue::Check, id: usize, name: &str) -> Option<Value>
         })),
         "signature": {
             "parameters": parameters,
-            "return": type_shape(&signature.ret),
+            "return": return_shape,
         },
         "callbacks": callbacks,
         "ownership": {
             "contract": "explicit effects and adapter documentation required",
-            "parameters": signature.params.iter().map(|parameter| type_shape(&parameter.ty)).collect::<Vec<_>>(),
-            "return": type_shape(&signature.ret),
+            "parameters": ownership_parameters,
+            "return": return_shape,
         },
         "lifetime": {
             "retention": "unknown unless explicitly covered by a reviewed contract",
             "borrowed_views": "call-only unless the contract says otherwise",
             "opaque_handles": "caller must use the declared acquire, borrow and release effects",
+            "scoped_native_loan": if is_loan_open { json!("native opener promises a nullable, aligned, initialized, exclusive object disjoint from all live Hue views; validity ends at matching EndLoan") } else if loan_close_parameter.is_some() { json!("close ends exclusive access without freeing the storage or retaining a Hue reference") } else { Value::Null },
         },
         "trust": trust,
         "effects": effects,
@@ -833,7 +848,21 @@ pub(super) fn manifest(
                 "pure": evidence.map(|proof| proof.condition_is_pure),
             }));
         }
-        function_entries.push(json!({
+        let optimizer_ranges: Vec<_> = if status == "VERIFIED"
+            && result.summaries.get(id).is_some_and(|s| s.independently_verified()) {
+            report.into_iter().flat_map(|r| r.arithmetic_ranges()).map(|fact| json!({
+                "location": location(fact.span),
+                "operation": format!("{:?}", fact.op),
+                "signed": fact.int.signed,
+                "width": fact.int.bits,
+                "left": [fact.left_min, fact.left_max],
+                "right": [fact.right_min, fact.right_max],
+                "eligible_width": fact.narrow_type().map(|i| i.bits),
+                "eligible_signed": fact.narrow_type().map(|i| i.signed),
+                "exact_positive_divisor": fact.exact_positive_divisor(),
+            })).collect()
+        } else { Vec::new() };
+        let mut entry = json!({
             "id": format!("function:{}", function_name(id)),
             "function": function_name(id),
             "status": status,
@@ -854,7 +883,31 @@ pub(super) fn manifest(
             "conditional_obligations": if status == "CONDITIONAL" { report.map_or(0, |r| r.proven) } else { 0 },
             "unverified_obligations": if status == "UNVERIFIED" { report.map_or(0, |r| r.proven) } else { 0 },
             "diagnostics": report.map_or(0, |report| report.diagnostics.len()),
-        }));
+            "effects": result.summaries.get(id).map(|summary| summary.effects),
+            "proof_sites": report.into_iter().flat_map(|report| &report.proven_sites).map(|site| json!({
+                "code": site.code,
+                "function_proof_context": status,
+                "location": location(site.span),
+                "source": result.sources.files.get(site.span.file).and_then(|file| file.text.get(site.span.start..site.span.end)).map(|text|text.replace("\r\n","\n")),
+            })).collect::<Vec<_>>(),
+        });
+        if !optimizer_ranges.is_empty() {
+            entry["optimizer_ranges"] = json!(optimizer_ranges);
+        }
+        if result.functions[id].signature.foreign.is_none()
+            && let Some(frame) = &result.functions[id].signature.permission_frame
+        {
+            let mut effects = json!(frame);
+            if let Some(borrows) = effects["handle_borrows"].as_array_mut() {
+                for borrow in borrows {
+                    if let Some(closer) = borrow["closer"].as_u64() {
+                        borrow["closer_name"] = json!(function_name(closer as usize));
+                    }
+                }
+            }
+            entry["checked_effects"] = effects;
+        }
+        function_entries.push(entry);
     }
 
     let rejected_functions = function_entries
@@ -947,6 +1000,15 @@ pub(super) fn print(manifest: &Value) {
         manifest["summary"]["inactive_trust_sites"],
         manifest["summary"]["missing_contracts"],
     );
+    if let Some(diff)=manifest.get("diff") {
+        println!("Audit diff: {} assumption-site change(s), {} function change(s)",diff["summary"]["site_changes"],diff["summary"]["function_changes"]);
+        for entry in diff["site_changes"].as_array().into_iter().flatten() {
+            println!("  {} site {}",entry["kind"].as_str().unwrap_or("?"),entry["id"].as_str().unwrap_or("?"));
+        }
+        for entry in diff["function_changes"].as_array().into_iter().flatten() {
+            println!("  {} {}",entry["kind"].as_str().unwrap_or("?"),entry["id"].as_str().unwrap_or("?"));
+        }
+    }
     for guard in manifest["terminating_checks"]
         .as_array()
         .into_iter()

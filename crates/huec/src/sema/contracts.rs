@@ -456,6 +456,51 @@ impl Lower<'_> {
         self.used_proof_call = true;
         let module = self.proof_scope_module();
         let project = self.project;
+        if let Some((name, family)) = path.split_last() {
+            let standard = project.lookup_standard(module, family);
+            let vector = standard == Some(StandardItem::Simd)
+                && matches!(name.as_str(), "extract" | "extract_or");
+            let mask = standard == Some(StandardItem::SimdMask)
+                && matches!(name.as_str(), "test" | "test_or");
+            if vector || mask {
+                self.type_refs
+                    .insert(family.to_vec(), TypeDependency::Standard(standard.unwrap()));
+                return self.simd_lane_call(name, args, mask, span);
+            }
+            if standard==Some(StandardItem::SimdMask) && super::mask_order_arity(name).is_some(){
+                self.type_refs.insert(family.to_vec(),TypeDependency::Standard(StandardItem::SimdMask));
+                return self.mask_order_call(name,args,span);
+            }
+            if standard == Some(StandardItem::SimdMask)
+                && matches!(
+                    name.as_str(),
+                    "first_set" | "last_set" | "to_bitmask" | "any" | "all"
+                )
+            {
+                self.type_refs.insert(
+                    family.to_vec(),
+                    TypeDependency::Standard(StandardItem::SimdMask),
+                );
+                let [arg] = args else {
+                    self.error("HUE-T008", "mask summary requires one mask", span);
+                    return error_expr(span);
+                };
+                let value = self.expression(arg, None);
+                if !matches!(value.ty, Type::SimdMask(..)) {
+                    self.error("HUE-T015", "expected SIMD mask", span);
+                    return error_expr(span);
+                }
+                use ir::SimdOp;
+                let (op, ty) = match name.as_str() {
+                    "first_set" => (SimdOp::MaskFirstSet, Type::Option(Box::new(Type::USIZE))),
+                    "last_set" => (SimdOp::MaskLastSet, Type::Option(Box::new(Type::USIZE))),
+                    "to_bitmask" => (SimdOp::MaskToBitmask, Type::USIZE),
+                    "any" => (SimdOp::MaskAny, Type::Bool),
+                    _ => (SimdOp::MaskAll, Type::Bool),
+                };
+                return ex(K::Simd(op, vec![value]), ty, span);
+            }
+        }
         let (definition, module, origin, params, count, ret, body) = if let Some(id) =
             project.lookup_proof(module, path)
         {
@@ -463,7 +508,7 @@ impl Lower<'_> {
             if entry.lemma.is_some() {
                 self.error(
                     "HUE-T012",
-                    "apply a verified contract with a standalone `#assert[Name(...)];`",
+                    "apply a verified contract with a standalone `#[assert(Name(...))];`",
                     span,
                 );
                 return error_expr(span);

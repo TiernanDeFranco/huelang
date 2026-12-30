@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 pub(super) struct Standard {
     layout: LibraryLayout,
-    seed: Sha256,
+    seed: blake3::Hasher,
 }
 
 impl Standard {
     pub(super) fn discover(
-        mut seed: Sha256,
+        mut seed: blake3::Hasher,
         project: &Project,
         sources: &Sources,
         functions: &[Arc<Function>],
@@ -20,7 +20,7 @@ impl Standard {
         if layout.functions.is_empty() {
             return None;
         }
-        seed.update(b"shared-std-typed-v1");
+        seed.update(b"shared-std-typed-v2");
         let mut identity = FingerprintBytes::default();
         format!("{:?}", project.external_target).hash(&mut identity);
         layout.files.len().hash(&mut identity);
@@ -76,8 +76,10 @@ impl Standard {
         let mut hash = self.seed.clone();
         hash.update(&scratch.0);
         Some(Fingerprint {
-            digest: format!("{:x}", hash.finalize()),
+            digest: hash.finalize().to_hex().to_string(),
             library: Some(layout),
+            relative: None,
+            absolute_fallback: None,
         })
     }
 }
@@ -88,6 +90,7 @@ impl StoredProof {
         if !self.requirements.is_empty() {
             return None;
         }
+        for fact in &mut self.arithmetic_ranges { layout.coordinates(&mut fact.at)?; }
         for (_, at) in &mut self.proven {
             layout.coordinates(at)?;
         }
@@ -118,6 +121,9 @@ impl LibraryLayout {
     fn signature(&self, signature: &mut Signature) -> Option<()> {
         if signature.foreign.is_some()
             || signature.ffi.is_some()
+            // Native handle protocols carry resolved function IDs, not
+            // package-relative ordinals. Do not serialize them unchanged.
+            || signature.permission_frame.as_ref().is_some_and(|frame| !frame.handle_borrows.is_empty())
             || signature.inferred_requirement
             || !signature.inferred_origins.is_empty()
         {

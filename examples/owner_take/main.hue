@@ -1,0 +1,14 @@
+use std::string::String;
+struct Inner{note:@String,serial:u64}
+struct Outer{first:Inner,second:@String}
+@fn main()->i32 {
+    let first=String::from@("before");if first==None{return 1;}
+    let second=String::from@("after");if second==None{return 2;}
+    let boxed=try_alloc@(Outer{first:Inner{note:first.inner(),serial:7},second:second.inner()});if boxed==None{return 3;}
+    let owner=boxed.inner();
+    let mut value:Outer;
+    take_owned(value,owner);
+    if value.first.note.as_string()!="before"||value.first.serial!=7||value.second.as_string()!="after"{return 4;}
+    ~value;
+    0
+}

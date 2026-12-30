@@ -77,7 +77,7 @@ fn native_codec_calls_reject_overlapping_input_and_output() {
 fn pure_rle_compiles_without_a_foreign_assumption() {
     let fixture = Fixture::new(
         r#"
-        [#target: { freestanding }]
+        #[target(freestanding)]
         use std::compress::rle::parse;
         use std::compress::rle::expand;
 

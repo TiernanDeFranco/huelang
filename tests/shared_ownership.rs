@@ -115,7 +115,7 @@ fn shared_modes_effects_and_unverified_boundaries_are_checked() {
         ("@fn create() { Shared::local(42); }", "HUE-T018"),
         ("fn create() { Shared::local@(42); }", "HUE-M018"),
         (
-            "[#target: { freestanding }] @fn create() { Shared::atomic@(42); }",
+            "#[target(freestanding)] @fn create() { Shared::atomic@(42); }",
             "HUE-M013",
         ),
         (

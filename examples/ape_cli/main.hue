@@ -1,6 +1,6 @@
 use std::ffi::CLong;
 
-#abi[C]
+#[abi(C)]
 struct Reading {
     channel: u8,
     value: CLong,
@@ -15,10 +15,10 @@ fn next_slot(index: usize) -> usize
 
 fn main() -> i32 {
     // Check Cosmopolitan's LP64 layout even when building from Windows.
-    #assert[size_of::<CLong>() == 8];
-    #assert[size_of::<Reading>() == 16];
-    #assert[align_of::<Reading>() == 8];
-    #assert[offset_of::<Reading>(value) == 8];
+    #[assert(size_of::<CLong>() == 8)];
+    #[assert(size_of::<Reading>() == 16)];
+    #[assert(align_of::<Reading>() == 8)];
+    #[assert(offset_of::<Reading>(value) == 8)];
 
     let readings = [
         Reading { channel: 1, value: 11 },
@@ -27,7 +27,7 @@ fn main() -> i32 {
         Reading { channel: 4, value: 42 },
     ];
     let slot = next_slot(2); // The caller proves 2 < 3.
-    #assert[slot < 4];       // The postcondition proves the index is safe.
+    #[assert(slot < 4)];       // The postcondition proves the index is safe.
     // Exit successfully only if the selected reading is exactly 42.
     if readings[slot].value == 42 { 0 } else { 1 }
 }

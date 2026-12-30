@@ -1,0 +1,15 @@
+use C "oracle.c";
+ffi export fn q8(x:i8)->i8{x/8}
+ffi export fn r8(x:i8)->i8{x%8}
+ffi export fn q16(x:i16)->i16{x/32}
+ffi export fn r16(x:i16)->i16{x%32}
+ffi export fn q32(x:i32)->i32{x/1024}
+ffi export fn r32(x:i32)->i32{x%1024}
+ffi export fn q64(x:i64)->i64{x/4611686018427387904}
+ffi export fn r64(x:i64)->i64{x%4611686018427387904}
+ffi export fn udiv64(x:u64)->u64{x/9223372036854775808}
+ffi export fn urem64(x:u64)->u64{x%9223372036854775808}
+ffi export fn mul64(x:u64)->u64{if x>1152921504606846975{return 0;}x*16}
+ffi export fn mul64left(x:i64)->i64{if x<-1152921504606846976||x>1152921504606846975{return 0;}8*x}
+trusted ffi fn oracle()->i32 effects:[];
+fn main()->i32{oracle()}

@@ -144,7 +144,7 @@ fn null_release_and_escape_obligations_apply_to_dylib_aliases() {
 #[test]
 fn loader_is_hosted_only_but_unused_code_is_not_a_requirement() {
     let dir = Workspace::new();
-    let report = dir.verify(&format!("#target[freestanding]\n{VALID}"));
+    let report = dir.verify(&format!("#[target(freestanding)]\n{VALID}"));
     assert!(
         report["diagnostics"]
             .as_array()
@@ -156,7 +156,7 @@ fn loader_is_hosted_only_but_unused_code_is_not_a_requirement() {
         report["diagnostics"]
     );
     let report = dir.verify(&format!(
-        "#target[freestanding]\n{}\nfn main()->i32 {{ 0 }}",
+        "#[target(freestanding)]\n{}\nfn main()->i32 {{ 0 }}",
         VALID.replace("@fn main()", "@fn unused()")
     ));
     assert_eq!(report["ok"], true, "{}", report["diagnostics"]);

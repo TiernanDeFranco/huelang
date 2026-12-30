@@ -1,0 +1,19 @@
+trait Read{type Item;pub fn read(&self)->Item;}
+struct Boxed<T>{value:T}
+impl<T> Read for Boxed<T>{type Item=T;fn read(&self)->T{self.value}}
+struct Direct{value:Boxed<u16>}
+impl Read for Direct{type Item=Boxed<u16>;fn read(&self)->Boxed<u16>{self.value}}
+fn read<T:Read>(b:&T)->T::Item{b.read()}
+fn qualified<T:Read>(b:&T)->Read<T>::Item{b.read()}
+fn optional<T:Read>(b:&T)->Option<T::Item>{b.read()}
+fn identity<T:Read>(b:T)->T{b}
+fn main()->i32{
+    let d=Direct{value:Boxed{value:42}};
+    let first=read(&d);
+    let second=identity(first);
+    let layered:Boxed<Boxed<u32>>=Boxed{value:Boxed{value:123}};
+    let q=qualified(&layered);
+    let o=optional(&layered);
+    let value=match o {Some(payload)=>read(&payload),None=>0};
+    if read(&second)==42 && read(&q)==123 && value==123 {0}else{1}
+}

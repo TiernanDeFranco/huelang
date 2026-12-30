@@ -1,0 +1,29 @@
+use std::ffi::CStr;
+use std::process::{spawn, poll, wait, close, ok, running, invalid_input, not_found, exited, ExitStatus};
+
+
+@fn main() -> i32 {
+    let arguments: [u8; 42] = [0, 116, 119, 111, 32, 119, 111, 114, 100, 115, 0, 108, 105, 116, 101, 114, 97, 108, 34, 113, 117, 111, 116, 101, 0, 116, 114, 97, 105, 108, 105, 110, 103, 92, 0, 92, 34, 0, 226, 152, 131, 0];
+    let mut status: i32 = 0;
+    let child = spawn@(CStr::literal("./process-argv-helper.exe"), &arguments, &mut status);
+    if child.is_null() { return 1; }
+    let mut exit = ExitStatus { kind: 99, code: 99 };
+    let first = poll(child, &mut exit);
+    if first != ok() && first != running() { close(child); return 2; }
+    if wait(child, &mut exit) != ok() || exit.kind != exited() || exit.code != 37 { close(child); return 3; }
+    exit.code = 0;
+    if wait(child, &mut exit) != ok() || exit.code != 37 { close(child); return 4; }
+    close(child);
+    let empty: [u8; 1] = [0];
+    let bad = spawn@(CStr::literal("process-argv-helper"), empty[0..0], &mut status);
+    if !bad.is_null() { close(bad); return 5; }
+    if status != invalid_input() { return 6; }
+    let missing = spawn@(CStr::literal("./does-not-exist-hue-process"), empty[0..0], &mut status);
+    if !missing.is_null() { close(missing); return 7; }
+    if status != not_found() { return 8; }
+    let unterminated: [u8; 1] = [42];
+    let rejected = spawn@(CStr::literal("./process-argv-helper.exe"), &unterminated, &mut status);
+    if !rejected.is_null() { close(rejected); return 9; }
+    if status != invalid_input() { return 10; }
+    0
+}

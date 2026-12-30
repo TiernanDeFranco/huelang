@@ -61,3 +61,18 @@ cargo run --locked --manifest-path tools/Cargo.toml --bin test_windows_installer
 ```
 
 The test covers reinstall, uninstall, an existing PATH entry, and a missing PATH value. It also builds and runs the shipped sample via the process-only test PATH. [Inno Setup environment notifications](https://jrsoftware.org/inno-setup/documentation/topic_setup_changesenvironment.htm)
+
+### Crypto isolation smoke
+
+`test_portable_windows <ZIP> --crypto-only` checks the extracted package
+with Windows-only PATH and deliberately missing external tool/stdlib
+overrides. It builds baseline, unused-crypto-import and active CNG SHA-256
+plus portable C BLAKE2b programs with both native backends. Baseline and
+unused import must have identical release executable sizes and PE import
+tables; only active CNG use may introduce bcrypt.dll.
+
+Dec 29 Windows developer-candidate ZIP: 9,216-byte baseline and
+9,216-byte unused import on C and Cranelift; matching PE import tables,
+byte-exact digest checks and all executables exited successfully. This
+validates the package layout and source/provider discovery, but is not a
+published signed release or APE/macOS/Linux verification.

@@ -1,0 +1,343 @@
+use std::json::strings::{encode,EncodeKind};
+fn kind(k:EncodeKind)->usize{match k{EncodeKind::Ok=>0,EncodeKind::Invalid=>1,EncodeKind::CapacityExceeded=>2,EncodeKind::TooLong=>3}}
+fn matches_at(out:&[u8],expected:&[u8],written:usize,i:usize)->bool{
+    if i>=out.len(){return true;}
+    if i<written{if i>=expected.len(){return false;}return out[i]==expected[i];}
+    out[i]==170
+}
+fn check_range(out:&[u8],expected:&[u8],written:usize,start:usize)->bool req:[start<=96]{
+    let mut n:usize=0;
+    while n<32 inv:[n<=32]{
+        let i=start+n;
+        if !matches_at(out,expected,written,i){return false;}
+        n+=1;
+    }
+    true
+}
+fn output_matches(out:&[u8],expected:&[u8],written:usize)->bool{
+    check_range(out,expected,written,0)&&check_range(out,expected,written,32)&&check_range(out,expected,written,64)&&check_range(out,expected,written,96)
+}
+fn expect(input:&[u8],expected:&[u8],cap:usize,k:usize,required:usize)->bool{
+    let mut out:[u8;128]=[170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170];
+    if cap>128{return false;}
+    let result=encode(input,out[0..cap]);
+    if kind(result.kind)!=k||result.bytes!=required{return false;}
+    if k==0{return output_matches(&out,expected,required);}
+    output_matches(&out,expected,0)
+}
+fn case_0()->bool{let p:[u8;0]=[];let e:[u8;2]=[34,34];expect(&p,&e,128,0,2)}
+fn case_1()->bool{let p:[u8;0]=[];let e:[u8;2]=[34,34];expect(&p,&e,1,2,2)}
+fn case_2()->bool{let p:[u8;5]=[104,101,108,108,111];let e:[u8;7]=[34,104,101,108,108,111,34];expect(&p,&e,128,0,7)}
+fn case_3()->bool{let p:[u8;5]=[104,101,108,108,111];let e:[u8;7]=[34,104,101,108,108,111,34];expect(&p,&e,6,2,7)}
+fn case_4()->bool{let p:[u8;13]=[113,117,111,116,101,32,34,32,97,110,100,32,92];let e:[u8;17]=[34,113,117,111,116,101,32,92,34,32,97,110,100,32,92,92,34];expect(&p,&e,128,0,17)}
+fn case_5()->bool{let p:[u8;13]=[113,117,111,116,101,32,34,32,97,110,100,32,92];let e:[u8;17]=[34,113,117,111,116,101,32,92,34,32,97,110,100,32,92,92,34];expect(&p,&e,16,2,17)}
+fn case_6()->bool{let p:[u8;3]=[97,47,98];let e:[u8;5]=[34,97,47,98,34];expect(&p,&e,128,0,5)}
+fn case_7()->bool{let p:[u8;3]=[97,47,98];let e:[u8;5]=[34,97,47,98,34];expect(&p,&e,4,2,5)}
+fn case_8()->bool{let p:[u8;7]=[226,152,131,240,159,152,128];let e:[u8;9]=[34,226,152,131,240,159,152,128,34];expect(&p,&e,128,0,9)}
+fn case_9()->bool{let p:[u8;7]=[226,152,131,240,159,152,128];let e:[u8;9]=[34,226,152,131,240,159,152,128,34];expect(&p,&e,8,2,9)}
+fn case_10()->bool{let p:[u8;3]=[101,204,129];let e:[u8;5]=[34,101,204,129,34];expect(&p,&e,128,0,5)}
+fn case_11()->bool{let p:[u8;3]=[101,204,129];let e:[u8;5]=[34,101,204,129,34];expect(&p,&e,4,2,5)}
+fn case_12()->bool{let p:[u8;6]=[0,10,13,9,8,12];let e:[u8;18]=[34,92,117,48,48,48,48,92,110,92,114,92,116,92,98,92,102,34];expect(&p,&e,128,0,18)}
+fn case_13()->bool{let p:[u8;6]=[0,10,13,9,8,12];let e:[u8;18]=[34,92,117,48,48,48,48,92,110,92,114,92,116,92,98,92,102,34];expect(&p,&e,17,2,18)}
+fn case_14()->bool{let p:[u8;16]=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];let e:[u8;78]=[34,92,117,48,48,48,48,92,117,48,48,48,49,92,117,48,48,48,50,92,117,48,48,48,51,92,117,48,48,48,52,92,117,48,48,48,53,92,117,48,48,48,54,92,117,48,48,48,55,92,98,92,116,92,110,92,117,48,48,48,98,92,102,92,114,92,117,48,48,48,101,92,117,48,48,48,102,34];expect(&p,&e,128,0,78)}
+fn case_15()->bool{let p:[u8;16]=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];let e:[u8;78]=[34,92,117,48,48,48,48,92,117,48,48,48,49,92,117,48,48,48,50,92,117,48,48,48,51,92,117,48,48,48,52,92,117,48,48,48,53,92,117,48,48,48,54,92,117,48,48,48,55,92,98,92,116,92,110,92,117,48,48,48,98,92,102,92,114,92,117,48,48,48,101,92,117,48,48,48,102,34];expect(&p,&e,77,2,78)}
+fn case_16()->bool{let p:[u8;1]=[0];let e:[u8;8]=[34,92,117,48,48,48,48,34];expect(&p,&e,128,0,8)}
+fn case_17()->bool{let p:[u8;1]=[0];let e:[u8;8]=[34,92,117,48,48,48,48,34];expect(&p,&e,7,2,8)}
+fn case_18()->bool{let p:[u8;1]=[1];let e:[u8;8]=[34,92,117,48,48,48,49,34];expect(&p,&e,128,0,8)}
+fn case_19()->bool{let p:[u8;1]=[1];let e:[u8;8]=[34,92,117,48,48,48,49,34];expect(&p,&e,7,2,8)}
+fn case_20()->bool{let p:[u8;1]=[2];let e:[u8;8]=[34,92,117,48,48,48,50,34];expect(&p,&e,128,0,8)}
+fn case_21()->bool{let p:[u8;1]=[2];let e:[u8;8]=[34,92,117,48,48,48,50,34];expect(&p,&e,7,2,8)}
+fn case_22()->bool{let p:[u8;1]=[3];let e:[u8;8]=[34,92,117,48,48,48,51,34];expect(&p,&e,128,0,8)}
+fn case_23()->bool{let p:[u8;1]=[3];let e:[u8;8]=[34,92,117,48,48,48,51,34];expect(&p,&e,7,2,8)}
+fn case_24()->bool{let p:[u8;1]=[4];let e:[u8;8]=[34,92,117,48,48,48,52,34];expect(&p,&e,128,0,8)}
+fn case_25()->bool{let p:[u8;1]=[4];let e:[u8;8]=[34,92,117,48,48,48,52,34];expect(&p,&e,7,2,8)}
+fn case_26()->bool{let p:[u8;1]=[5];let e:[u8;8]=[34,92,117,48,48,48,53,34];expect(&p,&e,128,0,8)}
+fn case_27()->bool{let p:[u8;1]=[5];let e:[u8;8]=[34,92,117,48,48,48,53,34];expect(&p,&e,7,2,8)}
+fn case_28()->bool{let p:[u8;1]=[6];let e:[u8;8]=[34,92,117,48,48,48,54,34];expect(&p,&e,128,0,8)}
+fn case_29()->bool{let p:[u8;1]=[6];let e:[u8;8]=[34,92,117,48,48,48,54,34];expect(&p,&e,7,2,8)}
+fn case_30()->bool{let p:[u8;1]=[7];let e:[u8;8]=[34,92,117,48,48,48,55,34];expect(&p,&e,128,0,8)}
+fn case_31()->bool{let p:[u8;1]=[7];let e:[u8;8]=[34,92,117,48,48,48,55,34];expect(&p,&e,7,2,8)}
+fn case_32()->bool{let p:[u8;1]=[8];let e:[u8;4]=[34,92,98,34];expect(&p,&e,128,0,4)}
+fn case_33()->bool{let p:[u8;1]=[8];let e:[u8;4]=[34,92,98,34];expect(&p,&e,3,2,4)}
+fn case_34()->bool{let p:[u8;1]=[9];let e:[u8;4]=[34,92,116,34];expect(&p,&e,128,0,4)}
+fn case_35()->bool{let p:[u8;1]=[9];let e:[u8;4]=[34,92,116,34];expect(&p,&e,3,2,4)}
+fn case_36()->bool{let p:[u8;1]=[10];let e:[u8;4]=[34,92,110,34];expect(&p,&e,128,0,4)}
+fn case_37()->bool{let p:[u8;1]=[10];let e:[u8;4]=[34,92,110,34];expect(&p,&e,3,2,4)}
+fn case_38()->bool{let p:[u8;1]=[11];let e:[u8;8]=[34,92,117,48,48,48,98,34];expect(&p,&e,128,0,8)}
+fn case_39()->bool{let p:[u8;1]=[11];let e:[u8;8]=[34,92,117,48,48,48,98,34];expect(&p,&e,7,2,8)}
+fn case_40()->bool{let p:[u8;1]=[12];let e:[u8;4]=[34,92,102,34];expect(&p,&e,128,0,4)}
+fn case_41()->bool{let p:[u8;1]=[12];let e:[u8;4]=[34,92,102,34];expect(&p,&e,3,2,4)}
+fn case_42()->bool{let p:[u8;1]=[13];let e:[u8;4]=[34,92,114,34];expect(&p,&e,128,0,4)}
+fn case_43()->bool{let p:[u8;1]=[13];let e:[u8;4]=[34,92,114,34];expect(&p,&e,3,2,4)}
+fn case_44()->bool{let p:[u8;1]=[14];let e:[u8;8]=[34,92,117,48,48,48,101,34];expect(&p,&e,128,0,8)}
+fn case_45()->bool{let p:[u8;1]=[14];let e:[u8;8]=[34,92,117,48,48,48,101,34];expect(&p,&e,7,2,8)}
+fn case_46()->bool{let p:[u8;1]=[15];let e:[u8;8]=[34,92,117,48,48,48,102,34];expect(&p,&e,128,0,8)}
+fn case_47()->bool{let p:[u8;1]=[15];let e:[u8;8]=[34,92,117,48,48,48,102,34];expect(&p,&e,7,2,8)}
+fn case_48()->bool{let p:[u8;1]=[16];let e:[u8;8]=[34,92,117,48,48,49,48,34];expect(&p,&e,128,0,8)}
+fn case_49()->bool{let p:[u8;1]=[16];let e:[u8;8]=[34,92,117,48,48,49,48,34];expect(&p,&e,7,2,8)}
+fn case_50()->bool{let p:[u8;1]=[17];let e:[u8;8]=[34,92,117,48,48,49,49,34];expect(&p,&e,128,0,8)}
+fn case_51()->bool{let p:[u8;1]=[17];let e:[u8;8]=[34,92,117,48,48,49,49,34];expect(&p,&e,7,2,8)}
+fn case_52()->bool{let p:[u8;1]=[18];let e:[u8;8]=[34,92,117,48,48,49,50,34];expect(&p,&e,128,0,8)}
+fn case_53()->bool{let p:[u8;1]=[18];let e:[u8;8]=[34,92,117,48,48,49,50,34];expect(&p,&e,7,2,8)}
+fn case_54()->bool{let p:[u8;1]=[19];let e:[u8;8]=[34,92,117,48,48,49,51,34];expect(&p,&e,128,0,8)}
+fn case_55()->bool{let p:[u8;1]=[19];let e:[u8;8]=[34,92,117,48,48,49,51,34];expect(&p,&e,7,2,8)}
+fn case_56()->bool{let p:[u8;1]=[20];let e:[u8;8]=[34,92,117,48,48,49,52,34];expect(&p,&e,128,0,8)}
+fn case_57()->bool{let p:[u8;1]=[20];let e:[u8;8]=[34,92,117,48,48,49,52,34];expect(&p,&e,7,2,8)}
+fn case_58()->bool{let p:[u8;1]=[21];let e:[u8;8]=[34,92,117,48,48,49,53,34];expect(&p,&e,128,0,8)}
+fn case_59()->bool{let p:[u8;1]=[21];let e:[u8;8]=[34,92,117,48,48,49,53,34];expect(&p,&e,7,2,8)}
+fn case_60()->bool{let p:[u8;1]=[22];let e:[u8;8]=[34,92,117,48,48,49,54,34];expect(&p,&e,128,0,8)}
+fn case_61()->bool{let p:[u8;1]=[22];let e:[u8;8]=[34,92,117,48,48,49,54,34];expect(&p,&e,7,2,8)}
+fn case_62()->bool{let p:[u8;1]=[23];let e:[u8;8]=[34,92,117,48,48,49,55,34];expect(&p,&e,128,0,8)}
+fn case_63()->bool{let p:[u8;1]=[23];let e:[u8;8]=[34,92,117,48,48,49,55,34];expect(&p,&e,7,2,8)}
+fn case_64()->bool{let p:[u8;1]=[24];let e:[u8;8]=[34,92,117,48,48,49,56,34];expect(&p,&e,128,0,8)}
+fn case_65()->bool{let p:[u8;1]=[24];let e:[u8;8]=[34,92,117,48,48,49,56,34];expect(&p,&e,7,2,8)}
+fn case_66()->bool{let p:[u8;1]=[25];let e:[u8;8]=[34,92,117,48,48,49,57,34];expect(&p,&e,128,0,8)}
+fn case_67()->bool{let p:[u8;1]=[25];let e:[u8;8]=[34,92,117,48,48,49,57,34];expect(&p,&e,7,2,8)}
+fn case_68()->bool{let p:[u8;1]=[26];let e:[u8;8]=[34,92,117,48,48,49,97,34];expect(&p,&e,128,0,8)}
+fn case_69()->bool{let p:[u8;1]=[26];let e:[u8;8]=[34,92,117,48,48,49,97,34];expect(&p,&e,7,2,8)}
+fn case_70()->bool{let p:[u8;1]=[27];let e:[u8;8]=[34,92,117,48,48,49,98,34];expect(&p,&e,128,0,8)}
+fn case_71()->bool{let p:[u8;1]=[27];let e:[u8;8]=[34,92,117,48,48,49,98,34];expect(&p,&e,7,2,8)}
+fn case_72()->bool{let p:[u8;1]=[28];let e:[u8;8]=[34,92,117,48,48,49,99,34];expect(&p,&e,128,0,8)}
+fn case_73()->bool{let p:[u8;1]=[28];let e:[u8;8]=[34,92,117,48,48,49,99,34];expect(&p,&e,7,2,8)}
+fn case_74()->bool{let p:[u8;1]=[29];let e:[u8;8]=[34,92,117,48,48,49,100,34];expect(&p,&e,128,0,8)}
+fn case_75()->bool{let p:[u8;1]=[29];let e:[u8;8]=[34,92,117,48,48,49,100,34];expect(&p,&e,7,2,8)}
+fn case_76()->bool{let p:[u8;1]=[30];let e:[u8;8]=[34,92,117,48,48,49,101,34];expect(&p,&e,128,0,8)}
+fn case_77()->bool{let p:[u8;1]=[30];let e:[u8;8]=[34,92,117,48,48,49,101,34];expect(&p,&e,7,2,8)}
+fn case_78()->bool{let p:[u8;1]=[31];let e:[u8;8]=[34,92,117,48,48,49,102,34];expect(&p,&e,128,0,8)}
+fn case_79()->bool{let p:[u8;1]=[31];let e:[u8;8]=[34,92,117,48,48,49,102,34];expect(&p,&e,7,2,8)}
+fn case_80()->bool{let p:[u8;18]=[92,2,90,226,152,131,34,228,184,173,88,97,195,169,226,152,131,90];let e:[u8;27]=[34,92,92,92,117,48,48,48,50,90,226,152,131,92,34,228,184,173,88,97,195,169,226,152,131,90,34];expect(&p,&e,128,0,27)}
+fn case_81()->bool{let p:[u8;18]=[92,2,90,226,152,131,34,228,184,173,88,97,195,169,226,152,131,90];let e:[u8;27]=[34,92,92,92,117,48,48,48,50,90,226,152,131,92,34,228,184,173,88,97,195,169,226,152,131,90,34];expect(&p,&e,26,2,27)}
+fn case_82()->bool{let p:[u8;15]=[98,99,2,31,90,10,9,0,240,159,152,128,228,184,173];let e:[u8;34]=[34,98,99,92,117,48,48,48,50,92,117,48,48,49,102,90,92,110,92,116,92,117,48,48,48,48,240,159,152,128,228,184,173,34];expect(&p,&e,128,0,34)}
+fn case_83()->bool{let p:[u8;15]=[98,99,2,31,90,10,9,0,240,159,152,128,228,184,173];let e:[u8;34]=[34,98,99,92,117,48,48,48,50,92,117,48,48,49,102,90,92,110,92,116,92,117,48,48,48,48,240,159,152,128,228,184,173,34];expect(&p,&e,33,2,34)}
+fn case_84()->bool{let p:[u8;2]=[99,2];let e:[u8;9]=[34,99,92,117,48,48,48,50,34];expect(&p,&e,128,0,9)}
+fn case_85()->bool{let p:[u8;2]=[99,2];let e:[u8;9]=[34,99,92,117,48,48,48,50,34];expect(&p,&e,8,2,9)}
+fn case_86()->bool{let p:[u8;14]=[31,10,195,169,31,99,240,159,152,128,31,99,34,47];let e:[u8;33]=[34,92,117,48,48,49,102,92,110,195,169,92,117,48,48,49,102,99,240,159,152,128,92,117,48,48,49,102,99,92,34,47,34];expect(&p,&e,128,0,33)}
+fn case_87()->bool{let p:[u8;14]=[31,10,195,169,31,99,240,159,152,128,31,99,34,47];let e:[u8;33]=[34,92,117,48,48,49,102,92,110,195,169,92,117,48,48,49,102,99,240,159,152,128,92,117,48,48,49,102,99,92,34,47,34];expect(&p,&e,32,2,33)}
+fn case_88()->bool{let p:[u8;5]=[240,159,152,128,10];let e:[u8;8]=[34,240,159,152,128,92,110,34];expect(&p,&e,128,0,8)}
+fn case_89()->bool{let p:[u8;5]=[240,159,152,128,10];let e:[u8;8]=[34,240,159,152,128,92,110,34];expect(&p,&e,7,2,8)}
+fn case_90()->bool{let p:[u8;13]=[228,184,173,226,152,131,240,159,152,128,0,89,10];let e:[u8;21]=[34,228,184,173,226,152,131,240,159,152,128,92,117,48,48,48,48,89,92,110,34];expect(&p,&e,128,0,21)}
+fn case_91()->bool{let p:[u8;13]=[228,184,173,226,152,131,240,159,152,128,0,89,10];let e:[u8;21]=[34,228,184,173,226,152,131,240,159,152,128,92,117,48,48,48,48,89,92,110,34];expect(&p,&e,20,2,21)}
+fn case_92()->bool{let p:[u8;9]=[34,47,88,47,89,34,228,184,173];let e:[u8;13]=[34,92,34,47,88,47,89,92,34,228,184,173,34];expect(&p,&e,128,0,13)}
+fn case_93()->bool{let p:[u8;9]=[34,47,88,47,89,34,228,184,173];let e:[u8;13]=[34,92,34,47,88,47,89,92,34,228,184,173,34];expect(&p,&e,12,2,13)}
+fn case_94()->bool{let p:[u8;20]=[88,97,90,195,169,195,169,31,240,159,152,128,89,1,2,89,240,159,152,128];let e:[u8;37]=[34,88,97,90,195,169,195,169,92,117,48,48,49,102,240,159,152,128,89,92,117,48,48,48,49,92,117,48,48,48,50,89,240,159,152,128,34];expect(&p,&e,128,0,37)}
+fn case_95()->bool{let p:[u8;20]=[88,97,90,195,169,195,169,31,240,159,152,128,89,1,2,89,240,159,152,128];let e:[u8;37]=[34,88,97,90,195,169,195,169,92,117,48,48,49,102,240,159,152,128,89,92,117,48,48,48,49,92,117,48,48,48,50,89,240,159,152,128,34];expect(&p,&e,36,2,37)}
+fn case_96()->bool{let p:[u8;1]=[0];let e:[u8;8]=[34,92,117,48,48,48,48,34];expect(&p,&e,128,0,8)}
+fn case_97()->bool{let p:[u8;1]=[0];let e:[u8;8]=[34,92,117,48,48,48,48,34];expect(&p,&e,7,2,8)}
+fn case_98()->bool{let p:[u8;5]=[47,226,152,131,9];let e:[u8;8]=[34,47,226,152,131,92,116,34];expect(&p,&e,128,0,8)}
+fn case_99()->bool{let p:[u8;5]=[47,226,152,131,9];let e:[u8;8]=[34,47,226,152,131,92,116,34];expect(&p,&e,7,2,8)}
+fn case_100()->bool{let p:[u8;11]=[10,228,184,173,99,34,240,159,152,128,98];let e:[u8;15]=[34,92,110,228,184,173,99,92,34,240,159,152,128,98,34];expect(&p,&e,128,0,15)}
+fn case_101()->bool{let p:[u8;11]=[10,228,184,173,99,34,240,159,152,128,98];let e:[u8;15]=[34,92,110,228,184,173,99,92,34,240,159,152,128,98,34];expect(&p,&e,14,2,15)}
+fn case_102()->bool{let p:[u8;13]=[90,88,195,169,89,97,226,152,131,34,92,0,34];let e:[u8;23]=[34,90,88,195,169,89,97,226,152,131,92,34,92,92,92,117,48,48,48,48,92,34,34];expect(&p,&e,128,0,23)}
+fn case_103()->bool{let p:[u8;13]=[90,88,195,169,89,97,226,152,131,34,92,0,34];let e:[u8;23]=[34,90,88,195,169,89,97,226,152,131,92,34,92,92,92,117,48,48,48,48,92,34,34];expect(&p,&e,22,2,23)}
+fn case_104()->bool{let p:[u8;1]=[99];let e:[u8;3]=[34,99,34];expect(&p,&e,128,0,3)}
+fn case_105()->bool{let p:[u8;1]=[99];let e:[u8;3]=[34,99,34];expect(&p,&e,2,2,3)}
+fn case_106()->bool{let p:[u8;2]=[31,47];let e:[u8;9]=[34,92,117,48,48,49,102,47,34];expect(&p,&e,128,0,9)}
+fn case_107()->bool{let p:[u8;2]=[31,47];let e:[u8;9]=[34,92,117,48,48,49,102,47,34];expect(&p,&e,8,2,9)}
+fn case_108()->bool{let p:[u8;3]=[90,195,169];let e:[u8;5]=[34,90,195,169,34];expect(&p,&e,128,0,5)}
+fn case_109()->bool{let p:[u8;3]=[90,195,169];let e:[u8;5]=[34,90,195,169,34];expect(&p,&e,4,2,5)}
+fn case_110()->bool{let p:[u8;5]=[240,159,152,128,10];let e:[u8;8]=[34,240,159,152,128,92,110,34];expect(&p,&e,128,0,8)}
+fn case_111()->bool{let p:[u8;5]=[240,159,152,128,10];let e:[u8;8]=[34,240,159,152,128,92,110,34];expect(&p,&e,7,2,8)}
+fn case_112()->bool{let p:[u8;9]=[89,1,228,184,173,9,34,92,1];let e:[u8;24]=[34,89,92,117,48,48,48,49,228,184,173,92,116,92,34,92,92,92,117,48,48,48,49,34];expect(&p,&e,128,0,24)}
+fn case_113()->bool{let p:[u8;9]=[89,1,228,184,173,9,34,92,1];let e:[u8;24]=[34,89,92,117,48,48,48,49,228,184,173,92,116,92,34,92,92,92,117,48,48,48,49,34];expect(&p,&e,23,2,24)}
+fn case_114()->bool{let p:[u8;14]=[31,31,31,92,92,195,169,2,10,228,184,173,98,98];let e:[u8;39]=[34,92,117,48,48,49,102,92,117,48,48,49,102,92,117,48,48,49,102,92,92,92,92,195,169,92,117,48,48,48,50,92,110,228,184,173,98,98,34];expect(&p,&e,128,0,39)}
+fn case_115()->bool{let p:[u8;14]=[31,31,31,92,92,195,169,2,10,228,184,173,98,98];let e:[u8;39]=[34,92,117,48,48,49,102,92,117,48,48,49,102,92,117,48,48,49,102,92,92,92,92,195,169,92,117,48,48,48,50,92,110,228,184,173,98,98,34];expect(&p,&e,38,2,39)}
+fn case_116()->bool{let p:[u8;13]=[90,88,1,195,169,98,89,31,1,9,226,152,131];let e:[u8;31]=[34,90,88,92,117,48,48,48,49,195,169,98,89,92,117,48,48,49,102,92,117,48,48,48,49,92,116,226,152,131,34];expect(&p,&e,128,0,31)}
+fn case_117()->bool{let p:[u8;13]=[90,88,1,195,169,98,89,31,1,9,226,152,131];let e:[u8;31]=[34,90,88,92,117,48,48,48,49,195,169,98,89,92,117,48,48,49,102,92,117,48,48,48,49,92,116,226,152,131,34];expect(&p,&e,30,2,31)}
+fn case_118()->bool{let p:[u8;11]=[88,90,88,90,34,10,240,159,152,128,0];let e:[u8;20]=[34,88,90,88,90,92,34,92,110,240,159,152,128,92,117,48,48,48,48,34];expect(&p,&e,128,0,20)}
+fn case_119()->bool{let p:[u8;11]=[88,90,88,90,34,10,240,159,152,128,0];let e:[u8;20]=[34,88,90,88,90,92,34,92,110,240,159,152,128,92,117,48,48,48,48,34];expect(&p,&e,19,2,20)}
+fn case_120()->bool{let p:[u8;7]=[97,31,0,90,34,0,98];let e:[u8;25]=[34,97,92,117,48,48,49,102,92,117,48,48,48,48,90,92,34,92,117,48,48,48,48,98,34];expect(&p,&e,128,0,25)}
+fn case_121()->bool{let p:[u8;7]=[97,31,0,90,34,0,98];let e:[u8;25]=[34,97,92,117,48,48,49,102,92,117,48,48,48,48,90,92,34,92,117,48,48,48,48,98,34];expect(&p,&e,24,2,25)}
+fn case_122()->bool{let p:[u8;17]=[240,159,152,128,97,195,169,1,1,9,99,97,228,184,173,99,99];let e:[u8;30]=[34,240,159,152,128,97,195,169,92,117,48,48,48,49,92,117,48,48,48,49,92,116,99,97,228,184,173,99,99,34];expect(&p,&e,128,0,30)}
+fn case_123()->bool{let p:[u8;17]=[240,159,152,128,97,195,169,1,1,9,99,97,228,184,173,99,99];let e:[u8;30]=[34,240,159,152,128,97,195,169,92,117,48,48,48,49,92,117,48,48,48,49,92,116,99,97,228,184,173,99,99,34];expect(&p,&e,29,2,30)}
+fn case_124()->bool{let p:[u8;2]=[2,31];let e:[u8;14]=[34,92,117,48,48,48,50,92,117,48,48,49,102,34];expect(&p,&e,128,0,14)}
+fn case_125()->bool{let p:[u8;2]=[2,31];let e:[u8;14]=[34,92,117,48,48,48,50,92,117,48,48,49,102,34];expect(&p,&e,13,2,14)}
+fn case_126()->bool{let p:[u8;7]=[92,97,228,184,173,97,31];let e:[u8;15]=[34,92,92,97,228,184,173,97,92,117,48,48,49,102,34];expect(&p,&e,128,0,15)}
+fn case_127()->bool{let p:[u8;7]=[92,97,228,184,173,97,31];let e:[u8;15]=[34,92,92,97,228,184,173,97,92,117,48,48,49,102,34];expect(&p,&e,14,2,15)}
+fn case_128()->bool{let p:[u8;1]=[47];let e:[u8;3]=[34,47,34];expect(&p,&e,128,0,3)}
+fn case_129()->bool{let p:[u8;1]=[47];let e:[u8;3]=[34,47,34];expect(&p,&e,2,2,3)}
+fn case_130()->bool{let p:[u8;14]=[228,184,173,88,10,240,159,152,128,228,184,173,98,90];let e:[u8;17]=[34,228,184,173,88,92,110,240,159,152,128,228,184,173,98,90,34];expect(&p,&e,128,0,17)}
+fn case_131()->bool{let p:[u8;14]=[228,184,173,88,10,240,159,152,128,228,184,173,98,90];let e:[u8;17]=[34,228,184,173,88,92,110,240,159,152,128,228,184,173,98,90,34];expect(&p,&e,16,2,17)}
+fn case_132()->bool{let p:[u8;15]=[9,89,2,89,90,99,226,152,131,90,31,31,228,184,173];let e:[u8;33]=[34,92,116,89,92,117,48,48,48,50,89,90,99,226,152,131,90,92,117,48,48,49,102,92,117,48,48,49,102,228,184,173,34];expect(&p,&e,128,0,33)}
+fn case_133()->bool{let p:[u8;15]=[9,89,2,89,90,99,226,152,131,90,31,31,228,184,173];let e:[u8;33]=[34,92,116,89,92,117,48,48,48,50,89,90,99,226,152,131,90,92,117,48,48,49,102,92,117,48,48,49,102,228,184,173,34];expect(&p,&e,32,2,33)}
+fn case_134()->bool{let p:[u8;4]=[99,88,97,99];let e:[u8;6]=[34,99,88,97,99,34];expect(&p,&e,128,0,6)}
+fn case_135()->bool{let p:[u8;4]=[99,88,97,99];let e:[u8;6]=[34,99,88,97,99,34];expect(&p,&e,5,2,6)}
+fn case_136()->bool{let p:[u8;21]=[88,228,184,173,1,195,169,47,89,34,9,240,159,152,128,240,159,152,128,1,0];let e:[u8;40]=[34,88,228,184,173,92,117,48,48,48,49,195,169,47,89,92,34,92,116,240,159,152,128,240,159,152,128,92,117,48,48,48,49,92,117,48,48,48,48,34];expect(&p,&e,128,0,40)}
+fn case_137()->bool{let p:[u8;21]=[88,228,184,173,1,195,169,47,89,34,9,240,159,152,128,240,159,152,128,1,0];let e:[u8;40]=[34,88,228,184,173,92,117,48,48,48,49,195,169,47,89,92,34,92,116,240,159,152,128,240,159,152,128,92,117,48,48,48,49,92,117,48,48,48,48,34];expect(&p,&e,39,2,40)}
+fn case_138()->bool{let p:[u8;7]=[0,98,89,240,159,152,128];let e:[u8;14]=[34,92,117,48,48,48,48,98,89,240,159,152,128,34];expect(&p,&e,128,0,14)}
+fn case_139()->bool{let p:[u8;7]=[0,98,89,240,159,152,128];let e:[u8;14]=[34,92,117,48,48,48,48,98,89,240,159,152,128,34];expect(&p,&e,13,2,14)}
+fn case_140()->bool{let p:[u8;1]=[255];let e:[u8;0]=[];expect(&p,&e,128,1,0)}
+fn case_141()->bool{let p:[u8;2]=[192,128];let e:[u8;0]=[];expect(&p,&e,128,1,0)}
+fn case_142()->bool{let p:[u8;2]=[226,130];let e:[u8;0]=[];expect(&p,&e,128,1,0)}
+fn case_143()->bool{let p:[u8;3]=[237,160,128];let e:[u8;0]=[];expect(&p,&e,128,1,0)}
+fn case_144()->bool{let p:[u8;4]=[244,144,128,128];let e:[u8;0]=[];expect(&p,&e,128,1,0)}
+
+fn long<;N>()->bool{
+    let ch:u8=0;let p:[u8;N]=[ch;N];let sentinel:u8=170;let mut out:[u8;4096]=[sentinel;4096];
+    if N==4096{
+        let r=encode(&p,&mut out);
+        return kind(r.kind)==2&&r.bytes==24578&&out[0]==170&&out[4095]==170;
+    }
+    if N!=682{return false;}
+    let too_small=encode(&p,out[0..4093]);
+    if kind(too_small.kind)!=2||too_small.bytes!=4094||out[0]!=170||out[4092]!=170{return false;}
+    let r=encode(&p,&mut out);
+    if kind(r.kind)!=0||r.bytes!=4094{return false;}
+    out[0]==34&&out[1]==92&&out[2]==117&&out[6]==48&&out[4087]==92&&out[4088]==117&&out[4092]==48&&out[4093]==34&&out[4094]==170
+}
+fn too_long()->bool{
+    let p:string="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";let mut out:[u8;2]=[170,170];
+    let r=encode(p.bytes(),&mut out);kind(r.kind)==3&&r.bytes==0&&out[0]==170
+}
+fn main()->i32{
+    if !case_0(){return 1;}
+    if !case_1(){return 2;}
+    if !case_2(){return 3;}
+    if !case_3(){return 4;}
+    if !case_4(){return 5;}
+    if !case_5(){return 6;}
+    if !case_6(){return 7;}
+    if !case_7(){return 8;}
+    if !case_8(){return 9;}
+    if !case_9(){return 10;}
+    if !case_10(){return 11;}
+    if !case_11(){return 12;}
+    if !case_12(){return 13;}
+    if !case_13(){return 14;}
+    if !case_14(){return 15;}
+    if !case_15(){return 16;}
+    if !case_16(){return 17;}
+    if !case_17(){return 18;}
+    if !case_18(){return 19;}
+    if !case_19(){return 20;}
+    if !case_20(){return 21;}
+    if !case_21(){return 22;}
+    if !case_22(){return 23;}
+    if !case_23(){return 24;}
+    if !case_24(){return 25;}
+    if !case_25(){return 26;}
+    if !case_26(){return 27;}
+    if !case_27(){return 28;}
+    if !case_28(){return 29;}
+    if !case_29(){return 30;}
+    if !case_30(){return 31;}
+    if !case_31(){return 32;}
+    if !case_32(){return 33;}
+    if !case_33(){return 34;}
+    if !case_34(){return 35;}
+    if !case_35(){return 36;}
+    if !case_36(){return 37;}
+    if !case_37(){return 38;}
+    if !case_38(){return 39;}
+    if !case_39(){return 40;}
+    if !case_40(){return 41;}
+    if !case_41(){return 42;}
+    if !case_42(){return 43;}
+    if !case_43(){return 44;}
+    if !case_44(){return 45;}
+    if !case_45(){return 46;}
+    if !case_46(){return 47;}
+    if !case_47(){return 48;}
+    if !case_48(){return 49;}
+    if !case_49(){return 50;}
+    if !case_50(){return 51;}
+    if !case_51(){return 52;}
+    if !case_52(){return 53;}
+    if !case_53(){return 54;}
+    if !case_54(){return 55;}
+    if !case_55(){return 56;}
+    if !case_56(){return 57;}
+    if !case_57(){return 58;}
+    if !case_58(){return 59;}
+    if !case_59(){return 60;}
+    if !case_60(){return 61;}
+    if !case_61(){return 62;}
+    if !case_62(){return 63;}
+    if !case_63(){return 64;}
+    if !case_64(){return 65;}
+    if !case_65(){return 66;}
+    if !case_66(){return 67;}
+    if !case_67(){return 68;}
+    if !case_68(){return 69;}
+    if !case_69(){return 70;}
+    if !case_70(){return 71;}
+    if !case_71(){return 72;}
+    if !case_72(){return 73;}
+    if !case_73(){return 74;}
+    if !case_74(){return 75;}
+    if !case_75(){return 76;}
+    if !case_76(){return 77;}
+    if !case_77(){return 78;}
+    if !case_78(){return 79;}
+    if !case_79(){return 80;}
+    if !case_80(){return 81;}
+    if !case_81(){return 82;}
+    if !case_82(){return 83;}
+    if !case_83(){return 84;}
+    if !case_84(){return 85;}
+    if !case_85(){return 86;}
+    if !case_86(){return 87;}
+    if !case_87(){return 88;}
+    if !case_88(){return 89;}
+    if !case_89(){return 90;}
+    if !case_90(){return 91;}
+    if !case_91(){return 92;}
+    if !case_92(){return 93;}
+    if !case_93(){return 94;}
+    if !case_94(){return 95;}
+    if !case_95(){return 96;}
+    if !case_96(){return 97;}
+    if !case_97(){return 98;}
+    if !case_98(){return 99;}
+    if !case_99(){return 100;}
+    if !case_100(){return 101;}
+    if !case_101(){return 102;}
+    if !case_102(){return 103;}
+    if !case_103(){return 104;}
+    if !case_104(){return 105;}
+    if !case_105(){return 106;}
+    if !case_106(){return 107;}
+    if !case_107(){return 108;}
+    if !case_108(){return 109;}
+    if !case_109(){return 110;}
+    if !case_110(){return 111;}
+    if !case_111(){return 112;}
+    if !case_112(){return 113;}
+    if !case_113(){return 114;}
+    if !case_114(){return 115;}
+    if !case_115(){return 116;}
+    if !case_116(){return 117;}
+    if !case_117(){return 118;}
+    if !case_118(){return 119;}
+    if !case_119(){return 120;}
+    if !case_120(){return 121;}
+    if !case_121(){return 122;}
+    if !case_122(){return 123;}
+    if !case_123(){return 124;}
+    if !case_124(){return 125;}
+    if !case_125(){return 126;}
+    if !case_126(){return 127;}
+    if !case_127(){return 128;}
+    if !case_128(){return 129;}
+    if !case_129(){return 130;}
+    if !case_130(){return 131;}
+    if !case_131(){return 132;}
+    if !case_132(){return 133;}
+    if !case_133(){return 134;}
+    if !case_134(){return 135;}
+    if !case_135(){return 136;}
+    if !case_136(){return 137;}
+    if !case_137(){return 138;}
+    if !case_138(){return 139;}
+    if !case_139(){return 140;}
+    if !case_140(){return 141;}
+    if !case_141(){return 142;}
+    if !case_142(){return 143;}
+    if !case_143(){return 144;}
+    if !case_144(){return 145;}
+    if !long::<4096>(){return 146;}
+    if !long::<682>(){return 148;}
+    if !too_long(){return 147;}
+    0
+}
+
+

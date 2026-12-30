@@ -1,0 +1,27 @@
+//! Exact bounded decimal conversion to IEEE binary32 / binary64.
+//! Native integer-only adapter; no heap allocation or locale dependency.
+use C "float.c";
+pub struct Parsed64{pub value:f64,pub status:i32}
+pub struct Parsed32{pub value:f32,pub status:i32}
+pub fn ok()->i32{0}
+pub fn invalid()->i32{1}
+pub fn overflow()->i32{2}
+pub fn internal_limit()->i32{3}
+pub fn too_long()->i32{4}
+trusted ffi fn hue_json_float64(bytes:&[u8],out:&mut f64)->i32
+    effects:[Read(bytes),Write(out)];
+trusted ffi fn hue_json_float32(bytes:&[u8],out:&mut f32)->i32
+    effects:[Read(bytes),Write(out)];
+/// Parse an entire strict JSON number lexeme. Underflow rounds to signed zero;
+/// finite overflow reports an error. Rounding is nearest, ties to even.
+pub fn parse_f64(text:string)->Parsed64{
+    let mut value:f64=0.0;
+    let status=hue_json_float64(text.bytes(),&mut value);
+    Parsed64{value:value,status:status}
+}
+/// Direct binary32 rounding, not a cast from an intermediate binary64.
+pub fn parse_f32(text:string)->Parsed32{
+    let mut value:f32=0.0;
+    let status=hue_json_float32(text.bytes(),&mut value);
+    Parsed32{value:value,status:status}
+}

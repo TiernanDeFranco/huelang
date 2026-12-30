@@ -12,9 +12,9 @@ fn read<T: Copy>(items: &[T; 4], range: Bounds, index: usize) -> T
 fn main() -> i32 {
     let items: [i32; 4] = [5, 12, 18, 42];
     let mut range = new(1, 2);
-    #assert[range.len <= range.capacity];
+    #[assert(range.len <= range.capacity)];
     Resize::reset(&mut range);
-    #assert[range.len <= range.capacity];
+    #[assert(range.len <= range.capacity)];
     if range.len != 4 { return 1; }
     if read(&items, range, 3) == 42 { 0 } else { 2 }
 }

@@ -101,7 +101,14 @@ impl State {
         self.roots[root].last_write = Some(span);
     }
 
-    fn forget_statics(&mut self, span: Span) {
+    pub(super) fn forget_static_definition(&mut self, definition: &Arc<Static>, span: Span) {
+        if definition.mutable {
+            let root = self.static_root(definition);
+            self.change_static(root, unknown(&definition.ty).expect("scalar static"), span);
+        }
+    }
+
+    pub(super) fn forget_statics(&mut self, span: Span) {
         self.statics.invalidated = true;
         let changed: Vec<_> = self
             .statics
@@ -326,7 +333,7 @@ pub(super) fn mentions_static(expr: &Expr) -> bool {
             bindings,
             condition,
         } => mentions_static(condition) || bindings.iter().any(|(_, expr)| mentions_static(expr)),
-        E::MemoryPredicate(_, children) | E::Array(children) => {
+        E::MemoryPredicate(_, children) | E::Array(children) | E::Simd(_, children) => {
             children.iter().any(mentions_static)
         }
         E::Record(fields) => fields.iter().any(|(_, expr)| mentions_static(expr)),

@@ -2,7 +2,7 @@ fn get(items: &[i32], i: usize) -> i32
     req: [i < items.len()]
     ens: [result == items[i]]
 {
-    #assert[i < items.len()];
+    #[assert(i < items.len())];
     items[i]
 }
 
@@ -12,6 +12,6 @@ fn sum() -> i32 {
     for item in items inv: [total >= 0] {
         total += item;
     }
-    #assert[total == 6];
+    #[assert(total == 6)];
     get(&items, 1)
 }

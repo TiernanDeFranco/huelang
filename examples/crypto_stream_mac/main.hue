@@ -1,0 +1,765 @@
+use std::crypto::{hmac_sha256,hmac_sha512,verify_hmac_sha256,verify_hmac_sha512,hmac_sha256_begin,hmac_sha512_begin,sha256_begin,hash_update,hash_finish,hash_close,hmac_finish_verify};
+@fn mac_sha256_0()->bool {
+    let key:[u8;1]=[0];
+    let msg:[u8;1]=[0];
+    let expected:[u8;32]=[182,19,103,154,8,20,217,236,119,47,149,215,120,195,95,197,255,22,151,196,147,113,86,83,198,199,18,20,66,146,197,173];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..0]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..0]);
+    let b=hash_update@(h,msg[0..0]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..0],msg[0..0]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..0],msg[0..0],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..0]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..0]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_1()->bool {
+    let key:[u8;1]=[0];
+    let msg:[u8;3]=[97,98,99];
+    let expected:[u8;32]=[253,122,219,21,44,5,239,128,220,207,80,161,250,76,5,213,163,236,109,169,85,117,252,49,42,231,197,208,145,131,99,81];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..0]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..1]);
+    let b=hash_update@(h,msg[1..3]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..0],msg[0..3]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..0],msg[0..3],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..0]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..3]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_2()->bool {
+    let key:[u8;3]=[97,98,99];
+    let msg:[u8;1]=[0];
+    let expected:[u8;32]=[226,99,96,119,80,103,41,168,246,26,255,36,65,51,46,64,232,68,168,173,68,72,158,253,128,33,14,166,209,245,16,136];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..3]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..0]);
+    let b=hash_update@(h,msg[0..0]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..3],msg[0..0]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..3],msg[0..0],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..3]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..0]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_3()->bool {
+    let key:[u8;20]=[11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11];
+    let msg:[u8;8]=[72,105,32,84,104,101,114,101];
+    let expected:[u8;32]=[176,52,76,97,216,219,56,83,92,168,175,206,175,11,241,43,136,29,194,0,201,131,61,167,38,233,55,108,46,50,207,247];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..20]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..4]);
+    let b=hash_update@(h,msg[4..8]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..20],msg[0..8]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..20],msg[0..8],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..20]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..8]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_4()->bool {
+    let key:[u8;4]=[74,101,102,101];
+    let msg:[u8;28]=[119,104,97,116,32,100,111,32,121,97,32,119,97,110,116,32,102,111,114,32,110,111,116,104,105,110,103,63];
+    let expected:[u8;32]=[91,220,193,70,191,96,117,78,106,4,36,38,8,149,117,199,90,0,63,8,157,39,57,131,157,236,88,185,100,236,56,67];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..4]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..14]);
+    let b=hash_update@(h,msg[14..28]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..4],msg[0..28]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..4],msg[0..28],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..4]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..28]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_5()->bool {
+    let key:[u8;131]=[170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170];
+    let msg:[u8;54]=[84,101,115,116,32,85,115,105,110,103,32,76,97,114,103,101,114,32,84,104,97,110,32,66,108,111,99,107,45,83,105,122,101,32,75,101,121,32,45,32,72,97,115,104,32,75,101,121,32,70,105,114,115,116];
+    let expected:[u8;32]=[96,228,49,89,30,224,182,127,13,138,38,170,203,245,183,127,142,11,198,33,55,40,197,20,5,70,4,15,14,227,127,84];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..131]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..27]);
+    let b=hash_update@(h,msg[27..54]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..131],msg[0..54]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..131],msg[0..54],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..131]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..54]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_6()->bool {
+    let key:[u8;64]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58];
+    let msg:[u8;63]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61];
+    let expected:[u8;32]=[190,234,189,73,196,139,124,101,226,18,134,69,145,232,160,66,108,207,74,219,170,38,18,1,99,123,117,16,104,33,29,95];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..64]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..31]);
+    let b=hash_update@(h,msg[31..63]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..64],msg[0..63]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..64],msg[0..63],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..64]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..63]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_7()->bool {
+    let key:[u8;65]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71];
+    let msg:[u8;64]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132];
+    let expected:[u8;32]=[60,155,51,255,210,77,77,55,65,242,166,143,84,56,46,18,124,216,28,163,138,56,188,247,231,237,5,92,72,133,169,254];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..65]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..32]);
+    let b=hash_update@(h,msg[32..64]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..65],msg[0..64]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..65],msg[0..64],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..65]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..64]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_8()->bool {
+    let key:[u8;127]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183,196,209,222,235,248,5,18,31,44,57,70,83,96,109];
+    let msg:[u8;111]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141];
+    let expected:[u8;32]=[171,20,211,158,68,236,134,162,192,234,123,58,14,106,127,231,208,74,149,218,185,140,108,156,81,82,246,86,39,213,22,24];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..127]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..55]);
+    let b=hash_update@(h,msg[55..111]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..127],msg[0..111]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..127],msg[0..111],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..127]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..111]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_9()->bool {
+    let key:[u8;128]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183,196,209,222,235,248,5,18,31,44,57,70,83,96,109,122];
+    let msg:[u8;112]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212];
+    let expected:[u8;32]=[200,159,20,209,55,65,184,74,69,136,117,207,127,65,73,184,47,104,251,232,150,47,50,203,55,1,25,184,41,230,128,162];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..128]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..56]);
+    let b=hash_update@(h,msg[56..112]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..128],msg[0..112]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..128],msg[0..112],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..128]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..112]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_10()->bool {
+    let key:[u8;129]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183,196,209,222,235,248,5,18,31,44,57,70,83,96,109,122,135];
+    let msg:[u8;128]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68];
+    let expected:[u8;32]=[234,226,75,177,70,241,72,136,184,183,97,184,10,30,243,240,83,206,228,170,33,64,198,248,93,177,29,44,85,223,176,68];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..129]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..64]);
+    let b=hash_update@(h,msg[64..128]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..129],msg[0..128]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..129],msg[0..128],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..129]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..128]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha256_11()->bool {
+    let key:[u8;200]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183,196,209,222,235,248,5,18,31,44,57,70,83,96,109,122,135,148,161,174,187,200,213,226,239,252,9,22,35,48,61,74,87,100,113,126,139,152,165,178,191,204,217,230,243,0,13,26,39,52,65,78,91,104,117,130,143,156,169,182,195,208,221,234,247,4,17,30,43,56,69,82,95,108,121,134,147,160,173,186,199,212,225,238,251,8,21,34];
+    let msg:[u8;1024]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196];
+    let expected:[u8;32]=[108,1,231,92,80,4,180,73,128,67,93,73,5,37,14,3,118,64,92,235,67,135,150,31,234,39,122,126,112,233,79,20];
+    let z:u8=0;let mut actual:[u8;32]=[z;32];
+    let h=hmac_sha256_begin@(key[0..200]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..512]);
+    let b=hash_update@(h,msg[512..1024]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha256@(key[0..200],msg[0..1024]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..32{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha256@(key[0..200],msg[0..1024],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha256_begin@(key[0..200]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..1024]);
+    let invalid=hmac_finish_verify@(h2,expected[0..31]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn tampered_sha256()->bool {
+    let key:[u8;20]=[11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11];
+    let msg:[u8;8]=[72,105,32,84,104,101,114,101];
+    let expected:[u8;32]=[176,52,76,97,216,219,56,83,92,168,175,206,175,11,241,43,136,29,194,0,201,131,61,167,38,233,55,108,46,50,207,247];
+    for i in 0..32 {
+        let mut tag=expected;
+        tag[i]=tag[i].bit_xor(1);
+        let h=hmac_sha256_begin@(&key);
+        if h.is_null(){return false;}
+        let a=hash_update@(h,&msg);
+        let v=hmac_finish_verify@(h,&tag);
+        hash_close(h);
+        if !a||v==None||v.inner(){return false;}
+    }
+    true
+}
+@fn mac_sha512_0()->bool {
+    let key:[u8;1]=[0];
+    let msg:[u8;1]=[0];
+    let expected:[u8;64]=[185,54,206,232,108,159,135,170,93,60,111,46,132,203,90,66,57,165,254,80,72,10,110,198,107,112,171,91,31,74,198,115,12,108,81,84,33,179,39,236,29,105,64,46,83,223,180,154,215,56,30,176,103,179,56,253,123,12,178,34,71,34,93,71];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..0]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..0]);
+    let b=hash_update@(h,msg[0..0]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..0],msg[0..0]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..0],msg[0..0],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..0]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..0]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_1()->bool {
+    let key:[u8;1]=[0];
+    let msg:[u8;3]=[97,98,99];
+    let expected:[u8;64]=[41,104,159,107,121,168,221,104,96,104,194,238,174,151,253,135,105,173,59,166,92,181,56,31,131,131,88,168,4,90,53,142,227,186,23,57,198,137,199,128,94,49,115,79,182,7,47,135,38,29,18,86,153,83,112,213,87,37,203,160,13,16,189,208];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..0]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..1]);
+    let b=hash_update@(h,msg[1..3]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..0],msg[0..3]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..0],msg[0..3],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..0]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..3]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_2()->bool {
+    let key:[u8;3]=[97,98,99];
+    let msg:[u8;1]=[0];
+    let expected:[u8;64]=[240,187,90,131,149,247,79,200,23,36,93,5,189,82,221,98,227,209,30,24,255,237,206,67,25,120,195,117,29,29,148,64,42,176,188,32,5,74,194,73,246,82,150,3,53,104,151,59,72,15,111,193,170,138,32,101,187,173,65,15,77,90,148,164];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..3]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..0]);
+    let b=hash_update@(h,msg[0..0]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..3],msg[0..0]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..3],msg[0..0],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..3]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..0]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_3()->bool {
+    let key:[u8;20]=[11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11];
+    let msg:[u8;8]=[72,105,32,84,104,101,114,101];
+    let expected:[u8;64]=[135,170,124,222,165,239,97,157,79,240,180,36,26,29,108,176,35,121,244,226,206,78,194,120,122,208,179,5,69,225,124,222,218,168,51,183,214,184,167,2,3,139,39,78,174,163,244,228,190,157,145,78,235,97,241,112,46,105,108,32,58,18,104,84];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..20]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..4]);
+    let b=hash_update@(h,msg[4..8]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..20],msg[0..8]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..20],msg[0..8],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..20]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..8]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_4()->bool {
+    let key:[u8;4]=[74,101,102,101];
+    let msg:[u8;28]=[119,104,97,116,32,100,111,32,121,97,32,119,97,110,116,32,102,111,114,32,110,111,116,104,105,110,103,63];
+    let expected:[u8;64]=[22,75,122,123,252,248,25,226,227,149,251,231,59,86,224,163,135,189,100,34,46,131,31,214,16,39,12,215,234,37,5,84,151,88,191,117,192,90,153,74,109,3,79,101,248,240,230,253,202,234,177,163,77,74,107,75,99,110,7,10,56,188,231,55];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..4]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..14]);
+    let b=hash_update@(h,msg[14..28]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..4],msg[0..28]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..4],msg[0..28],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..4]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..28]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_5()->bool {
+    let key:[u8;131]=[170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170,170];
+    let msg:[u8;54]=[84,101,115,116,32,85,115,105,110,103,32,76,97,114,103,101,114,32,84,104,97,110,32,66,108,111,99,107,45,83,105,122,101,32,75,101,121,32,45,32,72,97,115,104,32,75,101,121,32,70,105,114,115,116];
+    let expected:[u8;64]=[128,178,66,99,199,193,163,235,183,20,147,193,221,123,232,180,155,70,209,244,27,74,238,193,18,27,1,55,131,248,243,82,107,86,208,55,224,95,37,152,189,15,210,33,93,106,30,82,149,230,79,115,246,63,10,236,139,145,90,152,93,120,101,152];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..131]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..27]);
+    let b=hash_update@(h,msg[27..54]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..131],msg[0..54]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..131],msg[0..54],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..131]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..54]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_6()->bool {
+    let key:[u8;64]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58];
+    let msg:[u8;63]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61];
+    let expected:[u8;64]=[89,203,83,195,255,165,179,83,182,84,59,24,191,145,217,6,91,55,51,1,32,183,218,178,34,240,184,162,116,156,225,108,46,178,156,183,95,13,140,65,96,95,10,115,94,97,2,14,88,48,117,12,254,248,231,50,225,89,130,9,228,237,104,48];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..64]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..31]);
+    let b=hash_update@(h,msg[31..63]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..64],msg[0..63]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..64],msg[0..63],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..64]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..63]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_7()->bool {
+    let key:[u8;65]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71];
+    let msg:[u8;64]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132];
+    let expected:[u8;64]=[152,71,153,194,42,27,188,193,251,243,255,186,160,246,147,166,166,56,141,182,51,101,110,230,208,80,194,159,213,131,92,59,2,224,45,223,230,30,125,165,96,171,158,15,197,177,130,137,232,134,17,183,34,82,253,86,183,18,99,25,234,146,38,152];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..65]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..32]);
+    let b=hash_update@(h,msg[32..64]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..65],msg[0..64]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..65],msg[0..64],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..65]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..64]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_8()->bool {
+    let key:[u8;127]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183,196,209,222,235,248,5,18,31,44,57,70,83,96,109];
+    let msg:[u8;111]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141];
+    let expected:[u8;64]=[154,68,198,240,176,58,125,156,239,176,183,201,244,158,37,212,180,52,198,6,150,96,129,160,97,110,10,1,18,104,236,35,54,87,248,209,182,0,191,224,197,191,92,7,126,155,219,19,215,214,216,14,90,139,143,90,255,51,103,80,53,219,219,45];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..127]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..55]);
+    let b=hash_update@(h,msg[55..111]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..127],msg[0..111]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..127],msg[0..111],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..127]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..111]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_9()->bool {
+    let key:[u8;128]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183,196,209,222,235,248,5,18,31,44,57,70,83,96,109,122];
+    let msg:[u8;112]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212];
+    let expected:[u8;64]=[216,64,116,25,201,3,134,155,223,217,69,81,39,215,182,117,122,175,42,104,99,233,133,188,142,178,187,80,197,216,255,55,35,133,45,64,26,201,181,198,64,56,98,60,142,177,219,57,114,183,74,109,174,132,201,106,79,146,220,169,116,2,130,145];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..128]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..56]);
+    let b=hash_update@(h,msg[56..112]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..128],msg[0..112]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..128],msg[0..112],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..128]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..112]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_10()->bool {
+    let key:[u8;129]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183,196,209,222,235,248,5,18,31,44,57,70,83,96,109,122,135];
+    let msg:[u8;128]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68];
+    let expected:[u8;64]=[149,88,183,2,43,136,70,67,170,90,165,219,126,219,229,205,71,231,40,129,2,204,42,210,47,178,84,76,5,15,131,40,122,7,206,112,226,16,231,99,234,113,100,196,165,87,229,80,113,224,111,114,128,184,42,171,168,244,250,144,221,238,75,151];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..129]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..64]);
+    let b=hash_update@(h,msg[64..128]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..129],msg[0..128]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..129],msg[0..128],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..129]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..128]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn mac_sha512_11()->bool {
+    let key:[u8;200]=[7,20,33,46,59,72,85,98,111,124,137,150,163,176,189,202,215,228,241,254,11,24,37,50,63,76,89,102,115,128,141,154,167,180,193,206,219,232,245,2,15,28,41,54,67,80,93,106,119,132,145,158,171,184,197,210,223,236,249,6,19,32,45,58,71,84,97,110,123,136,149,162,175,188,201,214,227,240,253,10,23,36,49,62,75,88,101,114,127,140,153,166,179,192,205,218,231,244,1,14,27,40,53,66,79,92,105,118,131,144,157,170,183,196,209,222,235,248,5,18,31,44,57,70,83,96,109,122,135,148,161,174,187,200,213,226,239,252,9,22,35,48,61,74,87,100,113,126,139,152,165,178,191,204,217,230,243,0,13,26,39,52,65,78,91,104,117,130,143,156,169,182,195,208,221,234,247,4,17,30,43,56,69,82,95,108,121,134,147,160,173,186,199,212,225,238,251,8,21,34];
+    let msg:[u8;1024]=[11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196,11,82,153,224,39,110,181,252,67,138,209,24,95,166,237,52,123,194,9,80,151,222,37,108,179,250,65,136,207,22,93,164,235,50,121,192,7,78,149,220,35,106,177,248,63,134,205,20,91,162,233,48,119,190,5,76,147,218,33,104,175,246,61,132,203,18,89,160,231,46,117,188,3,74,145,216,31,102,173,244,59,130,201,16,87,158,229,44,115,186,1,72,143,214,29,100,171,242,57,128,199,14,85,156,227,42,113,184,255,70,141,212,27,98,169,240,55,126,197,12,83,154,225,40,111,182,253,68,139,210,25,96,167,238,53,124,195,10,81,152,223,38,109,180,251,66,137,208,23,94,165,236,51,122,193,8,79,150,221,36,107,178,249,64,135,206,21,92,163,234,49,120,191,6,77,148,219,34,105,176,247,62,133,204,19,90,161,232,47,118,189,4,75,146,217,32,103,174,245,60,131,202,17,88,159,230,45,116,187,2,73,144,215,30,101,172,243,58,129,200,15,86,157,228,43,114,185,0,71,142,213,28,99,170,241,56,127,198,13,84,155,226,41,112,183,254,69,140,211,26,97,168,239,54,125,196];
+    let expected:[u8;64]=[110,106,232,60,95,163,149,252,31,107,218,182,19,192,215,67,137,247,78,52,94,171,170,108,140,21,166,42,39,193,12,98,66,105,107,211,28,194,175,240,158,67,11,77,97,229,182,56,40,213,48,24,94,220,91,136,141,168,185,5,90,131,69,57];
+    let z:u8=0;let mut actual:[u8;64]=[z;64];
+    let h=hmac_sha512_begin@(key[0..200]);
+    if h.is_null(){return false;}
+    let a=hash_update@(h,msg[0..512]);
+    let b=hash_update@(h,msg[512..1024]);
+    let c=hash_finish@(h,&mut actual);
+    let terminal=hash_update@(h,msg[0..0]);
+    hash_close(h);
+    if !a||!b||!c||terminal{return false;}
+    let one=hmac_sha512@(key[0..200],msg[0..1024]);
+    if one==None{return false;}
+    let one=one.inner();
+    for i in 0..64{if actual[i]!=expected[i]||one[i]!=expected[i]{return false;}}
+    let verify=verify_hmac_sha512@(key[0..200],msg[0..1024],&expected);
+    if verify==None||!verify.inner(){return false;}
+    let h2=hmac_sha512_begin@(key[0..200]);
+    if h2.is_null(){return false;}
+    let a2=hash_update@(h2,msg[0..1024]);
+    let invalid=hmac_finish_verify@(h2,expected[0..63]);
+    let right=hmac_finish_verify@(h2,&expected);
+    let twice=hmac_finish_verify@(h2,&expected);
+    hash_close(h2);
+    if !a2||invalid!=None||twice!=None||right==None{return false;}
+    right.inner()
+}
+@fn tampered_sha512()->bool {
+    let key:[u8;20]=[11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11];
+    let msg:[u8;8]=[72,105,32,84,104,101,114,101];
+    let expected:[u8;64]=[135,170,124,222,165,239,97,157,79,240,180,36,26,29,108,176,35,121,244,226,206,78,194,120,122,208,179,5,69,225,124,222,218,168,51,183,214,184,167,2,3,139,39,78,174,163,244,228,190,157,145,78,235,97,241,112,46,105,108,32,58,18,104,84];
+    for i in 0..64 {
+        let mut tag=expected;
+        tag[i]=tag[i].bit_xor(1);
+        let h=hmac_sha512_begin@(&key);
+        if h.is_null(){return false;}
+        let a=hash_update@(h,&msg);
+        let v=hmac_finish_verify@(h,&tag);
+        hash_close(h);
+        if !a||v==None||v.inner(){return false;}
+    }
+    true
+}
+@fn wrong_mode()->bool {
+    let z:u8=0;let tag:[u8;32]=[z;32];
+    let h=sha256_begin@();if h.is_null(){return false;}
+    let v=hmac_finish_verify@(h,&tag);
+    hash_close(h);v==None
+}
+@fn main()->i32{
+    if !mac_sha256_0@(){return 1;}
+    if !mac_sha256_1@(){return 2;}
+    if !mac_sha256_2@(){return 3;}
+    if !mac_sha256_3@(){return 4;}
+    if !mac_sha256_4@(){return 5;}
+    if !mac_sha256_5@(){return 6;}
+    if !mac_sha256_6@(){return 7;}
+    if !mac_sha256_7@(){return 8;}
+    if !mac_sha256_8@(){return 9;}
+    if !mac_sha256_9@(){return 10;}
+    if !mac_sha256_10@(){return 11;}
+    if !mac_sha256_11@(){return 12;}
+    if !tampered_sha256@(){return 13;}
+    if !mac_sha512_0@(){return 14;}
+    if !mac_sha512_1@(){return 15;}
+    if !mac_sha512_2@(){return 16;}
+    if !mac_sha512_3@(){return 17;}
+    if !mac_sha512_4@(){return 18;}
+    if !mac_sha512_5@(){return 19;}
+    if !mac_sha512_6@(){return 20;}
+    if !mac_sha512_7@(){return 21;}
+    if !mac_sha512_8@(){return 22;}
+    if !mac_sha512_9@(){return 23;}
+    if !mac_sha512_10@(){return 24;}
+    if !mac_sha512_11@(){return 25;}
+    if !tampered_sha512@(){return 26;}
+    if !wrong_mode@(){return 27;}
+    0
+}

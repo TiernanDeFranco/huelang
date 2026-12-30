@@ -1,0 +1,23 @@
+//! Indexed and instanced mesh convenience macros.
+//! Mesh positions are tightly packed XYZ floats. Matrices are ordinary
+//! row-major `std::math` values and use `render::transform::column_major4`.
+
+use std::math::Mat4;
+use std::render::batch::{Batch, Color};
+pub use std::render::batch::mesh_mat4 as draw;
+pub use std::render::batch::plane_mat4 as plane;
+pub use std::render::batch::cube_mat4 as cube;
+
+pub macro draw_instanced_raw {
+    ($batch: expr, $positions: expr, $indices: expr, $transforms: expr, $color: expr) => {
+        std::render::batch::mesh_instanced($batch, $positions, $indices, $transforms, $color)
+    }
+}
+
+/// Draw each Mat4 in order without a heap allocation.
+pub trusted ffi fn draw_instanced(batch: Batch, positions: &[f32], indices: &[u32],
+                                  transforms: &[Mat4], color: &Color) -> i32
+    symbol: "hue_draw_mesh_instanced_mat4"
+    effects: [BorrowHandle(batch, std::render::batch::close), Read(positions), Read(indices),
+              Read(transforms), Read(color)];
+

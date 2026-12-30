@@ -1,0 +1,21 @@
+
+use std::syntax::*;
+pub trait Runtime {
+    pub fn read(&self) -> i32;
+}
+pub struct EngineAPI { pub value: i32 }
+pub struct MockAPI { pub value: i32 }
+impl Runtime for EngineAPI { fn read(&self) -> i32 { (*self).value } }
+impl Runtime for MockAPI { fn read(&self) -> i32 { 7 } }
+pub fn runtime_read<API: Runtime>(api: &API) -> i32 { api.read() }
+pub struct Context<API> { pub run: API, pub id: i32 }
+pub type ScriptContext = Context<EngineAPI>;
+pub trait LifecycleTrait<API> {
+    pub fn on_init(self, ctx: &mut Context<API>);
+}
+pub macro fn Lifecycle(block: DeclListSyntax) -> DeclListSyntax {
+    std::syntax::trait_methods(block, pkg::lib::LifecycleTrait, "ScriptObject", pkg::lib::EngineAPI)
+}
+pub macro visit {
+    ($value: expr, $callback: expr) => { ($callback)($value) }
+}

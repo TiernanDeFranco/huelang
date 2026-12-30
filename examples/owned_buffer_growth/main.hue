@@ -13,11 +13,11 @@ use std::alloc::Refuse;
     let view = &(*original)[0];
 
     let refused = {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         extend@(&*original)
     };
     if refused != None { return 1; }
-    #assert[*view == 11];
+    #[assert(*view == 11)];
 
     let grown = extend@(&*original);
     if grown == None {

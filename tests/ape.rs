@@ -118,7 +118,7 @@ fn ape_rejects_other_backends_and_firmware_before_linking() {
 
 #[test]
 fn ape_rejects_host_abi_and_trusted_c() {
-    let fixture = Fixture::new("#c_abi[win64]\nfn main() -> i32 { 0 }");
+    let fixture = Fixture::new("#[c_abi(win64)]\nfn main() -> i32 { 0 }");
     fixture.rejects(&["check"], &["ape", "sysv64"]);
     fs::write(
         fixture.0.join("main.hue"),
@@ -151,7 +151,7 @@ fn ape_without_a_driver_preserves_the_previous_artifact() {
 
 #[test]
 fn ape_proofs_do_not_cross_into_same_abi_hosted_builds() {
-    let fixture = Fixture::new("#c_abi[sysv64]\nfn main() -> i32 { let n = 4; #assert[n < 5]; 0 }");
+    let fixture = Fixture::new("#[c_abi(sysv64)]\nfn main() -> i32 { let n = 4; #[assert(n < 5)]; 0 }");
     let hits = || {
         let checked =
             report(fixture.without_tools(&["check", "--json", "--proof-cache", "shared.proof"]));

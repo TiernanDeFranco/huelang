@@ -17,6 +17,10 @@ fn supported_payload(ty: &Type) -> bool {
         | Type::Unit
         | Type::TypeParam(_) => true,
         Type::Option(inner) | Type::Inline(inner, _) => supported_payload(inner),
+        // Only numeric lanes are plain Copy payloads. In particular, SIMD
+        // raw pointers must not escape the provenance-aware generic domain.
+        Type::Simd(inner, _) | Type::SimdMask(inner, _) =>
+            matches!(inner.as_ref(), Type::Int(_) | Type::CFloat(_)),
         Type::Record(record) => record
             .fields
             .iter()
@@ -70,7 +74,9 @@ fn infer_type(pattern: &Type, actual: &Type, types: &mut [Option<Type>]) -> bool
         {
             infer_type(a, b, types)
         }
-        (Type::Inline(a, al), Type::Inline(b, bl)) if al == bl => infer_type(a, b, types),
+        (Type::Inline(a, al), Type::Inline(b, bl))
+        | (Type::Simd(a, al), Type::Simd(b, bl))
+        | (Type::SimdMask(a, al), Type::SimdMask(b, bl)) if al == bl => infer_type(a, b, types),
         (Type::Record(a), Type::Record(b))
             if a.module == b.module
                 && a.name == b.name
@@ -137,6 +143,8 @@ pub(crate) fn substitute(ty: &Type, argument: &impl Fn(usize) -> Option<Type>) -
             Type::Record(std::sync::Arc::new(record.instantiate_record(args, fields)))
         }
         Type::Inline(ty, size) => Type::Inline(inner(ty)?, *size),
+        Type::Simd(ty,size) => Type::Simd(inner(ty)?,*size),
+        Type::SimdMask(ty,size) => Type::SimdMask(inner(ty)?,*size),
         Type::SlotMap(ty, size) => Type::SlotMap(inner(ty)?, *size),
         Type::Shared(ty, mode) => Type::Shared(inner(ty)?, *mode),
         Type::Watch(ty, mode) => Type::Watch(inner(ty)?, *mode),
@@ -229,7 +237,10 @@ fn substitute_expression(expr: &mut Expr, substitute: &impl Fn(&Type) -> Type) {
             }
             substitute_expression(condition, substitute);
         }
-        E::Slots(_, args) | E::HashMap(_, args) | E::MemoryPredicate(_, args) => {
+        E::Slots(_, args)
+        | E::Simd(_, args)
+        | E::HashMap(_, args)
+        | E::MemoryPredicate(_, args) => {
             for arg in args {
                 substitute_expression(arg, substitute);
             }
@@ -243,5 +254,18 @@ fn substitute_expression(expr: &mut Expr, substitute: &impl Fn(&Type) -> Type) {
             }
         }
         _ => unreachable!("unsupported expression in a lowered contract"),
+    }
+}
+#[cfg(test)]
+mod numeric_vector_generics {
+    use super::*;
+    #[test]
+    fn only_numeric_vectors_enter_plain_copy_generic_domain() {
+        let numeric=Type::Simd(Box::new(Type::I32),4);
+        let mask=Type::SimdMask(Box::new(Type::I32),4);
+        let pointer=Type::Simd(Box::new(Type::RawPtr{mutable:true,inner:Box::new(Type::I32)}),4);
+        assert!(supported_argument(&numeric)&&supported_argument(&mask));
+        assert!(!supported_argument(&pointer));
+        assert!(!supported_argument(&Type::Inline(Box::new(pointer),2)));
     }
 }

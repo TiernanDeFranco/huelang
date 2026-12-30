@@ -51,7 +51,7 @@ impl Drop for Fixture {
     }
 }
 
-const RANGE: &str = "#invariant[lo <= hi] struct Range { lo: usize, hi: usize }";
+const RANGE: &str = "#[invariant(lo <= hi)] struct Range { lo: usize, hi: usize }";
 
 #[test]
 fn copy_record_arguments_preserve_identity_layout_and_invariants() {
@@ -62,29 +62,30 @@ fn copy_record_arguments_preserve_identity_layout_and_invariants() {
         fn wrap<T: Copy>(x: T) -> R<T> {{ R {{ x: x }} }}
         fn nested(y: u8) -> u8 {{
             let z: R<R<u8>> = R {{ x: wrap(y) }};
-            #assert[size_of::<R<u8>>() == 1];
-            #assert[size_of::<R<i32>>() == 4];
+            #[assert(size_of::<R<u8>>() == 1)];
+            #[assert(size_of::<R<i32>>() == 4)];
             z.x.x
         }}"
     ));
+    f.accept(&format!("{model} fn f() -> i32 {{let r=R{{x:1}};let typed:R<i32>=r;typed.x}}"));
     for (bad, code) in [
         ("fn f(r: R) {}", "HUE-T015"),
         ("fn f(r: R<i32,u8>) {}", "HUE-T015"),
         ("fn f(r: R<i32>) -> R<u8> {r}", "HUE-T004"),
         ("fn f(r: R<^i32>) {}", "HUE-T016"),
-        ("fn f() { let r = R {x: 1}; }", "HUE-T015"),
+        ("fn f() { let r = R {x: true}; let wrong:R<i32>=r; }", "HUE-T004"),
     ] {
         f.reject(&format!("{model} {bad}"), code);
     }
     for bad in [
-        "#abi[C] struct R<T> { x:T }",
-        "#align[16] struct R<T> { x:T }",
+        "#[abi(C)] struct R<T> { x:T }",
+        "#[align(16)] struct R<T> { x:T }",
         "struct R<T> { x:^T }",
         "struct R<i32> { x:i32 }",
     ] {
         f.reject(bad, "HUE-T016");
     }
-    f.reject("#invariant[x <= 4] struct R<T> { x:T }", "HUE-T049");
+    f.reject("#[invariant(x <= 4)] struct R<T> { x:T }", "HUE-T049");
     let deep = format!("{}i32{}", "Pair<".repeat(8), ">".repeat(8));
     f.reject(
         &format!("struct Pair<T> {{a:T,b:T}} fn f(x:{deep}) {{}}"),
@@ -95,14 +96,15 @@ fn copy_record_arguments_preserve_identity_layout_and_invariants() {
         "fn f(b: &mut Buffer<u8>) { (*b).len = 5; }",
         "fn f<T: Copy>(b: &mut Buffer<T>) { (*b).capacity = 0; }",
         "fn f(data:[i32;4]) -> Buffer<i32> { Buffer {data:data, len:4, capacity:3} }",
+        "fn f(data:[i32;4]) { let b=Buffer {data:data, len:4, capacity:3}; }",
         "fn f<T: Copy>(data:[T;4]) -> Buffer<T> { Buffer {data:data, len:0, capacity:5} }",
     ] {
         f.reject(&format!("{model} {bad}"), "HUE-M024");
     }
     f.accept(&format!(
         "{model}
-        #invariant[b.len == count] struct Group<T> {{ b:Buffer<T>, count:usize }}
-        fn use_group(g:Group<u8>) {{ #assert[g.count <= 4]; }}"
+        #[invariant(b.len == count)] struct Group<T> {{ b:Buffer<T>, count:usize }}
+        fn use_group(g:Group<u8>) {{ #[assert(g.count <= 4)]; }}"
     ));
 }
 
@@ -169,14 +171,14 @@ fn scalar_contract_control_and_independent_finite_model() {
     let f = Fixture::new();
     f.accept("struct Range { lo: usize, hi: usize }
         fn make(a: usize, b: usize) -> Range req: [a <= b] ens: [result.lo <= result.hi] { Range { hi: b, lo: a } }
-        fn use_range(r: Range) req: [r.lo <= r.hi] { #assert[r.lo <= r.hi]; }");
+        fn use_range(r: Range) req: [r.lo <= r.hi] { #[assert(r.lo <= r.hi)]; }");
     f.accept(&format!(
         "{RANGE}
         fn make(a: usize, b: usize) -> Range req: [a <= b] {{ Range {{ hi: b, lo: a }} }}
-        fn use_range(r: Range) {{ #assert[r.lo <= r.hi]; }}
+        fn use_range(r: Range) {{ #[assert(r.lo <= r.hi)]; }}
         fn round_trip(a: usize, b: usize) req: [a <= b] {{
             let r = make(a,b);
-            #assert[r.lo <= r.hi];
+            #[assert(r.lo <= r.hi)];
             use_range(r);
         }}"
     ));
@@ -217,23 +219,23 @@ fn unknown_is_not_a_counterexample_and_ill_typed_predicates_never_supply_facts()
     assert_eq!(d.status.as_deref(), Some("UNPROVEN"));
     assert!(!d.contradiction);
     for source in [
-        "#invariant[x < x] struct Bad { x: i32 }",
-        "#invariant[x <= missing] struct Bad { x: i32 }",
-        "#invariant[x <= y] struct Bad { x: u8, y: i8 }",
-        "#invariant[x <= 256] struct Bad { x: u8 }",
-        "#invariant[x] struct Bad { x: bool }",
-        "#invariant[true] struct Bad { x: usize }",
-        "#abi[C] #invariant[x <= 1] struct Bad { x: u8 }",
-        "fn fake(n: usize) -> bool { true } #invariant[fake(x)] struct Bad { x: usize }",
-        "contract fake(n: usize) { true } #invariant[fake(x)] struct Bad { x: usize }",
-        "contract fake(n: usize) { fake(n) } #invariant[fake(x)] struct Bad { x: usize }",
-        "contract fake(n: usize) ens: [n == 0] { } #invariant[fake(x)] struct Bad { x: usize }",
+        "#[invariant(x < x)] struct Bad { x: i32 }",
+        "#[invariant(x <= missing)] struct Bad { x: i32 }",
+        "#[invariant(x <= y)] struct Bad { x: u8, y: i8 }",
+        "#[invariant(x <= 256)] struct Bad { x: u8 }",
+        "#[invariant(x)] struct Bad { x: bool }",
+        "#[invariant(true)] struct Bad { x: usize }",
+        "#[abi(C)] #[invariant(x <= 1)] struct Bad { x: u8 }",
+        "fn fake(n: usize) -> bool { true } #[invariant(fake(x))] struct Bad { x: usize }",
+        "contract fake(n: usize) { true } #[invariant(fake(x))] struct Bad { x: usize }",
+        "contract fake(n: usize) { fake(n) } #[invariant(fake(x))] struct Bad { x: usize }",
+        "contract fake(n: usize) ens: [n == 0] { } #[invariant(fake(x))] struct Bad { x: usize }",
     ] {
         f.reject(source, "HUE-T049");
     }
     f.reject(
         "contract Fits(n: usize, cap: usize) { n > cap }
-        #invariant[Fits(n, cap)] struct B { n: usize, cap: usize }
+        #[invariant(Fits(n, cap))] struct B { n: usize, cap: usize }
         fn bad() { let b = B {n:1,cap:2}; }",
         "HUE-M024",
     );
@@ -244,8 +246,8 @@ fn restoration_is_required_before_observation_on_every_exit() {
     let f = Fixture::new();
     let prelude = format!(
         "{RANGE}
-        fn observe(r: &Range) {{ #assert[(*r).lo <= (*r).hi]; }}
-        fn take_copy(r: Range) {{ #assert[r.lo <= r.hi]; }}
+        fn observe(r: &Range) {{ #[assert((*r).lo <= (*r).hi)]; }}
+        fn take_copy(r: Range) {{ #[assert(r.lo <= r.hi)]; }}
         fn get(r: &Range) -> usize {{ (*r).lo }}
         fn change(r: &mut Range, flag: bool) {{"
     );
@@ -283,13 +285,13 @@ fn nested_mutations_recheck_all_enclosing_relationships() {
     let f = Fixture::new();
     let header = format!(
         "{RANGE}
-        #invariant[left.hi == right.lo] struct Pair {{left:Range,right:Range}}"
+        #[invariant(left.hi == right.lo)] struct Pair {{left:Range,right:Range}}"
     );
     f.accept(&format!(
         "{header} fn join(p: &Pair) {{
-        #assert[(*p).left.lo <= (*p).left.hi];
-        #assert[(*p).left.hi == (*p).right.lo];
-        #assert[(*p).right.lo <= (*p).right.hi];
+        #[assert((*p).left.lo <= (*p).left.hi)];
+        #[assert((*p).left.hi == (*p).right.lo)];
+        #[assert((*p).right.lo <= (*p).right.hi)];
     }}"
     ));
     for body in [
@@ -358,7 +360,7 @@ fn optional_fallback_preserves_only_the_common_record_invariant() {
     let body = format!(
         "{RANGE} fn pick(found: Option<Range>, old: Range) -> Range {{
         let chosen = found ?? old;
-        #assert[chosen.lo <= chosen.hi];
+        #[assert(chosen.lo <= chosen.hi)];
         chosen
     }}"
     );
@@ -391,7 +393,7 @@ fn optional_record_promises_hold_only_after_presence() {
         let found = find(flag);
         if found == None {{ return; }}
         let r = found.inner();
-        #assert[r.lo <= r.hi];
+        #[assert(r.lo <= r.hi)];
     }}"
     ));
     f.reject(
@@ -447,13 +449,13 @@ fn type_facts_do_not_certify_uninitialized_raw_or_foreign_storage() {
         "HUE-M024",
     );
     f.reject(
-        &format!("{RANGE} ffi {{ [#trust: {{ scalar_noalloc }}] fn from_c() -> Range; }}"),
+        &format!("{RANGE} ffi {{ #[trust(scalar_noalloc)] fn from_c() -> Range; }}"),
         "HUE-F002",
     );
     f.accept(&format!(
         "{RANGE} fn reset(r: &mut Range, a: usize, b: usize) req: [a <= b] {{
         (*r).lo = a; (*r).hi = b;
-        #assert[(*r).lo <= (*r).hi];
+        #[assert((*r).lo <= (*r).hi)];
     }}"
     ));
 }
@@ -463,7 +465,7 @@ fn separate_impl_does_not_bypass_field_visibility() {
     let f = Fixture::new();
     fs::write(
         f.0.join("model.hue"),
-        "#invariant[lo <= hi] pub struct Range { lo: usize, pub hi: usize }",
+        "#[invariant(lo <= hi)] pub struct Range { lo: usize, pub hi: usize }",
     )
     .unwrap();
     let check = f.check(
@@ -480,3 +482,19 @@ fn separate_impl_does_not_bypass_field_visibility() {
         check.diagnostics
     );
 }
+
+#[test]
+fn signed_invariants_accept_exact_minimums_and_reject_out_of_range_literals() {
+    let f = Fixture::new();
+    f.accept(r#"#[invariant(x>=-128 && x<=-1)] struct R {x:i8}
+        fn read(r:&R)->i8 { #[assert(r.x<0)]; r.x }
+        fn main()->i32{let r=R{x:-128}; if read(&r)==-128{0}else{1}}"#);
+    f.accept(r#"#[invariant(x>=-9223372036854775808 && x<=-1)] struct R {x:i64}
+        fn main()->i32{let r=R{x:-9223372036854775808};if r.x<0{0}else{1}}"#);
+    f.reject("#[invariant(x>=-129)] struct R{x:i8}", "HUE-T049");
+    f.reject("#[invariant(x>=-1)] struct R{x:u8}", "HUE-T049");
+    f.reject("#[invariant(x<=-9223372036854775809)] struct R{x:i64}", "HUE-T049");
+    f.reject("#[invariant(x<=-1)] struct R{x:i8} fn main()->i32{let r=R{x:0};0}", "HUE-M024");
+    f.reject("#[invariant(x<=-1)] struct R{x:i8} fn set(r:&mut R){(*r).x=0;}", "HUE-M024");
+}
+

@@ -1,0 +1,20 @@
+//! The built-in Vulkan renderer for a live `std::window` Win32 window.
+//! Compile with Vulkan headers and link the Vulkan 1.x loader.
+
+#[target(Windows)]
+use C "native/hue_vulkan.c";
+
+#[target(Windows)]
+use C "../window/native.c";
+
+use std::render::{Device, shutdown};
+use std::window::{Window, close};
+
+/// Choose bindless automatically unless force_bindful_fallback is nonzero.
+/// Close the device before closing the window. Inspect status on a null return.
+#[target(Windows)]
+pub trusted ffi @fn open(
+    window: Window, force_bindful_fallback: u32, enable_validation: u32, status: &mut i32
+) -> Device
+    symbol: "hue_render_vulkan_open"
+    effects: [Alloc, Dealloc, BorrowHandle(window, close), Write(status), Acquire(shutdown)];

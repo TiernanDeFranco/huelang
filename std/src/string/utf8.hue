@@ -1,0 +1,64 @@
+//! Allocation-free Unicode scalar decoding and encoding. Byte offsets are
+//! explicit and a malformed sequence never advances the caller's position.
+pub enum DecodeKind{Scalar,End,Invalid}
+pub struct ScalarStep{pub kind:DecodeKind,pub scalar:u32,pub next:usize}
+#[invariant(used>=1 && used<=4)]
+pub struct Encoding{pub bytes:[u8;4],pub used:usize}
+
+fn invalid(offset:usize)->ScalarStep ens:[result.next==offset,result.kind==DecodeKind::Invalid]{ScalarStep{kind:DecodeKind::Invalid,scalar:0,next:offset}}
+fn scalar(code:u32,next:usize)->ScalarStep ens:[result.next==next,result.scalar==code,result.kind==DecodeKind::Scalar]{ScalarStep{kind:DecodeKind::Scalar,scalar:code,next:next}}
+
+/// Decode one scalar from arbitrary bytes. A valid step advances by 1-4
+/// bytes; End means offset == len; invalid never advances inside the buffer.
+pub fn decode(bytes:&[u8],offset:usize)->ScalarStep
+    ens:[result.next<=bytes.len(),
+         result.kind==DecodeKind::Scalar implies result.next>offset,
+         result.kind==DecodeKind::Scalar implies result.scalar<=1114111,
+         result.kind==DecodeKind::Scalar implies (result.scalar<55296 || result.scalar>57343)]
+{
+    if offset>bytes.len(){return invalid(bytes.len());}
+    if offset==bytes.len(){return ScalarStep{kind:DecodeKind::End,scalar:0,next:offset};}
+    let length=bytes.len();
+    let remaining=length-offset;
+    let tail=bytes[offset..length];
+    if remaining<1 || tail.len()==0{return invalid(offset);}
+    let a=tail[0];
+    if a<128{return scalar(u32(a),offset+1);}
+    if a<194 || a>244 || remaining<2 || tail.len()<2{return invalid(offset);}
+    let b=tail[1];
+    if b<128 || b>191{return invalid(offset);}
+    if a<=223{return scalar((u32(a)-192)*64+(u32(b)-128),offset+2);}
+    if remaining<3 || tail.len()<3{return invalid(offset);}
+    let c=tail[2];
+    if c<128 || c>191{return invalid(offset);}
+    if a<=239{
+        let code=(u32(a)-224)*4096+(u32(b)-128)*64+(u32(c)-128);
+        if code<2048{return invalid(offset);}
+        if code<55296{return scalar(code,offset+3);}
+        if code<=57343{return invalid(offset);}
+        return scalar(code,offset+3);
+    }
+    if remaining<4 || tail.len()<4{return invalid(offset);}
+    let d=tail[3];
+    if d<128 || d>191{return invalid(offset);}
+    let code=(u32(a)-240)*262144+(u32(b)-128)*4096+(u32(c)-128)*64+(u32(d)-128);
+    if code<65536 || code>1114111{return invalid(offset);}
+    scalar(code,offset+4)
+}
+
+/// Advance in validated text from a byte offset (not a character index).
+pub fn next(text:string,offset:usize)->ScalarStep
+    ens:[result.next<=text.len()]
+{ decode(text.bytes(),offset) }
+
+/// Encode a Unicode scalar as 1-4 bytes. Surrogates and out-of-range values refuse.
+pub fn encode(code:u32)->Option<Encoding>{
+    if code>1114111 || (code>=55296 && code<=57343){return None;}
+    if code<=127{return Encoding{bytes:[u8(code),0,0,0],used:1};}
+    let b=u8(code.bit_and(63).bit_or(128));
+    if code<=2047{return Encoding{bytes:[u8(code.shr(6).bit_or(192)),b,0,0],used:2};}
+    let c=u8(code.shr(6).bit_and(63).bit_or(128));
+    if code<=65535{return Encoding{bytes:[u8(code.shr(12).bit_or(224)),c,b,0],used:3};}
+    let d=u8(code.shr(12).bit_and(63).bit_or(128));
+    Encoding{bytes:[u8(code.shr(18).bit_or(240)),d,c,b],used:4}
+}

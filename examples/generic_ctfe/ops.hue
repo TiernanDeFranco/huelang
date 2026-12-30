@@ -1,0 +1,20 @@
+pub fn choose<T: Copy>(first: T, second: T, pick_first: bool) -> T {
+    if pick_first { first } else { second }
+}
+pub fn maybe<T: Copy>(valid: bool, value: T) -> Option<T> {
+    if valid { value } else { None }
+}
+pub fn forward<T: Copy>(first: T, second: T, pick_first: bool) -> Option<T> {
+    maybe(true, choose(first, second, pick_first))
+}
+pub fn repeated<T: Copy; N>(first: T, second: T) -> T {
+    let mut res = first;
+    for i in 0..N { res = choose(second,res,i==0); }
+    res
+}
+pub fn checked<T: Copy>(value:T, valid:bool)->Option<T>
+req: [valid]
+ens: [result != None]
+{
+    value
+}

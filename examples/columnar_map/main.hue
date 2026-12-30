@@ -1,0 +1,15 @@
+use std::collections::{Map,MapChange};
+@fn fill(n:usize)->Map<u64,u64> {
+    let mut m=Map::<u64,u64>::new();
+    if n>65536{return m;}
+    let mut i:usize=0;
+    while i<n inv:[i<=n,n<=65536] {
+      let change=m.try_insert@(u64(i),u64(i));
+      let MapChange{map:next,ok}=change;
+      m=next;
+      if !ok{return m;}
+      i+=1;
+    }
+    m
+}
+@fn main()->i32{let m=fill@(65536);if m.len()!=65536{return 1;}let v=m.values_view();if v.len()!=65536||v[65535]!=65535{return 2;}let x=m.get(12345);if x==None||x.inner()!=12345{return 3;}0}

@@ -1,0 +1,19 @@
+struct Buffer<T; N> { data:[T;N] }
+struct Workspace<; N> { data:[i32;N] }
+struct Pair<T; N> { first:Buffer<T;N>, second:Buffer<T;N*2> }
+fn new<T:Copy; N>(x:T)->Buffer<T;N> {
+    let b:Buffer<T;N>=Buffer {data:[x;N]};
+    b
+}
+fn grow<T:Copy; N>(x:T)->Buffer<T;N*2> {new::<T;N*2>(x)}
+fn workspace<;N>(x:i32)->Workspace<;N+1> {let w:Workspace<;N+1>=Workspace{data:[x;N+1]};w}
+fn last<T:Copy; N>(b:&Buffer<T;N>)->T {b.data[N-1]}
+fn main()->i32 {
+    let a=new::<u16;3>(7);
+    let b=grow::<u16;3>(9);
+    let p:Pair<u16;3>=Pair{first:a,second:b};
+    let w=workspace::<2>(11);
+    let c:Buffer<u16;1+2>=new::<u16;3>(8);
+    if p.first.data[2]!=7 || last::<u16;6>(&p.second)!=9 || w.data[2]!=11 || c.data[2]!=8 {return 1;}
+    0
+}

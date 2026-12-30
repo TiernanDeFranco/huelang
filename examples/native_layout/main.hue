@@ -1,11 +1,11 @@
-#align[16]
+#[align(16)]
 struct Sample {
     kind: u8,
     ticks: u64,
     quality: u16,
 }
 
-#abi[C]
+#[abi(C)]
 struct WireSample {
     kind: u8,
     ticks: u64,
@@ -13,12 +13,12 @@ struct WireSample {
 }
 
 fn main() -> i32 {
-    #assert[align_of::<Sample>() == 16];
-    #assert[size_of::<Sample>() == 32];
-    #assert[offset_of::<Sample>(ticks) == 8];
-    #assert[offset_of::<Sample>(quality) == 16];
-    #assert[size_of::<[Sample; 2]>() == 64];
-    #assert[size_of::<WireSample>() == 24];
+    #[assert(align_of::<Sample>() == 16)];
+    #[assert(size_of::<Sample>() == 32)];
+    #[assert(offset_of::<Sample>(ticks) == 8)];
+    #[assert(offset_of::<Sample>(quality) == 16)];
+    #[assert(size_of::<[Sample; 2]>() == 64)];
+    #[assert(size_of::<WireSample>() == 24)];
 
     let samples = [
         Sample { kind: 1, ticks: 25, quality: 3 },

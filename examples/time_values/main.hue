@@ -1,0 +1,40 @@
+use std::time::{Duration,from_nanos,from_millis,from_seconds,instant_from_ticks,unix_from_millis};
+fn main()->i32 {
+    let d=from_nanos(1500000000);
+    if d.as_seconds()!=1 || d.as_millis()!=1500 || d.subsec_nanos()!=500000000 {return 1;}
+    let x=d.checked_mul(2);
+    if x==None{return 2;} let y=x.inner();
+    if y.as_seconds()!=3 || from_seconds(18446744074)!=None || from_millis(18446744073710)!=None {return 3;}
+    let overflow=from_nanos(18446744073709551615).checked_add(from_nanos(1));
+    if overflow!=None{return 4;}
+    let earlier=instant_from_ticks(10);let later=instant_from_ticks(24);
+    let elapsed=later.duration_since(earlier);
+    if elapsed==None{return 5;} let elapsed=elapsed.inner();
+    if elapsed.as_nanos()!=14 || earlier.duration_since(later)!=None {return 6;}
+    let wall=unix_from_millis(50);
+    let bad=wall.checked_add(from_nanos(1));
+    if bad!=None{return 7;}
+    let advanced=wall.checked_add(from_nanos(3000000));
+    if advanced==None{return 8;} let advanced=advanced.inner();
+    if advanced.as_millis()!=53{return 9;}
+    let max=from_nanos(18446744073709551615);
+    let zero=max.checked_mul(0); if zero==None{return 10;} let zero=zero.inner();
+    if !zero.is_zero() || max.checked_mul(2)!=None {return 11;}
+    let one=max.checked_mul(1);if one==None{return 12;}let one=one.inner();
+    if one.as_nanos()!=max.as_nanos(){return 13;}
+    let half=from_nanos(9223372036854775807);
+    let twice=half.checked_mul(2);if twice==None{return 14;}let twice=twice.inner();
+    if twice.as_nanos()!=18446744073709551614{return 15;}
+    let too_big=from_nanos(9223372036854775808);
+    if too_big.checked_mul(2)!=None{return 16;}
+    let saturated=max.saturating_add(from_nanos(1));
+    if saturated.as_nanos()!=max.as_nanos(){return 17;}
+    if from_nanos(1).checked_sub(from_nanos(2))!=None{return 18;}
+    let tiny=Duration::micros(11);
+    let delay=Duration::millis(5);
+    let large=Duration::seconds(4294967295);
+    let zero_duration=Duration::zero(); let nano_duration=Duration::nanos(9);
+    if !zero_duration.is_zero() || nano_duration.as_nanos()!=9 || tiny.as_nanos()!=11000 || delay.as_nanos()!=5000000 || large.as_nanos()!=4294967295000000000 {return 19;}
+    if Duration::try_millis(18446744073710)!=None || Duration::try_seconds(18446744074)!=None {return 20;}
+    0
+}

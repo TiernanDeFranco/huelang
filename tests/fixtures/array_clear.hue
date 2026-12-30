@@ -1,0 +1,25 @@
+use std::alloc::Refuse;
+struct Columns {keys:@[u32],tags:@[u8]}
+fn scratch(n:usize)->i32 req:[n<=64] {
+ let mut data:[usize]=data_stack(64);
+ for i in 0..n {data.push(i);}
+ let cap=data.capacity();data.clear();
+ #[assert(data.len()==0 && data.capacity()==cap)];
+ data.push(77);if data[0]!=77{return 1;}
+ data.clear();data.clear();
+ #[assert(data.len()==0)];0
+}
+@fn main()->i32 {
+ if scratch(64)!=0{return 1;}
+ let mut values:[i32]=data_stack(3);values.push(7);values.push(8);values.clear();
+ #[assert(values.len()==0)];values.push(42);if values[0]!=42{return 2;}
+ let mut keys:@[u32]=@[];let mut tags:@[u8]=@[];
+ if !keys.try_push@(1){return 3;}if !keys.try_push@(2){return 3;}if !tags.try_push@(9){return 3;}
+ let mut c=Columns{keys,tags};let sibling=c.tags[0..1];c.keys.clear();
+ #[assert(c.keys.len()==0)];
+ if sibling[0]!=9{return 4;}
+ let success={#[allocator(Refuse)] c.keys.try_push@(77)};
+ if !success||c.keys[0]!=77{return 5;}
+ c.keys.clear();c.keys.clear();if c.keys.len()!=0||sibling[0]!=9{return 6;}
+ 0
+}

@@ -1,0 +1,24 @@
+#[invariant(x>=-2147483648 && x<=2147483647 && d>=2 && d<=2147483647)]
+struct Positive {x:i64,d:i64}
+#[invariant(x>=-2147483647 && x<=2147483647 && d>=-2147483648 && d<=-1)]
+struct Negative {x:i64,d:i64}
+#[invariant(x>=-2147483648 && x<=2147483647 && d>=-2147483648 && d<=-1)]
+struct Hazard {x:i64,d:i64}
+fn q(p:&Positive)->i64{p.x/p.d}
+fn r(p:&Positive)->i64{p.x%p.d}
+fn nq(p:&Negative)->i64{p.x/p.d}
+fn nr(p:&Negative)->i64{p.x%p.d}
+fn hq(p:&Hazard)->i64{p.x/p.d}
+fn hr(p:&Hazard)->i64{p.x%p.d}
+fn map(dst:&mut[i64], p:Positive) { for i in 0..dst.len(){dst[i]=p.x/p.d;} }
+fn loop_join(p:Positive)->i64 {let mut d=p.d;let mut last:i64=0;for i in 0..2 {last=p.x/d;d=4294967296;}last}
+fn main()->i32{
+ let a=Positive{x:-2147483648,d:3};
+ let b=Negative{x:-2147483647,d:-1};
+ let c=Hazard{x:-2147483648,d:-1};
+ let mut out:[i64;4]=[0,0,0,0];
+ map(&mut out,a);
+ if q(&a)==-715827882 && r(&a)==-2 && nq(&b)==2147483647 && nr(&b)==0 && hq(&c)==2147483648 && hr(&c)==0 && out[0]==q(&a) && out[3]==q(&a) && loop_join(a)==0{0}else{1}
+}
+
+

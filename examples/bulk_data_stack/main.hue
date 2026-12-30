@@ -1,0 +1,12 @@
+fn main()->i32 {
+    let mut bytes:[u8]=[];
+    for i in 0..100000 {bytes.push(42);}
+    if bytes.len()!=100000 {return 1;}
+    if bytes[0]!=42 || bytes[99999]!=42 {return 2;}
+    let last=bytes.pop();
+    if last==None{return 3;}
+    if last.inner()!=42{return 4;}
+    bytes.push(7);
+    if bytes[99999]!=7{return 5;}
+    0
+}

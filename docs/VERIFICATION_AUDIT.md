@@ -105,19 +105,50 @@ source contracts retain their ordinary semantics and are separate from this
 inventory.
 
 The `terminating_checks` array locates explicit terminating guard branches
-in the checked control flow. It includes local `#check[...];` statements
+in the checked control flow. It includes local `#[check(...)];` statements
 and entry requirements with a panic fallback. `proven_true` and
 `proven_false` report independent branch evidence. `undetermined` covers
 unknown or conditional outcomes. Inspect emitted IR to see which checks
 remain after specialization. Recoverable branches and user-written error
 paths are ordinary control flow outside this count.
 
+## Compare proof and assumption changes
+
+Run `hue verify PROJECT --audit-diff reviewed.json --json` to compare against
+a previous successful audit without applying the stricter baseline policy.
+The ordinary verifier still runs and any ordinary error still fails.
+The same delta also appears in `--audit-baseline` output, including rejected
+new trust dependencies. The JSON object `audit.diff` uses schema
+`hue.verification-diff.v1` and contains:
+
+- Added, removed and changed assumption sites, with both source records.
+- Added, removed and changed functions, including proof context, obligation
+  counts, reached dependencies and independently summarized effects.
+- Per-function proof-site differences, compared as a multiset of codes and
+  source text (not machine-specific paths or line numbers).
+- Terminating guard counts and outcome changes from the checked CFG,
+  not a count of checks surviving machine-code optimization.
+- `review_required` and `policy_changes`: the changes which the stricter
+  baseline policy would reject.
+
+Each function audit now carries `proof_sites` with source locations, diagnostic
+codes, source text and the function's proof context; a local proof site in a
+conditional function is not an unconditional guarantee. It also carries its
+verified effect summary, including whether allocation may be reached. Older
+v1 manifests without these fields are accepted and marked as lacking those
+measurements; their absence is not treated as an effect or proof change.
+
+An obligation count may decrease because a check is no longer needed, so the
+delta is not a proof of program equivalence or a claim that fewer obligations
+mean weaker safety. This comparison never adds facts, authorizes assumptions,
+or substitutes for `--deny-trust`, `--deny-unchecked` or `--audit-baseline`.
+
 ## Test a scalar premise
 
-Prefer `#assert[slot < 4];` when the bound follows from the code. Handle
-bad input explicitly or use `#check[slot < 4];` for deliberate termination.
+Prefer `#[assert(slot < 4)];` when the bound follows from the code. Handle
+bad input explicitly or use `#[check(slot < 4)];` for deliberate termination.
 For a documented external guarantee that is absent from the interface,
-`#trust[slot < 4, reason = "Device reports a two-bit slot"];` records the
+`#[trust(slot < 4, reason = "Device reports a two-bit slot")];` records the
 premise, its reason and its source. The [spec](SPEC.md) limits it to one
 integer comparison. The checker still checks operand validity.
 

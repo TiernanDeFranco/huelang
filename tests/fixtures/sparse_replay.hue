@@ -7,11 +7,11 @@ fn observe(g: &mut [u32], i: usize, x: u32) -> bool
     let copied = a;
     if copied == None { return false; }
     let fresh = copied.inner();
-    #assert[g[i] == fresh];
-    #assert[fresh > x];
+    #[assert(g[i] == fresh)];
+    #[assert(fresh > x)];
     let replay = advance_generation(g, i, x);
-    #assert[replay == None];
-    #assert[g[i] == fresh];
+    #[assert(replay == None)];
+    #[assert(g[i] == fresh)];
     true
 }
 

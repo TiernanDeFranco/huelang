@@ -7,7 +7,7 @@ pub struct Scratch {
 }
 
 /// A copyable coordinate within a Scratch generation, not a reference.
-#invariant[size > 0]
+#[invariant(size > 0)]
 pub struct Region {
     offset: u32,
     size: u32,
@@ -73,3 +73,39 @@ pub fn write(scratch: Scratch, backing: &mut [u8], region: Region, index: u32, b
     backing[at.inner()] = byte;
     true
 }
+
+/// Reserve an aligned offset (the caller must provide suitably aligned backing).
+/// Valid alignments are 1, 2, 4, 8 and 16. Failure preserves the cursor.
+pub fn reserve_aligned(scratch:&mut Scratch,capacity:usize,size:u32,alignment:u32)->Option<Region>
+    ens:[result!=None || (*scratch).used==old((*scratch).used)]
+{
+    if size==0 || (alignment!=1 && alignment!=2 && alignment!=4 && alignment!=8 && alignment!=16){return None;}
+    let start=u64((*scratch).used);
+    let align=u64(alignment);
+    if align==0{return None;}
+    let rest=start%align;
+    let pad:u64=if rest==0 {0}else{align-rest};
+    let offset=start+pad;
+    if offset>4294967295{return None;};
+    let end=offset+u64(size);
+    if end>4294967295 || end>u64(capacity){return None;};
+    (*scratch).used=u32(end);
+    Region{offset:u32(offset),size:size,generation:(*scratch).generation}
+}
+pub fn offset(region:Region)->u32 {region.offset}
+/// Grow only the exact last live reservation. Older shorter copies still read
+/// their original prefix; they cannot grow again after this operation.
+pub fn grow(scratch:&mut Scratch,capacity:usize,region:Region,size:u32)->Option<Region>
+    ens:[result!=None || (*scratch).used==old((*scratch).used)]
+{
+    if region.generation!=(*scratch).generation||size<=region.size{return None;}
+    let old_end=u64(region.offset)+u64(region.size);
+    if old_end!=u64((*scratch).used){return None;}
+    let end=u64(region.offset)+u64(size);
+    if end>4294967295||end>u64(capacity){return None;};
+    (*scratch).used=u32(end);
+    Region{offset:region.offset,size:size,generation:region.generation}
+}
+
+
+

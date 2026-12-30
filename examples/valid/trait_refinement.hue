@@ -15,6 +15,6 @@ impl Positive for i32 {
 
 fn call() -> i32 {
     let result = Positive::make(0);
-    #assert[result >= 1];
+    #[assert(result >= 1)];
     result
 }

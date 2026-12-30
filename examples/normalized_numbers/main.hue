@@ -1,0 +1,29 @@
+use std::num::{UNorm8,UNorm16,SNorm8,SNorm16};
+use std::simd::Simd;
+fn roundtrip(start:usize)->i32 req:[start<=240] {
+    for i in 0..16 {
+        let raw=u8(start+i);
+        let v=UNorm8::from_raw(raw);
+        let rt=UNorm8::from_f32_clamped(v.to_f32());
+        if rt.raw()!=raw {return 11;}
+    }
+    0
+}
+fn main()->i32 {
+    #[assert(size_of::<UNorm8>()==1 && size_of::<SNorm8>()==1)];
+    #[assert(size_of::<UNorm16>()==2 && size_of::<SNorm16>()==2)];
+    let a=UNorm8::from_f32_clamped(0.5);if a.raw()!=128{return 1;}
+    let b=UNorm16::from_f32_clamped(0.5);if b.raw()!=32768{return 2;}
+    let c=SNorm8::from_f32_clamped(-0.5);if c.raw()!=-64{return 3;}
+    let d=SNorm16::from_f32_clamped(0.5);if d.raw()!=16384{return 4;}
+    let lo=SNorm8::from_raw(-128);if lo.to_f32()!=-1.0{return 5;}
+    let low=SNorm16::from_raw(-32768);if low.to_f32()!=-1.0{return 6;}
+    if UNorm8::try_from_f32(-0.5)!=None{return 7;}
+    let upper=UNorm16::from_f32_clamped(2.0);if upper.raw()!=65535{return 8;}
+    let bits:Simd<u32;1>=Simd::from_array([2143289344]);
+    let nan=Simd::extract(Simd::from_bits(bits),0);
+    if UNorm8::try_from_f32(nan)!=None{return 9;}
+    let zero=UNorm8::from_f32_clamped(nan);if zero.raw()!=0{return 10;}
+    for block in 0..16 { if roundtrip(block*16)!=0{return 11;} }
+    0
+}

@@ -1,0 +1,34 @@
+#ifdef _WIN32
+#define RHI_IMPLEMENTATION
+#include "../../std/src/render/native/hue_image.c"
+#include <assert.h>
+#include <stdio.h>
+
+static const uint8_t png_1x1[] = {
+    0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d,0x49,0x48,0x44,0x52,
+    0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,0x08,0x04,0x00,0x00,0x00,0xb5,0x1c,0x0c,
+    0x02,0x00,0x00,0x00,0x0b,0x49,0x44,0x41,0x54,0x78,0xda,0x63,0x64,0xf8,0x0f,0x00,
+    0x01,0x05,0x01,0x01,0x27,0x18,0xe3,0x66,0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,
+    0xae,0x42,0x60,0x82
+};
+
+int main(int argc, char **argv)
+{
+    hue_image_pixels_t image = {0};
+    assert(hue_image_decode_bytes(png_1x1, sizeof(png_1x1), &image) == RHI_OK);
+    assert(image.width == 1 && image.height == 1 && image.size == 4 && image.rgba8[3] != 0);
+    hue_image_free(&image);
+    assert(hue_image_decode_bytes(png_1x1, 12, &image) < 0);
+    assert(hue_image_decode_bytes(NULL, sizeof(png_1x1), &image) < 0);
+    for (int index = 1; index < argc; ++index) {
+        assert(hue_image_decode_file(argv[index], &image) == RHI_OK);
+        assert(image.width > 0 && image.height > 0 && image.size ==
+               (size_t)image.width * (size_t)image.height * 4u);
+        hue_image_free(&image);
+    }
+    puts("WIC PNG JPEG WebP decode passed");
+    return 0;
+}
+#else
+int main(void) { return 0; }
+#endif

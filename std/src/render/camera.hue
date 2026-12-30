@@ -1,0 +1,79 @@
+//! Right-handed cameras for the RHI's positive-height Vulkan viewport.
+//! World +Y points up. Pixel (0, 0) is top left. Depth is in [0, 1].
+
+use std::math::{Vec2, Vec3, Vec4, Mat4, mul_mat4, mul_vec4, dot3};
+use std::render::transform::{sin, cos, normalize3, cross3, column_major4};
+
+pub struct Camera { pub projection: Mat4, pub view: Mat4, pub width: f32, pub height: f32 }
+
+pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    Mat4 { r0: Vec4 { x: 2.0 / (right - left), y: 0.0, z: 0.0, w: -(right + left) / (right - left) },
+        r1: Vec4 { x: 0.0, y: -2.0 / (top - bottom), z: 0.0, w: (top + bottom) / (top - bottom) },
+        r2: Vec4 { x: 0.0, y: 0.0, z: 1.0 / (near - far), w: -near / (far - near) },
+        r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+
+/// Right-handed perspective with Vulkan [0, 1] depth.
+pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let half = fov_y * 0.5;
+    let f = cos(half) / sin(half);
+    Mat4 { r0: Vec4 { x: f / aspect, y: 0.0, z: 0.0, w: 0.0 },
+        r1: Vec4 { x: 0.0, y: -f, z: 0.0, w: 0.0 },
+        r2: Vec4 { x: 0.0, y: 0.0, z: far / (near - far), w: (far * near) / (near - far) },
+        r3: Vec4 { x: 0.0, y: 0.0, z: -1.0, w: 0.0 } }
+}
+
+/// Right-handed look-at view matrix. `up` must not be parallel to the view direction.
+pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let forward = normalize3(Vec3 { x: target.x - eye.x, y: target.y - eye.y, z: target.z - eye.z });
+    let side = normalize3(cross3(forward, up));
+    let corrected_up = cross3(side, forward);
+    Mat4 { r0: Vec4 { x: side.x, y: side.y, z: side.z, w: -dot3(side, eye) },
+        r1: Vec4 { x: corrected_up.x, y: corrected_up.y, z: corrected_up.z, w: -dot3(corrected_up, eye) },
+        r2: Vec4 { x: -forward.x, y: -forward.y, z: -forward.z, w: dot3(forward, eye) },
+        r3: Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+}
+
+pub fn make(projection: Mat4, view: Mat4, width: f32, height: f32) -> Camera {
+    Camera { projection: projection, view: view, width: width, height: height }
+}
+pub fn view_projection(camera: Camera) -> Mat4 { mul_mat4(camera.projection, camera.view) }
+
+pub fn project(camera: Camera, world: Vec3) -> Vec3 {
+    let view = mul_vec4(camera.view, Vec4 { x: world.x, y: world.y, z: world.z, w: 1.0 });
+    let clip = mul_vec4(camera.projection, view);
+    let ndc_x = clip.x / clip.w; let ndc_y = clip.y / clip.w; let ndc_z = clip.z / clip.w;
+    Vec3 { x: (ndc_x + 1.0) * camera.width * 0.5, y: (ndc_y + 1.0) * camera.height * 0.5, z: ndc_z }
+}
+
+/// Invert a projection from this module and a rigid view such as look_at.
+pub fn unproject(camera: Camera, screen: Vec3) -> Vec3 {
+    if camera.projection.r3.w == 1.0 { return unproject_orthographic(camera, screen); }
+    let depth = camera.projection.r2.w / (screen.z + camera.projection.r2.z);
+    let x = (screen.x / camera.width * 2.0 - 1.0) * depth / camera.projection.r0.x;
+    let y = (screen.y / camera.height * 2.0 - 1.0) * depth / camera.projection.r1.y;
+    inverse_affine(camera.view, Vec4 { x: x, y: y, z: -depth, w: 1.0 })
+}
+
+/// Convert a screen point and depth through a rigid orthographic camera.
+pub fn unproject_orthographic(camera: Camera, screen: Vec3) -> Vec3 {
+    let clip = Vec4 { x: screen.x / camera.width * 2.0 - 1.0,
+        y: screen.y / camera.height * 2.0 - 1.0, z: screen.z, w: 1.0 };
+    let view_point = Vec4 { x: (clip.x - camera.projection.r0.w) / camera.projection.r0.x,
+        y: (clip.y - camera.projection.r1.w) / camera.projection.r1.y,
+        z: (clip.z - camera.projection.r2.w) / camera.projection.r2.z, w: 1.0 };
+    inverse_affine(camera.view, view_point)
+}
+
+// Inverse for a rigid look-at matrix. This is intentionally separate from a
+// general matrix inverse so it stays allocation-free and predictable.
+fn inverse_affine(view: Mat4, point: Vec4) -> Vec3 {
+    let x = point.x - view.r0.w;
+    let y = point.y - view.r1.w;
+    let z = point.z - view.r2.w;
+    Vec3 { x: view.r0.x * x + view.r1.x * y + view.r2.x * z,
+        y: view.r0.y * x + view.r1.y * y + view.r2.y * z,
+        z: view.r0.z * x + view.r1.z * y + view.r2.z * z }
+}
+
+pub fn column_major(camera: Camera) -> [f32; 16] { column_major4(view_projection(camera)) }

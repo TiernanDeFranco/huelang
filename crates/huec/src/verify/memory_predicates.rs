@@ -28,6 +28,8 @@ impl Checker<'_> {
             .iter()
             .map(|operand| self.eval(state, operand))
             .collect::<Checked<_>>()?;
+        // Guarded union projections can overlap other logical fields. The proof-only address predicates remain conservative.
+        if values.iter().filter_map(pointer).any(|p| p.place.variant_guard().is_some()) { return Ok(Value::Bool(None)); }
         let zero = Number::exact(0);
         let range = |address: usize, start: Option<usize>, count: usize| {
             let start = start
@@ -257,6 +259,7 @@ fn tracked_range<'a>(
     count: &'a Number,
 ) -> Option<Range<'a>> {
     let pointer = pointer(value)?;
+    if pointer.place.variant_guard().is_some() || state.roots[pointer.place.root].text_origin_only { return None; }
     let contents = &state.roots[pointer.place.root].contents;
     let output =
         state.roots[pointer.place.root].initialization == super::prefix::Initialization::Output;
@@ -392,7 +395,7 @@ fn disjoint(state: &State, left: Option<Range<'_>>, right: Option<Range<'_>>) ->
         let left = &state.roots[left.place.root];
         let right = &state.roots[right.place.root];
         let might_alias = left.may_alias_external && right.may_alias_external;
-        let disjoint_entry = state.disjoint_entry_views.iter().flatten().any(|&(a, b)| {
+        let disjoint_entry = state.disjoint_entry_views.iter().any(|&(a, b)| {
             let left = left.entry_parameter.map(|id| id.get() - 1);
             let right = right.entry_parameter.map(|id| id.get() - 1);
             (left == Some(a) && right == Some(b)) || (left == Some(b) && right == Some(a))

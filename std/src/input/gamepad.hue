@@ -1,0 +1,49 @@
+//! Portable controller snapshots and explicit platform providers.
+//! Analog fields retain the full native bit range. Convert to normalized
+//! values only when the caller wants a floating-point representation.
+use std::num::{SNorm16, UNorm8};
+
+#[target(Windows)]
+pub use self::windows::{Provider, open, poll, vibrate, stop, close};
+
+/// Buttons are physical positions, not a specific controller brand's labels.
+pub enum Button { South, East, West, North, LeftShoulder, RightShoulder,
+    LeftStick, RightStick, DpadUp, DpadDown, DpadLeft, DpadRight, Start, Select }
+
+pub use self::state::State;
+
+pub fn empty()->State {
+    State{packet:0,buttons:0,left_x:0,left_y:0,right_x:0,right_y:0,left_trigger:0,right_trigger:0}
+}
+
+/// Portable button masks match XInput's documented standard buttons.
+/// State.buttons retains all platform raw bits, including undocumented bits.
+pub fn mask(button:Button)->u16 {
+    match button {
+        Button::South=>4096,Button::East=>8192,Button::West=>16384,Button::North=>32768,
+        Button::LeftShoulder=>256,Button::RightShoulder=>512,
+        Button::LeftStick=>64,Button::RightStick=>128,
+        Button::DpadUp=>1,Button::DpadDown=>2,Button::DpadLeft=>4,Button::DpadRight=>8,
+        Button::Start=>16,Button::Select=>32,
+    }
+}
+
+pub fn held(state:&State,button:Button)->bool { state.buttons.bit_and(mask(button)) != 0 }
+/// Compare only snapshots from the same connected slot. On disconnect, discard
+/// the previous snapshot rather than reporting synthetic release events.
+pub fn pressed(previous:&State,current:&State,button:Button)->bool {
+    !held(previous,button) && held(current,button)
+}
+pub fn released(previous:&State,current:&State,button:Button)->bool {
+    held(previous,button) && !held(current,button)
+}
+pub fn axis(raw:i16)->SNorm16 { SNorm16::from_raw(raw) }
+pub fn trigger(raw:u8)->UNorm8 { UNorm8::from_raw(raw) }
+
+/// Native operations return one of these status codes. Poll always clears the
+/// output to a neutral state on failure, including disconnect and invalid slot.
+pub fn ok()->i32{0}
+pub fn disconnected()->i32{1}
+pub fn invalid_slot()->i32{2}
+pub fn unavailable()->i32{3}
+pub fn allocation_failed()->i32{4}

@@ -52,9 +52,9 @@ fn update(storage: &mut Storage) {
 fn main() {
     let mut storage = Storage { bytes: [1, 2, 3, 4], capacity: 4 };
     let byte = &storage.bytes[0];
-    #assert *byte == 1;
+    #[assert(*byte == 1)];
     update(&mut storage);
-    #assert storage.capacity == 4;
+    #[assert(storage.capacity == 4)];
 }
 "#;
     let mut session = Session::default();
@@ -63,7 +63,7 @@ fn main() {
     assert!(session.check(&path, settings).diagnostics.is_empty());
     fs::write(
         &path,
-        source.replace("#assert storage.capacity == 4;", "#assert *byte == 1;"),
+        source.replace("#[assert(storage.capacity == 4)];", "#[assert(*byte == 1)];"),
     )
     .unwrap();
     let warm = session.check(&path, settings);
@@ -149,10 +149,10 @@ fn public_storage_coordinates_expose_only_proved_scalar_ranges() {
 use std::alloc::{Reservation, length, start};
 use std::alloc::scratch;
 fn inspect(r: Reservation, s: scratch::Region) {
-    #assert[start(r) < 64];
-    #assert[length(r) > 0];
-    #assert[length(r) <= 64];
-    #assert[scratch::len(s) > 0];
+    #[assert(start(r) < 64)];
+    #[assert(length(r) > 0)];
+    #[assert(length(r) <= 64)];
+    #[assert(scratch::len(s) > 0)];
 }
 "#;
     fs::write(&path, source).unwrap();
@@ -258,7 +258,7 @@ fn bounded_storage_edges_execute_on_both_backends() {
     let fixture = Fixture::new();
     let entry = fixture.0.join("main.hue");
     let body = include_str!("pass/std_freestanding_scratch.hue")
-        .strip_prefix("[#target: { freestanding }]")
+        .strip_prefix("#[target(freestanding)]")
         .unwrap();
     fs::write(&entry, body).unwrap();
     execute_storage_example(entry);

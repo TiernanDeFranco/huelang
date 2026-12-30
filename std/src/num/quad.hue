@@ -1,0 +1,48 @@
+//! True IEEE binary128 through a portable SoftFloat arithmetic provider.
+//! The public ABI is a pair of integer words, never __float128 itself.
+//! Arithmetic uses fixed round-to-nearest, ties-to-even. The C provider
+//! uses only integer operations; it does not depend on native __float128.
+use C "quad.c";
+
+#[abi(C)]
+pub struct F128 { pub lo:u64, pub hi:u64 }
+trusted ffi fn hue_quad_from_f64(x:f64)->F128 effects:[];
+trusted ffi fn hue_quad_to_f64(x:F128)->f64 effects:[];
+trusted ffi fn hue_quad_add(a:F128,b:F128)->F128 effects:[];
+trusted ffi fn hue_quad_sub(a:F128,b:F128)->F128 effects:[];
+trusted ffi fn hue_quad_mul(a:F128,b:F128)->F128 effects:[];
+trusted ffi fn hue_quad_div(a:F128,b:F128)->F128 effects:[];
+trusted ffi fn hue_quad_eq(a:F128,b:F128)->u8 effects:[];
+trusted ffi fn hue_quad_lt(a:F128,b:F128)->u8 effects:[];
+
+impl F128 {
+    pub fn from_words(hi:u64,lo:u64)->Self{F128{hi,lo}}
+    pub fn from_f64(x:f64)->Self{hue_quad_from_f64(x)}
+    pub fn to_f64(&self)->f64{hue_quad_to_f64(*self)}
+    pub fn neg(&self)->Self{F128{hi:self.hi.bit_xor(9223372036854775808),lo:self.lo}}
+    pub fn is_nan(&self)->bool{
+        self.hi.shr(48).bit_and(32767)==32767 &&
+        (self.lo!=0||self.hi.bit_and(281474976710655)!=0)
+    }
+    pub fn is_finite(&self)->bool{self.hi.shr(48).bit_and(32767)!=32767}
+    pub fn add(&self,b:F128)->Self{hue_quad_add(*self,b)}
+    pub fn sub(&self,b:F128)->Self{hue_quad_sub(*self,b)}
+    pub fn mul(&self,b:F128)->Self{hue_quad_mul(*self,b)}
+    pub fn div(&self,b:F128)->Self{hue_quad_div(*self,b)}
+    pub fn equal(&self,b:F128)->bool{hue_quad_eq(*self,b)!=0}
+    pub fn less(&self,b:F128)->bool{hue_quad_lt(*self,b)!=0}
+    pub fn less_equal(&self,b:Self)->bool{self.less(b)||self.equal(b)}
+    pub fn greater(&self,b:Self)->bool{b.less(*self)}
+    pub fn greater_equal(&self,b:Self)->bool{b.less_equal(*self)}
+
+    pub fn __op_equal(a:Self,b:Self)->bool{a.equal(b)}
+    pub fn __op_less(a:Self,b:Self)->bool{a.less(b)}
+    pub fn __op_less_equal(a:Self,b:Self)->bool{a.less_equal(b)}
+    pub fn __op_greater(a:Self,b:Self)->bool{a.greater(b)}
+    pub fn __op_greater_equal(a:Self,b:Self)->bool{a.greater_equal(b)}
+    pub fn __op_add(a:Self,b:Self)->Self{a.add(b)}
+    pub fn __op_sub(a:Self,b:Self)->Self{a.sub(b)}
+    pub fn __op_mul(a:Self,b:Self)->Self{a.mul(b)}
+    pub fn __op_div(a:Self,b:Self)->Self{a.div(b)}
+    pub fn __op_neg(a:Self)->Self{a.neg()}
+}

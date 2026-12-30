@@ -50,6 +50,17 @@ const directives = wordPattern([...wordsIn('Compiler directives'), 'assert', 'as
 grammar.repository.directives.patterns[0].match = `(\\[)\\s*(#)\\s*(${directives})(?=\\s*:)`;
 
 grammar.repository.directives.patterns[1].match = `(#)\\s*(${directives})\\s*(\\[)`;
+const bracketAttribute = {
+  match: '(#)\\s*(\\[)\\s*([A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*)',
+  captures: {
+    1: { name: 'punctuation.definition.annotation.hue' },
+    2: { name: 'punctuation.section.brackets.begin.hue' },
+    3: { name: 'entity.name.type.directive.hue' },
+  },
+};
+const bracketRule = grammar.repository.directives.patterns.findIndex(rule => rule.match === bracketAttribute.match);
+if (bracketRule < 0) grammar.repository.directives.patterns.push(bracketAttribute);
+else grammar.repository.directives.patterns[bracketRule] = bracketAttribute;
 const controlRule = grammar.repository.directives.patterns.findIndex(rule => rule.match === stagedControl.match || rule.match === stagedControl.match.replace("|match", ""));
 if (controlRule < 0) grammar.repository.directives.patterns.push(stagedControl);
 else grammar.repository.directives.patterns[controlRule] = stagedControl;

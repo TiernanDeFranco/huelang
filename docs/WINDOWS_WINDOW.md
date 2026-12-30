@@ -1,39 +1,106 @@
-# Windows window support
+# Hosted windowing and input
 
-`std::window` provides a small, hosted Win32 surface for a native event loop.
-`create` opens a visible `HWND`; `poll` pumps the thread queue without
-blocking, and `wait_event` blocks until it returns a `WindowEvent` record for
-keyboard presses, resizing, or close requests.
-Resize width and height are the client-area dimensions reported by `WM_SIZE`.
-Requested dimensions must be nonzero and fit in a signed 32-bit Win32 `int`.
-The title is passed through the ANSI Win32 API. `set_title` returns 1 when the
-live window accepts a nonempty title and 0 for a missing or destroyed handle.
-`close` destroys and releases the native handle. The API owns no renderer,
-graphics context, clipboard, or input mapping policy.
+`std::window` exposes one window and input interface across Windows (Win32),
+Linux (X11), and macOS (Cocoa). It does not create a renderer or graphics
+context; applications can use the platform window/display identities for
+their rendering adapters. The compiler selects the provider for the source OS,
+and links its native dependencies only for reached window operations.
 
-The implementation uses a reviewed `trusted ffi` boundary and an explicit C
-source adapter. The adapter owns the `HWND`, bounds its event queue to 63
-pending events, drops the oldest event on overflow, and reports status 1 for
-Win32 failure or status 2 for allocation failure. `poll` never allocates.
+## Use
 
-The implemented target is hosted Windows x64 using the package's Win32
-toolchain. No Linux, macOS, freestanding, non-x64 Windows, graphics surface,
-DPI, controller, or clipboard backend is claimed. The interface remains
-visible to portable code. The compiler diagnoses a reachable native window
-operation on an unsupported target with `HUE-PKG004` and a reference trace.
-Only Windows selects the C adapter. Unused wrappers require no Win32 link.
+```hue
+use std::ffi::CStr;
+use std::window::{InputEvent, create, close, poll_input, closed};
 
-The backend is single-threaded per GUI event loop. `poll` is nonblocking and
-`wait_event` blocks on the owning thread's input queue. The backend keeps the
-Win32 user-data pointer installed until `DestroyWindow`
-has completed, clears it at `WM_NCDESTROY`, and leaves the handle live when a
-destruction call fails. It does not post a process-wide `WM_QUIT` from
-`WM_DESTROY`, so one window cannot terminate another window's event loop.
-`WM_SYSKEYDOWN` reaches `DefWindowProc`, preserving Alt+F4 close behavior.
-The class registration accepts an existing class only when its window
-procedure matches Hue's procedure. A full queue drops the oldest pending event
-to retain the newest input or resize state.
+@fn main() -> i32 {
+    let mut status: i32 = 0;
+    let window = create@(CStr::literal("Hue"), 640, 360, &mut status);
+    if window.is_null() { return 1; }
+    let mut event = InputEvent { kind:0, key:0, width:0, height:0,
+        x:0, y:0, scroll_x:0, scroll_y:0, codepoint:0, flags:0 };
+    let mut running = true;
+    while running {
+        while poll_input(window, &mut event) != 0 {
+            if event.kind == closed() { running = false; }
+        }
+        // Update and render here.
+    }
+    close(window);
+    0
+}
+```
 
-Use `examples/window_events` for the checked native smoke path. It stays open
-until Escape or close. The ignored test sends only targeted window messages
-and checks the received resize dimensions plus Escape key code.
+An acquired window must be released exactly once through `close`. OS close
+events destroy the native window but do not consume Hue's wrapper. State
+queries remain tied to the wrapper, and `native_window` returns zero after
+native destruction. Null, wrong protocol, leaked and released handles remain
+subject to the compiler's FFI handle checks.
+
+## Per-window event and held state
+
+`poll_input` returns one `InputEvent`; `wait_input` blocks for an event or
+returns zero after the native window closes and its queue drains. Drain events
+before reading the held state or rendering. Input is scoped to a window, not
+the global desktop. Native callbacks dispatch to the window owner, while the
+GUI thread pumps the native event loop.
+
+| Event | Useful fields |
+| --- | --- |
+| key_down, key_up | key; repeat flag on repeated key-down |
+| resized | width, height (client backing pixels) |
+| focus_gained, focus_lost | kind |
+| mouse_moved, mouse_down, mouse_up | x, y; button in key for button events |
+| scrolled | signed scroll_x, scroll_y (120 units per conventional wheel tick) |
+| text_input | Unicode codepoint; independent from key presses |
+| mouse_entered, mouse_left | kind |
+| input_cancelled | focus loss cancelled held interaction; no artificial release |
+| capture_cancelled | lost pointer capture while a button was held |
+| closed | native window has closed |
+
+Key codes use common virtual-key identifiers for letters, digits, arrows,
+escape, editing/navigation, modifiers and function keys. Unmapped native keys
+may not be exposed, and layouts differ between providers. UTF-8 titles and
+Unicode scalar text input are separate from physical controls; full IME
+composition, controller input, global/raw mouse input and cursor capture modes
+are future work.
+
+`key_held`, `mouse_held`, `mouse_position`, `focused`, and `client_size`
+query this window's own state. Losing focus clears held keys and buttons;
+capture loss clears pointer buttons and suppresses any delayed fake release.
+A genuine release outside a window while capture is still owned is delivered
+normally. This matters for interactions that commit on button-up.
+
+Motion and resize events may coalesce; the bounded queue holds 255 events
+and drops the oldest when full, flagging overflow on the next delivery. Held
+state is tracked independently. Legacy `WindowEvent`, `poll`, and
+`wait_event` retain the original 16-byte ABI and report the original key-down,
+resize and close event subset. Do not mix old and new polling on one window.
+
+## Native providers and validation
+
+- **Windows:** Win32 Unicode APIs, no global input hooks. Client resize, window
+  visibility, title, close, key presses/releases, text, pointer events and
+  focus/capture cancellation are verified using real windows. The independent
+  C oracle sends only messages to windows it created; the two-window test
+  distinguishes cancellation from a genuine outside release. Hue C and
+  Cranelift dev/release smoke runs and both legacy native backends passed.
+- **Linux:** Xlib provider, with display/window identity, event processing,
+  XIM when available, window-manager close protocol, and per-window connection.
+  Uses X11 (not native Wayland); Xwayland interoperability is not verified.
+  Source selection and link dependency passed compiler tests; native compile
+  and runtime remain unverified because the available WSL instance lacks
+  a C development toolchain and X11 headers.
+- **macOS:** Objective-C AppKit provider using the main-thread NSApplication
+  event owner, NSWindow and NSView/delegate callbacks, per-window state,
+  backing-pixel coordinates and Cocoa framework linkage. The actual provider
+  compiled and linked on macOS with Apple Clang, strict warnings, and the
+  current shared headers. No interactive macOS runtime or complete Hue
+  macOS build is claimed. Cocoa sends text codepoints but has no complete
+  IME marked-text implementation yet.
+
+Freestanding, APE and unavailable targets refuse reached native window
+operations; an external target must allow the window capability. The native
+provider is a declared trusted C/Objective-C boundary, not an unchecked
+memory operation. The Cocoa source is included in bundled std resources.
+GUI operations must remain on their owning thread (main thread on Cocoa).
+Linux X11 requires libX11 development files when compiling.

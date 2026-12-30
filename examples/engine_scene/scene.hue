@@ -18,7 +18,7 @@ pub fn set_y(transform: &mut Transform, height: i32) {
     let secondary = &mut (*transform).position.y;
     *primary = height;
     *secondary = height;
-    #assert[*primary == height];
+    #[assert(*primary == height)];
 }
 
 pub fn layer_weight(weights: &[i32], layer: usize) -> Option<i32> {

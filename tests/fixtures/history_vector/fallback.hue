@@ -1,0 +1,42 @@
+struct V{x:f32,y:f32}
+fn swap_fields(position:&mut[V],previous:&mut[V]) req:[position.len()==previous.len(),Disjoint(position,position.len(),previous,previous.len())] {
+ for i in 0..position.len(){
+  let old=position[i];
+  position[i]=V{x:old.y+0.125,y:old.x};
+  previous[i]=old;
+ }
+}
+fn other_order(position:&mut[V],previous:&mut[V]) req:[position.len()==previous.len(),Disjoint(position,position.len(),previous,previous.len())] {
+ for i in 0..position.len(){
+  let old=position[i];
+  previous[i]=old;
+  position[i]=V{x:old.x+0.125,y:old.y};
+ }
+}
+fn different_lengths(position:&mut[V],previous:&mut[V]) req:[position.len()<=previous.len(),Disjoint(position,position.len(),previous,previous.len())] {
+ for i in 0..position.len(){
+  let old=position[i];
+  position[i]=V{x:old.x+0.125,y:old.y};
+  previous[i]=old;
+ }
+}
+fn multiple_operations(position:&mut[V],previous:&mut[V]) req:[position.len()==previous.len(),Disjoint(position,position.len(),previous,previous.len())] {
+ for i in 0..position.len(){
+  let old=position[i];
+  position[i]=V{x:old.x+0.125,y:old.y-0.25};
+  previous[i]=old;
+ }
+}
+fn main()->i32{
+ let mut position=[V{x:1.0,y:-2.0},V{x:3.0,y:-4.0}];
+ let mut previous=[V{x:0.0,y:0.0},V{x:0.0,y:0.0},V{x:99.0,y:98.0}];
+ swap_fields(position[0..2],previous[0..2]);
+ if position[0].x!=-1.875||position[0].y!=1.0||previous[0].x!=1.0||previous[0].y!=-2.0{return 1;};
+ other_order(position[0..2],previous[0..2]);
+ if position[0].x!=-1.75||position[0].y!=1.0||previous[0].x!=-1.875{return 2;};
+ different_lengths(position[0..2],previous[0..3]);
+ if position[0].x!=-1.625||previous[2].x!=99.0||previous[2].y!=98.0{return 3;};
+ multiple_operations(position[0..2],previous[0..2]);
+ if position[0].x!=-1.5||position[0].y!=0.75||previous[0].x!=-1.625||previous[0].y!=1.0{return 4;};
+ 0
+}

@@ -326,3 +326,45 @@ fn same_struct_tag_in_two_defining_headers_keeps_distinct_identity() {
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires packaged Windows Hue and native tools"]
+fn win32_file_and_event_kinds_share_os_closer_but_not_protocol() {
+    const EXAMPLE: &str = include_str!("../examples/win32_handle_kinds/main.hue");
+    let cli = native_cli();
+    let fixture = Fixture::new();
+    fixture.write("sdk.h", include_str!("../examples/win32_handle_kinds/sdk.h"));
+    fixture.write("sdk.c", include_str!("../examples/win32_handle_kinds/sdk.c"));
+    fixture.write("sdk-reader.txt", include_str!("../examples/win32_handle_kinds/sdk-reader.txt"));
+    assert!(!fixture.0.join("hue-sdk-confirmed-missing-file.txt").exists());
+    fixture.write("main.hue",EXAMPLE);
+    let (status, report) = fixture.check(&cli);
+    assert!(status.status.success(), "{report:#}");
+    assert_eq!(report["status"], "CONDITIONAL");
+    for (from,to,code) in [
+        ("let signal=signal_event@(event);","let signal=signal_event@(file);","HUE-T004"),
+        ("sdk_event_close(event);","sdk_event_close(file);","HUE-T004"),
+        ("effects:[BorrowHandle(file,sdk_file_close)];","effects:[BorrowHandle(file,sdk_event_close)];","HUE-F013"),
+        ("if event.is_null(){sdk_file_close(file);return 3;}","","HUE-F014"),
+        ("sdk_event_close(event);","","HUE-F015"),
+        ("sdk_event_close(event);","sdk_event_close(event); sdk_event_signal@(event);","HUE-F014"),
+    ] {
+        let wrong=EXAMPLE.replace(from,to);
+        assert_ne!(wrong,EXAMPLE);
+        fixture.write("main.hue",&wrong);
+        let (status, report)=fixture.check(&cli);
+        assert_eq!(status.status.code(),Some(1),"{to}: {report:#}");
+        assert!(report["diagnostics"].as_array().unwrap().iter().any(|d| d["code"]==code),"{code}: {report:#}");
+    }
+    fixture.write("main.hue",EXAMPLE);
+    for backend in ["c","cranelift"] {for release in [false,true]{
+        let name=format!("win32-{backend}-{release}.exe");
+        let mut args=vec!["build","main.hue","--clean","--out",&name,"--backend",backend];
+        if release {args.push("--release");}
+        let (status, report)=fixture.run(&cli,&args);
+        assert!(status.status.success(),"{backend}/{release}: {report:#}");
+        assert_eq!(Command::new(fixture.0.join(name)).current_dir(&fixture.0).status().unwrap().code(),Some(0),"{backend}/{release}");
+        assert!(!fixture.0.join("hue-sdk-confirmed-missing-file.txt").exists());
+    }}
+}

@@ -5,10 +5,10 @@ use std::serialize::Serialize;
 
 // The cache belongs to this copy, not the logical value. Keep it in an
 // exact copy, discard it for a new independent sample, and never persist it.
-#derive[Serialize]
+#[derive(Serialize)]
 struct Sample {
     value: i32,
-    #serialize[skip]
+    #[serialize(skip)]
     cached: bool,
 }
 

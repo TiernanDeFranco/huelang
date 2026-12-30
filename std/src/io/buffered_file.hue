@@ -1,0 +1,36 @@
+//! Buffered files use the same caller-backed window as buffered standard
+//! streams. Expand in the acquiring function so the verifier retains the
+//! exact native handle lifetime; the file is never copied or closed here.
+use std::fs;
+use std::fs::File;
+use std::io::buffer;
+pub struct FileTransfer{pub bytes:usize,pub status:i32,pub buffer_ok:bool}
+
+/// Refill the free tail directly. Native partial EOF/error progress is published.
+pub macro refill {
+    ($file:ident,$cursor:ident,$backing:ident) => { {
+        let range=$cursor.writable($backing.len());
+        if !range.ok {
+            std::io::buffered_file::FileTransfer{bytes:0,status:std::fs::ok(),buffer_ok:false}
+        } else {
+            let mut status=std::fs::ok();
+            let count=std::fs::File::read@($file,$backing[range.start..range.end],&mut status);
+            let accepted=$cursor.commit(count);
+            std::io::buffered_file::FileTransfer{bytes:count,status:status,buffer_ok:accepted}
+        }
+    } }
+}
+/// Flush all published bytes; a partial failure consumes only bytes written.
+pub macro flush {
+    ($file:ident,$cursor:ident,$backing:ident) => { {
+        let range=$cursor.readable($backing.len());
+        if !range.ok {
+            std::io::buffered_file::FileTransfer{bytes:0,status:std::fs::ok(),buffer_ok:false}
+        } else {
+            let mut status=std::fs::ok();
+            let count=std::fs::File::write_all_bytes@($file,$backing[range.start..range.end],&mut status);
+            let accepted=$cursor.consume(count);
+            std::io::buffered_file::FileTransfer{bytes:count,status:status,buffer_ok:accepted}
+        }
+    } }
+}

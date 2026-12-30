@@ -1,0 +1,7 @@
+fn keep_first()->u32 {
+ let mut data:[u32]=[];
+ for i in 0..100 inv:[data.len()<=4]{data.push(u32(i));data.truncate(4);}
+ if data.len()!=4{return 99;}
+ data[3]
+}
+fn main()->i32{if keep_first()==3{0}else{1}}

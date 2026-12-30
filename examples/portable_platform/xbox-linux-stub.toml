@@ -1,0 +1,18 @@
+# HOST-ONLY stub: never selects a real game console SDK.
+format = 1
+name = "xbox-linux-stub"
+arch = "x86_64"
+abi = "sysv64"
+data_layout = "lp64-le"
+os = "linux"
+environment = "hosted"
+backend = "c"
+capabilities = []
+features = ["gamepad", "analog_triggers"]
+entry = "hue"
+[modules]
+protocol = "protocol.hue"
+platform = "xbox.hue"
+[toolchain]
+cc = "gcc"
+linker = "gcc"

@@ -207,8 +207,8 @@ mod tests {
             r"
                 fn work(event: Event) -> u32 {
                     if event is Event::Read || event is Event::Write {
-                        #assert !(event is Event::Hangup);
-                        #assert !(event is Event::Idle);
+                        #[assert(!(event is Event::Hangup))];
+                        #[assert(!(event is Event::Idle))];
                         if !(event is Event::Read) {
                             let write: Event::Write = event;
                             return write.0;
@@ -235,7 +235,7 @@ mod tests {
                 }
                 fn use_result(flag: bool) -> u32 {
                     let event = choose(flag);
-                    #assert !(event is Event::Hangup);
+                    #[assert(!(event is Event::Hangup))];
                     if !(event is Event::Read) {
                         let write: Event::Write = event;
                         return write.0;
@@ -256,7 +256,7 @@ mod tests {
                         let copy = event;
                         let alias = &mut event;
                         *alias = replacement;
-                        #assert !(copy is Event::Hangup);
+                        #[assert(!(copy is Event::Hangup))];
                         if !(event is Event::Read) {
                             let write: Event::Write = event;
                             return write.0;

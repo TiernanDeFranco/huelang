@@ -10,6 +10,85 @@ fn example() -> Check {
     check
 }
 
+fn branch_example(atomic: bool) -> Check {
+    let source = include_str!("../examples/shared_cfg_elision/main.hue");
+    let source = if atomic {
+        source.replace("try_local", "try_atomic")
+    } else {
+        source.to_owned()
+    };
+    // The checked program owns the source snapshot; no files are needed for emit.
+    let check = Work::new().check(&source);
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    check
+}
+
+#[test]
+fn anchored_shared_handle_crosses_two_arms_and_their_join() {
+    for atomic in [false, true] {
+        let check = branch_example(atomic);
+        let across = check
+            .functions
+            .iter()
+            .find(|f| f.signature.name == "across")
+            .unwrap();
+        let raw = format!("{across:#?}");
+        assert!(raw.contains("Share,") && raw.contains("Branch"), "{raw}");
+        let optimized = format!("{:#?}", native::optimized_ir(&check).unwrap());
+        assert!(!optimized.contains("Shared("), "{optimized}");
+        assert!(optimized.contains("Owner("));
+        let c = native::emit_with_limit(&check, 1).unwrap();
+        assert_eq!(c.units[0].matches("malloc(").count(), 1);
+        let native = native::emit_cranelift(&check, true, true).unwrap();
+        assert!(!native.code.ir.unwrap().contains("atomic_"));
+    }
+}
+
+#[test]
+fn owner_drop_on_a_branch_does_not_elide_an_extended_lifetime() {
+    let work = Work::new();
+    let check = work.check(
+        r#"
+        use std::memory::Shared;
+        @fn across(flag:bool)->i32 {
+            let pending=Shared::try_local@(42);
+            if pending==None {return 9;}
+            let owner=pending.inner();
+            let temporary=owner.share();
+            if flag {~owner; let v=*temporary.borrow(); ~temporary; return v;}
+            ~temporary;
+            ~owner;
+            0
+        }
+        @fn main()->i32 {across@(true)}
+    "#,
+    );
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    assert!(native::emit(&check).is_err());
+    assert!(native::emit_cranelift(&check, true, false).is_err());
+}
+
+#[test]
+fn anchored_loop_and_balanced_releases_join_safely() {
+    let fixture = Work::new();
+    for body in [
+        "let mut result=0; for i in 0..2 {result=*temporary.borrow();} ~temporary; ~owner; result",
+        "let result=if flag {let v=*temporary.borrow(); ~temporary; v} else {let v=*temporary.borrow(); ~temporary; v}; ~owner; result",
+    ] {
+        let check=fixture.check(&format!("use std::memory::Shared; @fn across(flag:bool)->i32 {{let p=Shared::try_local@(42); if p==None {{return 9;}} let owner=p.inner(); let temporary=owner.share(); {body}}} @fn main()->i32 {{across@(true)}}"));
+        assert!(
+            check.diagnostics.is_empty(),
+            "{body}: {:#?}",
+            check.diagnostics
+        );
+        assert!(native::emit(&check).is_ok(), "{body}");
+        assert!(
+            native::emit_cranelift(&check, true, false).is_ok(),
+            "{body}"
+        );
+    }
+}
+
 #[test]
 fn thread_confined_handles_use_unique_allocation_ir() {
     let check = example();
@@ -71,9 +150,9 @@ fn refusal_and_last_owner_lifetime_are_verified() {
         "use std::alloc::Refuse;
         use std::memory::Shared;
         @fn main() -> i32 {
-            [#allocator: { Refuse }]
+            #[allocator(Refuse)]
             let pending = Shared::try_atomic@(42);
-            #assert pending == None;
+            #[assert(pending == None)];
             0
         }",
     );
@@ -139,43 +218,44 @@ fn both_backends_allocate_only_payload_and_free_once() {
                 .join("libexec/llvm-mingw/bin/clang.exe")
         })
         .unwrap_or_else(|| PathBuf::from("clang"));
-    let check = example();
-    let work = Work::new();
-    let observer = work.0.join("observe.c");
-    let source = work.0.join("shared.c");
-    let object = work.0.join("shared.o");
-    let binary = work.0.join("shared.exe");
-    let c = native::emit_with_limit(&check, 1).unwrap();
-    fs::write(&source, format!("{}\n{}", c.header, c.units[0])).unwrap();
-    fs::write(&observer, ALLOCATOR_PROBE).unwrap();
-    for (profile, release) in [("-O0", false), ("-O2", true)] {
-        let code = native::emit_cranelift(&check, release, false).unwrap().code;
-        fs::write(&object, code.bytes).unwrap();
-        for input in [&source, &object] {
-            let linked = Command::new(&clang)
-                .args([profile, "-fno-builtin-malloc", "-fno-builtin-free"])
-                .arg(input)
-                .arg(&observer)
-                .arg("-Wl,--wrap=main,--wrap=malloc,--wrap=free")
-                .arg("-o")
-                .arg(&binary)
-                .output()
-                .unwrap();
-            assert!(
-                linked.status.success(),
-                "{}",
-                String::from_utf8_lossy(&linked.stderr)
-            );
-            for refusal in ["0", "1", "2"] {
-                let status = Command::new(&binary)
-                    .env("HUE_SHARED_REFUSAL", refusal)
-                    .status()
+    for check in [example(), branch_example(false), branch_example(true)] {
+        let work = Work::new();
+        let observer = work.0.join("observe.c");
+        let source = work.0.join("shared.c");
+        let object = work.0.join("shared.o");
+        let binary = work.0.join("shared.exe");
+        let c = native::emit_with_limit(&check, 1).unwrap();
+        fs::write(&source, format!("{}\n{}", c.header, c.units[0])).unwrap();
+        fs::write(&observer, ALLOCATOR_PROBE).unwrap();
+        for (profile, release) in [("-O0", false), ("-O2", true)] {
+            let code = native::emit_cranelift(&check, release, false).unwrap().code;
+            fs::write(&object, code.bytes).unwrap();
+            for input in [&source, &object] {
+                let linked = Command::new(&clang)
+                    .args([profile, "-fno-builtin-malloc", "-fno-builtin-free"])
+                    .arg(input)
+                    .arg(&observer)
+                    .arg("-Wl,--wrap=main,--wrap=malloc,--wrap=free")
+                    .arg("-o")
+                    .arg(&binary)
+                    .output()
                     .unwrap();
-                assert_eq!(
-                    status.code(),
-                    Some(0),
-                    "{input:?}, {profile}, refusal {refusal}"
+                assert!(
+                    linked.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&linked.stderr)
                 );
+                for refusal in ["0", "1", "2"] {
+                    let status = Command::new(&binary)
+                        .env("HUE_SHARED_REFUSAL", refusal)
+                        .status()
+                        .unwrap();
+                    assert_eq!(
+                        status.code(),
+                        Some(0),
+                        "{input:?}, {profile}, refusal {refusal}"
+                    );
+                }
             }
         }
     }

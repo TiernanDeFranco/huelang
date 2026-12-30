@@ -1,0 +1,30 @@
+use std::simd::Simd;
+fn odd(v:Simd<u16;3>)->Simd<u8;6>{Simd::to_be_bytes(v)}
+fn pack(v:Simd<u32;4>)->Simd<u8;16>{Simd::to_le_bytes(v)}
+fn unpack(v:Simd<u8;16>)->Simd<u32;4>{Simd::from_le_bytes(v)}
+fn main()->i32 {
+ let v:Simd<u16;3>=Simd::from_array([4660,43981,32768]);
+ let little=Simd::to_le_bytes(v);let big=odd(v);
+ #[assert(Simd::extract(little,0)==52 && Simd::extract(little,1)==18)];
+ let proof_be=Simd::to_be_bytes(v);
+ #[assert(Simd::extract(proof_be,2)==171 && Simd::extract(proof_be,3)==205)];
+ if Simd::extract(big,0)!=18||Simd::extract(big,1)!=52||Simd::extract(big,4)!=128||Simd::extract(big,5)!=0{return 1;}
+ let round:Simd<u16;3>=Simd::from_be_bytes(big);
+ if Simd::extract(round,1)!=43981{return 2;}
+ let raw:Simd<u32;4>=Simd::from_array([2143289345,2147483648,2139095040,305419896]);
+ let b=pack(raw);let bits=unpack(b);
+ if Simd::extract(bits,3)!=305419896{return 3;}
+ let f=Simd::from_bits(raw);let bytes=Simd::to_be_bytes(f);let fback:Simd<f32;4>=Simd::from_be_bytes(bytes);let bback=Simd::to_bits(fback);
+ if Simd::extract(bback,0)!=2143289345||Simd::extract(bback,1)!=2147483648||Simd::extract(bback,2)!=2139095040{return 4;}
+ let signed:Simd<i16;3>=Simd::from_array([-32768,-1,7]);let sb=Simd::to_le_bytes(signed);let sr:Simd<i16;3>=Simd::from_le_bytes(sb);
+ #[assert(Simd::extract(sr,0)==-32768 && Simd::extract(sr,1)==-1)];
+ let wide:Simd<u64;8>=Simd::splat(72623859790382856);let wb=Simd::to_be_bytes(wide);let wr:Simd<u64;8>=Simd::from_be_bytes(wb);
+ if Simd::extract(wb,0)!=1||Simd::extract(wb,7)!=8||Simd::extract(wb,63)!=8||Simd::extract(wr,7)!=72623859790382856{return 5;}
+ let ne=Simd::to_ne_bytes(v);let nr:Simd<u16;3>=Simd::from_ne_bytes(ne);if Simd::extract(nr,2)!=32768{return 6;}
+ let huge:Simd<u64;64>=Simd::splat(72623859790382856);let huge_bytes=Simd::to_be_byte_array(huge);
+ #[assert(huge_bytes[0]==1 && huge_bytes[511]==8)];
+ let huge_round:Simd<u64;64>=Simd::from_be_byte_array(huge_bytes);if Simd::extract(huge_round,63)!=72623859790382856{return 7;}
+ let little_array=Simd::to_le_byte_array(signed);let signed_round:Simd<i16;3>=Simd::from_le_byte_array(little_array);if little_array[0]!=0||little_array[1]!=128||Simd::extract(signed_round,0)!=-32768{return 8;}
+ let native_array=Simd::to_ne_byte_array(huge);let native_round:Simd<u64;64>=Simd::from_ne_byte_array(native_array);if Simd::extract(native_round,0)!=72623859790382856{return 9;}
+ 0
+}

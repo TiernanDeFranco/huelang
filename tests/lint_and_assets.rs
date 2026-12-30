@@ -96,10 +96,10 @@ fn lint_only_removes_a_repeated_assertion_without_an_intervening_change() {
         r#"
 fn main() -> i32 {
     let mut count = 1;
-    #assert count > 0;
-    #assert count > 0;
+    #[assert(count > 0)];
+    #[assert(count > 0)];
     count = 2;
-    #assert count > 0;
+    #[assert(count > 0)];
     count
 }
 "#,
@@ -112,7 +112,7 @@ fn main() -> i32 {
     let fixed = project.run("lint", &["--fix"]);
     assert_eq!(fixed["fixed"], 1, "{fixed:#}");
     let source = fs::read_to_string(project.0.join("main.hue")).unwrap();
-    assert_eq!(source.matches("#assert count > 0;").count(), 2);
+    assert_eq!(source.matches("#[assert(count > 0)];").count(), 2);
     assert_eq!(project.run("check", &["--clean"])["ok"], true);
 }
 
@@ -120,11 +120,11 @@ fn main() -> i32 {
 fn asset_edits_are_read_again_and_cannot_reuse_a_stale_success() {
     let project = Project::new(
         r#"
-[#asset: { level = "level.txt" }]
+#[asset(level = "level.txt")]
 fn main() -> i32 {
-    let count = #std::syntax::asset_byte(level, 0);
-    [#assert: { count >= 49 }]
-    [#assert: { #std::syntax::asset_len(level) == 2 }]
+    let count = #std::syntax::asset_byte[level, 0];
+    #[assert(count >= 49)]
+    #[assert(#std::syntax::asset_len[level] == 2)]
     0
 }
 "#,
@@ -181,8 +181,8 @@ fn main() -> i32 {
 fn assets_reject_out_of_range_reads_and_parent_paths() {
     let project = Project::new(
         r#"
-[#asset: { level = "level.txt" }]
-fn main() -> i32 { #std::syntax::asset_byte(level, 1) }
+#[asset(level = "level.txt")]
+fn main() -> i32 { #std::syntax::asset_byte[level, 1] }
 "#,
     );
     project.write("level.txt", "2");
@@ -198,7 +198,7 @@ fn main() -> i32 { #std::syntax::asset_byte(level, 1) }
     );
     project.write(
         "main.hue",
-        "[#asset: { level = \"../outside.txt\" }] fn main() {}",
+        "#[asset(level = \"../outside.txt\")] fn main() {}",
     );
     let path = project.run("verify", &[]);
     assert_eq!(path["diagnostics"][0]["code"], "HUE-X016");

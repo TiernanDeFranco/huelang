@@ -1,0 +1,319 @@
+//! Hosted IPv4 and IPv6 TCP streams/listeners and UDP datagrams. Native handles
+//! are scoped: creation acquires a release obligation, and close consumes it.
+//! Byte transfers use caller storage and return explicit partial progress.
+use C "net/native.c";
+
+pub type TcpStream = ^mut ();
+pub type TcpListener = ^mut ();
+pub type UdpSocket = ^mut ();
+
+// address is a host-order IPv4 number (A.B.C.D = A<<24 | B<<16 | C<<8 | D).
+#[abi(C)]
+pub struct Ipv4Endpoint {
+    pub address: u32,
+    pub port: u16,
+}
+
+pub fn any_ipv4() -> u32 { 0 }
+pub fn loopback_ipv4() -> u32 { 2130706433 }
+pub fn ok() -> i32 { 0 }
+pub fn would_block() -> i32 { 1 }
+pub fn interrupted() -> i32 { 2 }
+pub fn end_of_stream() -> i32 { 3 }
+pub fn connection_refused() -> i32 { 4 }
+pub fn address_in_use() -> i32 { 5 }
+pub fn invalid_input() -> i32 { 6 }
+pub fn out_of_memory() -> i32 { 7 }
+pub fn datagram_truncated() -> i32 { 8 }
+pub fn io_failure() -> i32 { 9 }
+pub fn timed_out() -> i32 { 10 }
+
+/// Bind and listen. A port of zero requests an ephemeral local port.
+pub trusted ffi @fn tcp_listen(address: u32, port: u16, backlog: i32, status: &mut i32) -> TcpListener
+    symbol: "hue_net_tcp_listen"
+    effects: [Write(status), Acquire(tcp_listener_close)];
+
+pub trusted ffi fn tcp_listener_close(listener: TcpListener)
+    symbol: "hue_net_listener_close"
+    effects: [Release(listener)];
+
+pub trusted ffi fn tcp_listener_local(listener: TcpListener, endpoint: &mut Ipv4Endpoint) -> i32
+    symbol: "hue_net_listener_local"
+    effects: [BorrowHandle(listener, tcp_listener_close), Write(endpoint)];
+
+pub trusted ffi fn tcp_listener_nonblocking(listener: TcpListener, enabled: u8) -> i32
+    symbol: "hue_net_listener_nonblocking"
+    effects: [BorrowHandle(listener, tcp_listener_close)];
+
+/// Accept one connection, or return null on error. Accepted streams start in blocking mode.
+pub trusted ffi @fn tcp_accept(listener: TcpListener, peer: &mut Ipv4Endpoint, status: &mut i32) -> TcpStream
+    symbol: "hue_net_tcp_accept"
+    effects: [BorrowHandle(listener, tcp_listener_close), Write(peer), Write(status), Acquire(tcp_close)];
+
+/// Establish a blocking connection. The caller owns a successful stream.
+pub trusted ffi @fn tcp_connect(address: u32, port: u16, status: &mut i32) -> TcpStream
+    symbol: "hue_net_tcp_connect"
+    effects: [Write(status), Acquire(tcp_close)];
+
+pub trusted ffi fn tcp_close(stream: TcpStream)
+    symbol: "hue_net_stream_close"
+    effects: [Release(stream)];
+
+pub trusted ffi fn tcp_local(stream: TcpStream, endpoint: &mut Ipv4Endpoint) -> i32
+    symbol: "hue_net_stream_local"
+    effects: [BorrowHandle(stream, tcp_close), Write(endpoint)];
+
+pub trusted ffi fn tcp_nonblocking(stream: TcpStream, enabled: u8) -> i32
+    symbol: "hue_net_stream_nonblocking"
+    effects: [BorrowHandle(stream, tcp_close)];
+
+pub trusted ffi fn tcp_shutdown_write(stream: TcpStream) -> i32
+    symbol: "hue_net_tcp_shutdown_write"
+    effects: [BorrowHandle(stream, tcp_close)];
+
+/// Read at most the caller's initialized buffer. A nonempty read returning
+/// end_of_stream means the peer has closed its sending half.
+pub trusted ffi fn tcp_read(stream: TcpStream, out: &mut [u8], status: &mut i32) -> usize
+    symbol: "hue_net_tcp_read"
+    ens: [result <= out.len()]
+    effects: [BorrowHandle(stream, tcp_close), Write(out), Write(status)];
+
+/// Send a prefix; a successful write can be partial.
+pub trusted ffi fn tcp_write(stream: TcpStream, data: &[u8], status: &mut i32) -> usize
+    symbol: "hue_net_tcp_write"
+    ens: [result <= data.len()]
+    effects: [BorrowHandle(stream, tcp_close), Read(data), Write(status)];
+
+/// Bind a UDP socket. Port zero requests an ephemeral local port.
+pub trusted ffi @fn udp_bind(address: u32, port: u16, status: &mut i32) -> UdpSocket
+    symbol: "hue_net_udp_bind"
+    effects: [Write(status), Acquire(udp_close)];
+
+pub trusted ffi fn udp_close(socket: UdpSocket)
+    symbol: "hue_net_udp_close"
+    effects: [Release(socket)];
+
+pub trusted ffi fn udp_local(socket: UdpSocket, endpoint: &mut Ipv4Endpoint) -> i32
+    symbol: "hue_net_udp_local"
+    effects: [BorrowHandle(socket, udp_close), Write(endpoint)];
+
+pub trusted ffi fn udp_nonblocking(socket: UdpSocket, enabled: u8) -> i32
+    symbol: "hue_net_udp_nonblocking"
+    effects: [BorrowHandle(socket, udp_close)];
+
+/// Send one complete datagram. Payloads above 65,507 bytes are refused.
+pub trusted ffi fn udp_send(socket: UdpSocket, address: u32, port: u16, data: &[u8], status: &mut i32) -> usize
+    symbol: "hue_net_udp_send"
+    ens: [result <= data.len()]
+    effects: [BorrowHandle(socket, udp_close), Read(data), Write(status)];
+
+/// Receive a single datagram. A truncated datagram is consumed; status is
+/// datagram_truncated and the result is the number of bytes copied.
+/// A zero-length datagram is a successful message, not an end-of-stream.
+pub trusted ffi fn udp_receive(socket: UdpSocket, out: &mut [u8], peer: &mut Ipv4Endpoint, status: &mut i32) -> usize
+    symbol: "hue_net_udp_receive"
+    ens: [result <= out.len()]
+    effects: [BorrowHandle(socket, udp_close), Write(out), Write(peer), Write(status)];
+
+/// Network-order IPv6 address bytes, host-order port and scope identifier.
+#[abi(C)]
+pub struct Ipv6Endpoint{pub address:[u8;16],pub port:u16,pub scope:u32}
+pub type Tcp6Stream=^mut ();
+pub type Tcp6Listener=^mut ();
+pub fn any_ipv6(port:u16)->Ipv6Endpoint{
+    Ipv6Endpoint{address:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],port:port,scope:0}
+}
+pub fn loopback_ipv6(port:u16)->Ipv6Endpoint{
+    Ipv6Endpoint{address:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1],port:port,scope:0}
+}
+pub trusted ffi @fn tcp6_listen(ep:&Ipv6Endpoint,backlog:i32,status:&mut i32)->Tcp6Listener
+    symbol:"hue_net_tcp6_listen"
+    effects:[Read(ep),Write(status),Acquire(tcp6_listener_close)];
+pub trusted ffi fn tcp6_listener_close(listener:Tcp6Listener)
+    symbol:"hue_net_tcp6_listener_close"
+    effects:[Release(listener)];
+pub trusted ffi fn tcp6_listener_local(listener:Tcp6Listener,endpoint:&mut Ipv6Endpoint)->i32
+    symbol:"hue_net_tcp6_listener_local"
+    effects:[BorrowHandle(listener,tcp6_listener_close),Write(endpoint)];
+pub trusted ffi fn tcp6_listener_nonblocking(listener:Tcp6Listener,enabled:u8)->i32
+    symbol:"hue_net_tcp6_listener_nonblocking"
+    effects:[BorrowHandle(listener,tcp6_listener_close)];
+pub trusted ffi @fn tcp6_accept(listener:Tcp6Listener,peer:&mut Ipv6Endpoint,status:&mut i32)->Tcp6Stream
+    symbol:"hue_net_tcp6_accept"
+    effects:[BorrowHandle(listener,tcp6_listener_close),Write(peer),Write(status),Acquire(tcp6_close)];
+pub trusted ffi @fn tcp6_connect(ep:&Ipv6Endpoint,status:&mut i32)->Tcp6Stream
+    symbol:"hue_net_tcp6_connect"
+    effects:[Read(ep),Write(status),Acquire(tcp6_close)];
+pub trusted ffi fn tcp6_close(stream:Tcp6Stream)
+    symbol:"hue_net_tcp6_close"
+    effects:[Release(stream)];
+pub trusted ffi fn tcp6_local(stream:Tcp6Stream,endpoint:&mut Ipv6Endpoint)->i32
+    symbol:"hue_net_tcp6_local"
+    effects:[BorrowHandle(stream,tcp6_close),Write(endpoint)];
+pub trusted ffi fn tcp6_nonblocking(stream:Tcp6Stream,enabled:u8)->i32
+    symbol:"hue_net_tcp6_nonblocking"
+    effects:[BorrowHandle(stream,tcp6_close)];
+pub trusted ffi fn tcp6_shutdown_write(stream:Tcp6Stream)->i32
+    symbol:"hue_net_tcp6_shutdown_write"
+    effects:[BorrowHandle(stream,tcp6_close)];
+pub trusted ffi fn tcp6_read(stream:Tcp6Stream,out:&mut [u8],status:&mut i32)->usize
+    symbol:"hue_net_tcp6_read"
+    ens:[result<=out.len()]
+    effects:[BorrowHandle(stream,tcp6_close),Write(out),Write(status)];
+pub trusted ffi fn tcp6_write(stream:Tcp6Stream,data:&[u8],status:&mut i32)->usize
+    symbol:"hue_net_tcp6_write"
+    ens:[result<=data.len()]
+    effects:[BorrowHandle(stream,tcp6_close),Read(data),Write(status)];
+
+pub type Udp6Socket=^mut ();
+pub trusted ffi @fn udp6_bind(ep:&Ipv6Endpoint,status:&mut i32)->Udp6Socket
+    symbol:"hue_net_udp6_bind"
+    effects:[Read(ep),Write(status),Acquire(udp6_close)];
+pub trusted ffi fn udp6_close(socket:Udp6Socket)
+    symbol:"hue_net_udp6_close"
+    effects:[Release(socket)];
+pub trusted ffi fn udp6_local(socket:Udp6Socket,endpoint:&mut Ipv6Endpoint)->i32
+    symbol:"hue_net_udp6_local"
+    effects:[BorrowHandle(socket,udp6_close),Write(endpoint)];
+pub trusted ffi fn udp6_nonblocking(socket:Udp6Socket,enabled:u8)->i32
+    symbol:"hue_net_udp6_nonblocking"
+    effects:[BorrowHandle(socket,udp6_close)];
+/// IPv6 UDP payloads exceeding 65,527 bytes are refused (no jumbograms).
+pub trusted ffi fn udp6_send(socket:Udp6Socket,ep:&Ipv6Endpoint,data:&[u8],status:&mut i32)->usize
+    symbol:"hue_net_udp6_send"
+    ens:[result<=data.len()]
+    effects:[BorrowHandle(socket,udp6_close),Read(ep),Read(data),Write(status)];
+pub trusted ffi fn udp6_receive(socket:Udp6Socket,out:&mut [u8],peer:&mut Ipv6Endpoint,status:&mut i32)->usize
+    symbol:"hue_net_udp6_receive"
+    ens:[result<=out.len()]
+    effects:[BorrowHandle(socket,udp6_close),Write(out),Write(peer),Write(status)];
+
+
+/// A resolved numeric address. For family 4 the first four address bytes
+/// contain the network-order IPv4 octets, remaining bytes are zero.
+#[abi(C)]
+pub struct ResolvedEndpoint {
+    pub family:u32,
+    pub address:[u8;16],
+    pub port:u16,
+    pub scope:u32,
+}
+pub fn resolve_capacity_exceeded()->i32{11}
+pub fn name_not_found()->i32{12}
+pub fn resolve_temporary_failure()->i32{13}
+/// Blocking hostname resolution through the host OS. Family is 0 (either),
+/// 4 or 6. ASCII/Punycode hostname or numeric address only. No implicit
+/// connection or service lookup. Capacity refusal returns the prefix.
+pub trusted ffi @fn resolve_host(name:&std::ffi::CStr,port:u16,family:u8,out:&mut [ResolvedEndpoint],status:&mut i32)->usize
+    symbol:"hue_net_resolve_host"
+    ens:[result<=out.len()]
+    effects:[Read(name),Write(out),Write(status)];
+
+pub fn empty_resolved_endpoint()->ResolvedEndpoint{
+    ResolvedEndpoint{family:0,address:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],port:0,scope:0}
+}
+impl ResolvedEndpoint{
+    pub fn as_ipv4(&self)->Option<Ipv4Endpoint>{
+        if self.family!=4{return None;}
+        let address=u32(self.address[0]).shl(24).bit_or(u32(self.address[1]).shl(16)).bit_or(u32(self.address[2]).shl(8)).bit_or(u32(self.address[3]));
+        Ipv4Endpoint{address:address,port:self.port}
+    }
+    pub fn as_ipv6(&self)->Option<Ipv6Endpoint>{
+        if self.family!=6{return None;}
+        Ipv6Endpoint{address:self.address,port:self.port,scope:self.scope}
+    }
+}
+
+
+/// A readiness wait returns ok when the operation may be attempted,
+/// timed_out if the bounded interval expires (zero polls), interrupted
+/// on host interruption, or another error. Socket mode is unchanged.
+/// All platforms reject timeout_ms above i32::MAX; a ready result is
+/// not a guarantee of successful I/O, and EOF/error can be readable.
+pub trusted ffi fn tcp_listener_wait(socket:TcpListener,timeout_ms:u32)->i32
+    symbol:"hue_net_listener_wait"
+    effects:[BorrowHandle(socket,tcp_listener_close)];
+pub trusted ffi fn tcp_wait_readable(socket:TcpStream,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp_wait_readable"
+    effects:[BorrowHandle(socket,tcp_close)];
+pub trusted ffi fn tcp_wait_writable(socket:TcpStream,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp_wait_writable"
+    effects:[BorrowHandle(socket,tcp_close)];
+pub trusted ffi fn udp_wait_readable(socket:UdpSocket,timeout_ms:u32)->i32
+    symbol:"hue_net_udp_wait_readable"
+    effects:[BorrowHandle(socket,udp_close)];
+pub trusted ffi fn udp_wait_writable(socket:UdpSocket,timeout_ms:u32)->i32
+    symbol:"hue_net_udp_wait_writable"
+    effects:[BorrowHandle(socket,udp_close)];
+pub trusted ffi fn tcp6_listener_wait(socket:Tcp6Listener,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp6_listener_wait"
+    effects:[BorrowHandle(socket,tcp6_listener_close)];
+pub trusted ffi fn tcp6_wait_readable(socket:Tcp6Stream,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp6_wait_readable"
+    effects:[BorrowHandle(socket,tcp6_close)];
+pub trusted ffi fn tcp6_wait_writable(socket:Tcp6Stream,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp6_wait_writable"
+    effects:[BorrowHandle(socket,tcp6_close)];
+pub trusted ffi fn udp6_wait_readable(socket:Udp6Socket,timeout_ms:u32)->i32
+    symbol:"hue_net_udp6_wait_readable"
+    effects:[BorrowHandle(socket,udp6_close)];
+pub trusted ffi fn udp6_wait_writable(socket:Udp6Socket,timeout_ms:u32)->i32
+    symbol:"hue_net_udp6_wait_writable"
+    effects:[BorrowHandle(socket,udp6_close)];
+
+
+/// Independent native blocking send/receive limits, in milliseconds.
+/// Zero disables the timeout; values above i32::MAX are refused without
+/// changing the socket. Nonblocking mode remains independent. The host may
+/// round the interval; getters report its effective value, rounded up to ms.
+/// POSIX may report would_block on expiration; Windows may report timed_out.
+/// A failed TCP transfer can leave the connection unusable: close it if in
+/// doubt. These options do not establish connect/accept or overall deadlines.
+pub trusted ffi fn tcp_set_read_timeout(socket:TcpStream,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp_set_read_timeout"
+    effects:[BorrowHandle(socket,tcp_close)];
+pub trusted ffi fn tcp_read_timeout(socket:TcpStream,out:&mut u32)->i32
+    symbol:"hue_net_tcp_read_timeout"
+    effects:[BorrowHandle(socket,tcp_close),Write(out)];
+pub trusted ffi fn tcp_set_write_timeout(socket:TcpStream,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp_set_write_timeout"
+    effects:[BorrowHandle(socket,tcp_close)];
+pub trusted ffi fn tcp_write_timeout(socket:TcpStream,out:&mut u32)->i32
+    symbol:"hue_net_tcp_write_timeout"
+    effects:[BorrowHandle(socket,tcp_close),Write(out)];
+pub trusted ffi fn tcp6_set_read_timeout(socket:Tcp6Stream,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp6_set_read_timeout"
+    effects:[BorrowHandle(socket,tcp6_close)];
+pub trusted ffi fn tcp6_read_timeout(socket:Tcp6Stream,out:&mut u32)->i32
+    symbol:"hue_net_tcp6_read_timeout"
+    effects:[BorrowHandle(socket,tcp6_close),Write(out)];
+pub trusted ffi fn tcp6_set_write_timeout(socket:Tcp6Stream,timeout_ms:u32)->i32
+    symbol:"hue_net_tcp6_set_write_timeout"
+    effects:[BorrowHandle(socket,tcp6_close)];
+pub trusted ffi fn tcp6_write_timeout(socket:Tcp6Stream,out:&mut u32)->i32
+    symbol:"hue_net_tcp6_write_timeout"
+    effects:[BorrowHandle(socket,tcp6_close),Write(out)];
+pub trusted ffi fn udp_set_read_timeout(socket:UdpSocket,timeout_ms:u32)->i32
+    symbol:"hue_net_udp_set_read_timeout"
+    effects:[BorrowHandle(socket,udp_close)];
+pub trusted ffi fn udp_read_timeout(socket:UdpSocket,out:&mut u32)->i32
+    symbol:"hue_net_udp_read_timeout"
+    effects:[BorrowHandle(socket,udp_close),Write(out)];
+pub trusted ffi fn udp_set_write_timeout(socket:UdpSocket,timeout_ms:u32)->i32
+    symbol:"hue_net_udp_set_write_timeout"
+    effects:[BorrowHandle(socket,udp_close)];
+pub trusted ffi fn udp_write_timeout(socket:UdpSocket,out:&mut u32)->i32
+    symbol:"hue_net_udp_write_timeout"
+    effects:[BorrowHandle(socket,udp_close),Write(out)];
+pub trusted ffi fn udp6_set_read_timeout(socket:Udp6Socket,timeout_ms:u32)->i32
+    symbol:"hue_net_udp6_set_read_timeout"
+    effects:[BorrowHandle(socket,udp6_close)];
+pub trusted ffi fn udp6_read_timeout(socket:Udp6Socket,out:&mut u32)->i32
+    symbol:"hue_net_udp6_read_timeout"
+    effects:[BorrowHandle(socket,udp6_close),Write(out)];
+pub trusted ffi fn udp6_set_write_timeout(socket:Udp6Socket,timeout_ms:u32)->i32
+    symbol:"hue_net_udp6_set_write_timeout"
+    effects:[BorrowHandle(socket,udp6_close)];
+pub trusted ffi fn udp6_write_timeout(socket:Udp6Socket,out:&mut u32)->i32
+    symbol:"hue_net_udp6_write_timeout"
+    effects:[BorrowHandle(socket,udp6_close),Write(out)];

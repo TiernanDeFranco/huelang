@@ -1,0 +1,27 @@
+use C "guard.c";
+#[abi(C)]
+struct Vec3{x:f32,y:f32,z:f32}
+#[abi(C)]
+struct Vec2{x:f32,y:i32}
+#[abi(C)]
+struct Tail12{target:Vec3,source:Vec3}
+#[abi(C)]
+struct Tail8{target:Vec2,source:Vec2}
+trusted ffi export fn tail12(p:^mut Tail12)->i32 req:[Writable(p,1),Initialized(p,1)] {
+ let f=p.as_mut();
+ let old=(*f).source;
+ (*f).source.x=77.0;
+ (*f).target=old;
+ if old.x!=1.25 || old.y!=-2.5 || old.z!=3.75 {return 1;}
+ 0
+}
+trusted ffi export fn tail8(p:^mut Tail8)->i32 req:[Writable(p,1),Initialized(p,1)] {
+ let f=p.as_mut();
+ let old=(*f).source;
+ (*f).source.y=77;
+ (*f).target=old;
+ if old.x!=-1.25 || old.y!=-123456 {return 2;}
+ 0
+}
+trusted ffi fn run_guard()->i32 effects:[];
+fn main()->i32 {run_guard()}

@@ -56,6 +56,7 @@ pub(super) fn option_variant_type(
     }
     let fields = if present {
         vec![ir::RecordField {
+            forward: false,
             name: "0".into(),
             visibility: Visibility::Export,
             ty: payload.clone(),
@@ -64,6 +65,7 @@ pub(super) fn option_variant_type(
         // Keeping the absent option in an inaccessible field makes narrowing
         // and widening evaluate their operand once, including effectful calls.
         vec![ir::RecordField {
+            forward: false,
             name: "<absent option>".into(),
             visibility: Visibility::Private,
             ty: Type::Option(Box::new(payload.clone())),

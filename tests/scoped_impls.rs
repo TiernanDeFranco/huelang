@@ -107,7 +107,7 @@ fn selection_is_lexical_and_qualification_bypasses_the_default() {
             let selected = (&foo).bar();
             let qualified_a = A::Bar::bar(&foo);
             let own = A::own_default(&foo);
-            [#assert: { a == 7 && b == 0 && selected == 0 && qualified_a == 7 && own == 7 }]
+            #[assert(a == 7 && b == 0 && selected == 0 && qualified_a == 7 && own == 7)]
         }
     ";
     fixture.write("app", app);
@@ -135,7 +135,7 @@ fn nested_generic_dispatch_forwards_witness_and_selection_edits_invalidate_proof
         fn main() {{
             let foo = Foo {{ value: 11 }};
             let result = protocol::lib::outer(&foo);
-            [#assert: {{ result == 7 }}]
+            #[assert(result == 7)]
         }}
     "
     );
@@ -242,7 +242,7 @@ fn repeated_provider_selection_through_diamond_reexports_has_one_identity() {
             let first = First::Bar::bar(&foo);
             let second = Second::Bar::bar(&foo);
             let selected = (&foo).bar();
-            [#assert: { first == 7 && second == 7 && selected == 7 }]
+            #[assert(first == 7 && second == 7 && selected == 7)]
         }
     ",
     );
@@ -285,7 +285,7 @@ fn concrete_trait_arguments_survive_explicit_scoped_selection() {
             let foo = Foo {{ value: 11 }};
             let integer = (&foo).read();
             let boolean = B::ReadAs::<bool>::read(&foo);
-            [#assert: {{ integer == 7 && boolean }}]
+            #[assert(integer == 7 && boolean)]
         }}
     "
         ),
@@ -384,4 +384,20 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+#[test]
+fn trait_queries_obey_scoped_provider_selection(){
+    let fixture=Fixture::new();
+    fixture.write("app",&format!(r#"{IMPORTS} use protocol::lib::Bar;
+        fn query()->bool{{implements::<Foo>(Bar)}}"#));
+    let check=fixture.check(&mut Session::default());
+    assert!(check.diagnostics.iter().any(|d|d.message.contains("matches more than one implementation")),"{:#?}",check.diagnostics);
+    fixture.write("app",&format!(r#"{IMPORTS} use protocol::lib::Bar; use impl A::Bar for Foo;
+        fn main(){{
+            #[assert(implements::<Foo>(Bar))];
+            #[assert(implements::<Foo>(A::Bar))];
+            #[assert(implements::<Foo>(B::Bar))];
+            #[assert(!implements::<i32>(Bar))];
+        }}"#));
+    assert_verified(&fixture.check(&mut Session::default()));
 }

@@ -8,7 +8,7 @@ use std::{
 
 const DERIVED: &str = r"
     use std::serialize::Serialize;
-    [#derive: { Serialize }]
+    #[derive(Serialize)]
     struct Player { hp: i32, gold: i32, }
 ";
 
@@ -178,7 +178,7 @@ fn derive_resolves_the_trait_identity_through_an_import_alias() {
     fixture.write(
         r"
         trait Serialize { fn serialize(self) -> i32; }
-        [#derive: { Serialize }]
+        #[derive(Serialize)]
         struct Player { hp: i32, gold: i32, }
         ",
     );
@@ -215,7 +215,7 @@ fn public_record_keeps_its_derived_method_across_packages() {
     fs::write(
         &model,
         r"
-        [#derive: { std::serialize::Serialize }]
+        #[derive(std::serialize::Serialize)]
         pub struct PublicPlayer { pub hp: i32, pub gold: i32, }
         ",
     )
@@ -291,4 +291,44 @@ fn changing_a_derived_shape_changes_the_verified_expansion() {
     assert!(!generated(&warm));
     assert!(generated(&revised));
     assert!(revised.persistent_cache.unwrap().misses > 0);
+}
+
+#[test]
+fn exported_custom_derive_anchors_helpers_to_definition_module() {
+    let fixture=Fixture::new(r#"
+use pkg::provider::Describe;
+#[derive(pkg::provider::Describe)]
+struct Pair{a:i32,b:bool}
+fn base()->usize{99}
+fn describe<T:Describe>(v:T)->usize{v.count()}
+fn main()->i32{if describe(Pair{a:8,b:true})==12{0}else{1}}
+"#);
+    let provider=r#"
+use std::syntax::{StructSyntax,DeclListSyntax};
+pub trait Describe{pub fn count(self)->usize;}
+pub fn base()->usize{10}
+pub macro fn derive_Describe(item:StructSyntax)->DeclListSyntax {
+    let record=item.name();
+    let api=std::syntax::definition_module();
+    std::syntax::quote_in_target(quote {impl $(api)::Describe for $(record) {
+        fn count(self)->usize { let n=field_count::<$(record)>(); if n==2 {$(api)::base()+2} else {0} }
+    }})
+}
+"#;
+    fs::write(fixture.0.join("provider.hue"),provider).unwrap();
+    let mut session=Session::default();
+    let result=fixture.check(&mut session);
+    assert_verified(&result);
+    assert!(hue::native::emit(&result).is_ok());
+    let source=fs::read_to_string(fixture.0.join("main.hue")).unwrap();
+    let renamed=source.replace("use pkg::provider::Describe;","use pkg::provider::Describe as Renamed;")
+        .replace("#[derive(pkg::provider::Describe)]","#[derive(Renamed)]").replace("T:Describe","T:Renamed");
+    fixture.write(&renamed);
+    assert_verified(&fixture.check(&mut session));
+    // Ordinary cross-module quote remains rejected rather than implicitly
+    // resolving potentially captured globals in the target module.
+    let invalid=provider.replace("std::syntax::quote_in_target(quote {","quote {").replace("    }})","    }}");
+    fs::write(fixture.0.join("provider.hue"),invalid).unwrap();
+    let result=fixture.check(&mut session);
+    assert!(result.diagnostics.iter().any(|d|d.message.contains("record's module")),"{:#?}",result.diagnostics);
 }

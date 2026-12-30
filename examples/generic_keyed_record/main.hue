@@ -1,0 +1,26 @@
+trait Key { fn enabled(&self) -> bool; }
+struct Enabled { value:i32 }
+struct Disabled { value:i32 }
+struct Payload { a:i32,b:bool }
+struct Pair<K,V> { key:K,value:V }
+struct Reversed<V,K> { value:V,key:K }
+impl Key for Enabled { fn enabled(&self)->bool { true } }
+impl Key for Disabled { fn enabled(&self)->bool { false } }
+fn select<K:Key,V:Copy>(pair:&Pair<K,V>)->Option<V> {
+    if (&(*pair).key).enabled() { Option::Some((*pair).value) } else { None }
+}
+fn reversed<K:Key,V:Copy>(pair:&Reversed<V,K>)->Option<V> {
+    if (&(*pair).key).enabled() { Option::Some((*pair).value) } else { None }
+}
+fn main()->i32 {
+    let a=Pair { key:Enabled{value:1},value:Payload{a:42,b:true} };
+    let b=Pair { key:Disabled{value:0},value:Payload{a:42,b:true} };
+    let scalar:u64=71;
+    let c=Reversed { value:scalar,key:Enabled{value:1} };
+    let first:Option<Payload>=select(&a);
+    let second:Option<Payload>=select(&b);
+    let third:Option<u64>=reversed(&c);
+    match first { Some(v)=>{if v.a!=42||!v.b{return 1;}},None=>{return 2;} };
+    match second { Some(_)=>{return 3;},None=>{} };
+    match third {Some(v)=>{if v!=71{return 4;}},None=>{return 5;} };0
+}

@@ -1,0 +1,227 @@
+//! Fixed-capacity 2D, text and 3D batches for a live render pass.
+//!
+//! Open once with the variants from `std::render::shaders::canvas`. Call
+//! `begin` after `std::render::begin_pass`, append primitives, and `flush`
+//! before ending the pass. Appends preserve order. Draw 3D before overlay UI
+//! for a depth-tested scene under the 2D layer.
+//!
+//! Each batch holds up to 16,384 vertices and 128 adjacent draw runs, with
+//! one transient vertex upload on flush. Texture or depth mode changes
+//! start a new run. A refused append leaves earlier commands intact.
+//! Keep the originating device live through `dispose` and release the
+//! remaining CPU storage with `close`.
+
+use C "native/hue_draw.c";
+use std::render::{AutoBind, Device, Texture, shutdown};
+use std::math::Mat4;
+
+pub type Batch = ^mut ();
+
+/// Linear RGBA. The 2D pipeline uses straight alpha.
+#[abi(C)]
+pub struct Color {
+    pub red: f32,
+    pub green: f32,
+    pub blue: f32,
+    pub alpha: f32,
+}
+
+/// Supply a named program from std::render::shaders::canvas::program().
+pub macro open_canvas {
+    ($device: expr, $shader: ident, $status: expr) => {
+        std::render::batch::open@(
+            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+            &$shader.vertex_fallback, &$shader.fragment_fallback,
+            &$shader.bindings, $status,
+        )
+    }
+}
+
+/// Supply the compiled variants and draw reflection from std::render::shaders::canvas.
+/// Open and dispose outside frames on the same live device.
+pub trusted ffi @fn open(
+    device: Device, vertex: &[u32], fragment: &[u32],
+    fallback_vertex: &[u32], fallback_fragment: &[u32],
+    bindings: &[AutoBind], status: &mut i32
+) -> Batch
+    symbol: "hue_draw_open"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Acquire(close),
+              Read(vertex), Read(fragment), Read(fallback_vertex), Read(fallback_fragment),
+              Read(bindings), Write(status)];
+
+/// Release GPU resources before closing the batch or shutting down its device.
+pub trusted ffi fn dispose(device: Device, batch: Batch) -> i32
+    symbol: "hue_draw_dispose"
+    effects: [Dealloc, BorrowHandle(device, shutdown), BorrowHandle(batch, close)];
+
+/// Free CPU batch storage. The device owns GPU resources until dispose or shutdown.
+pub trusted ffi fn close(batch: Batch)
+    symbol: "hue_draw_close"
+    effects: [Release(batch)];
+
+/// Start a batch for the current pass with the actual framebuffer size in pixels.
+pub trusted ffi fn begin(batch: Batch, width: u32, height: u32) -> i32
+    symbol: "hue_draw_begin"
+    effects: [BorrowHandle(batch, close)];
+
+/// Draw a solid rectangle in top-left pixel coordinates.
+pub trusted ffi fn rect(batch: Batch, x: f32, y: f32, width: f32, height: f32, color: &Color) -> i32
+    symbol: "hue_draw_rect"
+    effects: [BorrowHandle(batch, close), Read(color)];
+
+/// Draw a filled triangle in top-left pixel coordinates.
+pub trusted ffi fn triangle(
+    batch: Batch, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, color: &Color
+) -> i32
+    symbol: "hue_draw_triangle"
+    effects: [BorrowHandle(batch, close), Read(color)];
+
+/// Draw a line as a filled rectangle with round-free caps.
+pub trusted ffi fn line(
+    batch: Batch, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: &Color
+) -> i32
+    symbol: "hue_draw_line"
+    effects: [BorrowHandle(batch, close), Read(color)];
+
+/// Draw a filled circle. Segments are clamped to the fixed tessellation range.
+pub trusted ffi fn circle(
+    batch: Batch, x: f32, y: f32, radius: f32, segments: u32, color: &Color
+) -> i32
+    symbol: "hue_draw_circle"
+    effects: [BorrowHandle(batch, close), Read(color)];
+
+/// Draw a filled rounded rectangle with a caller-selected corner tessellation.
+pub trusted ffi fn rounded_rect(
+    batch: Batch, x: f32, y: f32, width: f32, height: f32,
+    radius: f32, segments: u32, color: &Color
+) -> i32
+    symbol: "hue_draw_rounded_rect"
+    effects: [BorrowHandle(batch, close), Read(color)];
+
+/// Draw a rectangle with independently interpolated corner colors.
+pub trusted ffi fn gradient_rect(
+    batch: Batch, x: f32, y: f32, width: f32, height: f32,
+    top_left: &Color, top_right: &Color, bottom_right: &Color, bottom_left: &Color
+) -> i32
+    symbol: "hue_draw_gradient_rect"
+    effects: [BorrowHandle(batch, close), Read(top_left), Read(top_right),
+              Read(bottom_right), Read(bottom_left)];
+
+/// Draw the whole texture with a color tint. Keep it live through frame submission.
+pub trusted ffi fn sprite(
+    batch: Batch, texture: Texture, x: f32, y: f32, width: f32, height: f32, color: &Color
+) -> i32
+    symbol: "hue_draw_sprite"
+    effects: [BorrowHandle(batch, close), Read(color)];
+
+/// Draw a normalized texture region. UVs use the texture's top-left origin.
+pub trusted ffi fn sprite_region(
+    batch: Batch, texture: Texture, x: f32, y: f32, width: f32, height: f32,
+    u0: f32, v0: f32, u1: f32, v1: f32, color: &Color
+) -> i32
+    symbol: "hue_draw_sprite_region"
+    effects: [BorrowHandle(batch, close), Read(color)];
+
+/// A pixel-space rectangle and normalized source region for a sprite batch.
+#[abi(C)]
+pub struct SpriteQuad {
+    pub x:f32,pub y:f32,pub width:f32,pub height:f32,
+    pub u0:f32,pub v0:f32,pub u1:f32,pub v1:f32,
+}
+
+/// Append one texture's quads in order, atomically. A refused group leaves all
+/// earlier appends intact; caller can flush and retry the whole group.
+pub trusted ffi fn sprites(batch:Batch,texture:Texture,quads:&[SpriteQuad],color:&Color)->i32
+    symbol: "hue_draw_sprite_quads"
+    effects: [BorrowHandle(batch,close),Read(quads),Read(color)];
+
+/// Draw a texture rectangle through a row-major 2D affine matrix.
+pub trusted ffi fn sprite_transformed(
+    batch: Batch, texture: Texture, width: f32, height: f32, matrix: &[f32], color: &Color
+) -> i32
+    symbol: "hue_draw_sprite_transformed"
+    effects: [BorrowHandle(batch, close), Read(matrix), Read(color)];
+
+/// Draw a nine-slice texture region. Border values are destination pixels.
+pub trusted ffi fn nine_slice(
+    batch: Batch, texture: Texture, x: f32, y: f32, width: f32, height: f32,
+    u0: f32, v0: f32, u1: f32, v1: f32,
+    left: f32, top: f32, right: f32, bottom: f32, color: &Color
+) -> i32
+    symbol: "hue_draw_nine_slice"
+    effects: [BorrowHandle(batch, close), Read(color)];
+
+/// Draw the built-in 5x7 font. Unsupported Unicode scalars use the question mark.
+pub trusted ffi fn text(batch: Batch, bytes: &[u8], x: f32, y: f32, scale: f32, color: &Color) -> i32
+    symbol: "hue_draw_text"
+    effects: [BorrowHandle(batch, close), Read(bytes), Read(color)];
+
+/// Draw unindexed XYZ triangles with depth. MVP is column-major with Vulkan clip depth.
+pub trusted ffi fn triangles(batch: Batch, xyz: &[f32], mvp: &[f32], color: &Color) -> i32
+    symbol: "hue_draw_triangles"
+    effects: [BorrowHandle(batch, close), Read(xyz), Read(mvp), Read(color)];
+
+/// Draw indexed XYZ triangles. The CPU expands indices into the fixed canvas stream.
+pub trusted ffi fn mesh(
+    batch: Batch, xyz: &[f32], indices: &[u32], mvp: &[f32], color: &Color
+) -> i32
+    symbol: "hue_draw_mesh"
+    effects: [BorrowHandle(batch, close), Read(xyz), Read(indices), Read(mvp), Read(color)];
+
+/// Draw indexed XYZ triangles through a row-major std::math::Mat4.
+pub trusted ffi fn mesh_mat4(
+    batch: Batch, xyz: &[f32], indices: &[u32], mvp: &Mat4, color: &Color
+) -> i32
+    symbol: "hue_draw_mesh_mat4"
+    effects: [BorrowHandle(batch, close), Read(xyz), Read(indices), Read(mvp), Read(color)];
+
+/// Draw one indexed mesh for each column-major MVP in transforms.
+pub trusted ffi fn mesh_instanced(
+    batch: Batch, xyz: &[f32], indices: &[u32], transforms: &[f32], color: &Color
+) -> i32
+    symbol: "hue_draw_mesh_instanced"
+    effects: [BorrowHandle(batch, close), Read(xyz), Read(indices), Read(transforms), Read(color)];
+
+/// Draw an indexed XY plane through the supplied column-major MVP.
+pub trusted ffi fn plane(
+    batch: Batch, width: f32, height: f32, mvp: &[f32], color: &Color
+) -> i32
+    symbol: "hue_draw_plane"
+    effects: [BorrowHandle(batch, close), Read(mvp), Read(color)];
+
+/// Draw an indexed XY plane through a row-major std::math::Mat4.
+pub trusted ffi fn plane_mat4(
+    batch: Batch, width: f32, height: f32, mvp: &Mat4, color: &Color
+) -> i32
+    symbol: "hue_draw_plane_mat4"
+    effects: [BorrowHandle(batch, close), Read(mvp), Read(color)];
+
+/// Draw a shaded cube centered at the origin using the supplied column-major MVP.
+pub trusted ffi fn cube(batch: Batch, size: f32, mvp: &[f32], color: &Color) -> i32
+    symbol: "hue_draw_cube"
+    effects: [BorrowHandle(batch, close), Read(mvp), Read(color)];
+
+/// Matrix-first cube entry point for a row-major std::math::Mat4.
+pub trusted ffi fn cube_mat4(batch: Batch, size: f32, mvp: &Mat4, color: &Color) -> i32
+    symbol: "hue_draw_cube_mat4"
+    effects: [BorrowHandle(batch, close), Read(mvp), Read(color)];
+
+/// Matrix-first indexed triangle entry point for a row-major std::math::Mat4.
+pub trusted ffi fn triangles_mat4(batch: Batch, xyz: &[f32], mvp: &Mat4, color: &Color) -> i32
+    symbol: "hue_draw_triangles_mat4"
+    effects: [BorrowHandle(batch, close), Read(xyz), Read(mvp), Read(color)];
+
+/// Record the accumulated draws inside the active pass, then close the CPU batch.
+pub trusted ffi fn flush(device: Device, batch: Batch) -> i32
+    symbol: "hue_draw_flush"
+    effects: [BorrowHandle(device, shutdown), BorrowHandle(batch, close)];
+
+/// Open canvas with backend-native precompiled vertex and fragment programs.
+/// Use this on a provider selected at link time, such as D3D12.
+pub trusted ffi @fn open_native(
+    device: Device, vertex: &[u32], fragment: &[u32], bindings: &[AutoBind],
+    status: &mut i32
+) -> Batch
+    symbol: "hue_draw_open_native"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Acquire(close),
+              Read(vertex), Read(fragment), Read(bindings), Write(status)];

@@ -1,0 +1,18 @@
+use std::syntax::*;
+macro fn State(item: StructSyntax) -> DeclListSyntax {
+    std::syntax::default_constructor(item)
+}
+macro fn State(block: DeclListSyntax) -> DeclListSyntax {
+    let record=std::syntax::c_layout_record(block.single_struct());
+    std::syntax::annotate_record(record, pkg::main::State)
+}
+#[State]
+struct LegacyState { #[default(40)] hits:i32 }
+#State[{
+    struct ModernState { #[default(2)] bonus:i32 }
+}]
+fn main() -> i32 {
+    let old=default_LegacyState();
+    let new=default_ModernState();
+    if old.hits == 40 && new.bonus == 2 {0} else {1}
+}

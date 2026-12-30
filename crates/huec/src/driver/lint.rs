@@ -283,7 +283,7 @@ fn repeated_assertions(check: &Check, function: &Function, warnings: &mut Vec<Wa
                 .text
                 .get(span.start..span.end)
                 .filter(|source| {
-                    (source.starts_with("#assert[") || source.starts_with("#assert "))
+                    (source.starts_with("#[assert(") || source.starts_with("#assert[") || source.starts_with("#assert "))
                         && source.ends_with(';')
                 })
                 .map(|_| Edit {
@@ -641,10 +641,12 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         | E::Len(value)
         | E::DataCapacity(value)
         | E::DataPop(value)
+        | E::DataClear(value)
         | E::Inner(value)
         | E::Shared(_, value)
         | E::Comptime(value)
         | E::Slice(value)
+        | E::CopySlice(value)
         | E::StringFromBytes(value) => visit_expression(value, exposing_address, visit),
         E::RawInit {
             pointer: left,
@@ -655,10 +657,13 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
             item: right,
             ..
         }
+        | E::FillArray(left,right)
         | E::Binary(_, left, right)
         | E::IntBits(_, left, right)
         | E::ArithmeticFits(_, left, right)
         | E::Index(left, right)
+        | E::DataTruncate(left,right)
+        | E::DataRemove(left,right)
         | E::Push(left, right)
         | E::TryPush(left, right)
         | E::PushWithinCapacity(left, right) => {
@@ -683,6 +688,7 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         | E::HashMap(_, values)
         | E::OwnedString(_, values)
         | E::Slots(_, values)
+        | E::Simd(_, values)
         | E::MemoryPredicate(_, values) => {
             for value in values {
                 visit_expression(value, exposing_address, visit);

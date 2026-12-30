@@ -1,0 +1,51 @@
+use std::net::{loopback_ipv4,loopback_ipv6,any_ipv6,Ipv4Endpoint,ok,timed_out,invalid_input,
+tcp_listen,tcp_listener_wait,tcp_listener_local,tcp_listener_close,tcp_connect,tcp_accept,tcp_close,tcp_wait_readable,tcp_wait_writable,tcp_write,tcp_read,tcp_shutdown_write,end_of_stream,
+udp6_bind,udp6_local,udp6_close,udp6_wait_readable,udp6_wait_writable,udp6_send,udp6_receive};
+@fn main()->i32{
+    let mut status:i32=0;
+    let mut ep=Ipv4Endpoint{address:0,port:0};
+    let mut peer=Ipv4Endpoint{address:0,port:0};
+    let listener=tcp_listen@(loopback_ipv4(),0,4,&mut status);
+    if listener.is_null(){return 1;}
+    let waiting=tcp_listener_wait(listener,0);let local=tcp_listener_local(listener,&mut ep); if waiting!=timed_out() || local!=ok(){tcp_listener_close(listener);return 2;}
+    let client=tcp_connect@(ep.address,ep.port,&mut status);
+    if client.is_null(){tcp_listener_close(listener);return 3;}
+    if tcp_listener_wait(listener,1000)!=ok(){tcp_close(client);tcp_listener_close(listener);return 4;}
+    let server=tcp_accept@(listener,&mut peer,&mut status);
+    tcp_listener_close(listener);
+    if server.is_null(){tcp_close(client);return 5;}
+    let mut fail:i32=0;
+    if tcp_wait_readable(server,5)!=timed_out(){fail=6;}
+    if tcp_wait_writable(client,1000)!=ok(){fail=7;}
+    if tcp_wait_readable(server,4294967295)!=invalid_input(){fail=8;}
+    let data:[u8;1]=[41];let mut out:[u8;1]=[0];
+    let sent=tcp_write(client,&data,&mut status);
+    if sent!=1 || status!=ok(){fail=9;}
+    else{
+        if tcp_wait_readable(server,1000)!=ok(){fail=10;}
+        else {let got=tcp_read(server,&mut out,&mut status);if got!=1 || out[0]!=41{fail=11;}}
+    }
+    if tcp_shutdown_write(client)==ok(){
+        if tcp_wait_readable(server,1000)!=ok(){fail=12;}
+        else {let got=tcp_read(server,&mut out,&mut status);if got!=0 || status!=end_of_stream(){fail=13;}}
+    }else{fail=14;}
+    tcp_close(server);tcp_close(client);
+    if fail!=0{return fail;}
+    let loopback=loopback_ipv6(0);let mut ep6=any_ipv6(0);let mut peer6=any_ipv6(0);
+    let receiver=udp6_bind@(&loopback,&mut status);
+    if receiver.is_null(){return 15;}
+    let sender=udp6_bind@(&loopback,&mut status);
+    if sender.is_null(){udp6_close(receiver);return 16;}
+    if udp6_wait_readable(receiver,0)!=timed_out(){fail=17;}
+    if udp6_wait_writable(sender,1000)!=ok(){fail=18;}
+    if udp6_local(receiver,&mut ep6)!=ok(){fail=19;}
+    else{
+        let sent=udp6_send(sender,&ep6,&data,&mut status);
+        if sent!=1 || status!=ok(){fail=20;}
+        else{
+            if udp6_wait_readable(receiver,1000)!=ok(){fail=21;}
+            else{let got=udp6_receive(receiver,&mut out,&mut peer6,&mut status);if got!=1 || out[0]!=41{fail=22;}}
+        }
+    }
+    udp6_close(sender);udp6_close(receiver);fail
+}

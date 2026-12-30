@@ -1,0 +1,42 @@
+use std::syntax::*;
+
+macro fn Behavior(item: StructSyntax) -> DeclListSyntax {
+    let state = item.name();
+    quote {
+        struct ScriptObject { unused: u8 }
+        trait ScriptLifecycle {
+            fn on_init(self, ctx: &mut $(state));
+        }
+        impl ScriptLifecycle for ScriptObject {
+            fn on_init(self, ctx: &mut $(state)) {
+                start(ctx);
+            }
+        }
+        impl ScriptObject {
+            fn score(self, ctx: &$(state)) -> i32 {
+                (*ctx).points
+            }
+        }
+        fn script_object() -> ScriptObject {
+            ScriptObject { unused: 0 }
+        }
+    }
+}
+
+#[Behavior]
+struct CounterState { points: i32 }
+
+fn start(ctx: &mut CounterState) {
+    if (*ctx).points < 2147483647 {
+        (*ctx).points = (*ctx).points + 1;
+    }
+}
+
+fn main() -> i32 {
+    let script = script_object();
+    let mut first = CounterState { points: 41 };
+    let mut second = CounterState { points: 9 };
+    script.on_init(&mut first);
+    script.on_init(&mut second);
+    if script.score(&first) == 42 && script.score(&second) == 10 { 0 } else { 1 }
+}

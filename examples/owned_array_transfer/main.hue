@@ -1,0 +1,26 @@
+use std::alloc::Refuse;
+@fn make()->Option<@[u8]> {
+    let mut data:@[u8]=@[];
+    if !data.try_push@(42){return None;}
+    if !data.try_push@(7){return None;}
+    Option::Some(data)
+}
+fn transfer(data:@[u8])->@[u8]{data}
+struct Buffer {bytes:@[u8],tag:u32}
+@fn make_buffer()->Option<Buffer>{let made=make@();if made==None{return None;}Option::Some(Buffer{bytes:made.inner(),tag:7})}
+fn pass(value:Buffer)->Buffer{value}
+fn first(data:@[u8])->u8 req:[data.len()>0]{data[0]}
+@fn main()->i32 {
+    let refused={#[allocator(Refuse)] make@()};
+    if refused!=None{return 1;}
+    let created=make@();if created==None{return 2;}
+    let data=transfer(created.inner());
+    if data.len()!=2{return 3;}
+    if data[0]!=42||data[1]!=7{return 4;}
+    let read=first(data);if read!=42{return 5;}
+    let record=make_buffer@();if record==None{return 6;}
+    let record=pass(record.inner());if record.tag!=7||record.bytes.len()!=2{return 7;}
+    if record.bytes[0]!=42||record.bytes[1]!=7{return 8;}
+    0
+}
+

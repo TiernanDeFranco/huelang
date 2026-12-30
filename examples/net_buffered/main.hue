@@ -1,0 +1,42 @@
+use std::net;
+use std::net::buffered::{refill,send};
+use std::io::buffer::empty;
+@fn main()->i32{
+    let mut status:i32=0;
+    let mut ep=net::Ipv4Endpoint{address:0,port:0};
+    let mut peer=net::Ipv4Endpoint{address:0,port:0};
+    let listener=net::tcp_listen@(net::loopback_ipv4(),0,4,&mut status);
+    if listener.is_null(){return 1;}
+    if net::tcp_listener_local(listener,&mut ep)!=net::ok(){net::tcp_listener_close(listener);return 2;}
+    let client=net::tcp_connect@(ep.address,ep.port,&mut status);
+    if client.is_null(){net::tcp_listener_close(listener);return 3;}
+    let server=net::tcp_accept@(listener,&mut peer,&mut status);
+    net::tcp_listener_close(listener);
+    if server.is_null(){net::tcp_close(client);return 4;}
+    let mut tx=empty(6);let mut rx=empty(4);
+    let data:[u8;6]=[65,0,10,13,255,2];
+    let mut received:[u8;4]=[99,99,99,99];
+    let mut fail:i32=0;
+    if net::tcp_nonblocking(server,1)!=net::ok(){net::tcp_close(client);net::tcp_close(server);return 5;}
+    let pending=#refill[server,rx,received];
+    if !pending.buffer_ok||pending.status!=net::would_block()||pending.bytes!=0||!rx.is_empty(){fail=6;}
+    if net::tcp_nonblocking(server,0)!=net::ok()||net::tcp_set_read_timeout(server,1000)!=net::ok(){net::tcp_close(client);net::tcp_close(server);return 7;}
+    let committed=tx.commit(6);
+    if !committed{net::tcp_close(client);net::tcp_close(server);return 8;}
+    let wrote=#send[client,tx,data];
+    if !wrote.buffer_ok||wrote.status!=net::ok()||wrote.bytes!=6||!tx.is_empty(){net::tcp_close(client);net::tcp_close(server);return 9;}
+    let got=#refill[server,rx,received];
+    if !got.buffer_ok||got.status!=net::ok()||got.bytes!=4||rx.len()!=4{net::tcp_close(client);net::tcp_close(server);return 10;}
+    let full=#refill[server,rx,received];
+    if !full.buffer_ok||full.status!=net::ok()||full.bytes!=0||rx.len()!=4||received[0]!=65||received[1]!=0||received[2]!=10||received[3]!=13{fail=11;}
+    if !rx.consume(2){net::tcp_close(client);net::tcp_close(server);return 12;}
+    if !rx.compact(&mut received){net::tcp_close(client);net::tcp_close(server);return 13;}
+    let got=#refill[server,rx,received];
+    if !got.buffer_ok||got.status!=net::ok()||got.bytes!=2||rx.len()!=4||received[0]!=10||received[1]!=13||received[2]!=255||received[3]!=2{fail=14;}
+    if !rx.consume(4){net::tcp_close(client);net::tcp_close(server);return 15;}
+    if net::tcp_shutdown_write(client)!=net::ok(){net::tcp_close(client);net::tcp_close(server);return 16;}
+    let eof=#refill[server,rx,received];
+    if !eof.buffer_ok||eof.status!=net::end_of_stream()||eof.bytes!=0||!rx.is_empty(){fail=17;}
+    net::tcp_close(client);net::tcp_close(server);
+    fail
+}

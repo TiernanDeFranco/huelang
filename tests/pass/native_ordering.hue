@@ -15,7 +15,7 @@ fn set_index(index: &mut usize) -> i32 {
 fn take(first: i32, second: i32) -> i32 { first }
 
 fn required(allowed: bool) -> bool {
-    #check[allowed];
+    #[check(allowed)];
     true
 }
 

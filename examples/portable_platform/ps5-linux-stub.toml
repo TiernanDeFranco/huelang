@@ -1,0 +1,18 @@
+# HOST-ONLY stub: never selects a real game console SDK.
+format = 1
+name = "ps5-linux-stub"
+arch = "x86_64"
+abi = "sysv64"
+data_layout = "lp64-le"
+os = "linux"
+environment = "hosted"
+backend = "c"
+capabilities = []
+features = ["gamepad", "touchpad"]
+entry = "hue"
+[modules]
+protocol = "protocol.hue"
+platform = "ps5.hue"
+[toolchain]
+cc = "gcc"
+linker = "gcc"

@@ -90,7 +90,7 @@ fn source_library_pass_cases_and_negative_obligations() {
     for (relative, expected) in [
         (
             "pass/std_freestanding.hue",
-            &["std::array", "std::lib", "std::option", "std::string"][..],
+            &["std::array", "std::lib", "std::option", "std::string", "std::string::inline"][..],
         ),
         (
             "pass/inferred_and_staged_std.hue",
@@ -98,7 +98,7 @@ fn source_library_pass_cases_and_negative_obligations() {
         ),
         (
             "../examples/valid/std_inline_buffer.hue",
-            &["std::collections", "std::collections::buffer", "std::lib"],
+            &["std::clone", "std::collections", "std::collections::buffer", "std::collections::fixed_map", "std::collections::fixed_vec", "std::collections::inline_vec", "std::collections::key", "std::collections::map", "std::lib"],
         ),
         ("../examples/data_stacks", &["std::array", "std::lib"]),
     ] {
@@ -353,4 +353,222 @@ fn slot_map_incremental_effect_changes_invalidate_caller_facts() {
     assert_eq!(edited.diagnostics.len(), 1);
     assert_eq!(edited.diagnostics[0].code, "HUE-M006");
     assert_eq!(edited.diagnostics[0].status.as_deref(), Some("UNPROVEN"));
+}
+
+#[test]
+fn lexical_paths_load_only_path_and_shared_copy_helper() {
+    let entry=fixture("../examples/path_lexical/main.hue");
+    let check=Session::default().check(&entry,Settings::default());
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert_std_sources(&check,&["std::clone","std::lib","std::path"]);
+    let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .arg("verify").arg(entry).args(["--deny-trust","--deny-unchecked","--json"])
+        .output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn json_lexer_verifies_with_only_its_source_module() {
+    let entry=fixture("../examples/json_lexer/main.hue");
+    let check=Session::default().check(&entry,Settings::default());
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert_std_sources(&check,&["std::json","std::lib"]);
+    let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .arg("verify").arg(entry).args(["--deny-trust","--deny-unchecked","--json"])
+        .output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn json_document_parser_verifies_with_only_json_source() {
+    let entry=fixture("../examples/json_document/main.hue");
+    let check=Session::default().check(&entry,Settings::default());
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert_std_sources(&check,&["std::json","std::lib"]);
+    let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .arg("verify").arg(entry).args(["--deny-trust","--deny-unchecked","--json"])
+        .output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn json_integer_decoding_verifies_at_full_width() {
+    let entry=fixture("../examples/json_integer/main.hue");
+    let check=Session::default().check(&entry,Settings::default());
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert_std_sources(&check,&["std::json","std::lib"]);
+    let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .arg("verify").arg(entry).args(["--deny-trust","--deny-unchecked","--json"])
+        .output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn json_string_decoding_verifies_with_explicit_disjoint_buffers() {
+    let entry=fixture("../examples/json_strings/main.hue");
+    let check=Session::default().check(&entry,Settings::default());
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert_std_sources(&check,&["std::json","std::json::strings","std::lib"]);
+    let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .arg("verify").arg(entry).args(["--deny-trust","--deny-unchecked","--json"])
+        .output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+}
+#[test]
+fn json_string_encoding_verifies_without_trust_or_unchecked(){
+    let entry=fixture("../examples/json_encode/main.hue");
+    let check=Session::default().check(&entry,Settings::default());
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert_std_sources(&check,&["std::json","std::json::strings","std::lib"]);
+    let output=Command::new(env!("CARGO_BIN_EXE_hue")).arg("verify").arg(entry)
+        .args(["--deny-trust","--deny-unchecked","--json"]).output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));
+}
+#[test]
+#[ignore="requires packaged Hue native tools"]
+fn json_string_encoding_native_backends_match_external_oracle(){
+    let cli=PathBuf::from(std::env::var_os("HUE_TEST_PORTABLE_CLI").expect("packaged Hue CLI"));
+    let entry=fixture("../examples/json_encode/main.hue");
+    let nonce=std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root=std::env::temp_dir().join(format!("hue-json-encode-native-{}-{nonce}",std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(root.clone());
+    for backend in ["c","cranelift"]{for release in [false,true]{
+        let exe=root.join(format!("{backend}-{release}{}",std::env::consts::EXE_SUFFIX));
+        let mut build=Command::new(&cli);build.current_dir(&root).arg("build").arg(&entry)
+            .args(["--backend",backend,"--out"]).arg(&exe).args(["--clean","--json"]);
+        if release{build.arg("--release");}
+        let output=build.output().unwrap();assert!(output.status.success(),"{output:?}");
+        assert_eq!(Command::new(exe).current_dir(&root).status().unwrap().code(),Some(0),"{backend} {release}");
+    }}
+}
+#[test]
+fn decimal_formatting_verifies_full_width_without_trust(){
+    let entry=fixture("../examples/decimal_format/main.hue");
+    let check=Session::default().check(&entry,Settings::default());
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert_std_sources(&check,&["std::clone","std::fmt","std::lib"]);
+    let run=Command::new(env!("CARGO_BIN_EXE_hue")).arg("verify").arg(entry)
+        .args(["--deny-trust","--deny-unchecked","--json"]).output().unwrap();
+    assert!(run.status.success(),"{}",String::from_utf8_lossy(&run.stdout));
+}
+#[test]
+#[ignore="requires packaged Hue native tools"]
+fn decimal_formatting_matches_external_integer_oracle(){
+    let cli=PathBuf::from(std::env::var_os("HUE_TEST_PORTABLE_CLI").expect("packaged Hue CLI"));
+    let entry=fixture("../examples/decimal_format/main.hue");
+    let nonce=std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root=std::env::temp_dir().join(format!("hue-decimal-native-{}-{nonce}",std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(root.clone());
+    for backend in ["c","cranelift"]{for release in [false,true]{
+        let exe=root.join(format!("{backend}-{release}{}",std::env::consts::EXE_SUFFIX));
+        let mut build=Command::new(&cli);build.current_dir(&root).arg("build").arg(&entry)
+            .args(["--backend",backend,"--out"]).arg(&exe).args(["--clean","--json"]);
+        if release{build.arg("--release");}
+        let run=build.output().unwrap();assert!(run.status.success(),"{run:?}");
+        assert_eq!(Command::new(exe).current_dir(&root).status().unwrap().code(),Some(0),"{backend} {release}");
+    }}
+}
+
+fn float_json_source()->String{
+    let mut literals:Vec<String>=[
+        "0","-0","0.0","-0.0","1","-1","0.1","-0.1","1.25","3.1415926535897932384626433832795028841971",
+        "1.000000059604644775390625","1.00000005960464477539062500000000000000001",
+        "1.00000005960464477539062499999999999999999","1.000000178813934326171875",
+        "1.00000000000000011102230246251565404236316680908203125",
+        "1.000000000000000111022302462515654042363166809082031250000001",
+        "2.2250738585072014e-308","2.2250738585072011e-308","2.2250738585072012e-308",
+        "4.9406564584124654e-324","2.4703282292062327e-324","2.4703282292062328e-324",
+        "-2.4703282292062327e-324","1e-324","-1e-325","1.7976931348623157e308",
+        "1.7976931348623158e308","1.7976931348623159e308","3.4028234663852886e38",
+        "3.4028235677973366e38","3.4028235677973367e38","1.1754943508222875e-38",
+        "1.401298464324817e-45","7.006492321624085e-46","7.006492321624086e-46",
+        "1e9999999999999999999","-1e-9999999999999999999","0e999999999",
+        "1E+2","-12.345E-67","9007199254740993","16777217","18446744073709551615",
+    ].iter().map(|s|s.to_string()).collect();
+    let mut rng=0x3299b78ce10b54a1u64;
+    for i in 0..320{
+        rng^=rng<<13;rng^=rng>>7;rng^=rng<<17;
+        let sign=if rng&1==0{""}else{"-"};
+        let whole=1+rng%9;let fraction=rng.rotate_left(17);
+        let exponent=match i%4{0=>(rng%650)as i32-330,1=>(rng%96)as i32-49,2=>(rng%600)as i32-300,_=>(rng%16)as i32-8};
+        literals.push(format!("{sign}{whole}.{fraction:020}e{exponent}"));
+    }
+    literals.extend([
+        format!("1{}e-4089","1".repeat(4089)),
+        format!("9{}e-4089","9".repeat(4089)),
+        format!("2{}e-4413","4".repeat(4089)),
+        format!("0.{}1e4090","0".repeat(4087)),
+        "0".repeat(4097),
+    ]);
+    let mut source=String::from(r#"
+use std::json::float::{parse_f64,parse_f32};
+use std::simd::Simd;
+fn expect(text:string,s64:i32,b64:u64,s32:i32,b32:u32)->bool{
+    let a=parse_f64(text);let b=parse_f32(text);
+    if a.status!=s64||b.status!=s32{return false;}
+    let va:Simd<f64;1>=Simd::from_array([a.value]);
+    let vb:Simd<f32;1>=Simd::from_array([b.value]);
+    let a_bits=Simd::to_array(Simd::to_bits(va));
+    let b_bits=Simd::to_array(Simd::to_bits(vb));
+    a_bits[0]==b64&&b_bits[0]==b32
+}
+"#);
+    let mut cases:Vec<(String,i32,u64,i32,u32)>=Vec::new();
+    for text in literals{
+        if text.len()>4096{cases.push((text,4,0,4,0));continue;}
+        let a=text.parse::<f64>().unwrap();let b=text.parse::<f32>().unwrap();
+        cases.push((text,if a.is_finite(){0}else{2},if a.is_finite(){a.to_bits()}else{0},if b.is_finite(){0}else{2},if b.is_finite(){b.to_bits()}else{0}));
+    }
+    for text in ["","-","+1","01","-01","00","1.","1e","1e+","1e-",".5","NaN","Infinity","0x1p2","1,2"," 1","1 ","1_0","--1","1.2.3"]{
+        cases.push((text.to_owned(),1,0,1,0));
+    }
+    for (i,(text,s64,b64,s32,b32)) in cases.iter().enumerate(){
+        source.push_str(&format!("fn case_{i}()->bool{{expect({text:?},{s64},{b64},{s32},{b32})}}\n"));
+    }
+    let groups=cases.len().div_ceil(24);
+    for group in 0..groups{
+        source.push_str(&format!("fn group_{group}()->bool{{\n"));
+        for i in group*24..((group+1)*24).min(cases.len()){
+            source.push_str(&format!("if !case_{i}(){{return false;}}\n"));
+        }
+        source.push_str("true}\n");
+    }
+    source.push_str("fn main()->i32{\n");
+    for group in 0..groups{source.push_str(&format!("if !group_{group}(){{return {};}}\n",group+1));}
+    source.push_str("0}\n");source
+}
+#[test]
+fn json_float_parser_has_explicit_native_contract(){
+    let nonce=std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let path=std::env::temp_dir().join(format!("hue-json-float-{}-{nonce}.hue",std::process::id()));
+    fs::write(&path,float_json_source()).unwrap();
+    let check=Session::default().check(&path,Settings::default());
+    let _=fs::remove_file(path);
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+}
+#[test]
+#[ignore="requires packaged Hue native tools"]
+fn json_float_parser_matches_independent_rust_conversion(){
+    let cli=PathBuf::from(std::env::var_os("HUE_TEST_PORTABLE_CLI").expect("packaged Hue CLI"));
+    let nonce=std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let root=std::env::temp_dir().join(format!("hue-json-float-native-{}-{nonce}",std::process::id()));
+    fs::create_dir(&root).unwrap();
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+    let _cleanup=Cleanup(root.clone());
+    let entry=root.join("main.hue");fs::write(&entry,float_json_source()).unwrap();
+    for backend in ["c","cranelift"]{for release in [false,true]{
+        let exe=root.join(format!("{backend}-{release}{}",std::env::consts::EXE_SUFFIX));
+        let mut build=Command::new(&cli);build.current_dir(&root).arg("build").arg(&entry)
+            .args(["--backend",backend,"--out"]).arg(&exe).args(["--clean","--json"]);
+        if release{build.arg("--release");}
+        let run=build.output().unwrap();assert!(run.status.success(),"{run:?}");
+        assert_eq!(Command::new(exe).current_dir(&root).status().unwrap().code(),Some(0),"{backend} {release}");
+    }}
 }

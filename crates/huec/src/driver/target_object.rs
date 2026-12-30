@@ -26,8 +26,8 @@ fn inspect_bytes(bytes: &[u8], abi: CAbi, image: bool) -> Result<(), String> {
     let (format, kind) = match (abi, image) {
         (CAbi::Win64, false) => (BinaryFormat::Coff, ObjectKind::Relocatable),
         (CAbi::Win64, true) => (BinaryFormat::Pe, ObjectKind::Executable),
-        (CAbi::Sysv64, false) => (BinaryFormat::Elf, ObjectKind::Relocatable),
-        (CAbi::Sysv64, true) => (BinaryFormat::Elf, ObjectKind::Executable),
+        (CAbi::Sysv64 | CAbi::Aapcs64, false) => (BinaryFormat::Elf, ObjectKind::Relocatable),
+        (CAbi::Sysv64 | CAbi::Aapcs64, true) => (BinaryFormat::Elf, ObjectKind::Executable),
     };
 
     if file.format() != format {
@@ -36,11 +36,9 @@ fn inspect_bytes(bytes: &[u8], abi: CAbi, image: bool) -> Result<(), String> {
             file.format()
         ));
     }
-    if file.architecture() != Architecture::X86_64 {
-        return Err(format!(
-            "incompatible architecture: expected X86_64, found {:?}",
-            file.architecture()
-        ));
+    let architecture = if abi == CAbi::Aapcs64 { Architecture::Aarch64 } else { Architecture::X86_64 };
+    if file.architecture() != architecture {
+        return Err(format!("incompatible architecture: expected {architecture:?}, found {:?}", file.architecture()));
     }
     if !file.is_little_endian() {
         return Err("incompatible byte order: expected little-endian".into());
@@ -146,6 +144,16 @@ mod tests {
     fn accepts_win64_relocatable_coff() {
         let bytes = object_bytes(BinaryFormat::Coff, Architecture::X86_64);
         assert!(inspect_bytes(&bytes, CAbi::Win64, false).is_ok());
+    }
+
+    #[test]
+    fn aapcs64_accepts_only_little_endian_aarch64_elf_objects() {
+        let arm = object_bytes(BinaryFormat::Elf, Architecture::Aarch64);
+        assert!(inspect_bytes(&arm, CAbi::Aapcs64, false).is_ok());
+        let x86 = object_bytes(BinaryFormat::Elf, Architecture::X86_64);
+        assert!(inspect_bytes(&x86, CAbi::Aapcs64, false).unwrap_err().contains("architecture"));
+        let pe = object_bytes(BinaryFormat::Coff, Architecture::Aarch64);
+        assert!(inspect_bytes(&pe, CAbi::Aapcs64, false).unwrap_err().contains("format"));
     }
 
     #[test]

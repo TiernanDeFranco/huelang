@@ -1,0 +1,29 @@
+use C "driver.c";
+#[abi(C)] struct U {values:[u64;65]}
+#[abi(C)] struct S {values:[i64;65]}
+fn count_u64_ge(values:&[u64],threshold:u64)->usize {let mut n:usize=0;for value in values {if value >= threshold {n+=1;}} n}
+trusted ffi export fn hue_u64_ge(p:^U,n:usize,t:u64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_u64_ge((*b).values[0..n],t)}
+fn count_u64_gt(values:&[u64],threshold:u64)->usize {let mut n:usize=0;for value in values {if value > threshold {n+=1;}} n}
+trusted ffi export fn hue_u64_gt(p:^U,n:usize,t:u64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_u64_gt((*b).values[0..n],t)}
+fn count_u64_le(values:&[u64],threshold:u64)->usize {let mut n:usize=0;for value in values {if value <= threshold {n+=1;}} n}
+trusted ffi export fn hue_u64_le(p:^U,n:usize,t:u64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_u64_le((*b).values[0..n],t)}
+fn count_u64_lt(values:&[u64],threshold:u64)->usize {let mut n:usize=0;for value in values {if value < threshold {n+=1;}} n}
+trusted ffi export fn hue_u64_lt(p:^U,n:usize,t:u64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_u64_lt((*b).values[0..n],t)}
+fn count_u64_eq(values:&[u64],threshold:u64)->usize {let mut n:usize=0;for value in values {if value == threshold {n+=1;}} n}
+trusted ffi export fn hue_u64_eq(p:^U,n:usize,t:u64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_u64_eq((*b).values[0..n],t)}
+fn count_u64_ne(values:&[u64],threshold:u64)->usize {let mut n:usize=0;for value in values {if value != threshold {n+=1;}} n}
+trusted ffi export fn hue_u64_ne(p:^U,n:usize,t:u64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_u64_ne((*b).values[0..n],t)}
+fn count_i64_ge(values:&[i64],threshold:i64)->usize {let mut n:usize=0;for value in values {if value >= threshold {n+=1;}} n}
+trusted ffi export fn hue_i64_ge(p:^S,n:usize,t:i64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_i64_ge((*b).values[0..n],t)}
+fn count_i64_gt(values:&[i64],threshold:i64)->usize {let mut n:usize=0;for value in values {if value > threshold {n+=1;}} n}
+trusted ffi export fn hue_i64_gt(p:^S,n:usize,t:i64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_i64_gt((*b).values[0..n],t)}
+fn count_i64_le(values:&[i64],threshold:i64)->usize {let mut n:usize=0;for value in values {if value <= threshold {n+=1;}} n}
+trusted ffi export fn hue_i64_le(p:^S,n:usize,t:i64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_i64_le((*b).values[0..n],t)}
+fn count_i64_lt(values:&[i64],threshold:i64)->usize {let mut n:usize=0;for value in values {if value < threshold {n+=1;}} n}
+trusted ffi export fn hue_i64_lt(p:^S,n:usize,t:i64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_i64_lt((*b).values[0..n],t)}
+fn count_i64_eq(values:&[i64],threshold:i64)->usize {let mut n:usize=0;for value in values {if value == threshold {n+=1;}} n}
+trusted ffi export fn hue_i64_eq(p:^S,n:usize,t:i64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_i64_eq((*b).values[0..n],t)}
+fn count_i64_ne(values:&[i64],threshold:i64)->usize {let mut n:usize=0;for value in values {if value != threshold {n+=1;}} n}
+trusted ffi export fn hue_i64_ne(p:^S,n:usize,t:i64)->usize req:[Readable(p,1),Initialized(p,1),n<=65] {let b=p.as_ref();count_i64_ne((*b).values[0..n],t)}
+trusted ffi fn run()->i32 effects:[];
+fn main()->i32{run()}

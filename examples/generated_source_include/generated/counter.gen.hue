@@ -1,0 +1,13 @@
+
+use std::syntax::*;
+macro fn DefaultsOnly(item: StructSyntax) -> DeclListSyntax { std::syntax::default_constructor(item) }
+macro fn State(block: DeclListSyntax) -> DeclListSyntax {
+    std::syntax::annotate_record(std::syntax::c_layout_record(block.single_struct()), pkg::counter_gen::DefaultsOnly)
+}
+macro read_value { ($v: expr) => { current($v) } }
+fn current(value: i32) -> i32 { value }
+#[include_source("../res/counter.hue")]
+fn main() -> i32 {
+    let s=default_Counter();
+    if #read_value[s.hidden] == 42 { 0 } else { 1 }
+}

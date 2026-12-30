@@ -1,0 +1,21 @@
+use std::string::inline::InlineString;
+trait TextKey{fn digest(&self)->u64;fn same_text(&self,other:&Self)->bool;}
+impl<;N> TextKey for InlineString<;N>{
+ fn digest(&self)->u64 {
+   let text=self.as_string();
+   let bytes=text.bytes();
+   let mut h:u64=14695981039346656037;
+   for b in bytes {h=h.bit_xor(u64(b)).wrapping_mul(1099511628211);}
+   h
+ }
+ fn same_text(&self,other:&Self)->bool{self.as_string()==other.as_string()}
+}
+fn key<T:TextKey>(x:&T)->u64{x.digest()}
+fn main()->i32{
+ let x=InlineString<16>::from("hello");
+ let y=InlineString<16>::from("hello");
+ let z=InlineString<32>::from("hello");
+ if x==None||y==None||z==None{return 1;}
+ let a:InlineString<16> = x.inner();let b:InlineString<16> = y.inner();let c:InlineString<32> = z.inner();
+ if (&a).same_text(&b)&&key(&a)==key(&c){0}else{2}
+}

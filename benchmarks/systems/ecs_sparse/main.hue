@@ -1,0 +1,57 @@
+use C "ecs_bench.c";
+#[abi(C)]
+struct Key {slot:usize,generation:u32}
+#[abi(C)]
+struct Store {len:usize, rows:[usize;16384], keys:[Key;8192], values:[i32;8192]}
+// Generic sparse-set ECS, not Perro. Same candidate, identity and generation
+// checks as std::collections::sparse::lookup; C-compatible benchmark layout.
+trusted ffi export fn hue_find(p:^mut Store,slot:usize,generation:u32)->usize
+    req:[Writable(p,1),Initialized(p,1)]
+{
+    let s=p.as_mut();
+    if (*s).len>8192 || slot>=16384{return 8192;}
+    let row=(*s).rows[slot];
+    if row>=(*s).len{return 8192;}
+    let key=(*s).keys[row];
+    if key.slot!=slot || key.generation!=generation{return 8192;}
+    row
+}
+trusted ffi export fn hue_insert(p:^mut Store,slot:usize,generation:u32,value:i32)->i32
+    req:[Writable(p,1),Initialized(p,1)]
+{
+    let s=p.as_mut();
+    if slot>=16384 || (*s).len>=8192 {return 0;}
+    let row=(*s).len;
+    if (*s).rows[slot]<row {return 0;};
+    (*s).keys[row]=Key{slot:slot,generation:generation};
+    (*s).values[row]=value;
+    (*s).rows[slot]=row;
+    (*s).len=row+1;
+    1
+}
+trusted ffi export fn hue_remove(p:^mut Store,slot:usize,generation:u32)->i32
+    req:[Writable(p,1),Initialized(p,1)]
+{
+    let s=p.as_mut();
+    if (*s).len>8192 || slot>=16384 {return -2147483648;}
+    let row=(*s).rows[slot];
+    if row>=(*s).len{return -2147483648;}
+    let key=(*s).keys[row];
+    if key.slot!=slot || key.generation!=generation{return -2147483648;}
+    #[assert(row<(*s).len && slot<16384)];
+    let last=(*s).len-1;
+    let removed=(*s).values[row];
+    if row<last {
+        let moved=(*s).keys[last];
+        if moved.slot>=16384 || moved.slot==slot || (*s).rows[moved.slot]!=last {return -2147483648;}
+        #[assert(moved.slot!=slot)];
+        (*s).keys[row]=moved;
+        (*s).values[row]=(*s).values[last];
+        (*s).rows[moved.slot]=row;
+    };
+    (*s).rows[slot]=8192;
+    (*s).len=last;
+    removed
+}
+trusted ffi fn run_ecs_benchmark()->i32 effects:[];
+fn main()->i32 {run_ecs_benchmark()}

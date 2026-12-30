@@ -1,0 +1,4 @@
+use std::collections::MapKey;
+#[derive(MapKey)]
+struct Invalid{x:f32}
+fn main(){}

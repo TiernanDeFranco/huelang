@@ -1,0 +1,43 @@
+trait Platform {
+    type Runtime;
+    type Resources;
+    type Input;
+    pub fn runtime(&self)->Runtime;
+    pub fn resources(&self)->Resources;
+    pub fn input(&self)->Input;
+}
+struct Asset { id:u32 }
+struct Desktop { runtime:i32, resources:u8, input:bool }
+struct Embedded { runtime:u64, resources:Asset, input:i32 }
+impl Platform for Desktop {
+    type Input=bool;
+    type Runtime=i32;
+    type Resources=u8;
+    fn runtime(&self)->i32 {self.runtime}
+    fn resources(&self)->u8 {self.resources}
+    fn input(&self)->bool {self.input}
+}
+impl Platform for Embedded {
+    type Runtime=u64;
+    type Input=i32;
+    type Resources=Asset;
+    fn runtime(&self)->u64 {self.runtime}
+    fn resources(&self)->Asset {self.resources}
+    fn input(&self)->i32 {self.input}
+}
+fn read_runtime<T:Platform>(api:&T)->T::Runtime {api.runtime()}
+fn read_resource<T:Platform>(api:&T)->Platform<T>::Resources {api.resources()}
+fn read_input<T:Platform>(api:&T)->T::Input {api.input()}
+fn snapshot<T:Platform>(api:&T)->(T::Runtime,T::Resources,T::Input) {
+    (read_runtime(api),read_resource(api),read_input(api))
+}
+fn main()->i32 {
+    let desktop=Desktop {runtime:42,resources:7,input:true};
+    let embedded=Embedded {runtime:123456789,resources:Asset{id:19},input:3};
+    let a=snapshot(&desktop);
+    let b=snapshot(&embedded);
+    if a.0!=42 || a.1!=7 || !a.2 {return 1;};
+    if b.0!=123456789 || b.1.id!=19 || b.2!=3 {return 2;};
+    let explicit:Platform<Desktop>::Resources=read_resource(&desktop);
+    if explicit==7 {0}else{3}
+}

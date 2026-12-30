@@ -1,0 +1,3 @@
+LIBRARY hue_d3d12.dll
+EXPORTS
+    rhi_d3d12_backend

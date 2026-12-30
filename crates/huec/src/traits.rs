@@ -183,8 +183,16 @@ fn type_key(
             let arguments = arguments.iter().map(key).collect::<Option<Vec<_>>>()?;
             format!("{name}<{}>", arguments.join(", "))
         }
+        T::CapacityGeneric(path,payload,capacity) => {
+            let mut specialized=path.clone();
+            specialized.push(crate::syntax::value_member(&[*capacity]));
+            let name=record(&specialized)?;
+            format!("{name}<{}>",payload.iter().map(key).collect::<Option<Vec<_>>>()?.join(", "))
+        }
+        T::RawPointer { mutable:true, inner } if matches!(inner.kind,T::Unit) => "^mut ()".into(),
         T::ArrayParam(..)
-        | T::CapacityGeneric(..)
+        | T::ArrayExtent(..)
+        | T::CapacityExpression(..)
         | T::RawPointer { .. }
         | T::COpaque { .. }
         | T::Error => {
@@ -234,6 +242,7 @@ pub(crate) fn typed_type_key(ty: &crate::ir::Type) -> Option<String> {
             )
         }
         I::Inline(inner, count) => format!("[{}; {count}]", typed_type_key(inner)?),
+        I::OwnedString => "@String".into(),
         I::HeapArray(inner) => format!("@[{}]", typed_type_key(inner)?),
         I::Owner(inner) => format!("@{}", typed_type_key(inner)?),
         I::Slice(inner) => format!("[{}]", typed_type_key(inner)?),
@@ -242,6 +251,7 @@ pub(crate) fn typed_type_key(ty: &crate::ir::Type) -> Option<String> {
             let prefix = if *mutable { "&mut " } else { "&" };
             format!("{prefix}{}", typed_type_key(inner)?)
         }
+        I::RawPtr { mutable:true, inner } if **inner==I::Unit => "^mut ()".into(),
         _ => return None,
     })
 }
@@ -409,8 +419,13 @@ fn predicate_may_be_boolean(
         | E::Field(..)
         | E::Quantified { .. } => true,
         E::Method(_, name, args, _) => (name == "inner" || returns_bool(name)) && args.is_empty(),
-        E::Call(target, _, _) => matches!(&target.kind, E::Path(path)
-            if matches!(path.as_slice(), [name] if returns_bool(name))),
+        E::Call(target, arguments, _) => {
+            let E::Path(path)=&target.kind else{return false;};
+            matches!(path.as_slice(),[name] if returns_bool(name))
+                || (path.as_slice()==["Disjoint"] && arguments.len()==4
+                    && [0,2].into_iter().all(|i| matches!(&arguments[i].kind,E::Path(p)
+                        if matches!(p.as_slice(),[name] if function.params.iter().any(|param|param.name==*name && matches!(&param.ty.kind,T::Pointer{..}))))))
+        },
         _ => false,
     }
 }
@@ -772,11 +787,19 @@ pub(crate) fn visit_type(ty: &mut Type, visit: &mut impl FnMut(Node<'_>)) {
             visit_type(ret, visit);
         }
         T::Named(_) => {}
+        T::ArrayExtent(inner, extent) => {
+            visit_type(inner, visit);
+            visit_expr(extent, visit);
+        }
+        T::CapacityExpression(_, payload, extent) => {
+            for ty in payload {visit_type(ty,visit);}
+            visit_expr(extent,visit);
+        }
+        T::CapacityGeneric(_,payload,_)=>{for ty in payload{visit_type(ty,visit);}}
         T::Pointer { inner, .. }
         | T::RawPointer { inner, .. }
         | T::InlineArray(inner, _)
         | T::ArrayParam(inner, _)
-        | T::CapacityGeneric(_, inner, _)
         | T::HeapArray(inner)
         | T::Owner(inner)
         | T::Slice(inner)
@@ -791,7 +814,7 @@ pub(crate) fn visit_type(ty: &mut Type, visit: &mut impl FnMut(Node<'_>)) {
     visit(Node::Ty(ty));
 }
 
-fn visit_block(block: &mut Block, visit: &mut impl FnMut(Node<'_>)) {
+pub(crate) fn visit_block(block: &mut Block, visit: &mut impl FnMut(Node<'_>)) {
     for statement in &mut block.stmts {
         match &mut statement.kind {
             S::Let { ty, init, .. } => {
@@ -872,14 +895,35 @@ fn visit_block(block: &mut Block, visit: &mut impl FnMut(Node<'_>)) {
     }
 }
 
-fn visit_expr(expr: &mut Expr, visit: &mut impl FnMut(Node<'_>)) {
+pub(crate) fn visit_expr(expr: &mut Expr, visit: &mut impl FnMut(Node<'_>)) {
     match &mut expr.kind {
+        E::ValuePath { arguments, .. } => {
+            for arg in arguments {
+                visit_expr(arg, visit);
+            }
+        }
+        E::MixedValuePath { types, arguments, method_types, .. } => {
+            for ty in types.iter_mut().chain(method_types) { visit_type(ty,visit); }
+            for arg in arguments { visit_expr(arg,visit); }
+        }
         E::TraitMethodPath(path) => {
-            for arg in &mut path.arguments {
+            for arg in path.arguments.iter_mut().chain(&mut path.method_types) {
                 visit_type(arg, visit);
             }
         }
-        E::Layout(_, ty) | E::FieldsOf(ty) => visit_type(ty, visit),
+        E::Layout(query, ty) => {
+            visit_type(ty, visit);
+            if let crate::syntax::LayoutQuery::SameType(other) | crate::syntax::LayoutQuery::FieldIs(_, _, other) | crate::syntax::LayoutQuery::ArrayElementIs(other) | crate::syntax::LayoutQuery::SimdLaneIs(other) | crate::syntax::LayoutQuery::Implements(other) = query {
+                visit_type(other, visit);
+            }
+        }
+        E::FieldsOf(ty) => visit_type(ty, visit),
+        E::ArrowClosure { params, body } => {
+            for param in params {
+                if let Some(ty) = &mut param.ty { visit_type(ty, visit); }
+            }
+            visit_expr(body, visit);
+        }
         E::Block(block) | E::ComptimeBlock(block) => {
             visit_block(block, visit);
         }
@@ -1336,7 +1380,10 @@ fn normalize_scoped(
             {
                 return None;
             }
-            if let [name] = path.as_slice()
+            if scope==Scope::Contract && path.as_slice()==["Disjoint"] && arguments.len()==4 {
+                let arguments=arguments.iter().map(|argument|recurse(argument).map(|value|*value)).collect::<Option<Vec<_>>>()?;
+                call(path.clone(),arguments)
+            } else if let [name] = path.as_slice()
                 && let Some((_, symbol)) = models.get(name.as_str())
             {
                 let [receiver] = arguments.as_slice() else {
@@ -1445,13 +1492,13 @@ mod tests {
         let (methods, diagnostics) = refine(
             r"
             trait Positive {
-                [#requires: { n > 5 && n < 20 }]
-                [#ensures: { result >= 0 }]
+                #[requires(n > 5 && n < 20)]
+                #[ensures(result >= 0)]
                 fn get(n: i32) -> i32;
             }
             impl Positive for i32 {
-                [#requires: { 0 <= value }]
-                [#ensures: { result > 4 && result < 20 }]
+                #[requires(0 <= value)]
+                #[ensures(result > 4 && result < 20)]
                 fn get(value: i32) -> i32 { value }
             }
         ",
@@ -1479,13 +1526,13 @@ mod tests {
             let source = format!(
                 r"
                 trait Positive {{
-                    [#requires: {{ n >= 5 }}]
-                    [#ensures: {{ result > 0 }}]
+                    #[requires(n >= 5)]
+                    #[ensures(result > 0)]
                     fn get(n: i32) -> i32;
                 }}
                 impl Positive for i32 {{
-                    [#requires: {{ {requires} }}]
-                    [#ensures: {{ {ensures} }}]
+                    #[requires({requires})]
+                    #[ensures({ensures})]
                     fn get(n: i32) -> i32 {{ n }}
                 }}
             "
@@ -1502,11 +1549,11 @@ mod tests {
     #[test]
     fn erased_refinements_require_defined_and_well_typed_predicates() {
         for (signature, inherited, requirement) in [
-            ("i: u8", "[#requires: { i > 0 }]", "i >= -0"),
-            ("i: u8", "[#requires: { i > 0 }]", "i < 256"),
+            ("i: u8", "#[requires(i > 0)]", "i >= -0"),
+            ("i: u8", "#[requires(i > 0)]", "i < 256"),
             (
                 "items: &[i32], i: usize",
-                "[#requires: { i < items.len() }] [#requires: { items[i] > 0 }]",
+                "#[requires(i < items.len())] #[requires(items[i] > 0)]",
                 "items[i] > 0",
             ),
         ] {
@@ -1517,7 +1564,7 @@ mod tests {
                     fn get({signature}) -> i32;
                 }}
                 impl Positive for i32 {{
-                    [#requires: {{ {requirement} }}]
+                    #[requires({requirement})]
                     fn get({signature}) -> i32 {{ 1 }}
                 }}
             "
@@ -1534,11 +1581,11 @@ mod tests {
         let (methods, diagnostics) = refine(
             r"
             trait Predicate {
-                [#ensures: { for j in 0..limit { j < limit } }]
+                #[ensures(for j in 0..limit { j < limit })]
                 fn check(limit: usize);
             }
             impl Predicate for i32 {
-                [#ensures: { for index in 0..j { index < j } }]
+                #[ensures(for index in 0..j { index < j })]
                 fn check(j: usize) {}
             }
         ",

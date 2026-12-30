@@ -1,0 +1,20 @@
+use std::string::inline::InlineString;
+use std::collections::key::{MapKey,hash,equal};
+
+#[derive(MapKey)]
+struct Key{name:InlineString<16>,id:u32}
+
+fn main()->i32{
+ let x=InlineString<16>::from("alpha");
+ let y=InlineString<16>::from("alpha");
+ let z=InlineString<32>::from("alpha");
+ let d=InlineString<16>::from("beta");
+ if x==None||y==None||z==None||d==None{return 1;}
+ let a=x.inner();let b=y.inner();let c=z.inner();let e=d.inner();
+ // No Map/Set construction; ordinary source-level policy selects the witness.
+ if !equal(&a,&b)||equal(&a,&e)||hash(&a)!=hash(&b)||hash(&a)!=hash(&c){return 2;}
+ if (&a).hash()!=hash(&a){return 3;}
+ let k=Key{name:a,id:2};let same=Key{name:b,id:2};let different=Key{name:b,id:3};
+ if !equal(&k,&same)||equal(&k,&different)||hash(&k)!=hash(&same){return 4;}
+ 0
+}

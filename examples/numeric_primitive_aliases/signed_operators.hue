@@ -1,0 +1,18 @@
+fn main()->i32{
+    let a:i128=-2;let b:i128=-3;
+    let c=a+b;let minus5:i128=-5;if c!=minus5{return 1;}
+    let d:i128=9;let e=d-b;let twelve:i128=12;if e!=twelve{return 2;}
+    let f:i128=4;let g=b-f;let minus7:i128=-7;if g!=minus7{return 3;}
+    let h=-b;let three:i128=3;if h!=three{return 4;}
+    let p=a*b;let six:i128=6;if p!=six{return 5;}
+    let m:i128=170141183460469231731687303715884105727;let one:i128=1;
+    let j=m*one;if j!=m{return 6;}
+    let n:i128=-170141183460469231731687303715884105728;let k=n+one;
+    let expected:i128=-170141183460469231731687303715884105727;if k!=expected{return 7;}
+    let x:u128=18446744073709551615;let y=x*x;if y.hi!=18446744073709551614||y.lo!=1{return 8;}
+    let max:u128=340282366920938463463374607431768211455;let u3:u128=3;
+    let q=max/u3;let r=max%u3;if q.hi!=6148914691236517205||q.lo!=6148914691236517205||r.lo!=0{return 9;}
+    let neg15:i128=-15;let q2=neg15/f;let r2=neg15%f;if q2!=b||r2!=b{return 10;}
+    let two:i128=2;let q3=n/two;let expect3:i128=-85070591730234615865843651857942052864;if q3!=expect3{return 11;}
+    0
+}

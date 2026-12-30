@@ -1,0 +1,32 @@
+//! Prepared u32 map. A handle of zero selects the generated CPU function.
+//! Use prepare followed by #compute::run. Dispose between frames.
+use C "native/hue_compute.c";
+use std::render::{Device, shutdown};
+
+#[abi(C)]
+pub struct Kernel { pub handle: u32, pub capacity: u32 }
+
+pub fn empty() -> Kernel { Kernel { handle: 0, capacity: 0 } }
+
+pub macro run {
+    ($device: expr, $kernel: ident, $program: ident, $data: expr, $out: expr) => {
+        if $kernel.handle == 0 {
+            $program::run_cpu($kernel.capacity, $data, $out)
+        } else {
+            std::render::compute::dispatch($device, $kernel.handle, $data, $out)
+        }
+    }
+}
+
+pub trusted ffi @fn prepare(device: Device, words: &[u32], width: u32, capacity: u32,
+                            force_cpu: u32, out: &mut Kernel) -> i32
+    symbol: "hue_compute_prepare"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(words), Write(out)];
+
+pub trusted ffi fn dispatch(device: Device, handle: u32, data: &[u32], output: &mut [u32]) -> i32
+    symbol: "hue_compute_dispatch"
+    effects: [BorrowHandle(device, shutdown), Read(data), Write(output)];
+
+pub trusted ffi fn dispose(device: Device, kernel: &mut Kernel) -> i32
+    symbol: "hue_compute_dispose"
+    effects: [Dealloc, BorrowHandle(device, shutdown), Read(kernel), Write(kernel)];

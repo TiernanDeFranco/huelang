@@ -5,13 +5,13 @@ const ENTRY: &str = "examples/paired_store/main.hue";
 const MAIN: &str = include_str!("../examples/paired_store/main.hue");
 
 const PAIR: &str = r#"
-#invariant[Initialized(data, len)]
+#[invariant(Initialized(data, len))]
 struct Column<T> {
     len: usize,
     data: [T; 4],
 }
 
-#invariant[left.len == right.len]
+#[invariant(left.len == right.len)]
 struct Pair<T> {
     left: Column<T>,
     right: Column<T>,
@@ -73,8 +73,8 @@ fn main() -> i32 {
     pair.right.data[pair.right.len] = 102;
     pair.right.len += 1;
 
-    #assert[pair.left.len == 2 && pair.right.len == 2];
-    #assert[pair.left.data[0] == 11 && pair.right.data[0] == 101];
+    #[assert(pair.left.len == 2 && pair.right.len == 2)];
+    #[assert(pair.left.data[0] == 11 && pair.right.data[0] == 101)];
     let left: &[i32] = pair.left.data[0..pair.left.len];
     let right: &[i32] = pair.right.data[0..pair.right.len];
 
@@ -85,12 +85,12 @@ fn main() -> i32 {
     pair.right.data[pair.right.len] = 103;
     pair.right.len += 1;
 
-    #assert[left[1] == 13 && right[1] == 103];
-    #assert[pair.left.data[1] == 13 && pair.right.data[1] == 103];
+    #[assert(left[1] == 13 && right[1] == 103)];
+    #[assert(pair.left.data[1] == 13 && pair.right.data[1] == 103)];
 
     pair.left.len = 1;
     pair.right.len = 1;
-    #assert[pair.left.len == pair.right.len];
+    #[assert(pair.left.len == pair.right.len)];
     0
 }
 "#
@@ -160,8 +160,8 @@ fn checked_shrink_preserves_strict_live_bounds_after_the_old_length_dies() {
         {{
             pop(p);
             if split {{ let scratch=1; }};
-            #assert[i<(*p).left.len];
-            #assert[i<(*p).right.len];
+            #[assert(i<(*p).left.len)];
+            #[assert(i<(*p).right.len)];
         }}"#
     );
     accept(&source);
@@ -195,7 +195,7 @@ fn nested_prefixes_need_both_lengths_repaired_before_observation() {
         r#"
         {PAIR}
         fn observe(pair: &Pair<i32>) {{
-            #assert[(*pair).left.len == (*pair).right.len];
+            #[assert((*pair).left.len == (*pair).right.len)];
         }}
         fn update(stop: bool) {{
             let mut pair: Pair<i32>;
@@ -213,7 +213,7 @@ fn nested_prefixes_need_both_lengths_repaired_before_observation() {
     for boundary in [
         "observe(&pair);",
         "if stop { return; }",
-        "#assert[pair.left.len == 1];",
+        "#[assert(pair.left.len == 1)];",
         "let snapshot = pair.left.len;",
         "let view = &pair.right;",
     ] {
@@ -257,7 +257,7 @@ fn invalid_nested_mutations_fail_before_an_observer_can_use_the_pair() {
     let source = format!(
         r#"
         {PAIR}
-        fn observe(pair: &Pair<i32>) {{ #assert[(*pair).left.len == (*pair).right.len]; }}
+        fn observe(pair: &Pair<i32>) {{ #[assert((*pair).left.len == (*pair).right.len)]; }}
         fn bad(pair: &mut Pair<i32>, left: i32) req:[(*pair).left.len < 4] {{
             (*pair).left.data[(*pair).left.len] = left;
             (*pair).left.len += 1;
@@ -313,14 +313,14 @@ fn equal_snapshots_refine_both_bounds_and_inequality_tracks_values_only() {
     accept(
         "fn distinct(a:usize,b:usize) {
         if a==b { return; }
-        #assert[b!=a];
+        #[assert(b!=a)];
     }",
     );
     for false_claim in ["x != b", "a != c", "a < b", "a > b"] {
         reject(
             &format!(
                 "fn bad(a:usize,b:usize,c:usize) {{
-            let mut x=a; if x==b {{return;}} x=b; #assert[{false_claim}];
+            let mut x=a; if x==b {{return;}} x=b; #[assert({false_claim})];
         }}"
             ),
             "HUE-M009",
@@ -350,7 +350,7 @@ fn column_identity_survives_borrows_and_write_limits() {
             let a:&[i32]=p.left.data[0..1]; let b:&[i32]=p.right.data[0..1];
             edit(&mut p,0,9);
             let kept=read(&p.right,0);
-            #assert[a[0]==9 && b[0]==77 && kept==77];
+            #[assert(a[0]==9 && b[0]==77 && kept==77)];
             0
         }}"#
     );
@@ -391,8 +391,8 @@ fn neither_the_sibling_nor_the_parent_certifies_missing_slots() {
             "HUE-M002",
         ),
         ("let v=p.right.data[0];", "HUE-M002"),
-        ("#assert[Initialized(&p,1)];", "HUE-M009"),
-        ("#assert[Readable(&p.left,1)];", "HUE-M009"),
+        ("#[assert(Initialized(&p,1))];", "HUE-M009"),
+        ("#[assert(Readable(&p.left,1))];", "HUE-M009"),
         ("let a=^mut p;", "HUE-M090"),
         ("let a=&mut p.right.len;", "HUE-M090"),
     ] {
@@ -408,9 +408,9 @@ fn neither_the_sibling_nor_the_parent_certifies_missing_slots() {
 #[test]
 fn an_independent_child_can_be_updated_via_its_own_mutator() {
     let source = r#"
-        #invariant[Initialized(data,len)]
+        #[invariant(Initialized(data,len))]
         struct Col<T> { len:usize, data:[T;4] }
-        #invariant[Initialized(values,used)]
+        #[invariant(Initialized(values,used))]
         struct Other { values:[u32;2], used:usize }
         struct Free { a:Col<i32>, b:Other }
         fn write(c:&mut Col<i32>, v:i32)
@@ -426,14 +426,14 @@ fn an_independent_child_can_be_updated_via_its_own_mutator() {
             f.a.len=0; f.b.used=0;
             f.b.values[0]=5; f.b.used+=1;
             write(&mut f.a,9);
-            #assert[f.a.data[0]==9 && f.b.values[0]==5 && f.b.used==1];
+            #[assert(f.a.data[0]==9 && f.b.values[0]==5 && f.b.used==1)];
             0
         }"#;
     accept(source);
     reject(&source.replace("data[0]==9", "data[0]==5"), "HUE-M009");
     reject(&source.replace("values[0]==5", "values[0]==9"), "HUE-M009");
     reject(
-        &source.replace("struct Free", "#invariant[a.len <= b.used] struct Free"),
+        &source.replace("struct Free", "#[invariant(a.len <= b.used)] struct Free"),
         "HUE-M090",
     );
 }

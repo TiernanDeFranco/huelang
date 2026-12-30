@@ -1,0 +1,97 @@
+# Offscreen render targets
+
+`std::render::target` adds an optional offscreen color target to the core RHI.
+The core backend ABI stays unchanged. A backend advertises the extension table
+through `rhi_extensions`, so existing custom backends continue to work.
+
+```hue
+use std::render::target;
+
+let mut target: target::Target = 0;
+let mut target_image: render::Texture = 0;
+status = target::create@(device, 1280, 720, 1,
+    target::format_rgba8_srgb(), &mut target, &mut target_image);
+
+if status == render::ok() {
+    status = render::begin_frame@(device);
+}
+if status == render::ok() {
+    status = target::begin(device, target, 0.02, 0.03, 0.05, 1.0);
+}
+
+// Record ordinary render::set_pipeline, push_constants and draw calls here.
+
+if status == render::ok() {
+    status = target::end(device);
+}
+if status == render::ok() {
+    status = render::end_frame(device);
+}
+```
+
+The returned texture handle can be passed to a later draw in the same frame.
+The backend inserts the color-image transition needed between the target write
+and the sampled read. The target is single-sampled RGBA8. The current Vulkan
+backend keeps sampled usage enabled for every target so it can become a
+post-process input without reallocating. `sampled` remains a backend hint.
+
+Vulkan reuses the surface color format so an existing graphics pipeline is
+compatible with the target. Request the matching sRGB or UNORM variant.
+An incompatible color space returns `render::unsupported()`.
+CPU readback uses a caller-owned byte slice and temporary staging storage.
+The slice must hold at least `row_pitch * height` bytes, and `row_pitch` must
+be at least `width * 4` and a multiple of four. The current safety cap is 256
+MiB. Padding bytes after each row are left untouched.
+
+```hue
+status = target::readback@(device, target, &mut pixels, 5120);
+// Alternatively save one frame from the idle offscreen target.
+status = capture::save_bmp@(device, target, 1280, 720, CStr::literal("frame.bmp"));
+```
+
+Readback synchronizes the device. Use it between frames for screenshots,
+tests and tools. `target::destroy` releases both the target and
+its texture between frames.
+
+Target color images use the active swapchain format so one graphics pipeline
+can render both the window and an offscreen target. The current Vulkan backend
+supports RGBA8/BGRA8 UNORM or SRGB swapchain formats; the target color-space
+request must match the active swapchain and mismatches return `unsupported`.
+Each target owns a private depth image using the device depth format; it is
+transitioned once from `UNDEFINED` to `DEPTH_STENCIL_ATTACHMENT_OPTIMAL` and
+cleared at target begin.
+Sampling the target texture while that target is active is rejected before a
+Vulkan draw is recorded. Destroying the returned texture directly is also
+rejected until the owning target is destroyed.
+
+Backends without this extension return `unsupported`. The extension does not
+change bindless or auto-bind resource selection.
+
+## Vulkan backend hook
+
+The Vulkan implementation keeps target handles in a fixed 64-slot pool. Its
+target image is also entered in the ordinary texture pool, so the texture
+returned by `texture` passes through the normal descriptor heap and generation
+checks. The image needs `COLOR_ATTACHMENT`, `SAMPLED` and `TRANSFER_SRC`
+usage. The target pass uses dynamic rendering and transitions
+`UNDEFINED`/`SHADER_READ_ONLY_OPTIMAL` to `COLOR_ATTACHMENT_OPTIMAL` before
+the clear, then back to shader-read after the pass.
+
+The native regression test renders the checkerboard shader into a target,
+checks the feedback-loop guard, samples the target in a window pass, reads back
+the target bytes and checks the center pixel. Build it with the same Vulkan and
+GLFW dependencies as the sample. From the repo root on MinGW, with GLFW and
+Vulkan on the compiler search path, run the following after building the sample.
+
+```text
+gcc -std=c99 -Wall -Wextra -pedantic -Istd/src/render/native tests/native/render_targets_gpu.c std/src/render/native/rhi_vulkan.c -lglfw3 -lvulkan-1 -luser32 -lkernel32 -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -ladvapi32 -o target/render_targets_gpu.exe
+target/render_targets_gpu.exe target/render_quad/shaders
+```
+
+Append `--force-fallback` to the test command to exercise auto-bind descriptor setup.
+
+`rv_t` carries `rv_target_t targets[64]`, `rv_target_t *target_active` and
+`rhi_target_t target_active_handle`. The backend extension table is assigned
+to `rhi_backend_ext_t.targets`. A custom backend can implement the same table
+without including Vulkan.
+

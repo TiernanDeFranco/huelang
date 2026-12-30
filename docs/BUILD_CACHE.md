@@ -1,6 +1,6 @@
 # Centralized build cache
 
-Installed Hue automatically shares large parsed modules, verified proofs and supported native
+Installed Hue automatically shares compiled shader modules, large parsed modules, verified proofs and supported native
 objects across projects for `build`, `run`, `check`, `verify` and `ir`.
 No shell setup is needed. The first eligible operation creates the cache.
 
@@ -26,8 +26,12 @@ Choose `--shared-cache DIR` to override the directory for one command,
 or set `HUE_CACHE_DIR` for a shell. An explicitly empty environment value
 disables automatic discovery. `--proof-cache FILE` selects a local proof
 snapshot and bypasses automatic and environment selection. The two explicit
-cache options are mutually exclusive. `--clean` bypasses shared syntax, pattern, typed body, proof and
+cache options are mutually exclusive. `--clean` bypasses shared shader, syntax, pattern, typed body, proof and
 native object reads and writes.
+
+## Configurable publication budget
+
+Set `HUE_SHARED_CACHE_BUDGET_BYTES` to a nonnegative decimal byte count to proportionally scale the existing per-layer limits without expanding any default. For example, `65536` allocates at most 64 KiB of combined publication budgets. `hue cache inventory` shows the configured and effective per-layer limits; proof budgets remain decoded-size limits, while the stencil pack also conservatively accounts for uncompressed index/header bytes. `0` permits no new committed shared artifacts. Existing per-bucket locking and eviction rules are unchanged; the C bucket trims eligible old files on open, object buckets at publication, proofs and stencils at snapshot publication. This is a publication budget, not a synchronous global directory quota: preexisting artifacts, staging, lock and unrelated files can remain, and concurrent builds must use the same environment value to share its limits. Explicit private proof-cache files and project-local C caches keep their existing budgets. Invalid byte counts reject rather than silently using a larger cap.
 
 ## Cached information
 
@@ -38,6 +42,8 @@ native object reads and writes.
 | Typed bodies | One module of eligible bodies before compile-time folding, checked individually against current dependencies | 128 modules / 64 MiB, up to 8 MiB per batch |
 | Verification | Independently verified function, keyed by its typed operations, completed callee contracts, source-coordinate layout, checker build and verification settings | 16 MiB proof snapshot (or the requested `--proof-cache-budget`) |
 | Cranelift | Complete native object for the checked, specialized runtime closure, keyed by compiler build, host target, source projection, lowering and optimization settings | 128 objects / 64 MiB |
+| Shader modules | Validated generated Hue from the exact composed shader graph, compiler, GPU backend and SDK identity | 128 artifacts / 16 MiB |
+| Cranelift function stencils | Independently compiled machine-code stencil on a whole-object miss, keyed by Cranelift's version, exact CLIF stencil and target ISA/flags; current symbol and source parameters reapplied | 32 MiB payload, 32,768 entries, up to 2 MiB per stencil (plus bounded index/header) |
 | C (bundled Windows compiler) | Foreign or generated C translation unit, keyed by complete preprocessed input, compiler contents, target and profile | 64 objects / 32 MiB |
 
 The proof snapshot retains different fingerprints, so switching between two
@@ -47,6 +53,23 @@ still match the resolved logical module/file ordering; unrelated project
 graphs, changes to symbol numbering or synthetic sources may prevent reuse.
 Conditional, unchecked, and rejected proofs are not persisted as independent
 proofs. The checker still applies all current policies to restored facts.
+
+For ordinary closed leaf functions in a shared cache, in modules with at least
+128 resolved functions, a length-changing edit
+before the function can no longer invalidate its otherwise identical proof
+merely by shifting source byte coordinates. Smaller modules keep the ordinary
+key because their limited edit invalidation does not justify the warm-build
+overhead. Hue fingerprints a framed typed-IR
+projection, keeping all types, operations, control flow, contracts, module and
+function identities, and verifier settings; only coordinates wholly inside
+the original declaration/body range are expressed relative to its start.
+Restored proof locations are rebased and checked against the current source.
+The optimization excludes inferred requirements, calls, foreign/embedded
+code, staging, trait contracts, mutable statics and unrecognized expression
+or coordinate shapes. Any unsupported case retains the exact original key.
+Proofs that contain locations outside that function also keep the exact
+absolute key. No new proof kind is accepted, and this does not change private
+project-specific cache semantics.
 
 For a closed std package, the shared proof snapshot can match functions
 across applications with different numbers of modules and declarations.
@@ -68,7 +91,13 @@ on a hit, not those gates or linking. Generated C units and their foreign
 dependencies can be reused independently. C preprocessing deliberately still
 runs so edited headers, defines and source inputs cannot silently reuse an
 old object. Small C inputs can be slower with caching because preprocessing
-and toolchain fingerprinting also cost time.
+and toolchain fingerprinting also cost time. The bundled tool fingerprint now
+hashes all `.exe`, `.dll` and `.cfg` contents independently, then hashes sorted
+names, lengths and full digests in canonical order. On a large toolset, if the
+requested build job budget permits, one worker hashes the largest file while
+the caller hashes the remaining files. `--jobs 1` and tiny toolsets are
+serial. Both modes produce the same key; no timestamp-only reuse is allowed.
+The v6 C-object cache key cannot reuse older fingerprints.
 
 The loader reads the source on every invocation. The syntax key includes
 the exact bytes, compiler and bundled std identity, source index for spans,
@@ -96,9 +125,19 @@ Embedded C and compile-time blocks require fresh lowering, as do the
 existing exclusions for proof calls, variant dispatch and staged
 specializations. The in-memory std snapshot is separate from the shared
 per-function proof cache. Generic specialization runs during
-native planning. Cranelift presently caches complete objects, not individual
-specialized machine-code functions. Changing its source projection conservatively
-invalidates the whole object.
+native planning. Changing the source projection conservatively invalidates the
+complete Cranelift object. On that miss the compiler lowers the current verified
+functions and uses Cranelift's own incremental compilation key and serialized
+stencil facility to reuse unchanged machine-code bodies. Current external symbol
+references and relocation parameters are reapplied. A whole-object hit still
+bypasses lowering and the stencil cache entirely.
+
+The function stencil pack is a trusted local compiler artifact, versioned with
+the compiler build and checksummed before decode. It is read once per object
+miss; new entries are merged and atomically published under a bounded lock.
+In-process workers share the pack and older entries are evicted on publication.
+Corruption causes recompilation, never skipped verification. Clean builds do
+not read or publish stencils.
 
 One-shot commands can reuse pattern macro output across relocated projects.
 Edits to any loaded source invalidate the whole pattern snapshot. Hue
@@ -110,11 +149,18 @@ with a clean run when investigating a failure.
 ## Inspect and reset
 
 ```text
+hue cache inventory [DIR] --json
+hue cache audit [DIR] --json
+hue cache stats DIR --json
 hue cache stats DIR/proofs-v1.json --json
 hue verify PROJECT --shared-cache DIR --cache-explain --timings --json
 hue build PROJECT --shared-cache DIR --timings --json
 hue cache prune DIR/proofs-v1.json
 ```
+
+`hue cache inventory` uses `HUE_CACHE_DIR` or the installed per-user cache location when DIR is omitted. It reports metadata-only stored file bytes and artifact counts by layer, along with staging and lock bytes, ignored regular-file bytes, skipped redirects, and each layer's default budget and basis. Stored bytes reflect application-level compression (file length, not filesystem block allocation). The report does not decode or authenticate artifact payloads, take a cache lock, create missing directories, recurse into unknown directories, or delete anything. It is an observational inventory, not a consistent transaction during publication. `hue cache stats DIR` is an alias when DIR already exists; proof-file stats and pruning remain unchanged.
+
+`hue cache audit [DIR]` performs a deeper read-only scan of committed artifact files. For keyed blobs it recomputes the cache-key checksum, bounded-decodes any compressed payload and reports decoded payload bytes. It uses the existing proof and Cranelift stencil snapshot readers to report valid, stale-build and invalid artifacts. It identifies up to 128 affected filenames per layer, and exits nonzero for invalid/unavailable artifacts, redirected paths or malformed cache bucket kinds. A vanished entry may reflect concurrent publication and is reported separately. Audit checks local artifact integrity, not whether an artifact matches the current source or can be reused. It never deletes or repairs a file; the ordinary build path handles cache misses and safe replacement under its existing locks.
 
 With `--timings --json`, inspect `persistent_parse_hits` separately from
 in-process `parse_cache_hits`. Add `syntax_cache_ms` to `lex_ms` and
@@ -130,15 +176,26 @@ for the named std functions. `std_portable_hits` tracks in-memory session
 reuse. Build JSON reports `native.cranelift_cache_hit`
 and `native.c_cache_hits` (with a shared cache, the latter includes generated
 C units). A Cranelift object hit reports zero lower/codegen time; the key
-lookup, verification, and relink still take time.
+lookup, verification, and relink still take time. On object misses,
+`native.cranelift_function_cache_hits/misses` count successful upstream stencil
+restores and fresh machine-code compilations; `native.cranelift_function_cache_read_ms`
+and `native.cranelift_function_cache_publish_ms` measure pack I/O. `native.cranelift_codegen_workers`
+reports the peak native compile worker count (0 for a whole-object hit).
 
-The directory contains `proofs-v1.json`, `syntax-v1/`, `patterns-v1/`, `typed-v1/`, `cranelift-objects-v1/`, and
-`c-objects/` for supported builds. Syntax and object caches evict older artifacts
+The directory contains `proofs-v1.json`, `syntax-v1/`, `patterns-v1/`, `typed-v1/`, `cranelift-objects-v1/`,
+`cranelift-stencils-v1/`, and `c-objects/` for supported builds. Syntax and object caches evict older artifacts
 automatically. Hue validates the proof snapshot under a short lock before
 verification. If every candidate matches its complete fingerprint and
 proof, and the snapshot fits the budget, a shared reader can finish
-without taking the lock again. A concurrent prune stays effective. In
-this case `stored` is zero and `retained` and `bytes_after` describe the
+without taking the lock again. The v3 proof snapshot checks the checksum
+against the exact encoded entries payload before decoding the map; older
+v1/v2 snapshots are checked by their original normalized checksum and
+reverified/migrated. A restored entry that still passes the current trust and
+eligibility gates retains its already-validated encoding instead of building
+a second copy. If publication is needed, current reused entries retain their
+previous priority in the bounded merge. A concurrent prune stays effective.
+In this case `stored` is zero, `reused_without_reencode` reports avoided duplicate encodings,
+and `retained` and `bytes_after` describe the
 snapshot observed at open.
 
 For edits and budget reductions Hue locks and rereads the latest snapshot
@@ -146,9 +203,22 @@ before atomic replacement. Proofs from the current run have first claim
 on the byte budget. Older entries fill the space left over. Each candidate
 must fit with its JSON key and separator. An oversized entry cannot crowd
 out a smaller one. Numeric key order keeps the checksum deterministic.
-Object publication also uses locks and same-volume staging for cache
-directories on a different disk from the project. Busy, missing, or
-corrupted shared entries cause fresh parsing, verification or code generation.
+Object publication uses exclusive bucket locks and same-volume staging,
+including for caches on a different disk from the project. Readers use shared
+locks, so independent readers do not force each other into fresh compilation.
+Corruption is a miss, not a write by a shared reader. An exclusive publisher
+rechecks an existing entry and replaces it only if invalid; corrupt objects
+outside the size limit are not copied. C object publication hashes and copies
+the payload once, fills its checksum, syncs and renames atomically.
+
+New staging files use the reserved `.hue-cache-stage-v2.<key>.<pid>.<nonce>.tmp`
+name inside the owned cache bucket. Publication holds the bucket lock until
+rename. On the next exclusive maintenance/publication scan, abandoned regular
+staging files with the exact reserved name are reclaimed; old/unrecognized
+names, directories and redirected paths are left alone. Thus an interrupted
+publisher cannot accumulate new abandoned files across successful scans.
+Busy, missing, or corrupted shared entries cause fresh parsing, verification
+or code generation.
 An unrecognized proof snapshot is left untouched; remove it manually only
 after confirming it belongs to Hue, or select another cache directory.
 
@@ -176,3 +246,63 @@ do not yet share target-independent proof artifacts across compiler builds.
 External/vendor, firmware and portable target native object caching is not
 enabled in this implementation. Native object reuse is tested on Windows
 x86-64; no macOS or Linux native execution is claimed here.
+
+## Adaptive disk compression
+
+Shared cache payloads use an adaptive LZ4 block envelope when the encoded bytes
+including the header are at least 12.5% smaller and the original payload is
+at least 4 KiB. Small or incompressible artifacts stay in their existing raw
+format. Artifact identity still comes from the full checked input, compiler,
+target, settings and dependency key, not the storage codec. The envelope has
+a version marker, original decoded length and BLAKE3 digest. The reader rejects
+oversized, truncated, malformed or digest-mismatched payloads before the
+consumer can use them. Existing raw artifacts remain readable when their
+compiler/input keys still match. C object cache keys advance from v7 to v8
+so older Hue installations cannot mistake a compressed payload for a native
+object. On a cache miss, the existing toolchain rebuilds the object.
+
+The proof snapshot's existing entry checksum and exact writer-merge rules apply
+after decoding; its exact physical snapshot digest identifies the reader's
+validated version. `bytes` in inventory and `bytes_before/after` in proof
+statistics measure stored disk bytes. `decoded_bytes` and
+`decoded_bytes_before/after` measure logical size. The proof budget and
+stencil payload/entry budgets retain their logical uncompressed constraints,
+so compression cannot make one decompression unbounded. Blob cache eviction
+uses its stored byte and count budgets plus the existing per-artifact
+decoded-size bound. Explicit local `--proof-cache` files remain JSON-readable.
+
+The cache is not a trust channel. Verification, target checks and current
+dependency fingerprints still gate every reused payload. A parallel build
+uses its own current source/ABI closure and private link inputs; shared
+publication is locked and atomic and cannot change another build's verified
+artifact identity. Do not overwrite raw link objects with compressed bytes.
+
+The Windows Cranelift matched gate used three alternating baseline/candidate
+pairs per size, verified each build without trust or unchecked operations,
+ran all resulting programs and compared final PE `.text` section bytes.
+Sizes below are median stored file bytes measured by the benchmark;
+wall times are medians, not a universal performance claim.
+
+| Functions | Cold bytes before / after | Edited bytes before / after | Warm wall ms before / after | Edited wall ms before / after |
+| --- | ---: | ---: | ---: | ---: |
+| 1,089 | 1,072,053 / 234,208 | 1,260,681 / 263,872 | 155.46 / 142.37 | 195.95 / 187.44 |
+| 4,353 | 4,339,514 / 958,365 | 5,094,711 / 1,088,279 | 337.64 / 330.32 | 479.80 / 477.86 |
+
+All 24 final executable text sections agreed within the matched workload
+size; compression changes only cache storage, not generated code. The two
+cold median times were 232.20 / 229.91 ms and 581.38 / 582.31 ms. The native
+C cache uses the same adaptive envelope with bounded restore and writes raw
+validated objects to the private build directory, not to a shared link path.
+
+Final Windows regression evidence: 397 first-gate tests passed; 51 final gate
+checks including driver C-cache corruption and native staging tests passed.
+Both opt-in native regressions passed: six pairs of concurrent independent
+worktree builds (three each C and Cranelift, distinct executable results),
+and generated C object reuse/invalidation across projects. A real vendor C
+translation unit with a 32 KiB static data fixture compressed from 33,680
+stored bytes to 805 bytes (including the outer checksum). The old compiler and
+new compiler both rebuilt and ran the test application while sharing one
+cache; both retained three same-worktree warm C hits. The relocated C build
+had one hit: location-sensitive preprocessing may still conservatively miss.
+These are fixture measurements, not a claim about all objects or C build
+speed. No native Linux/macOS compression benchmark was run.

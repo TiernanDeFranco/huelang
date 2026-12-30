@@ -1,0 +1,7 @@
+use protocol::Collection;
+pub fn read<C: Collection>(items: &C, index: u32) -> Option<Collection<C>::Item> req: [index < 2] {
+    items.read(index)
+}
+pub fn forward<C: Collection>(items: &C, index: u32) -> Option<C::Item> req: [index < 2] {
+    read(items,index)
+}

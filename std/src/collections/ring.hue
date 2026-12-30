@@ -1,0 +1,103 @@
+//! Allocation-free deque operations over caller-owned initialized optional slots.
+//! Keep one cursor paired with its original storage. Failed operations preserve
+//! both cursor and storage. No capacity growth or implicit allocation.
+
+#[invariant(len <= capacity)]
+#[invariant(head <= capacity)]
+pub struct RingCursor {
+    head: usize,
+    len: usize,
+    capacity: usize,
+}
+
+/// Start with a buffer whose slots are all None, including zero capacity.
+pub fn empty(capacity: usize) -> RingCursor {
+    RingCursor { head: 0, len: 0, capacity: capacity }
+}
+
+impl RingCursor {
+    pub fn len(&self) -> usize { self.len }
+    pub fn capacity(&self) -> usize { self.capacity }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    pub fn is_full(&self) -> bool { self.len == self.capacity }
+}
+
+// No overflowing head + offset and no integer division/remainder.
+fn ring_index(head: usize, offset: usize, capacity: usize) -> usize
+    req: [head < capacity, offset < capacity]
+    ens: [result < capacity]
+{
+    let tail = capacity - head;
+    if offset >= tail { offset - tail } else { head + offset }
+}
+
+fn prev_index(head: usize, capacity: usize) -> usize
+    req: [head < capacity]
+    ens: [result < capacity]
+{
+    if head == 0 { return capacity - 1; }
+    head - 1
+}
+
+fn next_index(head: usize, capacity: usize) -> usize
+    req: [head < capacity]
+    ens: [result < capacity]
+{
+    if head == capacity - 1 { return 0; }
+    head + 1
+}
+
+/// Append at the back. None is full, capacity mismatch or occupied target.
+/// On success use the returned cursor with the same buffer.
+pub fn try_push_back<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor, item: T) -> Option<RingCursor> {
+    if cursor.capacity != storage.len() || cursor.len >= cursor.capacity || cursor.head >= cursor.capacity { return None; }
+    let pos = ring_index(cursor.head, cursor.len, cursor.capacity);
+    if storage[pos] != None { return None; }
+    storage[pos] = item;
+    RingCursor { head: cursor.head, len: cursor.len + 1, capacity: cursor.capacity }
+}
+
+/// Prepend at the front. The same full/occupied/capacity refusal semantics apply.
+pub fn try_push_front<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor, item: T) -> Option<RingCursor> {
+    if cursor.capacity != storage.len() || cursor.len >= cursor.capacity || cursor.head >= cursor.capacity { return None; }
+    let head = prev_index(cursor.head, cursor.capacity);
+    if storage[head] != None { return None; }
+    storage[head] = item;
+    RingCursor { head: head, len: cursor.len + 1, capacity: cursor.capacity }
+}
+
+pub struct Pop<T> {
+    pub cursor: RingCursor,
+    pub value: Option<T>,
+}
+
+/// Remove the first item. Empty, mismatched storage or a vacant target
+/// returns None and the unchanged cursor. On success clear exactly one slot.
+pub fn pop_front<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor) -> Pop<T> {
+    if cursor.capacity != storage.len() || cursor.len == 0 || cursor.head >= cursor.capacity {
+        return Pop { cursor: cursor, value: None };
+    }
+    let item = storage[cursor.head];
+    if item == None { return Pop { cursor: cursor, value: None }; }
+    storage[cursor.head] = None;
+    let head = next_index(cursor.head, cursor.capacity);
+    Pop { cursor: RingCursor { head: head, len: cursor.len - 1, capacity: cursor.capacity }, value: item }
+}
+
+/// Remove the last item without moving the remaining data.
+pub fn pop_back<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor) -> Pop<T> {
+    if cursor.capacity != storage.len() || cursor.len == 0 || cursor.head >= cursor.capacity {
+        return Pop { cursor: cursor, value: None };
+    }
+    let pos = ring_index(cursor.head, cursor.len - 1, cursor.capacity);
+    let item = storage[pos];
+    if item == None { return Pop { cursor: cursor, value: None }; }
+    storage[pos] = None;
+    Pop { cursor: RingCursor { head: cursor.head, len: cursor.len - 1, capacity: cursor.capacity }, value: item }
+}
+
+/// Copy an item at a logical offset from the front without mutation.
+pub fn get<T: Copy>(storage: &[Option<T>], cursor: RingCursor, offset: usize) -> Option<T> {
+    if cursor.capacity != storage.len() || offset >= cursor.len || cursor.head >= cursor.capacity { return None; }
+    storage[ring_index(cursor.head, offset, cursor.capacity)]
+}

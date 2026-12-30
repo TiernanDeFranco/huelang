@@ -1,5 +1,5 @@
 // Running this file checks the diagnostic; it does not run the bad code.
-#assert_fail["HUE-M003": {
+#[assert_fail("HUE-M003", {
     @fn main() -> i32 {
         let mut readings: @[i32] = @[];
         if !readings.try_push@(10) { return 1; };
@@ -16,4 +16,4 @@
         };
         0
     }
-}]
+})]

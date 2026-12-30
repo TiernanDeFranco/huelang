@@ -1,0 +1,33 @@
+use std::io::cursor::start;
+fn main()->i32 {
+    let zero:u8=0; let mut bytes:[u8;32]=[zero;32];
+    let mut w=start();
+    let a=w.write_next_u8(&mut bytes,7);
+    let b=w.write_next_u16_be(&mut bytes,4660);
+    let c=w.write_next_u32_le(&mut bytes,305419896);
+    let d=w.write_next_u64_be(&mut bytes,123456789);
+    let x=w.write_next_var_u32(&mut bytes,16384);
+    let y=w.write_next_var_u64(&mut bytes,987654321);
+    if !a || !b || !c || !d || !x || !y || w.position()!=23 {return 1;}
+    let mut r=start();
+    let v1=r.read_next_u8(&bytes);
+    let v2=r.read_next_u16_be(&bytes);
+    let v3=r.read_next_u32_le(&bytes);
+    let v4=r.read_next_u64_be(&bytes);
+    let v5=r.read_next_var_u32(&bytes);
+    let v6=r.read_next_var_u64(&bytes);
+    if (v1??0)!=7 || (v2??0)!=4660 || (v3??0)!=305419896 || (v4??0)!=123456789 {return 2;}
+    if v5.error!=0 || v5.value!=16384 || v6.error!=0 || v6.value!=987654321 || r.position()!=23 {return 3;}
+    let seek=r.seek(31,32);
+    let fail=r.read_next_u32_be(&bytes);
+    if !seek || fail!=None || r.position()!=31 {return 4;}
+    let seek=w.seek(31,32);
+    let before=bytes[31];
+    let refused=w.write_next_u32_le(&mut bytes,1);
+    if !seek || refused || w.position()!=31 || bytes[31]!=before {return 5;}
+    let malformed:[u8;2]=[128,0];
+    let mut cursor=start();
+    let bad=cursor.read_next_var_u32(&malformed);
+    if bad.error!=3 || cursor.position()!=0 {return 6;}
+    0
+}

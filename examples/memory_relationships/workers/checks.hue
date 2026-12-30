@@ -1,4 +1,4 @@
-#assert_fail["HUE-F021": {
+#[assert_fail("HUE-F021", {
     use std::parallel::{for_each_pair_u64_mut, pool_close, pool_open};
     fn write(item: &mut u64, n: u64) { *item = n; }
 
@@ -12,9 +12,9 @@
         for_each_pair_u64_mut@(pool, section[0..2], write, data[2..5], write, 9);
         pool_close(pool);
     }
-}]
+})]
 
-#assert_fail["HUE-F018": {
+#[assert_fail("HUE-F018", {
     use std::parallel::{for_each_u64_mut, pool_close, pool_open};
     static mut total: u64 = 0;
     fn record(item: &mut u64, n: u64) { total = n; *item = n; }
@@ -27,17 +27,17 @@
         for_each_u64_mut@(pool, &mut data, record, 9);
         pool_close(pool);
     }
-}]
+})]
 
-#assert_fail["HUE-F022": {
+#[assert_fail("HUE-F022", {
     // Not a scoped submission. A returning Start would let the worker keep
     // using caller storage. Pass copied scalar data, or use a joined batch.
     trusted ffi @fn launch(job: fn(u64) -> u64, input: &u64) -> ^mut ()
         effects: [Start(job), Read(input), Alloc, Acquire(close)];
     trusted ffi fn close(handle: ^mut ()) effects: [Release(handle)];
-}]
+})]
 
-#assert_fail["HUE-M003": {
+#[assert_fail("HUE-M003", {
     use std::parallel::{for_each_u64_mut, pool_close, pool_open};
     fn write(item: &mut u64, n: u64) { *item = n; }
     @fn main() {
@@ -54,4 +54,4 @@
         for_each_u64_mut@(pool, view, write, 9);
         pool_close(pool);
     }
-}]
+})]

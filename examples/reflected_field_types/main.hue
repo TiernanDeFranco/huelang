@@ -1,0 +1,17 @@
+use std::string::String;
+struct State{hits:u64,enabled:bool,text:@String}
+struct Marker<T>{unused:u8}
+trait WireKind {fn tag(self)->u8;}
+impl WireKind for Marker<u64>{fn tag(self)->u8{10}}
+impl WireKind for Marker<bool>{fn tag(self)->u8{1}}
+impl WireKind for Marker<@String>{fn tag(self)->u8{4}}
+fn count()->usize{
+    let mut sum:usize=0;
+    #for field in fields_of[State] {
+        let mark:Marker<field::Type>=Marker{unused:0};
+        #[assert(size_of::<Marker<field::Type>>()==1)];
+        sum+=usize(mark.tag());
+    }
+    sum
+}
+fn main()->i32{if count()!=15{return 1;}0}

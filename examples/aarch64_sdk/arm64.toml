@@ -1,0 +1,21 @@
+# Generic AArch64 ELF/AAPCS64 cross-compile fixture, not a console SDK.
+format = 1
+name = "arm64-stub"
+arch = "aarch64"
+abi = "aapcs64"
+data_layout = "lp64-le"
+os = "none"
+environment = "hosted"
+backend = "c"
+capabilities = ["heap"]
+entry = "vendor"
+entry_symbol = "game_main"
+[toolchain]
+cc = ["${HUE_ARM64_CLANG}", "--target=aarch64-none-elf"]
+linker = ["${HUE_ARM64_CLANG}", "--target=aarch64-none-elf"]
+header_clang = "${HUE_ARM64_CLANG}"
+header_target = "aarch64-none-elf"
+includes = ["include"]
+sources = ["sdk.c"]
+cflags = ["-ffreestanding", "-fno-builtin"]
+ldflags = ["-nostdlib", "-fuse-ld=lld", "-static", "-Wl,-e,_start"]

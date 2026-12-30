@@ -17,7 +17,7 @@ fn transfer(owner: @String) -> @String {
     if !owner.try_append@("\0é") { return 3; }
     let old = owner.as_string();
     {
-        #allocator[Refuse]
+        #[allocator(Refuse)]
         // One byte fits without allocating, and the next growth is refused.
         if !owner.try_append@("a") { return 4; }
         if owner.try_append@("b") { return 5; }

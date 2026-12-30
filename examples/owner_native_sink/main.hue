@@ -1,0 +1,17 @@
+use std::string::String;
+use std::crypto::{HashContext,sha256_begin,hash_update,hash_finish,hash_close};
+struct State{text:@String}
+@fn hash_state(ctx:HashContext,state:&State)->bool
+    effects:[BorrowHandle(ctx,hash_close),Read(state)]
+{
+    let text=(*state).text.as_string();
+    hash_update@(ctx,text.bytes())
+}
+@fn main()->i32{
+    let owned=String::from@("hello");if owned==None{return 1;}let s=State{text:owned.inner()};
+    let h=sha256_begin@();if h.is_null(){return 2;}
+    let ok=hash_state@(h,&s);
+    let z:u8=0;let mut digest:[u8;32]=[z;32];
+    let done=hash_finish@(h,&mut digest);hash_close(h);
+    if !ok||!done||digest[0]!=44{return 3;}0
+}

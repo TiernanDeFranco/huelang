@@ -1,6 +1,6 @@
 use std::alloc::Refuse;
 
-#allocator[primary]
+#[allocator(primary)]
 
 fn primary(bytes: u64, alignment: u64, occupied: u64) -> u64 {
     if bytes > 64 || alignment > 8 { return 64; }
@@ -15,7 +15,7 @@ fn secondary(bytes: u64, alignment: u64, occupied: u64) -> u64 {
 }
 
 fn release_from_refuse(owner: @u64) {
-    #allocator[Refuse]
+    #[allocator(Refuse)]
     ~owner;
 }
 
@@ -28,7 +28,7 @@ fn release_from_refuse(owner: @u64) {
     let available_before = values[0..4];
 
     let otherwise = {
-        #allocator[secondary]
+        #[allocator(secondary)]
         try_alloc@(u64(99))
     };
     if otherwise == None { return 5; }
@@ -40,15 +40,15 @@ fn release_from_refuse(owner: @u64) {
     if blocking == None { return 6; }
     let blocker = blocking.inner();
     if values.try_push@(50) { return 7; }
-    #assert[values.len() == 4];
-    #assert[available_before[3] == 40];
+    #[assert(values.len() == 4)];
+    #[assert(available_before[3] == 40)];
     if available_before[0] != 10 || available_before[3] != 40 { return 8; }
     release_from_refuse(blocker);
 
     // Select secondary lexically, but grow the backing in its primary issuer.
     // Secondary cannot fulfill this request even if it had spare capacity.
     {
-        #allocator[secondary]
+        #[allocator(secondary)]
         if !values.try_push@(values[0]) { return 9; }
     }
     if values.len() != 5 || values[0] != 10 || values[4] != 10 || *other != 99 { return 10; }
@@ -57,11 +57,11 @@ fn release_from_refuse(owner: @u64) {
     if !values.try_push@(80) { return 13; }
     let final_view = values[0..8];
     if values.try_push@(90) { return 14; }
-    #assert[values.len() == 8];
-    #assert[final_view[7] == 80];
+    #[assert(values.len() == 8)];
+    #[assert(final_view[7] == 80)];
     if final_view[0] != 10 || final_view[7] != 80 { return 15; }
     {
-        #allocator[secondary]
+        #[allocator(secondary)]
         ~values;
     }
 
@@ -70,7 +70,7 @@ fn release_from_refuse(owner: @u64) {
     let second = try_alloc@(u64(2));
     if first == None || second == None { return 11; }
     let unavailable = {
-        #allocator[secondary]
+        #[allocator(secondary)]
         try_alloc@(u64(2))
     };
     if unavailable != None || *other != 99 { return 12; }

@@ -2,23 +2,23 @@ use std::ffi::CStr;
 use std::fs::File;
 use std::fs::ok;
 
-#target[Windows: {
+#[target(Windows)] {
     use windows_marker::lib::marker as windows_byte;
     fn expected() -> u8 { 87 }
-}]
+}
 
-#target[Linux: {
+#[target(Linux)] {
     use linux_marker::lib::marker as linux_byte;
     fn expected() -> u8 { 76 }
-}]
+}
 
 struct Host { expected: u8 }
 
 impl Host {
-    #target[Windows]
+    #[target(Windows)]
     fn open(&self) -> u8 { windows_byte() }
 
-    #target[Linux]
+    #[target(Linux)]
     fn open(&self) -> u8 { linux_byte() }
 
     fn matches(&self, byte: u8) -> bool { self.expected == byte }

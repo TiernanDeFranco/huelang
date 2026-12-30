@@ -1,0 +1,10 @@
+use C "driver.c";
+use std::clone::copy_within;
+#[abi(C)]
+struct State{data:[u32;4096]}
+trusted ffi export fn move_range(p:^mut State,source:usize,destination:usize,count:usize)->i32 req:[Writable(p,1),Initialized(p,1)]{
+    let s=p.as_mut();
+    if copy_within((*s).data[0..4096],source,destination,count){1}else{0}
+}
+trusted ffi fn bench()->i32 effects:[];
+fn main()->i32{bench()}

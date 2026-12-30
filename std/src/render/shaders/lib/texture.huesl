@@ -1,0 +1,6 @@
+pub fn atlas_uv(uv: vec2f, origin: vec2f, size: vec2f, atlas_size: vec2f) -> vec2f {
+    return (origin + 0.5 + clamp(uv, vec2f(0.0), vec2f(1.0)) * (size - 1.0)) / atlas_size;
+}
+pub fn sample_level(tex: texture_2d<f32>, filtering: sampler, uv: vec2f, lod: f32) -> vec4f {
+    return textureSampleLevel(tex, filtering, uv, lod);
+}

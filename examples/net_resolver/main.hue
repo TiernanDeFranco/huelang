@@ -1,0 +1,26 @@
+use std::ffi::CStr;
+use std::net::{ResolvedEndpoint,empty_resolved_endpoint,resolve_host,ok,invalid_input,resolve_capacity_exceeded};
+@fn main()->i32{
+    let mut out:[ResolvedEndpoint;2]=[empty_resolved_endpoint(),empty_resolved_endpoint()];
+    let mut status:i32=0;
+    let n=resolve_host@(CStr::literal("127.0.0.1"),80,4,&mut out,&mut status);
+    if n!=1 || status!=ok(){return 1;}
+    let v4=out[0].as_ipv4();
+    if v4==None{return 2;}let v4=v4.inner();
+    if v4.address!=2130706433 || v4.port!=80{return 3;}
+    let n=resolve_host@(CStr::literal("::1"),443,6,&mut out,&mut status);
+    if n!=1 || status!=ok(){return 4;}
+    let v6=out[0].as_ipv6();if v6==None{return 5;}let v6=v6.inner();
+    if v6.address[15]!=1 || v6.port!=443 || v6.scope!=0{return 6;}
+    let n=resolve_host@(CStr::literal("127.0.0.1"),80,4,out[0..0],&mut status);
+    if n!=0 || status!=resolve_capacity_exceeded(){return 7;}
+    let n=resolve_host@(CStr::literal("localhost"),21,4,&mut out,&mut status);
+    if n==0 || (status!=ok() && status!=resolve_capacity_exceeded()){return 8;}
+    let v4=out[0].as_ipv4();if v4==None{return 9;}let v4=v4.inner();
+    if v4.address!=2130706433 || v4.port!=21{return 10;}
+    let n=resolve_host@(CStr::literal(""),80,0,&mut out,&mut status);
+    if n!=0 || status!=invalid_input(){return 11;}
+    let n=resolve_host@(CStr::literal("127.0.0.1"),80,9,&mut out,&mut status);
+    if n!=0 || status!=invalid_input(){return 12;}
+    0
+}

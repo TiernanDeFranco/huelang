@@ -1,0 +1,176 @@
+//! Small-string optimization: up to 23 UTF-8 bytes inline; an explicit fallible heap fallback for longer strings.
+use std::string::String;
+pub enum CompactString { pkg Inline { bytes:[u8;23], used:u8 }, pkg Heap(@String) }
+pub fn compact_empty()->CompactString {
+    CompactString::Inline { bytes:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0], used:0 }
+}
+pub @fn compact_string(text:string)->Option<CompactString> {
+    let src=text.bytes();
+    let n=src.len();
+    if n<=23 {
+        let mut data:[u8;23]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+        let mut i:usize=0;
+        while i<n inv:[i<=n, n<=23] {
+            data[i]=src[i];
+            i+=1;
+        }
+        let inline:CompactString=CompactString::Inline {bytes:data,used:u8(n)};
+        return inline;
+    }
+    let s=String::from@(text);
+    if s==None {return None;}
+    let heap:CompactString=CompactString::Heap(s.inner());
+    heap
+}
+pub @fn compact_string_from_bytes(bytes:&[u8])->Option<CompactString> {
+    let valid=bytes.to_string();
+    if valid==None {return None;}
+    compact_string@(valid.inner())
+}
+impl CompactString {
+    pub fn len(&self)->usize {
+        if *self is CompactString::Heap {
+            let heap:&CompactString::Heap=self;
+            return heap.0.len();
+        }
+        let inline:&CompactString::Inline=self;
+        usize(inline.used)
+    }
+    pub fn is_inline(&self)->bool { *self is CompactString::Inline }
+    /// Borrow validated text. The private inline representation is checked
+    /// before making a view; no heap allocation is needed on either arm.
+    pub fn as_string(&self)->string {
+        if *self is CompactString::Heap {
+            let heap:&CompactString::Heap=self;
+            return heap.0.as_string();
+        }
+        let inline:&CompactString::Inline=self;
+        let used=usize(inline.used);
+        if used>23 {return "";}
+        inline.bytes[0..used].to_string() ?? ""
+    }
+    /// Compare UTF-8 byte content, without cloning or allocating either string.
+    pub fn equals(&self,other:&CompactString)->bool {
+        self.as_string()==other.as_string()
+    }
+    pub fn equals_text(&self,other:string)->bool {
+        self.as_string()==other
+    }
+    /// Decode one scalar directly from the occupied prefix. A scalar step
+    /// never revalidates the rest of the compact string or allocates.
+    pub fn next_scalar(&self, offset:usize)->std::string::utf8::ScalarStep {
+        if *self is CompactString::Heap {
+            let heap:&CompactString::Heap=self;
+            return std::string::utf8::next(heap.0.as_string(),offset);
+        }
+        let inline:&CompactString::Inline=self;
+        let used=usize(inline.used);
+        if used>23 {
+            return std::string::utf8::ScalarStep{kind:std::string::utf8::DecodeKind::Invalid,scalar:0,next:0};
+        }
+        std::string::utf8::decode(inline.bytes[0..used],offset)
+    }
+    /// Advance the byte cursor once. End and out-of-range offsets report
+    /// no byte and clamp the next offset to the occupied byte count.
+    pub fn next_byte(&self,offset:usize)->ByteStep {
+        if *self is CompactString::Heap {
+            let heap:&CompactString::Heap=self;
+            return next_occupied_byte(heap.0.as_string().bytes(),offset);
+        }
+        let inline:&CompactString::Inline=self;
+        let used=usize(inline.used);
+        if used>23 {return ByteStep{byte:None,next:0};}
+        next_occupied_byte(inline.bytes[0..used],offset)
+    }
+    pub fn byte_at(&self,index:usize)->Option<u8> {
+        if *self is CompactString::Heap {
+            let heap:&CompactString::Heap=self;
+            let text=heap.0.as_string();
+            let bytes=text.bytes();
+            if index>=bytes.len(){return None;}
+            return bytes[index];
+        }
+        let inline:&CompactString::Inline=self;
+        if index>=usize(inline.used) || index>=23 {return None;}
+        inline.bytes[index]
+    }
+}
+
+/// One allocation-free byte iteration step; None is end of input.
+pub struct ByteStep {pub byte:Option<u8>,pub next:usize}
+
+fn next_occupied_byte(bytes:&[u8],offset:usize)->ByteStep
+    ens:[result.next<=bytes.len(),
+         offset<bytes.len() implies result.next>offset]
+{
+    let n=bytes.len();
+    if offset>=n {return ByteStep{byte:None,next:n};}
+    ByteStep{byte:bytes[offset],next:offset+1}
+}
+
+/// An append transaction always returns the owner; on failure it is unchanged.
+pub struct CompactAppend {
+    pub value: CompactString,
+    pub appended: bool,
+}
+
+/// Move a compact string into an append transaction. The suffix must not
+/// borrow storage owned by `value`. Short results stay inline, and existing
+/// heap values reuse their capacity when possible.
+pub @fn compact_append(value:CompactString, suffix:string)->CompactAppend {
+    if value is CompactString::Heap {
+        let mut heap:CompactString::Heap=value;
+        if heap.0.try_append@(suffix) {
+            let result:CompactString=heap;
+            return CompactAppend{value:result,appended:true};
+        }
+        let result:CompactString=heap;
+        return CompactAppend{value:result,appended:false};
+    }
+    let mut inline:CompactString::Inline=value;
+    let used=usize(inline.used);
+    if used>23 {
+        let result:CompactString=inline;
+        return CompactAppend{value:result,appended:false};
+    }
+    let bytes=suffix.bytes();
+    let n=bytes.len();
+    if n<=23-used {
+        let end=used+n;
+        let mut pos=used;
+        let mut i:usize=0;
+        while pos<end && i<n inv:[pos<=end,end<=23,i<=n] {
+            inline.bytes[pos]=bytes[i];
+            pos+=1;
+            i+=1;
+        }
+        inline.used=u8(used+n);
+        let result:CompactString=inline;
+        return CompactAppend{value:result,appended:true};
+    }
+    if n>9223372036854775807-used {
+        let result:CompactString=inline;
+        return CompactAppend{value:result,appended:false};
+    }
+    let prefix=inline.bytes[0..used].to_string();
+    if prefix==None {
+        let result:CompactString=inline;
+        return CompactAppend{value:result,appended:false};
+    }
+    let reserved=String::with_capacity@(used+n);
+    if reserved==None {
+        let result:CompactString=inline;
+        return CompactAppend{value:result,appended:false};
+    }
+    let mut grown=reserved.inner();
+    if !grown.try_append@(prefix.inner()) {
+        let result:CompactString=inline;
+        return CompactAppend{value:result,appended:false};
+    }
+    if !grown.try_append@(suffix) {
+        let result:CompactString=inline;
+        return CompactAppend{value:result,appended:false};
+    }
+    let result:CompactString=CompactString::Heap(grown);
+    CompactAppend{value:result,appended:true}
+}

@@ -66,7 +66,7 @@ fn heap_case(actions: &[Action]) -> (String, Result<(), Fault>) {
             Action::Read => {
                 writeln!(body, "let observed_{step} = *p;").unwrap();
                 if original_live {
-                    writeln!(body, "[#assert: {{ observed_{step} == {} }}]", cells[0]).unwrap();
+                    writeln!(body, "#[assert(observed_{step} == {})]", cells[0]).unwrap();
                     Ok(())
                 } else {
                     Err(Fault::StalePointer)
@@ -117,7 +117,7 @@ fn heap_case(actions: &[Action]) -> (String, Result<(), Fault>) {
         }
     }
     if let Some(binding) = owner {
-        writeln!(body, "[#assert: {{ {binding}.len() == {} }}]", cells.len()).unwrap();
+        writeln!(body, "#[assert({binding}.len() == {})]", cells.len()).unwrap();
     }
     (body, result)
 }
@@ -217,7 +217,7 @@ fn concrete_inputs_cover_bounds_initialization_and_checked_arithmetic() {
                 let id = expected.len();
                 let proof = output.map_or_else(
                     || "value".into(),
-                    |value| format!("[#assert: {{ value == {value} }}] value"),
+                    |value| format!("#[assert(value == {value})] value"),
                 );
                 writeln!(
                     program,
@@ -257,7 +257,7 @@ fn symbolic_paths_agree_with_bounded_concrete_cases() {
         fn search(n: usize) -> i32 {
             let items = [4, 9, 16];
             let mut i: usize = 0;
-            [#invariant: { i <= items.len() }]
+            #[invariant(i <= items.len())]
             while i < n && i < items.len() {
                 let value = items[i];
                 i += 1;
@@ -296,7 +296,7 @@ fn symbolic_paths_agree_with_bounded_concrete_cases() {
             .copied()
             .find(|v| *v == 9)
             .unwrap_or(0);
-        writeln!(program, "[#ensures: {{ result == {expected} }}]").unwrap();
+        writeln!(program, "#[ensures(result == {expected})]").unwrap();
         program.push_str(
             &search
                 .replace("search(n: usize)", &format!("search_{case}()"))
@@ -461,7 +461,7 @@ fn small_record_projection_traces_match_concrete_cells() {
                             let b = &mut p.{right};
                             *a = {write};
                             *b += 1;
-                            [#assert: {{ initial.{read} == {} && p.{read} == {} }}]
+                            #[assert(initial.{read} == {} && p.{read} == {})]
                             let values = [5, 7, 11];
                             values[p.{read}]
                         }}

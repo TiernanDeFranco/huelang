@@ -1,0 +1,17 @@
+use std::string::String;
+struct Detail{note:@String,serial:u64}
+struct State{detail:Detail,sibling:@String}
+fn replace(owner:@State,replacement:Detail)->@State {
+    let mut owner=owner;
+    replace_owned((*owner).detail,replacement);
+    owner
+}
+@fn main()->i32 {
+    let old=String::from@("old");if old==None{return 1;}let sibling=String::from@("sibling");if sibling==None{return 2;}
+    let state=try_alloc@(State{detail:Detail{note:old.inner(),serial:7},sibling:sibling.inner()});if state==None{return 3;}
+    let fresh=String::from@("fresh");if fresh==None{return 4;}
+    let new=replace(state.inner(),Detail{note:fresh.inner(),serial:42});
+    if (*new).detail.note.as_string()!="fresh"||(*new).detail.serial!=42||(*new).sibling.as_string()!="sibling"{return 5;}
+    ~new;
+    0
+}

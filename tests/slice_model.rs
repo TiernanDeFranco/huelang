@@ -37,18 +37,18 @@ fn small_slice_aliases_and_ranges_match_concrete_storage() {
             let negate = if overlaps { "!" } else { "" };
             writeln!(
                 source,
-                "#assert {negate}Disjoint(left, left.len(), right, right.len());"
+                "#[assert({negate}Disjoint(left, left.len(), right, right.len()))];"
             )
             .unwrap();
             for (index, result) in cells.iter().enumerate() {
-                writeln!(source, "#assert data[{index}] == {result};").unwrap();
+                writeln!(source, "#[assert(data[{index}] == {result})];").unwrap();
             }
             for (view, range) in [
                 ("left", left_start..left_end),
                 ("right", right_start..right_end),
             ] {
                 for (index, result) in cells[range].iter().enumerate() {
-                    writeln!(source, "#assert {view}[{index}] == {result};").unwrap();
+                    writeln!(source, "#[assert({view}[{index}] == {result})];").unwrap();
                 }
             }
             writeln!(source, "}}").unwrap();
@@ -68,7 +68,7 @@ fn small_slice_aliases_and_ranges_match_concrete_storage() {
             let access_start = source.len();
             writeln!(source, "data[{start}..{end}];").unwrap();
             if let Some(slice) = INITIAL.get(start..end) {
-                writeln!(source, "#assert view.len() == {};", slice.len()).unwrap();
+                writeln!(source, "#[assert(view.len() == {})];", slice.len()).unwrap();
             } else {
                 invalid.push(access_start);
             }

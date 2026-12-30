@@ -10,7 +10,7 @@ macro fn Broken(item: StructSyntax, name: IdentSyntax) -> DeclSyntax {
     }
 }
 
-#Broken[broken]
+#[Broken(broken)]
 struct Packet {
     first: i32,
     second: i32,

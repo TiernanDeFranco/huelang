@@ -207,7 +207,7 @@ impl Checker<'_> {
         for limit in &self.write_limits {
             if let Some(other) = target
                 && other != limit.parameter
-                && state.disjoint_entry_views.iter().flatten().any(|&(a, b)| {
+                && state.disjoint_entry_views.iter().any(|&(a, b)| {
                     (a == limit.parameter && b == other) || (b == limit.parameter && a == other)
                 })
             {

@@ -1,7 +1,7 @@
 use hue::{Check, Session, Settings, native};
 use std::path::{Path, PathBuf};
 
-const BUFFER: &str = "#invariant[Initialized(data, len)] struct B { data: [i32; 4], len: usize }";
+const BUFFER: &str = "#[invariant(Initialized(data, len))] struct B { data: [i32; 4], len: usize }";
 const MAIN: &str = include_str!("../examples/inline_buffer/main.hue");
 
 fn entry() -> PathBuf {
@@ -45,12 +45,12 @@ fn a_checked_successor_uses_strict_order_of_the_evaluated_values_only() {
     }
     for (guard, expr) in [("a<b", "a+2"), ("a<=b", "a+1")] {
         reject(
-            &format!("fn f(a:usize, b:usize) req:[{guard}, a<=100] {{#assert[{expr}<=b];}}"),
+            &format!("fn f(a:usize, b:usize) req:[{guard}, a<=100] {{#[assert({expr}<=b)];}}"),
             "HUE-M009",
         );
     }
     reject(
-        "fn f(a:usize,b:usize) req:[a<b] {let mut lim=b;let v=a+1;lim=a;#assert[v<=lim];}",
+        "fn f(a:usize,b:usize) req:[a<b] {let mut lim=b;let v=a+1;lim=a;#[assert(v<=lim)];}",
         "HUE-M009",
     );
     reject("fn f(a:usize,b:usize) req:[a<=b] {let v=a+1;}", "HUE-M007");
@@ -74,7 +74,7 @@ fn only_a_direct_inline_array_and_unsigned_length_define_a_prefix() {
         BUFFER.replace("usize", "i32"),
         BUFFER.replace("[i32; 4]", "i32"),
         BUFFER.replace("len: usize", "len: usize, tag: bool"),
-        format!("#abi[C] {BUFFER}"),
+        format!("#[abi(C)] {BUFFER}"),
         format!("{BUFFER} struct Outer {{ b:B }} struct Deeper {{ outer: Outer }}"),
         format!("{BUFFER} struct Outer {{ b:[B;2] }}"),
     ] {
@@ -84,9 +84,9 @@ fn only_a_direct_inline_array_and_unsigned_length_define_a_prefix() {
         "{BUFFER} struct Outer {{ b:B }} fn init() {{ let mut outer:Outer; outer.b.len=0; }}"
     ));
     accept(
-        "#invariant[Initialized(items, used)] struct Stack<T> { used:usize, items:[T;9] }
+        "#[invariant(Initialized(items, used))] struct Stack<T> { used:usize, items:[T;9] }
         fn read(s:&Stack<u8>, i:usize) -> u8 req:[i<(*s).used] {
-            #assert[(*s).items.len()==9]; #assert[(*s).used<=9]; (*s).items[i]
+            #[assert((*s).items.len()==9)]; #[assert((*s).used<=9)]; (*s).items[i]
         }",
     );
 }
@@ -120,7 +120,7 @@ fn construction_requires_an_empty_prefix_and_uninterrupted_metadata() {
         "HUE-T049",
     );
     accept(&format!(
-        "{model} fn f(n:usize) req:[n<=4] {{let mut b:Buffer<i32>; b.capacity=n; b.len=0; #assert[b.len<=b.capacity];}}"
+        "{model} fn f(n:usize) req:[n<=4] {{let mut b:Buffer<i32>; b.capacity=n; b.len=0; #[assert(b.len<=b.capacity)];}}"
     ));
 }
 
@@ -247,7 +247,7 @@ fn whole_values_opaque_aliases_and_generic_erasure_do_not_certify_the_tail() {
         &format!(
             r#"{BUFFER} fn read(i:usize) {{
         let mut b:B; b.len=0;
-        #unchecked[bounds, reason="External lane"] let lane=b.data[i];
+        #[unchecked(bounds, reason="External lane")] let lane=b.data[i];
     }}"#
         ),
         "HUE-T012",
@@ -260,10 +260,10 @@ fn whole_values_opaque_aliases_and_generic_erasure_do_not_certify_the_tail() {
         ("let raw=^b.data;", "HUE-M090"),
         ("let r=&mut b.len; *r=4;", "HUE-M090"),
         ("let p=^mut b.len;", "HUE-M090"),
-        ("#assert[Initialized(&b,1)];", "HUE-M009"),
-        ("#assert[Readable(&b,1)];", "HUE-M009"),
+        ("#[assert(Initialized(&b,1))];", "HUE-M009"),
+        ("#[assert(Readable(&b,1))];", "HUE-M009"),
         (
-            "b.data[0]=1; b.len+=1; let p=&b.data[0]; #assert[Initialized(p,2)];",
+            "b.data[0]=1; b.len+=1; let p=&b.data[0]; #[assert(Initialized(p,2))];",
             "HUE-M009",
         ),
         ("let copy=identity(b);", "HUE-T015"),
@@ -290,9 +290,9 @@ fn whole_values_opaque_aliases_and_generic_erasure_do_not_certify_the_tail() {
 
 #[test]
 fn dense_removal_requires_a_live_element_even_with_spare_capacity() {
-    let model = "#target[freestanding]
+    let model = "#[target(freestanding)]
         use std::collections::buffer::swap_remove;
-        #invariant[Initialized(data, n)] struct Rows { data:[u8;4], n:usize }";
+        #[invariant(Initialized(data, n))] struct Rows { data:[u8;4], n:usize }";
     for (range, index, code) in [("r.n", "1", "HUE-M009"), ("4", "0", "HUE-M001")] {
         reject(
             &format!(
@@ -347,9 +347,9 @@ fn separate_buffer_impl_has_no_guard_or_tail_clear() {
             .code
             .ir
             .unwrap();
-        let before_first_call = ir.split("call fn").next().unwrap();
-        // The constructor can elide metadata stores. Any extra writes
-        // before the first push would require reviewing the array tail.
+        let before_first_call = ir.split_once("iconst.i32 17").expect("first push input in fixture").0;
+        // The first push may be inlined in release. Count constructor stores
+        // before its argument is evaluated, not before an unrelated later call.
         assert!(
             before_first_call
                 .lines()

@@ -14,10 +14,10 @@ fn observe(p: &mut Store<usize>, key: Key, value: usize, keep: Key) -> Option<us
     let watch = found.inner();
     let previous = (*p).components.data[watch];
     p.insert(key, value);
-    #assert[watch < (*p).entities.len];
-    #assert[(*p).sparse.data[keep.slot] == watch];
-    #assert[(*p).entities.data[watch] == keep];
-    #assert[(*p).components.data[watch] == previous];
+    #[assert(watch < (*p).entities.len)];
+    #[assert((*p).sparse.data[keep.slot] == watch)];
+    #[assert((*p).entities.data[watch] == keep)];
+    #[assert((*p).components.data[watch] == previous)];
     (*p).components.data[watch]
 }
 

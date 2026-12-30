@@ -89,7 +89,7 @@ impl Checker<'_> {
                 self.mutate_map(state, receiver, &place, root, span)?;
                 self.report.reached_deallocation = true;
                 self.resource_permission(state, span, ResourcePermission::Deallocate, None)?;
-                let result = Type::Option(item.clone());
+                let result = Type::Option(if **item==Type::Unit {Box::new(Type::Bool)}else{item.clone()});
                 Ok(boundary_value(state, &result, span).expect("supported map value type"))
             }
         }

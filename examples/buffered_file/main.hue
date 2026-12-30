@@ -1,0 +1,52 @@
+use std::io::buffer::empty;
+use std::io::buffered_file::{refill,flush};
+use std::fs;
+use std::fs::File;
+use std::ffi::CStr;
+@fn main()->i32{
+    let mut status:i32=0;
+    let input=File::open@(CStr::literal("input.bin"),fs::buffered(),&mut status);
+    if input.is_null(){return 1;}
+    let output=File::create@(CStr::literal("output.bin"),fs::buffered(),&mut status);
+    if output.is_null(){File::close(input);return 2;}
+    let mut data:[u8;6]=[99,99,99,99,99,99];
+    let mut cursor=empty(6);
+    let first=#refill[input,cursor,data];
+    if !first.buffer_ok||first.status!=fs::ok()||first.bytes!=6||cursor.len()!=6{
+        File::close(input);File::close(output);return 3;
+    }
+    let full=#refill[input,cursor,data];
+    if !full.buffer_ok||full.bytes!=0||full.status!=fs::ok()||cursor.len()!=6{
+        File::close(input);File::close(output);return 4;
+    }
+    if !cursor.consume(3){File::close(input);File::close(output);return 5;}
+    if !cursor.compact(&mut data){File::close(input);File::close(output);return 6;}
+    let next=#refill[input,cursor,data];
+    if !next.buffer_ok||next.bytes!=3||next.status!=fs::ok()||cursor.len()!=6{
+        File::close(input);File::close(output);return 7;
+    }
+    let write=#flush[output,cursor,data];
+    if !write.buffer_ok||write.status!=fs::ok()||write.bytes!=6||!cursor.is_empty(){
+        File::close(input);File::close(output);return 8;
+    }
+    let tail=#refill[input,cursor,data];
+    if !tail.buffer_ok||tail.bytes!=2||cursor.len()!=2{
+        File::close(input);File::close(output);return 9;
+    }
+    let refused=#flush[input,cursor,data];
+    if !refused.buffer_ok||refused.status==fs::ok()||refused.bytes!=0||cursor.len()!=2{
+        File::close(input);File::close(output);return 10;
+    }
+    let write=#flush[output,cursor,data];
+    if !write.buffer_ok||write.status!=fs::ok()||write.bytes!=2||!cursor.is_empty(){
+        File::close(input);File::close(output);return 11;
+    }
+    let end=#refill[input,cursor,data];
+    if !end.buffer_ok||end.bytes!=0||end.status!=fs::end_of_file()||!cursor.is_empty(){
+        File::close(input);File::close(output);return 12;
+    }
+    let status=File::flush@(output);
+    File::close(input);File::close(output);
+    if status!=fs::ok(){return 13;}
+    0
+}

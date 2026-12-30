@@ -1,0 +1,85 @@
+use C "direct_bitwise_map.c";
+#[abi(C)]
+struct Frame_u8 { values: [u8; 67] }
+fn and8(values: &mut [u8], mask: u8) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i].bit_and(mask);
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_and8(p: ^mut Frame_u8, n: usize, mask: u8) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), n <= 65]
+{
+    let view = p.as_mut();
+    and8((*view).values[1..n + 1], mask)
+}
+#[abi(C)]
+struct Frame_u16 { values: [u16; 67] }
+fn or16(values: &mut [u16], mask: u16) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i].bit_or(mask);
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_or16(p: ^mut Frame_u16, n: usize, mask: u16) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), n <= 65]
+{
+    let view = p.as_mut();
+    or16((*view).values[1..n + 1], mask)
+}
+#[abi(C)]
+struct Frame_u32 { values: [u32; 67] }
+fn xor32(values: &mut [u32], mask: u32) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i].bit_xor(mask);
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_xor32(p: ^mut Frame_u32, n: usize, mask: u32) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), n <= 65]
+{
+    let view = p.as_mut();
+    xor32((*view).values[1..n + 1], mask)
+}
+#[abi(C)]
+struct Frame_u64 { values: [u64; 67] }
+fn xor64(values: &mut [u64], mask: u64) -> i32 {
+    let mut i: usize = 0;
+    while i < values.len() inv: [i <= values.len()] {
+        values[i] = values[i].bit_xor(mask);
+        i += 1;
+    }
+    7
+}
+trusted ffi export fn probe_xor64(p: ^mut Frame_u64, n: usize, mask: u64) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), n <= 65]
+{
+    let view = p.as_mut();
+    xor64((*view).values[1..n + 1], mask)
+}
+trusted ffi fn run_bitwise_tests() -> i32 effects: [];
+fn main() -> i32 { run_bitwise_tests() }
+#[abi(C)]
+struct FloatFrame { x: [f32; 67], speed: [f32; 67] }
+fn add_simd(src: &[f32], out: &mut [f32])
+    req: [out.len() <= src.len(), Disjoint(src, src.len(), out, out.len())]
+{
+    let mut i: usize = 0;
+    while i < out.len() {
+        out[i] = out[i] + src[i];
+        i += 1;
+    }
+}
+trusted ffi export fn probe_float(p: ^mut FloatFrame, n: usize) -> i32
+    req: [Writable(p, 1), Initialized(p, 1), n <= 65]
+{
+    let view = p.as_mut();
+    add_simd((*view).speed[1..66], (*view).x[1..n + 1]);
+    7
+}

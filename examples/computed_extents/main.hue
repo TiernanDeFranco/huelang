@@ -1,0 +1,34 @@
+trait Expand {
+    type Output;
+    fn duplicate(self) -> Output;
+}
+impl<T; N> Expand for [T; N] {
+    type Output = [T; N * 2];
+    fn duplicate(self) -> [T; N * 2] {
+        let first = self[0];
+        let mut out = [first; N * 2];
+        if N <= 4 {
+            for i in 0..N {
+                out[i] = self[i];
+                out[i + N] = self[i];
+            }
+        } else {
+            for i in 0..N {
+                out[i] = self[i];
+            }
+            for i in 0..N {
+                out[i + N] = self[i];
+            }
+        }
+        out
+    }
+}
+fn main() -> i32 {
+    let a: [u8; 4] = Expand::<[u8; 2]>::duplicate([7, 9]);
+    let b: Expand<[i32; 5]>::Output = Expand::<[i32; 5]>::duplicate([1,2,3,4,5]);
+    let c: [i32; 2 + 2] = [1,2,3,4];
+    if a[0] != 7 || a[1] != 9 || a[2] != 7 || a[3] != 9 {return 1;}
+    if b[0] != 1 || b[4] != 5 || b[5] != 1 || b[9] != 5 {return 2;}
+    if c.len()!=4 {return 3;}
+    0
+}

@@ -1,0 +1,10 @@
+fn sign_nonzero(v: vec2f) -> vec2f { return select(vec2f(-1.0), vec2f(1.0), v >= vec2f(0.0)); }
+pub fn encode_octahedral(n: vec3f) -> vec2f {
+    let p = n.xy / max(dot(abs(n), vec3f(1.0)), 1e-20);
+    return select(p, (1.0 - abs(p.yx)) * sign_nonzero(p), n.z < 0.0);
+}
+pub fn decode_octahedral(p: vec2f) -> vec3f {
+    let n = vec3f(p, 1.0 - abs(p.x) - abs(p.y));
+    let v = select(p, (1.0 - abs(p.yx)) * sign_nonzero(p), n.z < 0.0);
+    return normalize(vec3f(v, n.z));
+}

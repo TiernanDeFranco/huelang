@@ -62,6 +62,10 @@ pub enum Type {
         allocation: AllocationEffect,
     },
     Inline(Box<Type>, usize),
+    /// A fixed-width explicit portable vector, distinct from inline arrays.
+    Simd(Box<Type>, usize),
+    /// Nominal comparison mask. Each lane is all zero bits or all one bits.
+    SimdMask(Box<Type>, usize),
     SlotMap(Box<Type>, usize),
     HashMap(Box<Type>),
     SlotKey,
@@ -273,12 +277,34 @@ impl Hasher for RecordHasher {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RecordField {
+    pub forward: bool,
     pub name: String,
     pub ty: Type,
     pub visibility: crate::syntax::Visibility,
 }
 
 impl Type {
+    /// Portable vector widths are bounded; native chunks are 128 bits each.
+    pub(crate) fn simd_bytes(lane: &Type, count: usize) -> Option<usize> {
+        let bits = match lane {
+            Type::CFloat(bits @ (32 | 64)) => *bits,
+            Type::Int(int) if matches!(int.bits, 8 | 16 | 32 | 64) => int.bits,
+            Type::RawPtr { inner, .. }
+                if !matches!(inner.as_ref(), Type::Slice(_) | Type::Str | Type::CStr) =>
+            {
+                64
+            }
+            _ => return None,
+        };
+        if !(1..=64).contains(&count) {
+            return None;
+        }
+        count.checked_mul(usize::from(bits / 8))
+    }
+    pub(crate) fn simd_shape(lane: &Type, count: usize) -> bool {
+        Self::simd_bytes(lane, count).is_some()
+    }
+
     pub const I32: Self = Self::Int(Int {
         signed: true,
         bits: 32,
@@ -381,13 +407,66 @@ impl Type {
         }
     }
 
+    /// Unique allocations can also own a closed, ordinary record containing
+    /// owned strings. This deliberately does not enlarge the Copy/shared,
+    /// trait-object, slot-map or array payload policy.
+    pub(crate) fn unique_heap_payload(&self) -> bool {
+        if self.heap_payload() { return true; }
+        match self {
+            Self::Option(inner) => (matches!(inner.as_ref(), Self::OwnedString) || inner.unique_heap_payload())
+                && crate::layout::value(self).is_some_and(|layout|layout.align<=16),
+            Self::Inline(inner,_) => self.is_copy() && inner.unique_heap_payload()
+                && crate::layout::value(self).is_some_and(|layout|layout.align<=16),
+            Self::HeapArray(item) => item.is_copy() && item.heap_payload()
+                && crate::layout::value(self).is_some_and(|layout|layout.align<=16),
+            Self::Record(record) => record.prefix.is_none()
+                && record.invariants.is_empty()
+                && !record.is_enum_type() && !record.scheduled_task
+                && record.native_layout().is_some_and(|layout| layout.align <= 16)
+                && record.fields.iter().all(|f| matches!(&f.ty, Self::OwnedString)
+                    || f.ty.unique_heap_payload()),
+            _ => false,
+        }
+    }
+
     pub(crate) fn boxed_payload(&self) -> Option<&Type> {
         match self {
-            Self::Owner(payload) if payload.heap_payload() => Some(payload),
+            Self::Owner(payload) if payload.unique_heap_payload() => Some(payload),
             _ => None,
         }
     }
 
+    /// A unique record owner has a thin opaque native transfer representation,
+    /// usable only at explicitly trusted exported definitions.
+    pub fn is_opaque_owner_transfer(&self) -> bool {
+        self.boxed_payload().or_else(|| self.optional_boxed_payload())
+            .is_some_and(|payload| matches!(payload, Self::Record(_)))
+    }
+    /// Private read-only C ABI access to a live closed ordinary Hue record.
+    /// Copy fields and uniquely owned fields are both supported; the
+    /// exported body never exposes its layout.
+    pub fn is_opaque_owner_borrow(&self) -> bool {
+        matches!(self, Self::RawPtr { mutable: false, inner }
+            if matches!(inner.as_ref(), Self::Record(record) if record.c_layout.is_none()
+                && !record.is_enum_type() && record.invariants.is_empty()
+                && !record.scheduled_task && !record.fields.is_empty())
+                && inner.unique_heap_payload())
+    }
+    /// Executable-internal read-only native byte span (data, length).
+    /// The trusted caller owns and keeps the initialized bytes alive.
+    pub fn is_native_byte_span(&self) -> bool {
+        matches!(self, Self::Ptr { mutable: false, inner }
+            if matches!(inner.as_ref(), Self::Slice(element) if matches!(element.as_ref(),Self::Int(Int {bits:8,signed:false}))))
+    }
+    /// A private native loan into a live ordinary Hue record. Its native
+    /// representation is an opaque pointer, not a public C record.
+    pub fn is_private_record_loan(&self) -> bool {
+        matches!(self, Self::RawPtr { mutable: true, inner }
+            if matches!(inner.as_ref(), Self::Record(record) if record.c_layout.is_none()
+                && !record.is_enum_type() && record.invariants.is_empty()
+                && !record.fields.is_empty())
+                && inner.unique_heap_payload())
+    }
     pub(crate) fn growable_element(&self) -> bool {
         matches!(
             self,
@@ -467,6 +546,8 @@ impl fmt::Display for Type {
             Self::COpaque { tag, .. } => f.write_str(tag),
             Self::CFloat(32) => f.write_str("CFloat"),
             Self::CFloat(_) => f.write_str("CDouble"),
+            Self::Simd(lane, count) => write!(f, "Simd<{lane}; {count}>"),
+            Self::SimdMask(lane, count) => write!(f, "Mask<{lane}; {count}>"),
             Self::RawPtr { mutable, inner } => {
                 write!(f, "^{}{inner}", if *mutable { "mut " } else { "" })
             }
@@ -527,6 +608,7 @@ impl fmt::Display for Type {
             }
             Self::Inline(inner, n) => write!(f, "[{inner}; {n}]"),
             Self::SlotMap(inner, n) => write!(f, "SlotMap<{inner}; {n}>"),
+            Self::HashMap(inner) if **inner == Type::Unit => write!(f, "HashSet"),
             Self::HashMap(inner) => write!(f, "HashMap<{inner}>"),
             Self::SlotKey => f.write_str("SlotKey"),
             Self::Shared(inner, mode) => write!(f, "Shared<{inner}, {mode:?}>"),
@@ -599,6 +681,34 @@ impl Expr {
     /// Shape only. The verifier must also establish vacancy on every path
     /// before moving the RHS. Restrict this to whole local slots;
     /// no projected moves, allocation, calls or conditional RHS effects.
+    /// Explicit replace_owned only: exact field of a uniquely owned record,
+    /// using a distinct named ownership value. No arbitrary pointer loans.
+    pub(crate) fn owner_projection_replace(&self,op:AssignOp,value:&Self)->bool {
+        fn owner_root(expr:&Expr)->bool {
+            match &expr.kind {
+                ExprKind::Deref(base) => matches!(base.kind,ExprKind::Local(_))
+                    && matches!(&base.ty,Type::Owner(inner) if matches!(inner.as_ref(),Type::Record(record) if record.enum_payloads.is_none())),
+                ExprKind::Field(base,_) => owner_root(base),
+                _=>false,
+            }
+        }
+        op==AssignOp::Set && self.ty==value.ty && self.ty.needs_drop()
+            && crate::layout::value(&self.ty).is_some()
+            && matches!(&self.kind,ExprKind::Field(base,_) if owner_root(base))
+            && matches!(value.kind,ExprKind::Local(_))
+    }
+
+    /// Explicit take_owned: consume only the outer unique box, preserving its
+    /// entire non-Copy payload in a vacant named local. Ordinary dereference
+    /// assignments cannot produce this owning Store shape.
+    pub(crate) fn owner_unbox(&self,op:AssignOp,value:&Self)->bool {
+        op==AssignOp::Set && self.ty==value.ty && self.ty.needs_drop()
+            && matches!(self.kind,ExprKind::Local(_))
+            && matches!(&value.kind,ExprKind::Deref(base) if matches!(base.kind,ExprKind::Local(_))
+                && matches!(&base.ty,Type::Owner(inner) if inner.as_ref()==&self.ty
+                    && matches!(inner.as_ref(),Type::Record(record) if record.enum_payloads.is_none())))
+    }
+
     pub(crate) fn owner_refill(&self, op: AssignOp, value: &Self) -> bool {
         if op != AssignOp::Set || !matches!(self.kind, ExprKind::Local(_)) || self.ty != value.ty {
             return false;
@@ -638,6 +748,335 @@ pub enum HashMapOp {
     ContainsKey,
     Insert,
     Remove,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SimdOp {
+    FromArray,
+    ToArray,
+    FromSlice,
+    BorrowArray,
+    LaneCount,
+    ExtractRange,
+    InterleavePair,
+    DeinterleavePair,
+    CopyToSlice,
+    LoadChunkProven,
+    StoreChunkProven,
+    LoadChunkOr,
+    StoreChunkIfPresent,
+    LoadOr,
+    LoadOrDefault,
+    LoadSelect,
+    LoadSelectProven,
+    StoreSelect,
+    StoreSelectProven,
+    GatherOr,
+    GatherOrDefault,
+    GatherSelect,
+    GatherSelectProven,
+    GatherProven,
+    Scatter,
+    ScatterSelect,
+    ScatterSelectProven,
+    ScatterProven,
+    PtrIsNull,
+    PtrAddr,
+    PtrCast,
+    PtrWithAddrUnproven,
+    PtrWrappingOffset { bytes: bool, subtract: bool },
+    PtrFromAddrUnproven,
+    PtrsFromSlice,
+    PtrsFromSliceSelect,
+    GatherPointers,
+    GatherPointersSelect,
+    ScatterPointers,
+    ScatterPointersSelect,
+    Splat,
+    WrappingAdd,
+    WrappingSub,
+    WrappingMul,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Compare(crate::syntax::BinOp),
+    MaskAny,
+    MaskAll,
+    MaskSelect,
+    MaskAnd,
+    MaskOr,
+    MaskXor,
+    MaskNot,
+    MaskClamp,
+    MaskClampOr,
+    MaskFromArray,
+    MaskToArray,
+    MaskSplat,
+    MaskFromBitmask,
+    MaskToBitmask,
+    MaskFirstSet,
+    MaskLastSet,
+    LaneExtract,
+    LaneExtractOr,
+    LaneReplace,
+    LaneReplaceChecked,
+    LaneSet,
+    LaneSetChecked,
+    Swizzle,
+    SwizzleOr,
+    Shuffle,
+    ShuffleOr,
+    RotateLanesLeft,
+    RotateLanesRight,
+    ShiftLanesLeft,
+    ShiftLanesRight,
+    BitNot,
+    WrappingNeg,
+    WrappingAbs,
+    IntSignum,
+    IntAbsDiff,
+    SaturatingNeg,
+    SaturatingAbs,
+    SaturatingAdd,
+    SaturatingSub,
+    IntMin,
+    IntMax,
+    WrappingShl,
+    WrappingShr,
+    BitRotateLeft,
+    BitRotateRight,
+    CountOnes,
+    CountZeros,
+    LeadingZeros,
+    TrailingZeros,
+    LeadingOnes,
+    TrailingOnes,
+    ReverseBits,
+    SwapBytes,
+    ReduceSum,
+    ReduceProduct,
+    ReduceMin,
+    ReduceMax,
+    ReduceAnd,
+    ReduceOr,
+    ReduceXor,
+    ProvenAdd,
+    ProvenSub,
+    ProvenMul,
+    ProvenDiv,
+    ProvenRem,
+    DivOr,
+    RemOr,
+    IntClamp,
+    AddOr,
+    SubOr,
+    MulOr,
+    ClampOr,
+    NumericCast,
+    ProvenCast,
+    FloatToIntProven,
+    ToBits,
+    FromBits,
+    ByteReshape { encode: bool, order: SimdByteOrder },
+    MaskCast,
+    MaskToSimd,
+    MaskFromSimd,
+    MaskFromNonzero,
+    FloatAbs,
+    FloatNeg,
+    FloatRecip,
+    FloatSqrt,
+    FloatSignum,
+    FloatToDegrees,
+    FloatToRadians,
+    FloatMulAdd,
+    FloatSin,
+    FloatCos,
+    FloatExp,
+    FloatExp2,
+    FloatLn,
+    FloatLog,
+    FloatLog2,
+    FloatLog10,
+    FloatTrunc,
+    FloatFloor,
+    FloatCeil,
+    FloatRound,
+    FloatRoundTiesEven,
+    FloatFract,
+    FloatCopySign,
+    FloatMin,
+    FloatMax,
+    FloatClamp,
+    FloatClampOr,
+    FloatIsNan,
+    FloatIsFinite,
+    FloatIsInfinite,
+    FloatIsSignPositive,
+    FloatIsSignNegative,
+    FloatIsNormal,
+    FloatIsSubnormal,
+    FloatIsZero,
+    FloatReduceSum,
+    FloatReduceProduct,
+    FloatReduceMin,
+    FloatReduceMax,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SimdByteOrder {
+    Little,
+    Big,
+    Native,
+}
+
+impl SimdOp {
+    // The following operations have hosted math-library semantics. A backend
+    // may replace them with an equivalent hardware implementation.
+    pub(crate) fn hosted_math(self) -> bool {
+        matches!(
+            self,
+            Self::FloatMulAdd
+                | Self::FloatSin
+                | Self::FloatCos
+                | Self::FloatExp
+                | Self::FloatExp2
+                | Self::FloatLn
+                | Self::FloatLog
+                | Self::FloatLog2
+                | Self::FloatLog10
+        )
+    }
+    pub(crate) fn math_symbol(self, width: u8) -> Option<&'static str> {
+        Some(match (self, width) {
+            (Self::FloatMulAdd, 32) => "fmaf",
+            (Self::FloatMulAdd, 64) => "fma",
+            (Self::FloatSin, 32) => "sinf",
+            (Self::FloatSin, 64) => "sin",
+            (Self::FloatCos, 32) => "cosf",
+            (Self::FloatCos, 64) => "cos",
+            (Self::FloatExp, 32) => "expf",
+            (Self::FloatExp, 64) => "exp",
+            (Self::FloatExp2, 32) => "exp2f",
+            (Self::FloatExp2, 64) => "exp2",
+            (Self::FloatLn | Self::FloatLog, 32) => "logf",
+            (Self::FloatLn | Self::FloatLog, 64) => "log",
+            (Self::FloatLog2, 32) => "log2f",
+            (Self::FloatLog2, 64) => "log2",
+            (Self::FloatLog10, 32) => "log10f",
+            (Self::FloatLog10, 64) => "log10",
+            _ => return None,
+        })
+    }
+    pub(crate) fn is_float_class(self) -> bool {
+        matches!(
+            self,
+            Self::FloatIsNan
+                | Self::FloatIsFinite
+                | Self::FloatIsInfinite
+                | Self::FloatIsSignPositive
+                | Self::FloatIsSignNegative
+                | Self::FloatIsNormal
+                | Self::FloatIsSubnormal
+                | Self::FloatIsZero
+        )
+    }
+    pub(crate) fn is_float_reduce(self) -> bool {
+        matches!(
+            self,
+            Self::FloatReduceSum
+                | Self::FloatReduceProduct
+                | Self::FloatReduceMin
+                | Self::FloatReduceMax
+        )
+    }
+    pub(crate) fn is_float_op(self) -> bool {
+        self.is_float_class()
+            || self.is_float_reduce()
+            || self.hosted_math()
+            || matches!(
+                self,
+                Self::FloatAbs
+                    | Self::FloatNeg
+                    | Self::FloatRecip
+                    | Self::FloatSqrt
+                    | Self::FloatSignum
+                    | Self::FloatToDegrees
+                    | Self::FloatToRadians
+                    | Self::FloatTrunc
+                    | Self::FloatFloor
+                    | Self::FloatCeil
+                    | Self::FloatRound
+                    | Self::FloatRoundTiesEven
+                    | Self::FloatFract
+                    | Self::FloatCopySign
+                    | Self::FloatMin
+                    | Self::FloatMax
+                    | Self::FloatClamp
+                    | Self::FloatClampOr
+            )
+    }
+    pub(crate) fn is_bit_count(self) -> bool {
+        matches!(
+            self,
+            Self::CountOnes
+                | Self::CountZeros
+                | Self::LeadingZeros
+                | Self::TrailingZeros
+                | Self::LeadingOnes
+                | Self::TrailingOnes
+        )
+    }
+    pub(crate) fn is_bit_transform(self) -> bool {
+        self.is_bit_count() || matches!(self, Self::ReverseBits | Self::SwapBytes)
+    }
+    pub(crate) fn is_reduce_integer(self) -> bool {
+        matches!(
+            self,
+            Self::ReduceSum
+                | Self::ReduceProduct
+                | Self::ReduceMin
+                | Self::ReduceMax
+                | Self::ReduceAnd
+                | Self::ReduceOr
+                | Self::ReduceXor
+        )
+    }
+    pub(crate) fn is_extended_integer(self) -> bool {
+        matches!(
+            self,
+            Self::BitNot
+                | Self::WrappingNeg
+                | Self::WrappingAbs
+                | Self::IntSignum
+                | Self::IntAbsDiff
+                | Self::SaturatingNeg
+                | Self::SaturatingAbs
+                | Self::SaturatingAdd
+                | Self::SaturatingSub
+                | Self::IntMin
+                | Self::IntMax
+                | Self::WrappingShl
+                | Self::WrappingShr
+                | Self::BitRotateLeft
+                | Self::BitRotateRight
+        )
+    }
+
+    pub(crate) fn is_integer_binary(self) -> bool {
+        matches!(
+            self,
+            Self::WrappingAdd
+                | Self::WrappingSub
+                | Self::WrappingMul
+                | Self::BitAnd
+                | Self::BitOr
+                | Self::BitXor
+                | Self::ProvenAdd
+                | Self::ProvenSub
+                | Self::ProvenMul
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -694,6 +1133,41 @@ pub enum IntBitsOp {
     And,
     Or,
     Xor,
+    WrapAdd,
+    WrapSub,
+    WrapMul,
+}
+
+impl IntBitsOp {
+    /// Explicit unsigned arithmetic modulo the destination bit width.
+    pub fn wrapped(self, left: i128, right: i128, bits: u8) -> Option<i128> {
+        if !(1..=64).contains(&bits) || left < 0 || right < 0 { return None; }
+        let a = left as u128;
+        let b = right as u128;
+        let value = match self {
+            Self::WrapAdd => a.wrapping_add(b),
+            Self::WrapSub => a.wrapping_sub(b),
+            Self::WrapMul => a.wrapping_mul(b),
+            _ => return None,
+        };
+        Some((value & ((1u128 << bits)-1)) as i128)
+    }
+    pub fn is_wrapping(self) -> bool {
+        matches!(self, Self::WrapAdd | Self::WrapSub | Self::WrapMul)
+    }
+}
+
+/// Pure integer candidate for a counted append. No pointers, array reads,
+/// calls, statics, or effects; the caller supplies allowed scalar bindings.
+pub(crate) fn scalar_append_expr(expr:&Expr,allowed:&impl Fn(usize)->bool)->bool {
+    if !matches!(expr.ty,Type::Int(_)){return false;}
+    match &expr.kind {
+        ExprKind::Int(_)=>true,
+        ExprKind::Local(id)=>allowed(*id),
+        ExprKind::IntCast(inner)|ExprKind::Neg(inner)=>scalar_append_expr(inner,allowed),
+        ExprKind::Binary(_,a,b)|ExprKind::IntBits(_,a,b)=>scalar_append_expr(a,allowed)&&scalar_append_expr(b,allowed),
+        _=>false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -723,6 +1197,8 @@ pub enum ExprKind {
     Record(Vec<(usize, Expr)>),
     Field(Box<Expr>, usize),
     HeapArray(Vec<Expr>),
+    CopySlice(Box<Expr>),
+    FillArray(Box<Expr>,Box<Expr>),
     DataArray(Vec<Expr>),
     Alloc(Box<Expr>),
     Borrow {
@@ -763,6 +1239,8 @@ pub enum ExprKind {
         fallible: bool,
     },
     DataPop(Box<Expr>),
+    /// Shorten an initialized Copy-element array to length zero without releasing capacity.
+    DataClear(Box<Expr>),
     Push(Box<Expr>, Box<Expr>),
     /// Failure leaves the array intact. The candidate is consumed on either edge.
     TryPush(Box<Expr>, Box<Expr>),
@@ -770,6 +1248,7 @@ pub enum ExprKind {
     /// logical view invalidation still applies.
     PushWithinCapacity(Box<Expr>, Box<Expr>),
     Slots(SlotOp, Vec<Expr>),
+    Simd(SimdOp, Vec<Expr>),
     HashMap(HashMapOp, Vec<Expr>),
     OwnedString(OwnedStringOp, Vec<Expr>),
     Shared(SharedOp, Box<Expr>),
@@ -811,117 +1290,140 @@ pub enum ExprKind {
     Slice(Box<Expr>),
     StringFromBytes(Box<Expr>),
     Error,
+    /// Preserve capacity and shorten a Copy array to min(len, requested).
+    DataTruncate(Box<Expr>,Box<Expr>),
+    /// Remove an existing indexed Copy element, preserving order.
+    DataRemove(Box<Expr>,Box<Expr>),
 }
 
 /// Runtime operands only. Proof expressions carry additional children that
 /// must stay out of native lowering and optimization.
+macro_rules! runtime_children_impl {
+    ($kind:expr,$visit:ident,$iter:ident) => {{
+        use ExprKind as E;
+        match $kind {
+            E::Some(value)
+            | E::Field(value, _)
+            | E::Alloc(value)
+            | E::Deref(value)
+            | E::Neg(value)
+            | E::IntCast(value)
+            | E::Not(value)
+            | E::Len(value)
+            | E::DataCapacity(value)
+            | E::DataPop(value)
+        | E::DataClear(value)
+            | E::RawIsNull(value)
+            | E::Inner(value)
+            | E::StringFromBytes(value)
+            | E::CopySlice(value)
+            | E::Slice(value)
+            | E::PackTraitRef {
+                reference: value, ..
+            }
+            | E::PackTraitOwner { owner: value, .. }
+            | E::PackTraitInline { value, .. }
+            | E::BorrowTraitInline(value)
+            | E::BorrowTraitOwner(value)
+            | E::TraitOwnerData(value)
+            | E::Borrow { place: value, .. }
+            | E::RawToRef { pointer: value, .. }
+            | E::Shared(_, value) => $visit(value)?,
+            E::FillArray(left,right)
+            | E::Binary(_, left, right)
+            | E::ArithmeticFits(_, left, right)
+            | E::IntBits(_, left, right)
+            | E::DataPush {
+                array: left,
+                item: right,
+                ..
+            }
+            | E::DataTruncate(left,right)
+            | E::DataRemove(left,right)
+            | E::Push(left, right)
+            | E::TryPush(left, right)
+            | E::PushWithinCapacity(left, right)
+            | E::Index(left, right)
+            | E::RawInit {
+                pointer: left,
+                value: right,
+            } => {
+                $visit(left)?;
+                $visit(right)?;
+            }
+            E::Subslice { base, start, end } => {
+                $visit(base)?;
+                $visit(start)?;
+                $visit(end)?;
+            }
+            E::Record(fields) => {
+                for (_, value) in fields {
+                    $visit(value)?;
+                }
+            }
+            E::Array(values)
+            | E::HashMap(_, values)
+            | E::OwnedString(_, values)
+            | E::HeapArray(values)
+            | E::DataArray(values)
+            | E::Call(_, values, ..)
+            | E::Slots(_, values)
+            | E::Simd(_, values)
+            | E::MemoryPredicate(_, values) => {
+                for value in values {
+                    $visit(value)?;
+                }
+            }
+            E::InlineC(block) => {
+                for value in block.arguments.$iter() {
+                    $visit(value)?;
+                }
+            }
+            E::CallIndirect(target, values, _) => {
+                $visit(target)?;
+                for value in values {
+                    $visit(value)?;
+                }
+            }
+            E::CallTrait { receiver, args, .. } => {
+                $visit(receiver)?;
+                for value in args {
+                    $visit(value)?;
+                }
+            }
+            E::Int(_)
+            | E::Bool(_)
+            | E::Char(_)
+            | E::Text(_)
+            | E::None
+            | E::Unit
+            | E::Local(_)
+            | E::Static(_)
+            | E::OldStatic(_)
+            | E::FunctionRef(_)
+            | E::Old { .. }
+            | E::Quantified { .. }
+            | E::Ghost { .. }
+            | E::Comptime(_)
+            | E::ComptimeBlock(_)
+            | E::Error => {}
+        }
+        Ok(())
+    }};
+}
+/// Read-only traversal of exactly the same runtime children as the mutable
+/// visitor. A shared match keeps proof-only expression treatment identical.
+pub(crate) fn runtime_children<T>(
+    expr: &Expr,
+    mut visit: impl FnMut(&Expr) -> Result<(), T>,
+) -> Result<(), T> {
+    runtime_children_impl!(&expr.kind, visit, iter)
+}
 pub(crate) fn runtime_children_mut<T>(
     expr: &mut Expr,
     mut visit: impl FnMut(&mut Expr) -> Result<(), T>,
 ) -> Result<(), T> {
-    use ExprKind as E;
-    match &mut expr.kind {
-        E::Some(value)
-        | E::Field(value, _)
-        | E::Alloc(value)
-        | E::Deref(value)
-        | E::Neg(value)
-        | E::IntCast(value)
-        | E::Not(value)
-        | E::Len(value)
-        | E::DataCapacity(value)
-        | E::DataPop(value)
-        | E::RawIsNull(value)
-        | E::Inner(value)
-        | E::StringFromBytes(value)
-        | E::Slice(value)
-        | E::PackTraitRef {
-            reference: value, ..
-        }
-        | E::PackTraitOwner { owner: value, .. }
-        | E::PackTraitInline { value, .. }
-        | E::BorrowTraitInline(value)
-        | E::BorrowTraitOwner(value)
-        | E::TraitOwnerData(value)
-        | E::Borrow { place: value, .. }
-        | E::RawToRef { pointer: value, .. }
-        | E::Shared(_, value) => visit(value)?,
-        E::Binary(_, left, right)
-        | E::ArithmeticFits(_, left, right)
-        | E::IntBits(_, left, right)
-        | E::DataPush {
-            array: left,
-            item: right,
-            ..
-        }
-        | E::Push(left, right)
-        | E::TryPush(left, right)
-        | E::PushWithinCapacity(left, right)
-        | E::Index(left, right)
-        | E::RawInit {
-            pointer: left,
-            value: right,
-        } => {
-            visit(left)?;
-            visit(right)?;
-        }
-        E::Subslice { base, start, end } => {
-            visit(base)?;
-            visit(start)?;
-            visit(end)?;
-        }
-        E::Record(fields) => {
-            for (_, value) in fields {
-                visit(value)?;
-            }
-        }
-        E::Array(values)
-        | E::HashMap(_, values)
-        | E::OwnedString(_, values)
-        | E::HeapArray(values)
-        | E::DataArray(values)
-        | E::Call(_, values, ..)
-        | E::Slots(_, values)
-        | E::MemoryPredicate(_, values) => {
-            for value in values {
-                visit(value)?;
-            }
-        }
-        E::InlineC(block) => {
-            for value in block.arguments.iter_mut() {
-                visit(value)?;
-            }
-        }
-        E::CallIndirect(target, values, _) => {
-            visit(target)?;
-            for value in values {
-                visit(value)?;
-            }
-        }
-        E::CallTrait { receiver, args, .. } => {
-            visit(receiver)?;
-            for value in args {
-                visit(value)?;
-            }
-        }
-        E::Int(_)
-        | E::Bool(_)
-        | E::Char(_)
-        | E::Text(_)
-        | E::None
-        | E::Unit
-        | E::Local(_)
-        | E::Static(_)
-        | E::OldStatic(_)
-        | E::FunctionRef(_)
-        | E::Old { .. }
-        | E::Quantified { .. }
-        | E::Ghost { .. }
-        | E::Comptime(_)
-        | E::ComptimeBlock(_)
-        | E::Error => {}
-    }
-    Ok(())
+    runtime_children_impl!(&mut expr.kind, visit, iter_mut)
 }
 
 // Keep both variant numbers in the binary format. Skipping an enum
@@ -1251,6 +1753,8 @@ pub struct PermissionFrame {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spawned_partitions: Vec<SpawnedPartition>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lent_callbacks: Vec<LentCallback>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub started_callbacks: Vec<usize>,
     pub(crate) handle: Option<HandleEffect>,
     pub(crate) handle_borrows: Vec<HandleBorrow>,
@@ -1260,6 +1764,12 @@ pub struct PermissionFrame {
 pub struct SpawnedPartition {
     pub callback: usize,
     pub slice: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub struct LentCallback {
+    pub callback: usize,
+    pub environment: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -1279,6 +1789,8 @@ impl StaticEffects {
 pub(crate) enum HandleEffect {
     Acquire { closer: usize },
     Release { parameter: usize },
+    Loan { closer: usize },
+    EndLoan { parameter: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
@@ -1543,11 +2055,37 @@ pub(crate) struct CallMemory {
     pub scalar_update: Option<ScalarUpdate>,
     pub owner_result: Option<crate::inference::ScalarFacts>,
     pub text_result: Option<TextReturn>,
+    pub slice_result: Option<SliceReturn>,
+}
+
+/// Caller-relative view; mutability is preserved by the verified signature. None preserves the entire argument; Some is
+/// a half-open window, proven within that argument on all return paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SliceReturn {
+    pub parameter: usize,
+    // Exact direct inline or shared uniquely-owned array field; None is the original shared slice.
+    pub field: Option<usize>,
+    pub window: Option<(SliceMeasure, SliceMeasure)>,
+}
+
+/// A constant or a copy of an immutable scalar entry argument, not an
+/// abstract verification root or a callee-local expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SliceMeasure {
+    Constant(u64),
+    Argument(usize),
+    // Snapshot of one scalar field of an unchanged record parameter.
+    RecordField(usize, usize),
+    // Verified zero-based prefix of a direct inline or owning array field. The actual
+    // returned descriptor supplies its length; the callee proved the bound.
+    ActualPrefix,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextReturn {
     pub may_be_literal: bool,
+    // Backing paths may name a whole owner solely for lifetime tracking.
+    pub origin_only: bool,
     pub sources: Vec<TextSource>,
     pub may_be_absent: bool,
     pub extent: Option<TextExtent>,
@@ -1681,6 +2219,7 @@ fn contains_pointer(ty: &Type) -> bool {
             .any(|field| contains_pointer(&field.ty)),
         Type::Option(inner)
         | Type::Inline(inner, _)
+        | Type::Simd(inner, _)
         | Type::Owner(inner)
         | Type::HeapArray(inner)
         | Type::Slice(inner) => contains_pointer(inner),
@@ -1766,6 +2305,27 @@ fn summarize_expr(expr: &Expr, effects: &mut Effects, calls: &mut CalleeUses, st
                 summarize_expr(arg, effects, calls, staging);
             }
         }
+        E::Simd(op, args) => {
+            effects.may_write_pointee |= matches!(
+                op,
+                SimdOp::CopyToSlice
+                    | SimdOp::StoreChunkProven
+                    | SimdOp::StoreChunkIfPresent
+                    | SimdOp::ScatterPointers
+                    | SimdOp::ScatterPointersSelect
+                    | SimdOp::StoreSelect
+                    | SimdOp::StoreSelectProven
+                    | SimdOp::Scatter
+                    | SimdOp::ScatterSelect
+                    | SimdOp::ScatterProven
+                    | SimdOp::ScatterSelectProven
+                    | SimdOp::LaneSet
+                    | SimdOp::LaneSetChecked
+            );
+            for arg in args {
+                summarize_expr(arg, effects, calls, staging);
+            }
+        }
         E::Slots(op, args) => {
             if let Some(receiver) = args.first() {
                 effects.may_write_pointee |=
@@ -1820,13 +2380,30 @@ fn summarize_expr(expr: &Expr, effects: &mut Effects, calls: &mut CalleeUses, st
         | E::Len(value)
         | E::DataCapacity(value)
         | E::DataPop(value)
+        | E::DataClear(value)
         | E::Inner(value)
         | E::Slice(value)
         | E::Borrow { place: value, .. } => {
             effects.may_allocate |= matches!(expr.kind, E::Alloc(_));
+            effects.may_invalidate_heap |= matches!(expr.kind,E::DataPop(_) | E::DataClear(_)) && matches!(value.ty,Type::HeapArray(_));
             effects.may_read_pointee |= matches!(expr.kind, E::Len(_) | E::Slice(_))
                 && matches!(value.ty, Type::Ptr { .. } | Type::HeapArray(_));
             summarize_expr(value, effects, calls, staging);
+        }
+        E::DataTruncate(array,length)|E::DataRemove(array,length)=>{
+            effects.may_invalidate_heap |= matches!(array.ty,Type::HeapArray(_));
+            summarize_expr(array,effects,calls,staging);
+            summarize_expr(length,effects,calls,staging);
+        }
+        E::FillArray(length,initializer) => {
+            effects.may_allocate=true;
+            summarize_expr(length,effects,calls,staging);
+            summarize_expr(initializer,effects,calls,staging);
+        }
+        E::CopySlice(bytes) => {
+            effects.may_allocate = true;
+            effects.may_read_pointee = true;
+            summarize_expr(bytes, effects, calls, staging);
         }
         E::StringFromBytes(bytes) => {
             effects.may_read_pointee = true;
@@ -1919,3 +2496,73 @@ impl Effects {
         self.may_return_pointer |= callee.may_return_pointer;
     }
 }
+
+#[cfg(test)]
+mod runtime_child_walk_tests {
+    use super::*;
+    #[test]
+    fn immutable_and_mutable_runtime_children_have_identical_order_and_proof_exclusions() {
+        fn node(kind: ExprKind) -> Expr {
+            Expr {
+                kind,
+                ty: Type::USIZE,
+                span: Span::default(),
+            }
+        }
+        fn local(id: usize) -> Expr {
+            node(ExprKind::Local(id))
+        }
+        fn read(e: &Expr, seen: &mut Vec<usize>) {
+            if let ExprKind::Local(i) = e.kind {
+                seen.push(i);
+            }
+            runtime_children(e, |child| {
+                read(child, seen);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        }
+        fn write(e: &mut Expr, seen: &mut Vec<usize>) {
+            if let ExprKind::Local(i) = e.kind {
+                seen.push(i);
+            }
+            runtime_children_mut(e, |child| {
+                write(child, seen);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        }
+        let root = node(ExprKind::Array(vec![
+            local(1),
+            node(ExprKind::Binary(
+                crate::syntax::BinOp::Add,
+                Box::new(local(2)),
+                Box::new(local(3)),
+            )),
+            node(ExprKind::Quantified {
+                binder: 4,
+                start: Box::new(local(5)),
+                end: Box::new(local(6)),
+                predicate: Box::new(local(7)),
+            }),
+            node(ExprKind::Comptime(Box::new(local(8)))),
+            node(ExprKind::Some(Box::new(local(9)))),
+            node(ExprKind::Ghost {
+                bindings: vec![(10, local(11))],
+                condition: Box::new(local(12)),
+            }),
+            node(ExprKind::Subslice {
+                base: Box::new(local(13)),
+                start: Box::new(local(14)),
+                end: Box::new(local(15)),
+            }),
+        ]));
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        read(&root, &mut a);
+        write(&mut root.clone(), &mut b);
+        assert_eq!(a, vec![1, 2, 3, 9, 13, 14, 15]);
+        assert_eq!(a, b);
+    }
+}
+

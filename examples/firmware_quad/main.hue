@@ -1,0 +1,15 @@
+#[target(freestanding)]
+fn main()->i32{
+    #[assert(size_of::<f128>()==16)];
+    let a:f128=1.5;
+    let b:f128=2.25;
+    let c=a+b;
+    let expected:f128=3.75;if c!=expected{return 1;}
+    let d=b-a;let expected:f128=0.75;if d!=expected{return 2;}
+    let e=a*b;let expected:f128=3.375;if e!=expected{return 3;}
+    let f=b/a;if f!=a{return 4;}
+    let one=f128::from_f64(1.0);let next=f128::from_words(one.hi,1);if one==next||!(one<next){return 5;}
+    if b.to_f64()!=2.25{return 6;}
+    let zero:f128=0.0;let nan=zero/zero;if !nan.is_nan()||nan==nan{return 7;}
+    0
+}

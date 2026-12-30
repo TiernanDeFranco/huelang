@@ -53,7 +53,7 @@ fn main() -> i32 {
         window_data[1] = 91;
         return 0;
     };
-    #assert bytes[0] == 6 && bytes[3] == 7;
+    #[assert(bytes[0] == 6 && bytes[3] == 7)];
     if status == 0 && bytes[1] == 90 && bytes[2] == 91 { 0 } else { 1 }
 }
 "#;
@@ -77,8 +77,8 @@ fn foreign_view_write_invalidates_only_the_written_window() {
     fs::write(
         &source,
         VIEW.replace(
-            "#assert bytes[0] == 6 && bytes[3] == 7;",
-            "#assert bytes[1] == 1;",
+            "#[assert(bytes[0] == 6 && bytes[3] == 7)];",
+            "#[assert(bytes[1] == 1)];",
         ),
     )
     .unwrap();
@@ -96,7 +96,7 @@ fn pure_asset_primitives_check_on_freestanding_targets() {
     let fixture = Fixture::new();
     let source = fixture.0.join("main.hue");
     let pure = r#"
-[#target: { freestanding }]
+#[target(freestanding)]
 use std::bits::read_bits;
 use std::compress::predict::restore_delta_u16;
 fn main() {

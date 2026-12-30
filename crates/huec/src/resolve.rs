@@ -18,7 +18,10 @@ use crate::traits;
 mod adt_impls;
 mod associated;
 mod async_tasks;
+mod value_generics;
+mod capacity_records;
 pub(crate) use async_tasks::{SCHEDULED_TASK_PREFIX, TASK_BODY_PREFIX};
+pub(crate) use value_generics::Request as ValueRequest;
 mod assets;
 mod c_config;
 mod coherence;
@@ -66,12 +69,31 @@ pub struct FunctionEntry {
     pub(crate) bound_instance: Option<Box<BoundInstance>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct BoundFunction {
     pub(crate) module: usize,
     pub(crate) function: Function,
     pub(crate) span: Span,
     pub(crate) instances: BTreeMap<String, Vec<usize>>,
+    pub(crate) explicit_receiver: bool,
+}
+
+/// A receiver may carry the bound type as a direct argument of one nominal
+/// record. The caller selects its witness from that argument, not the record
+/// itself. Keep nested projections outside this initial verified subset.
+pub(crate) fn bound_receiver_record_argument(function: &Function) -> Option<usize> {
+    let parameter = function.generics.first()?;
+    let ty = &function.params.first()?.ty;
+    let ty = match &ty.kind {
+        syntax::TypeKind::Pointer { inner, .. } => inner.as_ref(),
+        _ => ty,
+    };
+    let arguments = match &ty.kind { syntax::TypeKind::Generic(_, arguments) | syntax::TypeKind::CapacityGeneric(_, arguments, _) => arguments, _ => return None };
+    let mut matches = arguments.iter().enumerate().filter_map(|(index, argument)| {
+        matches!(&argument.kind, syntax::TypeKind::Named(path) if path.as_slice() == [parameter.as_str()]).then_some(index)
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -85,6 +107,7 @@ pub(crate) struct BoundInstance {
 struct ResolvedImpl {
     receiver_key: String,
     instance: BoundInstance,
+    associated_output: Option<Vec<syntax::Type>>,
 }
 
 #[derive(Debug)]
@@ -136,7 +159,10 @@ pub enum StandardItem {
     SyntaxIdent,
     SyntaxDecl,
     SlotMap,
+    Simd,
+    SimdMask,
     HashMap,
+    HashSet,
     SlotKey,
     String,
     InlineString,
@@ -145,6 +171,9 @@ pub enum StandardItem {
     Local,
     Atomic,
     CScalar(CScalar),
+    SyntaxDeclList,
+    SyntaxRecordBody,
+    SyntaxFunction,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -161,8 +190,11 @@ pub struct Project {
     pub functions: Vec<FunctionEntry>,
     pub(crate) simd_adds: BTreeMap<usize, (SimdAdd, Span)>,
     pub(crate) bound_functions: Vec<BoundFunction>,
+    value_functions: Vec<value_generics::Template>,
+    value_requests: std::sync::Mutex<std::collections::BTreeSet<ValueRequest>>,
     pub(crate) proofs: Vec<ProofEntry>,
     pub(crate) records: Vec<RecordEntry>,
+    pub(crate) capacity_records: BTreeMap<(usize, usize), usize>,
     pub(crate) enums: BTreeMap<usize, Vec<syntax::EnumVariant>>,
     pub(crate) enum_records: BTreeMap<usize, Vec<usize>>,
     pub(crate) variant_records: BTreeMap<usize, (usize, usize)>,
@@ -183,10 +215,14 @@ pub struct Project {
     pub c_header_time: Duration,
     pub parse_cache_hits: usize,
     pub parse_cache_misses: usize,
+    /// Validated shader generations reused after rechecking their import graphs.
+    pub shader_cache_hits: usize,
+    pub shader_backend: crate::shader::ShaderBackend,
     pub expansion_cache_hits: usize,
     pub persistent_expansion_hits: usize,
     pub expansion_cache_misses: usize,
     pub expansions: Vec<ExpansionRecord>,
+    pub declaration_markers: HashMap<Span, Vec<DeclarationMarker>>,
     pub target: TargetKind,
     pub c_abi: CAbi,
     /// Local external target selected by the embedding build driver.
@@ -221,8 +257,10 @@ pub struct Project {
     os_module: Option<usize>,
     pub(crate) traits: Vec<TraitEntry>,
     macros: Vec<MacroEntry>,
+    macro_role_alternates: BTreeMap<usize, usize>,
     trait_methods: BTreeMap<(usize, String), Vec<TraitMethod>>,
     method_visibility: BTreeMap<usize, (usize, Visibility)>,
+    declared_method_visibility: BTreeMap<usize, Visibility>,
     inherent_methods: inherent::Methods,
     scoped: scoped::Scopes,
     imports: Vec<Import>,
@@ -240,6 +278,7 @@ pub struct CModule {
 enum Target {
     Function(usize),
     BoundFunction(usize),
+    ValueFunction(usize),
     Proof(usize),
     Module(usize),
     Trait(usize),
@@ -278,6 +317,13 @@ pub(crate) struct StaticEntry {
 }
 
 #[derive(Debug, serde::Serialize)]
+pub struct DeclarationMarker {
+    pub name: String,
+    pub definition: Span,
+    pub invocation: Span,
+}
+
+#[derive(Debug, serde::Serialize)]
 pub struct ExpansionRecord {
     pub name: String,
     pub invocation: Span,
@@ -305,8 +351,10 @@ pub const RESERVED_DIRECTIVES: &[&str] = &[
     "check",
     "invariant",
     "target",
+    "feature",
     "allocator",
     "asset",
+    "include_source",
     "derive",
     "serialize",
     "abi",
@@ -360,6 +408,19 @@ struct Import {
 }
 
 impl Project {
+    /// A single shared decision for sema and both native lowering paths.
+    /// Other targets retain fixed backing until their provider is verified.
+    pub(crate) fn native_virtual_data_stacks(&self) -> bool {
+        cfg!(all(target_os = "windows", target_arch = "x86_64"))
+            && self.source_os == crate::target::SourceOs::Windows
+            && self.target == TargetKind::Hosted
+            && self.external_target.as_ref().is_none_or(|target|
+                target.abi == CAbi::Win64
+                    && target.capabilities.contains("virtual_data_stack"))
+            && !self.ape
+            && self.firmware.is_none()
+    }
+
     /// Effective firmware recipe after resolving manifest and CLI settings.
     pub fn firmware_target(&self) -> Option<crate::target::FirmwareTarget> {
         self.firmware
@@ -484,6 +545,10 @@ impl Project {
             Target::Function(index) => Ok(index),
             Target::BoundFunction(_) => Err(format!(
                 "'{}' names a trait-bounded generic function. Call it directly with a concrete receiver",
+                path.join("::")
+            )),
+            Target::ValueFunction(_) => Err(format!(
+                "'{}' requires an explicit compile-time value argument, e.g. ::<4>",
                 path.join("::")
             )),
             Target::Proof(id) => {
@@ -627,6 +692,7 @@ impl Project {
         match target {
             Target::Function(function) => Some(self.functions[function].module),
             Target::BoundFunction(id) => Some(self.bound_functions[id].module),
+            Target::ValueFunction(id) => Some(self.value_functions[id].entry.module),
             Target::Proof(id) => Some(self.proofs[id].module),
             Target::Module(module) => Some(module),
             Target::Trait(trait_id) => Some(self.traits[trait_id].module),
@@ -643,7 +709,7 @@ impl Project {
     pub(crate) fn path_denial(&self, module: usize, path: &[String]) -> Option<String> {
         self.lookup(module, path).err().filter(|error| {
             path.last()
-                .is_some_and(|name| syntax::capacity_value(name).is_some())
+                .is_some_and(|name| syntax::value_arguments(name).is_some())
                 || error.contains(Visibility::Private.denial())
                 || error.contains(Visibility::Package.denial())
                 || error.contains("is not a direct dependency")
@@ -683,6 +749,11 @@ impl Project {
         if let Some((owner, ty)) = self.lookup_alias(module, path) {
             return traits::concrete_type_key(ty, &|path| self.type_key(owner, path, depth + 1));
         }
+        // The compiler's owned String storage is nominally the standard
+        // String type, although it is not an ordinary resolved record.
+        if matches!(self.lookup(module,path).ok()?.0, Target::Standard(StandardItem::String,_)) {
+            return Some("String".into());
+        }
         let id = self.lookup_record(module, path).ok()?;
         let entry = &self.records[id];
         Some(format!(
@@ -706,6 +777,27 @@ impl Project {
             (Target::Standard(item, _), _) => Some(item),
             _ => None,
         }
+    }
+
+    fn procedural_role(&self, id: usize) -> Option<StandardItem> {
+        let entry = self.macros.get(id)?;
+        let MacroKind::Procedural(procedure) = &entry.kind else { return None; };
+        let [input] = procedure.params.as_slice() else { return None; };
+        if input.variadic { return None; }
+        let resolve = |ty: &syntax::Type| match &ty.kind {
+            syntax::TypeKind::Named(path) => self.lookup_standard(entry.module, path),
+            _ => None,
+        };
+        if resolve(&procedure.ret) != Some(StandardItem::SyntaxDeclList) { return None; }
+        match resolve(&input.ty)? {
+            role @ (StandardItem::SyntaxStruct | StandardItem::SyntaxFunction | StandardItem::SyntaxDeclList | StandardItem::SyntaxRecordBody) => Some(role),
+            _ => None,
+        }
+    }
+
+    fn macro_for_role(&self, id: usize, role: StandardItem) -> Option<usize> {
+        let Some(&alternate) = self.macro_role_alternates.get(&id) else { return Some(id); };
+        [id, alternate].into_iter().find(|candidate| self.procedural_role(*candidate) == Some(role))
     }
 
     pub fn is_std_module(&self, module: usize) -> bool {
@@ -807,6 +899,9 @@ impl Project {
         module: usize,
         path: &syntax::TraitMethodPath,
     ) -> Result<usize, TraitLookupError> {
+        if !path.method_types.is_empty(){
+            return Err("explicit independent method type arguments are only supported for inherent associated calls".to_owned().into());
+        }
         let selector = self
             .trait_selector(module, &path.trait_path)
             .ok_or_else(|| {
@@ -957,6 +1052,25 @@ impl Project {
             .collect()
     }
 
+    /// Visibility written on an inherent member, before capping access by
+    /// the receiver's visibility. Reflective registries can distinguish
+    /// intentionally public methods from private helpers without changing access.
+    pub fn declared_method_visibility(&self, function: usize) -> Option<Visibility> {
+        self.declared_method_visibility.get(&function).copied()
+    }
+
+    pub fn generated_origin(&self, span: Span) -> Option<(String, &ExpansionRecord)> {
+        let expansion = self.expansions.iter().find(|entry| entry.generated_file == span.file)?;
+        let name = self.macros.iter().find(|entry| entry.span == expansion.definition).map(|entry| {
+            let name = match &entry.kind {
+                MacroKind::Pattern(declaration) => &declaration.name,
+                MacroKind::Procedural(declaration) => &declaration.name,
+            };
+            format!("{}::{name}", self.qualified_module(entry.module))
+        }).unwrap_or_else(|| expansion.name.clone());
+        Some((name, expansion))
+    }
+
     pub fn qualified_module(&self, module: usize) -> String {
         let root = self.modules[module].root;
         let mut name = self.modules[root].name.clone();
@@ -1004,6 +1118,9 @@ impl Project {
     ) -> Result<(Target, Visibility), String> {
         if depth >= 128 {
             return Err("type alias cycle or dependency chain exceeds the resolver limit".into());
+        }
+        if let Some(qualified) = modules::numeric_type_path(path) {
+            return self.resolve_path_inner(from, &qualified, skip_import, import, depth + 1);
         }
         let (mut current, offset) = self.path_start(from, path)?;
         let mut components = path[offset..].iter().peekable();
@@ -1062,6 +1179,10 @@ impl Project {
                         | "std::compress::deflate"
                         | "std::parallel"
                         | "std::thread"
+                        | "std::crypto"
+                        | "std::crypto::random"
+                        | "std::crypto::hash"
+                        | "std::crypto::aead"
                 ) {
                     return Err(format!("'{name}' requires a hosted target"));
                 }
@@ -1096,10 +1217,65 @@ impl Project {
                         .lookup_inline_string_member(owner, capacity, method)
                         .map(|target| (target, ceiling));
                 }
+                Target::ValueFunction(id) => {
+                    let values = components
+                        .next()
+                        .and_then(|name| syntax::value_arguments(name))
+                        .ok_or_else(|| {
+                            format!("'{component}' requires a compile-time integer arguments")
+                        })?;
+                    if components.next().is_some() {
+                        return Err(format!("'{component}' has no nested items"));
+                    }
+                    return self.value_functions[id]
+                        .instances
+                        .get(&values)
+                        .copied()
+                        .map(|index| (Target::Function(index), ceiling))
+                        .ok_or_else(|| {
+                            format!("'{component}' has no value specialization for {:?}", values)
+                        });
+                }
                 Target::Function(_) | Target::BoundFunction(_) => {
                     return Err(format!(
                         "'{component}' is a function, so it has no nested items"
                     ));
+                }
+                Target::Record(id) if self.records[id].declaration.capacity_param.is_some()
+                    && let Some(capacity) = components.peek().and_then(|name| syntax::capacity_value(name)) =>
+                {
+                    components.next();
+                    let instance = self.capacity_records.get(&(id,capacity)).copied()
+                        .ok_or_else(||format!("'{component}' has no record specialization for {capacity}"))?;
+                    let Some(method)=components.next() else {
+                        return Ok((Target::Record(instance),ceiling));
+                    };
+                    if components.next().is_some() {
+                        return Err("capacity record has no such nested items".into());
+                    }
+                    let function=self.inherent_associated_function(from,instance,method)
+                        .ok_or_else(||format!("capacity record '{component}' has no associated function '{method}'"))?;
+                    if let Some(reason)=self.method_denial(from,function) {
+                        return Err(reason.to_owned());
+                    }
+                    let visibility = self.method_visibility.get(&function)
+                        .map(|&(_, visibility)| visibility)
+                        .ok_or_else(|| "associated function visibility is not registered".to_owned())?;
+                    return Ok((Target::Function(function),ceiling.min(visibility)));
+                }
+                Target::Record(id) if components.len() == 1
+                    && let Some(function) = self.inherent_associated_function(from,id, components.peek().unwrap()) =>
+                {
+                    if let Some(reason) = self.method_denial(from, function) {
+                        return Err(reason.to_owned());
+                    }
+                    // During staged macro expansion the function entries are
+                    // temporarily moved out, but registered method visibility
+                    // remains available. Do not index the empty function table.
+                    let visibility = self.method_visibility.get(&function)
+                        .map(|&(_, visibility)| visibility)
+                        .ok_or_else(|| "associated function visibility is not registered".to_owned())?;
+                    return Ok((Target::Function(function), ceiling.min(visibility)));
                 }
                 Target::Record(id) if let Some(variants) = self.enums.get(&id) => {
                     let variant = components.next().expect("variant path");
@@ -1149,6 +1325,7 @@ impl Project {
 pub struct ParseCache {
     files: HashMap<FileIdentity, CachedSyntax>,
     expansions: staging::ExpansionCache,
+    shaders: crate::shader::ShaderCache,
 }
 
 impl ParseCache {
@@ -1164,6 +1341,7 @@ impl ParseCache {
 struct CachedSyntax {
     file: usize,
     source_os: SourceOs,
+    feature_key: [u8; 32],
     text: Arc<String>,
     body: Module,
     has_staging: bool,
@@ -1203,11 +1381,13 @@ pub fn load_cached(
 
 #[derive(Default)]
 pub(crate) struct LoadOptions<'a> {
+    pub value_requests: Option<&'a std::collections::BTreeSet<ValueRequest>>,
     pub syntax_cache: Option<&'a Path>,
     pub os: SourceOs,
     pub c_headers: Option<&'a HeaderOptions>,
     pub firmware: Option<crate::target::FirmwareTarget>,
     pub external_target: Option<&'a ExternalTarget>,
+    pub shader_backend: Option<&'a crate::shader::ShaderBackend>,
 }
 
 pub(crate) fn load_cached_with_externs(
@@ -1229,13 +1409,14 @@ pub(crate) fn load_cached_with_externs(
             .target
             .or(graph.firmware.map(|_| TargetKind::Freestanding))
             .or(ape.then_some(TargetKind::Hosted))
-    });
+    }).or(options.external_target.is_some().then_some(TargetKind::Hosted));
     let mut loader = Loader {
         header_dirs: options
             .c_headers
             .map(|h| h.include_dirs.clone())
             .unwrap_or_default(),
         project: Project {
+            shader_backend: options.shader_backend.cloned().unwrap_or_default(),
             source_os: if firmware.is_some() || manifest_target == Some(TargetKind::Freestanding) {
                 SourceOs::Other
             } else {
@@ -1257,9 +1438,12 @@ pub(crate) fn load_cached_with_externs(
         },
         diagnostics: Vec::new(),
         files: HashMap::new(),
+        source_fragment_bytes: 0,
+        source_fragments: 0,
         sources,
         cache,
         syntax_cache: options.syntax_cache,
+        shader_dxc: match options.shader_backend {Some(crate::shader::ShaderBackend::D3d12{dxc})=>Some(crate::shader::DxcTarget::new(dxc)),_=>None},
         external_target: options.external_target.cloned(),
         target_directive: None,
         manifest_target,
@@ -1267,12 +1451,14 @@ pub(crate) fn load_cached_with_externs(
         inherent_impls: Vec::new(),
         impl_uses: Vec::new(),
         attributes: Vec::new(),
+        declaration_macros: Vec::new(),
         // Visit every source expression for the APE inline-C gate, including
         // unused functions and syntax produced by macro expansion.
         needs_staging: ape,
         std_hints: modules::StdHints::default(),
         std_discovery: modules::StdDiscovery::Lazy,
         syntax_globs: Vec::new(),
+        package_globs: Vec::new(),
         entry_text,
         path_requests: Vec::new(),
         capacity_uses: Vec::new(),
@@ -1351,25 +1537,45 @@ pub(crate) fn load_cached_with_externs(
                 loader.project.c_header_time = headers.elapsed();
             }
             loader.resolve_syntax_globs();
-            if (!loader.attributes.is_empty() || !loader.capacity_uses.is_empty())
+            loader.resolve_package_globs();
+            if !loader.project.macro_role_alternates.is_empty() && loader.diagnostics.is_empty() {
+                loader.resolve_imports(false);
+                loader.validate_macro_roles();
+            }
+            if !loader.declaration_macros.is_empty() && loader.diagnostics.is_empty() {
+                loader.resolve_imports(false);
+                staging::expand_declaration_macros(&mut loader);
+                loader.discover_paths();
+            }
+            value_generics::seed_requests(&mut loader, options.value_requests);
+            if (!loader.attributes.is_empty() || !loader.capacity_uses.is_empty()
+                || loader.project.records.iter().any(|record| record.declaration.fields.iter().any(|field| field.default.is_some())))
                 && loader.diagnostics.is_empty()
             {
                 loader.resolve_imports(false);
+                value_generics::specialize(&mut loader);
+                capacity_records::specialize(&mut loader);
                 staging::specialize_inline_strings(&mut loader);
                 staging::expand_record_attributes(&mut loader);
                 loader.discover_paths();
                 if !loader.capacity_uses.is_empty() && loader.diagnostics.is_empty() {
                     loader.resolve_imports(false);
+                    value_generics::specialize(&mut loader);
+                    capacity_records::specialize(&mut loader);
                     staging::specialize_inline_strings(&mut loader);
                 }
             }
             loader.resolve_imports(true);
+            if !loader.project.macro_role_alternates.is_empty() && loader.diagnostics.is_empty() { loader.validate_macro_roles(); }
             loader.record_qualified_dependencies();
             loader.validate_allocator_scopes();
-            loader.resolve_inherent_impls();
+            loader.resolve_inherent_impls(options.value_requests);
             staging::expand_project(&mut loader);
+            value_generics::seed_requests(&mut loader, options.value_requests);
+            value_generics::specialize(&mut loader);
+            capacity_records::specialize(&mut loader);
             staging::specialize_inline_strings(&mut loader);
-            loader.resolve_inherent_impls();
+            loader.resolve_inherent_impls(options.value_requests);
             associated::lower(&mut loader);
             for declaration in &loader.project.traits {
                 traits::validate_declaration(
@@ -1513,20 +1719,25 @@ struct Loader<'a> {
     project: Project,
     diagnostics: Vec<Diagnostic>,
     files: HashMap<FileIdentity, usize>,
+    source_fragment_bytes: usize,
+    source_fragments: usize,
     sources: &'a mut Sources,
     cache: Option<&'a mut ParseCache>,
     syntax_cache: Option<&'a Path>,
+    shader_dxc: Option<Result<crate::shader::DxcTarget,String>>,
     external_target: Option<ExternalTarget>,
     target_directive: Option<Span>,
     manifest_target: Option<TargetKind>,
     impls: Vec<(usize, Span, Visibility, ImplDecl)>,
     inherent_impls: Vec<(usize, Visibility, InherentImplDecl)>,
     impl_uses: Vec<(usize, Span, syntax::Type, syntax::Type)>,
-    attributes: Vec<(usize, Option<usize>, Attribute)>,
+    attributes: Vec<(usize, Option<usize>, Option<usize>, Attribute)>,
+    declaration_macros: Vec<(usize, Attribute)>,
     needs_staging: bool,
     std_hints: modules::StdHints,
     std_discovery: modules::StdDiscovery,
     syntax_globs: Vec<(usize, Visibility, Span)>,
+    package_globs: Vec<(usize, Visibility, Span, Vec<String>)>,
     entry_text: Option<String>,
     path_requests: Vec<(usize, modules::PathRequest)>,
     capacity_uses: Vec<(usize, syntax::CapacityUse)>,
@@ -1696,6 +1907,35 @@ impl Loader<'_> {
         }
     }
 
+    fn resolve_package_globs(&mut self) {
+        for (module, visibility, span, prefix) in std::mem::take(&mut self.package_globs) {
+            let resolved = self.project.lookup(module, &prefix);
+            let package = prefix.last().expect("nonempty package path");
+            let entry = self.project.extern_packages.get(package).copied();
+            let target = match (resolved, entry) {
+                (Ok((Target::Module(target), _)), Some(entry))
+                    if self.project.namespaces[&entry] == target => entry,
+                _ => {
+                    self.diagnostics.push(Diagnostic::error("HUE-X010",
+                        "glob import must select the public entry of a direct dependency package", span));
+                    continue;
+                }
+            };
+            let names = self.project.modules[target].names.iter()
+                .filter(|(_, binding)| binding.visibility.is_exported())
+                .map(|(name, _)| name.clone()).collect::<Vec<_>>();
+            let mut entry_path = vec!["dep".to_owned(), package.clone()];
+            entry_path.extend(self.project.module_path(target));
+            for name in names {
+                if self.insert_name(module, &name, span, Symbol::Import(self.project.imports.len()), visibility) {
+                    let mut path = entry_path.clone();
+                    path.push(name);
+                    self.project.imports.push(Import { module, visibility, path, span });
+                }
+            }
+        }
+    }
+
     fn record_load(&mut self, module: usize, elapsed: Duration) {
         self.project.load_time += elapsed;
         if self.project.is_std_module(module) {
@@ -1739,9 +1979,18 @@ impl Loader<'_> {
     fn read_module_at(&mut self, module: usize, declaration: Option<Span>, target: Option<&Path>) {
         let path = self.project.modules[module].path.clone();
         let source_path = target.unwrap_or(&path);
+        let shader = path.extension().is_some_and(|ext| ext == "huesl");
         let load_start = Instant::now();
-        let source = File::open(source_path)
-            .and_then(|file| FileIdentity::of(source_path, &file).map(|identity| (file, identity)));
+        let source = (|| {
+            if shader && !source_path.metadata()?.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "expected a regular shader source file",
+                ));
+            }
+            let file = File::open(source_path)?;
+            FileIdentity::of(source_path, &file).map(|identity| (file, identity))
+        })();
         self.record_load(module, load_start.elapsed());
         let (mut source, identity) = match source {
             Ok(source) => source,
@@ -1776,6 +2025,33 @@ impl Loader<'_> {
             ));
             return;
         }
+        if shader {
+            let namespace = self.project.namespaces[&self.project.modules[module].root];
+            let root = &self.project.modules[namespace].path;
+            let root = if root.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                root.clone()
+            };
+            let start = Instant::now();
+            let cache = self.cache.as_deref_mut().map(|cache| &mut cache.shaders);
+            let result = crate::shader::compile_module(source_path, &root, cache, self.shader_dxc.as_ref(), self.syntax_cache);
+            self.record_load(module, start.elapsed());
+            match result {
+                Ok((text, hit)) => {
+                    self.project.shader_cache_hits += usize::from(hit);
+                    // Generated Hue enters the normal syntax, type, proof and native caches.
+                    // Its virtual path distinguishes generated failures from shader diagnostics.
+                    let generated = path.with_extension("huesl.generated.hue");
+                    self.load_shared(module, generated, identity, text);
+                }
+                Err(error) => {
+                    self.files.insert(identity, module);
+                    self.shader_error(&root, declaration, error);
+                }
+            }
+            return;
+        }
         let load_start = Instant::now();
         let text = if module == 0
             && let Some(text) = self.entry_text.take()
@@ -1794,6 +2070,70 @@ impl Loader<'_> {
         self.load_text(module, path, identity, text);
     }
 
+    fn shader_error(
+        &mut self,
+        root: &Path,
+        declaration: Option<Span>,
+        error: crate::shader::ShaderError,
+    ) {
+        const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+        // Diagnostic reads obey the same package boundary as shader inputs. On
+        // filesystem errors, the import still supplies a usable source span.
+        let source = root.canonicalize().ok().and_then(|root| {
+            let path = error.path.canonicalize().ok()?;
+            if !path.starts_with(&root)
+                || !path.is_file()
+                || path
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|ancestor| *ancestor != root)
+                    .any(|ancestor| {
+                        self.package_dirs
+                            .is_some_and(|dirs| dirs.contains(ancestor))
+                            || ancestor.join(PACKAGE_MANIFEST).is_file()
+                    })
+            {
+                return None;
+            }
+            let file = File::open(&path).ok()?;
+            if !file.metadata().ok()?.is_file() {
+                return None;
+            }
+            let mut text = String::new();
+            file.take(MAX_SOURCE_BYTES + 1)
+                .read_to_string(&mut text)
+                .ok()?;
+            (text.len() as u64 <= MAX_SOURCE_BYTES).then_some((path, text))
+        });
+        let (span, at_shader) = if let Some((path, text)) = source {
+            let mut start = error.offset.min(text.len());
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let end = start + text[start..].chars().next().map_or(0, char::len_utf8);
+            let file = self.sources.add(path, text);
+            (Span::new(file, start, end), true)
+        } else {
+            (
+                declaration.unwrap_or_else(|| self.empty_file_span(&error.path)),
+                false,
+            )
+        };
+        let message = if at_shader {
+            error.message
+        } else {
+            format!("{}: {}", error.path.display(), error.message)
+        };
+        let mut diagnostic = Diagnostic::error("HUE-R014", message, span);
+        if let Some(declaration) = declaration.filter(|_| at_shader) {
+            diagnostic.related.push(Related {
+                span: declaration,
+                message: "Shader module imported here".into(),
+            });
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
     fn load_text(&mut self, module: usize, path: PathBuf, identity: FileIdentity, text: String) {
         let shared = self
             .cache
@@ -1801,11 +2141,101 @@ impl Loader<'_> {
             .and_then(|cache| cache.files.get(&identity))
             .filter(|entry| entry.text.as_str() == text)
             .map_or_else(|| Arc::new(text), |entry| Arc::clone(&entry.text));
+        self.load_shared(module, path, identity, shared);
+    }
+
+    fn load_shared(
+        &mut self,
+        module: usize,
+        path: PathBuf,
+        identity: FileIdentity,
+        shared: Arc<String>,
+    ) {
         let file = self.sources.add_shared(path, shared);
         self.project.modules[module].file = file;
         let body = self.source_syntax(module, file, &identity);
         self.files.insert(identity, module);
+        let body = self.expand_source_fragments(module, body, 0);
         self.discover(module, body);
+    }
+
+    /// Same-module source fragments preserve each authored file's spans and
+    /// participate in ordinary parsing, name resolution and dependency/cache
+    /// invalidation. Includes are explicit source, not a macro filesystem API.
+    fn expand_source_fragments(&mut self, module: usize, body: Module, depth: usize) -> Module {
+        let mut items = Vec::new();
+        for item in body.items {
+            let ItemKind::Directive(ref directive) = item.kind else {
+                items.push(item);
+                continue;
+            };
+            if directive.name != "include_source" {
+                items.push(item);
+                continue;
+            }
+            let span = directive.span;
+            let ExprKind::Text(requested) = &directive.argument.kind else {
+                self.diagnostics.push(Diagnostic::error("HUE-R014", "#include_source requires one relative .hue file path", span));
+                continue;
+            };
+            let requested = Path::new(requested);
+            if depth >= 32 || self.source_fragments >= 256 || requested.is_absolute()
+                || !requested.extension().is_some_and(|ext| ext == "hue")
+                || requested.to_string_lossy().chars().any(|ch| ch.is_control())
+            {
+                self.diagnostics.push(Diagnostic::error("HUE-R014", "invalid or over-budget source fragment path", span));
+                continue;
+            }
+            let directory = self.sources.files[span.file].path.parent().unwrap_or(Path::new("."));
+            let path = directory.join(requested);
+            let start = Instant::now();
+            let opened = File::open(&path).and_then(|file| FileIdentity::of(&path, &file).map(|identity| (file, identity)));
+            let (source, identity) = match opened {
+                Ok(value) => value,
+                Err(error) => {
+                    self.file_error(&path, Some(span), error);
+                    continue;
+                }
+            };
+            if self.files.contains_key(&identity) {
+                self.diagnostics.push(Diagnostic::error("HUE-R002", format!("source fragment '{}' already loaded; duplicates and cycles are not allowed", path.display()), span));
+                continue;
+            }
+            let mut text = String::new();
+            if let Err(error) = source.take(1024 * 1024 + 1).read_to_string(&mut text) {
+                self.file_error(&path, Some(span), error);
+                continue;
+            }
+            if text.len() > 1024 * 1024 || self.source_fragment_bytes.saturating_add(text.len()) > 8 * 1024 * 1024 {
+                self.diagnostics.push(Diagnostic::error("HUE-R014", "source fragment exceeds the source inclusion budget", span));
+                continue;
+            }
+            self.record_load(module, start.elapsed());
+            self.source_fragments += 1;
+            self.source_fragment_bytes += text.len();
+            let shared = self.cache.as_ref().and_then(|cache| cache.files.get(&identity))
+                .filter(|entry| entry.text.as_str() == text)
+                .map_or_else(|| Arc::new(text), |entry| Arc::clone(&entry.text));
+            let file = self.sources.add_shared(path, shared);
+            self.files.insert(identity.clone(), module);
+            let fragment = self.source_syntax(module, file, &identity);
+            fn ordinary(item: &Item) -> bool {
+                match &item.kind {
+                    ItemKind::Directive(directive) => directive.name == "include_source",
+                    ItemKind::CSource(_) | ItemKind::CImport { .. } | ItemKind::Ffi(_) => false,
+                    ItemKind::Attributed { item, .. } => ordinary(item),
+                    ItemKind::UseGroup(items) => items.iter().all(ordinary),
+                    ItemKind::Function(f) => f.foreign.is_none() && f.ffi.is_none(),
+                    _ => true,
+                }
+            }
+            if let Some(item) = fragment.items.iter().find(|item| !ordinary(item)) {
+                self.diagnostics.push(Diagnostic::error("HUE-R014", "source fragments contain ordinary Hue declarations, not native imports or project configuration", item.span));
+                continue;
+            }
+            items.extend(self.expand_source_fragments(module, fragment, depth + 1).items);
+        }
+        Module { items }
     }
 
     fn source_syntax(&mut self, module: usize, file: usize, identity: &FileIdentity) -> Module {
@@ -1813,12 +2243,14 @@ impl Loader<'_> {
         // An entry edit can change which declarations and paths are active
         // in otherwise byte-identical children. Key on the incoming projection.
         let source_os = self.project.source_os;
+        let feature_key = crate::target::feature_key(self.project.external_target.as_ref());
         if let Some(entry) = self
             .cache
             .as_ref()
             .and_then(|cache| cache.files.get(identity))
             && entry.file == file
             && entry.source_os == source_os
+            && entry.feature_key == feature_key
             && Arc::ptr_eq(&entry.text, text)
         {
             self.project.parse_cache_hits += 1;
@@ -1839,7 +2271,7 @@ impl Loader<'_> {
 
         let start = Instant::now();
         let disk = self.syntax_cache.and_then(|root| {
-            syntax_cache::Entry::open(root, text, file, module == 0, &self.project)
+            syntax_cache::Entry::open(root, text, file, module == 0 && self.project.modules[module].file == file, &self.project)
         });
         let restored = disk.as_ref().and_then(syntax_cache::Entry::restore);
         if disk.is_some() {
@@ -1884,6 +2316,7 @@ impl Loader<'_> {
                 CachedSyntax {
                     file,
                     source_os,
+                    feature_key,
                     text: text.clone(),
                     body: body.clone(),
                     has_staging,
@@ -1909,13 +2342,24 @@ impl Loader<'_> {
         let (mut tokens, mut diagnostics) = syntax::lex(file, text);
         self.project.lex_time += lex.elapsed();
         let parse = Instant::now();
-        let mut parsed = syntax::parse_declarations(&tokens, text, Some(self.project.source_os));
+        let features = self
+            .project
+            .external_target
+            .as_ref()
+            .map(|target| &target.features);
+        let mut parsed = syntax::parse_declarations_with_target(
+            &tokens,
+            text,
+            Some(self.project.source_os),
+            features,
+            Some(self.project.shader_backend.name()),
+        );
         // A source-only freestanding declaration may appear after gated items.
         // Reproject before loading names or paths; the host has no OS there.
-        if module == 0 && self.project.source_os != SourceOs::Other && parsed.body.items.iter().any(|item| matches!(&item.kind,
+        if module == 0 && self.project.modules[module].file == file && self.project.source_os != SourceOs::Other && parsed.body.items.iter().any(|item| matches!(&item.kind,
             ItemKind::Directive(d) if d.name == "target" && matches!(&d.argument.kind, ExprKind::Path(p) if p.as_slice() == ["freestanding"]))) {
             self.project.source_os = SourceOs::Other;
-            parsed = syntax::parse_declarations(&tokens, text, Some(SourceOs::Other));
+            parsed = syntax::parse_declarations_with_target(&tokens, text, Some(SourceOs::Other), features, Some(self.project.shader_backend.name()));
         }
         let syntax::DeclarationParse {
             body,
@@ -2100,7 +2544,9 @@ impl Loader<'_> {
                             },
                         ));
                     }
-                    let target = if function.trait_bound.is_some() {
+                    let target = if !function.value_params.is_empty() {
+                        Target::ValueFunction(self.project.value_functions.len())
+                    } else if function.trait_bound.is_some() {
                         Target::BoundFunction(self.project.bound_functions.len())
                     } else {
                         Target::Function(self.project.functions.len())
@@ -2113,12 +2559,28 @@ impl Loader<'_> {
                         visibility,
                     ) {
                         match target {
+                            Target::ValueFunction(_) => {
+                                self.project.value_functions.push(value_generics::Template {
+                                    entry: FunctionEntry {
+                                        module,
+                                        function,
+                                        span,
+                                        visibility,
+                                        trait_contract: None,
+                                        trait_allocation: None,
+                                        trait_ensures: None,
+                                        bound_instance: None,
+                                    },
+                                    instances: BTreeMap::new(),
+                                })
+                            }
                             Target::BoundFunction(_) => {
                                 self.project.bound_functions.push(BoundFunction {
                                     module,
                                     function,
                                     span,
                                     instances: BTreeMap::new(),
+                                    explicit_receiver: false,
                                 })
                             }
                             _ => self.project.functions.push(FunctionEntry {
@@ -2145,10 +2607,13 @@ impl Loader<'_> {
                     if path.last().is_some_and(|name| name == "*") {
                         if path.as_slice() == ["std", "syntax", "*"] && alias.is_none() {
                             self.syntax_globs.push((module, visibility, span));
+                        } else if alias.is_none() && (path.len() == 2
+                            || (path.len() == 3 && path[0] == "dep")) {
+                            self.package_globs.push((module, visibility, span, path[..path.len()-1].to_vec()));
                         } else {
                             self.diagnostics.push(Diagnostic::error(
                                 "HUE-X010",
-                                "glob imports are supported only for std::syntax::*",
+                                "glob imports require std::syntax::* or a direct package entry",
                                 span,
                             ));
                         }
@@ -2219,6 +2684,9 @@ impl Loader<'_> {
                             "StructSyntax" => StandardItem::SyntaxStruct,
                             "IdentSyntax" => StandardItem::SyntaxIdent,
                             "DeclSyntax" => StandardItem::SyntaxDecl,
+                            "DeclListSyntax" => StandardItem::SyntaxDeclList,
+                            "RecordBodySyntax" => StandardItem::SyntaxRecordBody,
+                            "FunctionSyntax" => StandardItem::SyntaxFunction,
                             _ => StandardItem::Syntax,
                         }
                     } else if self.project.modules[module].name == "collections"
@@ -2230,6 +2698,11 @@ impl Loader<'_> {
                                     && declaration.capacity_param.is_none() =>
                             {
                                 StandardItem::HashMap
+                            }
+                            "HashSet"
+                                if declaration.generics.is_empty() && declaration.capacity_param.is_none() =>
+                            {
+                                StandardItem::HashSet
                             }
                             "SlotMap"
                                 if declaration.generics.len() == 1
@@ -2244,6 +2717,17 @@ impl Loader<'_> {
                                 StandardItem::SlotKey
                             }
                             _ => StandardItem::Opaque,
+                        }
+                    } else if self.project.modules[module].name == "simd"
+                        && self.project.is_std_top_module(module)
+                        && matches!(declaration.name.as_str(), "Simd" | "Mask")
+                        && declaration.generics.len() == 1
+                        && declaration.capacity_param.is_some()
+                    {
+                        if declaration.name == "Simd" {
+                            StandardItem::Simd
+                        } else {
+                            StandardItem::SimdMask
                         }
                     } else if self.project.modules[module].name == "string"
                         && self.project.is_std_top_module(module)
@@ -2365,6 +2849,8 @@ impl Loader<'_> {
                                 span,
                             },
                             serialization: None,
+                            forward: false,
+                            default: None,
                             span,
                         };
                         let mut fields = vec![discriminant.clone()];
@@ -2396,6 +2882,8 @@ impl Loader<'_> {
                                         span: variant.span,
                                     },
                                     serialization: None,
+                                    forward: false,
+                                    default: None,
                                     span: variant.span,
                                 });
                             }
@@ -2481,6 +2969,9 @@ impl Loader<'_> {
                         });
                     }
                 }
+                ItemKind::DeclarationMacro(attribute) => {
+                    self.declaration_macros.push((module, attribute));
+                }
                 ItemKind::Attributed { attributes, item } => {
                     let record = matches!(&item.kind, ItemKind::Struct(_));
                     let function = matches!(&item.kind, ItemKind::Function(_));
@@ -2489,13 +2980,13 @@ impl Loader<'_> {
                     self.discover(module, Module { items: vec![*item] });
                     let record =
                         (record && self.project.records.len() == first + 1).then_some(first);
+                    let function = (function && self.project.functions.len() == function_id + 1)
+                        .then_some(function_id);
                     for attribute in attributes {
                         if attribute.path.as_slice() == ["simd"] {
-                            let id = (function && self.project.functions.len() == function_id + 1)
-                                .then_some(function_id);
-                            staging::register_strict_simd(self, id, &attribute);
+                            staging::register_strict_simd(self, function, &attribute);
                         } else {
-                            self.attributes.push((module, record, attribute));
+                            self.attributes.push((module, record, function, attribute));
                         }
                     }
                 }
@@ -2518,12 +3009,13 @@ impl Loader<'_> {
         let extension = requested
             .extension()
             .and_then(|extension| extension.to_str());
-        if !matches!(extension, Some("c" | "h"))
+        if (!matches!(extension, Some("c" | "h"))
+            && !(extension == Some("m") && self.project.source_os == SourceOs::Macos))
             || path.chars().any(|ch| ch.is_control() || ch == '"')
         {
             self.diagnostics.push(Diagnostic::error(
                 "HUE-F007",
-                "C imports require a .c or .h file path",
+                "C imports require a .c or .h file path (.m is supported on macOS)",
                 span,
             ));
             return;
@@ -2556,7 +3048,7 @@ impl Loader<'_> {
             }
         };
         let c = self.project.c_modules.entry(module).or_default();
-        let imports = if extension == Some("c") {
+        let imports = if matches!(extension, Some("c" | "m")) {
             &mut c.sources
         } else {
             &mut c.headers
@@ -2582,6 +3074,21 @@ impl Loader<'_> {
             ));
             return;
         }
+        // A single name may have one procedural struct or function attribute role and
+        // one declaration-list role. Resolve the actual std syntax identities
+        // after imports; spelling alone cannot establish overload eligibility.
+        if let Some(binding) = self.project.modules[module].names.get(name)
+            && let Symbol::Definition(Target::Macro(primary)) = binding.symbol
+            && binding.visibility == visibility
+            && matches!(kind, MacroKind::Procedural(_))
+            && matches!(self.project.macros[primary].kind, MacroKind::Procedural(_))
+            && !self.project.macro_role_alternates.contains_key(&primary)
+        {
+            let alternate = self.project.macros.len();
+            self.project.macros.push(MacroEntry { module, span, kind });
+            self.project.macro_role_alternates.insert(primary, alternate);
+            return;
+        }
         if self.insert_name(
             module,
             name,
@@ -2590,6 +3097,18 @@ impl Loader<'_> {
             visibility,
         ) {
             self.project.macros.push(MacroEntry { module, span, kind });
+        }
+    }
+
+    fn validate_macro_roles(&mut self) {
+        for (&primary, &alternate) in &self.project.macro_role_alternates {
+            let roles = (self.project.procedural_role(primary), self.project.procedural_role(alternate));
+            if !matches!(roles, (Some(StandardItem::SyntaxStruct | StandardItem::SyntaxFunction), Some(StandardItem::SyntaxDeclList | StandardItem::SyntaxRecordBody))
+                | (Some(StandardItem::SyntaxDeclList | StandardItem::SyntaxRecordBody), Some(StandardItem::SyntaxStruct | StandardItem::SyntaxFunction))) {
+                let mut diagnostic = Diagnostic::error("HUE-X017", "A same-name procedural macro pair must have distinct StructSyntax or FunctionSyntax attribute and DeclListSyntax or RecordBodySyntax block roles, each returning DeclListSyntax", self.project.macros[alternate].span);
+                diagnostic.related.push(Related { span: self.project.macros[primary].span, message: "First procedural macro declared here".into() });
+                self.diagnostics.push(diagnostic);
+            }
         }
     }
 
@@ -2686,16 +3205,25 @@ impl Loader<'_> {
                 let abi = match &argument.kind {
                     ExprKind::Path(path) if path.as_slice() == ["sysv64"] => CAbi::Sysv64,
                     ExprKind::Path(path) if path.as_slice() == ["win64"] => CAbi::Win64,
+                    ExprKind::Path(path) if path.as_slice() == ["aapcs64"] => CAbi::Aapcs64,
                     _ => {
                         self.diagnostics.push(Diagnostic::error(
                             "HUE-R008",
-                            "C ABI expects sysv64 or win64",
+                            "C ABI expects sysv64, win64 or aapcs64",
                             argument.span,
                         ));
                         return;
                     }
                 };
                 self.project.c_abi_selection = Some(span);
+                if abi == CAbi::Aapcs64 && self.external_target.is_none() {
+                    self.diagnostics.push(Diagnostic::error(
+                        "HUE-R008",
+                        "aapcs64 requires an explicit AArch64 external C target",
+                        argument.span,
+                    ));
+                    return;
+                }
                 if let Some(target) = &self.external_target
                     && abi != target.abi
                 {
@@ -3014,6 +3542,11 @@ impl Loader<'_> {
             if !first {
                 continue;
             }
+            let associated_output = trait_entry
+                .declaration
+                .associated
+                .as_ref()
+                .map(|_| args.to_vec());
             let trait_identity =
                 trait_application(self.project.qualified_trait(trait_id), &arguments);
             let provider = exported.then(|| self.project.qualified_module(module));
@@ -3087,7 +3620,7 @@ impl Loader<'_> {
                 if receiver_method
                     && matches!(
                         implementation.target.kind,
-                        syntax::TypeKind::Named(_) | syntax::TypeKind::Generic(..)
+                        syntax::TypeKind::Named(_) | syntax::TypeKind::Generic(..) | syntax::TypeKind::CapacityGeneric(..) | syntax::TypeKind::Owner(_) | syntax::TypeKind::HeapArray(_)
                     )
                 {
                     self.project
@@ -3120,7 +3653,7 @@ impl Loader<'_> {
                         target_name: (trait_entry.declaration.associated.is_some()
                             || matches!(
                                 implementation.target.kind,
-                                syntax::TypeKind::Named(_) | syntax::TypeKind::Generic(..)
+                                syntax::TypeKind::Named(_) | syntax::TypeKind::Generic(..) | syntax::TypeKind::CapacityGeneric(..) | syntax::TypeKind::Owner(_) | syntax::TypeKind::HeapArray(_)
                             ))
                         .then(|| target_key.clone()),
                     });
@@ -3131,7 +3664,7 @@ impl Loader<'_> {
             if need_instances
                 && matches!(
                     implementation.target.kind,
-                    syntax::TypeKind::Named(_) | syntax::TypeKind::Generic(..)
+                    syntax::TypeKind::Named(_) | syntax::TypeKind::Generic(..) | syntax::TypeKind::CapacityGeneric(..) | syntax::TypeKind::Owner(_) | syntax::TypeKind::HeapArray(_)
                 )
             {
                 instances
@@ -3139,6 +3672,7 @@ impl Loader<'_> {
                     .or_default()
                     .push(ResolvedImpl {
                         receiver_key: target_key,
+                        associated_output,
                         instance: BoundInstance {
                             receiver: implementation.target,
                             receiver_module: module,
@@ -3154,6 +3688,7 @@ impl Loader<'_> {
         }
         self.resolve_impl_uses();
         self.resolve_bound_functions(&instances);
+        self.publish_bound_inherent_methods();
     }
 
     fn resolve_bound_functions(
@@ -3161,20 +3696,26 @@ impl Loader<'_> {
         implementations: &BTreeMap<(usize, Vec<String>), Vec<ResolvedImpl>>,
     ) {
         for index in 0..self.project.bound_functions.len() {
-            let template = &self.project.bound_functions[index];
+            let template = self.project.bound_functions[index].clone();
             let function = &template.function;
             let bound = function
                 .trait_bound
                 .as_ref()
                 .expect("registered trait-bounded function");
-            let [parameter] = function.generics.as_slice() else {
+            let [parameter, remaining @ ..] = function.generics.as_slice() else {
                 self.diagnostics.push(Diagnostic::error(
                     "HUE-R009",
-                    "trait-bounded functions require exactly one type parameter",
+                    "trait-bounded functions require a receiver type parameter first",
                     function.header,
                 ));
                 continue;
             };
+            if remaining.iter().any(|name| !function.copy_generics.contains(name)) {
+                self.diagnostics.push(Diagnostic::error(
+                    "HUE-R009", "additional trait-bound function parameters require Copy", function.header,
+                ));
+                continue;
+            }
             if traits::is_named_concrete(parameter)
                 || matches!(parameter.as_str(), "Option" | "Self")
             {
@@ -3196,8 +3737,19 @@ impl Loader<'_> {
                 syntax::TypeKind::Pointer { inner, .. } => inner.as_ref(),
                 _ => &param.ty,
             });
-            if !first_ty.is_some_and(|ty| matches!(&ty.kind, syntax::TypeKind::Named(path) if path.as_slice() == [parameter.as_str()])) {
-                self.diagnostics.push(Diagnostic::error("HUE-R009", format!("the first parameter of a trait-bounded function must have type {parameter}, &{parameter}, &mut {parameter}, or &[{parameter}]"), function.header));
+            let direct = first_ty.is_some_and(|ty| matches!(&ty.kind, syntax::TypeKind::Named(path) if path.as_slice() == [parameter.as_str()]));
+            let record_argument = bound_receiver_record_argument(function).is_some()
+                && first_ty.is_some_and(|ty| match &ty.kind {
+                    syntax::TypeKind::Generic(path, _) => self.project.lookup_record(template.module, path)
+                        .is_ok_and(|id| !self.project.enums.contains_key(&id)),
+                    syntax::TypeKind::CapacityGeneric(path, _, capacity) => {
+                        let mut specialized=path.clone();specialized.push(syntax::value_member(&[*capacity]));
+                        self.project.lookup_record(template.module,&specialized).is_ok_and(|id| !self.project.enums.contains_key(&id))
+                    }
+                    _ => false,
+                });
+            if !template.explicit_receiver && !direct && !record_argument {
+                self.diagnostics.push(Diagnostic::error("HUE-R009", format!("the first parameter of a trait-bounded function must have type {parameter}, &{parameter}, &mut {parameter}, &[{parameter}], or a nominal record with {parameter} as one direct type argument"), function.header));
                 continue;
             }
             let Some((path, args)) = traits::trait_reference(bound) else {
@@ -3240,26 +3792,59 @@ impl Loader<'_> {
                 continue;
             }
             let arity = declaration.declaration.generics.len();
-            let Some(arguments) =
-                self.project
-                    .trait_argument_keys(template.module, args, arity, Some(parameter))
-            else {
+            // Associated lowering models its one output as an internal trait
+            // argument. A source bound without that argument infers it from
+            // the unique unscoped implementation selected for each receiver.
+            let inferred_output =
+                declaration.declaration.associated.is_some() && arity == declaration.declaration.associated_names().count() && args.is_empty();
+            if inferred_output && !remaining.is_empty() {
                 self.diagnostics.push(Diagnostic::error(
-                    "HUE-R009",
-                    format!(
-                        "trait '{}' needs {arity} supported concrete type arguments",
-                        declaration.declaration.name
-                    ),
-                    bound.span,
+                    "HUE-R009", "an inferred associated output with additional Copy parameters is not yet supported", bound.span,
                 ));
                 continue;
-            };
-            let Some(matching) = implementations.get(&(trait_id, arguments)) else {
-                continue;
+            }
+            let matching: Vec<&ResolvedImpl> = if inferred_output {
+                implementations
+                    .iter()
+                    .filter(|((id, _), _)| *id == trait_id)
+                    .flat_map(|(_, entries)| entries.iter())
+                    .collect()
+            } else {
+                let Some(arguments) =
+                    self.project
+                        .trait_argument_keys(template.module, args, arity, Some(parameter))
+                else {
+                    self.diagnostics.push(Diagnostic::error(
+                        "HUE-R009",
+                        format!(
+                            "trait '{}' needs {arity} supported concrete type arguments",
+                            declaration.declaration.name
+                        ),
+                        bound.span,
+                    ));
+                    continue;
+                };
+                implementations
+                    .get(&(trait_id, arguments))
+                    .into_iter()
+                    .flatten()
+                    .collect()
             };
             let start = self.project.functions.len();
-            for implementation in matching {
+            for implementation in &matching {
                 let mut function = template.function.clone();
+                if let Some(output) = &implementation.associated_output {
+                    associated::lower_bound_projection(
+                        &mut self.project,
+                        template.module,
+                        &mut function,
+                        trait_id,
+                        parameter,
+                        implementation.instance.receiver_module,
+                        &implementation.receiver_key,
+                        output,
+                    );
+                }
                 let provider =
                     &self.project.scoped.implementations[implementation.instance.implementation];
                 function.name = if provider.exported {
@@ -3748,7 +4333,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write(
             "child.hue",
-            "#target[Windows] fn win() -> i32 { std::primitive::min_i32(0, 1) }",
+            "#[target(Windows)] fn win() -> i32 { std::primitive::min_i32(0, 1) }",
         );
         let mut cache = ParseCache::default();
         for (target, windows) in [
@@ -3759,7 +4344,7 @@ mod tests {
         ] {
             fixture.write(
                 "main.hue",
-                &format!("#target[{target}] use child; fn main() {{}}"),
+                &format!("#[target({target})] use child; fn main() {{}}"),
             );
             let (project, diagnostics) = load_cached_with_externs(
                 &fixture.0,
@@ -3950,8 +4535,8 @@ mod tests {
         fixture.write(
             "main.hue",
             r#"
-                [#target: { freestanding }]
-                [#allocator: { platform::RegionAllocator }]
+                #[target(freestanding)]
+                #[allocator(platform::RegionAllocator)]
                 use std::memory::Allocator as Alloc;
                 use child;
             "#,
@@ -3976,10 +4561,7 @@ mod tests {
             .iter()
             .position(|scope| scope.name == "child")
             .unwrap();
-        assert_eq!(
-            project.lookup_standard(child, &["Map".into()]),
-            Some(StandardItem::Opaque)
-        );
+        assert!(matches!(project.lookup(child, &["Map".into()]), Ok((Target::Record(_), _))));
         assert_eq!(
             project.lookup_standard(child, &["Path".into()]),
             Some(StandardItem::Opaque)
@@ -4055,14 +4637,14 @@ mod tests {
         fixture.write(
             "main.hue",
             r#"
-                [#allocator: { First }]
-                [#allocator: { Second }]
+                #[allocator(First)]
+                #[allocator(Second)]
                 use child;
-                [#allocator_hint: { true }]
+                #[allocator_hint(true)]
                 fn std() {}
             "#,
         );
-        fixture.write("child.hue", "[#target: { hosted }]");
+        fixture.write("child.hue", "#[target(hosted)]");
         let (_, errors) = load(&fixture.0, &mut Sources::default());
         assert!(
             errors
@@ -4079,7 +4661,7 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write(
             "main.hue",
-            "[#target: { freestanding }] use std::os::Clock;",
+            "#[target(freestanding)] use std::os::Clock;",
         );
         let (_, errors) = load(&fixture.0, &mut Sources::default());
         assert!(
@@ -4109,8 +4691,8 @@ mod tests {
             "first.hue",
             r#"
                 pkg trait Identity<Output> {
-                    [#requires: { value >= 0 }]
-                    [#ensures: { result >= 0 }]
+                    #[requires(value >= 0)]
+                    #[ensures(result >= 0)]
                     pkg fn value(self, value: i32) -> Output;
                 }
             "#,
@@ -4141,12 +4723,12 @@ mod tests {
             "main.hue",
             r#"
                 trait Read {
-                    [#requires: { n >= 0 }]
-                    [#ensures: { result >= 0 }]
+                    #[requires(n >= 0)]
+                    #[ensures(result >= 0)]
                     fn read(n: i32) -> i32;
                 }
                 impl Read for i32 {
-                    [#requires: { value > 0 }]
+                    #[requires(value > 0)]
                     fn read(value: i32) -> i32 { value }
                 }
                 impl Read for i32 { fn read(n: i32) -> i32 { n } }

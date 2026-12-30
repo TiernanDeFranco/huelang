@@ -4,6 +4,8 @@ use crate::ir::{Expr, ExprKind as E, MemoryPredicate as M, Signature, Type, Writ
 
 pub(super) fn same_place(state: &State, a: &Pointer, b: &Pointer) -> Option<bool> {
     let (a, b) = (&a.place, &b.place);
+    // Union alternatives overlap physically; do not infer identity from their logical field indices.
+    if a.variant_guard().is_some() || b.variant_guard().is_some() || state.roots[a.root].text_origin_only || state.roots[b.root].text_origin_only { return None; }
     if [a, b]
         .iter()
         .any(|p| p.window.is_some() || !matches!(state.roots[p.root].contents, Contents::Live(_)))

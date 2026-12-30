@@ -94,7 +94,7 @@ an absolute std directory only when intentionally selecting a snapshot.
    Test an early success without a write and a stale generation.
 4. Preserve failing tests, including false helper and edited-cache probes.
    Never add trust or assume allocation success merely to pass a check.
-   Reserve `#trust[condition, reason = "..."];` for a reviewed external
+   Reserve `#[trust(condition, reason = "...")];` for a reviewed external
    scalar premise. Check it at the boundary in an instrumented test build.
    A single unchecked read supplies no logical fact. Never use it for
    speed without comparing generated code and measuring the hot path.

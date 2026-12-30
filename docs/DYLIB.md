@@ -82,7 +82,7 @@ use std::ffi::CStr;
   even when an OS unload fails; this API does not report that OS status.
 - Windows x64 and Linux x64 are the tested native hosts. Linux tests used
   Ubuntu 24.04 with glibc's integrated loader functions; other hosts may need
-  an explicit `#link[dynamic("dl")]` in the project root. The POSIX source
+  an explicit `#[link(dynamic("dl"))]` in the project root. The POSIX source
   includes an Apple branch, but macOS builds and execution are not verified.
   Freestanding builds and [APE](APE.md) reject reachable calls to this hosted
   API. APE's bundled native libraries use a different adapter.

@@ -1,4 +1,4 @@
-#allocator[primary]
+#[allocator(primary)]
 
 use std::string::String;
 
@@ -27,7 +27,7 @@ fn refuses(bytes: u64, alignment: u64, occupied: u64) -> u64 {
 
     // Existing storage grows in its issuer even when another pool is selected.
     {
-        #allocator[refuses]
+        #[allocator(refuses)]
         if !owner.try_append@(old) { return 5; }
     }
     if owner.len() != 4 || owner.capacity() != 4 { return 6; }

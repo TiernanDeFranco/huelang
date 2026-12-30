@@ -1,2 +1,9 @@
 # The Windows driver sends these scripts to Bash on WSL.
 *.sh text eol=lf
+
+# Preserve upstream release checksums for vendored cryptographic source bytes.
+std/src/crypto/vendor/monocypher-4.0.3/monocypher.c -text
+std/src/crypto/vendor/monocypher-4.0.3/monocypher.h -text
+std/src/crypto/vendor/monocypher-4.0.3/LICENCE.md -text
+std/src/crypto/vendor/monocypher-4.0.3/monocypher-ed25519.c -text
+std/src/crypto/vendor/monocypher-4.0.3/monocypher-ed25519.h -text

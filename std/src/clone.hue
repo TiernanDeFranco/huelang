@@ -11,7 +11,7 @@ pub trait Clone {
     /// @fn example() {
     ///     let original = 17;
     ///     let cloned = Clone::clone@(&original);
-    ///     #assert[cloned == 17];
+    ///     #[assert(cloned == 17)];
     /// }
     /// ```
     pub @fn clone(&self) -> Self;
@@ -34,7 +34,7 @@ impl Clone for i32 {
 /// fn example() {
 ///     let mut scratch = [0, 0, 0];
 ///     if clone_into_i32x3([10, 20, 30], &mut scratch) {
-///         #assert[scratch.len() == 3];
+///         #[assert(scratch.len() == 3)];
 ///     }
 /// }
 /// ```
@@ -56,7 +56,7 @@ pub fn clone_into_i32x3(source: [i32; 3], destination: &mut [i32]) -> bool
 /// value is copied before the destination is written. No Clone impl is used.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::clone::copy_at;
 ///
 /// struct Reading { level: i32, valid: bool }
@@ -64,10 +64,10 @@ pub fn clone_into_i32x3(source: [i32; 3], destination: &mut [i32]) -> bool
 /// fn example() {
 ///     let mut values = [Reading { level: 3, valid: true }, Reading { level: 0, valid: false }];
 ///     copy_at(&mut values, 0, 1);
-///     #assert[values[0].level == 3];
-///     #assert[values[1].level == 3];
+///     #[assert(values[0].level == 3)];
+///     #[assert(values[1].level == 3)];
 ///     copy_at(&mut values, 1, 1);
-///     #assert[values[1].level == 3];
+///     #[assert(values[1].level == 3)];
 /// }
 /// ```
 pub fn copy_at<T: Copy>(items: &mut [T], from: usize, to: usize)
@@ -84,7 +84,7 @@ pub fn copy_at<T: Copy>(items: &mut [T], from: usize, to: usize)
 /// for fresh storage and copy_within when the views might overlap.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::clone::copy_slice;
 ///
 /// fn example() {
@@ -108,7 +108,7 @@ pub fn copy_slice<T: Copy>(src: &[T], dst: &mut [T])
 /// accepts either endpoint through items.len(). No allocation or clone call.
 ///
 /// ```hue,check
-/// #target[freestanding]
+/// #[target(freestanding)]
 /// use std::clone::copy_within;
 ///
 /// fn shift(items: &mut [u8]) -> bool {

@@ -36,7 +36,7 @@ Use `#check` for a terminating guard partway through a function.
 
 ```hue
 fn selected(values: &[i32; 4], index: usize) -> i32 {
-    #check[index < 4];
+    #[check(index < 4)];
     (*values)[index]
 }
 ```

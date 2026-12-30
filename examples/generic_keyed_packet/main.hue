@@ -1,0 +1,14 @@
+trait Key { fn enabled(&self) -> bool; }
+struct Enabled { id:i32 }
+struct Packet<A,B> { pub a:A, pub b:B }
+impl Key for Enabled { fn enabled(&self)->bool { true } }
+fn packet<K:Key,V:Copy,W:Copy>(key:&K,a:V,b:W)->Option<Packet<V,W>> {
+    let local:Packet<V,W> = Packet { a:a,b:b };
+    if key.enabled() { Option::Some(local) } else { None }
+}
+fn main()->i32 {
+    let key=Enabled{id:1}; let x:u16=42;
+    let v:Option<Packet<u16,bool>>=packet(&key,x,true);
+    match v { Some(p)=>{if p.a!=42 || !p.b {return 1;}}, None=>{return 2;} };
+    0
+}

@@ -70,7 +70,7 @@ Dependency keys match the declaring package names. A single-package project that
 
 To restrict an external dependency, add a nonempty list of lowercase OS names
 to its existing entry. Omit the field for shared dependencies. A single OS
-still uses a list. Only windows and linux are supported, without duplicates.
+still uses a list. Supported source-host filters are windows, linux and macos, without duplicates.
 
 ```toml
 [dependencies]
@@ -80,8 +80,8 @@ desktop = { path = "../desktop", target = ["windows", "linux"] }
 ```
 
 An inactive dependency's directory need not exist. Match its imports and
-declarations with `#target[Linux]` or `#target[Windows]` before each item,
-or group them under `#target[Linux: { ... }]`. Groups share their containing
+declarations with `#[target(Linux)]` or `#[target(Windows)]` before each item,
+or `#[target(MacOS)]`, or group them under `#[target(Linux)] { ... }`. Groups share their containing
 scope. You can also target a method or a group of methods inside one impl.
 Inactive items still need valid syntax; their names and paths are not resolved. [Portable builds](APE.md) validate each host independently.
 
@@ -168,3 +168,16 @@ hue build --all --locked
 `hue lock` records the whole project graph in one root `hue.lock`, with relative paths and deterministic package order. `--locked` compares the resolved graph to that file before checking or building. Source edits keep the graph lock valid and are checked independently by the proof cache.
 
 Manifest and lock diagnostics use `HUE-PKG001`. `--timings --json` includes `manifest_ms` for graph discovery. [Filesystem module rules](SPEC.md#source-and-modules)
+
+
+## Named external targets
+
+Declare `[targets]` in the root `hue.toml` to map explicitly selected names to
+local external target manifests. For example, `windows-sdk = "targets/windows-sdk.toml"`
+selects `hue build --target windows-sdk` from the workspace, or
+`hue build PROJECT --target windows-sdk` from another directory. Names are
+lowercase ASCII letters/digits/hyphens/underscores, up to 64 characters, and
+must agree with the target file's name. An explicit `--target ./file.toml`
+remains supported. An unavailable or absent unselected target is harmless;
+its configuration is not evaluated on a normal build. Target configuration
+files are protected from build-output overwrites. See [external target manifests](EXTERNAL_TARGETS.md#target-format-1).

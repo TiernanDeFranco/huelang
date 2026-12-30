@@ -1,0 +1,7 @@
+//! Explicit secret-buffer cleanup. It does not erase independent copies or registers.
+use C "memory.c";
+trusted ffi fn hue_crypto_wipe(out:&mut [u8]) effects:[Write(out)];
+
+/// Overwrite every byte without an allocating operation or dead-store removal.
+/// This only clears this storage; it cannot erase copies or register contents.
+pub fn wipe(out:&mut [u8]) {hue_crypto_wipe(out);}

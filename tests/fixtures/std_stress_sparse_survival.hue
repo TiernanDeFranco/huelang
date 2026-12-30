@@ -31,16 +31,16 @@ fn preserve(p: &mut Store<usize>, index: usize, keep: Key, split: bool) -> bool 
     let removed = p.remove_at(index);
     if split { let scratch = 1; };
 
-    #assert[removed == picked];
-    #assert[(*p).sparse.data[victim.slot] == 4];
-    #assert[row < (*p).entities.len];
-    #assert[(*p).entities.data[row] == keep];
-    #assert[(*p).components.data[row] == previous];
-    #assert[(*p).sparse.data[keep.slot] == row];
+    #[assert(removed == picked)];
+    #[assert((*p).sparse.data[victim.slot] == 4)];
+    #[assert(row < (*p).entities.len)];
+    #[assert((*p).entities.data[row] == keep)];
+    #[assert((*p).components.data[row] == previous)];
+    #[assert((*p).sparse.data[keep.slot] == row)];
     if index < last {
-        #assert[(*p).entities.data[index] == moved];
-        #assert[(*p).components.data[index] == tail];
-        #assert[(*p).sparse.data[moved.slot] == index];
+        #[assert((*p).entities.data[index] == moved)];
+        #[assert((*p).components.data[index] == tail)];
+        #[assert((*p).sparse.data[moved.slot] == index)];
     }
     true
 }

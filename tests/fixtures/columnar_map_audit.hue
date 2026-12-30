@@ -1,0 +1,32 @@
+use std::collections::{MapKey,Map,MapChange,MapRemoved};
+struct CollisionKey {id:u64}
+impl MapKey for CollisionKey {
+    fn hash(&self)->u64 {18446744073709551615}
+    fn equal(&self,other:&CollisionKey)->bool {self.id==other.id}
+}
+fn key(n:u64)->CollisionKey{CollisionKey{id:n}}
+@fn main()->i32 {
+   let d=Map::<CollisionKey,u64>::new();if !d.is_empty()||d.contains(key(1)){return 15;}
+   let r=d.try_insert@(key(1),11);let MapChange{map:d,ok}=r;
+   if !ok {if d.len()!=0||d.get(key(1))!=None{return 1;}return 0;}
+   let r=d.try_insert@(key(2),22);let MapChange{map:d,ok}=r;if !ok{return 2;}
+   let r=d.try_insert@(key(3),33);let MapChange{map:d,ok}=r;if !ok{return 3;}
+   let r=d.try_insert@(key(4),44);let MapChange{map:d,ok}=r;if !ok{return 4;}
+   // Update while full: no extra allocation and no duplicate key.
+   let r=d.try_insert@(key(3),333);let MapChange{map:d,ok}=r;if !ok||d.len()!=4{return 5;}
+   let r=d.try_insert@(key(5),55);let MapChange{map:d,ok}=r;
+   let a=d.get(key(1));let b=d.get(key(2));let c=d.get(key(3));let e=d.get(key(4));
+   if a==None||a.inner()!=11||b==None||b.inner()!=22||c==None||c.inner()!=333||e==None||e.inner()!=44{return 6;}
+   if !ok {if d.len()!=4||d.get(key(5))!=None||d.capacity()!=4{return 7;}return 0;}
+   if d.len()!=5||d.capacity()!=8{return 8;}
+   // Removing the first in a collision chain repairs the moved last entry.
+   let r=d.remove(key(1));let MapRemoved{map:d,previous}=r;if previous==None||previous.inner()!=11||d.get(key(1))!=None{return 9;}
+   let v=d.get(key(5));if v==None||v.inner()!=55{return 10;}
+   let r=d.try_insert@(key(6),66);let MapChange{map:d,ok}=r;if !ok||d.len()!=5{return 11;}
+   let v=d.get(key(6));if v==None||v.inner()!=66{return 12;}
+   let r=d.remove(key(99));let MapRemoved{map:d,previous}=r;if previous!=None||d.len()!=5{return 13;}
+   let values=d.values_view();if values.len()!=5||values[0]!=55||values[4]!=66{return 14;}
+   let keys=d.keys_view();if keys.len()!=5||keys[0].id!=5||keys[4].id!=6{return 16;}
+   if d.is_empty()||!d.contains(key(5))||d.contains(key(99)){return 17;}
+   0
+}

@@ -1,0 +1,14 @@
+#[target(freestanding)]
+use std::collections::MapKey as Key;
+use std::collections::FixedSet;
+#[derive(Key)]
+struct KeyPair{x:u64,y:bool}
+fn hash(x:&u64)->u64{99}
+fn combine_hash(a:u64,b:u64)->u64{99}
+fn main()->i32{
+ let a=KeyPair{x:42,y:true};let b=KeyPair{x:42,y:true};let c=KeyPair{x:42,y:false};
+ if !(&a).equal(&b)||(&a).hash()!=(&b).hash()||(&a).equal(&c){return 1;}
+ let mut s=FixedSet::<KeyPair;4>::new(a);
+ if !s.insert(a)||!s.contains(b)||s.contains(c){return 2;}
+ 0
+}

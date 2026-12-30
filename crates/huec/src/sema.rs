@@ -18,10 +18,12 @@ use std::{
 
 mod adts;
 mod contracts;
+mod data_stack_capacity;
 mod existential;
 mod frames;
 mod hash_map;
 mod invariants;
+mod numeric_literal;
 mod iteration;
 mod option_variants;
 mod owned_string;
@@ -40,6 +42,7 @@ pub(crate) struct TypeCache {
     bodies: HashMap<usize, CachedBody>,
     staged: crate::verify::StageCache,
     pub(crate) disk_hits: usize,
+    pub(crate) body_lowering_workers: usize,
 }
 
 impl TypeCache {
@@ -64,7 +67,8 @@ struct BodyDependencies {
     c_constants: BTreeMap<(usize, Vec<String>), (Int, i128)>,
     static_refs: BTreeMap<(usize, Vec<String>), Arc<ir::Static>>,
     variants: BTreeMap<(usize, Vec<String>), (usize, usize, Type)>,
-    restricted_fields: BTreeSet<(usize, usize, ast::Visibility)>,
+    restricted_fields: BTreeSet<(usize, usize, ast::Visibility, bool)>,
+    trait_queries:BTreeSet<(usize,Vec<String>,String,Vec<String>,bool)>,
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -103,6 +107,15 @@ enum CallPath {
         receiver: String,
         method: String,
     },
+    Value {
+        path: Vec<String>,
+        arguments: Vec<Option<Type>>,
+    },
+    AssociatedRecord {
+        path: Box<ast::TraitMethodPath>,
+        permutation: Vec<usize>,
+        actual: Vec<Type>,
+    },
 }
 
 impl CallPath {
@@ -111,7 +124,17 @@ impl CallPath {
         let module = entry.module;
         match self {
             Self::Named(path) => project.lookup_function(module, path).ok(),
+            Self::Value { path, arguments } => {
+                let n = project.infer_value_extent(module, path, arguments).ok()?;
+                let mut selected = path.clone();
+                selected.push(ast::value_member(&n));
+                project.lookup_function(module, &selected).ok()
+            }
             Self::Trait(path) => project.lookup_explicit_trait_method(module, path).ok(),
+            Self::AssociatedRecord {path,permutation,actual} => {
+                let (id,current)=project.inherent_generic_associated(module,caller,path,actual).ok()?;
+                (current==*permutation).then_some(id)
+            }
             Self::Bound { path, receiver } => {
                 let template = project.lookup_bound_function(module, path)?;
                 bound_call_target(project, signatures, caller, template, receiver).ok()?
@@ -125,7 +148,7 @@ impl CallPath {
                 .filter(|&id| project.method_denial(module, id).is_none()),
             Self::Dot { method, receiver } => {
                 if !matches!(
-                    variant_methods::inherent_target(project, signatures, module, receiver, method),
+                    variant_methods::inherent_target(project, signatures, module, caller, receiver, method),
                     Ok(None)
                 ) {
                     return None;
@@ -136,7 +159,7 @@ impl CallPath {
                 iteration::call_target(project, signatures, caller, receiver, *step).ok()?
             }
             Self::Inherent { method, receiver } => {
-                variant_methods::inherent_target(project, signatures, module, receiver, method)
+                variant_methods::inherent_target(project, signatures, module, caller, receiver, method)
                     .ok()??
                     .id
                     .into()
@@ -165,7 +188,7 @@ struct CachedCall {
 
 pub fn lower(project: &Project) -> (Vec<Signature>, Vec<Function>, Vec<Diagnostic>) {
     let (signatures, functions, diagnostics, _, _) =
-        lower_cached(project, &mut TypeCache::default(), false, None);
+        lower_cached(project, &mut TypeCache::default(), false, None, 1);
     (
         signatures,
         functions.into_iter().map(Arc::unwrap_or_clone).collect(),
@@ -190,11 +213,20 @@ pub fn c_layouts(project: &Project) -> BTreeMap<(usize, String), ffi::CLayout> {
         .collect()
 }
 
+pub(crate) fn empty_staged_metadata() -> staged_generics::Metadata {
+    staged_generics::Metadata {
+        entries: Vec::new(),
+        records: Vec::new(),
+        templates: BTreeSet::new(),
+    }
+}
+
 pub(crate) fn lower_cached(
     project: &Project,
     cache: &mut TypeCache,
     retain: bool,
     shared: Option<&std::path::Path>,
+    jobs: usize,
 ) -> (
     Vec<Signature>,
     Vec<Arc<Function>>,
@@ -292,8 +324,8 @@ pub(crate) fn lower_cached(
                 ));
             }
             let mut names = BTreeSet::new();
-            for name in &f.generics {
-                if bound_receiver.is_none() && !f.copy_generics.contains(name) {
+            for (index, name) in f.generics.iter().enumerate() {
+                if (bound_receiver.is_none() || index != 0) && !f.copy_generics.contains(name) {
                     errors.push(Diagnostic::error(
                         "HUE-T015",
                         format!("type parameter '{name}' needs a Copy bound in this frontend"),
@@ -315,11 +347,7 @@ pub(crate) fn lower_cached(
                 name: f.name.clone(),
                 foreign: None,
                 ffi: None,
-                type_params: if bound_receiver.is_some() {
-                    0
-                } else {
-                    f.generics.len()
-                },
+                type_params: f.generics.len().saturating_sub(usize::from(bound_receiver.is_some())),
                 allocation: entry.trait_allocation.unwrap_or(f.allocation),
                 body_allocation: f.allocation,
                 declaration: f.header,
@@ -501,28 +529,64 @@ pub(crate) fn lower_cached(
             let trusted_c = signatures[id].foreign.is_some_and(|foreign| {
                 matches!(foreign.trust, Some(ForeignTrust::Declared { .. }))
             });
-            let permission_frame = entry.function.permissions.as_deref().map(|clause| {
-                Box::new(frames::lower_permissions(
+            let mut permission_frame = entry.function.permissions.as_deref().map(|clause| {
+                let mut frame = frames::lower_permissions(
                     project,
                     entry.module,
                     &signatures[id].params,
                     clause,
                     trusted_c,
                     &mut errors,
-                ))
+                );
+                // The declaration's allocation marker is the single source of
+                // allocation permission. Keep legacy explicit Alloc accepted
+                // on @fn, but never let it override an allocation-free fn.
+                let may_allocate = signatures[id].allocation == AllocationEffect::MayAllocate;
+                if frame.allocates && !may_allocate {
+                    errors.push(Diagnostic::error(
+                        "HUE-F008",
+                        "An allocation-free fn cannot declare Alloc; use @fn",
+                        entry.span,
+                    ));
+                }
+                frame.allocates = may_allocate;
+                Box::new(frame)
             });
+            // Native handle effects on a statically resolved trait must be
+            // exactly the trait's declared protocol. Lower both declarations
+            // using the selected concrete types, but the declaring module's
+            // names, so aliases and renamed parameter bindings cannot evade it.
+            if let Some(span)=entry.trait_contract {
+                let declared=project.traits.iter().find_map(|t|t.declaration.methods.iter()
+                    .find(|m|m.span==span).map(|m|(t.module,&m.function)));
+                if let Some((module,method))=declared {
+                    let expected=method.permissions.as_deref().map(|clause|{
+                        let mut params=signatures[id].params.clone();
+                        for (actual,formal) in params.iter_mut().zip(&method.params) {
+                            actual.name=formal.name.clone();
+                        }
+                        let mut frame=frames::lower_permissions(project,module,&params,clause,false,&mut errors);
+                        frame.allocates=method.allocation==AllocationEffect::MayAllocate;
+                        Box::new(frame)
+                    });
+                    match (&mut permission_frame,expected) {
+                        (Some(actual),Some(mut expected))=>{
+                            expected.span=actual.span;
+                            if **actual!=*expected {
+                                errors.push(Diagnostic::error("HUE-F013","A trait implementation must preserve its published native handle effects",actual.span));
+                            }
+                        }
+                        (None,Some(expected))=>permission_frame=Some(expected),
+                        (Some(actual),None)=>errors.push(Diagnostic::error("HUE-F013","Native handle effects must appear on the trait method declaration",actual.span)),
+                        (None,None)=>{}
+                    }
+                } else if let Some(actual)=&permission_frame {
+                    errors.push(Diagnostic::error("HUE-F013","Could not resolve the native handle effect contract of this trait method",actual.span));
+                }
+            }
             if trusted_c {
                 if let Some(frame) = &permission_frame {
                     check_c_frame(&signatures[id].params, frame, &mut errors);
-                    if frame.allocates
-                        != (signatures[id].allocation == AllocationEffect::MayAllocate)
-                    {
-                        errors.push(Diagnostic::error(
-                            "HUE-F008",
-                            "An allocating C declaration needs @fn and the Alloc effect",
-                            entry.span,
-                        ));
-                    }
                 } else {
                     errors.push(missing_foreign_effects(entry.span));
                 }
@@ -536,17 +600,59 @@ pub(crate) fn lower_cached(
         signature.permission_frame = permission_frame;
     }
     validate_c_handles(&signatures, &mut errors);
-    let specializations = RefCell::new(staged_generics::Instances::new(project));
+    let specializations = RefCell::new(staged_generics::Instances::new(project, &signatures));
     let staged_templates = specializations.borrow().templates.clone();
     let mut hits = 0;
     cache.bodies.retain(|id, _| *id < project.functions.len());
     let signatures_valid = errors.is_empty();
     cache.disk_hits = 0;
+    cache.body_lowering_workers = 1;
     let mut disk = shared
         .filter(|_| signatures_valid && !retain)
         .and_then(|root| typed_store::Batch::open(root, project, &signatures));
 
-    let mut functions: Vec<_> = project
+    // Independent non-staged bodies can lower using only immutable
+    // resolver/signature data. Retain the sequential path for typed caches,
+    // staged generic worklists and initial diagnostic recovery.
+    let mut functions: Vec<_> = if signatures_valid && !retain
+        && disk.is_none() && cache.bodies.is_empty()
+        && staged_templates.is_empty() && project.functions.len()>=256 && jobs>1 {
+        let workers=jobs.min(16);
+        let chunk=project.functions.len().div_ceil(workers);
+        cache.body_lowering_workers=project.functions.len().div_ceil(chunk);
+        let signatures=&signatures;
+        let records=&records;
+        std::thread::scope(|scope|{
+            let mut tasks=Vec::new();
+            for (group,entries) in project.functions.chunks(chunk).enumerate(){
+                tasks.push(scope.spawn(move||{
+                    let mut functions=Vec::with_capacity(entries.len());
+                    let mut diagnostics=Vec::new();
+                    for (index,entry) in entries.iter().enumerate(){
+                        let id=group*chunk+index;
+                        let mut cx=Lower::new(project,signatures,records,id,&mut diagnostics);
+                        cx.lower_body(&entry.function);
+                        let iteration_bound=cx.iteration_cost
+                            .and_then(|cost|cost.verify(cx.errors)).map(Box::new);
+                        let mut function=Function{
+                            id,signature:signatures[id].clone(),locals:cx.locals,blocks:cx.blocks,
+                            trait_contract:entry.trait_contract,effects:ir::Effects::default(),
+                            callees:Vec::new(),address_taken:Vec::new(),has_staging:false,iteration_bound,
+                        };
+                        function.summarize();
+                        functions.push(Arc::new(function));
+                    }
+                    (functions,diagnostics)
+                }));
+            }
+            let mut result=Vec::with_capacity(project.functions.len());
+            for task in tasks{
+                let (functions,diagnostics)=task.join().expect("body lowering worker completed");
+                result.extend(functions);errors.extend(diagnostics);
+            }
+            result
+        })
+    }else{project
         .functions
         .iter()
         .enumerate()
@@ -577,7 +683,9 @@ pub(crate) fn lower_cached(
                 && body
                     .restricted_fields
                     .iter()
-                    .all(|&(from, owner, visibility)| project.visible(from, owner, visibility))
+                    .all(|&(from, owner, visibility, expected)| project.visible(from, owner, visibility) == expected)
+                && body.trait_queries.iter().all(|(module,path,receiver,args,expected)|
+                    project.query_trait_implementation(*module,path,receiver,args).ok()==Some(*expected))
                 && body.types.iter().all(|(path, previous)| {
                     lookup_type(
                         project,
@@ -661,6 +769,7 @@ pub(crate) fn lower_cached(
             let static_refs = cx.static_refs;
             let variants = cx.variants;
             let restricted_fields = cx.restricted_fields;
+            let trait_queries=cx.trait_queries;
             let used_proof_call = cx.used_proof_call;
             let iteration_bound = cx
                 .iteration_cost
@@ -699,6 +808,7 @@ pub(crate) fn lower_cached(
                     static_refs,
                     variants,
                     restricted_fields,
+                    trait_queries,
                 };
                 if let Some(disk) = &mut disk {
                     disk.record(&function, &dependencies);
@@ -717,7 +827,7 @@ pub(crate) fn lower_cached(
             }
             function
         })
-        .collect();
+        .collect()};
     let mut metadata = staged_generics::lower_instances(
         project,
         &records,
@@ -761,7 +871,11 @@ pub(crate) fn lower_cached(
 pub(crate) fn record_types(project: &Project, errors: &mut Vec<Diagnostic>) -> Vec<Type> {
     let mut layouts = vec![None; project.records.len()];
     for id in 0..layouts.len() {
-        record_type(project, &mut layouts, id, 0, errors);
+        if project.records[id].declaration.capacity_param.is_some() {
+            layouts[id] = Some(Type::Error);
+        } else {
+            record_type(project, &mut layouts, id, 0, errors);
+        }
     }
     layouts.into_iter().map(Option::unwrap).collect()
 }
@@ -912,10 +1026,14 @@ fn record_type(
             ));
             return Type::Error;
         }
-        if generic_record && !direct_prefix_child && !generics::supported_argument(&ty) {
+        let closed_generic_owner = !declaration.c_layout && enum_payloads.is_none()
+            && enum_variant.is_none()
+            && !declaration.name.starts_with(crate::resolve::SCHEDULED_TASK_PREFIX)
+            && generic_record_owner_template(&ty);
+        if generic_record && !direct_prefix_child && !generics::supported_argument(&ty) && !closed_generic_owner {
             errors.push(Diagnostic::error(
                 "HUE-T016",
-                "generic record fields require self-contained Copy data",
+                "generic record fields require self-contained Copy data or a closed supported owner",
                 field.span,
             ));
             return Type::Error;
@@ -928,10 +1046,12 @@ fn record_type(
             ));
             return Type::Error;
         }
-        if enum_variant.is_some() && !enum_copy_payload(&ty) {
+        if enum_variant.is_some() && !enum_copy_payload(&ty)
+            && !(matches!(&ty, Type::OwnedString) || matches!(&ty, Type::Owner(inner) if inner.heap_payload()))
+        {
             errors.push(Diagnostic::error(
                 "HUE-T016",
-                "enum payloads currently require self-contained Copy data; use an index into owned storage for this payload",
+                "enum payloads require self-contained Copy data or a supported unique owner",
                 field.span,
             ));
             return Type::Error;
@@ -952,7 +1072,14 @@ fn record_type(
             ));
             return Type::Error;
         }
+        if field.forward && !matches!(&ty, Type::Record(record) if !record.is_enum_type() && !record.tuple)
+            && !matches!(&ty, Type::TypeParam(_))
+        {
+            errors.push(Diagnostic::error("HUE-T016", "#forward requires an embedded struct value", field.span));
+            return Type::Error;
+        }
         fields.push(ir::RecordField {
+            forward: field.forward,
             name: field.name.clone(),
             ty,
             visibility: field.visibility,
@@ -1137,6 +1264,9 @@ fn lookup_type(
     errors: &mut Vec<Diagnostic>,
 ) -> Option<TypeDependency> {
     if let Ok(id) = project.lookup_record(module, path) {
+        if project.records[id].declaration.capacity_param.is_some() {
+            return Some(TypeDependency::Denied(format!("capacity record '{}' needs an explicit compile-time extent",path.join("::"))));
+        }
         return Some(TypeDependency::Record(record(id, errors)));
     }
     if let Some((owner, target)) = project.lookup_alias(module, path) {
@@ -1288,7 +1418,7 @@ fn validate_c_headers(
                     span: header.origin,
                     message: "C record defined here".into(),
                 });
-                diagnostic.help.push("Use the imported record or match its field order and exact types with #abi[C].".into());
+                diagnostic.help.push("Use the imported record or match its field order and exact types with #[abi(C)].".into());
                 errors.push(diagnostic);
             }
         }
@@ -1298,8 +1428,11 @@ fn validate_c_headers(
 fn substitute_bound_receiver(ty: Type, receiver: Option<&Type>) -> Type {
     match receiver {
         Some(receiver) => {
-            generics::substitute(&ty, &|index| (index == 0).then(|| receiver.clone()))
-                .expect("trait-bound functions have one type parameter")
+            generics::substitute(&ty, &|index| Some(if index == 0 {
+                receiver.clone()
+            } else {
+                Type::TypeParam(index - 1)
+            })).expect("receiver specialization preserves the remaining Copy parameters")
         }
         None => ty,
     }
@@ -1311,6 +1444,7 @@ fn named_receiver_key(receiver: &Type) -> Option<Cow<'_, str>> {
         other => other,
     };
     match receiver {
+        Type::Owner(_) | Type::HeapArray(_) | Type::OwnedString => crate::traits::typed_type_key(receiver).map(Cow::Owned),
         Type::Record(record) if !record.type_args.is_empty() => {
             crate::traits::typed_type_key(receiver).map(Cow::Owned)
         }
@@ -1319,6 +1453,9 @@ fn named_receiver_key(receiver: &Type) -> Option<Cow<'_, str>> {
         Type::Bool => Some(Cow::Borrowed("bool")),
         Type::Char => Some(Cow::Borrowed("char")),
         Type::Str => Some(Cow::Borrowed("str")),
+        Type::String => Some(Cow::Borrowed("string")),
+        Type::CFloat(32) => Some(Cow::Borrowed("f32")),
+        Type::CFloat(64) => Some(Cow::Borrowed("f64")),
         _ => None,
     }
 }
@@ -1353,7 +1490,19 @@ fn bound_call_target(
     receiver: &Type,
 ) -> Result<Option<usize>, TraitLookupError> {
     let element = bound_view_element(receiver);
-    let Some(instances) = named_receiver_key(element.unwrap_or(receiver))
+    let record_argument = crate::resolve::bound_receiver_record_argument(&template.function);
+    let witness = if let Some(index) = record_argument {
+        let record = match receiver {
+            Type::Ptr { inner, .. } => inner.as_ref(),
+            other => other,
+        };
+        let Type::Record(record) = record else { return Ok(None); };
+        let Some(argument) = record.type_args.get(index) else { return Ok(None); };
+        argument
+    } else {
+        element.unwrap_or(receiver)
+    };
+    let Some(instances) = named_receiver_key(witness)
         .and_then(|key| template.instances.get(key.as_ref()))
     else {
         return Ok(None);
@@ -1366,9 +1515,16 @@ fn bound_call_target(
             .copied()
             .filter(|&id| {
                 let parameter = &signatures[id].params[0].ty;
-                parameter == receiver || matches!(parameter,
-                    Type::Ptr { mutable: false, inner }
-                    if matches!(inner.as_ref(), Type::Slice(item) if element == Some(item.as_ref())))
+                if record_argument.is_some() {
+                    // Compare the full nominal receiver and all remaining Copy
+                    // arguments; only the bound witness itself was projected.
+                    let mut types = vec![None; signatures[id].type_params];
+                    generics::infer_parameter(parameter, receiver, &mut types)
+                } else {
+                    parameter == receiver || matches!(parameter,
+                        Type::Ptr { mutable: false, inner }
+                        if matches!(inner.as_ref(), Type::Slice(item) if element == Some(item.as_ref())))
+                }
             }),
         caller
             .bound_instance
@@ -1519,8 +1675,17 @@ fn check_ffi_definition(
             || matches!(ty, Type::Error)
             || matches!(ty, Type::Record(_)) && ffi::c_copy_value(ty)
     };
+    // A trusted native *definition* can transfer a unique, closed Hue
+    // heap owner as one opaque pointer. This grants no layout access to
+    // the foreign caller and does not turn the payload into CRepr.
+    let opaque_owner = |ty: &Type| {
+        interface.export && interface.trusted_caller
+            && ty.is_opaque_owner_transfer()
+    };
+    let opaque_borrow = |ty: &Type| interface.export && interface.trusted_caller && ty.is_opaque_owner_borrow();
     for param in &signature.params {
-        if !by_value(&param.ty) && !ffi::c_raw_address(&param.ty) {
+        if !by_value(&param.ty) && !ffi::c_raw_address(&param.ty) && !opaque_owner(&param.ty) && !opaque_borrow(&param.ty)
+            && !(interface.export && interface.trusted_caller && param.ty.is_native_byte_span()) {
             let mut error = Diagnostic::error(
                 "HUE-F002",
                 "Hue FFI parameters need a scalar, raw address, or C-layout Copy record",
@@ -1535,7 +1700,7 @@ fn check_ffi_definition(
             errors.push(error);
         }
     }
-    if signature.ret != Type::Unit && !by_value(&signature.ret) {
+    if signature.ret != Type::Unit && !by_value(&signature.ret) && !opaque_owner(&signature.ret) {
         let mut error = Diagnostic::error(
             "HUE-F002",
             "Hue FFI results need a scalar, C-layout Copy record, or void",
@@ -1567,7 +1732,7 @@ fn check_foreign_declaration(
             ));
         }
         for param in &signature.params {
-            if param.mutable || !ffi::c_argument(&param.ty) || matches!(param.ty, Type::Inline(..))
+            if param.mutable || (!ffi::c_argument(&param.ty) && !param.ty.is_private_record_loan()) || matches!(param.ty, Type::Inline(..))
             {
                 errors.push(Diagnostic::error(
                     "HUE-F002",
@@ -1578,6 +1743,7 @@ fn check_foreign_declaration(
         }
         if signature.ret != Type::Unit
             && !ffi::c_handle_type(&signature.ret)
+            && ffi::c_scoped_loan(&signature.ret).is_none()
             && (!ffi::c_copy_value(&signature.ret) || matches!(signature.ret, Type::Inline(..)))
         {
             errors.push(Diagnostic::error(
@@ -1718,16 +1884,33 @@ fn missing_foreign_effects(span: Span) -> Diagnostic {
 }
 
 fn check_c_frame(params: &[Local], frame: &ir::PermissionFrame, errors: &mut Vec<Diagnostic>) {
+    for lend in &frame.lent_callbacks {
+        let environment = lend.environment;
+        let whole = |paths: &[ir::WritePath]| paths.iter().any(|path| path.parameter == environment && path.projections.is_empty());
+        if frame.lent_callbacks.len() != 1 || frame.allocates || frame.deallocates
+            || frame.handle.is_some() || !frame.handle_borrows.is_empty()
+            || !frame.callbacks.is_empty() || !frame.spawned_callbacks.is_empty()
+            || !frame.spawned_partitions.is_empty() || !frame.started_callbacks.is_empty()
+            || !frame.static_reads.is_empty() || !frame.static_writes.is_empty()
+            || !whole(&frame.reads) || !whole(&frame.writes)
+            || !frame.reads.iter().chain(&frame.writes).all(|path| path.parameter == environment)
+            || params.iter().enumerate().any(|(id, p)| id != environment && id != lend.callback && !ffi::c_scalar(&p.ty))
+        {
+            errors.push(Diagnostic::error("HUE-F023",
+                "A synchronous Lend interface requires only its named callback, one tracked mutable environment with whole Read and Write, and optional scalar arguments; no other callbacks, pointers, handles or allocation effects",
+                frame.span));
+        }
+    }
     if !(frame.spawned_callbacks.is_empty() && frame.spawned_partitions.is_empty())
         && (!frame.allocates || !frame.deallocates)
     {
         let mut diagnostic = Diagnostic::error(
             "HUE-F017",
-            "Scoped worker interfaces must declare Alloc and Dealloc effects",
+            "Scoped worker interfaces need allocation permission and the Dealloc effect",
             frame.span,
         );
         diagnostic.help.push(
-            "Use an allocating interface and declare Alloc and Dealloc for OS thread resources."
+            "Use @fn and declare Dealloc for OS thread resources (inline C uses Alloc explicitly)."
                 .into(),
         );
         errors.push(diagnostic);
@@ -1745,7 +1928,7 @@ fn check_c_frame(params: &[Local], frame: &ir::PermissionFrame, errors: &mut Vec
     {
         errors.push(Diagnostic::error(
             "HUE-F022",
-            "A thread starter needs one Start callback, Alloc and Acquire, and cannot borrow caller resources",
+            "A thread starter needs one Start callback, allocation permission and Acquire, and cannot borrow caller resources",
             frame.span,
         ));
     }
@@ -1782,12 +1965,13 @@ fn check_c_frame(params: &[Local], frame: &ir::PermissionFrame, errors: &mut Vec
                 .spawned_partitions
                 .iter()
                 .any(|effect| effect.callback == index)
+            && !frame.lent_callbacks.iter().any(|effect| effect.callback == index)
             && !frame.started_callbacks.contains(&index)
         {
             let mut diagnostic = Diagnostic::error(
                 "HUE-F011",
                 format!(
-                    "C callback '{}' needs a Call, Spawn, or Start effect",
+                    "C callback '{}' needs a Call, Spawn, Start, or Lend effect",
                     param.name
                 ),
                 param.span,
@@ -1798,6 +1982,7 @@ fn check_c_frame(params: &[Local], frame: &ir::PermissionFrame, errors: &mut Vec
             ));
             errors.push(diagnostic);
         }
+        if matches!(frame.handle, Some(ir::HandleEffect::EndLoan { parameter }) if parameter == index) { continue; }
         if ffi::c_handle_type(&param.ty) {
             if !matches!(frame.handle, Some(ir::HandleEffect::Release { parameter }) if index == parameter)
                 && !frame
@@ -1858,22 +2043,72 @@ fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
             && ffi::c_handle_pointee(handle)
                 == ffi::c_handle_pointee(&signatures[closer].params[0].ty)
     };
+    let loan_only = |frame: &ir::PermissionFrame| {
+        !frame.allocates && !frame.deallocates && frame.reads.is_empty() && frame.writes.is_empty()
+            && frame.static_reads.is_empty() && frame.static_writes.is_empty() && frame.callbacks.is_empty()
+            && frame.spawned_callbacks.is_empty() && frame.spawned_partitions.is_empty()
+            && frame.lent_callbacks.is_empty() && frame.started_callbacks.is_empty() && frame.handle_borrows.is_empty()
+    };
+    let closes_loan = |id: usize| {
+        let s = &signatures[id];
+        matches!(s.foreign, Some(ForeignSignature { trust: Some(ForeignTrust::Declared { .. }), .. }))
+            && s.allocation == AllocationEffect::Free && s.ret == Type::Unit && s.requires.is_empty() && s.ensures.is_empty()
+            && matches!(s.params.as_slice(), [parameter] if ffi::c_scoped_loan(&parameter.ty).is_some())
+            && s.permission_frame.as_ref().is_some_and(|f| f.handle == Some(EndLoan { parameter: 0 }) && loan_only(f))
+    };
     for (id, signature) in signatures.iter().enumerate() {
-        let Some(ForeignSignature {
-            trust: Some(ForeignTrust::Declared { .. }),
-            ..
-        }) = signature.foreign
-        else {
-            continue;
-        };
         let Some(frame) = &signature.permission_frame else {
             continue;
         };
+        // An ordinary wrapper establishes a caller obligation, not new
+        // foreign authority. Opaque borrowed resources can alias; their
+        // identity supplies neither a dereference nor a disjointness proof.
+        if signature.foreign.is_none() {
+            // Compiler-generated timer effect frames do not declare handles.
+            if frame.handle_borrows.is_empty() {
+                continue;
+            }
+            let valid = signature.ffi.is_none()
+                && signature.declared_ensures.is_none_or(|count|count==0)
+                && frame.handle.is_none()
+                && !frame.handle_borrows.is_empty()
+                && frame.handle_borrows.len() <= 8
+                && frame.callbacks.is_empty()
+                && frame.spawned_callbacks.is_empty()
+                && frame.spawned_partitions.is_empty()
+                && frame.lent_callbacks.is_empty()
+                && frame.started_callbacks.is_empty()
+                && !signature.params.iter().any(|p| p.mutable && ffi::c_handle_type(&p.ty))
+                && signature.params.iter().filter(|p| matches!(p.ty, Type::RawPtr { .. })).count() == frame.handle_borrows.len()
+                && frame.handle_borrows.iter().all(|borrow| {
+                    borrow.closer != id && closes(borrow.closer, &signature.params[borrow.parameter].ty)
+                })
+                && !ffi::c_handle_type(&signature.ret);
+            if !valid {
+                errors.push(Diagnostic::error("HUE-F013",
+                    "Hue BorrowHandle requires one to eight immutable handle bindings, each with its matching trusted C closer, in a synchronous ordinary function",
+                    frame.span));
+            }
+            continue;
+        }
+        if !matches!(signature.foreign, Some(ForeignSignature {
+            trust: Some(ForeignTrust::Declared { .. }), ..
+        })) {
+            continue;
+        }
         let opaque_result = ffi::c_handle_type(&signature.ret);
         let bad_borrow = frame.handle_borrows.iter().find(|borrow| {
             borrow.closer == id || !closes(borrow.closer, &signature.params[borrow.parameter].ty)
         });
         let result = match frame.handle {
+            Some(Loan { closer }) if closer == id || !closes_loan(closer) || !loan_only(frame)
+                || signature.allocation != AllocationEffect::Free || !signature.ensures.is_empty()
+                || !signature.params.iter().all(|p| ffi::c_scalar(&p.ty))
+                || ffi::c_scoped_loan(&signature.ret).is_none()
+                || signatures[closer].params[0].ty != signature.ret => Err("Loan requires an allocation-free scalar-input opener returning a writable closed C-layout raw pointer and a matching EndLoan function."),
+            Some(EndLoan { .. }) if !closes_loan(id) => Err("EndLoan requires exactly one matching typed raw loan pointer, unit result, and no other effects or contracts."),
+            _ if signature.params.iter().any(|p| p.ty.is_private_record_loan()) && !matches!(frame.handle, Some(EndLoan { .. })) => Err("A private Hue record pointer parameter is accepted only by its matching EndLoan declaration."),
+            _ if ffi::c_scoped_loan(&signature.ret).is_some() && !matches!(frame.handle, Some(Loan { .. })) => Err("A trusted typed raw pointer return requires Loan(close)."),
             Some(Acquire { closer })
                 if !ffi::c_owned_handle(&signature.ret)
                     || !frame.allocates
@@ -1882,7 +2117,7 @@ fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
                     || !closes(closer, &signature.ret) =>
             {
                 Err(
-                    "Acquire needs @fn, Alloc, a writable opaque result, no ensures, and a Release function for the same C type.",
+                    "Acquire needs @fn, a writable opaque result, no ensures, and a Release function for the same C type.",
                 )
             }
             Some(Release { .. }) if !closing_interface(id) => Err(
@@ -1903,7 +2138,7 @@ fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
                 bad_borrow
                     .map(|borrow| borrow.closer)
                     .or_else(|| match frame.handle {
-                        Some(Acquire { closer }) => Some(closer),
+                        Some(Acquire { closer } | Loan { closer }) => Some(closer),
                         _ => None,
                     })
             {
@@ -2024,6 +2259,7 @@ fn type_in_context(
                     errors.push(Diagnostic::error("HUE-T016", message, ty.span));
                     Type::Error
                 }
+                Some(TypeDependency::Standard(StandardItem::HashSet)) => Type::HashMap(Box::new(Type::Unit)),
                 Some(TypeDependency::Standard(StandardItem::SlotKey)) => Type::SlotKey,
                 Some(TypeDependency::Standard(StandardItem::CScalar(kind))) => match kind {
                     CScalar::Int => Type::I32,
@@ -2080,11 +2316,47 @@ fn type_in_context(
                 }
             }
         }
+        A::CapacityExpression(..) => {
+            errors.push(Diagnostic::error("HUE-T015", "capacity expression needs a statically resolved compile-time value", ty.span));
+            Type::Error
+        }
         A::CapacityGeneric(path, payload, capacity) => {
-            if lookup(path, errors) != Some(TypeDependency::Standard(StandardItem::SlotMap)) {
+            let mut specialized = path.clone();
+            specialized.push(crate::syntax::value_member(&[*capacity]));
+            if matches!(lookup(&specialized, errors), Some(TypeDependency::Record(_))) {
+                return type_of(&ast::Type { kind: A::Generic(specialized, payload.clone()), span: ty.span }, errors, behind_pointer, abi, lookup);
+            }
+            let dependency = lookup(path, errors);
+            let [payload]=payload.as_slice() else {
+                errors.push(Diagnostic::error("HUE-T015","this standard capacity type takes exactly one element type",ty.span));return Type::Error;
+            };
+            if matches!(
+                dependency,
+                Some(TypeDependency::Standard(
+                    StandardItem::Simd | StandardItem::SimdMask
+                ))
+            ) {
+                let lane = type_of(payload, errors, false, abi, lookup);
+                if Type::simd_shape(&lane, *capacity) && !(dependency == Some(TypeDependency::Standard(StandardItem::SimdMask)) && matches!(&lane, Type::RawPtr{..})) {
+                    return if dependency == Some(TypeDependency::Standard(StandardItem::Simd)) {
+                        Type::Simd(Box::new(lane), *capacity)
+                    } else {
+                        Type::SimdMask(Box::new(lane), *capacity)
+                    };
+                }
+                if lane != Type::Error {
+                    errors.push(Diagnostic::error(
+                        "HUE-T015",
+                        "portable SIMD requires 1 to 64 numeric or thin raw-pointer lanes; masks require numeric lanes",
+                        ty.span,
+                    ));
+                }
+                return Type::Error;
+            }
+            if dependency != Some(TypeDependency::Standard(StandardItem::SlotMap)) {
                 errors.push(Diagnostic::error(
                     "HUE-T015",
-                    "capacity arguments are currently supported on std::collections::SlotMap",
+                    "capacity arguments require a specialized record, std::collections::SlotMap or std::simd::Simd",
                     ty.span,
                 ));
                 return Type::Error;
@@ -2135,12 +2407,26 @@ fn type_in_context(
                 if types.contains(&Type::Error) {
                     return Type::Error;
                 }
+                // A closed, ordinary generic record may specialize a direct
+                // field to a supported owned String or Copy-element growable
+                // array. Do not widen generic function argument inference,
+                // enum payloads, ABI representations, invariant templates,
+                // or recursively embedded parameterized containers here.
+                let direct_owner_record = types.iter().any(generic_record_owner_argument) && !record.is_enum_type() && record.enum_variant.is_none()
+                    && record.c_layout.is_none() && record.invariants.is_empty()
+                    && record.prefix.is_none() && !record.scheduled_task
+                    && record.fields.iter().all(|field| {
+                        let Some(concrete)=generics::substitute(&field.ty,&|index|types.get(index).cloned()) else {return false};
+                        generics::supported_argument(&concrete)
+                            || matches!(field.ty,Type::TypeParam(_)) && generic_record_owner_argument(&concrete)
+                    });
                 let copy_argument = if record.is_enum_type() {
                     enum_copy_payload
                 } else {
                     generics::supported_argument
                 };
-                if !types.iter().all(copy_argument) {
+                if !types.iter().all(copy_argument)
+                    && !(direct_owner_record && types.iter().all(|ty|generics::supported_argument(ty)||generic_record_owner_argument(ty))) {
                     errors.push(Diagnostic::error(
                         "HUE-T016",
                         format!(
@@ -2165,6 +2451,20 @@ fn type_in_context(
                 let template = Type::Record(record.clone());
                 let concrete = generics::substitute(&template, &|index| types.get(index).cloned())
                     .expect("checked type arity");
+                if let Type::Record(layout) = &concrete
+                    && !layout.fields.iter().all(|field| {
+                        // Parameterized owner templates get their definitive
+                        // geometry and element validity at concrete instantiation.
+                        let template_owner = generic_record_owner_template(&field.ty);
+                        !field.ty.needs_drop() || generic_record_owner_argument(&field.ty)
+                            || (template_owner && generics::substitute(&field.ty, &|_| None).is_none())
+                    }) && !record.is_enum_type()
+                        && record.fields.iter().any(|field| generic_record_owner_template(&field.ty))
+                {
+                    errors.push(Diagnostic::error(
+                        "HUE-T016", "generic owning record requires closed native payloads with valid element layouts", ty.span));
+                    return Type::Error;
+                }
                 if let Type::Record(layout) = &concrete
                     && layout.cost > 256
                 {
@@ -2257,6 +2557,12 @@ fn type_in_context(
         A::ArrayParam(_, name) => {
             errors.push(Diagnostic::error("HUE-T015",format!("unresolved array extent '{name}'; bind it on an associated array implementation"),ty.span));
             Type::Error
+        }
+        A::ArrayExtent(inner, extent) => {
+            match crate::syntax::computed_extent(extent, None) {
+                Ok(n) => type_of(&ast::Type { kind: A::InlineArray(inner.clone(), n), span: ty.span }, errors, false, abi, lookup),
+                Err(message) => { errors.push(Diagnostic::error("HUE-T015", message, extent.span)); Type::Error }
+            }
         }
         A::InlineArray(inner, n) => {
             let item = type_of(inner, errors, false, abi, lookup);
@@ -2469,12 +2775,55 @@ fn integer_bits_op(name: &str) -> Option<ir::IntBitsOp> {
         "bit_and" => ir::IntBitsOp::And,
         "bit_or" => ir::IntBitsOp::Or,
         "bit_xor" => ir::IntBitsOp::Xor,
+        "wrapping_add" => ir::IntBitsOp::WrapAdd,
+        "wrapping_sub" => ir::IntBitsOp::WrapSub,
+        "wrapping_mul" => ir::IntBitsOp::WrapMul,
         _ => return None,
     })
+}
+// Only closed ownership shapes may appear in generic record templates.
+// Type parameters stand for self-contained Copy data; their concrete native
+// element layouts are validated after substitution, never assumed here.
+fn generic_record_owner_template(ty: &Type) -> bool {
+    match ty {
+        Type::OwnedString => true,
+        Type::HeapArray(item) => generics::supported_argument(item)
+            && (generics::substitute(item, &|_| None).is_none()
+                || (item.growable_element() && crate::layout::value(item).is_some_and(|l| l.size > 0))),
+        Type::Option(payload) => generic_record_owner_template(payload),
+        Type::Record(record) => ty.needs_drop() && !record.is_enum_type()
+            && record.enum_variant.is_none() && record.c_layout.is_none()
+            && record.invariants.is_empty() && record.prefix.is_none() && !record.scheduled_task
+            && record.fields.iter().all(|field| generics::supported_argument(&field.ty)
+                || generic_record_owner_template(&field.ty)),
+        _ => false,
+    }
+}
+fn generic_record_owner_argument(ty:&Type)->bool{
+    match ty{
+        Type::OwnedString=>true,
+        Type::Option(payload)=>generic_record_owner_argument(payload)
+            && crate::layout::value(ty).is_some(),
+        Type::HeapArray(item)=>generics::supported_argument(item)
+            && crate::layout::value(item).is_some_and(|layout|layout.size>0)
+            && item.growable_element(),
+        // A closed, ordinary owned record can transit through another
+        // inline product without boxing or copying. Reject foreign layout,
+        // open invariants, borrowed/raw storage, and resource-bearing enums.
+        Type::Record(record)=>ty.needs_drop()
+            && !record.is_enum_type() && record.enum_variant.is_none()
+            && record.c_layout.is_none() && record.invariants.is_empty()
+            && record.prefix.is_none() && !record.scheduled_task
+            && record.native_layout().is_some()
+            && record.fields.iter().all(|field|
+                generics::supported_argument(&field.ty)||generic_record_owner_argument(&field.ty)),
+        _=>false,
+    }
 }
 const DEFAULT_DATA_STACK_CAPACITY: usize = 64;
 const MAX_DATA_STACK_ELEMENTS: u128 = 4096;
 const MAX_DATA_STACK_BYTES: u64 = 1024 * 1024;
+const MAX_VIRTUAL_DATA_STACK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 fn data_stack_position(span: Span) -> Diagnostic {
     let mut error = Diagnostic::error(
@@ -2604,6 +2953,7 @@ struct Lower<'a> {
     scoped_callees: Vec<(CallPath, usize)>,
     proof_binders: Vec<(String, usize, Type)>,
     staged_block: bool,
+    closure_loop_boundaries: Vec<usize>,
     expansion_budget: usize,
     callees: BTreeMap<Vec<String>, usize>,
     explicit_trait_callees: Vec<(ast::TraitMethodPath, usize)>,
@@ -2611,7 +2961,8 @@ struct Lower<'a> {
     c_constants: BTreeMap<(usize, Vec<String>), (Int, i128)>,
     static_refs: BTreeMap<(usize, Vec<String>), Arc<ir::Static>>,
     variants: BTreeMap<(usize, Vec<String>), (usize, usize, Type)>,
-    restricted_fields: BTreeSet<(usize, usize, ast::Visibility)>,
+    restricted_fields: BTreeSet<(usize, usize, ast::Visibility, bool)>,
+    trait_queries:BTreeSet<(usize,Vec<String>,String,Vec<String>,bool)>,
     iteration_cost: Option<resources::IterationCost>,
 }
 
@@ -2707,6 +3058,7 @@ impl<'a> Lower<'a> {
             scoped_callees: Vec::new(),
             proof_binders: Vec::new(),
             staged_block: false,
+            closure_loop_boundaries: Vec::new(),
             expansion_budget: staged_control::MAX_EXPANSION,
             callees: BTreeMap::new(),
             explicit_trait_callees: Vec::new(),
@@ -2715,6 +3067,7 @@ impl<'a> Lower<'a> {
             static_refs: BTreeMap::new(),
             variants: BTreeMap::new(),
             restricted_fields: BTreeSet::new(),
+            trait_queries:BTreeSet::new(),
             iteration_cost: None,
         };
         cx.current = Some(cx.block());
@@ -2739,15 +3092,35 @@ impl<'a> Lower<'a> {
     }
 
     fn type_in_body(&mut self, ty: &ast::Type, module: usize) -> Type {
-        let resolved = resolved_type(
-            ty,
-            self.errors,
-            self.project,
-            module,
-            self.record_types,
-            &self.project.functions[self.id].function.generics,
-            &mut self.type_refs,
-        );
+        let staged=self.staged_type_paths();
+        let resolved=if staged.is_empty(){
+            resolved_type(
+                ty,self.errors,self.project,module,self.record_types,
+                &self.project.functions[self.id].function.generics,&mut self.type_refs,
+            )
+        }else{
+            let project=self.project;
+            let layouts=self.record_types;
+            let params=&project.functions[self.id].function.generics;
+            let dependencies=&mut self.type_refs;
+            type_of(ty,self.errors,false,project.c_abi,&mut |path,errors|{
+                if let [binder,member]=path
+                    && member=="Type"
+                    && let Some(ty)=staged.get(binder)
+                {
+                    // The record reflected by fields_of is already a normal
+                    // type dependency; this local alias is not a global symbol.
+                    return Some(TypeDependency::CAlias(ty.clone()));
+                }
+                if let [name]=path
+                    && let Some(index)=params.iter().position(|param|param==name)
+                {return Some(TypeDependency::Parameter(index));}
+                let resolved=lookup_type(project,module,path,0,&mut |id,_|layouts[id].clone(),errors)?;
+                dependencies.insert(path.to_vec(),resolved.clone());
+                Some(resolved)
+            })
+        };
+        let resolved = substitute_bound_receiver(resolved, self.bound_receiver());
         if self.type_arguments.is_empty() {
             resolved
         } else {
@@ -2903,10 +3276,18 @@ impl<'a> Lower<'a> {
                 }
                 continue;
             }
+            let inferred=if let S::Let{name,ty:Some(ty),init:Some(init),..}=&stmt.kind
+                && matches!(ty.kind,ast::TypeKind::Slice(_))
+                && let E::Array(values)=&init.kind {
+                let function=&self.project.functions[self.id].function;
+                let immutable=function.params.iter().enumerate().filter(|(i,p)|!p.mutable && self.find(&p.name)==Some(*i)).map(|(_,p)|p.name.clone()).collect();
+                let bounds=data_stack_capacity::parameter_bounds(&immutable,&function.requires,&block.stmts[..index]);
+                data_stack_capacity::inferred_capacity(name,values.len(),&block.stmts[index+1..],block.tail.as_deref(),&bounds)
+            } else {None};
             if self.current.is_some() {
-                self.statement(stmt);
+                self.statement(stmt,inferred);
             } else {
-                self.in_unreachable(|cx| cx.statement(stmt));
+                self.in_unreachable(|cx| cx.statement(stmt,inferred));
             }
         }
     }
@@ -2916,7 +3297,7 @@ impl<'a> Lower<'a> {
         for field in &layout.fields {
             if !field.visibility.is_exported() {
                 self.restricted_fields
-                    .insert((scope, layout.module, field.visibility));
+                    .insert((scope, layout.module, field.visibility, true));
                 if !self.project.visible(scope, layout.module, field.visibility) {
                     self.error(
                         "HUE-T016",
@@ -3017,7 +3398,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn statement(&mut self, stmt: &ast::Stmt) {
+    fn statement(&mut self, stmt: &ast::Stmt, inferred:Option<usize>) {
         if self.project.functions[self.id].function.kind == ast::FunctionKind::Lemma
             && !matches!(stmt.kind, S::Assert(_) | S::Expr(_))
         {
@@ -3041,10 +3422,7 @@ impl<'a> Lower<'a> {
                 ty,
                 init,
             } => {
-                let declared = ty.as_ref().map(|ty| {
-                    let resolved = self.type_in_body(ty, self.project.functions[self.id].module);
-                    substitute_bound_receiver(resolved, self.bound_receiver())
-                });
+                let declared = ty.as_ref().map(|ty| self.type_in_body(ty, self.project.functions[self.id].module));
                 if let Some(Type::DataArray(item, capacity)) = declared.as_ref() {
                     if self.staged_block
                         || self.project.functions[self.id].function.kind
@@ -3061,7 +3439,7 @@ impl<'a> Lower<'a> {
                         );
                         return;
                     };
-                    let value = self.data_stack_initializer(init, item, *capacity);
+                    let value = self.data_stack_initializer(init, item, inferred, *capacity);
                     self.bind(name, value.ty.clone(), *mutable, Some(value), stmt.span);
                     return;
                 }
@@ -3221,6 +3599,12 @@ impl<'a> Lower<'a> {
                 self.blocks[no].end = T::RequirementFailed;
                 self.current = Some(yes);
             }
+            S::Return(_) if !self.closure_loop_boundaries.is_empty() => {
+                self.error("HUE-T013", "scoped closures currently yield a tail expression; return may not exit the enclosing function", stmt.span);
+            }
+            S::RequirementFailed if !self.closure_loop_boundaries.is_empty() => {
+                self.error("HUE-T013", "a scoped closure may not exit its enclosing function", stmt.span);
+            }
             S::Return(_) if self.staged_block => {
                 self.error(
                     "HUE-C002",
@@ -3267,6 +3651,9 @@ impl<'a> Lower<'a> {
                 invariants,
                 body,
             } => self.for_range(name, start, end, invariants, body),
+            S::Break | S::Continue if self.closure_loop_boundaries.last().is_some_and(|base| self.loops.len() <= *base) => {
+                self.error("HUE-T010", "loop control may not escape a scoped closure", stmt.span);
+            }
             S::Break | S::Continue => {
                 if let Some(target) = self.loops.last_mut() {
                     let depth = target.depth;
@@ -3445,6 +3832,31 @@ impl<'a> Lower<'a> {
 
     fn effect(&mut self, e: &ast::Expr) {
         match &e.kind {
+            E::Call(callee,args,AllocationEffect::Free) if matches!(&callee.kind,E::Path(path) if path.as_slice()==["take_owned"]) => {
+                let [target,source]=args.as_slice() else {
+                    self.error("HUE-T013","take_owned takes a vacant local and a named unique box",e.span); return;
+                };
+                let place=self.place(target,true);
+                let boxed=self.expression(source,None);
+                let value=ex(K::Deref(Box::new(boxed)),place.ty.clone(),source.span);
+                if !place.owner_unbox(AssignOp::Set,&value) {
+                    self.error("HUE-T013","take_owned needs a vacant local and a unique box of the exact owning record type",e.span);
+                    return;
+                }
+                self.emit(I::Store{place,value,op:AssignOp::Set},e.span);
+            }
+            E::Call(callee,args,AllocationEffect::Free) if matches!(&callee.kind,E::Path(path) if path.as_slice()==["replace_owned"]) => {
+                let [target,replacement]=args.as_slice() else {
+                    self.error("HUE-T013","replace_owned takes an exact owner field and a named replacement",e.span); return;
+                };
+                let place=self.place(target,true);
+                let value=self.expression(replacement,Some(&place.ty));
+                if !place.owner_projection_replace(AssignOp::Set,&value) {
+                    self.error("HUE-T013","replace_owned needs an exact owning field of a unique boxed record and a named owned replacement",e.span);
+                    return;
+                }
+                self.emit(I::Store{place,value,op:AssignOp::Set},e.span);
+            }
             E::Assign(op, place, value) => {
                 let place = self.place(place, true);
                 let value = self.expression(value, Some(&place.ty));
@@ -3543,10 +3955,27 @@ impl<'a> Lower<'a> {
         &mut self,
         init: &ast::Expr,
         item: &Type,
+        inferred_capacity: Option<usize>,
         default_capacity: usize,
     ) -> Expr {
+        let layout = crate::layout::value(item).filter(|l| l.size != 0);
+        let virtual_backing = self.project.native_virtual_data_stacks()
+            && layout.is_some_and(|l| l.align <= 16);
+        let byte_limit = if virtual_backing { MAX_VIRTUAL_DATA_STACK_BYTES } else { MAX_DATA_STACK_BYTES };
+        let element_limit = if virtual_backing {
+            layout.map_or(0, |l| byte_limit / l.size) as u128
+        } else {
+            MAX_DATA_STACK_ELEMENTS
+        };
         let (values, capacity) = match &init.kind {
-            E::Array(values) => (values.as_slice(), default_capacity),
+            E::Array(values) => {
+                // Use the proved-size hint for ordinary bounded code. If a
+                // capacity query or unknown growth defeats inference, native
+                // hosted arrays can still use the full virtual region rather
+                // than unexpectedly impose the historical 64-element limit.
+                let fallback=if virtual_backing{element_limit as usize}else{default_capacity};
+                (values.as_slice(),inferred_capacity.unwrap_or(fallback).min(element_limit as usize))
+            },
             E::Call(target, args, AllocationEffect::Free) if matches!(&target.kind, E::Path(path) if path.as_slice() == ["data_stack"]) =>
             {
                 let [capacity] = args.as_slice() else {
@@ -3565,11 +3994,11 @@ impl<'a> Lower<'a> {
                     );
                     return error_expr(init.span);
                 };
-                if !(1..=MAX_DATA_STACK_ELEMENTS).contains(&capacity) {
+                if !(1..=element_limit).contains(&capacity) {
                     self.error(
                         "HUE-T048",
                         format!(
-                            "data_stack capacity must be between 1 and {MAX_DATA_STACK_ELEMENTS}"
+                            "data_stack capacity must be between 1 and {element_limit} for this element and target"
                         ),
                         init.span,
                     );
@@ -3594,14 +4023,13 @@ impl<'a> Lower<'a> {
             );
             return error_expr(init.span);
         }
-        if crate::layout::value(item)
-            .filter(|layout| layout.size != 0)
+        if layout
             .and_then(|layout| layout.size.checked_mul(capacity as u64))
-            .is_none_or(|bytes| bytes > MAX_DATA_STACK_BYTES)
+            .is_none_or(|bytes| bytes > byte_limit)
         {
             self.error(
                 "HUE-T048",
-                "a data-stack region may reserve at most 1 MiB",
+                format!("a data-stack region may reserve at most {} bytes on this target", byte_limit),
                 init.span,
             );
             return error_expr(init.span);
@@ -3640,6 +4068,31 @@ impl<'a> Lower<'a> {
             };
         }
         match &e.kind {
+            E::Binary(BinOp::And | BinOp::Or, ..)
+                if self.proof_depth == 0 && !self.staged_block
+                    && self.project.functions[self.id].function.kind == ast::FunctionKind::Runtime =>
+            {
+                let condition = self.expression(e, expected);
+                // A value-producing lazy expression may mutate or consume a resource only on
+                // the evaluated path. Materialize its Boolean on real CFG edges, exactly like
+                // a value-producing if. The verifier must not merge away the effects.
+                // The ordinary read-only expression remains compact.
+                if condition.ty != Type::Bool || crate::verify::is_read_only(&condition) {
+                    return condition;
+                }
+                let dest = self.reserve("<lazy_bool>", Type::Bool, false, e.span, true);
+                let yes = self.block();
+                let no = self.block();
+                let join = self.block();
+                self.end(T::Branch { condition, yes, no });
+                for (branch, value) in [(yes, true), (no, false)] {
+                    self.current = Some(branch);
+                    self.emit(I::Live(dest, Some(ex(K::Bool(value), Type::Bool, e.span))), e.span);
+                    self.end(T::Goto(join));
+                }
+                self.current = Some(join);
+                self.local(dest, e.span)
+            }
             E::Block(block) => self.block_value(block, expected),
             E::Match(subject, arms) => self.match_value(subject, arms, expected, e.span, false),
             E::Method(receiver, name, args, marker) if self.proof_depth == 0 => {
@@ -3752,10 +4205,12 @@ impl<'a> Lower<'a> {
             self.error("HUE-T012", "try_push@ is a runtime operation", call.span);
             return Some(error_expr(call.span));
         }
-        if !matches!(value.kind, K::Local(_)) || !self.writable(&value) {
+        let mut owner = &value;
+        while let K::Field(base, _) = &owner.kind { owner = base; }
+        if !matches!(owner.kind, K::Local(_)) || !self.writable(&value) {
             self.error(
                 "HUE-T005",
-                "try_push requires a named mutable growable array",
+                "try_push requires a mutable local or a field of a mutable local growable owner",
                 receiver.span,
             );
             return Some(error_expr(call.span));
@@ -4203,6 +4658,25 @@ impl<'a> Lower<'a> {
         if let Some(value) = self.coerce_enum(&value, expected) {
             return value;
         }
+        // A mutable checked reference can be observed through a shared
+        // reference to the exact same sized pointee. Lower as the existing
+        // explicit &* reborrow, rather than retagging a pointer or copying
+        // the pointee. Verification preserves its original provenance.
+        if let (
+            Type::Ptr { mutable: true, inner: source },
+            Type::Ptr { mutable: false, inner: target },
+        ) = (&value.ty, expected)
+            && source == target
+            && !matches!(source.as_ref(), Type::Slice(_) | Type::Str | Type::CStr | Type::Owner(_))
+        {
+            let pointee = source.as_ref().clone();
+            let place = ex(K::Deref(Box::new(value)), pointee, span);
+            return ex(K::Borrow {
+                mutable: false,
+                raw: false,
+                place: Box::new(place),
+            }, expected.clone(), span);
+        }
         if let (
             Type::RawPtr {
                 mutable: true,
@@ -4298,6 +4772,83 @@ impl<'a> Lower<'a> {
         error_expr(span)
     }
 
+    // A literal is constructed as its exact integer limbs, not cast through
+    // i64/f64. Only recognize the actual standard-library record identities.
+    fn wide_integer_literal(&mut self, ty: &Type, magnitude: u128, negative: bool, span: Span) -> Option<Expr> {
+        let Type::Record(record) = ty else { return None };
+        if !self.project.is_std_module(record.module) || self.project.qualified_module(record.module) != "std::num" {
+            return None;
+        }
+        let signed = match record.name.as_str() {
+            "std::num::U128" => false,
+            "std::num::I128" => true,
+            _ => return None,
+        };
+        if (negative && !signed) || (signed && magnitude > ((1u128 << 127) - u128::from(!negative))) {
+            self.error("HUE-T006", format!("integer literal does not fit {}", if signed { "i128" } else { "u128" }), span);
+            return Some(error_expr(span));
+        }
+        let bits = if negative { magnitude.wrapping_neg() } else { magnitude };
+        let payload = if signed {
+            match record.fields.as_slice() {
+                [field] if field.name == "bits" => &field.ty,
+                _ => return None,
+            }
+        } else { ty };
+        let Type::Record(wide) = payload else { return None };
+        if wide.name != "std::num::U128" || wide.module != record.module || wide.fields.len() != 2
+            || wide.fields.iter().any(|f| f.ty != Type::Int(Int { signed: false, bits: 64 }))
+        { return None; }
+        let fields = wide.fields.iter().enumerate().map(|(i,f)| {
+            let value = match f.name.as_str() { "lo" => bits as u64, "hi" => (bits >> 64) as u64, _ => 0 };
+            (i, ex(K::Int(value as u128), f.ty.clone(), span))
+        }).collect();
+        if !wide.fields.iter().any(|field| field.name == "lo") || !wide.fields.iter().any(|field| field.name == "hi") { return None; }
+        let value = ex(K::Record(fields), payload.clone(), span);
+        Some(if signed { ex(K::Record(vec![(0,value)]),ty.clone(),span) } else {value})
+    }
+
+    fn extended_float_literal(&mut self, ty: &Type, decimal: &str, negative: bool, span: Span) -> Option<Expr> {
+        use numeric_literal::Format;
+        let Type::Record(record) = ty else { return None };
+        if !self.project.is_std_module(record.module) { return None; }
+        let format = match record.name.as_str() {
+            "std::num::F16" => Format::Binary { exponent:5,fraction:10,finite_only:false },
+            "std::num::BF16" => Format::Binary { exponent:8,fraction:7,finite_only:false },
+            "std::num::F8E5M2" => Format::Binary { exponent:5,fraction:2,finite_only:false },
+            "std::num::F8E4M3FN" => Format::Binary { exponent:4,fraction:3,finite_only:true },
+            "std::num::quad::F128" => Format::Binary { exponent:15,fraction:112,finite_only:false },
+            "std::num::UNorm8" => Format::Normalized { bits:8,signed:false },
+            "std::num::UNorm16" => Format::Normalized { bits:16,signed:false },
+            "std::num::SNorm8" => Format::Normalized { bits:8,signed:true },
+            "std::num::SNorm16" => Format::Normalized { bits:16,signed:true },
+            _ => return None,
+        };
+        let bits = match numeric_literal::encode(decimal, negative, format) {
+            Ok(bits)=>bits,
+            Err(message)=>{self.error("HUE-T006",message,span);return Some(error_expr(span));}
+        };
+        let fields = if record.name == "std::num::quad::F128" {
+            let limb=Type::Int(Int{signed:false,bits:64});
+            if record.fields.len()!=2 || record.fields.iter().any(|f|f.ty!=limb)
+                || !record.fields.iter().any(|f|f.name=="lo") || !record.fields.iter().any(|f|f.name=="hi") {return None;}
+            record.fields.iter().enumerate().map(|(i,f)| {
+                let value=if f.name=="lo"{bits as u64}else{(bits>>64) as u64};
+                (i,ex(K::Int(value as u128),limb.clone(),span))
+            }).collect()
+        } else {
+            let [field] = record.fields.as_slice() else {return None};
+            let Type::Int(kind)=field.ty else{return None};
+            if field.name!="raw" || !matches!(kind.bits,8|16){return None;}
+            let raw=ex(K::Int(bits),field.ty.clone(),span);
+            let value=if negative && matches!(format,Format::Normalized{signed:true,..}) {
+                ex(K::Neg(Box::new(raw)),field.ty.clone(),span)
+            } else {raw};
+            vec![(0,value)]
+        };
+        Some(ex(K::Record(fields),ty.clone(),span))
+    }
+
     fn expression(&mut self, e: &ast::Expr, expected: Option<&Type>) -> Expr {
         if self.proof_depth != 0 && !self.spend_proof_node(1, e.span) {
             return error_expr(e.span);
@@ -4313,7 +4864,10 @@ impl<'a> Lower<'a> {
                 None => self.is_variant(value, path, e.span),
             },
             E::Tuple(items) => self.tuple_value(items, hint, e.span),
-            E::Float { single, double } => {
+            E::Float { single, double, decimal } => {
+                if let Some(ty)=hint
+                    && let Some(literal)=self.extended_float_literal(ty,decimal,false,e.span)
+                { return if let Some(expected)=expected {self.coerce(literal,expected)}else{literal}; }
                 let ty = hint
                     .filter(|ty| matches!(ty, Type::CFloat(_)))
                     .cloned()
@@ -4325,11 +4879,24 @@ impl<'a> Lower<'a> {
                     }
                     u128::from(*single)
                 } else {
+                    if !f64::from_bits(*double).is_finite() {
+                        self.error("HUE-T006", "floating literal does not fit f64", e.span);
+                        return error_expr(e.span);
+                    }
                     u128::from(*double)
                 };
                 ex(K::Int(bits), ty, e.span)
             }
+            E::Int(n) if hint.is_some_and(|ty| matches!(ty, Type::Record(record) if
+                self.project.is_std_module(record.module) && self.project.qualified_module(record.module) == "std::num"
+                && matches!(record.name.as_str(),"std::num::U128"|"std::num::I128"))) => {
+                self.wide_integer_literal(hint.unwrap(), *n, false, e.span).unwrap_or_else(|| error_expr(e.span))
+            }
             E::Int(n) => {
+                if let Some(ty)=hint
+                    && matches!(ty,Type::Record(_))
+                    && let Some(literal)=self.extended_float_literal(ty,&n.to_string(),false,e.span)
+                { return if let Some(expected)=expected {self.coerce(literal,expected)}else{literal}; }
                 let ty = hint
                     .filter(|ty| matches!(ty, Type::Int(_)))
                     .cloned()
@@ -4473,6 +5040,16 @@ impl<'a> Lower<'a> {
                     error_expr(e.span)
                 }
             }
+            E::MixedValuePath { .. } => {
+                self.error("HUE-T015","explicit mixed specialization must be directly called",e.span);
+                error_expr(e.span)
+            }
+            E::ValuePath { arguments, .. } => {
+                let message=arguments.iter().find_map(|arg|ast::computed_extent_with(arg,&[]).err())
+                    .unwrap_or("compile-time value argument was not specialized");
+                self.error("HUE-R009",message,e.span);
+                error_expr(e.span)
+            }
             E::TraitMethodPath(path) => {
                 if let Some((path, parent, tag, ty)) = self.explicit_variant(path, e.span) {
                     if ty == Type::Error {
@@ -4490,9 +5067,14 @@ impl<'a> Lower<'a> {
                 };
                 self.function_ref(id, e.span)
             }
-            E::RepeatLocal(_, name) => {
-                self.error("HUE-T015",format!("unresolved array extent '{name}'; bind it on an associated array implementation"),e.span);
-                error_expr(e.span)
+            E::RepeatLocal(local, extent) => {
+                match crate::syntax::computed_extent(extent, None) {
+                    Ok(count) => {
+                        let expanded = ast::Expr { span: e.span, kind: E::Array(vec![ast::Expr { span:e.span, kind: E::Path(vec![local.clone()]) };count]) };
+                        self.expression(&expanded, hint)
+                    }
+                    Err(message) => { self.error("HUE-T015",message,e.span); error_expr(e.span) }
+                }
             }
             E::Array(values) | E::HeapArray(values) => {
                 let inferred = hint
@@ -4592,6 +5174,10 @@ impl<'a> Lower<'a> {
             }
             E::Record(path, fields) => self.record(path, fields, hint, e.span),
             E::Field(base, name, at) => self.field(base, name, *at, e.span),
+            E::ArrowClosure { .. } => {
+                self.error("HUE-T013", "a scoped arrow closure must be called directly or expanded into a scoped callback by a macro; escaping closures are not supported", e.span);
+                error_expr(e.span)
+            }
             E::Error => error_expr(e.span),
             _ => {
                 self.error("HUE-T013", "use control-flow values as a binding initializer or return value, and writes or destruction as statements", e.span);
@@ -4611,6 +5197,105 @@ impl<'a> Lower<'a> {
         if ty == Type::Error {
             return error_expr(span);
         }
+        if query.is_predicate() {
+            // These facts describe concrete compiler types, not user supplied
+            // assumptions. Do not inspect an unresolved template as if it were
+            // a concrete copyable value.
+            if generics::substitute(&ty, &|_| None).is_none() {
+                self.error("HUE-T044", "type property query requires a concrete type", span);
+                return error_expr(span);
+            }
+            let other = match query {
+                ast::LayoutQuery::SameType(other) | ast::LayoutQuery::FieldIs(_, _, other) | ast::LayoutQuery::ArrayElementIs(other) | ast::LayoutQuery::SimdLaneIs(other) => {
+                    let other = self.type_in_body(other, module);
+                    if other == Type::Error { return error_expr(span); }
+                    if generics::substitute(&other, &|_| None).is_none() {
+                        self.error("HUE-T044", "type comparison requires concrete types", span);
+                        return error_expr(span);
+                    }
+                    Some(other)
+                }
+                _ => None,
+            };
+            let value = match query {
+                ast::LayoutQuery::Implements(trait_ty)=>{
+                    let Some((path,args))=crate::traits::trait_reference(trait_ty) else {
+                        self.error("HUE-T044","implements requires a named trait application",span);
+                        return error_expr(span);
+                    };
+                    let Some(receiver)=crate::traits::typed_type_key(&ty) else {
+                        self.error("HUE-T044","implements needs a supported concrete receiver",span);
+                        return error_expr(span);
+                    };
+                    let mut keys=Vec::new();
+                    for arg in args {
+                        let value=self.type_in_body(arg,module);
+                        let Some(key)=crate::traits::typed_type_key(&value) else {
+                            self.error("HUE-T044","implements requires concrete trait type arguments",span);
+                            return error_expr(span);
+                        };
+                        keys.push(key);
+                    }
+                    match self.project.query_trait_implementation(module,path,&receiver,&keys){
+                        Ok(result)=>{self.trait_queries.insert((module,path.to_vec(),receiver,keys,result));result},
+                        Err(error)=>{self.errors.push(self.project.trait_error(error,span));return error_expr(span);}
+                    }
+                }
+                ast::LayoutQuery::SameType(_) => other.as_ref() == Some(&ty),
+                ast::LayoutQuery::IsArray => matches!(&ty, Type::Inline(..)),
+                ast::LayoutQuery::ArrayElementIs(_) => matches!(&ty, Type::Inline(item,_) if Some(item.as_ref()) == other.as_ref()),
+                ast::LayoutQuery::IsSimd => matches!(&ty, Type::Simd(..)),
+                ast::LayoutQuery::IsSimdMask => matches!(&ty, Type::SimdMask(..)),
+                ast::LayoutQuery::SimdLaneIs(_) => matches!(&ty, Type::Simd(item,_) | Type::SimdMask(item,_) if Some(item.as_ref()) == other.as_ref()),
+                ast::LayoutQuery::IsInteger => matches!(&ty, Type::Int(_)),
+                ast::LayoutQuery::IsSignedInteger => matches!(&ty, Type::Int(Int{signed:true,..})),
+                ast::LayoutQuery::IsFloat => matches!(&ty, Type::CFloat(_)),
+                ast::LayoutQuery::TargetHosted => self.project.target==crate::resolve::TargetKind::Hosted,
+                ast::LayoutQuery::TargetOs(value) => {
+                    let os=if self.project.target==crate::resolve::TargetKind::Freestanding{"none"}else{self.project.source_os.name()};
+                    os==value
+                }
+                ast::LayoutQuery::TargetArch(value) => self.project.c_abi.architecture()==value,
+                ast::LayoutQuery::TargetAbi(value) => self.project.c_abi.name()==value,
+                ast::LayoutQuery::TargetFeature(value) => self.project.external_target.as_ref().is_some_and(|target|target.features.contains(value)),
+                ast::LayoutQuery::TargetShaderBackend(value) => self.project.shader_backend.name()==value,
+                ast::LayoutQuery::IsCopy => ty.is_copy(),
+                ast::LayoutQuery::NeedsDrop => ty.needs_drop(),
+                ast::LayoutQuery::HasNativeLayout => crate::layout::value(&ty).is_some()
+                    && (!ty.needs_drop() || matches!(&ty, Type::TraitOwner(_))
+                        || matches!(&ty, Type::Record(record) if record.is_enum_type())),
+                ast::LayoutQuery::HasField(name, _) | ast::LayoutQuery::FieldIs(name, _, _) => {
+                    if let Type::Record(record) = &ty
+                        && !record.tuple && !record.is_enum_type() && !record.unit_enum
+                        && let Some(field) = record.fields.iter().find(|field| field.name == *name)
+                    {
+                        let allowed = self.project.visible(module, record.module, field.visibility);
+                        // Both positive and negative visibility facts are cache
+                        // dependencies: a package/root change must re-evaluate.
+                        if !field.visibility.is_exported() {
+                            self.restricted_fields.insert((module, record.module, field.visibility, allowed));
+                        }
+                        allowed && other.as_ref().is_none_or(|target| *target == field.ty)
+                    } else { false }
+                }
+                _ => unreachable!(),
+            };
+            return ex(K::Bool(value), Type::Bool, span);
+        }
+        if matches!(query, ast::LayoutQuery::ArrayLen | ast::LayoutQuery::SimdLanes) {
+            if generics::substitute(&ty,&|_| None).is_none() {
+                self.error("HUE-T044","shape query requires a concrete type",span);
+                return error_expr(span);
+            }
+            let extent = match (query,&ty) {
+                (ast::LayoutQuery::ArrayLen,Type::Inline(_,n)) => Some(*n),
+                (ast::LayoutQuery::SimdLanes,Type::Simd(_,n) | Type::SimdMask(_,n))=>Some(*n),
+                _ => None,
+            };
+            if let Some(extent)=extent {return ex(K::Int(extent as u128),Type::USIZE,span);}
+            self.error("HUE-T044",if matches!(query,ast::LayoutQuery::ArrayLen){"array_len requires a fixed inline array"}else{"simd_lanes requires a SIMD vector or mask"},span);
+            return error_expr(span);
+        }
         if matches!(query, ast::LayoutQuery::FieldCount) {
             return match self.reflected_record(&ty, span) {
                 Some(fields) => ex(K::Int(fields.fields.len() as u128), Type::USIZE, span),
@@ -4619,7 +5304,8 @@ impl<'a> Lower<'a> {
         }
         // Compiler-owned representations do not expose a source-level layout.
         let Some(layout) = crate::layout::value(&ty)
-            .filter(|_| !ty.needs_drop() || matches!(ty, Type::TraitOwner(_)))
+            .filter(|_| !ty.needs_drop() || matches!(ty, Type::TraitOwner(_))
+                || matches!(query, ast::LayoutQuery::Size | ast::LayoutQuery::Align) && matches!(&ty, Type::Record(record) if record.is_enum_type()))
         else {
             let mut diagnostic = Diagnostic::error(
                 "HUE-T044",
@@ -4633,7 +5319,7 @@ impl<'a> Lower<'a> {
         let value = match query {
             ast::LayoutQuery::Size => layout.size,
             ast::LayoutQuery::Align => layout.align,
-            ast::LayoutQuery::FieldCount => unreachable!("handled before native layout"),
+            ast::LayoutQuery::FieldCount | ast::LayoutQuery::IsCopy | ast::LayoutQuery::NeedsDrop | ast::LayoutQuery::HasNativeLayout | ast::LayoutQuery::HasField(..) | ast::LayoutQuery::FieldIs(..) | ast::LayoutQuery::SameType(..) | ast::LayoutQuery::IsArray | ast::LayoutQuery::ArrayLen | ast::LayoutQuery::ArrayElementIs(..) | ast::LayoutQuery::IsSimd | ast::LayoutQuery::IsSimdMask | ast::LayoutQuery::SimdLanes | ast::LayoutQuery::SimdLaneIs(..) | ast::LayoutQuery::IsInteger | ast::LayoutQuery::IsSignedInteger | ast::LayoutQuery::IsFloat | ast::LayoutQuery::TargetHosted | ast::LayoutQuery::TargetOs(..) | ast::LayoutQuery::TargetArch(..) | ast::LayoutQuery::TargetAbi(..) | ast::LayoutQuery::TargetFeature(..) | ast::LayoutQuery::TargetShaderBackend(..) | ast::LayoutQuery::Implements(..) => unreachable!("handled before native layout"),
             ast::LayoutQuery::Offset(name, field_span) => {
                 let Type::Record(record) = &ty else {
                     self.error("HUE-T044", "offset_of requires a record type", span);
@@ -4654,7 +5340,7 @@ impl<'a> Lower<'a> {
                 };
                 if !field.visibility.is_exported() {
                     self.restricted_fields
-                        .insert((module, record.module, field.visibility));
+                        .insert((module, record.module, field.visibility, true));
                     if !self
                         .project
                         .visible(module, record.module, field.visibility)
@@ -4762,6 +5448,7 @@ impl<'a> Lower<'a> {
         self.static_refs.extend(proof.static_refs);
         self.variants.extend(proof.variants);
         self.restricted_fields.extend(proof.restricted_fields);
+        self.trait_queries.extend(proof.trait_queries);
         let allocation = AllocationEffect::from_marker(frame.allocates);
         let contract = Signature {
             name: "trusted C".into(),
@@ -4989,6 +5676,27 @@ impl<'a> Lower<'a> {
                 return error_expr(span);
             }
         };
+        let id = if self.project.records[id].declaration.capacity_param.is_some() {
+            let expected = match expected {
+                Some(Type::Option(inner)) => Some(inner.as_ref()),
+                other => other,
+            };
+            let Some(Type::Record(target)) = expected else {
+                self.error("HUE-T015", "add a concrete capacity type annotation to construct this record", span);
+                return error_expr(span);
+            };
+            let Some(instance) = self.project.capacity_records.iter().find_map(|(&(base,_), &instance)| {
+                if base != id { return None; }
+                match &self.record_types[instance] {
+                    Type::Record(template) if template.module == target.module && template.name == target.name => Some(instance),
+                    _ => None,
+                }
+            }) else {
+                self.error("HUE-T015", "expected type does not select a specialization of this capacity record",span);
+                return error_expr(span);
+            };
+            instance
+        } else { id };
         let types = match variant {
             Some((parent, tag)) => {
                 let declaration = &self.project.enums[&parent][tag];
@@ -5024,11 +5732,13 @@ impl<'a> Lower<'a> {
                         && record.type_args.len() == template.type_args.len()
                     {
                         record.type_args.clone()
+                    } else if let Some(inferred) = self.record_arguments_hint(id, fields) {
+                        inferred
                     } else {
                         self.error(
                             "HUE-T015",
                             format!(
-                                "add a type annotation to construct generic record '{}'",
+                                "cannot infer every type argument to construct generic record '{}'; add a type annotation",
                                 template.name
                             ),
                             span,
@@ -5046,10 +5756,13 @@ impl<'a> Lower<'a> {
             self.error("HUE-T049", "construct a record with an initialized prefix in place with let mut and zero length", span);
             return error_expr(span);
         }
-        self.type_refs.insert(
-            path.to_vec(),
-            TypeDependency::Record(self.record_types[id].clone()),
-        );
+        let mut dependency=path.to_vec();
+        if let Some((&(_,capacity),_))=self.project.capacity_records.iter().find(|(_,instance)| **instance==id)
+            && dependency.last().and_then(|name| crate::syntax::capacity_value(name)).is_none()
+        {
+            dependency.push(crate::syntax::value_member(&[capacity]));
+        }
+        self.type_refs.insert(dependency, TypeDependency::Record(self.record_types[id].clone()));
         let mut initialized = vec![false; layout.fields.len()];
         let mut values = Vec::with_capacity(fields.len());
         for input in fields {
@@ -5068,7 +5781,7 @@ impl<'a> Lower<'a> {
             };
             if !field.visibility.is_exported() {
                 self.restricted_fields
-                    .insert((module, layout.module, field.visibility));
+                    .insert((module, layout.module, field.visibility, true));
                 if !self
                     .project
                     .visible(module, layout.module, field.visibility)
@@ -5125,31 +5838,18 @@ impl<'a> Lower<'a> {
             }
             return error_expr(span);
         };
-        let Some((index, field)) = layout
-            .fields
-            .iter()
-            .enumerate()
-            .find(|(_, field)| field.name == name)
-        else {
-            self.error(
-                "HUE-T016",
-                format!("{} has no field '{name}'", layout.name),
-                at,
-            );
+        // Forwarded selectors become ordinary nested field projections. Direct
+        // fields win, and multiple equally shallow paths are never guessed.
+        let paths = forwarded_field_paths(layout, name);
+        let [path] = paths.as_slice() else {
+            let message = if paths.is_empty() {
+                format!("{} has no field '{name}'", layout.name)
+            } else {
+                format!("ambiguous forwarded field '{name}'; select the embedded field explicitly")
+            };
+            self.error("HUE-T016", message, at);
             return error_expr(span);
         };
-        if !field.visibility.is_exported() {
-            let scope = self.proof_scope_module();
-            self.restricted_fields
-                .insert((scope, layout.module, field.visibility));
-            if !self.project.visible(scope, layout.module, field.visibility) {
-                self.error(
-                    "HUE-T016",
-                    format!("field '{name}' {}", field.visibility.denial()),
-                    at,
-                );
-            }
-        }
         let mut root = &base;
         while let K::Field(parent, _) = &root.kind {
             root = parent;
@@ -5158,13 +5858,114 @@ impl<'a> Lower<'a> {
         if !addressable(&base) && !proof_result {
             self.error("HUE-T016", "bind the record before accessing its field", at);
         }
-        let ty = field.ty.clone();
-        ex(K::Field(Box::new(base), index), ty, span)
+        self.project_field_path(base, path, at, span)
+    }
+
+    fn project_field_path(&mut self, mut value: Expr, path: &[usize], at: Span, span: Span) -> Expr {
+        if let Type::Ptr { inner, .. } = &value.ty {
+            let ty = inner.as_ref().clone();
+            value = ex(K::Deref(Box::new(value)), ty, at);
+        }
+        for &index in path {
+            let Type::Record(layout) = &value.ty else { unreachable!("forwarded path") };
+            let field = &layout.fields[index];
+            if !field.visibility.is_exported() {
+                let scope = self.proof_scope_module();
+                self.restricted_fields.insert((scope, layout.module, field.visibility, true));
+                if !self.project.visible(scope, layout.module, field.visibility) {
+                    self.error("HUE-T016", format!("field '{}' {}", field.name, field.visibility.denial()), at);
+                }
+            }
+            let ty = field.ty.clone();
+            value = ex(K::Field(Box::new(value), index), ty, span);
+        }
+        value
+    }
+
+    fn try_forwarded_method(
+        &mut self, value: &Expr, name: &str, args: &[ast::Expr],
+        marker: AllocationEffect, span: Span, allow_temporary: bool,
+    ) -> Option<Expr> {
+        let ty = match &value.ty { Type::Ptr {inner,..} => inner.as_ref(), ty => ty };
+        let Type::Record(root) = ty else { return None; };
+        if !root.fields.iter().any(|f| f.forward) { return None; }
+        // Candidate-set dependencies (including absent methods on sibling
+        // records) are not represented by the ordinary one-target cache key.
+        // Re-lower callers until full forwarded lookup replay exists.
+        self.used_variant_dispatch = true;
+        let mut level = vec![(root.as_ref(), Vec::<usize>::new())];
+        while !level.is_empty() {
+            let mut candidates = Vec::new();
+            let mut next = Vec::new();
+            for (record, parent) in level {
+                for (index, field) in record.fields.iter().enumerate() {
+                    if !field.forward { continue; }
+                    let Type::Record(child) = &field.ty else { continue; };
+                    let mut path = parent.clone();
+                    path.push(index);
+                    match variant_methods::inherent_target(
+                        self.project, self.signatures, self.proof_scope_module(),
+                        self.id, &field.ty, name,
+                    ) {
+                        Ok(Some(candidate)) => candidates.push((path.clone(), candidate)),
+                        Ok(None) => {},
+                        Err(reason) => {self.error("HUE-T002", reason, span); return Some(error_expr(span));}
+                    }
+                    next.push((child.as_ref(), path));
+                }
+            }
+            if candidates.len() > 1 {
+                self.error("HUE-T002", format!("ambiguous forwarded method '{name}'; select the embedded field explicitly"), span);
+                return Some(error_expr(span));
+            }
+            if let Some((path,candidate)) = candidates.pop() {
+                let projected = self.project_field_path(value.clone(), &path, span, span);
+                let receiver = self.adapt_inherent_receiver(projected, candidate.adaptation, allow_temporary);
+                return Some(self.direct_call_with_first(candidate.id, Some(receiver), args, marker, span));
+            }
+            level = next;
+        }
+        None
+    }
+
+    // A shape-only hint may have an unknown scalar leaf. This is not an
+    // executable typed value; normal argument checking resolves that leaf.
+    fn extent_hint(&self, e: &ast::Expr) -> Option<Type> {
+        match &e.kind {
+            E::Array(items) => Some(Type::Inline(Box::new(items.first().and_then(|item|self.extent_hint(item)).unwrap_or(Type::Error)),items.len())),
+            E::Unary(op @ (UnOp::Addr|UnOp::AddrMut), inner) => self.extent_hint(inner).map(|ty| Type::Ptr{mutable:*op==UnOp::AddrMut,inner:Box::new(ty)}),
+            _=>self.hint(e),
+        }
+    }
+
+    /// Infer only from type evidence, without lowering initializers, duplicating
+    /// effects or changing source evaluation order. Concrete context wins over
+    /// unsuffixed literals; unresolved literal-only parameters use normal defaults.
+    fn record_arguments_hint(&self, id: usize, fields: &[ast::FieldInit]) -> Option<Vec<Type>> {
+        let Type::Record(template)=&self.record_types[id] else {return None;};
+        if template.type_args.is_empty(){return Some(Vec::new());}
+        let mut types=vec![None;template.type_args.len()];
+        for literals in [false,true] {
+            for init in fields {
+                let field=template.fields.iter().find(|f|f.name==init.name)?;
+                if generics::substitute(&field.ty,&|index|types.get(index).cloned().flatten()).is_some() {continue;}
+                let actual=if literals {
+                    match &init.value.kind {
+                        E::Int(_)=>Some(Type::I32),E::Float{..}=>Some(Type::CFloat(64)),
+                        E::Bool(_)=>Some(Type::Bool),E::Char(_)=>Some(Type::Char),E::Unit=>Some(Type::Unit),_=>None,
+                    }
+                } else {self.hint(&init.value)};
+                if let Some(actual)=actual {
+                    if !generics::infer_parameter(&field.ty,&actual,&mut types){return None;}
+                }
+            }
+        }
+        types.into_iter().collect()
     }
 
     fn hint(&self, e: &ast::Expr) -> Option<Type> {
         match &e.kind {
-            E::Layout(..) => Some(Type::USIZE),
+            E::Layout(query, _) => Some(if query.is_predicate() { Type::Bool } else { Type::USIZE }),
             E::Path(path) => self
                 .path_local(path)
                 .map(|id| {
@@ -5192,6 +5993,14 @@ impl<'a> Lower<'a> {
                         .lookup_variant(self.proof_scope_module(), path)
                         .map(|(id, _)| self.record_types[id].clone())
                 }),
+            E::Record(path,fields) => {
+                let module=self.proof_scope_module();
+                if self.project.lookup_variant(module,path).is_some(){return None;}
+                let id=self.project.lookup_record(module,path).ok()?;
+                if self.project.records[id].declaration.capacity_param.is_some(){return None;}
+                let types=self.record_arguments_hint(id,fields)?;
+                Some(self.nominal_type(id,&types))
+            }
             E::Field(base, name, _) => {
                 let layout = match self.hint(base)? {
                     Type::Record(record) => record,
@@ -5464,6 +6273,18 @@ impl<'a> Lower<'a> {
                 ex(K::Not(Box::new(value)), Type::Bool, span)
             }
             UnOp::Neg => {
+                if let E::Int(n) = value.kind
+                    && let Some(ty) = hint
+                    && let Some(literal) = self.wide_integer_literal(ty,n,true,span)
+                { return literal; }
+                if let Some(ty)=hint {
+                    let decimal=match &value.kind {
+                        E::Float{decimal,..}=>Some(Cow::Borrowed(decimal.as_str())),
+                        E::Int(n) if matches!(ty,Type::Record(_))=>Some(Cow::Owned(n.to_string())),
+                        _=>None,
+                    };
+                    if let Some(decimal)=decimal && let Some(literal)=self.extended_float_literal(ty,&decimal,true,span) {return literal;}
+                }
                 let ty = hint
                     .filter(|ty| matches!(ty, Type::Int(_) | Type::CFloat(_)))
                     .cloned()
@@ -5485,6 +6306,23 @@ impl<'a> Lower<'a> {
                 } else {
                     self.expression(value, ty.as_ref())
                 };
+                if let Type::Record(record)=&value.ty
+                    && self.project.is_std_module(record.module)
+                    && matches!(record.name.as_str(),"std::num::F16"|"std::num::BF16"|"std::num::F8E5M2"|"std::num::F8E4M3FN"|"std::num::quad::F128"|"std::num::I128"|"std::num::SNorm8"|"std::num::SNorm16")
+                {
+                    if self.proof_depth!=0 {self.error("HUE-T012","extended numeric negation is not yet a symbolic proof operation",span);return error_expr(span);}
+                    let mut path=record.name.split("::").map(str::to_owned).collect::<Vec<_>>();
+                    path.push("__op_neg".into());
+                    let id=match self.project.lookup_function(self.project.functions[self.id].module,&path){
+                        Ok(id)=>id,Err(message)=>{self.error("HUE-T002",message,span);return error_expr(span);}
+                    };
+                    let signature=&self.signatures[id];
+                    if signature.params.len()!=1||signature.params[0].ty!=value.ty||signature.allocation!=AllocationEffect::Free{
+                        self.error("HUE-T006","invalid standard numeric negation signature",span);return error_expr(span);
+                    }
+                    self.callees.insert(path,id);
+                    return ex(K::Call(id,vec![value],signature.allocation,Vec::new()),signature.ret.clone(),span);
+                }
                 if !matches!(
                     value.ty,
                     Type::Int(Int { signed: true, .. }) | Type::CFloat(_) | Type::Error
@@ -5503,6 +6341,41 @@ impl<'a> Lower<'a> {
                 error_expr(span)
             }
         }
+    }
+
+    // Lower the built-in record-backed operators through ordinary typed
+    // by-value calls. Reuse each already-lowered operand exactly once.
+    fn extended_numeric_operator(&mut self, op: BinOp, left: Expr, right: Expr, span: Span) -> Option<Expr> {
+        let Type::Record(record)=&left.ty else{return None};
+        if !self.project.is_std_module(record.module) || left.ty!=right.ty {return None;}
+        let float=matches!(record.name.as_str(),"std::num::F16"|"std::num::BF16"|"std::num::F8E5M2"|"std::num::F8E4M3FN"|"std::num::quad::F128");
+        let integer=matches!(record.name.as_str(),"std::num::U128"|"std::num::I128");
+        let normalized=matches!(record.name.as_str(),"std::num::UNorm8"|"std::num::UNorm16"|"std::num::SNorm8"|"std::num::SNorm16");
+        if !(float||integer||normalized){return None;}
+        let method=match op {
+            BinOp::Eq|BinOp::Ne=>"equal",
+            BinOp::Lt=>"less",BinOp::Le=>"less_equal",BinOp::Gt=>"greater",BinOp::Ge=>"greater_equal",
+            BinOp::Add if float||integer||normalized=>"add",BinOp::Sub if float||integer||normalized=>"sub",BinOp::Mul if float||integer||normalized=>"mul",BinOp::Div if float||integer||normalized=>"div",BinOp::Rem if integer=>"rem",
+            _=>return None,
+        };
+        if self.proof_depth!=0 {
+            // Runtime methods are not proof predicates. The representation
+            // itself remains available to contracts via public fields.
+            self.error("HUE-T012","extended numeric operators are not yet available in symbolic proofs",span);
+            return Some(error_expr(span));
+        }
+        let mut path=record.name.split("::").map(str::to_owned).collect::<Vec<_>>();
+        path.push(format!("__op_{method}"));
+        let id=match self.project.lookup_function(self.project.functions[self.id].module,&path){
+            Ok(id)=>id,Err(message)=>{self.error("HUE-T002",message,span);return Some(error_expr(span));}
+        };
+        let signature=&self.signatures[id];
+        if signature.params.len()!=2||signature.params[0].ty!=left.ty||signature.params[1].ty!=right.ty||signature.allocation!=AllocationEffect::Free{
+            self.error("HUE-T006","invalid standard numeric operator signature",span);return Some(error_expr(span));
+        }
+        self.callees.insert(path,id);
+        let call=ex(K::Call(id,vec![left,right],signature.allocation,Vec::new()),signature.ret.clone(),span);
+        Some(if op==BinOp::Ne {ex(K::Not(Box::new(call)),Type::Bool,span)}else{call})
     }
 
     fn binary(
@@ -5556,6 +6429,9 @@ impl<'a> Lower<'a> {
                 let right = self.expression(rhs, Some(&left.ty));
                 (left, right)
             };
+            if matches!(left.ty,Type::Record(_)) && let Some(value)=self.extended_numeric_operator(op,left.clone(),right.clone(),span) {
+                return value;
+            }
             if matches!(op, BinOp::Eq | BinOp::Ne)
                 && left.ty == right.ty
                 && matches!(&left.ty, Type::Record(record) if record.unit_enum)
@@ -5581,11 +6457,13 @@ impl<'a> Lower<'a> {
                     span,
                 );
             }
-            let supported = matches!(left.ty, Type::Int(_) | Type::Error)
+            let supported = matches!(&left.ty, Type::Simd(lane, _) if matches!(&**lane, Type::CFloat(_)))
+                && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                || matches!(left.ty, Type::Int(_) | Type::Error)
                 || matches!(left.ty, Type::CFloat(_))
                     && (compare || matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div))
                 || matches!(op, BinOp::Eq | BinOp::Ne)
-                    && (matches!(left.ty, Type::Bool | Type::Char)
+                    && (matches!(left.ty, Type::Bool | Type::Char | Type::String)
                         || matches!(left.ty, Type::Record(_))
                             && adts::structural_equality(&left.ty)
                         || matches!(left.ty, Type::Option(_))
@@ -5604,6 +6482,38 @@ impl<'a> Lower<'a> {
         ex(K::Binary(op, Box::new(left), Box::new(right)), ty, span)
     }
 
+    fn scoped_closure_call(&mut self, params: &[ast::ClosureParam], body: &ast::Expr, args: &[ast::Expr],
+        marker: AllocationEffect, expected: Option<&Type>, span: Span) -> Expr {
+        if self.proof_depth != 0 || self.staged_block || marker != AllocationEffect::Free || params.len() != args.len() {
+            self.error("HUE-T013", "scoped closure invocation requires a runtime expression, no allocation marker, and matching parameter count", span);
+            return error_expr(span);
+        }
+        // Evaluate arguments before any closure parameter enters lexical scope.
+        // Internal binding names cannot be spelled in source.
+        let mut temporaries = Vec::new();
+        let mut bindings = Vec::new();
+        for (index, (parameter, argument)) in params.iter().zip(args).enumerate() {
+            let name = format!("<arrow:{}:{}:{}>", span.file, span.start, index);
+            temporaries.push(ast::Stmt {
+                span: argument.span,
+                kind: S::Let { name: name.clone(), mutable: false, ty: parameter.ty.clone(), init: Some(argument.clone()) }
+            });
+            bindings.push(ast::Stmt {
+                span: parameter.span,
+                kind: S::Let { name: parameter.name.clone(), mutable: false, ty: None,
+                    init: Some(ast::Expr { span: parameter.span, kind: E::Path(vec![name]) }) }
+            });
+        }
+        let inner = ast::Expr { span: body.span, kind: E::Block(ast::Block {
+            stmts: bindings, tail: Some(Box::new(body.clone())), span: body.span
+        }) };
+        let outer = ast::Block { stmts: temporaries, tail: Some(Box::new(inner)), span };
+        self.closure_loop_boundaries.push(self.loops.len());
+        let result = self.block_value(&outer, expected);
+        self.closure_loop_boundaries.pop();
+        result
+    }
+
     fn call(
         &mut self,
         target: &ast::Expr,
@@ -5612,6 +6522,40 @@ impl<'a> Lower<'a> {
         expected: Option<&Type>,
         span: Span,
     ) -> Expr {
+        if let E::ValuePath {path, arguments} = &target.kind
+            && self.project.lookup_function(self.project.functions[self.id].module,path).is_ok()
+            && let Some(types)=ast::bare_type_arguments(arguments)
+        {
+            let typed=ast::Expr{kind:E::MixedValuePath{path:path.clone(),types,arguments:Vec::new(),member:None,method_types:Vec::new()},span:target.span};
+            return self.call(&typed,args,marker,expected,span);
+        }
+        if let E::MixedValuePath{path,types,arguments,member,method_types}=&target.kind {
+            if !arguments.is_empty() || member.is_some() || !method_types.is_empty() {
+                self.error("HUE-R009","compile-time values are not specialized",target.span);
+                return error_expr(span);
+            }
+            let module=self.project.functions[self.id].module;
+            let Ok(id)=self.project.lookup_function(module,path) else {
+                self.error("HUE-T015","cannot resolve explicit mixed value specialization",target.span);
+                return error_expr(span);
+            };
+            let signature=&self.signatures[id];
+            if signature.type_params!=types.len() || signature.params.len()!=args.len() || types.is_empty() {
+                self.error("HUE-T015","explicit mixed specialization needs the exact type and runtime argument counts",span);
+                return error_expr(span);
+            }
+            self.check_call_marker(marker,signature.allocation,span,Some(signature.declaration));
+            let types=types.iter().map(|ty|self.type_in_body(ty,module)).collect::<Vec<_>>();
+            if types.iter().any(|ty| !generics::supported_argument(ty)) {
+                self.error("HUE-T015","explicit type arguments must be supported Copy types",target.span);
+                return error_expr(span);
+            }
+            self.callees.insert(path.clone(),id);
+            return self.generic_call(id,None,args,span,Some(types));
+        }
+        if let E::ArrowClosure { params, body } = &target.kind {
+            return self.scoped_closure_call(params, body, args, marker, expected, span);
+        }
         if let E::TraitMethodPath(path) = &target.kind
             && let Some((path, parent, tag, ty)) = self.explicit_variant(path, span)
         {
@@ -5647,11 +6591,11 @@ impl<'a> Lower<'a> {
             let literal = matches!(argument.kind, E::Int(_))
                 || matches!(&argument.kind, E::Unary(UnOp::Neg, inner) if matches!(inner.kind, E::Int(_)));
             let value = self.expression(argument, literal.then_some(&ty));
-            if !matches!(value.ty, Type::Int(_)) {
+            if !matches!(value.ty, Type::Int(_) | Type::Char) {
                 if value.ty != Type::Error {
                     self.error(
                         "HUE-T004",
-                        "integer conversion requires an integer argument",
+                        "integer conversion requires an integer or Unicode character argument",
                         argument.span,
                     );
                 }
@@ -5663,6 +6607,45 @@ impl<'a> Lower<'a> {
             return self.proof_call(target, args, marker, span);
         }
         if let E::TraitMethodPath(path) = &target.kind {
+            let module=self.project.functions[self.id].module;
+            if path.target.is_none()
+                && let Ok(record)=self.project.lookup_record(module,&path.trait_path)
+                && !self.project.enums.contains_key(&record)
+            {
+                let actual=path.arguments.iter().map(|ty|self.type_in_body(ty,module)).collect::<Vec<_>>();
+                if actual.iter().any(|ty|!generics::supported_argument(ty)) {
+                    self.error("HUE-T015","associated type arguments must be supported Copy types",target.span);
+                    return error_expr(span);
+                }
+                let (id,permutation)=match self.project.inherent_generic_associated(module,self.id,path,&actual) {
+                    Ok(candidate)=>candidate,
+                    Err(reason)=>{
+                        self.error("HUE-T015",reason,target.span);
+                        return error_expr(span);
+                    }
+                };
+                let signature=&self.signatures[id];
+                if signature.type_params<permutation.len() || signature.params.len()!=args.len(){
+                    self.error("HUE-T015","associated call requires exact type and runtime argument counts",span);
+                    return error_expr(span);
+                }
+                let own=signature.type_params-permutation.len();
+                if !path.method_types.is_empty() && path.method_types.len()!=own{
+                    self.error("HUE-T015","associated call requires the exact independent method type argument count",span);
+                    return error_expr(span);
+                }
+                self.check_call_marker(marker,signature.allocation,span,Some(signature.declaration));
+                let mut types=permutation.iter().map(|&index|actual[index].clone()).collect::<Vec<_>>();
+                let explicit=path.method_types.iter().map(|ty|self.type_in_body(ty,module)).collect::<Vec<_>>();
+                if explicit.iter().any(|ty|!generics::supported_argument(ty)){
+                    self.error("HUE-T015","method type arguments must be supported Copy types",target.span);
+                    return error_expr(span);
+                }
+                types.extend(explicit);
+                self.scoped_callees.push((CallPath::AssociatedRecord{path:Box::new(path.clone()),permutation,actual},id));
+                if signature.type_params==0{return self.direct_call(id,args,marker,span);}
+                return self.generic_call(id,None,args,span,Some(types));
+            }
             let Some(id) = self.explicit_trait_method(path, target.span) else {
                 return error_expr(span);
             };
@@ -5677,6 +6660,45 @@ impl<'a> Lower<'a> {
         if path.as_slice() == ["init"] {
             return self.raw_init(args, marker, span);
         }
+        if path.as_slice() == ["try_filled_array"] {
+            self.check_call_marker(marker,AllocationEffect::MayAllocate,span,None);
+            let [length,initializer]=args else {
+                self.error("HUE-T008","try_filled_array takes a length and Copy initializer",span);
+                return error_expr(span);
+            };
+            let count=self.expression(length,Some(&Type::USIZE));
+            if count.ty!=Type::USIZE {return error_expr(span);}
+            let hint=expected.and_then(|ty|match ty {Type::Option(a)=>match a.as_ref(){Type::HeapArray(t)=>Some(t.as_ref()),_=>None},_=>None});
+            let value=self.expression(initializer,hint);
+            if !value.ty.is_copy() || !value.ty.heap_payload() || !crate::layout::value(&value.ty).is_some_and(|l|l.size>0&&l.align<=16) {
+                self.error("HUE-T015","try_filled_array requires a closed Copy element with native layout and alignment at most 16",span);
+                return error_expr(span);
+            }
+            let ty=Type::Option(Box::new(Type::HeapArray(Box::new(value.ty.clone()))));
+            return ex(K::FillArray(Box::new(count),Box::new(value)),ty,span);
+        }
+        if path.as_slice() == ["try_copy_slice"] {
+            self.check_call_marker(marker, AllocationEffect::MayAllocate, span, None);
+            let [source] = args else {
+                self.error("HUE-T008", "try_copy_slice takes exactly one slice", span);
+                return error_expr(span);
+            };
+            let value = self.expression(source, None);
+            let Type::Ptr { inner, .. } = &value.ty else {
+                self.error("HUE-T015", "try_copy_slice requires an initialized slice", span);
+                return error_expr(span);
+            };
+            let Type::Slice(item) = inner.as_ref() else {
+                self.error("HUE-T015", "try_copy_slice requires an initialized slice", span);
+                return error_expr(span);
+            };
+            if !item.is_copy() || !item.heap_payload() || !crate::layout::value(item).is_some_and(|l| l.size > 0 && l.align <= 16) {
+                self.error("HUE-T015", "try_copy_slice requires a closed Copy element with native layout and alignment at most 16", span);
+                return error_expr(span);
+            }
+            let ty = Type::Option(Box::new(Type::HeapArray(item.clone())));
+            return ex(K::CopySlice(Box::new(value)), ty, span);
+        }
         if path.as_slice() == ["try_alloc"] {
             self.check_call_marker(marker, AllocationEffect::MayAllocate, span, None);
             let [initializer] = args else {
@@ -5685,11 +6707,11 @@ impl<'a> Lower<'a> {
             };
             let value =
                 self.expression(initializer, expected.and_then(Type::optional_boxed_payload));
-            if !value.ty.heap_payload() {
+            if !value.ty.unique_heap_payload() {
                 if value.ty != Type::Error {
                     self.error(
                         "HUE-T015",
-                        "try_alloc requires a self-contained scalar, fixed array, or record with native alignment of at most 16 bytes",
+                        "try_alloc requires a self-contained scalar, fixed array, or closed record (including nested owned strings) with native alignment of at most 16 bytes",
                         value.span,
                     );
                 }
@@ -5704,6 +6726,43 @@ impl<'a> Lower<'a> {
         }
         let module = self.project.functions[self.id].module;
         let project = self.project;
+        if project.is_value_function(module, path) {
+            if args.is_empty() {
+                self.error("HUE-T015", "cannot infer a compile-time extent without an array argument; use ::<N>", span);
+                return error_expr(span);
+            }
+            // Inspect type and literal shape hints before lowering arguments.
+            // Inferred later dimensions do not cause a second evaluation of
+            // earlier effectful operands or change source argument ordering.
+            let mut hints: Vec<_> = args.iter().map(|arg| self.extent_hint(arg)).collect();
+            let mut first = None;
+            let n = match project.infer_value_extent(module, path, &hints) {
+                Ok(n) => n,
+                Err(message) if hints[0].is_none() && !message.starts_with("conflicting inferred extents") => {
+                    // Preserve the old first-argument inference fallback, and
+                    // use the lowered value directly in the actual call.
+                    let value = self.expression(&args[0], None);
+                    if value.ty == Type::Error { return error_expr(span); }
+                    hints[0] = Some(value.ty.clone());
+                    first = Some(value);
+                    match project.infer_value_extent(module,path,&hints) {
+                        Ok(n)=>n,
+                        Err(message)=>{self.error("HUE-T015",message,span);return error_expr(span);}
+                    }
+                }
+                Err(message)=>{self.error("HUE-T015",message,span);return error_expr(span);}
+            };
+            let mut selected = path.clone();
+            selected.push(ast::value_member(&n));
+            let Ok(id) = project.lookup_function(module, &selected) else {
+                project.request_value_instance(module, path, n);
+                self.error("HUE-T015", "compile-time extent arguments await specialization", span);
+                return error_expr(span);
+            };
+            self.scoped_callees.push((CallPath::Value{path:path.clone(),arguments:hints},id));
+            let rest=&args[usize::from(first.is_some())..];
+            return self.direct_call_with_first(id, first, rest, marker, span);
+        }
         if let Some(template) = project.lookup_bound_function(module, path) {
             let Some((first, rest)) = args.split_first() else {
                 self.error(
@@ -5910,10 +6969,1191 @@ impl<'a> Lower<'a> {
             return self.direct_call(id, args, marker, span);
         }
         if let Some((last, family)) = path.split_last()
-            && last == "new"
-            && self.project.lookup_standard(module, family) == Some(StandardItem::HashMap)
+            && self.project.lookup_standard(module, family) == Some(StandardItem::Simd)
         {
-            return self.hash_map_new(family, args, marker, expected, span);
+            self.type_refs.insert(
+                family.to_vec(),
+                TypeDependency::Standard(StandardItem::Simd),
+            );
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            use crate::ir::SimdOp;
+            if matches!(last.as_str(), "len" | "extract_range" | "swizzle_dyn") {
+                return self.simd_ergonomic_call(last, args, expected, span);
+            }
+            if let Some((op, arity)) = match last.as_str() {
+                "abs" => Some((SimdOp::FloatAbs, 1)),
+                "neg" => Some((SimdOp::FloatNeg, 1)),
+                "recip" => Some((SimdOp::FloatRecip, 1)),
+                "sqrt" => Some((SimdOp::FloatSqrt, 1)),
+                "signum" => Some((SimdOp::FloatSignum, 1)),
+                "to_degrees" => Some((SimdOp::FloatToDegrees, 1)),
+                "to_radians" => Some((SimdOp::FloatToRadians, 1)),
+                "mul_add" => Some((SimdOp::FloatMulAdd, 3)),
+                "sin" => Some((SimdOp::FloatSin, 1)),
+                "cos" => Some((SimdOp::FloatCos, 1)),
+                "exp" => Some((SimdOp::FloatExp, 1)),
+                "exp2" => Some((SimdOp::FloatExp2, 1)),
+                "ln" => Some((SimdOp::FloatLn, 1)),
+                "log" => Some((SimdOp::FloatLog, 2)),
+                "log2" => Some((SimdOp::FloatLog2, 1)),
+                "log10" => Some((SimdOp::FloatLog10, 1)),
+                "trunc" => Some((SimdOp::FloatTrunc, 1)),
+                "floor" => Some((SimdOp::FloatFloor, 1)),
+                "ceil" => Some((SimdOp::FloatCeil, 1)),
+                "round" => Some((SimdOp::FloatRound, 1)),
+                "round_ties_even" => Some((SimdOp::FloatRoundTiesEven, 1)),
+                "fract" => Some((SimdOp::FloatFract, 1)),
+                "copysign" => Some((SimdOp::FloatCopySign, 2)),
+                "is_nan" => Some((SimdOp::FloatIsNan, 1)),
+                "is_finite" => Some((SimdOp::FloatIsFinite, 1)),
+                "is_infinite" => Some((SimdOp::FloatIsInfinite, 1)),
+                "is_sign_positive" => Some((SimdOp::FloatIsSignPositive, 1)),
+                "is_sign_negative" => Some((SimdOp::FloatIsSignNegative, 1)),
+                "is_normal" => Some((SimdOp::FloatIsNormal, 1)),
+                "is_subnormal" => Some((SimdOp::FloatIsSubnormal, 1)),
+                "is_zero" => Some((SimdOp::FloatIsZero, 1)),
+                _ => None,
+            } {
+                if op.hosted_math()
+                    && (self.project.target != crate::resolve::TargetKind::Hosted
+                        || self.project.ape)
+                {
+                    self.error(
+                        "HUE-T015",
+                        "This SIMD operation requires a hosted math runtime",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                if args.len() != arity {
+                    self.error("HUE-T008", "invalid floating SIMD arity", span);
+                    return error_expr(span);
+                }
+                let input = self.expression(&args[0], None);
+                let Type::Simd(l, n) = &input.ty else {
+                    self.error("HUE-T015", "expected floating SIMD vector", span);
+                    return error_expr(span);
+                };
+                if matches!(l.as_ref(), Type::Int(i) if i.signed)
+                    && matches!(
+                        op,
+                        SimdOp::FloatAbs | SimdOp::FloatNeg | SimdOp::FloatSignum
+                    )
+                {
+                    let ty = input.ty.clone();
+                    let op = match op {
+                        SimdOp::FloatAbs => SimdOp::WrappingAbs,
+                        SimdOp::FloatNeg => SimdOp::WrappingNeg,
+                        _ => SimdOp::IntSignum,
+                    };
+                    return ex(K::Simd(op, vec![input]), ty, span);
+                }
+                if !matches!(l.as_ref(), Type::CFloat(_)) {
+                    self.error("HUE-T015", "expected floating SIMD lanes", span);
+                    return error_expr(span);
+                }
+                let ty = input.ty.clone();
+                let result = if op.is_float_class() {
+                    Type::SimdMask(l.clone(), *n)
+                } else {
+                    ty.clone()
+                };
+                let mut values = vec![input];
+                for arg in args.iter().skip(1) {
+                    values.push(self.expression(arg, Some(&ty)));
+                }
+                return ex(K::Simd(op, values), result, span);
+            }
+            if matches!(last.as_str(), "to_le_bytes" | "to_be_bytes" | "to_ne_bytes" | "from_le_bytes" | "from_be_bytes" | "from_ne_bytes" | "to_le_byte_array" | "to_be_byte_array" | "to_ne_byte_array" | "from_le_byte_array" | "from_be_byte_array" | "from_ne_byte_array") {
+                return self.simd_byte_call(last,args,expected,span);
+            }
+            if matches!(
+                last.as_str(),
+                "cast" | "cast_proven" | "to_int_proven" | "to_bits" | "from_bits"
+            ) {
+                return self.simd_cast_call(last, args, false, expected, span);
+            }
+            if matches!(
+                last.as_str(),
+                "rotate_lanes_left"
+                    | "rotate_lanes_right"
+                    | "rotate_elements_left"
+                    | "rotate_elements_right"
+                    | "shift_lanes_left"
+                    | "shift_lanes_right"
+                    | "shift_elements_left"
+                    | "shift_elements_right"
+            ) {
+                return self.simd_rotate_call(last, args, false, span);
+            }
+            if matches!(
+                last.as_str(),
+                "swizzle"
+                    | "swizzle_or"
+                    | "shuffle"
+                    | "shuffle_or"
+                    | "reverse"
+                    | "resize"
+                    | "interleave"
+                    | "deinterleave"
+                    | "interleave_low"
+                    | "interleave_high"
+                    | "deinterleave_even"
+                    | "deinterleave_odd"
+            ) {
+                return self.simd_permute_call(last, args, false, expected, span);
+            }
+            if matches!(
+                last.as_str(),
+                "extract"
+                    | "extract_or"
+                    | "replace"
+                    | "replace_if_in_bounds"
+                    | "set"
+                    | "set_if_in_bounds"
+            ) {
+                return self.simd_lane_call(last, args, false, span);
+            }
+            if matches!(last.as_str(),
+                "gather_refs" | "gather_refs_select" | "gather_ptrs_proven" | "gather_ptrs_select_proven"
+                | "scatter_refs" | "scatter_refs_select" | "scatter_ptrs_proven" | "scatter_ptrs_select_proven"
+                | "gather_ptr_vector_proven" | "gather_ptr_vector_select_proven"
+                | "scatter_ptr_vector_proven" | "scatter_ptr_vector_select_proven"
+                | "load_ptr_proven" | "store_ptr_proven" | "load_select_ptr_proven" | "store_select_ptr_proven")
+            {
+                let writing = last.starts_with("scatter") || last.starts_with("store");
+                let contiguous=last.starts_with("load")||last.starts_with("store");
+                let raw = contiguous || last.contains("ptrs") || last.contains("ptr_vector");
+                let selected = last.contains("select");
+                let base = usize::from(writing);
+                let count = if selected {3} else {base+1};
+                if args.len() != count {
+                    self.error("HUE-T008",format!("Simd::{last} requires {count} arguments"),span);
+                    return error_expr(span);
+                }
+                let source = writing.then(||self.expression(&args[0],None));
+                // A fixed-array pointer already specifies both lane type and
+                // count; no result annotation is necessary for a raw load.
+                let inferred_base=(!writing && contiguous && expected.is_none()).then(||self.expression(&args[base],None));
+                let inferred=inferred_base.as_ref().and_then(|pointer|match &pointer.ty{
+                    Type::RawPtr{inner,..}=>match inner.as_ref(){
+                        Type::Inline(item,n) if Type::simd_shape(item,*n)=>Some(Type::Simd(item.clone(),*n)),
+                        _=>None,
+                    },
+                    _=>None,
+                });
+                let result = source.as_ref().map(|v|&v.ty).or(expected).or(inferred.as_ref());
+                let Some(ty @ Type::Simd(lane,n)) = result else {
+                    self.error("HUE-T015",format!("Simd::{last} requires a numeric vector type"),span);
+                    return error_expr(span);
+                };
+                let output = ty.clone();
+                let mask_ty = Type::SimdMask(lane.clone(), *n);
+                let pointer = if raw {Type::RawPtr{mutable:writing,inner:lane.clone()}}
+                    else {Type::Ptr{mutable:writing,inner:lane.clone()}};
+                if !matches!(lane.as_ref(),Type::Int(_)|Type::CFloat(_)){
+                    self.error("HUE-T015","pointer gather/scatter loads or stores numeric values",span);
+                    return error_expr(span);
+                }
+                let array_ty = if contiguous{
+                    Type::RawPtr{mutable:writing,inner:Box::new(Type::Inline(lane.clone(),*n))}
+                }else if last.contains("ptr_vector"){Type::Simd(Box::new(pointer),*n)}
+                    else{Type::Inline(Box::new(pointer),*n)};
+                let mut inputs:Vec<_> = source.into_iter().collect();
+                inputs.push(inferred_base.unwrap_or_else(||self.expression(&args[base],Some(&array_ty))));
+                if selected {
+                    inputs.push(self.expression(&args[base+1],Some(&mask_ty)));
+                    if !writing { inputs.push(self.expression(&args[2],Some(&output))); }
+                }
+                let op = match (writing,selected) {
+                    (false,false)=>SimdOp::GatherPointers,
+                    (false,true)=>SimdOp::GatherPointersSelect,
+                    (true,false)=>SimdOp::ScatterPointers,
+                    (true,true)=>SimdOp::ScatterPointersSelect,
+                };
+                return ex(K::Simd(op,inputs),if writing {Type::Unit}else{output},span);
+            }
+            if matches!(
+                last.as_str(),
+                "gather_or"
+                    | "gather_or_default"
+                    | "gather_select"
+                    | "gather_select_proven"
+                    | "gather_proven"
+            ) {
+                let (count, op) = match last.as_str() {
+                    "gather_or" => (3, SimdOp::GatherOr),
+                    "gather_select" => (4, SimdOp::GatherSelect),
+                    "gather_select_proven" => (4, SimdOp::GatherSelectProven),
+                    "gather_proven" => (2, SimdOp::GatherProven),
+                    _ => (2, SimdOp::GatherOrDefault),
+                };
+                if args.len() != count {
+                    self.error(
+                        "HUE-T008",
+                        format!("Simd::{last} requires {count} arguments"),
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let Some(result @ Type::Simd(lane, n)) = expected else {
+                    self.error(
+                        "HUE-T015",
+                        format!("give Simd::{last} an expected vector type"),
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let view = Type::Ptr {
+                    mutable: false,
+                    inner: Box::new(Type::Slice(lane.clone())),
+                };
+                let index_ty = Type::Simd(Box::new(Type::USIZE), *n);
+                let mut inputs = vec![self.expression(&args[0], Some(&view))];
+                if matches!(op, SimdOp::GatherSelect | SimdOp::GatherSelectProven) {
+                    let mask = Type::SimdMask(lane.clone(), *n);
+                    inputs.push(self.expression(&args[1], Some(&mask)));
+                }
+                let pos = usize::from(matches!(
+                    op,
+                    SimdOp::GatherSelect | SimdOp::GatherSelectProven
+                )) + 1;
+                inputs.push(self.expression(&args[pos], Some(&index_ty)));
+                if matches!(
+                    op,
+                    SimdOp::GatherOr | SimdOp::GatherSelect | SimdOp::GatherSelectProven
+                ) {
+                    inputs.push(self.expression(args.last().unwrap(), Some(result)));
+                }
+                return ex(K::Simd(op, inputs), result.clone(), span);
+            }
+            if matches!(
+                last.as_str(),
+                "scatter" | "scatter_select" | "scatter_select_proven" | "scatter_proven"
+            ) {
+                let (count, op) = match last.as_str() {
+                    "scatter_select" => (4, SimdOp::ScatterSelect),
+                    "scatter_select_proven" => (4, SimdOp::ScatterSelectProven),
+                    "scatter_proven" => (3, SimdOp::ScatterProven),
+                    _ => (3, SimdOp::Scatter),
+                };
+                if args.len() != count {
+                    self.error(
+                        "HUE-T008",
+                        format!("Simd::{last} requires {count} arguments"),
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let vector = self.expression(&args[0], None);
+                let Type::Simd(lane, n) = &vector.ty else {
+                    self.error("HUE-T015", "SIMD scatter requires a vector", span);
+                    return error_expr(span);
+                };
+                let view = Type::Ptr {
+                    mutable: true,
+                    inner: Box::new(Type::Slice(lane.clone())),
+                };
+                let index_ty = Type::Simd(Box::new(Type::USIZE), *n);
+                let mask_ty = Type::SimdMask(lane.clone(), *n);
+                let mut inputs = vec![vector, self.expression(&args[1], Some(&view))];
+                if matches!(op, SimdOp::ScatterSelect | SimdOp::ScatterSelectProven) {
+                    inputs.push(self.expression(&args[2], Some(&mask_ty)));
+                }
+                inputs.push(self.expression(args.last().unwrap(), Some(&index_ty)));
+                return ex(K::Simd(op, inputs), Type::Unit, span);
+            }
+            if matches!(last.as_str(), "load_chunk_proven" | "store_chunk_proven" | "load_chunk_or" | "store_chunk_if_present") {
+                let writing = matches!(last.as_str(), "store_chunk_proven" | "store_chunk_if_present");
+                let fallback = last == "load_chunk_or";
+                if args.len() != if writing || fallback { 3 } else { 2 } {
+                    self.error("HUE-T008", format!("Simd::{last} requires a slice, chunk index and (for stores) source vector"), span);
+                    return error_expr(span);
+                }
+                let vector = if writing { Some(self.expression(&args[0], None)) } else { None };
+                let result = if let Some(v) = &vector { Some(&v.ty) } else { expected };
+                let Some(ty @ Type::Simd(lane, _)) = result else {
+                    self.error("HUE-T015", format!("Simd::{last} needs a vector type"), span);
+                    return error_expr(span);
+                };
+                let result = ty.clone();
+                let view = Type::Ptr { mutable: writing, inner: Box::new(Type::Slice(lane.clone())) };
+                let base = self.expression(&args[usize::from(writing)], Some(&view));
+                let index = self.expression(&args[usize::from(writing)+1], Some(&Type::USIZE));
+                let mut inputs = vector.into_iter().collect::<Vec<_>>();
+                inputs.extend([base, index]);
+                if fallback { inputs.push(self.expression(&args[2], Some(&result))); }
+                let op = match last.as_str() {
+                    "load_chunk_or" => SimdOp::LoadChunkOr,
+                    "store_chunk_if_present" => SimdOp::StoreChunkIfPresent,
+                    "store_chunk_proven" => SimdOp::StoreChunkProven,
+                    _ => SimdOp::LoadChunkProven,
+                };
+                return ex(K::Simd(op, inputs),
+                    if writing { Type::Unit } else { result }, span);
+            }
+            if matches!(
+                last.as_str(),
+                "load_or"
+                    | "load_or_default"
+                    | "load_select"
+                    | "load_select_or_default"
+                    | "load_select_proven"
+            ) {
+                let count = match last.as_str() {
+                    "load_or_default" => 1,
+                    "load_or" | "load_select_or_default" => 2,
+                    _ => 3,
+                };
+                if args.len() != count {
+                    self.error(
+                        "HUE-T008",
+                        format!("Simd::{last} requires {count} arguments"),
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let Some(result @ Type::Simd(lane, n)) = expected else {
+                    self.error(
+                        "HUE-T015",
+                        format!("give Simd::{last} an expected vector type"),
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let view = Type::Ptr {
+                    mutable: false,
+                    inner: Box::new(Type::Slice(lane.clone())),
+                };
+                let mut inputs = vec![self.expression(&args[0], Some(&view))];
+                if matches!(lane.as_ref(),Type::RawPtr{..}) && matches!(last.as_str(),"load_or_default"|"load_select_or_default"){
+                    self.error("HUE-T015","raw-pointer vectors require an explicit fallback",span);
+                    return error_expr(span);
+                }
+                let op = match last.as_str() {
+                    "load_or_default" => SimdOp::LoadOrDefault,
+                    "load_or" => {
+                        inputs.push(self.expression(&args[1], Some(result)));
+                        SimdOp::LoadOr
+                    }
+                    _ => {
+                        let mask = Type::SimdMask(lane.clone(), *n);
+                        inputs.push(self.expression(&args[1], Some(&mask)));
+                        if last == "load_select_or_default" {
+                            let zero = ex(K::Int(0), lane.as_ref().clone(), span);
+                            inputs.push(ex(
+                                K::Simd(SimdOp::Splat, vec![zero]),
+                                result.clone(),
+                                span,
+                            ));
+                        } else {
+                            inputs.push(self.expression(&args[2], Some(result)));
+                        }
+                        if last == "load_select_proven" {
+                            SimdOp::LoadSelectProven
+                        } else {
+                            SimdOp::LoadSelect
+                        }
+                    }
+                };
+                return ex(K::Simd(op, inputs), result.clone(), span);
+            }
+            if matches!(last.as_str(), "store_select" | "store_select_proven") {
+                let [source, destination, mask] = args else {
+                    self.error(
+                        "HUE-T008",
+                        "Simd::store_select requires a vector, mutable slice and mask",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let vector = self.expression(source, None);
+                let Type::Simd(lane, n) = &vector.ty else {
+                    self.error("HUE-T015", "Simd::store_select requires a vector", span);
+                    return error_expr(span);
+                };
+                let view = Type::Ptr {
+                    mutable: true,
+                    inner: Box::new(Type::Slice(lane.clone())),
+                };
+                let mask_ty = Type::SimdMask(lane.clone(), *n);
+                let destination = self.expression(destination, Some(&view));
+                let mask = self.expression(mask, Some(&mask_ty));
+                return ex(
+                    K::Simd(
+                        if last == "store_select_proven" {
+                            SimdOp::StoreSelectProven
+                        } else {
+                            SimdOp::StoreSelect
+                        },
+                        vec![vector, destination, mask],
+                    ),
+                    Type::Unit,
+                    span,
+                );
+            }
+            if matches!(
+                last.as_str(),
+                "as_slice" | "as_mut_slice" | "as_array" | "as_mut_array"
+            ) {
+                let [arg] = args else {
+                    self.error(
+                        "HUE-T008",
+                        "SIMD borrowing requires one vector reference",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let input = self.expression(arg, None);
+                let Type::Ptr { mutable, inner } = &input.ty else {
+                    self.error(
+                        "HUE-T015",
+                        "SIMD slice requires a reference to an existing vector",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let Type::Simd(lane, n) = inner.as_ref() else {
+                    self.error("HUE-T015", "SIMD slice requires a vector reference", span);
+                    return error_expr(span);
+                };
+                let write = matches!(last.as_str(), "as_mut_slice" | "as_mut_array");
+                if write && !*mutable {
+                    self.error(
+                        "HUE-T015",
+                        "mutable SIMD slice requires a mutable vector reference",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let fixed = matches!(last.as_str(), "as_array" | "as_mut_array");
+                let inner = if fixed {
+                    Type::Inline(lane.clone(), *n)
+                } else {
+                    Type::Slice(lane.clone())
+                };
+                let result = Type::Ptr {
+                    mutable: write,
+                    inner: Box::new(inner),
+                };
+                return if fixed {
+                    ex(K::Simd(SimdOp::BorrowArray, vec![input]), result, span)
+                } else {
+                    ex(K::Slice(Box::new(input)), result, span)
+                };
+            }
+            if last == "from_slice" || last == "copy_to_slice" {
+                if last == "from_slice" {
+                    let [source] = args else {
+                        self.error("HUE-T008", "Simd::from_slice requires one slice", span);
+                        return error_expr(span);
+                    };
+                    let Some(result @ Type::Simd(lane, _)) = expected else {
+                        self.error(
+                            "HUE-T015",
+                            "give Simd::from_slice an expected vector type",
+                            span,
+                        );
+                        return error_expr(span);
+                    };
+                    let view = Type::Ptr {
+                        mutable: false,
+                        inner: Box::new(Type::Slice(lane.clone())),
+                    };
+                    let input = self.expression(source, Some(&view));
+                    return ex(
+                        K::Simd(SimdOp::FromSlice, vec![input]),
+                        result.clone(),
+                        span,
+                    );
+                }
+                let [source, destination] = args else {
+                    self.error(
+                        "HUE-T008",
+                        "Simd::copy_to_slice requires a vector and a mutable slice",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let vector = self.expression(source, None);
+                let Type::Simd(lane, _) = &vector.ty else {
+                    self.error("HUE-T015", "Simd::copy_to_slice requires a vector", span);
+                    return error_expr(span);
+                };
+                let view = Type::Ptr {
+                    mutable: true,
+                    inner: Box::new(Type::Slice(lane.clone())),
+                };
+                let destination = self.expression(destination, Some(&view));
+                return ex(
+                    K::Simd(SimdOp::CopyToSlice, vec![vector, destination]),
+                    Type::Unit,
+                    span,
+                );
+            }
+            if matches!(last.as_str(),"ptrs_from_slice_proven"|"ptrs_from_mut_slice_proven"|"ptrs_from_slice_select_proven"|"ptrs_from_mut_slice_select_proven"){
+                let mutable=last.contains("mut_slice");
+                let selected=last.contains("select");
+                if args.len()!=if selected{4}else{2}{self.error("HUE-T008","indexed pointer construction expects a slice, indices and optional mask/fallback",span);return error_expr(span);}
+                let Some(result @ Type::Simd(lane,n))=expected else{self.error("HUE-T015","give indexed pointer construction its expected raw-pointer vector type",span);return error_expr(span);};
+                let Type::RawPtr{mutable:want,inner}=lane.as_ref() else{self.error("HUE-T015","expected thin raw-pointer lanes",span);return error_expr(span);};
+                if *want!=mutable{self.error("HUE-T015","pointer mutability must match the slice permission",span);return error_expr(span);}
+                let view=Type::Ptr{mutable,inner:Box::new(Type::Slice(inner.clone()))};
+                let indices=Type::Simd(Box::new(Type::USIZE),*n);
+                let mut values=vec![self.expression(&args[0],Some(&view)),self.expression(&args[1],Some(&indices))];
+                if selected{
+                    let mask=Type::SimdMask(Box::new(Type::Int(crate::ir::Int{signed:true,bits:64})),*n);
+                    values.push(self.expression(&args[2],Some(&mask)));
+                    values.push(self.expression(&args[3],Some(result)));
+                }
+                return ex(K::Simd(if selected{SimdOp::PtrsFromSliceSelect}else{SimdOp::PtrsFromSlice},values),result.clone(),span);
+            }
+            if matches!(last.as_str(),"ptr_cast"|"ptr_cast_const"|"ptr_cast_mut"){
+                let [arg]=args else{self.error("HUE-T008","pointer vector cast requires one input",span);return error_expr(span);};
+                let input=self.expression(arg,None);
+                let Type::Simd(lane,n)=&input.ty else{self.error("HUE-T015","expected raw pointer SIMD",span);return error_expr(span);};
+                let Type::RawPtr{inner,..}=lane.as_ref() else{self.error("HUE-T015","expected raw pointer SIMD",span);return error_expr(span);};
+                let result=if last=="ptr_cast"{
+                    let Some(ty @ Type::Simd(out,m))=expected else{self.error("HUE-T015","give raw pointer cast its expected pointer vector type",span);return error_expr(span);};
+                    if n!=m||!matches!(out.as_ref(),Type::RawPtr{..}){self.error("HUE-T015","pointer casts preserve the lane count and pointer family",span);return error_expr(span);}
+                    ty.clone()
+                }else{Type::Simd(Box::new(Type::RawPtr{mutable:last=="ptr_cast_mut",inner:inner.clone()}),*n)};
+                return ex(K::Simd(SimdOp::PtrCast,vec![input]),result,span);
+            }
+            if matches!(last.as_str(),"ptr_wrapping_add"|"ptr_wrapping_sub"|"ptr_wrapping_offset"|"ptr_wrapping_byte_add"|"ptr_wrapping_byte_sub"|"ptr_wrapping_byte_offset"|"ptr_with_addr_unproven"){
+                let [base,offset]=args else{self.error("HUE-T008","pointer address operation requires two vectors",span);return error_expr(span);};
+                let input=self.expression(base,None);
+                let Type::Simd(lane,n)=&input.ty else{self.error("HUE-T015","expected raw pointer SIMD",span);return error_expr(span);};
+                let Type::RawPtr{inner,..}=lane.as_ref() else{self.error("HUE-T015","expected raw pointer SIMD",span);return error_expr(span);};
+                let signed=last.ends_with("offset");
+                let byte=last.contains("byte");
+                if !byte && last!="ptr_with_addr_unproven" && crate::layout::value(inner).is_none(){
+                    self.error("HUE-T015","element offset requires a sized native pointee",span);return error_expr(span);
+                }
+                let result=input.ty.clone();
+                let offsets=Type::Simd(Box::new(Type::Int(crate::ir::Int{signed,bits:64})),*n);
+                let offset=self.expression(offset,Some(&offsets));
+                let op=if last=="ptr_with_addr_unproven"{SimdOp::PtrWithAddrUnproven}else{SimdOp::PtrWrappingOffset{bytes:byte,subtract:last.ends_with("sub")}};
+                return ex(K::Simd(op,vec![input,offset]),result,span);
+            }
+            if matches!(last.as_str(),"ptr_addr"|"ptr_from_addr_unproven"){
+                let [arg]=args else{self.error("HUE-T008","pointer address conversion requires one vector",span);return error_expr(span);};
+                let input=self.expression(arg,None);
+                let Type::Simd(lane,n)=&input.ty else{self.error("HUE-T015","expected SIMD vector",span);return error_expr(span);};
+                if last=="ptr_addr" && matches!(lane.as_ref(),Type::RawPtr{..}){
+                    let ty=Type::Simd(Box::new(Type::USIZE),*n);
+                    return ex(K::Simd(SimdOp::PtrAddr,vec![input]),ty,span);
+                }
+                if last=="ptr_from_addr_unproven" && lane.as_ref()==&Type::USIZE && let Some(result @ Type::Simd(target,m))=expected && *m==*n && matches!(target.as_ref(),Type::RawPtr{..}){
+                    return ex(K::Simd(SimdOp::PtrFromAddrUnproven,vec![input]),result.clone(),span);
+                }
+                self.error("HUE-T015","address conversions preserve count and require raw-pointer or usize lanes",span);
+                return error_expr(span);
+            }
+            if matches!(last.as_str(),"ptr_eq"|"ptr_ne"|"ptr_is_null"|"select_ptrs"){
+                let select=last=="select_ptrs";
+                let null=last=="ptr_is_null";
+                if args.len()!=if select{3}else if null{1}else{2}{
+                    self.error("HUE-T008","incorrect pointer vector operation argument count",span);
+                    return error_expr(span);
+                }
+                let value=self.expression(&args[usize::from(select)],None);
+                let Type::Simd(lane,n)=&value.ty else{self.error("HUE-T015","expected raw-pointer vector",span);return error_expr(span);};
+                if !matches!(lane.as_ref(),Type::RawPtr{..}){
+                    self.error("HUE-T015","expected raw-pointer vector",span);return error_expr(span);
+                }
+                let ty=value.ty.clone();
+                let mask=Type::SimdMask(Box::new(Type::Int(crate::ir::Int{signed:true,bits:64})),*n);
+                if select{
+                    let m=self.expression(&args[0],Some(&mask));
+                    let b=self.expression(&args[2],Some(&ty));
+                    return ex(K::Simd(SimdOp::MaskSelect,vec![m,value,b]),ty,span);
+                }
+                if null{return ex(K::Simd(SimdOp::PtrIsNull,vec![value]),mask,span);}
+                let rhs=self.expression(&args[1],Some(&ty));
+                return ex(K::Simd(SimdOp::Compare(if last=="ptr_eq"{BinOp::Eq}else{BinOp::Ne}),vec![value,rhs]),mask,span);
+            }
+            if let Some(op) = match last.as_str() {
+                "eq" | "simd_eq" => Some(BinOp::Eq),
+                "ne" | "simd_ne" => Some(BinOp::Ne),
+                "lt" | "simd_lt" => Some(BinOp::Lt),
+                "le" | "simd_le" => Some(BinOp::Le),
+                "gt" | "simd_gt" => Some(BinOp::Gt),
+                "ge" | "simd_ge" => Some(BinOp::Ge),
+                _ => None,
+            } {
+                let [a, b] = args else {
+                    self.error("HUE-T008", "SIMD comparisons take two arguments", span);
+                    return error_expr(span);
+                };
+                let hint = match expected {
+                    Some(Type::SimdMask(lane, n)) => Some(Type::Simd(lane.clone(), *n)),
+                    _ => None,
+                };
+                let lhs = self.expression(a, hint.as_ref());
+                let Type::Simd(lane, n) = &lhs.ty else {
+                    self.error("HUE-T015", "SIMD comparisons require vectors", span);
+                    return error_expr(span);
+                };
+                if matches!(lane.as_ref(),Type::RawPtr{..}){
+                    self.error("HUE-T015","raw-pointer vectors use ptr_eq/ptr_ne; ordered pointer comparisons are unsupported",span);
+                    return error_expr(span);
+                }
+                let result = Type::SimdMask(lane.clone(), *n);
+                let rhs = self.expression(b, Some(&lhs.ty));
+                return ex(K::Simd(SimdOp::Compare(op), vec![lhs, rhs]), result, span);
+            }
+            if let Some(op) = match last.as_str() {
+                "count_ones" | "count_ones_lanes" => Some(SimdOp::CountOnes),
+                "count_zeros" | "count_zeros_lanes" => Some(SimdOp::CountZeros),
+                "leading_zeros" | "leading_zeros_lanes" => Some(SimdOp::LeadingZeros),
+                "trailing_zeros" | "trailing_zeros_lanes" => Some(SimdOp::TrailingZeros),
+                "leading_ones" | "leading_ones_lanes" => Some(SimdOp::LeadingOnes),
+                "trailing_ones" | "trailing_ones_lanes" => Some(SimdOp::TrailingOnes),
+                "reverse_bits" => Some(SimdOp::ReverseBits),
+                "swap_bytes" => Some(SimdOp::SwapBytes),
+                "reduce_sum" | "wrapping_sum" => Some(SimdOp::ReduceSum),
+                "reduce_product" | "wrapping_product" => Some(SimdOp::ReduceProduct),
+                "reduce_min" => Some(SimdOp::ReduceMin),
+                "reduce_max" => Some(SimdOp::ReduceMax),
+                "reduce_and" => Some(SimdOp::ReduceAnd),
+                "reduce_or" => Some(SimdOp::ReduceOr),
+                "reduce_xor" => Some(SimdOp::ReduceXor),
+                _ => None,
+            } {
+                let [arg] = args else {
+                    self.error(
+                        "HUE-T008",
+                        "integer vector transform or reduction requires one input",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let input = self.expression(arg, None);
+                let Type::Simd(lane, n) = &input.ty else {
+                    self.error("HUE-T015", "expected integer SIMD vector", span);
+                    return error_expr(span);
+                };
+                if matches!(lane.as_ref(), Type::CFloat(_))
+                    && matches!(
+                        last.as_str(),
+                        "reduce_sum" | "reduce_product" | "reduce_min" | "reduce_max"
+                    )
+                {
+                    let op = match last.as_str() {
+                        "reduce_sum" => SimdOp::FloatReduceSum,
+                        "reduce_product" => SimdOp::FloatReduceProduct,
+                        "reduce_min" => SimdOp::FloatReduceMin,
+                        _ => SimdOp::FloatReduceMax,
+                    };
+                    let ty = lane.as_ref().clone();
+                    return ex(K::Simd(op, vec![input]), ty, span);
+                }
+                if !matches!(lane.as_ref(), Type::Int(_)) {
+                    self.error("HUE-T015", "expected integer SIMD lane type", span);
+                    return error_expr(span);
+                }
+                let ty = if op.is_bit_count() {
+                    let Type::Int(i) = lane.as_ref() else {
+                        unreachable!()
+                    };
+                    let same = Type::Simd(
+                        Box::new(Type::Int(crate::ir::Int {
+                            signed: false,
+                            bits: i.bits,
+                        })),
+                        *n,
+                    );
+                    if last.ends_with("_lanes") || expected == Some(&same) {
+                        same
+                    } else {
+                        Type::Simd(
+                            Box::new(Type::Int(crate::ir::Int {
+                                signed: false,
+                                bits: 32,
+                            })),
+                            *n,
+                        )
+                    }
+                } else if op.is_reduce_integer() {
+                    lane.as_ref().clone()
+                } else {
+                    input.ty.clone()
+                };
+                return ex(K::Simd(op, vec![input]), ty, span);
+            }
+            if let Some((op, arity)) = match last.as_str() {
+                "add" | "add_proven" => Some((SimdOp::ProvenAdd, 2)),
+                "sub" | "sub_proven" => Some((SimdOp::ProvenSub, 2)),
+                "mul" | "mul_proven" => Some((SimdOp::ProvenMul, 2)),
+                "div" | "div_proven" => Some((SimdOp::ProvenDiv, 2)),
+                "rem" | "rem_proven" => Some((SimdOp::ProvenRem, 2)),
+                "div_or" => Some((SimdOp::DivOr, 3)),
+                "rem_or" => Some((SimdOp::RemOr, 3)),
+                "clamp" | "simd_clamp" => Some((SimdOp::IntClamp, 3)),
+                "add_or" => Some((SimdOp::AddOr, 3)),
+                "sub_or" => Some((SimdOp::SubOr, 3)),
+                "mul_or" => Some((SimdOp::MulOr, 3)),
+                "clamp_or" => Some((SimdOp::ClampOr, 4)),
+                _ => None,
+            } {
+                if args.len() != arity {
+                    self.error(
+                        "HUE-T008",
+                        format!("SIMD {last} requires {arity} arguments"),
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let x = self.expression(&args[0], expected.filter(|t| matches!(t, Type::Simd(..))));
+                if matches!(&x.ty,Type::Simd(l,_) if matches!(l.as_ref(),Type::CFloat(_)))
+                    && matches!(op, SimdOp::IntClamp | SimdOp::ClampOr)
+                {
+                    let ty = x.ty.clone();
+                    let mut values = vec![x];
+                    for arg in &args[1..] {
+                        values.push(self.expression(arg, Some(&ty)));
+                    }
+                    return ex(
+                        K::Simd(
+                            if op == SimdOp::IntClamp {
+                                SimdOp::FloatClamp
+                            } else {
+                                SimdOp::FloatClampOr
+                            },
+                            values,
+                        ),
+                        ty,
+                        span,
+                    );
+                }
+                if !matches!(&x.ty,Type::Simd(l,_) if matches!(l.as_ref(),Type::Int(_))) {
+                    self.error("HUE-T015", "expected integer SIMD vector", span);
+                    return error_expr(span);
+                }
+                let ty = x.ty.clone();
+                let mut values = vec![x];
+                for arg in &args[1..] {
+                    values.push(self.expression(arg, Some(&ty)));
+                }
+                return ex(K::Simd(op, values), ty, span);
+            }
+            if matches!(last.as_str(), "is_positive" | "is_negative") {
+                let [arg] = args else {
+                    self.error(
+                        "HUE-T008",
+                        "signed SIMD classification takes one vector",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let a = self.expression(arg, None);
+                let Type::Simd(l, n) = &a.ty else {
+                    self.error("HUE-T015", "expected signed integer SIMD", span);
+                    return error_expr(span);
+                };
+                if !matches!(l.as_ref(),Type::Int(i) if i.signed) {
+                    self.error("HUE-T015", "expected signed integer SIMD", span);
+                    return error_expr(span);
+                }
+                let mask = Type::SimdMask(l.clone(), *n);
+                let zero = ex(K::Int(0), l.as_ref().clone(), span);
+                let splat = ex(K::Simd(SimdOp::Splat, vec![zero]), a.ty.clone(), span);
+                return ex(
+                    K::Simd(
+                        SimdOp::Compare(if last == "is_positive" {
+                            BinOp::Gt
+                        } else {
+                            BinOp::Lt
+                        }),
+                        vec![a, splat],
+                    ),
+                    mask,
+                    span,
+                );
+            }
+            if let Some((op, arity, signed_only)) = match last.as_str() {
+                "bit_not" => Some((SimdOp::BitNot, 1, false)),
+                "wrapping_neg" => Some((SimdOp::WrappingNeg, 1, false)),
+                "wrapping_abs" => Some((SimdOp::WrappingAbs, 1, true)),
+                "abs_diff" => Some((SimdOp::IntAbsDiff, 2, false)),
+                "saturating_neg" => Some((SimdOp::SaturatingNeg, 1, true)),
+                "saturating_abs" => Some((SimdOp::SaturatingAbs, 1, true)),
+                "saturating_add" => Some((SimdOp::SaturatingAdd, 2, false)),
+                "saturating_sub" => Some((SimdOp::SaturatingSub, 2, false)),
+                "min" | "simd_min" => Some((SimdOp::IntMin, 2, false)),
+                "max" | "simd_max" => Some((SimdOp::IntMax, 2, false)),
+                "wrapping_shl" => Some((SimdOp::WrappingShl, 2, false)),
+                "wrapping_shr" => Some((SimdOp::WrappingShr, 2, false)),
+                "rotate_bits_left" => Some((SimdOp::BitRotateLeft, 2, false)),
+                "rotate_bits_right" => Some((SimdOp::BitRotateRight, 2, false)),
+                _ => None,
+            } {
+                if args.len() != arity {
+                    self.error(
+                        "HUE-T008",
+                        format!("SIMD {last} takes {arity} arguments"),
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let a = self.expression(
+                    &args[0],
+                    if op == SimdOp::IntAbsDiff {
+                        None
+                    } else {
+                        expected.filter(|ty| matches!(ty, Type::Simd(..)))
+                    },
+                );
+                if matches!(&a.ty,Type::Simd(lane,_) if matches!(lane.as_ref(),Type::CFloat(_)))
+                    && matches!(op, SimdOp::IntMin | SimdOp::IntMax)
+                {
+                    let ty = a.ty.clone();
+                    let b = self.expression(&args[1], Some(&ty));
+                    return ex(
+                        K::Simd(
+                            if op == SimdOp::IntMin {
+                                SimdOp::FloatMin
+                            } else {
+                                SimdOp::FloatMax
+                            },
+                            vec![a, b],
+                        ),
+                        ty,
+                        span,
+                    );
+                }
+                if !matches!(&a.ty,Type::Simd(lane,_) if matches!(lane.as_ref(),Type::Int(i) if !signed_only||i.signed))
+                {
+                    self.error("HUE-T015","integer SIMD operation requires matching numeric integer lanes (signed for abs/neg saturation)",span);
+                    return error_expr(span);
+                }
+                let ty = a.ty.clone();
+                let result = if op == SimdOp::IntAbsDiff {
+                    let Type::Simd(l, n) = &ty else {
+                        unreachable!()
+                    };
+                    let Type::Int(i) = l.as_ref() else {
+                        unreachable!()
+                    };
+                    Type::Simd(
+                        Box::new(Type::Int(crate::ir::Int {
+                            signed: false,
+                            bits: i.bits,
+                        })),
+                        *n,
+                    )
+                } else {
+                    ty.clone()
+                };
+                let mut values = vec![a];
+                if arity == 2 {
+                    values.push(self.expression(&args[1], Some(&ty)));
+                }
+                return ex(K::Simd(op, values), result, span);
+            }
+            if let Some(op) = match last.as_str() {
+                "wrapping_add" => Some(SimdOp::WrappingAdd),
+                "wrapping_sub" => Some(SimdOp::WrappingSub),
+                "wrapping_mul" => Some(SimdOp::WrappingMul),
+                "bit_and" => Some(SimdOp::BitAnd),
+                "bit_or" => Some(SimdOp::BitOr),
+                "bit_xor" => Some(SimdOp::BitXor),
+                _ => None,
+            } {
+                let [a, b] = args else {
+                    self.error(
+                        "HUE-T008",
+                        "integer SIMD operations take two arguments",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let lhs = self.expression(a, expected.filter(|t| matches!(t, Type::Simd(..))));
+                if !matches!(&lhs.ty, Type::Simd(lane, _) if matches!(&**lane, Type::Int(_))) {
+                    self.error(
+                        "HUE-T015",
+                        "wrapping and bitwise SIMD operations require integer vectors",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let rhs = self.expression(b, Some(&lhs.ty));
+                let result = lhs.ty.clone();
+                return ex(K::Simd(op, vec![lhs, rhs]), result, span);
+            }
+            let [argument] = args else {
+                self.error(
+                    "HUE-T008",
+                    "Simd conversion operations take exactly one argument",
+                    span,
+                );
+                return error_expr(span);
+            };
+            let (op, value, result) = match last.as_str() {
+                "from_array" => {
+                    let input_hint = match expected {
+                        Some(Type::Simd(lane, n)) => Some(Type::Inline(lane.clone(), *n)),
+                        _ => None,
+                    };
+                    let value = self.expression(argument, input_hint.as_ref());
+                    let Type::Inline(lane, n) = &value.ty else {
+                        self.error("HUE-T015", "Simd::from_array requires a fixed array", span);
+                        return error_expr(span);
+                    };
+                    if !Type::simd_shape(lane, *n) {
+                        self.error("HUE-T015", "unsupported SIMD lane type or count", span);
+                        return error_expr(span);
+                    }
+                    let result = Type::Simd(lane.clone(), *n);
+                    (SimdOp::FromArray, value, result)
+                }
+                "to_array" => {
+                    let value = self.expression(argument, None);
+                    let Type::Simd(lane, n) = &value.ty else {
+                        self.error("HUE-T015", "Simd::to_array requires a vector", span);
+                        return error_expr(span);
+                    };
+                    let result = Type::Inline(lane.clone(), *n);
+                    (SimdOp::ToArray, value, result)
+                }
+                "splat" => {
+                    let Some(ty @ Type::Simd(lane, _)) = expected else {
+                        self.error("HUE-T015", "give Simd::splat an expected vector type", span);
+                        return error_expr(span);
+                    };
+                    (
+                        SimdOp::Splat,
+                        self.expression(argument, Some(lane)),
+                        ty.clone(),
+                    )
+                }
+                _ => {
+                    self.error("HUE-T002", "unknown Simd operation", span);
+                    return error_expr(span);
+                }
+            };
+            return ex(K::Simd(op, vec![value]), result, span);
+        }
+        if let Some((last, family)) = path.split_last()
+            && self.project.lookup_standard(module, family) == Some(StandardItem::SimdMask)
+        {
+            use crate::ir::SimdOp;
+            self.type_refs.insert(
+                family.to_vec(),
+                TypeDependency::Standard(StandardItem::SimdMask),
+            );
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            if last == "cast" {
+                return self.simd_cast_call(last, args, true, expected, span);
+            }
+            if mask_order_arity(last).is_some() {
+                return self.mask_order_call(last,args,span);
+            }
+            if matches!(
+                last.as_str(),
+                "rotate_lanes_left"
+                    | "rotate_lanes_right"
+                    | "rotate_elements_left"
+                    | "rotate_elements_right"
+                    | "shift_lanes_left"
+                    | "shift_lanes_right"
+                    | "shift_elements_left"
+                    | "shift_elements_right"
+            ) {
+                return self.simd_rotate_call(last, args, true, span);
+            }
+            if matches!(
+                last.as_str(),
+                "swizzle"
+                    | "swizzle_or"
+                    | "shuffle"
+                    | "shuffle_or"
+                    | "reverse"
+                    | "resize"
+                    | "interleave"
+                    | "deinterleave"
+                    | "interleave_low"
+                    | "interleave_high"
+                    | "deinterleave_even"
+                    | "deinterleave_odd"
+            ) {
+                return self.simd_permute_call(last, args, true, expected, span);
+            }
+            if matches!(
+                last.as_str(),
+                "test"
+                    | "test_or"
+                    | "replace"
+                    | "replace_if_in_bounds"
+                    | "set"
+                    | "set_if_in_bounds"
+            ) {
+                return self.simd_lane_call(last, args, true, span);
+            }
+            if matches!(last.as_str(), "from_simd" | "from_nonzero") {
+                let [arg] = args else {
+                    self.error(
+                        "HUE-T008",
+                        "Mask conversion requires one integer vector",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let input = self.expression(arg, None);
+                let Type::Simd(l, n) = &input.ty else {
+                    self.error("HUE-T015", "expected integer SIMD", span);
+                    return error_expr(span);
+                };
+                let Type::Int(i) = l.as_ref() else {
+                    self.error("HUE-T015", "expected integer SIMD", span);
+                    return error_expr(span);
+                };
+                if last == "from_simd" && !i.signed {
+                    self.error(
+                        "HUE-T015",
+                        "canonical mask input must be a signed vector of -1 or 0",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                let result = if let Some(Type::SimdMask(target, m)) = expected {
+                    let width = match target.as_ref() {
+                        Type::Int(j) => j.bits,
+                        Type::CFloat(w) => *w,
+                        _ => 0,
+                    };
+                    if *m != *n || width != i.bits {
+                        self.error(
+                            "HUE-T015",
+                            "mask conversion preserves lane count and width",
+                            span,
+                        );
+                        return error_expr(span);
+                    }
+                    expected.unwrap().clone()
+                } else {
+                    Type::SimdMask(l.clone(), *n)
+                };
+                return ex(
+                    K::Simd(
+                        if last == "from_simd" {
+                            SimdOp::MaskFromSimd
+                        } else {
+                            SimdOp::MaskFromNonzero
+                        },
+                        vec![input],
+                    ),
+                    result,
+                    span,
+                );
+            }
+            if matches!(last.as_str(), "from_array" | "from_bitmask" | "splat") {
+                let [arg] = args else {
+                    self.error("HUE-T008", "mask constructors require one argument", span);
+                    return error_expr(span);
+                };
+                let Some(result @ Type::SimdMask(_, n)) = expected else {
+                    self.error(
+                        "HUE-T015",
+                        "give the mask constructor an expected Mask type",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                let (op, hint) = match last.as_str() {
+                    "from_array" => (
+                        SimdOp::MaskFromArray,
+                        Type::Inline(Box::new(Type::Bool), *n),
+                    ),
+                    "from_bitmask" => (SimdOp::MaskFromBitmask, Type::USIZE),
+                    _ => (SimdOp::MaskSplat, Type::Bool),
+                };
+                let input = self.expression(arg, Some(&hint));
+                return ex(K::Simd(op, vec![input]), result.clone(), span);
+            }
+            let Some((first, rest)) = args.split_first() else {
+                self.error("HUE-T008", "mask operations require a mask argument", span);
+                return error_expr(span);
+            };
+            let mask = self.expression(first, None);
+            let Type::SimdMask(lane, n) = &mask.ty else {
+                self.error(
+                    "HUE-T015",
+                    "mask operations require a comparison mask",
+                    span,
+                );
+                return error_expr(span);
+            };
+            let ty = mask.ty.clone();
+            let vector = Type::Simd(lane.clone(), *n);
+            let count = *n;
+            let mut values = vec![mask];
+            let (op, result) = match (last.as_str(), rest) {
+                ("any", []) => (SimdOp::MaskAny, Type::Bool),
+                ("all", []) => (SimdOp::MaskAll, Type::Bool),
+                ("to_array", []) => (
+                    SimdOp::MaskToArray,
+                    Type::Inline(Box::new(Type::Bool), count),
+                ),
+                ("len", []) => (SimdOp::LaneCount, Type::USIZE),
+                ("to_bitmask", []) => (SimdOp::MaskToBitmask, Type::USIZE),
+                ("to_simd", []) => {
+                    let Type::SimdMask(l, n) = &ty else {
+                        unreachable!()
+                    };
+                    let bits = match l.as_ref() {
+                        Type::Int(i) => i.bits,
+                        Type::CFloat(w) => *w,
+                        _ => unreachable!(),
+                    };
+                    (
+                        SimdOp::MaskToSimd,
+                        Type::Simd(
+                            Box::new(Type::Int(crate::ir::Int { signed: true, bits })),
+                            *n,
+                        ),
+                    )
+                }
+                ("first_set", []) => (SimdOp::MaskFirstSet, Type::Option(Box::new(Type::USIZE))),
+                ("last_set", []) => (SimdOp::MaskLastSet, Type::Option(Box::new(Type::USIZE))),
+                ("bit_not", []) => (SimdOp::MaskNot, ty),
+                ("bit_and" | "bit_or" | "bit_xor", [other]) => {
+                    values.push(self.expression(other, Some(&ty)));
+                    let op = match last.as_str() {
+                        "bit_and" => SimdOp::MaskAnd,
+                        "bit_or" => SimdOp::MaskOr,
+                        _ => SimdOp::MaskXor,
+                    };
+                    (op, ty)
+                }
+                ("select", [a, b]) => {
+                    values.push(self.expression(a, Some(&vector)));
+                    values.push(self.expression(b, Some(&vector)));
+                    (SimdOp::MaskSelect, vector)
+                }
+                ("select_mask", [a, b]) => {
+                    values.push(self.expression(a, Some(&ty)));
+                    values.push(self.expression(b, Some(&ty)));
+                    (SimdOp::MaskSelect, ty)
+                }
+                _ => {
+                    self.error(
+                        "HUE-T008",
+                        "unknown Mask operation or incorrect argument count",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+            };
+            return ex(K::Simd(op, values), result, span);
+        }
+        if let Some((last, family)) = path.split_last()
+            && last == "new"
+            && matches!(self.project.lookup_standard(module, family), Some(StandardItem::HashMap | StandardItem::HashSet))
+        {
+            let set = self.project.lookup_standard(module, family) == Some(StandardItem::HashSet);
+            return self.hash_map_new(family, args, marker, expected, span, set);
         }
         if let Some((last, family)) = path.split_last()
             && last == "new"
@@ -6050,7 +8290,7 @@ impl<'a> Lower<'a> {
             if signature.params.len() != arg_count {
                 return error_expr(span);
             }
-            return self.generic_call(id, first, args, span);
+            return self.generic_call(id, first, args, span, None);
         }
         let mut lowered = Vec::with_capacity(arg_count);
         if let Some(first) = first {
@@ -6104,9 +8344,18 @@ impl<'a> Lower<'a> {
         first: Option<Expr>,
         args: &[ast::Expr],
         span: Span,
+        explicit: Option<Vec<Type>>,
     ) -> Expr {
         let signature = &self.signatures[id];
-        let mut types = vec![None; signature.type_params];
+        let mut types:Vec<Option<Type>> = explicit.map(|types|types.into_iter().map(Some).collect()).unwrap_or_default();
+        // A qualified record fixes its implementing parameters. Any
+        // independent method parameters follow that prefix and infer from
+        // actual runtime argument types, like ordinary generic calls.
+        if types.len()>signature.type_params{
+            self.error("HUE-T015","too many explicit type parameters",span);
+            return error_expr(span);
+        }
+        types.resize(signature.type_params,None);
         let arguments = first.into_iter().map(Ok).chain(args.iter().map(Err));
         let mut lowered = Vec::with_capacity(signature.params.len());
         for (argument, param) in arguments.zip(&signature.params) {
@@ -6229,6 +8478,686 @@ impl<'a> Lower<'a> {
         )
     }
 
+    fn simd_byte_call(&mut self,name:&str,args:&[ast::Expr],expected:Option<&Type>,span:Span)->Expr {
+        use crate::ir::{SimdOp,SimdByteOrder,Int};
+        let [arg]=args else {self.error("HUE-T008","SIMD byte conversion requires one operand",span);return error_expr(span);};
+        let input=self.expression(arg,None);
+        let encode=name.starts_with("to_");
+        let arrays=name.ends_with("_byte_array");
+        let (lane,n)=match &input.ty {
+            Type::Simd(lane,n) if encode||!arrays=>(lane,n),
+            Type::Inline(lane,n) if !encode&&arrays=>(lane,n),
+            _=>{self.error("HUE-T015","SIMD byte conversion needs the specified numeric vector or byte array",span);return error_expr(span);}
+        };
+        let numeric=|t:&Type|matches!(t,Type::Int(_)|Type::CFloat(32|64));
+        let byte=Type::Int(Int{signed:false,bits:8});
+        let order=if name.contains("_le_"){SimdByteOrder::Little}else if name.contains("_be_"){SimdByteOrder::Big}else{SimdByteOrder::Native};
+        let output=if encode {
+            if !numeric(lane){self.error("HUE-T015","byte conversion needs numeric lanes",span);return error_expr(span);}
+            let Some(m)=Type::simd_bytes(lane,*n) else{return error_expr(span);};
+            if arrays {Type::Inline(Box::new(byte),m)}else{
+                if !(1..=64).contains(&m){self.error("HUE-T015","byte-vector payload exceeds 64 lanes; use to_*_byte_array",span);return error_expr(span);}
+                Type::Simd(Box::new(byte),m)
+            }
+        }else{
+            let Some(Type::Simd(to,m))=expected else{self.error("HUE-T015","give from_bytes an expected numeric SIMD type",span);return error_expr(span);};
+            if lane.as_ref()!=&byte || !numeric(to) || Type::simd_bytes(to,*m)!=Some(*n){self.error("HUE-T015","byte vector and expected numeric vector must have equal payload size",span);return error_expr(span);}
+            expected.unwrap().clone()
+        };
+        ex(K::Simd(SimdOp::ByteReshape{encode,order},vec![input]),output,span)
+    }
+
+    fn simd_cast_call(
+        &mut self,
+        name: &str,
+        args: &[ast::Expr],
+        mask: bool,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Expr {
+        use crate::ir::SimdOp;
+        let [arg] = args else {
+            self.error("HUE-T008", "SIMD cast requires one operand", span);
+            return error_expr(span);
+        };
+        let input = self.expression(arg, None);
+        let (lane, n) = match &input.ty {
+            Type::Simd(l, n) if !mask => (l.clone(), *n),
+            Type::SimdMask(l, n) if mask => (l.clone(), *n),
+            _ => {
+                self.error(
+                    "HUE-T015",
+                    "cast requires the correct SIMD vector or mask",
+                    span,
+                );
+                return error_expr(span);
+            }
+        };
+        let (op, result) = match name {
+            "to_bits" => {
+                let Type::CFloat(bits) = lane.as_ref() else {
+                    self.error("HUE-T015", "to_bits requires floating SIMD lanes", span);
+                    return error_expr(span);
+                };
+                (
+                    SimdOp::ToBits,
+                    Type::Simd(
+                        Box::new(Type::Int(crate::ir::Int {
+                            signed: false,
+                            bits: *bits,
+                        })),
+                        n,
+                    ),
+                )
+            }
+            "from_bits" => {
+                let Type::Int(int) = lane.as_ref() else {
+                    self.error(
+                        "HUE-T015",
+                        "from_bits requires unsigned u32 or u64 lanes",
+                        span,
+                    );
+                    return error_expr(span);
+                };
+                if int.signed || !matches!(int.bits, 32 | 64) {
+                    self.error(
+                        "HUE-T015",
+                        "from_bits requires unsigned u32 or u64 lanes",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                (
+                    SimdOp::FromBits,
+                    Type::Simd(Box::new(Type::CFloat(int.bits)), n),
+                )
+            }
+            _ => {
+                let Some(ty) = expected else {
+                    self.error("HUE-T015", "give SIMD cast its expected output type", span);
+                    return error_expr(span);
+                };
+                let target = match ty {
+                    Type::Simd(l, m) if !mask && *m == n => l,
+                    Type::SimdMask(l, m) if mask && *m == n => l,
+                    _ => {
+                        self.error(
+                            "HUE-T015",
+                            "SIMD casts preserve the lane count and vector/mask family",
+                            span,
+                        );
+                        return error_expr(span);
+                    }
+                };
+                if !mask && (!matches!(lane.as_ref(),Type::Int(_)|Type::CFloat(_)) || !matches!(target.as_ref(),Type::Int(_)|Type::CFloat(_))){
+                    self.error("HUE-T015","numeric vector casts cannot convert raw pointers",span);
+                    return error_expr(span);
+                }
+                if name == "to_int_proven"
+                    && (!matches!(lane.as_ref(), Type::CFloat(_))
+                        || !matches!(target.as_ref(), Type::Int(_)))
+                {
+                    self.error(
+                        "HUE-T015",
+                        "to_int_proven requires float input and integer output",
+                        span,
+                    );
+                    return error_expr(span);
+                }
+                if name == "cast_proven"
+                    && (!matches!(lane.as_ref(), Type::Int(_))
+                        || !matches!(target.as_ref(), Type::Int(_)))
+                {
+                    self.error("HUE-T015", "cast_proven requires integer lane types", span);
+                    return error_expr(span);
+                }
+                (
+                    if mask {
+                        SimdOp::MaskCast
+                    } else if name == "to_int_proven" {
+                        SimdOp::FloatToIntProven
+                    } else if name == "cast_proven" {
+                        SimdOp::ProvenCast
+                    } else {
+                        SimdOp::NumericCast
+                    },
+                    ty.clone(),
+                )
+            }
+        };
+        ex(K::Simd(op, vec![input]), result, span)
+    }
+
+    fn simd_rotate_call(&mut self, name: &str, args: &[ast::Expr], mask: bool, span: Span) -> Expr {
+        use crate::ir::SimdOp;
+        let shift = name.starts_with("shift");
+        let left = name.ends_with("left");
+        let count = if shift { 3 } else { 2 };
+        if args.len() != count {
+            self.error(
+                "HUE-T008",
+                format!("SIMD {name} requires {count} arguments"),
+                span,
+            );
+            return error_expr(span);
+        }
+        let input = self.expression(&args[0], None);
+        let (lane, n) = match &input.ty {
+            Type::Simd(l, n) if !mask => (l.as_ref().clone(), *n),
+            Type::SimdMask(_, n) if mask => (Type::Bool, *n),
+            _ => {
+                self.error("HUE-T015", "invalid SIMD rotation or shift input", span);
+                return error_expr(span);
+            }
+        };
+        let result = input.ty.clone();
+        let amount = self.expression(&args[1], Some(&Type::USIZE));
+        let fill = if shift {
+            Some(self.expression(&args[2], Some(&lane)))
+        } else {
+            None
+        };
+        // Literal counts reuse the checked or proved static shuffle lowering.
+        if let K::Int(k) = amount.kind {
+            let k = if shift {
+                k.min(n as u128) as usize
+            } else {
+                (k % n as u128) as usize
+            };
+            let indices = (0..n)
+                .map(|i| {
+                    if shift {
+                        if left {
+                            if i + k < n { i + k } else { n }
+                        } else {
+                            if i >= k { i - k } else { n }
+                        }
+                    } else if left {
+                        (i + k) % n
+                    } else {
+                        (i + n - k) % n
+                    }
+                })
+                .map(|i| ex(K::Int(i as u128), Type::USIZE, span))
+                .collect();
+            let array = ex(
+                K::Array(indices),
+                Type::Inline(Box::new(Type::USIZE), n),
+                span,
+            );
+            let idx = ex(
+                K::Simd(SimdOp::FromArray, vec![array]),
+                Type::Simd(Box::new(Type::USIZE), n),
+                span,
+            );
+            let mut values = vec![input, idx];
+            let op = if let Some(fill) = fill {
+                values.push(ex(
+                    K::Simd(
+                        if mask {
+                            SimdOp::MaskSplat
+                        } else {
+                            SimdOp::Splat
+                        },
+                        vec![fill],
+                    ),
+                    result.clone(),
+                    span,
+                ));
+                SimdOp::SwizzleOr
+            } else {
+                SimdOp::Swizzle
+            };
+            return ex(K::Simd(op, values), result, span);
+        }
+        let mut values = vec![input, amount];
+        if let Some(fill) = fill {
+            values.push(fill);
+        }
+        let op = match (shift, left) {
+            (false, true) => SimdOp::RotateLanesLeft,
+            (false, false) => SimdOp::RotateLanesRight,
+            (true, true) => SimdOp::ShiftLanesLeft,
+            (true, false) => SimdOp::ShiftLanesRight,
+        };
+        ex(K::Simd(op, values), result, span)
+    }
+
+    #[inline(never)]
+    fn mask_order_call(&mut self, name:&str, args:&[ast::Expr], span:Span)->Expr {
+        use crate::ir::SimdOp;
+        let Some(arity)=mask_order_arity(name) else {return error_expr(span);};
+        if args.len()!=arity{
+            self.error("HUE-T008",format!("Mask::{name} requires {arity} arguments"),span);
+            return error_expr(span);
+        }
+        let lhs=self.expression(&args[0],None);
+        let ty=lhs.ty.clone();
+        if !matches!(ty,Type::SimdMask(..)){
+            self.error("HUE-T015","mask ordering requires matching masks",span);
+            return error_expr(span);
+        }
+        let mut values=vec![lhs];
+        for a in &args[1..]{ values.push(self.expression(a,Some(&ty))); }
+        let canonical=name.trim_start_matches("simd_");
+        let not=|v|ex(K::Simd(SimdOp::MaskNot,vec![v]),ty.clone(),span);
+        let binary=|op,a,b|ex(K::Simd(op,vec![a,b]),ty.clone(),span);
+        let op=match canonical{
+            "min"=>SimdOp::MaskAnd,
+            "max"=>SimdOp::MaskOr,
+            "clamp"=>SimdOp::MaskClamp,
+            "clamp_or"=>SimdOp::MaskClampOr,
+            _=>{
+                let mut inputs=values.into_iter();
+                let a=inputs.next().unwrap(); let b=inputs.next().unwrap();
+                // Retain left-to-right argument evaluation by nesting each operand once.
+                return match canonical{
+                    "eq"=>not(binary(SimdOp::MaskXor,a,b)),
+                    "ne"=>binary(SimdOp::MaskXor,a,b),
+                    "lt"=>binary(SimdOp::MaskAnd,not(a),b),
+                    "le"=>binary(SimdOp::MaskOr,not(a),b),
+                    "gt"=>binary(SimdOp::MaskAnd,a,not(b)),
+                    "ge"=>binary(SimdOp::MaskOr,a,not(b)),
+                    _=>unreachable!(),
+                };
+            }
+        };
+        ex(K::Simd(op,values),ty,span)
+    }
+
+    fn simd_ergonomic_call(
+        &mut self,
+        last: &str,
+        args: &[ast::Expr],
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Expr {
+        use crate::ir::SimdOp;
+        if last == "len" {
+            let [arg] = args else {
+                self.error("HUE-T008", "Simd::len requires one vector", span);
+                return error_expr(span);
+            };
+            let input = self.expression(arg, None);
+            if !matches!(input.ty, Type::Simd(..)) {
+                self.error("HUE-T015", "expected SIMD vector", span);
+                return error_expr(span);
+            }
+            return ex(K::Simd(SimdOp::LaneCount, vec![input]), Type::USIZE, span);
+        }
+        if last == "extract_range" {
+            let [value, start] = args else {
+                self.error(
+                    "HUE-T008",
+                    "extract_range requires a vector and starting lane",
+                    span,
+                );
+                return error_expr(span);
+            };
+            let value = self.expression(value, None);
+            let Type::Simd(l, n) = &value.ty else {
+                self.error("HUE-T015", "expected SIMD vector", span);
+                return error_expr(span);
+            };
+            let Some(result @ Type::Simd(out, m)) = expected else {
+                self.error(
+                    "HUE-T015",
+                    "give extract_range its expected result vector",
+                    span,
+                );
+                return error_expr(span);
+            };
+            if out != l || m > n {
+                self.error(
+                    "HUE-T015",
+                    "extract_range preserves lane type and cannot increase lane count",
+                    span,
+                );
+                return error_expr(span);
+            }
+            let start = self.expression(start, Some(&Type::USIZE));
+            if let K::Int(i) = start.kind
+                && i <= (*n - *m) as u128
+            {
+                let indices = (0..*m)
+                    .map(|j| ex(K::Int(i + j as u128), Type::USIZE, span))
+                    .collect();
+                let array = ex(
+                    K::Array(indices),
+                    Type::Inline(Box::new(Type::USIZE), *m),
+                    span,
+                );
+                let indices = ex(
+                    K::Simd(SimdOp::FromArray, vec![array]),
+                    Type::Simd(Box::new(Type::USIZE), *m),
+                    span,
+                );
+                return ex(
+                    K::Simd(SimdOp::Swizzle, vec![value, indices]),
+                    result.clone(),
+                    span,
+                );
+            }
+            return ex(
+                K::Simd(SimdOp::ExtractRange, vec![value, start]),
+                result.clone(),
+                span,
+            );
+        }
+        if last == "swizzle_dyn" {
+            let [value, index] = args else {
+                self.error(
+                    "HUE-T008",
+                    "swizzle_dyn requires a byte vector and index vector",
+                    span,
+                );
+                return error_expr(span);
+            };
+            let value = self.expression(value, None);
+            let Type::Simd(l, n) = &value.ty else {
+                self.error("HUE-T015", "expected byte SIMD vector", span);
+                return error_expr(span);
+            };
+            if !matches!(l.as_ref(),Type::Int(i) if !i.signed&&i.bits==8) {
+                self.error("HUE-T015", "swizzle_dyn requires u8 lanes", span);
+                return error_expr(span);
+            }
+            let ty = value.ty.clone();
+            let index = self.expression(index, Some(&ty));
+            let index = ex(
+                K::Simd(SimdOp::NumericCast, vec![index]),
+                Type::Simd(Box::new(Type::USIZE), *n),
+                span,
+            );
+            let zero = ex(K::Int(0), l.as_ref().clone(), span);
+            let fallback = ex(K::Simd(SimdOp::Splat, vec![zero]), ty.clone(), span);
+            return ex(
+                K::Simd(SimdOp::SwizzleOr, vec![value, index, fallback]),
+                ty,
+                span,
+            );
+        }
+        unreachable!("validated SIMD convenience operation")
+    }
+
+    fn simd_permute_call(
+        &mut self,
+        name: &str,
+        args: &[ast::Expr],
+        mask: bool,
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Expr {
+        use crate::ir::SimdOp;
+        if matches!(name, "interleave" | "deinterleave") {
+            let [a, b] = args else {
+                self.error(
+                    "HUE-T008",
+                    "paired SIMD permutation requires two inputs",
+                    span,
+                );
+                return error_expr(span);
+            };
+            let a = self.expression(a, None);
+            if !matches!(
+                (&a.ty, mask),
+                (Type::Simd(..), false) | (Type::SimdMask(..), true)
+            ) {
+                self.error("HUE-T015", "expected matching vector or mask", span);
+                return error_expr(span);
+            }
+            let ty = a.ty.clone();
+            let b = self.expression(b, Some(&ty));
+            let result = Type::Inline(Box::new(ty), 2);
+            return ex(
+                K::Simd(
+                    if name == "interleave" {
+                        SimdOp::InterleavePair
+                    } else {
+                        SimdOp::DeinterleavePair
+                    },
+                    vec![a, b],
+                ),
+                result,
+                span,
+            );
+        }
+
+        if matches!(
+            name,
+            "reverse"
+                | "resize"
+                | "interleave_low"
+                | "interleave_high"
+                | "deinterleave_even"
+                | "deinterleave_odd"
+        ) {
+            let count = if name == "reverse" { 1 } else { 2 };
+            if args.len() != count {
+                self.error(
+                    "HUE-T008",
+                    format!("SIMD {name} requires {count} arguments"),
+                    span,
+                );
+                return error_expr(span);
+            }
+            let input = self.expression(&args[0], None);
+            let (lane, n) = match &input.ty {
+                Type::Simd(l, n) if !mask => (l.clone(), *n),
+                Type::SimdMask(l, n) if mask => (l.clone(), *n),
+                _ => {
+                    self.error("HUE-T015", "invalid SIMD permutation input", span);
+                    return error_expr(span);
+                }
+            };
+            let mut result = input.ty.clone();
+            let mut values = vec![input];
+            let mut fallback = None;
+            let indexes: Vec<usize> = match name {
+                "reverse" => (0..n).rev().collect(),
+                "resize" => {
+                    let Some(ty) = expected else {
+                        self.error(
+                            "HUE-T015",
+                            "give SIMD resize its expected vector or mask type",
+                            span,
+                        );
+                        return error_expr(span);
+                    };
+                    let m = match ty {
+                        Type::Simd(l, m) if !mask && *l == lane => *m,
+                        Type::SimdMask(l, m) if mask && *l == lane => *m,
+                        _ => {
+                            self.error("HUE-T015", "resize preserves the input lane type", span);
+                            return error_expr(span);
+                        }
+                    };
+                    result = ty.clone();
+                    let fill_ty = if mask {
+                        Type::Bool
+                    } else {
+                        lane.as_ref().clone()
+                    };
+                    let fill = self.expression(&args[1], Some(&fill_ty));
+                    fallback = Some(ex(
+                        K::Simd(
+                            if mask {
+                                SimdOp::MaskSplat
+                            } else {
+                                SimdOp::Splat
+                            },
+                            vec![fill],
+                        ),
+                        result.clone(),
+                        span,
+                    ));
+                    (0..m).collect()
+                }
+                "interleave_low" | "interleave_high" => {
+                    values.push(self.expression(&args[1], Some(&values[0].ty)));
+                    let offset = if name == "interleave_high" { n } else { 0 };
+                    (offset..offset + n)
+                        .map(|i| i / 2 + if i % 2 == 1 { n } else { 0 })
+                        .collect()
+                }
+                _ => {
+                    values.push(self.expression(&args[1], Some(&values[0].ty)));
+                    let offset = usize::from(name == "deinterleave_odd");
+                    (0..n).map(|i| i * 2 + offset).collect()
+                }
+            };
+            let m = indexes.len();
+            let vector = ex(
+                K::Array(
+                    indexes
+                        .into_iter()
+                        .map(|i| ex(K::Int(i as u128), Type::USIZE, span))
+                        .collect(),
+                ),
+                Type::Inline(Box::new(Type::USIZE), m),
+                span,
+            );
+            values.push(ex(
+                K::Simd(SimdOp::FromArray, vec![vector]),
+                Type::Simd(Box::new(Type::USIZE), m),
+                span,
+            ));
+            let op = if let Some(fill) = fallback {
+                values.push(fill);
+                SimdOp::SwizzleOr
+            } else if count == 2 {
+                SimdOp::Shuffle
+            } else {
+                SimdOp::Swizzle
+            };
+            return ex(K::Simd(op, values), result, span);
+        }
+        let two = matches!(name, "shuffle" | "shuffle_or");
+        let checked = matches!(name, "swizzle_or" | "shuffle_or");
+        let count = 2 + usize::from(two) + usize::from(checked);
+        if args.len() != count {
+            self.error(
+                "HUE-T008",
+                format!("SIMD {name} requires {count} arguments"),
+                span,
+            );
+            return error_expr(span);
+        }
+        let input = self.expression(&args[0], None);
+        let lane = match &input.ty {
+            Type::Simd(lane, _) if !mask => lane.clone(),
+            Type::SimdMask(lane, _) if mask => lane.clone(),
+            _ => {
+                self.error("HUE-T015", "invalid SIMD permutation input", span);
+                return error_expr(span);
+            }
+        };
+        let mut values = vec![input];
+        if two {
+            values.push(self.expression(&args[1], Some(&values[0].ty)));
+        }
+        let hint = match expected {
+            Some(Type::Simd(_, n)) | Some(Type::SimdMask(_, n)) => {
+                Some(Type::Simd(Box::new(Type::USIZE), *n))
+            }
+            _ => None,
+        };
+        let idx = self.expression(&args[1 + usize::from(two)], hint.as_ref());
+        let Type::Simd(index, n) = &idx.ty else {
+            self.error("HUE-T015", "permutation requires an index vector", span);
+            return error_expr(span);
+        };
+        if index.as_ref() != &Type::USIZE {
+            self.error("HUE-T015", "permutation indices must be usize lanes", span);
+            return error_expr(span);
+        }
+        let ty = if mask {
+            Type::SimdMask(lane, *n)
+        } else {
+            Type::Simd(lane, *n)
+        };
+        values.push(idx);
+        if checked {
+            values.push(self.expression(args.last().unwrap(), Some(&ty)));
+        }
+        let op = match (two, checked) {
+            (false, false) => SimdOp::Swizzle,
+            (false, true) => SimdOp::SwizzleOr,
+            (true, false) => SimdOp::Shuffle,
+            (true, true) => SimdOp::ShuffleOr,
+        };
+        ex(K::Simd(op, values), ty, span)
+    }
+
+    fn simd_lane_call(
+        &mut self,
+        name: &str,
+        args: &[crate::syntax::Expr],
+        mask: bool,
+        span: Span,
+    ) -> crate::ir::Expr {
+        use crate::ir::SimdOp;
+        let (op, count) = match name {
+            "extract" | "test" => (SimdOp::LaneExtract, 2),
+            "extract_or" | "test_or" => (SimdOp::LaneExtractOr, 3),
+            "replace" => (SimdOp::LaneReplace, 3),
+            "replace_if_in_bounds" => (SimdOp::LaneReplaceChecked, 3),
+            "set" => (SimdOp::LaneSet, 3),
+            _ => (SimdOp::LaneSetChecked, 3),
+        };
+        if args.len() != count {
+            self.error(
+                "HUE-T008",
+                format!("SIMD {name} requires {count} arguments"),
+                span,
+            );
+            return error_expr(span);
+        }
+        let value = self.expression(&args[0], None);
+        let writing = matches!(op, SimdOp::LaneSet | SimdOp::LaneSetChecked);
+        let vector_ty = if writing {
+            let Type::Ptr {
+                mutable: true,
+                inner,
+            } = &value.ty
+            else {
+                self.error(
+                    "HUE-T015",
+                    "SIMD set requires a mutable vector reference",
+                    span,
+                );
+                return error_expr(span);
+            };
+            inner.as_ref()
+        } else {
+            &value.ty
+        };
+        let lane = match vector_ty {
+            Type::Simd(lane, _) if !mask => lane.as_ref().clone(),
+            Type::SimdMask(..) if mask => Type::Bool,
+            _ => {
+                self.error(
+                    "HUE-T015",
+                    "SIMD lane operation requires correct vector or mask type",
+                    span,
+                );
+                return error_expr(span);
+            }
+        };
+        let result = if writing {
+            Type::Unit
+        } else if matches!(op, SimdOp::LaneExtract | SimdOp::LaneExtractOr) {
+            lane.clone()
+        } else {
+            vector_ty.clone()
+        };
+        let mut inputs = vec![value, self.expression(&args[1], Some(&Type::USIZE))];
+        if count == 3 {
+            inputs.push(self.expression(&args[2], Some(&lane)));
+        }
+        ex(K::Simd(op, inputs), result, span)
+    }
+
     fn check_call_marker(
         &mut self,
         marker: AllocationEffect,
@@ -6280,7 +9209,12 @@ impl<'a> Lower<'a> {
         if let Some(inner) = self.exact_option_inner(&value, name, args, marker, span) {
             return inner;
         }
-        if value.ty == Type::OwnedString {
+        // Owned strings retain their built-in operations, but user trait
+        // witnesses (including by-value consuming methods) are not hidden.
+        if value.ty == Type::OwnedString
+            && matches!(name,"len"|"capacity"|"as_string"|"try_append")
+            && self.bound_method_target(&value.ty,name).is_none()
+        {
             return self.owned_string_method(value, name, args, marker, span);
         }
         if let Type::HashMap(_) = &value.ty {
@@ -6297,7 +9231,7 @@ impl<'a> Lower<'a> {
                     };
                     ex(kind, Type::USIZE, span)
                 }
-                ("push" | "try_push", [..]) | ("pop", []) => {
+                ("push" | "try_push", [..]) | ("pop" | "clear", []) | ("truncate" | "remove", [_]) => {
                     self.check_call_marker(marker, AllocationEffect::Free, span, None);
                     if self.proof_depth != 0
                         || !matches!(value.kind, K::Local(_))
@@ -6309,6 +9243,14 @@ impl<'a> Lower<'a> {
                             span,
                         );
                         return error_expr(span);
+                    }
+                    if name == "clear" {
+                        return ex(K::DataClear(Box::new(value)), Type::Unit, span);
+                    }
+                    if name=="remove" {let ty=Type::Option(item.clone());let index=self.expression(&args[0],Some(&Type::USIZE));return ex(K::DataRemove(Box::new(value),Box::new(index)),ty,span);}
+                    if name=="truncate" {
+                        let length=self.expression(&args[0],Some(&Type::USIZE));
+                        return ex(K::DataTruncate(Box::new(value),Box::new(length)),Type::Unit,span);
                     }
                     if name == "pop" {
                         let result = Type::Option(item.clone());
@@ -6354,6 +9296,32 @@ impl<'a> Lower<'a> {
         }
         if matches!(&value.ty, Type::TraitRef(_)) {
             return self.call_trait_reference(value, name, args, marker, span);
+        }
+        if matches!(value.ty, Type::CFloat(_))
+            && let Some(op) = match name {
+                "sqrt" => Some(ir::SimdOp::FloatSqrt),
+                "abs" => Some(ir::SimdOp::FloatAbs),
+                "trunc" => Some(ir::SimdOp::FloatTrunc),
+                "floor" => Some(ir::SimdOp::FloatFloor),
+                "ceil" => Some(ir::SimdOp::FloatCeil),
+                "round" => Some(ir::SimdOp::FloatRound),
+                "round_ties_even" => Some(ir::SimdOp::FloatRoundTiesEven),
+                "fract" => Some(ir::SimdOp::FloatFract),
+                "is_nan" => Some(ir::SimdOp::FloatIsNan),
+                "is_finite" => Some(ir::SimdOp::FloatIsFinite),
+                "is_infinite" => Some(ir::SimdOp::FloatIsInfinite),
+                "is_sign_positive" => Some(ir::SimdOp::FloatIsSignPositive),
+                "is_sign_negative" => Some(ir::SimdOp::FloatIsSignNegative),
+                _ => None,
+            }
+        {
+            self.check_call_marker(marker, AllocationEffect::Free, span, None);
+            if !args.is_empty() {
+                self.error("HUE-T008",format!("{name} takes no arguments"),span);
+                return error_expr(span);
+            }
+            let ty = if op.is_float_class() { Type::Bool } else { value.ty.clone() };
+            return ex(K::Simd(op,vec![value]),ty,span);
         }
         if let Some(op) = integer_bits_op(name)
             && (matches!(&value.ty, Type::Int(Int { signed: false, .. })) || self.proof_depth != 0)
@@ -6401,6 +9369,7 @@ impl<'a> Lower<'a> {
             self.project,
             self.signatures,
             self.proof_scope_module(),
+            self.id,
             &value.ty,
             name,
         ) {
@@ -6444,6 +9413,14 @@ impl<'a> Lower<'a> {
                 return error_expr(span);
             }
             Ok(None) => {}
+        }
+        if let Some(forwarded) =
+            self.try_forwarded_method(&value, name, args, marker, span, allow_temporary)
+        {
+            return forwarded;
+        }
+        if value.ty == Type::OwnedString {
+            return self.owned_string_method(value, name, args, marker, span);
         }
         if self.proof_depth == 0
             && let Some(inherited) =
@@ -6606,6 +9583,23 @@ impl<'a> Lower<'a> {
                 let ty = inner.as_ref().clone();
                 ex(K::Inner(Box::new(value)), ty, span)
             }
+            ("pop" | "clear", []) | ("truncate" | "remove", [_]) if matches!(value.ty, Type::HeapArray(_)) => {
+                self.check_call_marker(marker, AllocationEffect::Free, span, None);
+                let Type::HeapArray(item) = &value.ty else { unreachable!() };
+                let mut owner=&value;
+                while let K::Field(base, _) = &owner.kind { owner=base; }
+                if self.proof_depth != 0 || self.staged_block || !matches!(owner.kind,K::Local(_))
+                    || !self.writable(&value) || !item.is_copy() || !item.growable_element()
+                {
+                    self.error("HUE-T005","pop/clear/truncate/remove requires an exact mutable local growable array or its field with a Copy element",span);
+                    return error_expr(span);
+                }
+                if name=="clear" { return ex(K::DataClear(Box::new(value)),Type::Unit,span); }
+                if name=="remove" {let ty=Type::Option(item.clone());let index=self.expression(&args[0],Some(&Type::USIZE));return ex(K::DataRemove(Box::new(value),Box::new(index)),ty,span);}
+                if name=="truncate" {let length=self.expression(&args[0],Some(&Type::USIZE));return ex(K::DataTruncate(Box::new(value),Box::new(length)),Type::Unit,span);}
+                let ty=Type::Option(item.clone());
+                ex(K::DataPop(Box::new(value)),ty,span)
+            }
             ("push", [arg]) if matches!(value.ty, Type::HeapArray(_)) => {
                 self.check_call_marker(marker, AllocationEffect::MayAllocate, span, None);
                 let Type::HeapArray(inner) = &value.ty else {
@@ -6657,11 +9651,38 @@ fn raw_target(ty: &Type) -> Option<(&Type, bool)> {
     .then_some((inner, *mutable))
 }
 
+/// Breadth-first lookup of explicitly embedded struct members. Each path
+/// describes physical storage, never a synthesized or duplicate field.
+fn forwarded_field_paths(record: &ir::Record, name: &str) -> Vec<Vec<usize>> {
+    let mut level = vec![(record, Vec::new())];
+    while !level.is_empty() {
+        let mut found = Vec::new();
+        let mut next = Vec::new();
+        for (layout, prefix) in level {
+            for (index, field) in layout.fields.iter().enumerate() {
+                let mut path = prefix.clone();
+                path.push(index);
+                if field.name == name {
+                    found.push(path.clone());
+                }
+                if field.forward && let Type::Record(child) = &field.ty {
+                    next.push((child.as_ref(), path));
+                }
+            }
+        }
+        if !found.is_empty() { return found; }
+        level = next;
+    }
+    Vec::new()
+}
+
 fn addressable(e: &Expr) -> bool {
     match &e.kind {
         K::Local(id) => *id != usize::MAX,
         K::Static(_) => true,
         K::Field(base, _) => addressable(base),
+        K::Inner(base) => matches!(&base.kind, K::Deref(pointer)
+            if matches!(pointer.ty, Type::Ptr { mutable: false, .. })),
         K::Deref(base) | K::Index(base, _) => {
             matches!(base.ty, Type::Ptr { .. } | Type::RawPtr { .. }) || addressable(base)
         }
@@ -6740,6 +9761,7 @@ impl Lower<'_> {
         self.static_refs.extend(context.static_refs);
         self.variants.extend(context.variants);
         self.restricted_fields.extend(context.restricted_fields);
+        self.trait_queries.extend(context.trait_queries);
         let mut function = Function {
             id: self.id,
             signature: Signature {
@@ -6778,5 +9800,14 @@ impl Lower<'_> {
         };
         function.summarize();
         ex(K::ComptimeBlock(Box::new(function)), ty, span)
+    }
+}
+
+fn mask_order_arity(name:&str)->Option<usize>{
+    match name.trim_start_matches("simd_"){
+        "eq"|"ne"|"lt"|"le"|"gt"|"ge"|"min"|"max"=>Some(2),
+        "clamp"=>Some(3),
+        "clamp_or" if name=="clamp_or"=>Some(4),
+        _=>None
     }
 }

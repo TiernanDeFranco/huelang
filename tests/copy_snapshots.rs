@@ -69,23 +69,23 @@ fn generic_copy_snapshot_proves_return_and_replacement() {
         fn exact() -> i32 {{
             let mut rows = [7, 12, 25, 0];
             let removed = move_last(rows[0..3], 1);
-            #assert[removed == 12];
-            #assert[rows[1] == 25];
+            #[assert(removed == 12)];
+            #[assert(rows[1] == 25)];
             0
         }}
 
         fn offset() -> i32 {{
             let mut rows = [3, 7, 11, 0];
             let removed = move_last(rows[1..4], 1);
-            #assert[removed == 11];
-            #assert[rows[2] == 0];
+            #[assert(removed == 11)];
+            #[assert(rows[2] == 0)];
             0
         }}
 
         fn fixed() -> i32 {{
             let mut rows = [1, 2, 3, 4];
             let removed = move_last(rows[0..4], 2);
-            #assert[removed == 3 && rows[2] == 4];
+            #[assert(removed == 3 && rows[2] == 4)];
             0
         }}
 
@@ -131,7 +131,7 @@ fn current_scalar_cell_never_reuses_an_overwritten_entry_value() {
         {
             let previous = items[0];
             items[0] = 1;
-            #assert[items[0] == 1];
+            #[assert(items[0] == 1)];
             previous
         }
     "#;
@@ -233,7 +233,7 @@ fn changed_postconditions_reject_contradictory_callers() {
         fn caller() -> i32 {{
             let mut rows = [7, 12, 25, 0];
             let removed = move_last(rows[0..3], 1);
-            #assert[removed == 99];
+            #[assert(removed == 99)];
             0
         }}
         "#
@@ -293,12 +293,12 @@ fn direct_guarantees_compose_across_generic_calls_and_disjoint_storage() {
         fn use_copies() {{
             let mut a = [Row {{tag: 1, value: 10}}, Row {{tag: 2, value: 20}}];
             let v = pop(&mut a, 0);
-            #assert[v.tag == 1];
-            #assert[a[0].value == 20];
+            #[assert(v.tag == 1)];
+            #[assert(a[0].value == 20)];
             let src = [41, 42, 43];
             let mut dst = [0, 0, 0];
             move_to(&src, &mut dst, 1, 2);
-            #assert[dst[2] == 42];
+            #[assert(dst[2] == 42)];
         }}
     "#
     ));
@@ -315,7 +315,7 @@ fn no_guarantee_from_a_disjunction_or_different_snapshot_tokens() {
         fn f() {
             let x = [1, 2];
             let y = choose(&x, 0);
-            #assert[y == 1];
+            #[assert(y == 1)];
         }
     "#,
         "HUE-M009",
@@ -352,7 +352,7 @@ fn early_return_and_later_overwrite_cannot_reuse_a_postcondition() {
             let mut rows = [1, 2, 3, 4];
             let v = move_last(&mut rows, 1);
             rows[1] = 9;
-            #assert[rows[1] == 4];
+            #[assert(rows[1] == 4)];
         }}
     "#
         ),
@@ -470,15 +470,15 @@ fn std_transfers_concrete_copies_without_a_runtime_equality_operator() {
         fn f() {
             let mut a = [false, true];
             swap_at(&mut a, 0, 1);
-            #assert[a[0] && !a[1]];
+            #[assert(a[0] && !a[1])];
             let alphabet = ['a', 'b'];
             let c = get(&alphabet, 0);
-            #assert[c == 'a'];
+            #[assert(c == 'a')];
             let mut values = [1, 2, 3, 4];
             copy_at(values[1..4], 1, 0);
-            #assert[values[1] == 3 && values[2] == 3];
+            #[assert(values[1] == 3 && values[2] == 3)];
             swap_at(values[1..3], 0, 0);
-            #assert[values[1] == 3];
+            #[assert(values[1] == 3)];
         }
     "#,
     );

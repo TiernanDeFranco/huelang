@@ -1,0 +1,20 @@
+use std::syntax::*;
+macro fn StateDefaults(item: StructSyntax) -> DeclListSyntax { std::syntax::default_constructor(item) }
+macro fn State(block: DeclListSyntax) -> DeclListSyntax {
+    let record = block.single_struct();
+    let typed = std::syntax::annotate_record(std::syntax::c_layout_record(record), pkg::main::StateDefaults);
+    let alias = std::syntax::record_alias(record, "ScriptState");
+    let constructor = std::syntax::record_default_alias(record, "ScriptState");
+    std::syntax::concat_declarations(typed, std::syntax::concat_declarations(alias, constructor))
+}
+#State[{
+    struct BumperState {
+        #[default(42)]
+        hits: i32,
+    }
+}]
+fn read(s: &ScriptState) -> i32 { (*s).hits }
+fn main() -> i32 {
+    let state = default_ScriptState();
+    if read(&state) == 42 { 0 } else { 1 }
+}

@@ -1,0 +1,26 @@
+use std::collections::HashSet;
+use std::alloc::Refuse;
+fn consume(set:HashSet)->bool {set.contains("alpha")}
+@fn main()->i32 {
+    let mut set=HashSet::new();
+    if set.len()!=0 || set.contains("alpha") {return 1;}
+    if !set.try_insert@("alpha") {return 2;}
+    if !set.try_insert@("alpha") {return 3;}
+    if !set.try_insert@("long UTF-8 key: é 12345678901234") {return 4;}
+    if !set.try_insert@("a\0b") {return 5;}
+    if !set.try_insert@("") {return 12;}
+    let refused={#[allocator(Refuse)] set.try_insert@("new key cannot be allocated")};
+    if refused || set.contains("new key cannot be allocated") {return 13;}
+    let duplicate={#[allocator(Refuse)] set.try_insert@("alpha")};
+    if !duplicate {return 14;}
+    if set.len()!=4 || !set.contains("alpha") || set.contains("Alpha") || set.contains("a\0c") || !set.contains("") {return 6;}
+    if !set.remove("long UTF-8 key: é 12345678901234") {return 7;}
+    if set.remove("long UTF-8 key: é 12345678901234") {return 8;}
+    if !set.remove("") {return 9;}
+    if set.len()!=2 || set.contains("") {return 10;}
+    let empty_noalloc={#[allocator(Refuse)] set.try_insert@("")};
+    if !empty_noalloc || set.len()!=3 {return 15;}
+    if !set.remove("") {return 16;}
+    if !consume(set) {return 11;}
+    0
+}

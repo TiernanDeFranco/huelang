@@ -1,7 +1,7 @@
 use C "driver.c";
 use std::clone::copy_within;
 
-#abi[C]
+#[abi(C)]
 struct Block { bytes: [u8; 256] }
 
 // The C driver supplies its own live, initialized Block and performs the

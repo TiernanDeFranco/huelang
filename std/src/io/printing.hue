@@ -1,0 +1,81 @@
+//! Stateless formatted output. The format string is split during macro
+//! expansion; only native typed writers and literal bytes remain at runtime.
+use std::syntax;
+use std::io::stdio;
+use std::fmt;
+use std::fmt::float;
+use std::fmt::radix::{RadixSpec};
+use std::fmt::radix;
+use std::string::utf8;
+pub trait Display {
+    pub fn display(self)->i32;
+}
+pub fn write_literal(text:string)->i32{let w=stdio::write_text(text);w.status}
+fn signed(value:i64)->i32{let d=fmt::i64_decimal(value);let w=stdio::write_all(d.bytes[d.start..21]);w.status}
+fn unsigned(value:u64)->i32{let d=fmt::u64_decimal(value);let w=stdio::write_all(d.bytes[d.start..21]);w.status}
+impl Display for i8{fn display(self)->i32{signed(i64(self))}}
+impl Display for i16{fn display(self)->i32{signed(i64(self))}}
+impl Display for i32{fn display(self)->i32{signed(i64(self))}}
+impl Display for i64{fn display(self)->i32{signed(self)}}
+impl Display for u8{fn display(self)->i32{unsigned(u64(self))}}
+impl Display for u16{fn display(self)->i32{unsigned(u64(self))}}
+impl Display for u32{fn display(self)->i32{unsigned(u64(self))}}
+impl Display for u64{fn display(self)->i32{unsigned(self)}}
+impl Display for bool{fn display(self)->i32{if self{write_literal("true")}else{write_literal("false")}}}
+impl Display for string{fn display(self)->i32{write_literal(self)}}
+impl Display for char{fn display(self)->i32{
+    let encoded=utf8::encode(u32(self));
+    if encoded==None{return stdio::io_failure();}
+    let e=encoded.inner();let w=stdio::write_encoded_utf8(e.bytes[0..e.used]);w.status
+}}
+impl Display for f32{fn display(self)->i32{
+    let z:u8=0;let mut bytes:[u8;40]=[z;40];
+    let n=float::write_f32(self,&mut bytes);
+    if n==0{return stdio::io_failure();}
+    let w=stdio::write_all(bytes[0..n]);w.status
+}}
+impl Display for f64{fn display(self)->i32{
+    let z:u8=0;let mut bytes:[u8;40]=[z;40];
+    let n=float::write_f64(self,&mut bytes);
+    if n==0{return stdio::io_failure();}
+    let w=stdio::write_all(bytes[0..n]);w.status
+}}
+/// Explicit non-decimal integer presentation, extensible by user records.
+pub trait RadixDisplay{
+    pub fn display_radix(self,spec:RadixSpec)->i32;
+}
+fn write_radix(value:u64,spec:RadixSpec)->i32{
+    let form=radix::render(value,spec);
+    let output=stdio::write_all(form.bytes[form.start..128]);
+    output.status
+}
+impl RadixDisplay for i8{fn display_radix(self,spec:RadixSpec)->i32{write_radix(radix::i64_bits(i64(self))%256,spec)}}
+impl RadixDisplay for i16{fn display_radix(self,spec:RadixSpec)->i32{write_radix(radix::i64_bits(i64(self))%65536,spec)}}
+impl RadixDisplay for i32{fn display_radix(self,spec:RadixSpec)->i32{write_radix(radix::i64_bits(i64(self))%4294967296,spec)}}
+impl RadixDisplay for i64{fn display_radix(self,spec:RadixSpec)->i32{write_radix(radix::i64_bits(self),spec)}}
+impl RadixDisplay for u8{fn display_radix(self,spec:RadixSpec)->i32{write_radix(u64(self),spec)}}
+impl RadixDisplay for u16{fn display_radix(self,spec:RadixSpec)->i32{write_radix(u64(self),spec)}}
+impl RadixDisplay for u32{fn display_radix(self,spec:RadixSpec)->i32{write_radix(u64(self),spec)}}
+impl RadixDisplay for u64{fn display_radix(self,spec:RadixSpec)->i32{write_radix(self,spec)}}
+pub fn write_radix_after<T:RadixDisplay>(value:T,status:i32,spec:RadixSpec)->i32{
+    if status!=0{return status;}
+    value.display_radix(spec)
+}
+pub fn write_value<T:Display>(value:T)->i32{value.display()}
+/// Preserve the first output error, without another provider call on failure.
+pub fn write_literal_after(text:string,status:i32)->i32{if status!=0{return status;}write_literal(text)}
+pub fn write_value_after<T:Display>(value:T,status:i32)->i32{if status!=0{return status;}value.display()}
+
+pub macro print {
+    ($format:expr) => { #std::syntax::format_output[false,$format] }
+    ($format:expr,) => { #std::syntax::format_output[false,$format] }
+    ($format:expr, $($arg:expr),+) => { #std::syntax::format_output[false,$format,$($arg),*] }
+    ($format:expr, $($arg:expr),+,) => { #std::syntax::format_output[false,$format,$($arg),*] }
+}
+pub macro println {
+    () => { #std::syntax::format_output[true,""] }
+    ($format:expr) => { #std::syntax::format_output[true,$format] }
+    ($format:expr,) => { #std::syntax::format_output[true,$format] }
+    ($format:expr, $($arg:expr),+) => { #std::syntax::format_output[true,$format,$($arg),*] }
+    ($format:expr, $($arg:expr),+,) => { #std::syntax::format_output[true,$format,$($arg),*] }
+}

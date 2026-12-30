@@ -1,0 +1,30 @@
+use C "guard.c";
+#[abi(C)]
+struct Pair {x:i32,y:i32}
+#[abi(C)]
+struct Mixed {x:u8,y:u64}
+#[abi(C)]
+struct State {pair:Pair,mixed:Mixed,counter:i32,other:Pair}
+fn first(s:&mut State)->i32 {
+ (*s).counter=8;
+ (*s).pair.y
+}
+fn second(s:&mut State)->i32 {
+ if (*s).counter!=8{return -99;};
+ (*s).counter=9;
+ (*s).pair.x
+}
+trusted ffi export fn swap(p:^mut State) req:[Writable(p,1),Initialized(p,1)] {
+ let s=p.as_mut();
+ (*s).pair=Pair{x:(*s).pair.y,y:(*s).pair.x};
+}
+trusted ffi export fn ordered(p:^mut State) req:[Writable(p,1),Initialized(p,1)] {
+ let s=p.as_mut();
+ (*s).pair=Pair{x:first(s),y:second(s)};
+}
+trusted ffi export fn padded(p:^mut State) req:[Writable(p,1),Initialized(p,1)] {
+ let s=p.as_mut();
+ (*s).mixed=Mixed{x:42,y:1234567};
+}
+trusted ffi fn exercise()->i32 effects:[];
+fn main()->i32 {exercise()}

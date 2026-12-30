@@ -390,7 +390,7 @@ fn refused_cache_prune_preserves_unrelated_file() {
 fn clean_and_session_checks_agree() {
     let project = Fixture::new(
         "fn get(items: &[i32], i: usize) -> i32 { items[i] }
-         fn main() -> i32 { let items = [5, 6]; let i = #index(); get(&items, i) }
+         fn main() -> i32 { let items = [5, 6]; let i = #index[]; get(&items, i) }
          fn index() -> usize { 1 }",
     );
     let check = |flags: &[&str]| {
@@ -494,5 +494,62 @@ fn executable_agrees_in_dev_release_and_with_reused_proofs() {
         assert!(cli.status.success(), "{json}");
         let result = Command::new(ordering.0.join("app.exe")).status().unwrap();
         assert_eq!(result.code(), Some(2));
+    }
+}
+
+#[test]
+#[ignore = "requires the packaged candidate CLI or a Unix host C toolchain"]
+fn exact_static_archive_links_and_relinks_without_name_lookup() {
+    let cli = env::var_os("HUE_TEST_PORTABLE_CLI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let project = Fixture::new("");
+    let archive_dir = project.0.join("archive with spaces");
+    fs::create_dir(&archive_dir).unwrap();
+    let archive = archive_dir.join("engine library.a");
+    let object = archive_dir.join("value.o");
+    let source_file = archive_dir.join("value.c");
+    let (cc, ar) = if cfg!(windows) {
+        let bin = cli.parent().unwrap().join("libexec/llvm-mingw/bin");
+        (bin.join("clang.exe"), bin.join("llvm-ar.exe"))
+    } else {
+        (PathBuf::from("cc"), PathBuf::from("ar"))
+    };
+    let make_archive = |increment: i32| {
+        fs::write(&source_file, format!("int linked_value(int x) {{ return x + {increment}; }}")).unwrap();
+        let mut compile = Command::new(&cc);
+        if cfg!(windows) { compile.arg("--target=x86_64-w64-windows-gnu"); }
+        assert!(compile.arg("-c").arg(&source_file).arg("-o").arg(&object).status().unwrap().success());
+        assert!(Command::new(&ar).arg("rcs").arg(&archive).arg(&object).status().unwrap().success());
+    };
+    let source = |kind: &str, path: &Path| {
+        let path = path.to_str().unwrap().replace('\\', "/");
+        format!("#[link({kind}(\"{path}\"))]\ntrusted ffi fn linked_value(x: i32) -> i32 effects: [];\nfn main() -> i32 {{ linked_value(41) }}")
+    };
+    fs::write(project.0.join("main.hue"), source("static", &archive)).unwrap();
+    for increment in [1, 2] {
+        make_archive(increment);
+        for backend in ["c", "cranelift"] {
+            for profile in [None, Some("--release")] {
+                let mut flags = vec!["--backend", backend];
+                if let Some(profile) = profile { flags.push(profile); }
+                let (result, json) = Fixture::build_with(project.command_at(&cli), &flags);
+                assert!(result.status.success(), "{json}");
+                assert_eq!(Command::new(project.0.join("app.exe")).status().unwrap().code(), Some(41 + increment));
+            }
+        }
+    }
+    let bad_magic = archive_dir.join("bad.a");
+    fs::write(&bad_magic, b"!<thin>\n").unwrap();
+    for (kind, path) in [
+        ("dynamic", archive.clone()),
+        ("static", archive_dir.join("missing.a")),
+        ("static", bad_magic),
+        ("static", source_file.clone()),
+    ] {
+        fs::write(project.0.join("main.hue"), source(kind, &path)).unwrap();
+        let (result, json) = Fixture::build_with(project.command_at(&cli), &["--backend", "c"]);
+        assert!(!result.status.success(), "{json}");
+        assert!(json.to_string().contains("archive"), "{json}");
     }
 }

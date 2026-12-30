@@ -1,0 +1,35 @@
+//! Typed handles for HueSL draw payloads.
+//!
+//! A shader module re-exports these types and constructors. They all have the
+//! same four-byte ABI as the low-level render handles, while keeping buffers,
+//! textures and samplers distinct in Hue source.
+
+/// A storage-buffer handle for a shader draw payload.
+#[abi(C)]
+pub struct BufferHandle {
+    pub raw: u32,
+}
+
+/// A sampled-image handle for a shader draw payload.
+#[abi(C)]
+pub struct TextureHandle {
+    pub raw: u32,
+}
+
+/// A sampler handle for a shader draw payload.
+#[abi(C)]
+pub struct SamplerHandle {
+    pub raw: u32,
+}
+
+pub fn buffer(raw: u32) -> BufferHandle {
+    BufferHandle { raw: raw }
+}
+
+pub fn texture(raw: u32) -> TextureHandle {
+    TextureHandle { raw: raw }
+}
+
+pub fn sampler(raw: u32) -> SamplerHandle {
+    SamplerHandle { raw: raw }
+}

@@ -10,7 +10,7 @@ fn advance(a: i32) -> i32
 fn checked_input(a: i32) -> i32 {
     if a >= 10 { return -1; }
     let next = advance(a);
-    #assert[next == a + 1];
+    #[assert(next == a + 1)];
     next
 }
 

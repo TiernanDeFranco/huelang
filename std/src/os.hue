@@ -4,6 +4,8 @@ use C "os/native.c";
 
 trusted ffi fn hue_os_monotonic_nanos(out: &mut u64) -> u8
     effects: [Write(out)];
+trusted ffi fn hue_os_nanos_as_f64(nanos: u64) -> f64
+    effects: [];
 
 /// Read monotonic time in nanoseconds, or None if the host cannot supply it.
 /// Conversion does not allocate and reports overflow instead of wrapping.
@@ -11,6 +13,14 @@ pub fn monotonic_nanos() -> Option<u64> {
     let mut value: u64 = 0;
     if hue_os_monotonic_nanos(&mut value) == 0 { return None; }
     Option::Some(value)
+}
+
+/// Return the elapsed seconds between monotonic nanosecond samples.
+/// Equal or reversed samples yield zero. Subtracting first preserves short
+/// intervals even when both samples have large absolute values.
+pub fn elapsed_seconds(start: u64, end: u64) -> f64 {
+    if end <= start { return 0.0; }
+    hue_os_nanos_as_f64(end - start) / 1e9
 }
 
 trusted ffi fn hue_os_unix_millis(out: &mut u64) -> u8
