@@ -1,6 +1,6 @@
 //! Offline Metal graphics artifacts. The first supported ABI is a pulled
-//! vertex/fragment pair with the canonical inline value payload, but no
-//! resource arrays. Unsupported resources/mesh/compute fail explicitly.
+//! vertex/fragment pair with canonical draw data and direct resource slots.
+//! Argument buffers, mesh and compute remain explicit unsupported cases.
 use super::{constants, dxil, graphics, modules, parse_module, checked};
 use naga::{back::msl, ShaderStage};
 use serde_json::{Value, json};
@@ -26,22 +26,66 @@ pub fn metal_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, Str
         .map_err(|e|e.to_string())?;
     let graph_hash = blake3::hash(source.text.as_bytes()).to_hex().to_string();
     let g = graphics(source).map_err(|e|e.to_string())?;
-    if !g.lowered.bindings.is_empty() || g.native.mesh.is_some() {
-        return Err("Metal graphics v1 supports inline draw values, not resource bindings or mesh stages".into());
+    if g.native.mesh.is_some() {
+        return Err("Metal graphics currently supports vertex/fragment, not mesh stages".into());
     }
     let mut module = parse_module(&g.lowered.fallback).map_err(|e|e.to_string())?;
     // Metal and D3D12 use top-origin viewports. Preserve HueSL's canonical
     // positive-height Vulkan viewport by applying the same typed Y transform.
     dxil::normalize_vertex_y(&mut module)?;
     let info = checked(&module,&g.lowered.fallback).map_err(|e|e.to_string())?;
-    let mut opts = msl::Options { lang_version: (2, 4), fake_missing_bindings: false, ..Default::default() };
+    use naga::proc::{BoundsCheckPolicies, BoundsCheckPolicy::ReadZeroSkipWrite};
+    let mut opts = msl::Options {
+        lang_version: (2, 4), fake_missing_bindings: false,
+        bounds_check_policies: BoundsCheckPolicies {
+            index: ReadZeroSkipWrite, buffer: ReadZeroSkipWrite,
+            image_load: ReadZeroSkipWrite, binding_array: ReadZeroSkipWrite,
+        }, ..Default::default()
+    };
+    let mut resources = msl::BindingMap::new();
+    let mut reflected = Vec::new();
+    let mut buffer_size_slots = Vec::new();
+    for (_, var) in module.global_variables.iter() {
+        let Some(rb) = var.binding else { continue };
+        let b = g.lowered.bindings.iter().find(|b| rb.group == 0 && rb.binding == u32::from(b.slot))
+            .ok_or("Metal resource is not a reflected @draw binding")?;
+        if b.slot >= 29 || b.offset != u32::from(b.slot)*4 {
+            return Err("invalid Metal draw binding slot".into());
+        }
+        let target = match (&var.space, &module.types[var.ty].inner, b.kind) {
+            (naga::AddressSpace::Storage { access }, _, 0) if *access == naga::StorageAccess::LOAD =>
+                msl::BindTarget { buffer: Some(b.slot), ..Default::default() },
+            (naga::AddressSpace::Handle, naga::TypeInner::Image {
+                dim: naga::ImageDimension::D2, arrayed: false,
+                class: naga::ImageClass::Sampled { kind: naga::ScalarKind::Float, multi: false }
+            }, 1) => msl::BindTarget { texture: Some(b.slot), ..Default::default() },
+            (naga::AddressSpace::Handle, naga::TypeInner::Sampler { comparison: false }, 2) =>
+                msl::BindTarget { sampler: Some(msl::BindSamplerTarget::Resource(b.slot)), ..Default::default() },
+            _ => return Err(format!("unsupported Metal binding {}", b.name)),
+        };
+        if module.types[var.ty].inner.needs_host_buffer_byte_size(&module.types) {
+            // Naga emits one u32 byte-length for each runtime-sized global,
+            // in module declaration order. Binding arrays are not accepted.
+            if b.kind != 0 || matches!(module.types[var.ty].inner,naga::TypeInner::BindingArray { .. }) {
+                return Err("unsupported Metal runtime-sized binding".into());
+            }
+            buffer_size_slots.push(b.slot);
+        }
+        // Naga's MSL runtime-array check assumes at least one element is
+        // present (the WebGPU minimum binding-size contract). Publish that
+        // minimum so the native host cannot bind an undersized range.
+        let min_bytes = if b.kind == 0 { module.types[var.ty].inner.size(module.to_ctx()) } else { 0 };
+        reflected.push(json!({"name":b.name,"slot":b.slot,"push_offset":b.offset,"resource_type":b.kind,"min_bytes":min_bytes}));
+        resources.insert(rb, target);
+    }
     let mut entries = Vec::new();
     for ep in &module.entry_points {
         if !matches!(ep.stage, ShaderStage::Vertex | ShaderStage::Fragment) {
             return Err("Metal graphics v1 requires vertex and fragment stages".into());
         }
         opts.per_entry_point_map.insert(ep.name.clone(), msl::EntryPointResources {
-            immediates_buffer: Some(29), ..Default::default()
+            resources: resources.clone(), immediates_buffer: Some(29),
+            sizes_buffer: Some(30),
         });
     }
     let pipeline = msl::PipelineOptions { vertex_pulling_transform: false, ..Default::default() };
@@ -70,8 +114,10 @@ pub fn metal_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, Str
         return Err("invalid or oversized Metal library".into());
     }
     fs::rename(&lib,out).map_err(|e|e.to_string())?;
-    Ok(json!({"kind":"graphics","backend":"metal","binding_model":"inline_values",
-        "draw_size":g.values.words.len()*4,"immediates_buffer":29,"entries":entries,
+    Ok(json!({"kind":"graphics","backend":"metal","binding_model":"direct",
+        "draw_size":(g.lowered.bindings.len()+g.values.words.len())*4,
+        "immediates_buffer":29,"sizes_buffer":30,"buffer_size_slots":buffer_size_slots,
+        "bindings":reflected,"entries":entries,
         "layout_id":g.layout_id,"bytes":bytes.len(),"source_graph_blake3":graph_hash,
         "metal_tool_version":version.trim(),"artifact_blake3":blake3::hash(&bytes).to_hex().to_string()}))
 }

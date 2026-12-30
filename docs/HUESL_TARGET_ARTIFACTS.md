@@ -60,12 +60,16 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
 * Metal: `hue shader path.huesl --backend metal --out path.metallib` uses
   the Apple macOS SDK to compile validated vertex/fragment HueSL through
   MSL and AIR into a native Metal library. The initial graphics artifact
-  supports inline draw values in buffer 29, and reports stage entry names,
-  canonical layout ID and artifact hash. Resource bindings, mesh/compute,
-  automatic build imports and the native RHI are not enabled by this first
-  gate. Keep argument-buffer and fallback modes explicit. The native Apple
-  Silicon GPU smoke test checks all 4,096 output pixels and that a failed
-  compile preserves the last valid library.
+  supports inline draw values in buffer 29 and direct read-only storage,
+  sampled 2D texture and sampler slots. Reflection includes canonical draw
+  size, stage entry names, resource kind/slot, required minimum buffer bytes,
+  and the runtime-sized buffer byte-length table in slot 30, in reflected
+  order. Native binding must reject a range smaller than its minimum size;
+  valid nonempty ranges return zero for an out-of-range shader index.
+  Argument buffers (bindless), mesh/compute, automatic build imports and
+  native RHI submission remain separate gates. The Apple Silicon GPU tests
+  compare 12,288 exact output pixels, including a texture+buffer draw and an
+  out-of-bounds read, and assert a failed compile preserves the valid library.
 * External targets: explicit authorized vendor shader toolchain, SDK identity,
   artifact type and entry/stage/target settings. Fail with a clear actionable
   diagnostic when the requested compiler or SDK is unavailable. Don't infer

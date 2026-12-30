@@ -24,8 +24,26 @@ fn metal_artifact_runs_on_native_gpu() {
     // Do not replace a valid artifact when an unsupported shader fails.
     let before=fs::read(&lib).unwrap();
     let unsupported=scratch.join("unsupported.huesl");
-    fs::write(&unsupported,"@draw var image: texture_2d<f32>;\n@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f { return vec4f(0.0,0.0,0.0,1.0); }\n@fragment fn fragment()->@location(0) vec4f { return textureLoad(image, vec2i(0),0); }").unwrap();
+    fs::write(&unsupported,"@compute @workgroup_size(64) fn transform(value: u32, index: u32) -> u32 { return value + index; }").unwrap();
     assert!(hue::metal_artifact(&unsupported,&scratch,&lib).is_err());
     assert_eq!(fs::read(&lib).unwrap(),before);
+    let lib=scratch.join("textured.metallib");
+    let report=hue::metal_artifact(&fixture.join("textured.huesl"),&fixture,&lib).unwrap();
+    assert_eq!(report["binding_model"],"direct");
+    assert_eq!(report["draw_size"],48);
+    assert_eq!(report["buffer_size_slots"],serde_json::json!([0,1]));
+    assert_eq!(report["sizes_buffer"],30);
+    assert_eq!(report["bindings"][0]["min_bytes"],16);
+    assert_eq!(report["bindings"][1]["min_bytes"],16);
+    let entries=report["entries"].as_array().unwrap();
+    let vertex=entries.iter().find(|e|e["stage"]=="vertex").unwrap()["entry"].as_str().unwrap();
+    let fragment=entries.iter().find(|e|e["stage"]=="fragment").unwrap()["entry"].as_str().unwrap();
+    let executable=scratch.join("textured-gpu");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-fobjc-arc","-framework","Foundation","-framework","Metal"])
+        .arg(fixture.join("textured-gpu.m")).arg("-o").arg(&executable).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("8192 exact RGBA pixels"));
     fs::remove_dir_all(scratch).unwrap();
 }
