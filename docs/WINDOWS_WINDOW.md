@@ -94,8 +94,11 @@ resize and close event subset. Do not mix old and new polling on one window.
   event owner, NSWindow and NSView/delegate callbacks, per-window state,
   backing-pixel coordinates and Cocoa framework linkage. The actual provider
   compiled and linked on macOS with Apple Clang, strict warnings, and the
-  current shared headers. No interactive macOS runtime or complete Hue
-  macOS build is claimed. Cocoa sends text codepoints but has no complete
+  current shared headers. Native Cocoa window creation, resizing, hide/show,
+  closing and recreation have also been exercised by the generic Metal RHI
+  [window fixture](../tests/fixtures/metal/window-rhi.m), with four actual
+  positive presentation timestamps. This does not prove all input events or
+  complete Hue macOS build support. Cocoa sends text codepoints but has no complete
   IME marked-text implementation yet.
 
 Freestanding, APE and unavailable targets refuse reached native window

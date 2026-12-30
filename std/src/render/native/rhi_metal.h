@@ -15,5 +15,22 @@ typedef struct rhi_metal_shader {
     uint32_t sizes_count;
     uint8_t sizes_slots[RHI_MAX_AUTO_BIND];
 } rhi_metal_shader_t;
+/* Optional backend_user adapter for Cocoa presentation. window is the NSWindow
+ * pointer returned by hue_window_native_window, on its owning main thread.
+ * The backend retains the window/view and installs its own CAMetalLayer as a
+ * sublayer. Shutdown before closing the window is recommended. The optional
+ * native hook is code trusted by the caller: it may encode a final blit and
+ * attach a presentation observer but may not commit/retain the command as
+ * mutable, reenter the RHI, or encode another render pass. Objects are borrowed for the call.
+ * readable_drawables enables blit source use for diagnostics/capture only.
+ * The default framebuffer-only path omits capture bandwidth. */
+#define RHI_METAL_SURFACE_ABI_VERSION 1u
+typedef struct rhi_metal_surface {
+    uint32_t abi_version;
+    void *window;
+    uint32_t readable_drawables;
+    void (*will_present)(void *user, void *drawable, void *command_buffer);
+    void *user;
+} rhi_metal_surface_t;
 const rhi_backend_t *rhi_metal_backend(void);
 #endif

@@ -102,7 +102,7 @@ scenes, test malformed or unsupported targets, stale cache, source-free
 relocation and shader import removal/dead code elimination. Compare CPU preparation,
 GPU timestamp, resource uploads and draw calls across real matched workloads.
 Vulkan and D3D12 graphics have native Windows verification. Metal now has a
-bounded native offscreen RHI provider on Apple unified-memory hardware:
+bounded native offscreen and Cocoa-window RHI provider on Apple unified-memory hardware:
 `rhi_metal_backend()` drives the generic dispatcher with offline `MTLB`
 artifacts, exact entry points, merged direct bindings and required buffer
 minimum sizes/size slots. The host adapter in `rhi_metal.h` is a trusted
@@ -110,9 +110,21 @@ metadata boundary; it does not infer ABI from arbitrary metallib bytes.
 The native RHI test renders four 64×64 frames each for a plain and textured
 triangle (32,768 exact pixels total), including per-frame ring uploads,
 stale and undersized buffer rejection and dynamic out-of-range shader reads.
-It also rejects unsupported attachment formats, depth/blend, swapchain passes,
-and rejects invalid lifetimes. RGBA8 offscreen target readback waits for its
-exact producing command buffer. Window/swapchain integration, high-level Hue
-render device integration, indexed/raster/depth pipelines, other target
+It also rejects unsupported attachment formats, depth/blend and invalid
+lifetimes. RGBA8 offscreen target readback waits for its exact producing command
+buffer. A versioned `rhi_metal_surface_t` may supply the native Cocoa NSWindow
+from Hue's window API as backend user data. The provider owns a CAMetalLayer,
+uses native backing-pixel sizes, preserves the offscreen RGBA and window BGRA
+pipeline variants, submits/presents the acquired drawable, and skips hidden,
+minimized or unavailable surfaces. The native window test confirms actual
+positive presentation timestamps and exact BGRA pixels at 128×96 and 176×104
+(48,896 pixels across three presented captures), plus a framebuffer-only
+96×80 recreation, hide/show, close and layer teardown. Optional native
+pre-present hooks permit an explicit diagnostic blit; default presentation
+does not copy the drawable. Offscreen passes use the same generic API and
+remain RGBA8 even on a window device. Window devices have main-thread
+ownership; an unavailable drawable skips the whole frame. Other Cocoa DPI
+configurations and live minimize transitions were not separately exercised.
+High-level Hue render device integration, indexed/raster/depth pipelines, other target
 formats, compute, mesh, GPU timing, bindless and discrete-memory support are
 not implemented by this provider. Console SDK backends remain unimplemented.

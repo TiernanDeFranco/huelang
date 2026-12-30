@@ -24,7 +24,7 @@ fn metal_artifact_runs_on_native_gpu() {
     // Exercise the same artifact through the backend-neutral RHI dispatcher.
     let native=Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src/render/native");
     let rhi_exe=scratch.join("rhi-gpu");
-    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","Metal","-I"])
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
         .arg(&native).arg(fixture.join("rhi-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&rhi_exe).output().unwrap();
     assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
     let output=Command::new(&rhi_exe).arg(&lib).args([vertex,fragment]).output().unwrap();
@@ -68,5 +68,33 @@ fn metal_artifact_runs_on_native_gpu() {
     let output=Command::new(&rhi_exe).arg(&lib).args([vertex,fragment,"textured"]).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("16384 exact RGBA pixels"));
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and an active macOS desktop; briefly opens two self-closing test windows"]
+fn metal_rhi_presents_native_cocoa_windows() {
+    use std::{fs, path::Path, process::Command, time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-window-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let native=root.join("std/src/render/native");
+    let window=root.join("std/src/window");
+    let lib=scratch.join("triangle.metallib");
+    let report=hue::metal_artifact(&fixture.join("triangle.huesl"),&fixture,&lib).unwrap();
+    let entries=report["entries"].as_array().unwrap();
+    let vertex=entries.iter().find(|e|e["stage"]=="vertex").unwrap()["entry"].as_str().unwrap();
+    let fragment=entries.iter().find(|e|e["stage"]=="fragment").unwrap()["entry"].as_str().unwrap();
+    let executable=scratch.join("window-rhi");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg("-I").arg(&window).arg(fixture.join("window-rhi.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg(window.join("cocoa.m")).arg("-o").arg(&executable).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("4 presented frames, resize, hide/show, close, teardown, recreate"));
     fs::remove_dir_all(scratch).unwrap();
 }
