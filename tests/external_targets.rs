@@ -689,3 +689,27 @@ fn virtual_data_stack_capability_is_explicit_and_windows_only() {
         p.request("verify",&[],true);
     }
 }
+
+#[test]
+fn installed_target_is_relocatable_and_project_alias_has_priority() {
+    let p = Project::new();
+    let install = p.0.join("relocated hue distribution");
+    let registry = install.join("libexec/targets");
+    fs::create_dir_all(&registry).unwrap();
+    let binary = install.join(if cfg!(windows) { "hue.exe" } else { "hue" });
+    fs::copy(env!("CARGO_BIN_EXE_hue"), &binary).unwrap();
+    fs::write(registry.join("mock.toml"), format!("{TARGET}\nsysroot = \"${{HUE_TARGET_DIR}}/sysroot\"")).unwrap();
+    let invoke = |success: bool| {
+        let result = Command::new(&binary).current_dir(&p.0)
+            .args(["verify", ".", "--target", "mock", "--audit", "--json"])
+            .output().unwrap();
+        let parsed: Value = serde_json::from_slice(&result.stdout)
+            .unwrap_or_else(|e| panic!("{e} {result:?}"));
+        assert_eq!(result.status.success(), success, "{parsed}");
+        parsed
+    };
+    assert_eq!(invoke(true)["audit"]["target"]["source_os"], "linux");
+    // An explicitly declared project alias takes priority.
+    p.write("hue.toml", "name = \"external\"\nentry = \"main.hue\"\n[targets]\nmock = \"missing.toml\"\n");
+    assert!(invoke(false)["diagnostics"].to_string().contains("missing.toml"));
+}

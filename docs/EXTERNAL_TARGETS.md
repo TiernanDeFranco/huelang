@@ -25,6 +25,33 @@ The first program prints a handle value of 33 and platform 1. The second prints
 a synchronous callback, an opaque heap resource, a C++ class and a deliberately
 throwing call. The packet passed by value has size 12, alignment 4 and offsets 0 and 4.
 
+## Installed target packs
+
+Projects can select a target installed beside the compiler without a project-specific
+toolchain manifest:
+
+```sh
+hue build . --target linux-x64
+```
+
+A project `[targets]` entry still takes priority. Otherwise Hue looks for
+`libexec/targets/<name>.toml` relative to the running compiler executable.
+The target's name must match the selected alias. No other target is loaded or
+executed and an unavailable target is an explicit diagnostic.
+
+Target manifest path values are relative to the manifest; use the reserved
+`${HUE_TARGET_DIR}` expansion inside argv values that combine flags and paths
+(for example `--sysroot=${HUE_TARGET_DIR}/../sysroots/linux-x64-musl`).
+This value is always computed from the manifest location, not the environment.
+That lets the compiler, target drivers, headers, libraries and startup objects
+move together without requiring machine-specific environment variables.
+An installed target pack must actually supply its compatible SDK/sysroot and
+driver; naming a target alone does not install it or authorize a download.
+
+The x86-64 Linux musl target has been cross-built and executed on Windows using
+a relocated Hue distribution, a compatible Clang/LLD toolchain and musl sysroot.
+Console targets still require the authorized vendor toolchain and SDK.
+
 ## C headers into Hue
 
 Use the existing source import. For example, a minimal SDK declares

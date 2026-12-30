@@ -1375,7 +1375,21 @@ pub(super) fn named_target(project: &Path, name: &str) -> Result<PathBuf, Error>
         return Err(Error::manifest(&manifest, "unsupported package manifest format"));
     }
     let files = target_files(&manifest, &data.targets)?;
-    files.get(name).cloned().ok_or_else(|| Error::manifest(&manifest, format!("unknown target '{name}'; declared targets: {}. Use --target ./file.toml for a direct manifest.", files.keys().cloned().collect::<Vec<_>>().join(", "))))
+    if let Some(file) = files.get(name) {
+        return Ok(file.clone());
+    }
+    // Only explicitly selected installed targets are loaded. Project overrides
+    // win, and the compiler's installation (not PATH/CWD) supplies the registry.
+    let registry = std::env::current_exe().ok().and_then(|exe| {
+        exe.parent().map(|dir| dir.join("libexec").join("targets"))
+    });
+    if let Some(registry) = registry {
+        let installed = registry.join(format!("{name}.toml"));
+        if installed.is_file() {
+            return Ok(installed);
+        }
+    }
+    Err(Error::manifest(&manifest, format!("unknown target '{name}'; declared targets: {}. Install the matching Hue target pack or use --target ./file.toml for a direct manifest.", files.keys().cloned().collect::<Vec<_>>().join(", "))))
 }
 
 fn manifest_path(path: &Path) -> Result<PathBuf, Error> {

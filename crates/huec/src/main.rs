@@ -89,7 +89,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --shader-backend vulkan|d3d12 Select native bytecode for .huesl imports
   --dxc FILE                   Explicit SDK compiler for D3D12 shader imports
   --emit-header                Generate a C/C++ bridge header with a host build
-  --target NAME|FILE           Select a project [targets] name or external C toolchain TOML
+  --target NAME|FILE           Select a project/installed target name or external C toolchain TOML
   --package-target             Run the selected target's packaging steps after linking
   --deploy                     Run the selected target's deployment steps after linking
   --install-ape                Allow a missing portable compiler SDK to be downloaded and installed

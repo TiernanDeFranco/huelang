@@ -117,7 +117,7 @@ pub(crate) struct Target {
     pub deploy: Vec<Step>,
 }
 
-fn expand(value: &str) -> Result<String, String> {
+fn expand(value: &str, base: &Path) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = value;
     while let Some((prefix, suffix)) = rest.split_once("${") {
@@ -128,10 +128,14 @@ fn expand(value: &str) -> Result<String, String> {
         if !identifier(name) {
             return Err(format!("invalid environment variable '{name}'"));
         }
-        let value = std::env::var(name)
-            .ok()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("set local environment variable {name} for this target"))?;
+        let value = if name == "HUE_TARGET_DIR" {
+            base.to_str().ok_or("target directory is not valid UTF-8")?.to_owned()
+        } else {
+            std::env::var(name)
+                .ok()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("set local environment variable {name} for this target"))?
+        };
         out.push_str(&value);
         rest = tail;
     }
@@ -206,14 +210,14 @@ impl Target {
         };
         let base = manifest.parent().ok_or("target file has no parent")?;
         let resolve = |raw: &str| -> Result<String, String> {
-            let raw = expand(raw)?;
+            let raw = expand(raw, base)?;
             if raw.trim().is_empty() {
                 return Err("target paths cannot be empty".into());
             }
             Ok(base.join(raw).to_string_lossy().into_owned())
         };
         let tool = |raw: &str| -> Result<String, String> {
-            let tool = expand(raw)?;
+            let tool = expand(raw, base)?;
             if tool.trim().is_empty() {
                 return Err("specify an external compiler and linker driver".into());
             }
@@ -301,7 +305,7 @@ impl Target {
             .chain(&mut tools.cxx.args)
             .chain(&mut tools.linker.args)
         {
-            *flag = expand(flag)?;
+            *flag = expand(flag, base)?;
             // No object format records all of these choices. Reject known
             // incompatible overrides even if the final image would link.
             if flag.starts_with("-mabi=")
@@ -440,14 +444,14 @@ impl Target {
         artifact: &Path,
     ) -> Result<std::process::Command, String> {
         let base = self.manifest.parent().unwrap();
-        let mut program = PathBuf::from(expand(&step.program)?);
+        let mut program = PathBuf::from(expand(&step.program, base)?);
         if program.components().count() > 1 {
             program = base.join(program);
         }
         let mut cmd = std::process::Command::new(program);
         cmd.current_dir(base);
         for arg in &step.args {
-            cmd.arg(expand(arg)?.replace("{artifact}", &artifact.to_string_lossy()));
+            cmd.arg(expand(arg, base)?.replace("{artifact}", &artifact.to_string_lossy()));
         }
         Ok(cmd)
     }
