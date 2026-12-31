@@ -84,10 +84,10 @@ native RHI oracle uses an actual HDX1 artifact rather than a separately
 authored shader. The generic `#render::open_offscreen[0, validation, &mut status]` also
 selects D3D12 for Windows/HDX artifacts. It uses the existing device, GPU
 queue, resource, raster and readback implementation without a window or
-swapchain. Use an explicit target and `render::create_native_raster_pipeline@`
-with the generated program's `vertex_dxil`, `fragment_dxil`, bindings and draw
-size (the existing `#render::target_raster_pipeline` macro uses the SPIR-V/Metal
-program fields). The generic factory does not alter the existing pipeline APIs.
+swapchain. Use an explicit target and `#render::target_raster_pipeline`;
+the macro selects the generated HDX `vertex_dxil` and `fragment_dxil` fields
+on D3D12, or the existing SPIR-V/Metal fields on the other backends. The
+explicit native pipeline APIs remain available.
 `render::begin_pass` (the swapchain pass) reports `unsupported()` without
 consuming the current frame. Nonzero force remains unsupported; no bindful
 or compute capability is added by the factory. Ordinary window creation and

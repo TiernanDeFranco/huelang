@@ -1,0 +1,40 @@
+static mut observed:u32=0;
+fn mark(v:u32)->u32{observed=(observed%1000)*10+v%10;v}
+fn combine(a:u32,b:u32,c:u32)->u32{(a%10)*100+(b%10)*10+c%10}
+fn accept(v:u8)->u8{v}
+fn read(p:&i32)->i32{*p}
+struct WithValue{value:u8}
+struct WithoutValue{other:u8}
+fn select_field<T:Copy>(item:T)->u8{
+    let mut v:u8=0;v=accept(#if field_is::<T,u8>(value){item.value} #else{23});v
+}
+fn consume(owner:@i32)->i32{let n=*owner;~owner;n}
+@fn ownership()->i32{
+    let made=try_alloc@(7);if made==None{return 90;}
+    let owner=made.inner();
+    let mut n:i32=0;
+    n=consume(#if true {owner} #else {missing()});
+    n
+}
+@fn main()->i32{
+    let mut actual:u32=0;
+    actual=combine(mark(1),#if false{mark(9)} #else #if true{mark(2)} #else{mark(8)},mark(3));
+    if actual!=123||observed!=123{return 1;}
+    actual=#if true{mark(4)} #else {let dead=mark(9);dead};
+    if actual!=4||observed!=1234{return 2;}
+    let mut small:u8=0;
+    small=accept(#if true{255} #else {missing()});
+    if small!=255{return 3;}
+    let mut large:u64=0;large=#if true{4000000000} #else {0};
+    if large!=4000000000{return 4;}
+    let mut left:i32=4;let mut right:i32=8;
+    *(#if true{&mut left} #else{&mut right})=12;
+    if left!=12||right!=8{return 5;}
+    if read(#if false{&left} #else{&right})!=8{return 8;}
+    let mut array=[2,3];
+    array[#if true{1} #else{99}]=6;
+    if array[1]!=6{return 6;}
+    if ownership@()!=7{return 7;}
+    if select_field(WithValue{value:17})!=17||select_field(WithoutValue{other:5})!=23{return 9;}
+    0
+}

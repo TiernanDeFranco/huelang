@@ -24,6 +24,42 @@ impl Lower<'_> {
         }
     }
 
+    /// Nested runtime expression selection must not create a new scope,
+    /// hoisted evaluation, or CFG edge. A selected statement-free tail is
+    /// lowered by the ordinary expression checker in the original context.
+    pub(super) fn selected_expression_tail<'a>(
+        &mut self, e: &'a ast::Expr,
+    ) -> Option<&'a ast::Expr> {
+        let E::If { staged: true, condition, then_block, else_expr } = &e.kind else {
+            unreachable!("selected_expression_tail requires staged if");
+        };
+        let Some(other) = else_expr else {
+            self.error("HUE-T004", "#if expressions used as values need a #else branch", e.span);
+            return None;
+        };
+        let block = if self.staged_condition(condition)? {
+            then_block
+        } else {
+            match &other.kind {
+                E::Block(block) => block,
+                E::If { staged: true, .. } => return self.selected_expression_tail(other),
+                _ => {
+                    self.error("HUE-T013", "expected a block or #if after #else", other.span);
+                    return None;
+                }
+            }
+        };
+        if !block.stmts.is_empty() {
+            self.error("HUE-T013", "a nested #if value needs a statement-free selected branch; use a binding initializer or return value for statements", block.span);
+            return None;
+        }
+        let Some(tail) = block.tail.as_deref() else {
+            self.error("HUE-T004", "a nested #if value needs a tail expression in its selected branch", block.span);
+            return None;
+        };
+        Some(tail)
+    }
+
     pub(super) fn staged_range(
         &mut self,
         name: &str,

@@ -62,6 +62,31 @@ The evaluator excludes pointers, heap allocation, text, ownership-bearing record
 
 Successful sites are cached by their exact typed expression and the typed bodies of functions actually called. Import and macro changes enter the typed input through normal resolution. A callee body edit invalidates its evaluated dependents even when the ordinary call contract is unchanged.
 
+A staged conditional can also appear within a runtime expression, for
+example on an assignment's right-hand side or in a call argument:
+
+```hue
+fn accept(value:u8)->u8 {value}
+fn example()->u8 {
+    let mut value:u8=0;
+    value=accept(#if target_os("windows") {17} #else {23});
+    value
+}
+```
+
+The condition must be known at compile time and the selected branch must
+have a statement-free tail expression; an explicit `#else` is required in
+this nested value context. Chained `#else #if` uses the same rules. The
+selected tail is lowered exactly once by the ordinary runtime expression
+checker with the surrounding expected type. There is no runtime branch or
+hoisted temporary; ordinary evaluation order, contracts and allocation
+markers still apply. A statement-containing branch still belongs in a
+binding initializer or return value, which retain their existing semantics.
+A nested conditional does not become an implicit assignment, address-of or
+receiver place; select an explicit reference and dereference it when an
+addressable place is needed. Ordinary runtime `if`, proof predicates and
+isolated compile-time blocks do not gain new expression rules here.
+
 ### Concrete type property predicates
 
 `is_copy::<T>()`, `needs_drop::<T>()`, and `has_native_layout::<T>()` produce Boolean constants derived from a resolved concrete Hue type. Use them in ordinary expressions, `#assert`, or `#if` in specialized bodies:

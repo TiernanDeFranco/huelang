@@ -287,11 +287,18 @@ pub trusted ffi @fn create_raster_pipeline(
 /// Explicit color-attachment format for offscreen passes.
 pub macro target_raster_pipeline {
     ($device: expr, $shader: ident, $state: expr, $format: expr, $out: expr) => {
-        std::render::create_target_raster_pipeline@(
-            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
-            &$shader.vertex_fallback, &$shader.fragment_fallback,
-            &$shader.bindings, $shader.draw_size, $state, $format, $out,
-        )
+        #if target_shader_backend("d3d12") {
+            std::render::create_native_raster_pipeline@(
+                $device, &$shader.vertex_dxil, &$shader.fragment_dxil,
+                &$shader.bindings, $shader.draw_size, $state, $format, $out,
+            )
+        } #else {
+            std::render::create_target_raster_pipeline@(
+                $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+                &$shader.vertex_fallback, &$shader.fragment_fallback,
+                &$shader.bindings, $shader.draw_size, $state, $format, $out,
+            )
+        }
     }
 }
 pub trusted ffi @fn create_target_raster_pipeline(

@@ -4723,7 +4723,23 @@ impl<'a> Lower<'a> {
         )
     }
 
+    // A nested #if is a selected value, not a new place constructor. Field
+    // and index *bases* preserve this restriction; index operands are values.
+    // An explicit dereference of a selected reference is an ordinary place,
+    // with the same provenance/writability requirements as any dereference.
+    fn staged_place_base(e: &ast::Expr) -> bool {
+        match &e.kind {
+            E::If { staged: true, .. } => true,
+            E::Field(base, ..) | E::Index(base, _) | E::Subslice { base, .. } => Self::staged_place_base(base),
+            _ => false,
+        }
+    }
+
     fn place(&mut self, e: &ast::Expr, write: bool) -> Expr {
+        if Self::staged_place_base(e) {
+            self.error("HUE-T005", "a nested #if selects a value, not an addressable place; select an explicit reference instead", e.span);
+            return error_expr(e.span);
+        }
         let typed = self.expression(e, None);
         if typed.ty == Type::Error {
             return typed;
@@ -4965,6 +4981,15 @@ impl<'a> Lower<'a> {
     }
 
     fn expression(&mut self, e: &ast::Expr, expected: Option<&Type>) -> Expr {
+        if matches!(&e.kind, E::If { staged: true, .. })
+            && self.proof_depth == 0 && !self.staged_block
+            && self.project.functions.get(self.id).is_some_and(|entry| entry.function.kind == ast::FunctionKind::Runtime)
+        {
+            return match self.selected_expression_tail(e) {
+                Some(tail) => self.expression(tail, expected),
+                None => error_expr(e.span),
+            };
+        }
         if self.proof_depth != 0 && !self.spend_proof_node(1, e.span) {
             return error_expr(e.span);
         }
@@ -5619,7 +5644,12 @@ impl<'a> Lower<'a> {
         end: &ast::Expr,
         span: Span,
     ) -> Expr {
+        let staged_base=Self::staged_place_base(base);
         let base = self.expression(base, None);
+        if staged_base && !matches!(&base.ty, Type::Ptr { .. } | Type::Error) {
+            self.error("HUE-T005", "a nested #if selects a value, not implicit array storage; select an explicit reference instead", base.span);
+            return error_expr(base.span);
+        }
         let (item, mutable) = match &base.ty {
             Type::Inline(item, _) if addressable(&base) => {
                 // Range projection grants element access to a directly owned local array.
@@ -9335,6 +9365,10 @@ impl<'a> Lower<'a> {
             return self.staged_projection(field, name, args, marker, span);
         }
         let value = self.expression(receiver, None);
+        if Self::staged_place_base(receiver) && addressable(&value) {
+            self.error("HUE-T005", "a nested #if selects a value, not an implicit receiver place; bind the value or use an explicit reference", receiver.span);
+            return error_expr(receiver.span);
+        }
         if let Some(inner) = self.exact_option_inner(&value, name, args, marker, span) {
             return inner;
         }

@@ -33,7 +33,7 @@ fn pixels_ok(bytes:&[u8;160],mode:u32)->bool {
     let mut pipeline:render::Pipeline=0;
     let shader=offscreen_factory::program();
     let state=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
-    status=render::create_native_raster_pipeline@(d,&shader.vertex_dxil,&shader.fragment_dxil,&shader.bindings,shader.draw_size,&state,target::format_rgba8_srgb(),&mut pipeline);
+    status=#render::target_raster_pipeline[d,shader,&state,target::format_rgba8_srgb(),&mut pipeline];
     if status!=0{render::shutdown(d);return 7;}
     for frame in 0..4 {
         let mode=u32(frame%2);
