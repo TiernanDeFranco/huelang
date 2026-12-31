@@ -394,9 +394,9 @@ typed payload authority or extra callback effects are introduced.
 ## Named thread registry
 
 `std::thread::ThreadRegistry` (also `std::thread::channel::ThreadRegistry`)
-selects seventeen existing native operations: launch, shutdown, register_key,
+selects eighteen existing native operations: launch, shutdown, register_key,
 find_key, try_find_key, peek, submit, run_to, busy, sync, publish, push, pull,
-create, stop, attach and detach. Hosted Windows/Linux/macOS bind the original reviewed native
+create, stop, attach, detach and dispatch. Hosted Windows/Linux/macOS bind the original reviewed native
 declarations and exact effects. Launch owns a snapshot worker with a
 concrete Shutdown release slot and the existing independently verified
 Start callback and positive capacity precondition. `Thread::register`
@@ -418,7 +418,7 @@ module. The pure Hue interfaces prove memory and handle use; no claim is
 made that arbitrary native code actually enforces its semantic registry
 requirements.
 
-Main job pump, scalar Dispatch and compiler-reserved typed dispatch/copy
+Main job pump and compiler-reserved typed dispatch/copy
 remain hosted-only through the existing native gate on a named OS without
 a hosted adapter. On the existing host registry run_to accepts
 managed workers only; launching a plain snapshot worker does not grant
@@ -483,8 +483,8 @@ New custom implementations must explicitly bind or mark unavailable all
 four managed slots. A selected concrete create requires its exact paired
 stop, and attach requires its exact concrete detach; no incomplete
 available ownership pair is permitted. Raw hosted thread symbols remain
-guarded on named custom OS. Scalar Dispatch, main pump, and compiler-only
-typed copy dispatch are not selected yet and remain hosted-only; no extra
+guarded on named custom OS. Main pump and compiler-only typed copy dispatch
+are not selected yet and remain hosted-only; no extra
 callback authority is introduced.
 
 
@@ -508,6 +508,12 @@ requirements, shared/foreign memory footprint, or allocation. The native
 adapter is responsible for the bounded queue, copied scalar data, and
 eventual accepted execution; the returned status conveys acceptance, not
 completion. Unavailable slots have no frame, and no runtime dispatch or
-additional callback authority is created by a provider. The compiler-only
-typed-copy bridge and std ThreadRegistry Dispatch/pump remain unchanged
-until their separately reviewed integration.
+additional callback authority is created by a provider. The standard `std::thread::ThreadRegistry::dispatch` now directly binds the
+original independently verified scalar native declaration. The legacy
+`std::thread::dispatch` alias and scalar `#threaded` lowering select that same
+function, using the selected managed key namespace. Custom implementations
+must explicitly supply or mark unavailable this method. Raw canonical hosted
+Dispatch remains guarded. The compiler-only typed-copy bridge and main pump
+remain hosted-only; this migration does not make custom Main-queue pumping
+portable. No additional callback authority or runtime enforcement of main
+thread identity is introduced.

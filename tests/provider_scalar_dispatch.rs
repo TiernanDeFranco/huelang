@@ -151,11 +151,15 @@ fn unavailable_dispatch_and_raw_host_bridge_remain_fail_closed(){
  let c=f.check(&mut s);valid(&c);assert!(native::emit(&c).unwrap().c_sources.is_empty());
  f.write("main.hue",&format!("use interface::Queue;{CALL}"));let c=f.check(&mut s);selected(&c,"adapter::dispatch");assert_eq!(native::emit(&c).unwrap().c_sources.len(),1);
  for source in [
-    "use std::thread::dispatch;fn worker(n:u64)->u64{n}fn main(){dispatch(1,worker,42);}",
+    "use std::thread::channel::hue_std_thread_dispatch;fn worker(n:u64)->u64{n}fn main(){hue_std_thread_dispatch(1,worker,42);}",
     "use std::thread::Thread;struct Data{n:u64}fn main(){let t=Thread::main();let p=Data{n:42};let x=#threaded[t,p]{p.n};}",
  ]{
     f.write("main.hue",source);let mut c=f.check(&mut s);denied(&c,&["HUE-PKG004"]);c.diagnostics.clear();assert!(native::emit(&c).is_err());
  }
+ // The public alias is now selected. A custom Queue implementation
+ // cannot silently supply the distinct std ThreadRegistry capability.
+ f.write("main.hue","use std::thread::dispatch;fn worker(n:u64)->u64{n}fn main(){dispatch(1,worker,42);}");
+ let mut c=f.check(&mut s);denied(&c,&["HUE-R017"]);assert!(c.diagnostics.iter().any(|d|d.message.contains("ThreadRegistry")));c.diagnostics.clear();assert!(native::emit(&c).is_err());
  t.name=Some("OtherDispatch".into());s.set_external_target(t);
  f.write("main.hue",&format!("use interface::Queue;{CALL}"));denied(&f.check(&mut s),&["HUE-R017"]);
 }

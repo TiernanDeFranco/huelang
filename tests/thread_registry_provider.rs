@@ -4,7 +4,7 @@ use std::{fs,path::PathBuf,sync::atomic::{AtomicUsize,Ordering}};
 const METHODS:&[(&str,&str)]=&[
     ("launch","launch"),("shutdown","shutdown"),("register_key","bind"),
     ("create","create"),("stop","stop"),("attach","attach"),("detach","detach"),
-    ("find_key","find"),("try_find_key","try_find"),("peek","peek"),("submit","submit"),
+    ("find_key","find"),("try_find_key","try_find"),("peek","peek"),("submit","submit"),("dispatch","dispatch"),
     ("run_to","run_to"),("busy","busy"),("sync","sync"),("publish","publish"),("push","push"),("pull","pull"),
 ];
 struct Fixture(PathBuf);
@@ -29,7 +29,7 @@ fn id(c:&hue::Check,path:&str)->usize{c.project.lookup_function(0,&path.split(":
 fn valid(c:&hue::Check){assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);}
 const HOST_PAUSE:&str=r#"use C "pause.c";trusted ffi fn test_pause() effects:[];"#;
 const APP:&str=r#"
-use std::thread::{Thread,ThreadRegistry,launch,shutdown,destination,bind,unbind};
+use std::thread::{Thread,ThreadRegistry,launch,shutdown,destination,bind,unbind,dispatch};
 use C "pause.c";trusted ffi fn test_pause() effects:[];
 fn worker(n:u64)->u64{n%1000}
 fn snapshot(physics:&Thread)->i32{
@@ -60,11 +60,28 @@ fn managed_result(main:&Thread)->bool{
     while received!=42&&tries<10{test_pause();received=main.pull()??0;tries+=1;}
     received==42
 }
+// Scalar direct and macro calls resolve to the selected native registry.
+fn direct_dispatch(t:&Thread)->bool{
+    let mut sent=dispatch(t.id(),worker,44);let mut tries:usize=0;
+    while sent==0&&tries<10{test_pause();sent=ThreadRegistry::dispatch(t.id(),worker,44);tries+=1;}
+    sent!=0
+}
+fn macro_dispatch(t:&Thread)->u8{let queued=#threaded[t]{45};queued}
+fn accept_macro(t:&Thread)->bool{
+    let mut sent=macro_dispatch(t);let mut tries:usize=0;
+    while sent==0&&tries<10{test_pause();sent=macro_dispatch(t);tries+=1;}
+    sent!=0
+}
+fn latest_dispatch(t:&Thread,wanted:u64)->bool{
+    let mut observed=t.latest()??0;let mut tries:usize=0;
+    while observed!=wanted&&tries<10{test_pause();observed=t.latest()??0;tries+=1;}
+    observed==wanted
+}
 fn stale(t:&Thread)->bool{
     let mut guard:u64=91;
     let read=ThreadRegistry::peek(t.id(),&mut guard);
     let pull=ThreadRegistry::pull(t.id(),&mut guard);
-    read==0&&pull==0&&guard==91&&t.latest()==None&&!t.run(1)&&!t.wait()&&!t.push(1)&&!t.publish(1)&&!t.busy()
+    read==0&&pull==0&&guard==91&&ThreadRegistry::dispatch(t.id(),worker,1)==0&&t.latest()==None&&!t.run(1)&&!t.wait()&&!t.push(1)&&!t.publish(1)&&!t.busy()
 }
 @fn managed(prior:u64)->i32{
     let candidate=Thread::new@("Physics");
@@ -89,6 +106,14 @@ fn stale(t:&Thread)->bool{
     let second=ThreadRegistry::attach@(key,worker);
     if second.is_null(){physics.stop();return 28;}
     ThreadRegistry::detach(second);
+    // A managed queue accepts an independently dispatched block without an
+    // attach lease. Both source forms use the same destination key.
+    if !direct_dispatch(&physics)||!physics.wait()||!latest_dispatch(&physics,44){
+        physics.stop();return 34;
+    }
+    if !accept_macro(&physics)||!physics.wait()||!latest_dispatch(&physics,45){
+        physics.stop();return 35;
+    }
     if !physics.stop()||physics.stop()||!stale(&physics)||Thread::find("Physics")!=None{return 29;}
     let next=Thread::new@("Physics");if next==None{return 30;}
     let replacement=next.inner();let replacement_key=replacement.id();
@@ -149,6 +174,7 @@ pub trusted ffi fn mock_find_key(name:&[u8])->u64 effects:[Read(name)];
 pub trusted ffi fn mock_try_find_key(name:&[u8])->u64 effects:[Read(name)];
 pub trusted ffi fn mock_peek(key:u64,output:&mut u64)->u8 effects:[Write(output)];
 pub trusted ffi fn mock_submit(key:u64,input:u64)->u8 effects:[];
+pub trusted ffi fn mock_dispatch(key:u64,block:fn(u64)->u64,input:u64)->u8 effects:[Dispatch(block)];
 pub trusted ffi fn mock_run_to(key:u64,destination:u64,input:u64)->u8 effects:[];
 pub trusted ffi fn mock_busy(key:u64)->u8 effects:[];
 pub trusted ffi fn mock_sync(first:u64,second:u64)->u8 effects:[];
@@ -168,6 +194,7 @@ pub trusted ffi fn test_pause() effects:[];
     use self::mock_try_find_key as try_find_key;
     use self::mock_peek as peek;
     use self::mock_submit as submit;
+    use self::mock_dispatch as dispatch;
     use self::mock_run_to as run_to;
     use self::mock_busy as busy;
     use self::mock_sync as sync;
@@ -181,7 +208,7 @@ use std::thread::ThreadRegistry;
 #[target(MockRegistry)] impl ThreadRegistry{
     unavailable launch;unavailable shutdown;unavailable register_key;
     unavailable create;unavailable stop;unavailable attach;unavailable detach;
-    unavailable find_key;unavailable try_find_key;unavailable peek;unavailable submit;
+    unavailable find_key;unavailable try_find_key;unavailable peek;unavailable submit;unavailable dispatch;
     unavailable run_to;unavailable busy;unavailable sync;unavailable publish;unavailable push;unavailable pull;
 }
 "#;
@@ -204,9 +231,12 @@ fn custom_fixture(f:&Fixture){
 fn custom_app()->String{APP.replace(HOST_PAUSE,"use adapter::test_pause;")}
 fn registry_pair(c:&hue::Check){
     let create=id(c,"std::thread::ThreadRegistry::create");let stop=id(c,"std::thread::ThreadRegistry::stop");
+    let queued=id(c,"std::thread::ThreadRegistry::dispatch");assert_eq!(queued,id(c,"std::thread::dispatch"));
     let attach=id(c,"std::thread::ThreadRegistry::attach");let detach=id(c,"std::thread::ThreadRegistry::detach");
     let frame=|i:usize|serde_json::to_value(c.functions[i].signature.permission_frame.as_ref().unwrap()).unwrap();
-    let open=frame(create);let close=frame(stop);let lease=frame(attach);
+    let open=frame(create);let close=frame(stop);let lease=frame(attach);let dispatch=frame(queued);
+    assert_eq!(dispatch["dispatched_callbacks"],serde_json::json!([1]));assert_eq!(dispatch["allocates"],false);assert_eq!(dispatch["deallocates"],false);
+    assert!(dispatch["handle"].is_null()&&dispatch["registry"].is_null());
     assert_eq!(open["registry"]["Create"]["stop"].as_u64(),Some(stop as u64));assert_eq!(close["registry"]["Stop"]["parameter"].as_u64(),Some(0));
     assert_eq!(open["deallocates"],true);assert_eq!(close["deallocates"],true);assert!(open["handle"].is_null()&&close["handle"].is_null());
     assert_eq!(lease["handle"]["Acquire"]["closer"].as_u64(),Some(detach as u64));assert_eq!(lease["started_callbacks"][0].as_u64(),Some(1));
@@ -239,7 +269,7 @@ fn hosted_registry_selects_exact_native_ids_and_ordinary_register_closer(){
 }
 
 #[test]
-fn custom_registry_selects_managed_keys_but_does_not_enable_raw_or_dispatch(){
+fn custom_registry_selects_managed_and_scalar_dispatch_but_not_raw_or_typed_copy(){
     let f=Fixture::new(&custom_app());custom_fixture(&f);let mut s=Session::default();
     s.set_source_os(SourceOs::Other);s.set_external_target(f.target());let c=f.check(&mut s);valid(&c);
     for (method,_) in METHODS{
@@ -258,7 +288,7 @@ fn worker(n:u64)->u64{n}
         format!("{raw}@fn main(){{let cb=hidden;cb@();}}"),
         format!("{raw}trusted ffi export @fn expose(){{hidden@();}}fn main(){{}}"),
         "use std::thread::channel::{hue_std_thread_attach,hue_std_thread_detach};fn worker(n:u64)->u64{n}@fn main(){let h=hue_std_thread_attach@(1,worker);if !h.is_null(){hue_std_thread_detach(h);}}".into(),
-        "use std::thread::{Thread,dispatch};fn worker(n:u64)->u64{n}fn main(){let t=Thread::main();let x=dispatch(t.id(),worker,1);}".into(),
+        "use std::thread::channel::hue_std_thread_dispatch;fn worker(n:u64)->u64{n}fn main(){let x=hue_std_thread_dispatch(1,worker,1);}".into(),
         "use std::thread::Thread;fn main(){let x=Thread::pump(1);}".into(),
         "use std::thread::Thread;struct Payload{n:u64}fn main(){let t=Thread::main();let p=Payload{n:42};let queued=#threaded[t,p]{p.n};}".into(),
     ]{
@@ -289,6 +319,19 @@ fn worker(n:u64)->u64{n}
         let mut c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"&&d.message.contains(msg)),"{:#?}",c.diagnostics);
         c.diagnostics.clear();assert!(native::emit(&c).is_err());
     }
+    f.write("adapter.hue",&ADAPTER.replace("use self::mock_dispatch as dispatch;","unavailable dispatch;"));
+    f.write("main.hue","use std::thread::ThreadRegistry;fn main(){}");
+    let c=f.check(&mut s);valid(&c);let queued=id(&c,"std::thread::ThreadRegistry::dispatch");
+    assert_eq!(c.summaries[queued].status,VerificationStatus::Unavailable);assert!(c.functions[queued].signature.permission_frame.is_none());
+    assert!(native::emit(&c).unwrap().c_sources.is_empty());
+    for source in [
+        "use std::thread::dispatch;fn worker(n:u64)->u64{n}fn main(){dispatch(1,worker,42);}",
+        "use std::thread::Thread;fn main(){let t=Thread::main();let x=#threaded[t]{42};}",
+    ]{
+        f.write("main.hue",source);let mut c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("ThreadRegistry::dispatch")&&d.message.contains("unavailable")),"{source}: {:#?}",c.diagnostics);
+        c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    }
     f.write("adapter.hue",MISSING);
     for source in [
         r#"use std::thread::Thread;@fn main(){let t=Thread::new@("managed");}"#,
@@ -300,6 +343,21 @@ fn worker(n:u64)->u64{n}
     }
 }
 
+#[test]
+fn selected_registry_dispatch_retains_independent_callback_proof(){
+    let f=Fixture::new("");custom_fixture(&f);let mut s=Session::default();
+    for os in [SourceOs::Windows,SourceOs::Other]{
+        s.set_source_os(os);if os==SourceOs::Other{s.set_external_target(f.target());}
+        for worker in [
+            "fn worker(n:u64)->u64 req:[n>0]{n}",
+            "static mut shared:u64=42;fn worker(n:u64)->u64{shared}",
+            "fn worker(n:u64)->u64{trusted C(n)->u64 effects:[]{return n;}}",
+        ]{
+            f.write("main.hue",&format!("use std::thread::dispatch;{worker}fn main(){{dispatch(1,worker,42);}}"));
+            let c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F018"),"{worker}: {:#?}",c.diagnostics);assert!(native::emit(&c).is_err());
+        }
+    }
+}
 #[test]
 fn snapshot_launch_and_register_reject_wrong_owner_and_worker_bindings(){
     let f=Fixture::new("");let mut s=Session::default();s.set_source_os(SourceOs::Windows);

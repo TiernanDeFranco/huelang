@@ -154,6 +154,8 @@ pub provider ThreadRegistry {
     fn try_find_key(name: &[u8]) -> u64 effects: [Read(name)];
     fn peek(key: u64, output: &mut u64) -> u8 effects: [Write(output)];
     fn submit(key: u64, input: u64) -> u8 effects: [];
+    fn dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
+        effects: [Dispatch(block)];
     fn run_to(key: u64, destination: u64, input: u64) -> u8 effects: [];
     fn busy(key: u64) -> u8 effects: [];
     fn sync(first: u64, second: u64) -> u8 effects: [];
@@ -175,6 +177,7 @@ impl ThreadRegistry {
     use self::hue_std_thread_try_find as try_find_key;
     use self::hue_std_thread_peek as peek;
     use self::hue_std_thread_submit as submit;
+    use self::hue_std_thread_dispatch as dispatch;
     use self::hue_std_thread_run_to as run_to;
     use self::hue_std_thread_busy as busy;
     use self::hue_std_thread_sync as sync;
@@ -188,7 +191,7 @@ pub struct Thread { key: u64 }
 
 trusted ffi fn hue_std_thread_try_find(name: &[u8]) -> u64 effects: [Read(name)];
 pub fn destination(name: string) -> u64 { ThreadRegistry::try_find_key(name.bytes()) }
-pub use hue_std_thread_dispatch as dispatch;
+pub use self::ThreadRegistry::dispatch as dispatch;
 pub trusted ffi fn hue_std_thread_dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
     effects: [Dispatch(block)];
 trusted ffi fn hue_std_thread_pump(limit: usize) -> usize effects: [];
