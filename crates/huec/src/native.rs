@@ -21,9 +21,9 @@ mod optimizer;
 mod owned_string;
 mod plan;
 
-// Only the native hosted Windows route is enabled until the other platform
-// providers have been tested. Small locals and all freestanding/custom
-// targets retain the verifier's ordinary fixed backing.
+// Verified native hosted Windows and Apple Silicon providers use private
+// activation storage. Small locals use the call frame; unsupported targets
+// retain the verifier's ordinary fixed backing.
 fn virtual_stack_host(program: &plan::Program<'_>) -> bool {
     program.check.project.native_virtual_data_stacks()
 }
@@ -6249,7 +6249,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(all(windows,target_arch="x86_64"),all(target_os="macos",target_arch="aarch64")))]
     fn large_hosted_data_stack_uses_lazy_pages_and_lexical_cleanup() {
         let checked = check(include_str!("../../../examples/virtual_data_stack/main.hue"), Settings::default());
         assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);

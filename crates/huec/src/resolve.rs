@@ -420,12 +420,19 @@ impl Project {
     /// A single shared decision for sema and both native lowering paths.
     /// Other targets retain fixed backing until their provider is verified.
     pub(crate) fn native_virtual_data_stacks(&self) -> bool {
-        cfg!(all(target_os = "windows", target_arch = "x86_64"))
+        let windows = cfg!(all(target_os = "windows", target_arch = "x86_64"))
             && self.source_os == crate::target::SourceOs::Windows
-            && self.target == TargetKind::Hosted
             && self.external_target.as_ref().is_none_or(|target|
                 target.abi == CAbi::Win64
-                    && target.capabilities.contains("virtual_data_stack"))
+                    && target.capabilities.contains("virtual_data_stack"));
+        // The native Apple C route uses the independently tested POSIX
+        // mapping provider. Do not extend this to arbitrary SDK manifests.
+        let apple = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && self.source_os == crate::target::SourceOs::Macos
+            && self.c_abi == CAbi::AppleArm64
+            && self.external_target.is_none();
+        (windows || apple)
+            && self.target == TargetKind::Hosted
             && !self.ape
             && self.firmware.is_none()
     }

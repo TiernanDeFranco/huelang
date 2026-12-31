@@ -173,7 +173,7 @@ fn mesh_storage_runs_on_both_backends_and_profiles() {
     };
     let fixture = Fixture::new("");
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/data_stacks");
-    for backend in ["c", "cranelift"] {
+    for backend in ["c", "cranelift"].into_iter().filter(|b| !cfg!(all(target_os="macos",target_arch="aarch64")) || *b=="c") {
         for release in [false, true] {
             let executable = fixture.0.join(format!("{backend}-{release}.exe"));
             let mut build = Command::new(&compiler);
@@ -218,7 +218,7 @@ fn default_data_stack_reservation_infers_branches_and_literal_loop_bounds() {
     let report:Value=serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(),"{report:#}");
     let rows=report["memory"]["data_stacks"].as_array().unwrap();
-    let fallback=if cfg!(all(windows,target_arch="x86_64")) {2_147_483_648u64}else{64};
+    let fallback=if cfg!(any(all(windows,target_arch="x86_64"),all(target_os="macos",target_arch="aarch64"))) {2_147_483_648u64}else{64};
     for (name,n) in [("branch",3),("large",65),("observed",fallback),("fallible",fallback),("explicit",96)] {
         let row=rows.iter().find(|r|r["binding"]==name).expect(name);
         assert_eq!(row["capacity_elements"],n,"{row:#}");
@@ -273,7 +273,7 @@ fn inferred_data_stack_peak_handles_pops_and_guarded_runtime_bounds() {
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(all(windows,target_arch="x86_64"),all(target_os="macos",target_arch="aarch64")))]
 fn large_literal_append_loop_proves_initialized_prefix_and_bounds() {
     let source=include_str!("../examples/bulk_data_stack/main.hue");
     let project=Fixture::new(source);
@@ -291,7 +291,7 @@ fn large_literal_append_loop_proves_initialized_prefix_and_bounds() {
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(all(windows,target_arch="x86_64"),all(target_os="macos",target_arch="aarch64")))]
 fn runtime_and_varying_fills_keep_symbolic_bounds() {
     for source in [
         include_str!("../examples/dynamic_bulk_data_stack/main.hue"),
@@ -313,7 +313,7 @@ fn runtime_and_varying_fills_keep_symbolic_bounds() {
 }
 
 #[test]
-#[cfg(windows)]
+#[cfg(any(all(windows,target_arch="x86_64"),all(target_os="macos",target_arch="aarch64")))]
 fn observable_default_capacity_is_full_virtual_region_on_native_host() {
     let project=Fixture::new(r#"
         fn main()->i32{
@@ -358,4 +358,86 @@ fn literal_truncation_bounds_peak_without_capacity_observation() {
         let rows:Vec<_>=checked.data_stack_regions().collect();
         assert_eq!(rows.iter().find(|r|r.binding=="data").unwrap().capacity_elements,capacity,"{src}");
     }
+}
+
+#[cfg(all(target_os="macos",target_arch="aarch64"))]
+#[test]
+#[ignore="requires Apple Silicon and installed Apple C SDK"]
+fn macos_private_virtual_data_stack_programs_run_source_free(){
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from)
+        .unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let build=Fixture::new("");let runtime=Fixture::new("");
+    let cache=build.0.join("cache");let mut artifacts=Vec::new();
+    for example in ["virtual_data_stack","huge_data_stack","bulk_data_stack","dynamic_bulk_data_stack","varying_data_stack","activation_data_stack","inferred_data_stack"]{
+        let input=build.0.join(format!("{example}.hue"));
+        fs::copy(root.join("examples").join(example).join("main.hue"),&input).unwrap();
+        let verified=Command::new(&cli).env("HUE_STD_PATH",root.join("std")).args(["verify","--audit","--deny-unchecked","--json"]).arg(&input).output().unwrap();
+        let report:Value=serde_json::from_slice(&verified.stdout).unwrap();
+        assert!(verified.status.success(),"{example}: {report:#}");
+        assert_eq!(report["status"],"VERIFIED");assert_eq!(report["audit"]["summary"]["unchecked_sites"],0);
+        for profile in ["dev","release"]{
+            let exe=runtime.0.join(format!("{example}-{profile}"));
+            let mut cmd=Command::new(&cli);cmd.env("HUE_STD_PATH",root.join("std")).arg("build").arg(&input)
+                .args(["--backend","c","--deny-trusted-c","--jobs","2","--json","--out"]).arg(&exe).arg("--shared-cache").arg(&cache);
+            if profile=="release"{cmd.arg("--release");}
+            let result=cmd.output().unwrap();assert!(result.status.success(),"{example}/{profile}: {result:?}");
+            let symbols=Command::new("/usr/bin/nm").arg("-u").arg(&exe).output().unwrap();assert!(symbols.status.success());
+            let refs=String::from_utf8_lossy(&symbols.stdout);
+            assert!(!refs.lines().any(|line|matches!(line.split_whitespace().last(),Some("_malloc"|"_calloc"|"_realloc"|"_free"))),"{example}/{profile}: {refs}");
+            if example!="inferred_data_stack"{
+                for symbol in ["_mmap","_mprotect","_munmap"]{assert!(refs.lines().any(|line|line.split_whitespace().last()==Some(symbol)),"{example}/{profile} missing {symbol}: {refs}");}
+            }
+            artifacts.push((example,profile,exe));
+        }
+    }
+    drop(build); // Remove private source, compiler output and cache before run.
+    for (example,profile,exe) in artifacts{
+        let result=Command::new(&exe).current_dir(&runtime.0).env_remove("HUE_STD_PATH").output().unwrap();
+        assert!(result.status.success(),"{example}/{profile}: {result:?}");
+        println!("PASS Apple source-free C {example}/{profile}, no heap allocator references");
+    }
+}
+
+#[cfg(all(target_os="macos",target_arch="aarch64"))]
+#[test]
+fn macos_native_and_same_abi_external_do_not_share_stack_backing_proofs(){
+    use hue::{ffi::CAbi,target::{ExternalTarget,SourceOs},native};
+    // Deliberately exceed the persistent typed body's workload threshold.
+    // The same unnamed external target has identical OS and C ABI; only
+    // the native activation storage decision distinguishes the module body.
+    let mut source=String::from("fn leaf(n:u32)->u32{n}\n");
+    for n in 0..130{
+        source.push_str(&format!("fn work_{n}(n:u32)->u32{{let v0=leaf(n);"));
+        for i in 1..16{source.push_str(&format!("let v{i}=leaf(v{});",i-1));}
+        source.push_str("v15}\n");
+    }
+    source.push_str("fn main()->i32{let mut scratch:[u8]=[];let accepted=scratch.try_push(1);if accepted&&scratch.capacity()>0{0}else{1}}");
+    let fixture=Fixture::new(&source);let cache=fixture.0.join("cache/proofs.json");
+    let check=|external:bool,cached:bool|{
+        let mut session=Session::one_shot();session.set_source_os(SourceOs::Macos);
+        if external{session.set_external_target(ExternalTarget::new(CAbi::AppleArm64));}
+        if cached{session.set_shared_proof_cache_path(cache.clone());}
+        let check=session.check(&fixture.entry(),Settings::default());
+        assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+        let row=check.data_stack_regions().find(|r|r.binding=="scratch").unwrap();
+        assert_eq!(row.capacity_elements,if external{64}else{2_147_483_648});
+        let generated=native::emit(&check).unwrap();
+        assert_eq!(generated.units.iter().any(|u|u.contains("hue_ds_begin(")),!external);
+        check
+    };
+    let host=check(false,true);assert_eq!(host.persistent_type_hits,0);
+    let host_warm=check(false,true);assert!(host_warm.persistent_type_hits>=128);
+    let foreign=check(true,true);assert_eq!(foreign.persistent_type_hits,0);
+    let foreign_warm=check(true,true);assert!(foreign_warm.persistent_type_hits>=128);
+    let host_again=check(false,true);assert!(host_again.persistent_type_hits>=128);
+    assert_eq!(host_again.functions,check(false,false).functions);
+    assert_eq!(foreign_warm.functions,check(true,false).functions);
+    // Freestanding retains its fixed capacity and no native OS provider.
+    let bare=Fixture::new("#[target(freestanding)] fn main()->i32{let mut scratch:[u8]=[];let accepted=scratch.try_push(1);if accepted&&scratch.capacity()>0{0}else{1}}");
+    let mut session=Session::one_shot();session.set_firmware_target(Some(hue::target::FirmwareTarget::X86_64Qemu));
+    let check=session.check(&bare.entry(),Settings::default());assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    assert_eq!(check.data_stack_regions().next().unwrap().capacity_elements,64);
+    let emitted=native::emit_firmware_c(&check,native::Optimizations::default()).unwrap();
+    assert!(!emitted.units.iter().any(|u|u.contains("hue_ds_begin("))&&emitted.foreign_units.is_empty());
 }

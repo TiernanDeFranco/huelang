@@ -220,6 +220,9 @@ fn key(
         project.target as u8,
         project.c_abi as u8,
         project.ape as u8,
+        // An unnamed external profile can share the target projection but
+        // still requires fixed backing rather than native activation regions.
+        project.native_virtual_data_stacks() as u8,
     ]);
     hash.update(&crate::target::feature_key(project.external_target.as_ref(), project.target, project.firmware));
     hash.update(&module.to_le_bytes());

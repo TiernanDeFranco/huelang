@@ -160,6 +160,8 @@ pub(super) fn key(
         project.target, project.source_os, project.c_abi, project.simd_adds
     )
     .hash(&mut key);
+    // Equal typed capacities can still lower to distinct activation/static storage.
+    project.native_virtual_data_stacks().hash(&mut key);
     for (id, module) in project.modules.iter().enumerate() {
         (
             id,
