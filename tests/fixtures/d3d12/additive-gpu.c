@@ -185,16 +185,16 @@ static int abi_compatibility(void){
     memset(&result,0xa5,sizeof result);
     CHECK(rhi_cache_identity(NULL,&result)==RHI_ERROR_INVALID_ARGUMENT&&!memcmp(&result,&zero,sizeof result));
     CHECK(rhi_cache_identity(&fake,NULL)==RHI_ERROR_INVALID_ARGUMENT);
-    full.core.abi_version=RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION+1;
+    full.core.abi_version=RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION+1;
     rhi_device_desc_t desc={0};desc.backend=&full.core;
     rhi_t*r=NULL;CHECK(rhi_init(&desc,&r)==RHI_ERROR_UNSUPPORTED&&!r);
-    puts("PASS dispatcher accepts exact-size ABI 1-10 tables and rejects unknown ABI");
+    puts("PASS dispatcher accepts exact-size ABI 1-11 tables and rejects unknown ABI");
     return 0;
 }
 
 int main(int argc,char **argv){
     CHECK(argc==2);CHECK(abi_compatibility()==0);
-    CHECK(rhi_d3d12_backend()->abi_version==RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION);
+    CHECK(rhi_d3d12_backend()->abi_version==RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION);
     size_t len=0;uint8_t *blob=load_file(argv[1],&len);CHECK(blob);
     CHECK(le32(blob)==0x31584448u&&le32(blob+12)==sizeof(Draw)&&le32(blob+16)==2&&le32(blob+28)==1);
     const size_t head=32+2*12;CHECK(len>=head);

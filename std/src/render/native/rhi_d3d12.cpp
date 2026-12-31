@@ -40,11 +40,16 @@ constexpr UINT buffer_kind=RHI_RESOURCE_BUFFER,texture_kind=RHI_RESOURCE_TEXTURE
 constexpr UINT resident_pipelines=16,resident_dispatches=64;
 constexpr UINT resident_generation_base=0x30000u,resident_generations=0x10000u,ordinary_buffer_generation_max=0x1ffffu;
 constexpr UINT resident_descriptors=frames*resident_dispatches*RHI_RESIDENT_MAX_BINDINGS;
-static_assert(pipelines+compute_kernels+resident_pipelines<=RHI_HANDLE_SLOT_MASK+1 && buffers+textures+resident_descriptors<=D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1);
+constexpr UINT compact_plans=8,compact_tile=256,compact_stage_descriptors=8;
+constexpr UINT compact_slot_base=pipelines+compute_kernels+resident_pipelines;
+constexpr UINT compact_heap_base=buffers+textures+resident_descriptors;
+constexpr UINT compact_descriptors=compact_plans*frames*compact_stage_descriptors;
+static std::atomic<uint32_t> compact_plan_ids[compact_plans]{};
+static_assert(compact_slot_base+compact_plans<=RHI_HANDLE_SLOT_MASK+1 && compact_heap_base+compact_descriptors<=D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1);
 static std::atomic<uint32_t> resident_buffer_ids[persistent_buffers]{},resident_pipeline_ids[resident_pipelines]{};
 constexpr DXGI_FORMAT depth_format=DXGI_FORMAT_D32_FLOAT,swap_format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,swap_resource_format=DXGI_FORMAT_R8G8B8A8_UNORM;
 enum { target_kind=0 };
-struct Buffer {uint32_t generation=1;bool live=false,transient=false;size_t size=0,offset=0;ComPtr<ID3D12Resource> data;uint32_t access=0,ordinary_generation=0;};
+struct Buffer {uint32_t generation=1;bool live=false,transient=false;size_t size=0,offset=0;ComPtr<ID3D12Resource> data;uint32_t access=0,ordinary_generation=0; rhi_pipeline_t compact_owner=0; uint64_t compact_epoch=0;};
 struct Texture { uint32_t generation=1; bool live=false,depth=false; unsigned owner=UINT_MAX; ComPtr<ID3D12Resource> image; };
 struct Sampler {uint32_t generation=1;bool live=false;};
 struct Target {uint32_t generation=1;bool live=false,sampled=false; unsigned slot=0,depth_slot=UINT_MAX;UINT width=0,height=0;DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;D3D12_RESOURCE_STATES color_state=D3D12_RESOURCE_STATE_RENDER_TARGET,depth_state=D3D12_RESOURCE_STATE_DEPTH_WRITE;ComPtr<ID3D12Resource> color,depth;};
@@ -99,10 +104,20 @@ struct ResidentPipeline {
     std::array<rhi_resident_binding_t,RHI_RESIDENT_MAX_BINDINGS> binding{};
     ComPtr<ID3D12RootSignature> root;ComPtr<ID3D12PipelineState> state;
 };
+struct CompactStage {ComPtr<ID3D12RootSignature> root;ComPtr<ID3D12PipelineState> state;};
+struct CompactFlight {ComPtr<ID3D12Resource> counts,offsets,args;};
+struct CompactPlan {
+    uint32_t generation=0,capacity=0,index_count=0,first_index=0;
+    int32_t base_vertex=0;bool live=false;
+    rhi_buffer_t indices=0,visible=0;uint64_t compact_epoch=0,draw_epoch=0;
+    ComPtr<ID3D12CommandSignature> signature;
+    std::array<CompactStage,3> stages;
+    std::array<CompactFlight,frames> flight;
+};
 struct Device {
     // Each persistent slot can appear at most once. Never recycle a descriptor
     // while a submitted command list may still reference its heap index.
-    std::array<PendingRelease,persistent_buffers+textures+samplers+targets+pipelines+resident_pipelines> pending;
+    std::array<PendingRelease,persistent_buffers+textures+samplers+targets+pipelines+resident_pipelines+compact_plans> pending;
     unsigned pending_count=0, pending_head=0;
     UINT64 pending_fence=0;
     rhi_log_fn log=nullptr;void*user=nullptr;ComPtr<IDXGIFactory6> factory;ComPtr<IDXGIAdapter1> adapter;ComPtr<ID3D12Device> device;ComPtr<ID3D12CommandQueue> queue;ComPtr<ID3D12GraphicsCommandList> cmd;ComPtr<ID3D12Fence> fence;HANDLE event=nullptr;hue_frame::FenceState graphics;
@@ -111,6 +126,8 @@ struct Device {
     std::array<ComputeKernel,compute_kernels> kernels;
     std::array<ResidentPipeline,resident_pipelines> resident;
     UINT resident_cursor=0;
+    std::array<CompactPlan,compact_plans> compact;
+    uint64_t compact_epoch=0;bool compact_epoch_exhausted=false;
     ComputeCommands compute;
     Device *quarantine_next=nullptr;
 };
@@ -370,7 +387,7 @@ static rhi_result_t init(const rhi_device_desc_t*desc,void**out){
     if(FAILED(h=d->cmd->Close()))return bad(h,"close");
     if(FAILED(h=d->device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&d->fence))))return bad(h,"fence");
     d->event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!d->event){cleanup(d);return RHI_ERROR_BACKEND;}
-    D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=buffers+textures+resident_descriptors;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=compact_heap_base+compact_descriptors;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if(FAILED(h=d->device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&d->resource_heap))))return bad(h,"resource heap");d->resource_stride=d->device->GetDescriptorHandleIncrementSize(hd.Type);
     hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;hd.NumDescriptors=samplers;
     if(FAILED(h=d->device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&d->sampler_heap))))return bad(h,"sampler heap");d->sampler_stride=d->device->GetDescriptorHandleIncrementSize(hd.Type);
@@ -496,7 +513,8 @@ static rhi_result_t update_buffer(void*s,rhi_buffer_t h,size_t offset,const void
     if(rc)return rc;
     transition(d,b->data.Get(),D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_STATE_COPY_DEST);
     d->cmd->CopyBufferRegion(b->data.Get(),offset,source,source_offset,size);
-    transition(d,b->data.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_GENERIC_READ);return RHI_OK;
+    transition(d,b->data.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_GENERIC_READ);
+    b->compact_owner=0;b->compact_epoch=0;return RHI_OK;
 }
 static rhi_result_t destroy_buffer(void*s,rhi_buffer_t h){auto*d=static_cast<Device*>(s);if(d->failed||d->graphics.unfenced)return RHI_ERROR_BACKEND;auto*b=find(d->buffer_slot,buffer_kind,h);if(!b)return RHI_ERROR_INVALID_HANDLE;if(b->transient||(b->access&&d->recording))return RHI_ERROR_INVALID_STATE;defer(d,*b);return RHI_OK;}
 static rhi_result_t texture_chain(void*s,uint32_t w,uint32_t h,uint32_t format,uint32_t levels,const void*data,size_t size,rhi_texture_t*out){
@@ -662,6 +680,10 @@ static rhi_result_t begin_recording(Device*d,bool frame){
     f.updates.used = 0; // wait(d, f.fence) completed above
     d->resident_cursor=0;
     f.staging.clear();f.transfer={};unsigned first=persistent_buffers+d->current*transient_buffers;for(unsigned i=first;i<first+transient_buffers;++i){if(d->buffer_slot[i].live)retire(d->buffer_slot[i]);}HRESULT h=f.allocator->Reset();if(FAILED(h)){d->failed=true;return error(d,h,"allocator reset");}if(FAILED(h=d->cmd->Reset(f.allocator.Get(),nullptr))){d->failed=true;return error(d,h,"list reset");}d->recording=true;d->swap_active=false;d->swap_used=false;d->active_target=nullptr;d->active_pipeline=nullptr;d->pushed=false;ID3D12DescriptorHeap*hs[]={d->resource_heap.Get(),d->sampler_heap.Get()};d->cmd->SetDescriptorHeaps(2,hs);
+    if(frame){
+        if(d->compact_epoch==UINT64_MAX)d->compact_epoch_exhausted=true;
+        else ++d->compact_epoch;
+    }
     d->record_timing=frame&&d->timestamp_hz;if(d->record_timing)d->cmd->EndQuery(d->timestamp_heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,2*d->current);
     return RHI_OK;
 }
@@ -693,7 +715,8 @@ static rhi_result_t readback(void*s,rhi_target_t h,rhi_target_readback_desc_t*r)
 static void caps(const void*s,rhi_capabilities_t*out){out->bindless=1;out->compute=!compute_quarantined.load(std::memory_order_acquire);out->max_workgroup_size=out->compute?compute_width:0;out->max_workgroups=out->compute?compute_groups:0;out->timestamps=static_cast<const Device*>(s)->timestamp_hz!=0;out->max_texture_size=16384;out->max_buffers=persistent_buffers;out->max_textures=textures;out->max_samplers=samplers;out->max_pipelines=pipelines;out->max_frame_uploads=transient_buffers;out->rgba8_srgb=1;}
 static void stats(const void*s,rhi_stats_t*out){out->gpu_ns=static_cast<const Device*>(s)->gpu_ns;}
 #include "rhi_d3d12_resident.h"
+#include "rhi_d3d12_compaction.h"
 static const rhi_target_backend_t target_ops={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_target_depth};
-static const rhi_backend_ext_t ops=[](){rhi_backend_ext_t x{};x.core={RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION,init,shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload_buffer,begin_frame,begin_swap_pass,set_pipeline,push,draw,end_swap_pass,end_frame};x.targets=&target_ops;x.texture_chain=texture_chain;x.capabilities=caps;x.stats=stats;x.compute_create=compute_create;x.compute_run=compute_run;x.compute_destroy=compute_destroy;x.draw_indexed=draw_indexed;x.update_buffer=update_buffer;x.create_raster_pipeline=create_raster;x.create_target_raster_pipeline=make_pipeline;x.cache_identity=cache_identity;x.resident_compute=&resident_ops;return x;}();
+static const rhi_backend_ext_t ops=[](){rhi_backend_ext_t x{};x.core={RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION,init,shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload_buffer,begin_frame,begin_swap_pass,set_pipeline,push,draw,end_swap_pass,end_frame};x.targets=&target_ops;x.texture_chain=texture_chain;x.capabilities=caps;x.stats=stats;x.compute_create=compute_create;x.compute_run=compute_run;x.compute_destroy=compute_destroy;x.draw_indexed=draw_indexed;x.update_buffer=update_buffer;x.create_raster_pipeline=create_raster;x.create_target_raster_pipeline=make_pipeline;x.cache_identity=cache_identity;x.resident_compute=&resident_ops;x.compacted_draw=&compacted_ops;return x;}();
 }
 extern "C" const rhi_backend_t*rhi_d3d12_backend(void){return &ops.core;}

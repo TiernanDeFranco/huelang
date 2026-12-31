@@ -19,7 +19,7 @@ struct Snapshot {
 };
 static Snapshot trace;
 extern "C" int hue_test_resident_snapshot(rhi_t*r,int compare){
-    auto*d=dev(r);CHECK(d&&d->recording&&d->resource_heap->GetDesc().NumDescriptors==buffers+textures+resident_descriptors);auto&f=d->frame[d->current];
+    auto*d=dev(r);CHECK(d&&d->recording&&compact_heap_base==buffers+textures+resident_descriptors&&compact_descriptors==128&&d->resource_heap->GetDesc().NumDescriptors==compact_heap_base+compact_descriptors);auto&f=d->frame[d->current];
     Snapshot now{d,d->resource_heap.Get(),d->cmd.Get(),f.allocator.Get(),f.updates.resource.Get(),f.transfer[0].Get(),f.transfer[1].Get(),f.updates.used,f.staging.size(),d->graphics.accepted,d->graphics.attempted,f.fence,d->current,wait_calls,d->pending_count};
     if(!compare){
         if(!d->resident_cursor){ComPtr<ID3D12InfoQueue> info;if(SUCCEEDED(d->device.As(&info)))std::puts("D3D12 resident test: native debug info queue available");else std::puts("D3D12 resident test: native debug info queue unavailable");}

@@ -98,6 +98,7 @@ static rhi_result_t resident_dispatch(void*state,rhi_pipeline_t h,const rhi_buff
         // Restore the existing ordinary graphics/index/update state. This
         // transition orders UAV writes before subsequent reads or updates.
         transition(d,slots[i]->data.Get(),D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_GENERIC_READ);
+        slots[i]->compact_owner=0;slots[i]->compact_epoch=0;
     }
     return RHI_OK;
 }

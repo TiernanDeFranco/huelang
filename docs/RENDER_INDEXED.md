@@ -46,7 +46,8 @@ native vkCmdBindIndexBuffer/vkCmdDrawIndexed path.
 The dispatcher defines an optional sealed stable-compaction capability. Old
 v1–v10 providers, missing or incomplete v11 tables, and unsupported devices
 return `RHI_ERROR_UNSUPPORTED`. Vulkan v11 implements the optional table when
-actual device/queue limits permit the sealed kernels. Other stock providers
+actual device/queue limits permit the sealed kernels. The D3D12 v11
+bindless provider uses the sealed DXIL equivalent. Other stock providers
 remain unsupported. There is no implicit CPU fallback.
 
 * `compute::compaction_limits` reports device capacity and plan count.
@@ -108,3 +109,28 @@ its existing first-use allocation behavior. No indirect-count array,
 arbitrary command writing or general user scatter/atomics capability is
 introduced. Native tests are required to establish executable support;
 this API does not by itself establish an application speedup.
+
+#### D3D12 sealed implementation
+
+The equivalent provider-owned DXIL stages are generated from the pinned
+D3D12 HCP1 using the same embedding tool with `--backend d3d12`.
+The existing shader-visible descriptor heap retains every graphics and
+resident slot at its original offset. Only an appended 128-descriptor
+range (8 plans × 2 frame slots × 8 stage bindings) is reserved. Each plan
+owns its private DEFAULT UAV scratch, three precompiled stages and one
+indexed draw command signature. Preparation creates these objects but
+submits no upload or initialization work; the mandatory scan writes all
+five private command arguments before indirect use. The exact DXIL
+b0 parameter layout is 20 logical bytes; two root-constant register
+vectors are supplied with the unused three words zero. Stage root tables
+match the sealed raw SRV/UAV registers.
+
+Count and offsets transition UAV to GENERIC_READ between stages; args
+transition UAV to INDIRECT_ARGUMENT, visible IDs to GENERIC_READ before
+raster consumption. One ExecuteIndirect command (no count buffer or
+caller-authored argument) consumes the private 20-byte draw record.
+The same plan/resource/frame provenance checks and CPU-known statistics
+rules apply. Accepted queue fences alone retire resources; if completion
+is unproved the existing terminal device quarantine retains the entire
+native ownership graph. Existing D3D12 bindful-forced mode remains
+unsupported; no fallback or application speedup is implied.
