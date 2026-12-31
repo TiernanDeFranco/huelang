@@ -136,6 +136,10 @@ pub(super) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Op
             return Some(diagnose(result, &parents, id, function.signature.declaration,
                 "std::process requires a hosted Windows, Linux or macOS process provider".into()));
         }
+        if ape && result.project.is_bound_native_provider_method(id) {
+            return Some(diagnose(result,&parents,id,function.signature.declaration,
+                "target 'ape' does not yet support explicit native provider method bindings; use an existing portable whole-file provider".into()));
+        }
         if ape && ape_project_c_import(result, id) {
             // The checked signature is the entire Hue/C boundary. The C
             // implementation and its native effects are explicitly trusted.

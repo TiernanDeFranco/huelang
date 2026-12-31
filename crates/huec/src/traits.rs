@@ -1065,6 +1065,27 @@ pub(crate) fn inherit_provider_contract(contract:&Function,implementation:&mut F
     Ok(())
 }
 
+/// Direct native bindings retain the existing foreign signature. Do not
+/// rewrite its premises or guarantees to satisfy an abstract provider.
+pub(crate) fn match_provider_native_contract(contract:&Function,actual:&Function,span:Span)->Result<(),Diagnostic> {
+    validate_provider_contract(actual)?;
+    let names=actual.params.iter().map(|p|(p.name.as_str(),p.name.as_str())).chain([("result","result")]).collect::<BTreeMap<_,_>>();
+    let renamed=contract.params.iter().zip(&actual.params).map(|(a,b)|(a.name.as_str(),b.name.as_str())).chain([("result","result")]).collect::<BTreeMap<_,_>>();
+    let models=Models::new();
+    let equal=|expected:&[Expr],supplied:&[Expr]|matches!(
+        (normalize_clauses(expected,&renamed,false,&models),normalize_clauses(supplied,&names,false,&models)),
+        (Some(a),Some(b)) if a==b);
+    if contract.params.len()!=actual.params.len()
+        || !equal(&contract.requires,&actual.requires)
+        || !equal(&contract.ensures,&actual.ensures)
+    {
+        let mut error=Diagnostic::error("HUE-R018","native provider binding must exactly match its declared requirements and guarantees",span);
+        error.related.push(Related{span:contract.header,message:"provider contract declared here".into()});
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn inherit_requirements(
     original: &[Expr],
     supplied: &[Expr],

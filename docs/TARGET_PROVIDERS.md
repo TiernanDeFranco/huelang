@@ -38,9 +38,59 @@ Dedicated registered native adapter roots that contain selected providers use th
 
 - Concrete synchronous function signatures and ordinary verified implementations.
 - Canonical type and allocation-marker matching; no custom associated types, provider generics, dynamic representation or provider-as-type.
-- Provider req/ens clauses accept the same bounded, parameter-scoped Boolean contract predicates as static trait interfaces, with capture-safe parameter/result substitution. Omitted implementation contracts inherit the declaration; explicit requirements may not be stronger, and explicit guarantees must imply the original guarantee. Every selected implementation must prove its inherited postconditions. Native protocol permission clauses, cost and runtime requirements are still rejected until verified provider effect substitution exists. The ordinary body and reviewed FFI calls remain checked. A future provider-associated type may implement traits, but the provider itself cannot.
+- Provider req/ens clauses accept the same bounded, parameter-scoped Boolean contract predicates as static trait interfaces, with capture-safe parameter/result substitution. Omitted implementation contracts inherit the declaration; explicit requirements may not be stronger, and explicit guarantees must imply the original guarantee. Every selected implementation must prove its inherited postconditions. Provider declarations can now specify a bounded native ownership effect interface for direct bindings, described below. Cost and runtime requirements remain unsupported. The ordinary body and reviewed FFI calls remain checked. A future provider-associated type may implement traits, but the provider itself cannot.
 - Source package support only; no new separately compiled .huelib provider ABI.
 - The standard library now exposes `std::fs::FileSystem::read_all@(path, out)` with the existing `Transfer` return, verified `result.bytes <= out.len()` guarantee, and selected Windows/Linux/macOS implementation using the existing caller-buffer read algorithm. A custom target may implement this same provider interface in a registered module; pure custom storage need not link host filesystem C. The legacy `std::fs::read_all` and `std::fs::File::read_all` are re-exports of the same selected provider function, not allocating wrappers. All three names share one typed contract and target reachability decision. The existing hosted whole-file implementation keeps native handles entirely inside a private helper. APE permits only the existing direct whole-file native call edges from the canonical standard-library helpers; indirect calls and references to native handle operations do not gain authority. File open/read/close must preserve the actual typed native acquire/release protocol before migration. Threading, default allocation, network, entropy and device providers remain next migrations. External profiles also support a limited allocation-free freestanding mode with explicit trusted startup and static ELF output; arbitrary foreign SDK adapters remain unsupported there. See [external targets](EXTERNAL_TARGETS.md).
+
+## Native ownership method bindings
+
+A selected provider may directly bind an existing explicit trusted C
+declaration. The binding is a provider member, not a scoped import or a
+new native symbol. Abstract ownership effects name a Release method of
+the same provider; the compiler compares the selected concrete function
+identities and typed frames before verification.
+
+```hue
+provider Disk {
+    @fn open(path: &CStr, status: &mut i32) -> ^mut ()
+        effects: [Read(path), Write(status), Acquire(Disk::close)];
+    @fn read(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+        ens: [result <= out.len()]
+        effects: [BorrowHandle(file, Disk::close), Write(out), Write(status)];
+    fn close(file: ^mut ()) effects: [Release(file)];
+}
+
+#[target(Windows)]
+impl Disk {
+    use native::open as open;
+    use native::read as read;
+    use native::close as close;
+}
+```
+
+The `native` module must already declare each named function with
+`trusted ffi`, valid C ABI, matching typed parameters/return, identical
+allocation marker, req/ens and native effects. Parameter bindings can
+differ in name; contract and effect comparison uses their positions.
+There is exactly one selected native function per method and no second
+declaration, adapter wrapper or vtable. Existing foreign conditional
+trust and all handle lifetime checks apply to the actual native
+function. Ordinary Hue functions cannot acquire or release native
+ownership by declaring a provider effect. An absent target slot carries
+no native frame, proof or linkage.
+
+This first slice supports only Read, Write, Acquire, BorrowHandle and
+Release. No callbacks, loans, heap exceptions, library-symbol
+bindings, associated native types or custom runtime resource ownership
+are added. It does not yet migrate standard filesystem handle methods.
+Bound native methods cannot be reached on APE or external pure
+freestanding targets; existing whole-file APE support and the
+reviewed freestanding caller-buffer leaf boundary are unchanged.
+Registered target adapters retain existing reachability-based native
+source selection; ordinary package C imports retain existing behavior.
+Future filesystem close error reporting must consume the native stream
+even on a failure and preserve the current finish-then-release
+ownership pattern for late buffered write failures.
 
 ## Clock capability
 

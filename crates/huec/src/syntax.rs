@@ -1027,6 +1027,16 @@ pub struct InherentImplDecl {
     pub capacity: Option<String>,
     pub target: Type,
     pub methods: Vec<Method>,
+    #[serde(default)]
+    pub native_bindings: Vec<ProviderMethodBinding>,
+}
+
+/// A provider-only direct binding to an existing function, not a scoped import.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderMethodBinding {
+    pub path: Vec<String>,
+    pub name: String,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1894,6 +1904,7 @@ enum FunctionContext {
     Free,
     Ffi { abi: FfiAbi, trusted: bool },
     Trait,
+    Provider,
     Impl,
 }
 
@@ -3113,7 +3124,7 @@ impl<'a> Parser<'a> {
                 self.bump_as(HighlightKind::Keyword);
                 let name = self.name_as(HighlightKind::Type)?;
                 self.expect(LBrace, "`{` before provider signatures")?;
-                ItemKind::Provider(ProviderDecl { name, methods: self.methods(FunctionContext::Trait)? })
+                ItemKind::Provider(ProviderDecl { name, methods: self.methods(FunctionContext::Provider)? })
             }
             Trait => ItemKind::Trait(self.trait_decl()?),
             Impl => self.impl_decl()?,
@@ -3792,7 +3803,7 @@ impl<'a> Parser<'a> {
             }));
         }
         self.expect(LBrace, "`{` before implementation methods")?;
-        let methods = self.methods(FunctionContext::Impl)?;
+        let (methods, native_bindings) = self.inherent_members()?;
         Ok(ItemKind::InherentImpl(InherentImplDecl {
             target_selected: self.target_gate_depth != 0,
             generics,
@@ -3800,6 +3811,7 @@ impl<'a> Parser<'a> {
             capacity,
             target: leading_type,
             methods,
+            native_bindings,
         }))
     }
 
@@ -3818,24 +3830,56 @@ impl<'a> Parser<'a> {
         use TokenKind::*;
         let mut methods = Vec::new();
         while !(self.at(RBrace) || self.at(Eof)) {
-            self.targeted(&mut methods, |p| {
-                let start = p.peek().span;
-                let contracts = if p.directive_start() {
-                    let first = p.directive()?;
-                    p.contracts(first)?
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-                let modifier = p.next_name_is(0, Word::Pkg) || p.next_name_is(0, Word::Pub);
-                let visibility = p.visibility();
-                let mut method = p.function(contracts, kind)?;
-                method.visibility = modifier.then_some(visibility);
-                method.span = start.join(method.span);
-                Ok(method)
-            })?;
+            self.targeted(&mut methods, |p| p.method(kind))?;
         }
         self.expect(RBrace, "`}` after methods")?;
         Ok(methods)
+    }
+
+    fn method(&mut self, kind: FunctionContext) -> Parse<Method> {
+        let start = self.peek().span;
+        let contracts = if self.directive_start() {
+            let first = self.directive()?;
+            self.contracts(first)?
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let modifier = self.next_name_is(0, Word::Pkg) || self.next_name_is(0, Word::Pub);
+        let visibility = self.visibility();
+        let mut method = self.function(contracts, kind)?;
+        method.visibility = modifier.then_some(visibility);
+        method.span = start.join(method.span);
+        Ok(method)
+    }
+
+    fn inherent_members(&mut self) -> Parse<(Vec<Method>, Vec<ProviderMethodBinding>)> {
+        use TokenKind::*;
+        enum Member { Method(Method), Binding(ProviderMethodBinding) }
+        let mut members = Vec::new();
+        while !(self.at(RBrace) || self.at(Eof)) {
+            self.targeted(&mut members, |p| {
+                if !p.at(Use) { return p.method(FunctionContext::Impl).map(Member::Method); }
+                let start=p.bump().span;
+                let path=p.path()?;
+                if !p.eat(As) {
+                    p.error(start, "A provider method binding needs an explicit alias: use native::open as open;");
+                    return Err(());
+                }
+                let name=p.name()?;
+                p.expect(Semi, "`;` after provider method binding")?;
+                Ok(Member::Binding(ProviderMethodBinding{path,name,span:p.finish(start)}))
+            })?;
+        }
+        self.expect(RBrace, "`}` after methods")?;
+        let mut methods=Vec::new();
+        let mut native_bindings=Vec::new();
+        for member in members {
+            match member {
+                Member::Method(method)=>methods.push(method),
+                Member::Binding(binding)=>native_bindings.push(binding),
+            }
+        }
+        Ok((methods,native_bindings))
     }
 
     fn generic_names(&mut self) -> Parse<Vec<String>> {
@@ -4243,7 +4287,7 @@ impl<'a> Parser<'a> {
             self.expect(Fn, "`fn` to declare a function")?;
         }
         let name = self.name_as(
-            if matches!(kind, FunctionContext::Trait | FunctionContext::Impl) {
+            if matches!(kind, FunctionContext::Trait | FunctionContext::Provider | FunctionContext::Impl) {
                 HighlightKind::Method
             } else {
                 HighlightKind::Function
@@ -4284,7 +4328,7 @@ impl<'a> Parser<'a> {
             self.error(parameter.span, "Proof parameter bindings cannot be mutable");
             return Err(());
         }
-        if matches!(kind, FunctionContext::Trait | FunctionContext::Impl)
+        if matches!(kind, FunctionContext::Trait | FunctionContext::Provider | FunctionContext::Impl)
             && let Some(receiver) = params.iter().skip(1).find(|param| param.name == "self")
         {
             self.error(receiver.span, "A receiver must be the first parameter");
@@ -4405,7 +4449,7 @@ impl<'a> Parser<'a> {
                 cost = Some(Box::new(CostClause { condition, span }));
             } else if self.clause_start(Word::Effects) {
                 let start = self.peek().span;
-                if proof || (!trusted && (!matches!(kind, FunctionContext::Free | FunctionContext::Impl | FunctionContext::Trait)
+                if proof || (!trusted && (!matches!(kind, FunctionContext::Free | FunctionContext::Impl | FunctionContext::Trait | FunctionContext::Provider)
                     || async_contract.is_some()
                     || !value_params.is_empty() || trait_bound.is_some())) {
                     self.error(
@@ -4416,7 +4460,7 @@ impl<'a> Parser<'a> {
                 }
                 let entries = self.effect_entries()?;
                 let span = self.finish(start);
-                if !trusted && !entries.iter().any(|entry| {
+                if !trusted && kind!=FunctionContext::Provider && !entries.iter().any(|entry| {
                     matches!(&entry.kind, ExprKind::Call(callee, _, _)
                         if matches!(&callee.kind, ExprKind::Path(path) if path.len()==1 && path[0]=="BorrowHandle"))
                 }) {
@@ -4443,7 +4487,7 @@ impl<'a> Parser<'a> {
             }
         }
         let declaration_only =
-            !is_contract && (kind == FunctionContext::Trait || kind.is_ffi()) && self.eat(Semi);
+            !is_contract && (matches!(kind, FunctionContext::Trait | FunctionContext::Provider) || kind.is_ffi()) && self.eat(Semi);
         let foreign = if kind.is_ffi() && declaration_only {
             if cost.is_some() {
                 self.error(header, "Cost bounds require a checked Hue body");
@@ -4580,7 +4624,7 @@ impl<'a> Parser<'a> {
     fn param(&mut self, kind: FunctionContext) -> Parse<Param> {
         use TokenKind::*;
         let start = self.peek().span;
-        let method = matches!(kind, FunctionContext::Trait | FunctionContext::Impl);
+        let method = matches!(kind, FunctionContext::Trait | FunctionContext::Provider | FunctionContext::Impl);
         let pointer = method && self.eat(Amp);
         let mutable = self.eat(Mut);
         let name = self.name_as(HighlightKind::Parameter)?;

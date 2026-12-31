@@ -694,6 +694,7 @@ impl Generated {
                         span: self.0,
                     })
                     .collect(),
+                native_bindings: Vec::new(),
             }),
             Visibility::Private,
         )

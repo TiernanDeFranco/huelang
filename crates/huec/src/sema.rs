@@ -21,6 +21,7 @@ mod contracts;
 mod data_stack_capacity;
 mod existential;
 mod frames;
+mod provider_effects;
 mod hash_map;
 mod invariants;
 mod numeric_literal;
@@ -650,6 +651,7 @@ pub(crate) fn lower_cached(
         signature.permission_frame = permission_frame;
     }
     validate_c_handles(&signatures, &mut errors);
+    provider_effects::validate(project,&signatures,&mut errors);
     let specializations = RefCell::new(staged_generics::Instances::new(project, &signatures));
     let staged_templates = specializations.borrow().templates.clone();
     let mut hits = 0;

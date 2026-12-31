@@ -1,7 +1,7 @@
 //! Target-independent provider capabilities. No nominal record, receiver,
 //! trait object or dynamic lookup survives native lowering.
 use super::{FunctionEntry, Loader, Symbol, Target};
-use crate::{diag::{Diagnostic,Related,Span}, syntax::{AllocationEffect,FunctionKind,Method,ProviderDecl,TypeKind,Visibility}};
+use crate::{diag::{Diagnostic,Related,Span}, syntax::{AllocationEffect,ExprKind,FfiAbi,FunctionKind,FunctionOrigin,Method,ProviderDecl,TypeKind,Visibility}};
 use std::collections::{BTreeMap,BTreeSet};
 
 #[derive(Debug)]
@@ -12,6 +12,8 @@ pub(crate) struct ProviderEntry {
     pub(crate) implementation: Option<Span>,
     pub(crate) implementations: BTreeMap<usize,usize>,
     pub(crate) unavailable: BTreeMap<usize,usize>,
+    /// Explicit direct bindings, never generated or trusted wrappers.
+    pub(crate) native_bindings: BTreeMap<usize,Span>,
 }
 
 fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
@@ -22,8 +24,8 @@ fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
         || method.visibility.is_some() {
         return Some("provider functions are synchronous concrete functions with no receiver or individual visibility modifier");
     }
-    if f.permissions.is_some() || f.cost.is_some() || f.runtime_requirement.is_some() {
-        return Some("provider permission, cost and runtime requirements need verified interface effects; only req/ens are currently supported");
+    if (!declaration && f.permissions.is_some()) || f.cost.is_some() || f.runtime_requirement.is_some() {
+        return Some("provider Hue bodies cannot declare ownership effects; use an explicit native method binding for declared effects");
     }
     if method.has_body == declaration {
         return Some(if declaration { "provider declarations contain signatures ending in semicolons, not bodies" } else { "provider implementations require function bodies" });
@@ -31,11 +33,45 @@ fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
     None
 }
 
+/// Ownership effects are abstract provider slots, never arbitrary native
+/// symbols or another capability's closer. The concrete type/frame check
+/// follows resolution; this structural gate also runs without an impl.
+fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
+    for method in &declaration.methods {
+        let Some(clause)=&method.function.permissions else{continue};
+        for entry in &clause.entries {
+            let fail=|message|Diagnostic::error("HUE-R017",message,entry.span);
+            let ExprKind::Call(callee,args,AllocationEffect::Free)=&entry.kind else {
+                return Err(fail("provider effects currently support Read, Write, Acquire, BorrowHandle and Release only"));
+            };
+            let ExprKind::Path(name)=&callee.kind else{return Err(fail("name a built-in provider effect"))};
+            let closer=match (name.as_slice(),args.as_slice()) {
+                ([name],[_]) if matches!(name.as_str(),"Read"|"Write"|"Release")=>None,
+                ([name],[value]) if name=="Acquire"=>Some(value),
+                ([name],[_,value]) if name=="BorrowHandle"=>Some(value),
+                _=>return Err(fail("provider effects currently support Read, Write, Acquire, BorrowHandle and Release only")),
+            };
+            if let Some(closer)=closer {
+                let ExprKind::Path(path)=&closer.kind else{return Err(fail("name the provider's declared closing method"))};
+                let [owner,member]=path.as_slice() else{return Err(fail("use Provider::close as the abstract closing slot"))};
+                if owner!=&declaration.name || !declaration.methods.iter().any(|m|
+                    m.function.name==*member && m.function.permissions.as_ref().is_some_and(|f|f.entries.iter().any(|e|
+                        matches!(&e.kind,ExprKind::Call(c,_,AllocationEffect::Free) if matches!(&c.kind,ExprKind::Path(n) if n.as_slice()==["Release"])))))
+                {
+                    return Err(fail("ownership effects must name a Release slot declared by the same provider"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Loader<'_> {
     pub(super) fn register_provider(&mut self,module:usize,visibility:Visibility,declaration:ProviderDecl,span:Span) {
         if declaration.methods.is_empty() {
             self.diagnostics.push(Diagnostic::error("HUE-R017","provider requires at least one function signature",span));return;
         }
+        if let Err(error)=validate_effect_slots(&declaration) {self.diagnostics.push(error);return;}
         let mut names=BTreeSet::new();
         for method in &declaration.methods {
             if let Some(message)=unsupported(method,true) {
@@ -50,7 +86,7 @@ impl Loader<'_> {
         }
         let id=self.project.providers.len();
         if self.insert_name(module,&declaration.name,span,Symbol::Definition(Target::Provider(id)),visibility) {
-            self.project.providers.push(ProviderEntry{module,declaration,span,implementation:None,implementations:BTreeMap::new(),unavailable:BTreeMap::new()});
+            self.project.providers.push(ProviderEntry{module,declaration,span,implementation:None,implementations:BTreeMap::new(),unavailable:BTreeMap::new(),native_bindings:BTreeMap::new()});
         }
     }
 
@@ -58,6 +94,7 @@ impl Loader<'_> {
     /// Collect only actual provider handles, leaving genuine inherent impls
     /// untouched. Registration precedes staged/function lowering.
     pub(super) fn resolve_providers(&mut self) {
+        let mut selected_native=BTreeSet::new();
         for (module,visibility,implementation) in std::mem::take(&mut self.inherent_impls) {
             let TypeKind::Named(path)=&implementation.target.kind else {
                 self.inherent_impls.push((module,visibility,implementation));continue;
@@ -86,6 +123,8 @@ impl Loader<'_> {
                 self.diagnostics.push(Diagnostic::error("HUE-R017","provider implementations have no generic parameters or visibility modifier",span));continue;
             }
             let mut methods=BTreeMap::new();
+            let mut bindings=BTreeMap::new();
+            let mut binding_ids=BTreeSet::new();
             let mut valid=true;
             for mut method in implementation.methods {
                 if let Some(message)=unsupported(&method,false) {
@@ -94,6 +133,9 @@ impl Loader<'_> {
                 let Some(index)=provider.declaration.methods.iter().position(|decl| decl.function.name==method.function.name) else {
                     self.diagnostics.push(Diagnostic::error("HUE-R017",format!("'{}' is not declared by provider '{}'",method.function.name,provider.declaration.name),method.span));valid=false;continue;
                 };
+                if provider.declaration.methods[index].function.permissions.is_some() {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017","provider ownership effects require an explicit native method binding, not a Hue wrapper",method.span));valid=false;continue;
+                }
                 if provider.declaration.methods[index].function.allocation==AllocationEffect::Free
                     && method.function.allocation==AllocationEffect::MayAllocate {
                     self.diagnostics.push(Diagnostic::error("HUE-R017",
@@ -107,13 +149,47 @@ impl Loader<'_> {
                     self.diagnostics.push(Diagnostic::error("HUE-R017","duplicate provider function implementation",span));valid=false;
                 }
             }
-            if methods.len()!=provider.declaration.methods.len() {
-                let missing=provider.declaration.methods.iter().enumerate().filter(|(index,_)|!methods.contains_key(index)).map(|(_,m)|m.function.name.as_str()).collect::<Vec<_>>().join(", ");
+            for binding in implementation.native_bindings {
+                let Some(index)=provider.declaration.methods.iter().position(|decl|decl.function.name==binding.name) else {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017",format!("'{}' is not declared by provider '{}'",binding.name,provider.declaration.name),binding.span));valid=false;continue;
+                };
+                let declaration=&provider.declaration.methods[index].function;
+                if declaration.permissions.is_none() || methods.contains_key(&index) || bindings.contains_key(&index) {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017","native provider binding requires one declared effects contract and no duplicate implementation",binding.span));valid=false;continue;
+                }
+                let Ok((Target::Function(function_id),_))=self.project.lookup(module,&binding.path) else {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017","provider native binding must name an existing trusted C function declaration, not a provider or function value",binding.span));valid=false;continue;
+                };
+                let entry=&self.project.functions[function_id];
+                let f=&entry.function;
+                if self.project.modules[entry.module].root!=root
+                    || f.kind!=FunctionKind::Runtime || f.origin!=FunctionOrigin::Authored
+                    || !f.generics.is_empty() || !f.value_params.is_empty() || f.trait_bound.is_some()
+                    || f.cost.is_some() || f.async_contract.is_some() || f.runtime_requirement.is_some()
+                    || !f.foreign.as_ref().is_some_and(|foreign|foreign.contract)
+                    || !f.ffi.as_ref().is_some_and(|ffi|ffi.abi==FfiAbi::C && !ffi.export && !ffi.trusted_caller && ffi.library.is_none())
+                    || f.permissions.is_none() || f.allocation!=declaration.allocation
+                    || selected_native.contains(&function_id) || !binding_ids.insert(function_id)
+                {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017","provider binding requires one distinct explicitly trusted C import in its own adapter package, with matching allocation marker and effects",binding.span));valid=false;continue;
+                }
+                if let Err(error)=crate::traits::match_provider_native_contract(declaration,f,binding.span) {
+                    self.diagnostics.push(error);valid=false;continue;
+                }
+                bindings.insert(index,(function_id,binding.span));
+            }
+            if methods.len()+bindings.len()!=provider.declaration.methods.len() {
+                let missing=provider.declaration.methods.iter().enumerate().filter(|(index,_)|!methods.contains_key(index)&&!bindings.contains_key(index)).map(|(_,m)|m.function.name.as_str()).collect::<Vec<_>>().join(", ");
                 self.diagnostics.push(Diagnostic::error("HUE-R017",format!("provider '{}' implementation is missing: {missing}",provider.declaration.name),span));valid=false;
             }
             if !valid {continue;}
             let provider=&mut self.project.providers[id];
             provider.implementation=Some(span);
+            selected_native.extend(binding_ids);
+            for (index,(id,span)) in bindings {
+                provider.implementations.insert(index,id);
+                provider.native_bindings.insert(index,span);
+            }
             for (index,method) in methods {
                 let mut function=method.function;
                 // Unique code symbol even with equal method names on different providers.
@@ -134,6 +210,9 @@ impl Loader<'_> {
             if provider.implementation.is_some() { continue; }
             for (index, method) in provider.declaration.methods.iter().enumerate() {
                 let mut function=method.function.clone();
+                // Abstract ownership effects must never confer foreign authority
+                // on a missing target slot. Validate the declaration separately.
+                function.permissions=None;
                 function.name=format!("unavailable provider({})::{}",id,function.name);
                 let function_id=self.project.functions.len();
                 self.project.functions.push(FunctionEntry {module:provider.module,function,span:method.span,visibility:Visibility::Private,trait_contract:None,trait_allocation:None,trait_ensures:Some(method.function.ensures.len()),bound_instance:None});
@@ -152,6 +231,10 @@ impl super::Project {
         let &(provider,method)=self.unavailable_provider_slots.get(&id)?;
         let capability=&self.providers[provider];
         Some(format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.provider_target_label(), capability.declaration.methods[method].function.name))
+    }
+
+    pub(crate) fn is_bound_native_provider_method(&self,id:usize)->bool {
+        self.providers.iter().any(|provider|provider.native_bindings.keys().any(|index|provider.implementations.get(index)==Some(&id)))
     }
 
     pub(crate) fn lazy_provider_native_module(&self,module:usize)->bool {

@@ -301,6 +301,13 @@ impl Loader<'_> {
         loop {
             let previous=self.project.capacity_records.len();
             for (module, block_visibility, implementation) in std::mem::take(&mut self.inherent_impls) {
+                // Provider resolution already consumed every selected
+                // provider impl. Reject this member before capacity
+                // specialization can silently skip an uninstantiated impl.
+                if let Some(binding)=implementation.native_bindings.first() {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017","use ... as ... inside an implementation binds a native method only for a target provider",binding.span));
+                    continue;
+                }
                 if implementation.capacity.is_some() {
                     self.resolve_capacity_impl(module,block_visibility,&implementation,requests);
                     self.inherent_impls.push((module,block_visibility,implementation));
@@ -426,7 +433,12 @@ impl Loader<'_> {
             capacity: _,
             target,
             methods,
+            native_bindings,
         } = implementation;
+        if let Some(binding)=native_bindings.first() {
+            self.diagnostics.push(Diagnostic::error("HUE-R017","use ... as ... inside an implementation binds a native method only for a target provider",binding.span));
+            return;
+        }
         let head = match resolve_head(&self.project, module, &target, &generics) {
             Ok(head) => head,
             Err(error) => {
