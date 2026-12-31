@@ -240,10 +240,14 @@ each of native argument-table and forced-direct modes, including a zero-alpha
 nonzero-color layer, successive fractional-alpha layers, normalized saturation,
 and linear HDR RGB above 1.0. The ordinary Hue API fixture also passes fresh,
 warm and source-free native execution. Vulkan already implements that
-contract. D3D12's current additive source RGB factor is ONE rather than
-SRC_ALPHA (see `rhi_d3d12.cpp` pipeline creation); correction and matched
-native zero/partial-alpha tests are still needed before cross-backend parity
-can be claimed.
+contract. D3D12 now uses SRC_ALPHA for additive source RGB (the same
+straight-source contract), with destination RGB and both alpha channels
+additive. The Windows headless native oracle uses the same HueSL source
+compiled to HDX1 by installed DXC; 4,096 exact RGBA8 and 3,072 exact linear
+RGBA16_FLOAT pixels match the expected results for zero and partial alpha,
+accumulation and saturation. Three existing blend modes retain 3,072 exact
+control pixels. This establishes the D3D12 additive contract, not complete
+renderer parity across every backend or an actual Perro scene.
 
 Metal implements the existing `std::render::create_texture_chain` contract.
 RGBA8_UNORM retains numeric channels (e.g. ambient occlusion and normal maps),

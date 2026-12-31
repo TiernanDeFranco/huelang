@@ -62,8 +62,25 @@ raster enum remain rejected without losing valid draw state. The ordinary
 Hue fixture also uses `render::blend_additive()` and precompiled artifacts;
 it runs after private project sources and build cache are removed.
 
-The D3D12 raster pipeline currently chooses ONE rather than SRC_ALPHA for
-additive source RGB. Its independent Windows correction should repeat the
-zero-alpha, single partial-alpha and accumulated RGBA8/HDR oracle, not
-merely test two layers that saturate to the same result. No D3D12
-additive parity is claimed here.
+## Windows D3D12 additive verification
+
+Corrected the D3D12 raster pipeline to use SRC_ALPHA for additive source
+RGB. With a nonzero white layer at zero alpha, the original provider
+incorrectly produced RGBA (255,255,255,16) over the clear value
+(32,64,96,16). The corrected provider preserves the clear value and
+matches 4,096 exact RGBA8 plus 3,072 exact RGBA16_FLOAT pixels using the
+same HueSL source as the Metal oracle, compiled offline with DXC. The
+fixture checks each intermediate layer, linear HDR above one, UNORM
+saturation, and 3,072 existing opaque, straight and premultiplied blend
+control pixels. It also checks incompatible target formats, invalid
+enums, explicitly unsupported forced bindful mode, accepted exact-size
+synthetic dispatcher ABI 1–8 tables and rejected unknown ABI. The real
+D3D12 backend remains ABI 7. The native debug layer reported no errors.
+
+The installed Windows SDK and x64 Visual Studio developer environment can
+run the opt-in `cargo test --locked --test d3d12_artifacts -- --ignored`
+fixture with `HUE_TEST_DXC` set to the installed DXC path. This headless
+native RHI oracle uses an actual HDX1 artifact rather than a separately
+authored shader. D3D12's ordinary Hue factory remains window-based; this
+test does not add a new windowless application factory, a bindful D3D12
+backend, or imply complete cross-backend engine parity.
