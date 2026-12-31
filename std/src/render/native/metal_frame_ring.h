@@ -19,6 +19,11 @@ void hue_metal_frame_ring_destroy(HueMetalFrameRing *);
 /* RHI_SKIP means all slots still occupied by GPU work; never overwrites one. */
 rhi_result_t hue_metal_frame_begin(HueMetalFrameRing *, id<MTLCommandBuffer> *);
 rhi_result_t hue_metal_frame_alloc(HueMetalFrameRing *, size_t size, size_t alignment, HueMetalFrameSpan *);
+/* Optional retained spill pages, in this same GPU-retired slot. total_capacity
+ * includes the primary allocation and all retained pages. Fixed allocation
+ * above remains strict. No page referenced in this recording can be replaced. */
+rhi_result_t hue_metal_frame_alloc_growing(HueMetalFrameRing *, size_t size, size_t alignment,
+    size_t total_capacity, HueMetalFrameSpan *);
 /* Caller must finish encoding and end all encoders before submitting. */
 rhi_result_t hue_metal_frame_submit(HueMetalFrameRing *);
 rhi_result_t hue_metal_frame_cancel(HueMetalFrameRing *);

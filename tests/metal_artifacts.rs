@@ -41,6 +41,8 @@ fn metal_artifact_runs_on_native_gpu() {
     let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("16384 pixels, 3 in-flight slots protected"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("16384 spill pixels, 3 gated slots, retained page reuse, OOM rollback"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("16 spill-page bound with remaining byte budget, overflow refused"));
     // Do not replace a valid artifact when an unsupported shader fails.
     let before=fs::read(&lib).unwrap();
     let unsupported=scratch.join("unsupported.huesl");
@@ -195,6 +197,18 @@ fn metal_rhi_tier2_artifacts_and_direct_fallback() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("PASS ordered updates 20480 exact RGBA pixels"));
         assert!(String::from_utf8_lossy(&output.stdout).contains(if force{"mode=direct"}else{"mode=native argument tables"}));
         println!("compiler storage: {}",String::from_utf8_lossy(&output.stdout));
+    }
+    let spill=scratch.join("spill-upload-rhi");
+    build("spill-upload-rhi.m",&spill);
+    for force in [false,true]{
+        let mut cmd=Command::new(&spill);
+        cmd.arg(&full_direct).args(&fe).arg(&generated).args(&ne);
+        if force{cmd.arg("force");}
+        let output=cmd.output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        let log=String::from_utf8_lossy(&output.stdout);
+        assert!(log.contains("24576 exact RGBA pixels"));
+        println!("{log}");
     }
     fs::remove_dir_all(scratch).unwrap();
 }

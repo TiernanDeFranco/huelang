@@ -218,6 +218,24 @@ code also creates and samples a linear two-level texture in both modes through
 fresh and warm builds. Other Metal devices were not tested; D3D12 currently
 only implements one-level RGBA8_UNORM via the chain API.
 
+Metal transient frame uploads retain the existing 1 MiB shared primary
+allocation. When that page is full, a larger transient upload or the native
+argument-table packet may use shared spill pages owned by the same GPU-retired
+slot. The provider keeps at most 16 MiB total retained upload storage and
+16 spill pages per frame slot (up to three in flight). A changed workload may
+reclaim only unused pages in the retired slot, after the replacement allocation
+succeeds; during replacement one extra candidate page temporarily exists.
+The exposed upload capacity remains the primary page size; no new public API or
+unbounded memory growth is introduced. The fixed ring allocation and existing
+persistent buffer-update path retain their contracts. A GPU-gated fixture
+validates 16,384 new spill-backed pixels, reuse after completion, distinct
+in-flight addresses, injected allocation failure without losing old pages,
+and exact budget/alignment refusal. A separate general RHI fixture renders
+24,576 exact pixels in native argument-table and forced-direct modes: uploads
+saturate the primary page, reference the final element of a >1 MiB storage
+buffer, and add a fresh transient after the heap's first use. Stale/oversized
+handles remain refused. This proves capacity and lifetime, not a speedup.
+
 Persistent buffer writes use the existing ordered `render::update_buffer`
 contract. On the unified-memory provider, a shared MTLBuffer whose last
 encoded use is absent or complete is written directly by one memcpy, without

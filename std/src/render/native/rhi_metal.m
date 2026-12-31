@@ -12,6 +12,7 @@
 
 #define METAL_SLOTS 256u
 #define METAL_UPLOAD_CAPACITY (1024u*1024u)
+#define METAL_UPLOAD_MAX_BYTES (16u*1024u*1024u)
 #define METAL_BUFFER_HEAP 512u
 #define METAL_TEXTURE_HEAP 256u
 #define METAL_SAMPLER_HEAP 128u
@@ -336,7 +337,7 @@ static void heap_store(MetalState*s,const MetalResource*r) {
 }
 static rhi_result_t ensure_heap(MetalState*s){
     if(!s->heap.cpu){
-        rhi_result_t result=hue_metal_frame_alloc(s->ring,METAL_HEAP_BYTES,256,&s->heap);
+        rhi_result_t result=hue_metal_frame_alloc_growing(s->ring,METAL_HEAP_BYTES,256,METAL_UPLOAD_MAX_BYTES,&s->heap);
         if(result)return result;
         memset(s->heap.cpu,0,METAL_HEAP_BYTES);
         for(uint32_t i=0;i<METAL_SLOTS;++i)if(s->rows[i].handle)heap_store(s,&s->rows[i]);
@@ -390,7 +391,7 @@ static rhi_result_t upload(void *state,const void *data,size_t size,rhi_buffer_t
     /* Capacity check before consuming ring bytes. */
     uint32_t free_slot=0;for(uint32_t i=0;i<METAL_SLOTS;++i)if(!s->rows[i].handle){free_slot=1;break;}
     if(!free_slot)return RHI_ERROR_LIMIT;
-    rhi_result_t res=hue_metal_frame_alloc(s->ring,size,256,&span);if(res)return res;
+    rhi_result_t res=hue_metal_frame_alloc_growing(s->ring,size,256,METAL_UPLOAD_MAX_BYTES,&span);if(res)return res;
     MetalResource *r=reserve(s,METAL_BUFFER,span.buffer,out);if(!r)return RHI_ERROR_LIMIT;
     memcpy(span.cpu,data,size);r->transient=1;r->offset=span.offset;r->bytes=size;heap_store(s,r);return RHI_OK;
 }
