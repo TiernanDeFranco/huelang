@@ -25,6 +25,12 @@ int32_t hue_render_begin_target(void *device, uint32_t target,
     return rhi_begin_target(device, target, clear);
 }
 
+int32_t hue_render_begin_target_pass(void *device, uint32_t target,
+                                     const rhi_target_pass_desc_t *desc)
+{
+    return rhi_begin_target_pass(device, target, desc);
+}
+
 int32_t hue_render_end_target(void *device)
 {
     return rhi_end_target(device);

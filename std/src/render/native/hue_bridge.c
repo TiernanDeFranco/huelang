@@ -257,7 +257,7 @@ int32_t hue_render_create_target_raster_pipeline(
     const struct AutoBind *bindings, uint64_t binding_count, uint32_t push_size,
     const rhi_raster_state_t *state, uint32_t format, uint32_t *out)
 {
-    if(format>RHI_TARGET_FORMAT_R8_UNORM){if(out)*out=0;return RHI_ERROR_INVALID_ARGUMENT;}
+    if(format>RHI_TARGET_FORMAT_DEPTH_ONLY_D32){if(out)*out=0;return RHI_ERROR_INVALID_ARGUMENT;}
     return hue_render_raster_pipeline_common(device,vertex,vertex_count,fragment,fragment_count,
         fallback_vertex,fallback_vertex_count,fallback_fragment,fallback_fragment_count,
         bindings,binding_count,push_size,state,format,out);

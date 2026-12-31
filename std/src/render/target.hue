@@ -15,6 +15,24 @@ pub fn format_rgba8_srgb() -> u32 { 1 }
 pub fn format_rgba16_float() -> u32 { 2 }
 pub fn format_r8_unorm() -> u32 { 3 }
 pub fn capability_r8_color_only() -> u32 { 1 }
+pub fn capability_depth_only_d32() -> u32 { 2 }
+pub fn capability_load_preserve() -> u32 { 4 }
+/// Pipeline-only format; never pass this to target::create.
+pub fn format_depth_only_d32() -> u32 { 4 }
+
+pub fn attachment_omit() -> u32 { 0 }
+pub fn attachment_clear() -> u32 { 1 }
+pub fn attachment_load() -> u32 { 2 }
+
+/// Explicit attachment operations. Clear values are read only for CLEAR.
+/// LOAD requires a previously stored compatible attachment.
+#[abi(C)]
+pub struct AttachmentPass {
+    pub color_op: u32,
+    pub depth_op: u32,
+    pub color_clear: [f32;4],
+    pub depth_clear: f32,
+}
 
 /// Optional target features. Older providers return zero. R8 is one native
 /// normalized red channel with no depth attachment; use a depth-disabled pipeline.
@@ -48,6 +66,12 @@ pub trusted ffi fn begin(
 ) -> i32
     symbol: "hue_render_begin_target"
     effects: [BorrowHandle(device, shutdown)];
+
+/// Begin an optional explicit-attachment pass. A backend validates actual
+/// sampled D32 identity and stored contents; unsupported never clears instead.
+pub trusted ffi fn begin_pass(device: Device, target: Target, pass: &AttachmentPass) -> i32
+    symbol: "hue_render_begin_target_pass"
+    effects: [BorrowHandle(device, shutdown), Read(pass)];
 
 /// End the current target pass.
 pub trusted ffi fn end(device: Device) -> i32

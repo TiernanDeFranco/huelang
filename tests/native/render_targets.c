@@ -124,7 +124,7 @@ static const rhi_backend_ext_t backend = {
     },
     .targets = &(const rhi_target_backend_t){
         RHI_TARGET_BACKEND_LEGACY_ABI_VERSION, target_create, target_destroy,
-        target_begin, target_end, target_readback, target_texture, NULL, NULL, NULL
+        target_begin, target_end, target_readback, target_texture, NULL, NULL, NULL, NULL
     }
 };
 
@@ -186,9 +186,9 @@ static void advanced_abi(void)
     ext.create_target_raster_pipeline=advanced_raster;
     rhi_target_backend_t table={RHI_TARGET_BACKEND_COLOR_ONLY_ABI_VERSION,
         advanced_create,target_destroy,target_begin,target_end,advanced_readback,target_texture,
-        advanced_depth,advanced_caps,advanced_format};
+        advanced_depth,advanced_caps,advanced_format,NULL};
     const size_t sizes[]={0,offsetof(rhi_target_backend_t,create_with_depth),
-                            offsetof(rhi_target_backend_t,capabilities),sizeof table};
+                            offsetof(rhi_target_backend_t,capabilities),offsetof(rhi_target_backend_t,begin_pass)};
     const rhi_target_desc_t r8={5,3,1,RHI_TARGET_FORMAT_R8_UNORM};
     const rhi_target_desc_t rgba={32,16,1,RHI_TARGET_FORMAT_RGBA8_SRGB};
     rhi_raster_state_t raster={RHI_DEPTH_OFF,0,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};
@@ -213,12 +213,16 @@ static void advanced_abi(void)
         assert(rhi_create_target(r,&rgba,&target,&image)==RHI_OK&&target==11&&image==27);
         assert(rhi_create_target_with_depth(r,&rgba,&target,&image,&depth)==
                (v==1?RHI_ERROR_UNSUPPORTED:RHI_OK));
+        const rhi_target_pass_desc_t advanced={RHI_ATTACHMENT_OMIT,RHI_ATTACHMENT_CLEAR,{0},1.0f};
+        assert(rhi_begin_frame(r)==RHI_OK);
+        assert(rhi_begin_target_pass(r,11,&advanced)==RHI_ERROR_UNSUPPORTED);
+        assert(rhi_end_frame(r)==RHI_OK);
         rhi_shutdown(r);
     }
     assert(r8_calls==1&&raster_calls==1&&r8_readbacks==1&&format_calls==3);
     for (uint32_t y=0;y<3;++y) for (uint32_t x=0;x<7;++x)
         assert(pixels[y*7+x]==(x<5?0x80:0xa5));
-    uint32_t *unknown=(uint32_t *)(mem+page-sizeof(uint32_t));*unknown=4;ext.targets=(const void*)unknown;
+    uint32_t *unknown=(uint32_t *)(mem+page-sizeof(uint32_t));*unknown=5;ext.targets=(const void*)unknown;
     rhi_t *r=NULL;assert(rhi_init(&device,&r)==RHI_OK);
     assert(rhi_target_backend(r)==NULL&&rhi_target_capabilities(r)==0);
     rhi_shutdown(r);
@@ -276,6 +280,118 @@ static void advanced_abi(void)
 #endif
 }
 
+/* v4 ABI mock: the actual provider, not the facade, proves whether a selected
+ * target owns a compatible sampled D32 and whether contents were stored. */
+static uint32_t features=7u,stored_color,stored_depth,stored_red,active_color,active_depth,active_red;
+static unsigned attachment_calls,depth_pipeline_calls;
+static uint32_t pass_caps(const void *state){(void)state;return features;}
+static uint32_t pass_format(const void *state,rhi_target_t target){
+    (void)state;
+    if(target==11||target==13)return RHI_TARGET_FORMAT_RGBA8_SRGB;
+    if(target==12)return RHI_TARGET_FORMAT_R8_UNORM;
+    return UINT32_MAX;
+}
+static rhi_result_t pass_begin(void *state,rhi_target_t target,const rhi_target_pass_desc_t*desc){
+    (void)state;++attachment_calls;
+    if(target==13)return RHI_ERROR_UNSUPPORTED; /* no sampled D32 */
+    if((desc->color_op==RHI_ATTACHMENT_LOAD&&!(target==12?stored_red:stored_color))||
+       (desc->depth_op==RHI_ATTACHMENT_LOAD&&!stored_depth))return RHI_ERROR_INVALID_STATE;
+    active_color=target==11&&desc->color_op!=RHI_ATTACHMENT_OMIT;
+    active_red=target==12&&desc->color_op!=RHI_ATTACHMENT_OMIT;
+    active_depth=desc->depth_op!=RHI_ATTACHMENT_OMIT;
+    return RHI_OK;
+}
+static rhi_result_t pass_end(void *state){
+    (void)state;stored_color|=active_color;stored_red|=active_red;stored_depth|=active_depth;
+    active_color=active_red=active_depth=0;return RHI_OK;
+}
+static rhi_result_t pass_raster(void*s,const rhi_pipeline_desc_t*d,const rhi_raster_state_t*r,uint32_t format,rhi_pipeline_t*out){
+    if(format!=RHI_TARGET_FORMAT_DEPTH_ONLY_D32)return advanced_raster(s,d,r,format,out);
+    assert(d->vertex.fallback_spirv&&d->fragment.fallback_spirv&&r->depth_compare!=RHI_DEPTH_OFF&&r->blend_mode==RHI_BLEND_OPAQUE);
+    ++depth_pipeline_calls;*out=31;return RHI_OK;
+}
+static void attachment_abi(void){
+    size_t page;char *mem;
+#if defined(_WIN32)
+    SYSTEM_INFO sys;DWORD protection;GetSystemInfo(&sys);page=sys.dwPageSize;
+    mem=VirtualAlloc(NULL,2*page,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+    assert(mem&&VirtualProtect(mem+page,page,PAGE_NOACCESS,&protection));
+#else
+    long n=sysconf(_SC_PAGESIZE);assert(n>0);page=(size_t)n;
+    mem=mmap(NULL,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+    assert(mem!=MAP_FAILED&&!mprotect(mem+page,page,PROT_NONE));
+#endif
+    rhi_target_backend_t table={RHI_TARGET_BACKEND_ATTACHMENT_PASS_ABI_VERSION,
+        advanced_create,target_destroy,target_begin,pass_end,advanced_readback,target_texture,
+        advanced_depth,pass_caps,pass_format,pass_begin};
+    rhi_backend_ext_t ext=backend;ext.core.abi_version=RHI_BACKEND_TARGET_FORMAT_ABI_VERSION;
+    ext.create_target_raster_pipeline=pass_raster;
+    void *guarded=mem+page-sizeof table;memcpy(guarded,&table,sizeof table);ext.targets=guarded;
+    probe_t probe={0};rhi_device_desc_t device={0};device.backend=&ext.core;device.backend_user=&probe;
+    rhi_t*r=NULL;assert(rhi_init(&device,&r)==RHI_OK);
+    assert(rhi_target_capabilities(r)==7u&&rhi_target_color_format(r,11)==RHI_TARGET_FORMAT_RGBA8_SRGB);
+    const uint32_t stage=0x07230203; /* mock only, never submitted to GPU */
+    rhi_pipeline_desc_t p={0};p.vertex.fallback_spirv=&stage;p.vertex.fallback_size=sizeof stage;
+    p.fragment.fallback_spirv=&stage;p.fragment.fallback_size=sizeof stage;
+    rhi_raster_state_t rs={RHI_DEPTH_LESS,1,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};
+    rhi_pipeline_t out=99;
+    assert(rhi_create_target_raster_pipeline(r,&p,&rs,RHI_TARGET_FORMAT_DEPTH_ONLY_D32,&out)==RHI_OK&&out==31&&depth_pipeline_calls==1);
+    rs.depth_compare=RHI_DEPTH_OFF;rs.depth_write=0;
+    assert(rhi_create_target_raster_pipeline(r,&p,&rs,RHI_TARGET_FORMAT_DEPTH_ONLY_D32,&out)==RHI_ERROR_INVALID_ARGUMENT&&!out);
+    rs.depth_compare=RHI_DEPTH_LESS;rs.depth_write=1;rs.blend_mode=RHI_BLEND_ADDITIVE;
+    assert(rhi_create_target_raster_pipeline(r,&p,&rs,RHI_TARGET_FORMAT_DEPTH_ONLY_D32,&out)==RHI_ERROR_INVALID_ARGUMENT&&!out);
+    rs.blend_mode=RHI_BLEND_OPAQUE;p.fragment.fallback_spirv=NULL;
+    assert(rhi_create_target_raster_pipeline(r,&p,&rs,RHI_TARGET_FORMAT_DEPTH_ONLY_D32,&out)==RHI_ERROR_INVALID_ARGUMENT&&!out);
+    p.fragment.fallback_spirv=&stage;features=RHI_TARGET_CAP_R8_COLOR_ONLY;
+    assert(rhi_create_target_raster_pipeline(r,&p,&rs,RHI_TARGET_FORMAT_DEPTH_ONLY_D32,&out)==RHI_ERROR_UNSUPPORTED&&!out&&depth_pipeline_calls==1);
+    features=7u;rhi_target_t t=99;rhi_texture_t image=99;
+    const rhi_target_desc_t invalid={5,3,1,RHI_TARGET_FORMAT_DEPTH_ONLY_D32};
+    assert(rhi_create_target(r,&invalid,&t,&image)==RHI_ERROR_INVALID_ARGUMENT&&!t&&!image);
+    const rhi_target_pass_desc_t clear_depth={RHI_ATTACHMENT_OMIT,RHI_ATTACHMENT_CLEAR,{0},0.75f};
+    assert(rhi_begin_target_pass(r,11,&clear_depth)==RHI_ERROR_INVALID_STATE&&attachment_calls==0);
+    assert(rhi_begin_frame(r)==RHI_OK);
+    rhi_target_pass_desc_t neg=clear_depth;neg.depth_op=RHI_ATTACHMENT_OMIT;
+    assert(rhi_begin_target_pass(r,11,&neg)==RHI_ERROR_INVALID_ARGUMENT);
+    neg.depth_op=9;assert(rhi_begin_target_pass(r,11,&neg)==RHI_ERROR_INVALID_ARGUMENT);
+    neg=clear_depth;neg.depth_clear=1.1f;assert(rhi_begin_target_pass(r,11,&neg)==RHI_ERROR_INVALID_ARGUMENT);
+    assert(rhi_begin_target_pass(r,12,&clear_depth)==RHI_ERROR_INVALID_ARGUMENT);
+    neg.color_op=RHI_ATTACHMENT_CLEAR;neg.depth_op=RHI_ATTACHMENT_OMIT;
+    assert(rhi_begin_target_pass(r,11,&neg)==RHI_ERROR_INVALID_ARGUMENT);
+    neg.color_clear[2]=-0.1f;assert(rhi_begin_target_pass(r,12,&neg)==RHI_ERROR_INVALID_ARGUMENT);
+    assert(rhi_begin_target_pass(r,99,&clear_depth)==RHI_ERROR_INVALID_HANDLE&&attachment_calls==0);
+    assert(rhi_begin_target_pass(r,13,&clear_depth)==RHI_ERROR_UNSUPPORTED&&attachment_calls==1);
+    const rhi_target_pass_desc_t load_both={RHI_ATTACHMENT_LOAD,RHI_ATTACHMENT_LOAD,{0},0};
+    assert(rhi_begin_target_pass(r,11,&load_both)==RHI_ERROR_INVALID_STATE&&attachment_calls==2);
+    assert(rhi_begin_target_pass(r,11,&clear_depth)==RHI_OK&&attachment_calls==3);
+    assert(rhi_begin_target_pass(r,11,&clear_depth)==RHI_ERROR_INVALID_STATE);
+    assert(rhi_end_pass(r)==RHI_ERROR_INVALID_STATE);
+    assert(rhi_end_target(r)==RHI_OK&&stored_depth&&!stored_color);
+    assert(rhi_begin_target_pass(r,11,&load_both)==RHI_ERROR_INVALID_STATE);
+    const rhi_target_pass_desc_t color_clear={RHI_ATTACHMENT_CLEAR,RHI_ATTACHMENT_OMIT,{0.5f,0,0,1},0};
+    const rhi_target_pass_desc_t color_load={RHI_ATTACHMENT_LOAD,RHI_ATTACHMENT_OMIT,{0},0};
+    assert(rhi_begin_target_pass(r,12,&color_load)==RHI_ERROR_INVALID_STATE);
+    assert(rhi_begin_target_pass(r,12,&color_clear)==RHI_OK&&rhi_end_target(r)==RHI_OK&&stored_red&&!stored_color);
+    const rhi_target_pass_desc_t preserve_depth={RHI_ATTACHMENT_CLEAR,RHI_ATTACHMENT_LOAD,{0,0,0,1},0};
+    assert(rhi_begin_target_pass(r,11,&preserve_depth)==RHI_OK&&rhi_end_target(r)==RHI_OK&&stored_depth&&stored_color);
+    assert(rhi_begin_target_pass(r,11,&load_both)==RHI_OK&&rhi_end_target(r)==RHI_OK);
+    assert(rhi_begin_target_pass(r,12,&color_load)==RHI_OK&&rhi_end_target(r)==RHI_OK);
+    unsigned before=attachment_calls;features=RHI_TARGET_CAP_DEPTH_ONLY_D32;
+    assert(rhi_begin_target_pass(r,11,&preserve_depth)==RHI_ERROR_UNSUPPORTED&&attachment_calls==before);
+    assert(rhi_begin_target_pass(r,11,&clear_depth)==RHI_OK&&rhi_end_target(r)==RHI_OK);
+    assert(rhi_end_frame(r)==RHI_OK);
+    ext.targets=&table;features=7u;table.begin_pass=NULL;
+    assert(rhi_target_capabilities(r)==RHI_TARGET_CAP_R8_COLOR_ONLY);
+    table.begin_pass=pass_begin;table.create_with_depth=NULL;
+    assert(rhi_target_capabilities(r)==(RHI_TARGET_CAP_R8_COLOR_ONLY|RHI_TARGET_CAP_LOAD_PRESERVE));
+    assert(rhi_create_target_raster_pipeline(r,&p,&rs,RHI_TARGET_FORMAT_DEPTH_ONLY_D32,&out)==RHI_ERROR_UNSUPPORTED&&!out&&depth_pipeline_calls==1);
+    rhi_shutdown(r);
+#if defined(_WIN32)
+    assert(VirtualFree(mem,0,MEM_RELEASE));
+#else
+    assert(!munmap(mem,page*2));
+#endif
+}
+
 int main(void)
 {
     probe_t probe = {0};
@@ -311,5 +427,6 @@ int main(void)
     assert(probe.target_destroyed == 1);
     rhi_shutdown(rhi);
     advanced_abi();
+    attachment_abi();
     return 0;
 }

@@ -99,6 +99,35 @@ sampling; readback uses native copyable footprints and copies only the one-byte
 color rows. Metal still returns zero until its native R8 path is implemented
 and tested.
 
+## Explicit attachment operations (optional target ABI 4)
+
+`target::begin_pass(device, target, &AttachmentPass{...})` requests
+`attachment_omit()`, `attachment_clear()` or `attachment_load()` for each
+attachment. Every included attachment must be stored by the provider at pass
+end. Clear values are used only by CLEAR and must be normalized. LOAD requires
+the actual prior stored contents; it must not silently clear or substitute a
+different resource. A rejected begin leaves the frame open for another pass.
+The ordinary `target::begin` retains all legacy clear behavior.
+
+The initial explicit pass contract is intentionally constrained:
+
+- Existing RGBA target created with sampled, exact D32: color OMIT and depth
+  CLEAR requires `capability_depth_only_d32()`; color OMIT and depth LOAD
+  additionally requires `capability_load_preserve()`.
+- Same sampled D32 target: color CLEAR or LOAD with depth CLEAR or LOAD
+  requires both capabilities. Providers verify real D32/sample allocation
+  and prior stored contents, independently of the public color format.
+- R8 color CLEAR or LOAD, depth OMIT requires R8 and load-preserve capabilities.
+- All other pairs are invalid. Omitted attachments are not cleared, stored,
+  transitioned, or marked initialized by the pass.
+
+Depth-only pipeline format `format_depth_only_d32()` is a pipeline-only
+sentinel, not an allocatable color format. A real vertex and fragment stage,
+depth comparison enabled and opaque blend are required. Shader compilation
+and native depth-only implementation are separate milestones: this ABI
+definition alone does **not** advertise support for either advanced capability
+on stock providers. Nested ABI 1–3 tables and old target calls remain valid.
+
 ## Vulkan backend hook
 
 The Vulkan implementation keeps target handles in a fixed 64-slot pool. Its

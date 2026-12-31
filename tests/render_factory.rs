@@ -236,3 +236,37 @@ fn optional_r8_target_capability_and_handle_contract() {
     f.write(&source.replace("let features=target::capabilities(d);","render::shutdown(d); let features=target::capabilities(d);"));
     let checked=f.check(&mut s);assert!(!checked.diagnostics.is_empty());assert!(native::emit(&checked).is_err());
 }
+
+#[test]
+fn explicit_attachment_pass_has_device_and_descriptor_contract() {
+    let tail=r#"
+    let features=target::capabilities(d);
+    if features.bit_and(target::capability_depth_only_d32())==0 {
+        render::shutdown(d);return 0;
+    }
+    let pass=target::AttachmentPass{color_op:target::attachment_omit(),depth_op:target::attachment_clear(),color_clear:[0.0,0.0,0.0,0.0],depth_clear:1.0};
+    let mut hdr:target::Target=0;
+    let mut color:render::Texture=0;
+    let mut depth:render::Texture=0;
+    if target::create_with_depth@(d,9,7,1,target::format_rgba16_float(),&mut hdr,&mut color,&mut depth)==0 {
+        if render::begin_frame@(d)==0 {
+            if target::begin_pass(d,hdr,&pass)==0 {target::end(d);}
+            render::end_frame(d);
+        }
+        target::destroy(d,hdr);
+    }
+"#;
+    let prefix=OFFSCREEN_PREFIX.replace("use std::render;","use std::render; use std::render::target;");
+    let source=format!("{prefix}{tail}{OFFSCREEN_SUFFIX}");
+    let f=Fixture::new(&source);let mut s=Session::default();
+    for (os,backend) in [(SourceOs::Windows,ShaderBackend::Vulkan),
+        (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("unused-dxc")}),
+        (SourceOs::Linux,ShaderBackend::Vulkan),(SourceOs::Macos,ShaderBackend::Metal)]{
+        s.set_source_os(os);s.set_shader_backend(backend);
+        let checked=f.check(&mut s);assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+        let units=native::emit(&checked).unwrap().units.join("\n");
+        assert!(units.contains("hue_render_begin_target_pass"));
+    }
+    f.write(&source.replace("let features=target::capabilities(d);","render::shutdown(d);let features=target::capabilities(d);"));
+    let checked=f.check(&mut s);assert!(!checked.diagnostics.is_empty());assert!(native::emit(&checked).is_err());
+}

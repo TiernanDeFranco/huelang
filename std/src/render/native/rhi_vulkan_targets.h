@@ -656,7 +656,7 @@ static const rhi_target_backend_t rv_targets = {
     rv_target_readback,
     rv_target_texture,
     rv_target_create_with_depth,
-    rv_target_capabilities, rv_target_format_query
+    rv_target_capabilities, rv_target_format_query, NULL
 };
 
 #endif

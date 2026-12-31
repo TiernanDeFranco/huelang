@@ -135,8 +135,11 @@ enum { RHI_FRONT_CCW, RHI_FRONT_CW };
 /* Color attachment formats. The 8-bit variants retain the surface's
  * channel order; RGBA16_FLOAT is a linear offscreen target. */
 enum { RHI_TARGET_FORMAT_RGBA8_UNORM = 0, RHI_TARGET_FORMAT_RGBA8_SRGB = 1,
-       RHI_TARGET_FORMAT_RGBA16_FLOAT = 2, RHI_TARGET_FORMAT_R8_UNORM = 3 };
-enum { RHI_TARGET_CAP_R8_COLOR_ONLY = 1u };
+       RHI_TARGET_FORMAT_RGBA16_FLOAT = 2, RHI_TARGET_FORMAT_R8_UNORM = 3,
+       /* Pipeline-only sentinel, never a color target allocation format. */
+       RHI_TARGET_FORMAT_DEPTH_ONLY_D32 = 4 };
+enum { RHI_TARGET_CAP_R8_COLOR_ONLY = 1u, RHI_TARGET_CAP_DEPTH_ONLY_D32 = 2u,
+       RHI_TARGET_CAP_LOAD_PRESERVE = 4u };
 typedef struct rhi_raster_state {
     uint32_t depth_compare, depth_write, blend_mode, cull_mode, front_face;
 } rhi_raster_state_t;
@@ -594,6 +597,8 @@ static rhi_result_t rhi_build_pipeline(rhi_t *rhi, const rhi_pipeline_desc_t *de
                !ext->create_target_raster_pipeline)return RHI_ERROR_UNSUPPORTED;
             if(target_format==RHI_TARGET_FORMAT_R8_UNORM &&
                !(rhi_target_capabilities(rhi)&RHI_TARGET_CAP_R8_COLOR_ONLY))return RHI_ERROR_UNSUPPORTED;
+            if(target_format==RHI_TARGET_FORMAT_DEPTH_ONLY_D32 &&
+               !(rhi_target_capabilities(rhi)&RHI_TARGET_CAP_DEPTH_ONLY_D32))return RHI_ERROR_UNSUPPORTED;
             return ext->create_target_raster_pipeline(rhi->state,&merged,raster,target_format,out);
         }
         if (!ext || rhi->backend->abi_version < RHI_BACKEND_EXT_ABI_VERSION ||
@@ -627,9 +632,24 @@ rhi_result_t rhi_create_target_raster_pipeline(rhi_t *rhi,const rhi_pipeline_des
     if(!state||state->depth_compare>RHI_DEPTH_ALWAYS||state->depth_write>1||
        (state->depth_compare==RHI_DEPTH_OFF&&state->depth_write)||state->blend_mode>RHI_BLEND_ADDITIVE||
        state->cull_mode>RHI_CULL_FRONT||state->front_face>RHI_FRONT_CW||
-       format>RHI_TARGET_FORMAT_R8_UNORM ||
+       format>RHI_TARGET_FORMAT_DEPTH_ONLY_D32 ||
        (format==RHI_TARGET_FORMAT_R8_UNORM &&
-        (state->depth_compare!=RHI_DEPTH_OFF || state->depth_write)))return RHI_ERROR_INVALID_ARGUMENT;
+        (state->depth_compare!=RHI_DEPTH_OFF || state->depth_write)) ||
+       (format==RHI_TARGET_FORMAT_DEPTH_ONLY_D32 &&
+        (state->depth_compare==RHI_DEPTH_OFF || state->blend_mode!=RHI_BLEND_OPAQUE)))
+        return RHI_ERROR_INVALID_ARGUMENT;
+    if(format==RHI_TARGET_FORMAT_DEPTH_ONLY_D32){
+        /* At least one actual complete stage pair is mandatory. The selected
+         * provider still validates its particular native stage pair. */
+        if(!desc||!(
+            (desc->vertex.bindless_spirv&&desc->vertex.bindless_size&&
+             desc->fragment.bindless_spirv&&desc->fragment.bindless_size) ||
+            (desc->vertex.fallback_spirv&&desc->vertex.fallback_size&&
+             desc->fragment.fallback_spirv&&desc->fragment.fallback_size) ||
+            (desc->vertex.backend_data&&desc->vertex.backend_data_size&&
+             desc->fragment.backend_data&&desc->fragment.backend_data_size)))
+            return RHI_ERROR_INVALID_ARGUMENT;
+    }
     return rhi_build_pipeline(rhi,desc,out,0,state,format);
 }
 
