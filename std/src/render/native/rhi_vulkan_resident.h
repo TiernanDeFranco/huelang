@@ -49,6 +49,7 @@ static rhi_result_t rv_resident_create_pipeline(void *state,const uint32_t *word
     rv_t *v=state;rhi_resident_packet_t p;rhi_resident_limits_t limit;rhi_result_t status;uint32_t index,generation=0,pending;VkShaderModule module=VK_NULL_HANDLE;if(!out)return RHI_ERROR_INVALID_ARGUMENT;*out=0;
     if(v->frame_recording)return RHI_ERROR_INVALID_STATE;if((status=rv_resident_limits(v,&limit))!=RHI_OK)return status;
     if((status=rhi_resident_parse_packet(words,bytes,&p))!=RHI_OK)return status;
+    if(p.backend!=RHI_RESIDENT_BACKEND_VULKAN)return RHI_ERROR_UNSUPPORTED;
     if(p.binding_count>limit.max_bindings||p.workgroup_size>limit.max_workgroup_size||p.group_count>limit.max_workgroups)return RHI_ERROR_LIMIT;
     for(uint32_t i=0;i<p.binding_count;++i)if(p.bindings[i].min_bytes>limit.max_storage_bytes)return RHI_ERROR_LIMIT;
     if(!rv_resident_reflect(&p))return RHI_ERROR_INVALID_ARGUMENT;

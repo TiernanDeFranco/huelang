@@ -573,9 +573,8 @@ two words of structural element/stride/count layout ID. Actual validated
 SPIR-V or DXIL container words follow, respectively. An imported shader generates `compute_artifact()`,
 `workgroup_size()` and `dispatch_extent()`; no CPU fallback is generated.
 
-Vulkan has a verified native resident provider. D3D12 resident shader emission
-is compiler-only; native D3D12 dispatch remains unsupported until its real
-provider is verified. Metal resident shader emission remains unsupported.
+Vulkan and D3D12 have native resident providers for this restricted profile.
+Metal resident shader emission remains unsupported.
 For D3D12, `hue shader kernel.huesl --backend d3d12 --dxc <absolute-path>
 --out kernel.hcr` uses the same proven typed IR, raw native SRV `t<slot>` or
 UAV `u<slot>` in register space zero, SM6.0, and exact compiled PSV descriptor
@@ -610,13 +609,11 @@ The v10 table appends one optional pointer after the exact v9 prefix, with
 its own version and required callbacks. Older exact-sized tables are never
 read past their declared version. The shared HCR1 parser checks the bounded
 wire shape, dense roles, checked byte extents, guarded workgroup count and
-SPIR-V magic, not arbitrary shader behavior. The selected provider is still
+SPIR-V magic or DXBC prefix/length, not arbitrary shader behavior. The selected provider is still
 responsible for backend bytecode/reflection validation, live owner/role/size/
 alignment and no conflicting writable aliases, resource states, barriers
 and GPU-fence lifetime. Legacy raw buffers remain device-scoped (their raw
 integer IDs alone are not a universal cross-device authority).
 
-Vulkan uses the actual native resident table. The current shared native parser
-still accepts only Vulkan backend=1 packets. D3D12 backend=2 is emitted
-for offline compiler verification and a subsequent provider milestone; its
-current native table returns unsupported. Metal also remains unsupported.
+Vulkan and D3D12 use the actual native resident tables. Each provider rejects
+the other backend discriminator. Metal remains unsupported.

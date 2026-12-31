@@ -125,8 +125,14 @@ static int packet_negatives(void){
     rhi_resident_packet_t packet,zero={0};uint32_t words[sizeof(sample)/4];
     CHECK(rhi_resident_parse_packet(sample,sizeof sample,&packet)==RHI_OK&&
           packet.group_count==5&&packet.code==sample+22&&packet.code_bytes==20);
+    /* Backend 2 accepts only a structurally bounded DXBC prefix. This is
+     * deliberately NOT executable bytecode; providers must validate PSV. */
+    uint32_t d3d[30]={0};memcpy(d3d,sample,22*4);d3d[2]=2;d3d[6]=8;d3d[22]=0x43425844;d3d[28]=32;
+    CHECK(rhi_resident_parse_packet(d3d,sizeof d3d,&packet)==RHI_OK&&packet.backend==2&&packet.code_bytes==32);
+    d3d[28]=36;CHECK(rhi_resident_parse_packet(d3d,sizeof d3d,&packet)==RHI_ERROR_INVALID_ARGUMENT);
+    d3d[28]=32;d3d[22]=0x07230203;CHECK(rhi_resident_parse_packet(d3d,sizeof d3d,&packet)==RHI_ERROR_INVALID_ARGUMENT);
     struct {unsigned word;uint32_t value;} cases[]={
-        {0,0},{1,2},{2,99},{3,0},{3,257},{4,0},{4,0xffffffff},{5,0},{5,9},{6,4},{6,0xffffffff},{7,1},
+        {0,0},{1,2},{2,99},{2,2},{3,0},{3,257},{4,0},{4,0xffffffff},{5,0},{5,9},{6,4},{6,0xffffffff},{7,1},
         {8,1},{9,2},{10,0},{10,5},{11,0},{11,0xffffffff},{12,1679},
         {15,0},{16,1},{17,0xffffffff},{18,34},{19,1632},{22,0}
     };

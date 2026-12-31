@@ -25,6 +25,7 @@ extern "C" {
 #include "rhi.h"
 #include "rhi_targets.h"
 #include "rhi_texture_chain.h"
+#include "rhi_d3d12_resident_packet.h"
 }
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -36,9 +37,14 @@ static std::atomic<uint32_t> compute_generation{0};
 static std::atomic<bool> compute_quarantined{false};
 constexpr UINT kind_shift=12, generation_shift=14, generation_max=UINT32_MAX>>generation_shift;
 constexpr UINT buffer_kind=RHI_RESOURCE_BUFFER,texture_kind=RHI_RESOURCE_TEXTURE,sampler_kind=RHI_RESOURCE_SAMPLER,pipeline_kind=RHI_RESOURCE_PIPELINE;
+constexpr UINT resident_pipelines=16,resident_dispatches=64;
+constexpr UINT resident_generation_base=0x30000u,resident_generations=0x10000u,ordinary_buffer_generation_max=0x1ffffu;
+constexpr UINT resident_descriptors=frames*resident_dispatches*RHI_RESIDENT_MAX_BINDINGS;
+static_assert(pipelines+compute_kernels+resident_pipelines<=RHI_HANDLE_SLOT_MASK+1 && buffers+textures+resident_descriptors<=D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1);
+static std::atomic<uint32_t> resident_buffer_ids[persistent_buffers]{},resident_pipeline_ids[resident_pipelines]{};
 constexpr DXGI_FORMAT depth_format=DXGI_FORMAT_D32_FLOAT,swap_format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,swap_resource_format=DXGI_FORMAT_R8G8B8A8_UNORM;
 enum { target_kind=0 };
-struct Buffer {uint32_t generation=1;bool live=false,transient=false;size_t size=0,offset=0;ComPtr<ID3D12Resource> data;};
+struct Buffer {uint32_t generation=1;bool live=false,transient=false;size_t size=0,offset=0;ComPtr<ID3D12Resource> data;uint32_t access=0,ordinary_generation=0;};
 struct Texture { uint32_t generation=1; bool live=false,depth=false; unsigned owner=UINT_MAX; ComPtr<ID3D12Resource> image; };
 struct Sampler {uint32_t generation=1;bool live=false;};
 struct Target {uint32_t generation=1;bool live=false,sampled=false; unsigned slot=0,depth_slot=UINT_MAX;UINT width=0,height=0;DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;D3D12_RESOURCE_STATES color_state=D3D12_RESOURCE_STATE_RENDER_TARGET,depth_state=D3D12_RESOURCE_STATE_DEPTH_WRITE;ComPtr<ID3D12Resource> color,depth;};
@@ -88,16 +94,23 @@ struct ComputeCommands {
     }
     ~ComputeCommands(){reset();}
 };
+struct ResidentPipeline {
+    uint32_t generation=0,binding_count=0,groups=0;bool live=false;
+    std::array<rhi_resident_binding_t,RHI_RESIDENT_MAX_BINDINGS> binding{};
+    ComPtr<ID3D12RootSignature> root;ComPtr<ID3D12PipelineState> state;
+};
 struct Device {
     // Each persistent slot can appear at most once. Never recycle a descriptor
     // while a submitted command list may still reference its heap index.
-    std::array<PendingRelease,persistent_buffers+textures+samplers+targets+pipelines> pending;
+    std::array<PendingRelease,persistent_buffers+textures+samplers+targets+pipelines+resident_pipelines> pending;
     unsigned pending_count=0, pending_head=0;
     UINT64 pending_fence=0;
     rhi_log_fn log=nullptr;void*user=nullptr;ComPtr<IDXGIFactory6> factory;ComPtr<IDXGIAdapter1> adapter;ComPtr<ID3D12Device> device;ComPtr<ID3D12CommandQueue> queue;ComPtr<ID3D12GraphicsCommandList> cmd;ComPtr<ID3D12Fence> fence;HANDLE event=nullptr;hue_frame::FenceState graphics;
     HWND hwnd=nullptr;ComPtr<IDXGISwapChain3> swap;std::array<SwapImage,swap_images> swap_image{};UINT swap_width=0,swap_height=0,swap_index=0;bool swap_active=false,swap_used=false,tearing=false,swap_ready=false;
     ComPtr<ID3D12QueryHeap> timestamp_heap;ComPtr<ID3D12Resource> timestamp_readback;UINT64 timestamp_hz=0,gpu_ns=0;bool record_timing=false;std::array<Frame,frames> frame{};UINT current=0;bool recording=false,failed=false;Target*active_target=nullptr;Pipeline*active_pipeline=nullptr;bool pushed=false;std::array<UINT,RHI_MAX_PUSH_CONSTANTS/4> push{};ComPtr<ID3D12DescriptorHeap> resource_heap,sampler_heap,rtv_heap,dsv_heap;UINT resource_stride=0,sampler_stride=0,rtv_stride=0,dsv_stride=0;std::array<Buffer,buffers> buffer_slot{};std::array<Texture,textures> texture{};std::array<Sampler,samplers> sampler{};std::array<Target,targets> target{};std::array<Pipeline,pipelines> pipeline{};
     std::array<ComputeKernel,compute_kernels> kernels;
+    std::array<ResidentPipeline,resident_pipelines> resident;
+    UINT resident_cursor=0;
     ComputeCommands compute;
     Device *quarantine_next=nullptr;
 };
@@ -169,6 +182,7 @@ template<class T,size_t N> static unsigned vacant(const std::array<T,N>&a){for(u
 static uint32_t handle(unsigned kind,unsigned slot,uint32_t gen){return (gen<<generation_shift)|(kind<<kind_shift)|slot;}
 template<class T,size_t N> static T* find(std::array<T,N>&a,unsigned kind,uint32_t h){unsigned i=h&RHI_HANDLE_SLOT_MASK;if(!h||i>=N||((h>>kind_shift)&3)!=kind||!a[i].live||a[i].generation!=(h>>generation_shift))return nullptr;return &a[i];}
 template<class T> static void retire(T&t){uint32_t gen=t.generation+1;t=T{};t.generation=gen;}
+static void retire(Buffer&b){uint32_t gen=b.access?b.ordinary_generation:b.generation+1;b=Buffer{};b.generation=gen;}
 static void collect(Device*d,UINT64 completed){
     while(d->pending_count){
         auto &entry=d->pending[d->pending_head];
@@ -234,6 +248,7 @@ static rhi_result_t ensure_swap(Device*d){
 }
 static void quarantine(Device*d,const char*message){
     if(d->log)d->log(d->user,message);
+    d->log=nullptr;d->user=nullptr;
     Device*head=device_quarantine_list.load(std::memory_order_relaxed);
     do{d->quarantine_next=head;}while(!device_quarantine_list.compare_exchange_weak(head,d,std::memory_order_release,std::memory_order_relaxed));
 }
@@ -355,7 +370,7 @@ static rhi_result_t init(const rhi_device_desc_t*desc,void**out){
     if(FAILED(h=d->cmd->Close()))return bad(h,"close");
     if(FAILED(h=d->device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&d->fence))))return bad(h,"fence");
     d->event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!d->event){cleanup(d);return RHI_ERROR_BACKEND;}
-    D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=buffers+textures;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=buffers+textures+resident_descriptors;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if(FAILED(h=d->device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&d->resource_heap))))return bad(h,"resource heap");d->resource_stride=d->device->GetDescriptorHandleIncrementSize(hd.Type);
     hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;hd.NumDescriptors=samplers;
     if(FAILED(h=d->device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&d->sampler_heap))))return bad(h,"sampler heap");d->sampler_stride=d->device->GetDescriptorHandleIncrementSize(hd.Type);
@@ -389,7 +404,7 @@ static rhi_result_t stage(Device*d,const ComPtr<ID3D12Resource>&resource){
 static void buffer_srv(Device*d,unsigned slot,const Buffer&b){
     D3D12_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_R32_TYPELESS;v.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;v.Buffer.FirstElement=b.offset/4;v.Buffer.NumElements=(UINT)((b.size+3)/4);v.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW;d->device->CreateShaderResourceView(b.data.Get(),&v,cpu(d->resource_heap.Get(),slot,d->resource_stride));
 }
-static unsigned vacant_buffer(Device*d,unsigned begin,unsigned end){for(unsigned i=begin;i<end;++i)if(!d->buffer_slot[i].live&&d->buffer_slot[i].generation<=generation_max)return i;return UINT_MAX;}
+static unsigned vacant_buffer(Device*d,unsigned begin,unsigned end){for(unsigned i=begin;i<end;++i)if(!d->buffer_slot[i].live&&d->buffer_slot[i].generation<=(i<persistent_buffers?ordinary_buffer_generation_max:generation_max))return i;return UINT_MAX;}
 static bool valid_buffer_size(size_t n){return n&&n<=((size_t)UINT32_MAX)*4u&&n<=SIZE_MAX-3u;}
 static rhi_result_t create_buffer(void*s,const rhi_buffer_desc_t*desc,rhi_buffer_t*out){
     auto*d=static_cast<Device*>(s);if(d->failed)return RHI_ERROR_BACKEND;if(!d->graphics.can_submit())return RHI_ERROR_LIMIT;if(!valid_buffer_size(desc->size))return RHI_ERROR_LIMIT;unsigned i=vacant_buffer(d,0,persistent_buffers);if(i==UINT_MAX){
@@ -483,7 +498,7 @@ static rhi_result_t update_buffer(void*s,rhi_buffer_t h,size_t offset,const void
     d->cmd->CopyBufferRegion(b->data.Get(),offset,source,source_offset,size);
     transition(d,b->data.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_GENERIC_READ);return RHI_OK;
 }
-static rhi_result_t destroy_buffer(void*s,rhi_buffer_t h){auto*d=static_cast<Device*>(s);if(d->failed||d->graphics.unfenced)return RHI_ERROR_BACKEND;auto*b=find(d->buffer_slot,buffer_kind,h);if(!b)return RHI_ERROR_INVALID_HANDLE;if(b->transient)return RHI_ERROR_INVALID_STATE;defer(d,*b);return RHI_OK;}
+static rhi_result_t destroy_buffer(void*s,rhi_buffer_t h){auto*d=static_cast<Device*>(s);if(d->failed||d->graphics.unfenced)return RHI_ERROR_BACKEND;auto*b=find(d->buffer_slot,buffer_kind,h);if(!b)return RHI_ERROR_INVALID_HANDLE;if(b->transient||(b->access&&d->recording))return RHI_ERROR_INVALID_STATE;defer(d,*b);return RHI_OK;}
 static rhi_result_t texture_chain(void*s,uint32_t w,uint32_t h,uint32_t format,uint32_t levels,const void*data,size_t size,rhi_texture_t*out){
     *out=0;
     if(format!=RHI_TEXTURE_RGBA8_UNORM&&format!=RHI_TEXTURE_RGBA8_SRGB)return RHI_ERROR_UNSUPPORTED;
@@ -645,6 +660,7 @@ static rhi_result_t begin_recording(Device*d,bool frame){
     if(d->pending_count)collect(d,f.fence);
     if(f.timed&&d->timestamp_hz){void*raw=nullptr;D3D12_RANGE read{sizeof(UINT64)*2*d->current,sizeof(UINT64)*2*(d->current+1u)};if(SUCCEEDED(d->timestamp_readback->Map(0,&read,&raw))){auto*ticks=static_cast<UINT64*>(raw)+2*d->current;d->gpu_ns=ticks[1]>=ticks[0]?(UINT64)((double)(ticks[1]-ticks[0])*1e9/(double)d->timestamp_hz):0;D3D12_RANGE empty{};d->timestamp_readback->Unmap(0,&empty);}f.timed=false;}
     f.updates.used = 0; // wait(d, f.fence) completed above
+    d->resident_cursor=0;
     f.staging.clear();f.transfer={};unsigned first=persistent_buffers+d->current*transient_buffers;for(unsigned i=first;i<first+transient_buffers;++i){if(d->buffer_slot[i].live)retire(d->buffer_slot[i]);}HRESULT h=f.allocator->Reset();if(FAILED(h)){d->failed=true;return error(d,h,"allocator reset");}if(FAILED(h=d->cmd->Reset(f.allocator.Get(),nullptr))){d->failed=true;return error(d,h,"list reset");}d->recording=true;d->swap_active=false;d->swap_used=false;d->active_target=nullptr;d->active_pipeline=nullptr;d->pushed=false;ID3D12DescriptorHeap*hs[]={d->resource_heap.Get(),d->sampler_heap.Get()};d->cmd->SetDescriptorHeaps(2,hs);
     d->record_timing=frame&&d->timestamp_hz;if(d->record_timing)d->cmd->EndQuery(d->timestamp_heap.Get(),D3D12_QUERY_TYPE_TIMESTAMP,2*d->current);
     return RHI_OK;
@@ -676,7 +692,8 @@ static rhi_result_t end_frame(void*s){
 static rhi_result_t readback(void*s,rhi_target_t h,rhi_target_readback_desc_t*r){auto*d=static_cast<Device*>(s);auto*t=find(d->target,target_kind,h);if(!t)return RHI_ERROR_INVALID_HANDLE;UINT bpp=t->format==DXGI_FORMAT_R16G16B16A16_FLOAT?8:4;if(r->row_pitch<t->width*bpp||r->size<(size_t)(t->height-1)*r->row_pitch+t->width*bpp)return RHI_ERROR_INVALID_ARGUMENT;auto rc=idle(d);if(rc)return rc;D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};UINT64 bytes=0;auto desc=t->color->GetDesc();d->device->GetCopyableFootprints(&desc,0,1,0,&fp,nullptr,nullptr,&bytes);auto hp=heap(D3D12_HEAP_TYPE_READBACK);auto bd=buffer(bytes);ComPtr<ID3D12Resource> read;HRESULT hr=d->device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&bd,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&read));if(FAILED(hr))return error(d,hr,"readback buffer");if((rc=begin_recording(d,false)))return rc;auto&owned=d->frame[d->current].transfer;owned[0]=read;auto old=t->color_state;transition(d,t->color.Get(),old,D3D12_RESOURCE_STATE_COPY_SOURCE);D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=read.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=fp;D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=t->color.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;d->cmd->CopyTextureRegion(&dst,0,0,0,&src,nullptr);transition(d,t->color.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,old);if((rc=end_frame(d))||(rc=idle(d)))return rc;owned={};void*data=nullptr;D3D12_RANGE range{0,(SIZE_T)bytes};if(FAILED(hr=read->Map(0,&range,&data)))return error(d,hr,"map readback");for(UINT y=0;y<t->height;++y)memcpy(static_cast<char*>(r->pixels)+y*r->row_pitch,static_cast<char*>(data)+y*fp.Footprint.RowPitch,t->width*bpp);D3D12_RANGE done{};read->Unmap(0,&done);return RHI_OK;}
 static void caps(const void*s,rhi_capabilities_t*out){out->bindless=1;out->compute=!compute_quarantined.load(std::memory_order_acquire);out->max_workgroup_size=out->compute?compute_width:0;out->max_workgroups=out->compute?compute_groups:0;out->timestamps=static_cast<const Device*>(s)->timestamp_hz!=0;out->max_texture_size=16384;out->max_buffers=persistent_buffers;out->max_textures=textures;out->max_samplers=samplers;out->max_pipelines=pipelines;out->max_frame_uploads=transient_buffers;out->rgba8_srgb=1;}
 static void stats(const void*s,rhi_stats_t*out){out->gpu_ns=static_cast<const Device*>(s)->gpu_ns;}
+#include "rhi_d3d12_resident.h"
 static const rhi_target_backend_t target_ops={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_target_depth};
-static const rhi_backend_ext_t ops=[](){rhi_backend_ext_t x{};x.core={RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION,init,shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload_buffer,begin_frame,begin_swap_pass,set_pipeline,push,draw,end_swap_pass,end_frame};x.targets=&target_ops;x.texture_chain=texture_chain;x.capabilities=caps;x.stats=stats;x.compute_create=compute_create;x.compute_run=compute_run;x.compute_destroy=compute_destroy;x.draw_indexed=draw_indexed;x.update_buffer=update_buffer;x.create_raster_pipeline=create_raster;x.create_target_raster_pipeline=make_pipeline;x.cache_identity=cache_identity;return x;}();
+static const rhi_backend_ext_t ops=[](){rhi_backend_ext_t x{};x.core={RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION,init,shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload_buffer,begin_frame,begin_swap_pass,set_pipeline,push,draw,end_swap_pass,end_frame};x.targets=&target_ops;x.texture_chain=texture_chain;x.capabilities=caps;x.stats=stats;x.compute_create=compute_create;x.compute_run=compute_run;x.compute_destroy=compute_destroy;x.draw_indexed=draw_indexed;x.update_buffer=update_buffer;x.create_raster_pipeline=create_raster;x.create_target_raster_pipeline=make_pipeline;x.cache_identity=cache_identity;x.resident_compute=&resident_ops;return x;}();
 }
 extern "C" const rhi_backend_t*rhi_d3d12_backend(void){return &ops.core;}

@@ -42,10 +42,11 @@ static int malformed(rhi_t*r,const uint32_t*code,size_t n){
     free(copy);return 0;
 }
 static void log_message(void*u,const char*m){unsigned*err=u;if(strstr(m,"Vulkan validation error"))++*err;fprintf(stderr,"%s\n",m);}
-static int exercise(const uint32_t*a,size_t an,const uint32_t*b,size_t bn,const uint32_t*g,size_t gn,unsigned force){
+static int exercise(const uint32_t*a,size_t an,const uint32_t*b,size_t bn,const uint32_t*g,size_t gn,unsigned force,const uint32_t*wrong,size_t wrongn){
     unsigned errors=0;rhi_device_desc_t d={.backend=rhi_vulkan_backend(),.force_bindful_fallback=force,.enable_validation=1,.log=log_message,.log_user=&errors};rhi_t*r=NULL,*other=NULL;CHECK(rhi_init(&d,&r)==RHI_OK&&r&&rhi_init(&d,&other)==RHI_OK&&other);
     rhi_resident_limits_t limits={0};CHECK(rhi_resident_limits(r,&limits)==RHI_OK&&limits.max_bindings>=2&&limits.max_dispatches_per_frame==64);
     rv_t *ctx=r->state;CHECK(ctx->headless&&(!force||!ctx->bindless));
+    if(wrong){rhi_pipeline_t refused=99;CHECK(rhi_create_resident_pipeline(r,wrong,wrongn,&refused)==RHI_ERROR_UNSUPPORTED&&!refused);}
     rhi_pipeline_t first=0,second=0,foreign=0;CHECK(rhi_create_resident_pipeline(r,a,an,&first)==RHI_OK&&rhi_create_resident_pipeline(r,b,bn,&second)==RHI_OK&&rhi_create_resident_pipeline(other,a,an,&foreign)==RHI_OK&&first!=foreign);
     CHECK(!malformed(r,a,an));
     uint32_t data[35*12]={0};for(uint32_t i=0;i<35;++i){float c[4]={.5f+(i%2)*.25f,.25f+(i%3)*.125f,.75f,.5f};memcpy(data+12*i+4,c,sizeof c);data[12*i+8]=1;}
@@ -104,4 +105,4 @@ static int accepted_creation_failure(void){
      * drained before releasing objects. No production recovery/reuse. */
     fail_transfer=VK_NULL_HANDLE;rhi_shutdown(r);CHECK(!errors);puts("PASS accepted creation transfer failure retains staging and destination until verified shutdown");return 0;
 }
-int main(int argc,char**argv){size_t an,bn,gn;CHECK(argc==4);uint32_t*a=load(argv[1],&an),*b=load(argv[2],&bn),*g=load(argv[3],&gn);CHECK(a&&b&&g);CHECK(!exercise(a,an,b,bn,g,gn,0)&&!exercise(a,an,b,bn,g,gn,1)&&!accepted_creation_failure());free(a);free(b);free(g);return 0;}
+int main(int argc,char**argv){size_t an,bn,gn,wn=0;CHECK(argc==4||argc==5);uint32_t*a=load(argv[1],&an),*b=load(argv[2],&bn),*g=load(argv[3],&gn),*w=argc==5?load(argv[4],&wn):NULL;CHECK(a&&b&&g&&(argc==4||w));CHECK(!exercise(a,an,b,bn,g,gn,0,w,wn)&&!exercise(a,an,b,bn,g,gn,1,w,wn)&&!accepted_creation_failure());free(a);free(b);free(g);free(w);return 0;}

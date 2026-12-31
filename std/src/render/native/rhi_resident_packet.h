@@ -9,6 +9,7 @@
 #define RHI_RESIDENT_PACKET_MAGIC 0x31524348u
 #define RHI_RESIDENT_PACKET_SCHEMA 1u
 #define RHI_RESIDENT_BACKEND_VULKAN 1u
+#define RHI_RESIDENT_BACKEND_D3D12 2u
 #define RHI_RESIDENT_MAX_STAGE_WORDS (2u*1024u*1024u)
 #define RHI_RESIDENT_HEADER_WORDS 8u
 #define RHI_RESIDENT_BINDING_WORDS 7u
@@ -37,7 +38,7 @@ static inline rhi_result_t rhi_resident_parse_packet(const uint32_t *words,size_
     if(words[0]!=RHI_RESIDENT_PACKET_MAGIC||words[1]!=RHI_RESIDENT_PACKET_SCHEMA||words[7])
         return RHI_ERROR_INVALID_ARGUMENT;
     value.backend=words[2];
-    if(value.backend!=RHI_RESIDENT_BACKEND_VULKAN)return RHI_ERROR_UNSUPPORTED;
+    if(value.backend!=RHI_RESIDENT_BACKEND_VULKAN&&value.backend!=RHI_RESIDENT_BACKEND_D3D12)return RHI_ERROR_UNSUPPORTED;
     value.workgroup_size=words[3];value.extent=words[4];value.binding_count=words[5];code_words=words[6];
     if(!value.workgroup_size||value.workgroup_size>RHI_RESIDENT_MAX_WORKGROUP_SIZE||
        !value.extent||value.extent>RHI_RESIDENT_MAX_INVOCATIONS||
@@ -67,7 +68,8 @@ static inline rhi_result_t rhi_resident_parse_packet(const uint32_t *words,size_
     }
     if(!writable)return RHI_ERROR_INVALID_ARGUMENT;
     value.code=words+header;value.code_bytes=(size_t)code_words*4u;
-    if(value.code[0]!=0x07230203u)return RHI_ERROR_INVALID_ARGUMENT;
+    if(value.backend==RHI_RESIDENT_BACKEND_VULKAN){if(value.code[0]!=0x07230203u)return RHI_ERROR_INVALID_ARGUMENT;}
+    else if(code_words<8||value.code[0]!=0x43425844u||value.code[6]!=value.code_bytes)return RHI_ERROR_INVALID_ARGUMENT;
     *out=value;return RHI_OK;
 }
 #endif

@@ -203,3 +203,40 @@ The resident table is available on a selected Vulkan graphics queue with compute
 HCR1 remains a trusted compiler artifact, not a proof of arbitrary hand-crafted SPIR-V. Native reflection independently cross-checks a bounded SPIR-V 1.6 module's selected compute entry, execution shape, actual storage variables and bindings, access decorations, fixed array count/stride and scalar/vector/flat record member byte coverage. The opaque source layout ID is informational; SPIR-V omits the original WGSL record-span/alignment metadata needed to recompute it exactly. This metadata check does not validate every instruction or re-prove compiler bounds/independence. Unsupported metadata and a SPIR-V ID bound above 32768 are rejected.
 
 New resident buffer and pipeline handles use per-slot monotonic atomic issuance in a reserved generation range, unique among simultaneously live devices of the same loaded Vulkan backend module. Conventional persistent buffer generations stop at the lower half of the former range (131071 issued generations per slot); resident retirement restores the saved ordinary generation. Transient handles are unchanged. Exhausted generation counters never wrap. These guarantees do not extend to arbitrary fabricated handles, legacy resources or independently loaded backend modules. Existing physical GPU and old provider ABI semantics are unchanged. Resident bindings require explicitly resident storage; writable alias conflicts, wrong role/mode/group count, invalid owner and stale handles fail without command recording. Graphics binds the same persistent buffer via ordinary read-only storage descriptors, without CPU round trips. No indirect dispatch, arbitrary writable bindless, async queue, image compute or CPU fallback is provided by this milestone.
+
+### D3D12 resident compute (ABI 10)
+
+D3D12 uses the same HCR1 typed storage contract with backend=2 DXIL. The
+provider independently validates the exact CS6.0/PSV native descriptor rows,
+thread-group dimensions, resource types/registers/space and bytecode
+container. Raw DXIL reflection cannot reconstruct WGSL record layout; the
+compiler's verified type/offset lowering is the trusted artifact boundary.
+Native storage uses device-local DEFAULT buffers and explicit UAV flags for
+writable roles; creation uses the existing accepted graphics fence and
+frame-held staging/destination. No buffer handle publishes if completion
+is unproved. Empty initial bytes use the same creation-time zero upload.
+
+D3D12 appends 1024 descriptors to the existing shader-visible resource heap
+(2 frame slots x 64 dispatches x 8 maximum bindings); ordinary buffer and
+texture descriptor indices and graphics root layout are unchanged. The
+resident root uses one descriptor table with dense slot-specific raw SRV
+or UAV rows. Each frame slot's resident cursor resets only after its
+accepted fence completes. Every dispatch validates actual handle owner,
+role, alignment, required extent, exact group count and conflicting writable
+aliases before writing any descriptors or recording commands. Read-only
+buffers remain in GENERIC_READ; writable ones transition to UAV and back
+to GENERIC_READ, ordering writes before future compute, graphics, index
+and ordinary buffer updates. No new heap switching, host mapping, readback,
+queue submission, synchronous wait or provider allocation during dispatch.
+
+Resident D3D12 handles use globally issued per-slot generations in
+[0x30000,0x3ffff] within the same loaded provider module. Ordinary persistent
+buffers use lower generations through 0x1ffff; resident retirement restores
+the saved ordinary counter. Transients retain their existing generation
+range. Exhausted counters do not wrap. The existing accepted-fence deferred
+release protects resident buffers and pipeline/root state until execution
+is complete. A live unknown queue retains the terminal device and detaches
+caller log authority. These guarantees exclude fabricated handles, legacy
+raw resources across devices, and independently loaded backend modules.
+No indirect dispatch, atomics/workgroup or writable bindless feature is
+introduced.
