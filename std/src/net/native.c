@@ -222,7 +222,15 @@ uint64_t hue_net_udp_receive(void *h,uint8_t *out,uint64_t cap,Endpoint *peer,in
 #else
     /* recvmsg reports truncation through msg_flags on both Linux and Darwin.
        Unlike Linux, Darwin recvfrom(MSG_TRUNC) need not return the full length. */
-    struct iovec iov={limit ? (void*)out : &empty,(size_t)limit};
+    /* Darwin may return immediately without an address or consuming a
+       datagram for an iovec of length zero. Read one byte into private
+       scratch; n>limit still reports truncation without exposing a byte. */
+#ifdef __APPLE__
+    size_t receive_capacity=limit ? (size_t)limit : 1;
+#else
+    size_t receive_capacity=(size_t)limit;
+#endif
+    struct iovec iov={limit ? (void*)out : &empty,receive_capacity};
     struct msghdr msg={0};
     msg.msg_name=&addr;msg.msg_namelen=len;msg.msg_iov=&iov;msg.msg_iovlen=1;
     ssize_t n=recvmsg(((Handle*)h)->value,&msg,0);
@@ -349,7 +357,13 @@ uint64_t hue_net_udp6_receive(void *h,uint8_t *out,uint64_t cap,Endpoint6 *peer,
         *status=status_for(err);return 0;
     }
 #else
-    struct iovec iov={limit?(void*)out:&empty,(size_t)limit};
+    /* See IPv4: Darwin needs a real receive byte even for cap==0. */
+#ifdef __APPLE__
+    size_t receive_capacity=limit ? (size_t)limit : 1;
+#else
+    size_t receive_capacity=(size_t)limit;
+#endif
+    struct iovec iov={limit?(void*)out:&empty,receive_capacity};
     struct msghdr msg={0};
     msg.msg_name=&addr;msg.msg_namelen=len;msg.msg_iov=&iov;msg.msg_iovlen=1;
     ssize_t n=recvmsg(((Handle*)h)->value,&msg,0);

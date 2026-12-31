@@ -1,0 +1,59 @@
+use std::net;
+@fn ipv4() -> i32 {
+    let mut s:i32=0;
+    let mut ep=net::Ipv4Endpoint{address:0,port:0};
+    let mut local=net::Ipv4Endpoint{address:0,port:0};
+    let mut peer=net::Ipv4Endpoint{address:0,port:0};
+    let rx=net::udp_bind@(net::loopback_ipv4(),0,&mut s);
+    if rx.is_null(){return 1;}
+    let tx=net::udp_bind@(net::loopback_ipv4(),0,&mut s);
+    if tx.is_null(){net::udp_close(rx);return 2;}
+    let mut result:i32=0;
+    let data:[u8;3]=[17,42,91];
+    let mut out:[u8;3]=[99,99,99];
+    if net::udp_local(rx,&mut ep)!=net::ok() || net::udp_local(tx,&mut local)!=net::ok(){net::udp_close(tx);net::udp_close(rx);return 3;}
+    if net::udp_nonblocking(rx,1)!=net::ok(){result=4;}
+    if net::udp_receive(rx,out[1..1],&mut peer,&mut s)!=0 || s!=net::would_block(){result=5;}
+    if net::udp_nonblocking(rx,0)!=net::ok(){result=6;}
+    for size in 0..4 {
+        let sent=net::udp_send(tx,ep.address,ep.port,data[0..size],&mut s);
+        if sent!=size || s!=net::ok() || net::udp_wait_readable(rx,1000)!=net::ok(){result=7;break;}
+        let n=net::udp_receive(rx,out[1..1],&mut peer,&mut s);
+        let expected=if size==0{net::ok()} else {net::datagram_truncated()};
+        if n!=0 || s!=expected || peer.address!=local.address || peer.port!=local.port{result=8;break;}
+        if out[0]!=99 || out[1]!=99 || out[2]!=99 || net::udp_wait_readable(rx,0)!=net::timed_out(){result=9;break;}
+    }
+    net::udp_close(tx);net::udp_close(rx);result
+}
+@fn ipv6() -> i32 {
+    let mut s:i32=0;
+    let loopback=net::loopback_ipv6(0);
+    let mut ep=net::any_ipv6(0);
+    let mut local=net::any_ipv6(0);
+    let mut peer=net::any_ipv6(0);
+    let rx=net::udp6_bind@(&loopback,&mut s);
+    if rx.is_null(){return 11;}
+    let tx=net::udp6_bind@(&loopback,&mut s);
+    if tx.is_null(){net::udp6_close(rx);return 12;}
+    let mut result:i32=0;
+    let data:[u8;3]=[17,42,91];
+    let mut out:[u8;3]=[99,99,99];
+    if net::udp6_local(rx,&mut ep)!=net::ok() || net::udp6_local(tx,&mut local)!=net::ok(){net::udp6_close(tx);net::udp6_close(rx);return 13;}
+    if net::udp6_nonblocking(rx,1)!=net::ok(){result=14;}
+    if net::udp6_receive(rx,out[1..1],&mut peer,&mut s)!=0 || s!=net::would_block(){result=15;}
+    if net::udp6_nonblocking(rx,0)!=net::ok(){result=16;}
+    for size in 0..4 {
+        let sent=net::udp6_send(tx,&ep,data[0..size],&mut s);
+        if sent!=size || s!=net::ok() || net::udp6_wait_readable(rx,1000)!=net::ok(){result=17;break;}
+        let n=net::udp6_receive(rx,out[1..1],&mut peer,&mut s);
+        let expected=if size==0{net::ok()} else {net::datagram_truncated()};
+        if n!=0 || s!=expected || peer.address[15]!=1 || peer.port!=local.port || peer.scope!=0{result=18;break;}
+        if out[0]!=99 || out[1]!=99 || out[2]!=99 || net::udp6_wait_readable(rx,0)!=net::timed_out(){result=19;break;}
+    }
+    net::udp6_close(tx);net::udp6_close(rx);result
+}
+@fn main()->i32{
+    let a=ipv4@();
+    if a!=0{return a;}
+    ipv6@()
+}
