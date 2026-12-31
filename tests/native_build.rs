@@ -292,7 +292,7 @@ fn windows_build_requires_the_bundled_tools() {
 #[test]
 fn incomplete_portable_install_does_not_borrow_a_standard_library() {
     let project =
-        Fixture::new("use std::array::len_i32; fn main() { let values = [1]; len_i32(&values); }");
+        Fixture::new("use std::array::len; fn main() { let values = [1]; len(&values); }");
     let executable = project.isolated_cli();
     let install = executable.parent().unwrap();
     fs::write(install.join("hue-portable.json"), "{}").unwrap();

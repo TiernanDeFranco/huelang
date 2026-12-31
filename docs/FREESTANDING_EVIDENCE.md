@@ -18,6 +18,11 @@ cargo test --test target_capabilities
 ```
 
 The positive path checks portable array, option, string, and scalar helpers.
+Generic `std::array::len` and `last_index` replace the old `i32`-specific
+variants; the latter proves the exact last index and rejects empty input.
+Core `std::time::Duration` remains freestanding, while application imports
+of `std::time::clock` and `std::os` require a hosted target. Development
+standard-library discovery does not make unrelated hosted helpers reachable.
 The target-capability tests also check a real dependency package where a
 reachable `std::fs` call fails with `HUE-PKG004`, while a dead filesystem branch
 does not select the filesystem C source. A hosted check of the same source is a

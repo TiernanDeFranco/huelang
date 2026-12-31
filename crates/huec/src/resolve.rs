@@ -1162,8 +1162,11 @@ impl Project {
                     (target, ceiling)
                 }
             };
+            // The standard library may discover hosted helpers without an application
+            // actually importing them. Reject OS access at the application boundary.
             if matches!(target, Target::Module(module) if Some(module) == self.os_module)
                 && self.target == TargetKind::Freestanding
+                && !self.is_std_module(from)
             {
                 return Err("'std::os' requires a hosted target; freestanding projects have no operating-system capability".into());
             }
@@ -1179,6 +1182,7 @@ impl Project {
                         | "std::compress::deflate"
                         | "std::parallel"
                         | "std::thread"
+                        | "std::time::clock"
                         | "std::crypto"
                         | "std::crypto::random"
                         | "std::crypto::hash"

@@ -1,0 +1,3 @@
+#[target(freestanding)]
+use std::array::last_index;
+fn main() { let empty: [u8; 0] = []; last_index(&empty); }

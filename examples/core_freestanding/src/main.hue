@@ -2,7 +2,7 @@
 
 use std::array::all_nonnegative3_i32;
 use std::array::get_i32;
-use std::array::last_index_i32;
+use std::array::last_index;
 use std::option::or_i32;
 use std::string::len_bytes;
 
@@ -10,7 +10,7 @@ use std::string::len_bytes;
 // dependency. Its proof obligations stay in the ordinary Hue checker.
 fn main() -> i32 {
     let values: [i32; 3] = [2, 4, 8];
-    let index = last_index_i32(&values);
+    let index = last_index(&values);
     let last = get_i32(&values, index);
     if !all_nonnegative3_i32(&values) { return 1; }
     if len_bytes("Hue") != 3 { return 2; }

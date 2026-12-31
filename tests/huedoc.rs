@@ -52,7 +52,7 @@ fn std_api_and_its_examples_come_from_hue_source() {
         find("std::array::all_nonnegative3_i32")["cost"],
         "Iterations <= items.len()"
     );
-    assert!(find("std::array::len_i32")["foreign_effects"].is_null());
+    assert!(find("std::array::len")["foreign_effects"].is_null());
     let slots = find("std::collections::SlotMap");
     assert_eq!(slots["signature"], "struct SlotMap<T; N>");
     assert!(slots["docs"].as_str().unwrap().contains("allocation-free"));

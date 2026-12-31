@@ -90,7 +90,7 @@ fn source_library_pass_cases_and_negative_obligations() {
     for (relative, expected) in [
         (
             "pass/std_freestanding.hue",
-            &["std::array", "std::lib", "std::option", "std::string", "std::string::inline"][..],
+            &["std::array", "std::clone", "std::collections", "std::collections::dense_index", "std::collections::fixed_map", "std::collections::fixed_set", "std::collections::fixed_vec", "std::collections::inline_vec", "std::collections::key", "std::collections::map", "std::collections::set", "std::lib", "std::option", "std::string", "std::string::inline", "std::syntax"][..],
         ),
         (
             "pass/inferred_and_staged_std.hue",
@@ -98,7 +98,7 @@ fn source_library_pass_cases_and_negative_obligations() {
         ),
         (
             "../examples/valid/std_inline_buffer.hue",
-            &["std::clone", "std::collections", "std::collections::buffer", "std::collections::fixed_map", "std::collections::fixed_vec", "std::collections::inline_vec", "std::collections::key", "std::collections::map", "std::lib"],
+            &["std::clone", "std::collections", "std::collections::buffer", "std::collections::dense_index", "std::collections::fixed_map", "std::collections::fixed_set", "std::collections::fixed_vec", "std::collections::inline_vec", "std::collections::key", "std::collections::map", "std::collections::set", "std::lib", "std::syntax"],
         ),
         ("../examples/data_stacks", &["std::array", "std::lib"]),
     ] {
@@ -571,4 +571,31 @@ fn json_float_parser_matches_independent_rust_conversion(){
         let run=build.output().unwrap();assert!(run.status.success(),"{run:?}");
         assert_eq!(Command::new(exe).current_dir(&root).status().unwrap().code(),Some(0),"{backend} {release}");
     }}
+}
+
+#[test]
+fn freestanding_full_std_discovery_keeps_generic_indices_and_core_time() {
+    // An explicit development std override discovers the complete library;
+    // unrelated hosted clock internals must not poison freestanding callers.
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src/lib.hue");
+    for (relative, expected) in [
+        ("pass/std_generic_indices.hue", None),
+        ("fail/std_freestanding_clock.hue", Some("HUE-R004")),
+        ("fail/std_hosted_capability.hue", Some("HUE-R004")),
+        ("fail/std_freestanding_last_index.hue", Some("HUE-M009")),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_hue"))
+            .env("HUE_STD_PATH", &library)
+            .args(["check", "--json"])
+            .arg(fixture(relative))
+            .output().unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        match expected {
+            None => assert!(output.status.success(), "{relative}: {result}"),
+            Some(code) => {
+                assert!(!output.status.success(), "{relative}: accepted invalid program");
+                assert!(result["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == code), "{relative}: {result}");
+            }
+        }
+    }
 }

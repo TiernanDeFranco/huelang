@@ -1,0 +1,17 @@
+#[target(freestanding)]
+use std::array::{last_index, len};
+use std::time::Duration;
+struct Entry { v: u64 }
+fn main() -> i32 {
+    let bytes: [u8; 3] = [1,2,3];
+    let records = [Entry{v:42},Entry{v:17}];
+    let index = last_index(&bytes);
+    #[assert(index == 2)];
+    let count = len(&records);
+    #[assert(count == 2)];
+    let final_record = last_index(&records);
+    #[assert(final_record == 1)];
+    let interval = Duration::millis(5);
+    if interval.as_nanos() != 5000000 { return 1; }
+    0
+}
