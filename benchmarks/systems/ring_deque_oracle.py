@@ -8,6 +8,12 @@ import subprocess
 import sys
 
 
+def mismatch(expr, expected):
+    if expected is None:
+        return f"{expr}!=None"
+    return f"{expr}==None || ({expr}??0)!={expected}"
+
+
 def generate() -> str:
     rng = random.Random(0xD3C0)
     chunks = ["use std::collections::ring::{empty,try_push_front,try_push_back,pop_front,pop_back,get};"]
@@ -20,6 +26,8 @@ def generate() -> str:
         for step in range(12):
             operation = rng.randrange(5)
             value = rng.randrange(1, 1000)
+            if step % 4 == 0:
+                value = 0
             failure = case * 100 + step + 1
             if operation < 2:
                 side = "front" if operation == 0 else "back"
@@ -31,20 +39,22 @@ def generate() -> str:
                     body.append(f"if r==None{{return {failure};}} c=r.inner();")
             elif operation < 4:
                 side = "front" if operation == 2 else "back"
-                expected = (q.popleft if operation == 2 else q.pop)() if q else 0
-                body.append(f"let r=pop_{side}(&mut slots,c); if (r.value??0)!={expected}{{return {failure};}} c=r.cursor;")
+                expected = (q.popleft if operation == 2 else q.pop)() if q else None
+                body.append(f"let r=pop_{side}(&mut slots,c); if {mismatch('r.value', expected)}{{return {failure};}} c=r.cursor;")
             else:
                 offset = rng.randrange(len(q) + 2)
-                expected = q[offset] if offset < len(q) else 0
-                body.append(f"if (get(&slots,c,{offset})??0)!={expected}{{return {failure};}}")
-            body.append(f"if c.len()!={len(q)}{{return {failure};}}")
-        for offset, expected in enumerate(q):
-            body.append(f"if (get(&slots,c,{offset})??0)!={expected}{{return {case*100+50+offset};}}")
+                expected = q[offset] if offset < len(q) else None
+                body.append(f"let item=get(&slots,c,{offset});if {mismatch('item', expected)}{{return {failure};}}")
+            body.append(f"if c.len()!={len(q)} || c.capacity()!={cap}{{return {failure};}}")
+            for offset, expected in enumerate(q):
+                body.append(f"let item=get(&slots,c,{offset});if {mismatch('item', expected)}{{return {failure};}}")
+            body.append(f"if get(&slots,c,{len(q)})!=None{{return {failure};}}")
         body.append("0}")
         chunks.extend(body)
     chunks.append("fn main()->i32 {")
+    # The OS may keep only eight exit bits. Never truncate a failure to zero.
     for case in range(cases):
-        chunks.append(f"let r=case_{case}();if r!=0{{return r;}}")
+        chunks.append(f"let r=case_{case}();if r!=0{{return {case+1};}}")
     chunks.append("0}")
     return "\n".join(chunks) + "\n"
 

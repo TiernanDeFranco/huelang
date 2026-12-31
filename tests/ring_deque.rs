@@ -21,3 +21,38 @@ fn ring_deque_is_verified_and_native() {
     assert!(!rejected.diagnostics.is_empty());
     let _=fs::remove_file(&file);let _=fs::remove_dir(&dir);
 }
+
+#[test]
+fn ring_contracts_reject_wrong_length_and_capacity() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ring_deque/main.hue");
+    let ring = include_str!("../std/src/collections/ring.hue");
+    let check = |source: &str| {
+        Session::one_shot().check_edited_entry(
+            &path,
+            Settings::default(),
+            &Default::default(),
+            format!("{source}\nfn main()->i32{{0}}\n"),
+        )
+    };
+    let good = check(ring);
+    assert!(good.diagnostics.is_empty(), "{:#?}", good.diagnostics);
+    for (from, to) in [
+        ("head: head, len: cursor.len - 1", "head: head, len: cursor.len"),
+        (
+            "head: cursor.head, len: cursor.len - 1",
+            "head: cursor.head, len: cursor.len",
+        ),
+        (
+            "head: 0, len: 0, capacity: capacity",
+            "head: 0, len: 0, capacity: 0",
+        ),
+    ] {
+        assert!(ring.contains(from));
+        let invalid = check(&ring.replace(from, to));
+        assert!(
+            invalid.diagnostics.iter().any(|d| d.code == "HUE-M009"),
+            "{:#?}",
+            invalid.diagnostics
+        );
+    }
+}

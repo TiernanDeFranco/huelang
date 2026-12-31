@@ -11,13 +11,15 @@ pub struct RingCursor {
 }
 
 /// Start with a buffer whose slots are all None, including zero capacity.
-pub fn empty(capacity: usize) -> RingCursor {
+pub fn empty(capacity: usize) -> RingCursor
+    ens: [result.len == 0, result.capacity == capacity, result.head == 0]
+{
     RingCursor { head: 0, len: 0, capacity: capacity }
 }
 
 impl RingCursor {
-    pub fn len(&self) -> usize { self.len }
-    pub fn capacity(&self) -> usize { self.capacity }
+    pub fn len(&self) -> usize ens: [result == self.len] { self.len }
+    pub fn capacity(&self) -> usize ens: [result == self.capacity] { self.capacity }
     pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn is_full(&self) -> bool { self.len == self.capacity }
 }
@@ -73,7 +75,12 @@ pub struct Pop<T> {
 
 /// Remove the first item. Empty, mismatched storage or a vacant target
 /// returns None and the unchanged cursor. On success clear exactly one slot.
-pub fn pop_front<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor) -> Pop<T> {
+pub fn pop_front<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor) -> Pop<T>
+    ens: [result.cursor.capacity == cursor.capacity,
+          result.value != None || result.cursor.len == cursor.len,
+          result.value != None || result.cursor.head == cursor.head,
+          result.value == None || result.cursor.len == cursor.len - 1]
+{
     if cursor.capacity != storage.len() || cursor.len == 0 || cursor.head >= cursor.capacity {
         return Pop { cursor: cursor, value: None };
     }
@@ -85,7 +92,12 @@ pub fn pop_front<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor) -> Pop<
 }
 
 /// Remove the last item without moving the remaining data.
-pub fn pop_back<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor) -> Pop<T> {
+pub fn pop_back<T: Copy>(storage: &mut [Option<T>], cursor: RingCursor) -> Pop<T>
+    ens: [result.cursor.capacity == cursor.capacity,
+          result.value != None || result.cursor.len == cursor.len,
+          result.value != None || result.cursor.head == cursor.head,
+          result.value == None || result.cursor.len == cursor.len - 1]
+{
     if cursor.capacity != storage.len() || cursor.len == 0 || cursor.head >= cursor.capacity {
         return Pop { cursor: cursor, value: None };
     }
