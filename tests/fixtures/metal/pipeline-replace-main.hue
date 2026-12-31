@@ -1,0 +1,71 @@
+// Ordinary Hue prewarmed pipeline replacement, offline direct and native artifacts.
+use std::render;
+use std::render::{metal,target};
+use std::math::Vec4;
+use pkg::additive;
+
+fn pixels_ok(pixels:&[u8;16])->bool{
+    let expected:[u8;4]=[96,192,255,208];
+    for i in 0..16{if pixels[i]!=expected[i%4]{return false;}}
+    true
+}
+@fn exercise(force:u32)->i32{
+    let mut status:i32=0;
+    let device=metal::open_offscreen@(force,0,&mut status);
+    if device.is_null(){return 1;}
+    let mut picture:render::Texture=0;
+    let mut sampler:render::Sampler=0;
+    let mut pipeline:render::Pipeline=0;
+    let mut surface:target::Target=0;
+    let mut unused:render::Texture=0;
+    let bytes:[u8;4]=[255,255,255,255];
+    status=render::create_texture@(device,1,1,&bytes,&mut picture);
+    if status!=0{render::shutdown(device);return status;}
+    status=render::create_sampler@(device,render::nearest(),render::clamp(),&mut sampler);
+    if status!=0{render::shutdown(device);return status;}
+    let shader=additive::program();
+    if shader.vertex_bindless.len()==0||shader.fragment_bindless.len()==0{render::shutdown(device);return 2;}
+    let state=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_additive(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    let opaque=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    status=#render::raster_pipeline[device,shader,&opaque,&mut pipeline];
+    if status!=0{render::shutdown(device);return status;}
+    let mut replacement:render::Pipeline=0;
+    status=#render::raster_pipeline[device,shader,&state,&mut replacement];
+    if status!=0{render::shutdown(device);return status;}
+    status=render::replace_pipeline(device,&mut pipeline,replacement);
+    if status!=0||pipeline!=replacement{render::shutdown(device);return 4;}
+    if status!=0{render::shutdown(device);return status;}
+    status=target::create@(device,2,2,0,target::format_rgba8_unorm(),&mut surface,&mut unused);
+    if status!=0{render::shutdown(device);return status;}
+    status=render::begin_frame@(device);
+    if status!=0{render::shutdown(device);return status;}
+    status=target::begin(device,surface,32.0/255.0,64.0/255.0,96.0/255.0,16.0/255.0);
+    if status!=0{render::shutdown(device);return status;}
+    status=render::set_pipeline(device,pipeline);
+    if status!=0{render::shutdown(device);return status;}
+    for i in 0..3{
+        let ink=if i==0 {Vec4{x:1.0,y:1.0,z:1.0,w:0.0}}
+            else if i==1 {Vec4{x:1.0,y:0.0,z:1.0,w:64.0/255.0}}
+            else {Vec4{x:0.0,y:1.0,z:1.0,w:128.0/255.0}};
+        let payload=additive::pack(additive::Draw{picture:additive::texture(picture),filtering:additive::sampler(sampler),ink:ink});
+        status=render::push_constants(device,&payload);
+        if status!=0{render::shutdown(device);return status;}
+        status=render::draw(device,3,0);
+        if status!=0{render::shutdown(device);return status;}
+    }
+    status=target::end(device);
+    if status!=0{render::shutdown(device);return status;}
+    status=render::end_frame(device);
+    if status!=0{render::shutdown(device);return status;}
+    let mut pixels:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    status=target::readback@(device,surface,&mut pixels,8);
+    if status!=0{render::shutdown(device);return status;}
+    if !pixels_ok(&pixels){render::shutdown(device);return 3;}
+    render::shutdown(device);
+    0
+}
+@fn main()->i32{
+    let status=exercise@(0);
+    if status!=0{return status;}
+    exercise@(1)
+}

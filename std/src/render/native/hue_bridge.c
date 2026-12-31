@@ -384,7 +384,10 @@ int32_t hue_render_reload_ready(const void *device)
     if (!rhi) return RHI_ERROR_INVALID_ARGUMENT;
     if (rhi->recording != RHI_STATE_IDLE) return RHI_ERROR_INVALID_STATE;
     ext = rhi_extensions(rhi);
-    return ext && ext->pipeline_live ? RHI_OK : RHI_ERROR_UNSUPPORTED;
+    if (!ext || !ext->pipeline_live) return RHI_ERROR_UNSUPPORTED;
+    if (rhi->backend->abi_version >= RHI_BACKEND_FILE_RELOAD_ABI_VERSION &&
+        !ext->spirv_file_reload) return RHI_ERROR_UNSUPPORTED;
+    return RHI_OK;
 }
 
 int32_t hue_render_replace_pipeline(void *device, uint32_t *current, uint32_t replacement)

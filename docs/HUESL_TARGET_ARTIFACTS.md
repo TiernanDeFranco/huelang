@@ -423,3 +423,27 @@ library data is loaded. Graphics GPU timing remains separate from compute.
 Storage pointer escapes, additive blending, general compute, mesh and
 discrete-memory support are not implemented by this provider. This is not yet a complete Perro renderer port.
 Console SDK backends remain unimplemented.
+
+### Prewarmed Metal pipeline replacement
+
+The ordinary `std::render::replace_pipeline` takes an already prepared native
+pipeline between frames. Metal validates device, kind and generation before
+retiring the old handle; previously submitted Metal command buffers retain
+its native pipeline state until completion. There is no added GPU wait or
+runtime shader compile. Missing, stale, foreign-device or wrong-kind handles
+leave the current pipeline unchanged, and replacement during a frame is
+refused. The old logical handle becomes invalid immediately on success.
+
+SPIR-V `.hsp` file reload remains explicitly unsupported on Metal (including
+before attempting file access), rather than confusing a native artifact with
+a Vulkan packet. RHI extension ABI v8 separates SPIR-V file-reload capability
+from prewarmed pipeline liveness. Version 2–7 tables retain their original
+behavior and are never read beyond their declared layout; v1 has no extension.
+
+Native M1 oracle gates an actual in-flight frame, replaces the pipeline before
+the GPU can finish, and checks 8,192 exact old/new RGBA8 pixels in each of
+native argument-buffer and direct modes. A guard-page fixture checks legacy
+ABI 1–7 and v8 capability behavior, including unknown-version refusal. An
+ordinary Hue source-free C application exercises the same public replacement
+API with compiler-generated Metal artifacts. This is a Metal implementation,
+not a Windows-native or file-reload parity claim.

@@ -396,6 +396,7 @@ static rhi_result_t destroy_buffer(void*s,rhi_buffer_t h){return remove_kind(s,h
 static rhi_result_t destroy_texture(void*s,rhi_texture_t h){return remove_kind(s,h,METAL_TEXTURE);}
 static rhi_result_t destroy_sampler(void*s,rhi_sampler_t h){return remove_kind(s,h,METAL_SAMPLER);}
 static rhi_result_t destroy_pipeline(void*s,rhi_pipeline_t h){return remove_kind(s,h,METAL_PIPELINE);}
+static uint32_t pipeline_live(void*s,uint32_t h){return lookup(s,h,METAL_PIPELINE)!=NULL;}
 /* Exact per-frame heap, allocated from GPU-retired mapped storage. Every
  * entry is immutable while submitted. New uploads update only fresh slots
  * before submission. The command records each referenced resource for
@@ -839,8 +840,8 @@ static void stats(const void*state,rhi_stats_t*out){
 }
 static const rhi_target_backend_t targets={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_with_depth};
 static const rhi_backend_ext_t backend={
-    .core={RHI_BACKEND_TARGET_FORMAT_ABI_VERSION,init,metal_shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload,begin_frame,begin_pass,set_pipeline,push,draw,end_pass,end_frame},
-    .targets=&targets,.texture_chain=texture_chain,.capabilities=caps,.stats=stats,.compute_create=compute_create,.compute_run=compute_run,.compute_destroy=compute_destroy,.draw_indexed=draw_indexed,.update_buffer=update_buffer,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster
+    .core={RHI_BACKEND_FILE_RELOAD_ABI_VERSION,init,metal_shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload,begin_frame,begin_pass,set_pipeline,push,draw,end_pass,end_frame},
+    .targets=&targets,.pipeline_live=pipeline_live,.texture_chain=texture_chain,.capabilities=caps,.stats=stats,.compute_create=compute_create,.compute_run=compute_run,.compute_destroy=compute_destroy,.draw_indexed=draw_indexed,.update_buffer=update_buffer,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster
 };
 const rhi_backend_t *rhi_metal_backend(void){return &backend.core;}
 

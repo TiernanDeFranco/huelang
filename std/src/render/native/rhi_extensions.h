@@ -9,7 +9,8 @@ const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi)
             rhi->backend->abi_version == RHI_BACKEND_INDEXED_ABI_VERSION ||
             rhi->backend->abi_version == RHI_BACKEND_EXT_ABI_VERSION ||
             rhi->backend->abi_version == RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION ||
-            rhi->backend->abi_version == RHI_BACKEND_TARGET_FORMAT_ABI_VERSION)
+            rhi->backend->abi_version == RHI_BACKEND_TARGET_FORMAT_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_FILE_RELOAD_ABI_VERSION)
         ? (const rhi_backend_ext_t *)rhi->backend : NULL;
 }
 

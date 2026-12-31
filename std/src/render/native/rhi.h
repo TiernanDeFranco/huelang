@@ -11,6 +11,7 @@
 #define RHI_BACKEND_EXT_ABI_VERSION 5u
 #define RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION 6u
 #define RHI_BACKEND_TARGET_FORMAT_ABI_VERSION 7u
+#define RHI_BACKEND_FILE_RELOAD_ABI_VERSION 8u
 #define RHI_MAX_PUSH_CONSTANTS 128u
 #define RHI_MAX_AUTO_BIND 16u
 #define RHI_HANDLE_SLOT_MASK 0xfffu
@@ -189,7 +190,8 @@ typedef struct rhi_stats {
 /* Version 1 has only the core table. Version 2 ends at pipeline_live.
  * Version 3 appends texture_chain; version 4 appends indexed draws.
  * Version 5 adds explicit raster pipelines. Version 6 appends buffer updates.
- * All extension callbacks are optional. */
+ * Version 7 adds target format pipelines. Version 8 separates SPIR-V file
+ * reload from prewarmed pipeline liveness. All callbacks are optional. */
 typedef struct rhi_backend_ext {
     rhi_backend_t core;
     const struct rhi_target_backend *targets;
@@ -210,6 +212,8 @@ typedef struct rhi_backend_ext {
     rhi_result_t (*create_raster_pipeline)(void *, const rhi_pipeline_desc_t *, const rhi_raster_state_t *, rhi_pipeline_t *);
     rhi_result_t (*update_buffer)(void *, rhi_buffer_t, size_t, const void *, size_t);
     rhi_result_t (*create_target_raster_pipeline)(void *, const rhi_pipeline_desc_t *, const rhi_raster_state_t *, uint32_t, rhi_pipeline_t *);
+    /* Read only for v8+. Older pipeline_live callbacks implied SPIR-V reload. */
+    uint32_t spirv_file_reload;
 } rhi_backend_ext_t;
 
 const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi);
@@ -340,7 +344,8 @@ rhi_result_t rhi_init(const rhi_device_desc_t *desc, rhi_t **out)
         backend->abi_version != RHI_BACKEND_INDEXED_ABI_VERSION &&
         backend->abi_version != RHI_BACKEND_EXT_ABI_VERSION &&
         backend->abi_version != RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION &&
-        backend->abi_version != RHI_BACKEND_TARGET_FORMAT_ABI_VERSION) return RHI_ERROR_UNSUPPORTED;
+        backend->abi_version != RHI_BACKEND_TARGET_FORMAT_ABI_VERSION &&
+        backend->abi_version != RHI_BACKEND_FILE_RELOAD_ABI_VERSION) return RHI_ERROR_UNSUPPORTED;
     if (!backend->init || !backend->shutdown || !backend->is_bindless ||
         !backend->create_buffer || !backend->create_texture ||
         !backend->create_sampler || !backend->create_pipeline ||
