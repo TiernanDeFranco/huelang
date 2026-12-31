@@ -6570,6 +6570,15 @@ impl Checker<'_> {
             }
             ExprKind::Bool(value) => Ok(Value::Bool(Some(*value))),
             ExprKind::Char(value) => Ok(Value::Char(Some(*value))),
+            ExprKind::AssetBytes(bytes) => {
+                // Static file data is not a mutable or owning allocation. A single
+                // abstract buffer carries its exact extent regardless of file size.
+                // Pooled read-only literals can alias each other, including across calls.
+                let root = state.allocate(at, Contents::Live(Value::AbstractArray(Number::exact(bytes.len() as i128))));
+                state.roots[root].text_backing = Some(Box::default());
+                state.roots[root].may_be_literal = true;
+                Ok(Value::Pointer(Pointer { instance: None, place: Place::root(root), mutable: false, created: at }))
+            }
             ExprKind::Text(value) if expr.ty == Type::String => Ok(text::literal(state, value, at)),
             ExprKind::Text(value) => {
                 let terminator = usize::from(
@@ -8186,7 +8195,7 @@ pub(crate) fn is_read_only(expr: &Expr) -> bool {
         ExprKind::Int(_)
         | ExprKind::Bool(_)
         | ExprKind::Char(_)
-        | ExprKind::Text(_)
+        | ExprKind::Text(_) | ExprKind::AssetBytes(_)
         | ExprKind::Unit
         | ExprKind::None
         | ExprKind::Static(_)
@@ -11646,7 +11655,7 @@ fn expression_has_no_calls(expr: &Expr) -> bool {
         | ExprKind::Int(_)
         | ExprKind::Bool(_)
         | ExprKind::Char(_)
-        | ExprKind::Text(_)
+        | ExprKind::Text(_) | ExprKind::AssetBytes(_)
         | ExprKind::None
         | ExprKind::Unit
         | ExprKind::FunctionRef(_) => true,

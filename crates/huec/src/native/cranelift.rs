@@ -222,6 +222,19 @@ fn emit_with_leaf_dce(
             .map_err(|error| backend_error(span, error))?;
         statics.insert(definition.id, id);
     }
+    // The shared native closure already deduplicated immutable file blobs.
+    // Declare each once before body emission so repeated uses retain no
+    // second byte vector and produce only symbol + length descriptors.
+    let mut assets = HashMap::with_capacity(program.assets.len());
+    for (symbol, bytes) in &program.assets {
+        let id = module.declare_data(symbol, Linkage::Local, false, false)
+            .map_err(|e| backend_error(program.root, e))?;
+        let mut contents = DataDescription::new();
+        contents.set_align(1);
+        contents.define(if bytes.is_empty() { vec![0].into() } else { bytes.as_ref().into() });
+        module.define_data(id, &contents).map_err(|e| backend_error(program.root, e))?;
+        assets.insert(symbol.clone(), id);
+    }
     let prefixes = shared_prefix::candidates(program, release);
     let shared = if prefixes.is_empty() {
         None
@@ -363,6 +376,7 @@ fn emit_with_leaf_dce(
             module: &mut module,
             functions: &functions,
             statics: &statics,
+            assets: &assets,
             trait_tables: &trait_tables,
             string_literals: &mut string_literals,
             constant_tables: &mut constant_tables,
@@ -694,6 +708,7 @@ struct Body<'a, 'f> {
     module: &'a mut ObjectModule,
     functions: &'a HashMap<usize, FunctionDecl>,
     statics: &'a HashMap<usize, DataId>,
+    assets: &'a HashMap<String, DataId>,
     trait_tables: &'a HashMap<Vec<usize>, DataId>,
     string_literals: &'a mut HashMap<String, DataId>,
     constant_tables: &'a mut HashMap<(u64, Vec<u8>), DataId>,
@@ -4690,6 +4705,14 @@ impl Body<'_, '_> {
                 };
                 self.clear_owner(place, &expr.ty, span)?;
                 return Ok(value);
+            }
+            E::AssetBytes(bytes) => {
+                let symbol = super::plan::asset_symbol(bytes);
+                let id = *self.assets.get(&symbol).ok_or_else(|| unsupported(span,"file asset missing from verified native closure"))?;
+                let location = self.module.declare_data_in_func(id, self.builder.func);
+                let data = self.builder.ins().symbol_value(types::I64, location);
+                let len = self.builder.ins().iconst(types::I64, bytes.len() as i64);
+                return Ok(NativeValue::Pair(data, len));
             }
             E::Text(bytes) if super::utf8_view(&expr.ty) || crate::ffi::c_str_view(&expr.ty) => {
                 // Literal storage is read-only and equal literals may share an address.

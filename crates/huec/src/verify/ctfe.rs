@@ -212,7 +212,7 @@ impl Pass<'_> {
             E::Int(_)
             | E::Bool(_)
             | E::Char(_)
-            | E::Text(_)
+            | E::Text(_) | E::AssetBytes(_)
             | E::None
             | E::Unit
             | E::Local(_)
@@ -387,7 +387,7 @@ impl<'a> Checker<'a> {
                     | E::BorrowTraitInline(_)
                     | E::TraitOwnerData(_)
                     | E::CallTrait { .. }
-                    | E::Text(_)
+                    | E::Text(_) | E::AssetBytes(_)
                     | E::Push(..)
                     | E::TryPush(..)
                     | E::PushWithinCapacity(..)

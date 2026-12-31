@@ -181,7 +181,7 @@ fn linear_operations(body:&Block,name:&str)->Option<Vec<Linear>>{
 }
 fn simple_value(e:&Expr)->bool{
     match &e.kind{
-        E::Int(_)|E::Float{..}|E::Bool(_)|E::Text(_)|E::Char(_)|E::Path(_)|E::Unit|E::None=>true,
+        E::Int(_)|E::Float{..}|E::Bool(_)|E::Text(_)|E::AssetBytes { .. }|E::Char(_)|E::Path(_)|E::Unit|E::None=>true,
         E::Unary(_,v)|E::Field(v,..)=>simple_value(v),
         E::Binary(_,a,b)|E::Index(a,b)=>simple_value(a)&&simple_value(b),
         E::Call(a,values,_)=>simple_value(a)&&values.iter().all(simple_value),
@@ -231,7 +231,7 @@ fn statement(stmt:&Stmt,name:&str)->Option<usize>{
 }
 fn expression(expr:&Expr,name:&str)->Option<usize>{
     match &expr.kind{
-        E::Int(_)|E::Float{..}|E::Char(_)|E::Text(_)|E::Bool(_)|E::None|E::Unit|E::Layout(..)|E::FieldsOf(_)|E::TraitMethodPath(_)=>Some(0),
+        E::Int(_)|E::Float{..}|E::Char(_)|E::Text(_)|E::AssetBytes { .. }|E::Bool(_)|E::None|E::Unit|E::Layout(..)|E::FieldsOf(_)|E::TraitMethodPath(_)=>Some(0),
         E::Path(_)=>if direct(expr,name){None}else{Some(0)},
         E::Tuple(values)|E::Array(values)|E::HeapArray(values)=>expressions(values,name),
         E::Record(_,fields)=>expressions(fields.iter().map(|f|&f.value),name),

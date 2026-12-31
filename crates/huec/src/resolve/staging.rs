@@ -90,8 +90,12 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
     let records = std::mem::take(&mut loader.project.expansions);
     let bytes = generated_source_bytes(&records, loader.sources);
     let attempts = records.len();
+    // Assets read by explicit include paths are snapshotted in the same manifest.
+    // Keep that mutable table separate while expansion borrows the resolved graph.
+    let mut assets = std::mem::take(&mut loader.project.assets);
     let mut expander = Expander {
         project: &loader.project,
+        assets: &mut assets,
         sources: loader.sources,
         diagnostics: &mut loader.diagnostics,
         cache: cache.take().unwrap_or(&mut scratch),
@@ -210,6 +214,7 @@ pub(super) fn expand_project(loader: &mut Loader<'_>) {
         generated_callbacks,
         ..
     } = expander;
+    loader.project.assets = assets;
     loader.project.expansions = records;
     loader.project.expansion_cache_hits = hits;
     loader.project.persistent_expansion_hits = disk_hits;
@@ -240,6 +245,7 @@ struct LendInterface {
 
 struct Expander<'a> {
     project: &'a Project,
+    assets: &'a mut std::collections::BTreeMap<String, super::Asset>,
     sources: &'a mut Sources,
     diagnostics: &'a mut Vec<Diagnostic>,
     cache: &'a mut ExpansionCache,
@@ -658,6 +664,7 @@ impl Expander<'_> {
             | E::Float { .. }
             | E::Char(_)
             | E::Text(_)
+            | E::AssetBytes { .. }
             | E::Bool(_)
             | E::None
             | E::Path(_)
@@ -732,6 +739,9 @@ impl Expander<'_> {
             if root == "std" && module == "syntax" && query == "format_output")
         {
             return self.format_output(args, span);
+        }
+        if matches!(path.as_slice(), [name] if name == "include") {
+            return self.asset_query("include", args, span);
         }
         if matches!(path.as_slice(), [root, module, query]
             if root == "std" && module == "syntax" && matches!(query.as_str(), "asset_len" | "asset_byte"))
@@ -1065,10 +1075,10 @@ impl Expander<'_> {
             kind: E::Error,
             span,
         };
-        if self.project.syntax_module.is_none() || !self.project.is_entry_package(self.module) {
+        if (query != "include" && self.project.syntax_module.is_none()) || !self.project.is_entry_package(self.module) {
             self.error(
                 "HUE-X016",
-                "asset queries require std::syntax and belong in the entry package",
+                "asset queries belong in the entry package; asset_len and asset_byte require std::syntax",
                 span,
             );
             return error;
@@ -1088,6 +1098,47 @@ impl Expander<'_> {
         } else {
             Vec::new()
         };
+        if query == "include" {
+            let (input, text) = match args.as_slice() {
+                [input] => (input, false),
+                [input, Expr { kind: E::Path(mode), .. }] if mode.as_slice() == ["text"] => (input, true),
+                _ => {
+                    self.error("HUE-X016", "expected #include[asset] or #include[asset, text]", span);
+                    return error;
+                }
+            };
+            if let E::Text(path) = &input.kind {
+                if !self.assets.values().any(|asset| asset.path.as_os_str() == std::ffi::OsStr::new(path)) {
+                    // Only a literal directly authored in the user's entry package
+                    // can introduce a file read. Generated macro code must use an
+                    // already explicitly declared input; a dependency macro cannot
+                    // guess paths inside a consumer's source tree.
+                    if span.file != self.project.modules[self.module].file || !self.active.is_empty() {
+                        self.error("HUE-X016", "generated includes require an asset already declared by project source", input.span);
+                        return error;
+                    }
+                    let entry = &self.project.modules[0].path;
+                    match super::assets::load_path(entry, self.assets, path, input.span) {
+                        Ok(asset) => { self.assets.insert(format!("<include:{path}>"), asset); }
+                        Err(diagnostic) => { self.diagnostics.push(*diagnostic); return error; }
+                    }
+                }
+            }
+            let asset = match &input.kind {
+                E::Path(path) if path.len() == 1 => self.assets.get(&path[0]),
+                E::Text(path) => self.assets.values().find(|asset| asset.path.as_os_str() == std::ffi::OsStr::new(path)),
+                _ => None,
+            };
+            let Some(asset) = asset else {
+                self.error("HUE-X016", "include expects a declared asset name or literal entry-relative file path", input.span);
+                return error;
+            };
+            if text && std::str::from_utf8(&asset.bytes).is_err() {
+                self.error("HUE-X016", "included text is not valid UTF-8; omit text mode for arbitrary bytes", input.span);
+                return error;
+            }
+            return Expr { kind: E::AssetBytes { bytes: asset.bytes.clone(), text }, span };
+        }
         let (path, index) = match (query, args.as_slice()) {
             (
                 "asset_len",
@@ -1121,7 +1172,7 @@ impl Expander<'_> {
             }
         };
         let asset = match path.as_slice() {
-            [name] => self.project.assets.get(name),
+            [name] => self.assets.get(name),
             _ => None,
         };
         let Some(asset) = asset else {

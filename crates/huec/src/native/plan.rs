@@ -38,6 +38,7 @@ pub(super) struct Program<'a> {
     pub(super) slot_arrays: Vec<(Type, usize, Span)>,
     pub(super) functions: Vec<Arc<Function>>,
     pub(super) statics: BTreeMap<usize, Arc<Static>>,
+    pub(super) assets: BTreeMap<String, Arc<[u8]>>,
     pub(super) trait_tables: BTreeMap<Vec<usize>, (usize, Span)>,
     pub(super) inline_trait_payloads: Vec<Type>,
     pub(super) inline: Vec<InlineC>,
@@ -279,6 +280,10 @@ impl Program<'_> {
     pub(super) fn module(&self, id: usize) -> usize {
         self.check.project.functions[self.origin(id)].module
     }
+}
+
+pub(super) fn asset_symbol(bytes: &[u8]) -> String {
+    format!("hue_asset_{}", blake3::hash(bytes).to_hex())
 }
 
 pub(super) fn static_symbol(id: usize) -> String {
@@ -628,6 +633,7 @@ pub(super) fn prepare(
     let mut math = false;
     let mut functions = Vec::new();
     let mut statics = BTreeMap::new();
+    let mut assets = BTreeMap::<String, Arc<[u8]>>::new();
     let mut trait_tables = BTreeMap::new();
     let mut inline_trait_payloads = Vec::new();
     let mut slot_payloads: Vec<(Type, Span)> = Vec::new();
@@ -872,6 +878,13 @@ pub(super) fn prepare(
                                 "custom slot storage cannot back shared ownership",
                             ));
                         }
+                        E::AssetBytes(bytes) => {
+                            let symbol = asset_symbol(bytes);
+                            if let Some(old) = assets.get(&symbol) {
+                                if old.as_ref() != bytes.as_ref() { return Err(unsupported(expr.span, "embedded asset hash collision")); }
+                            } else { assets.insert(symbol, bytes.clone()); }
+                            return Ok(());
+                        }
                         E::Static(definition) => {
                             statics
                                 .entry(definition.id)
@@ -1040,6 +1053,7 @@ pub(super) fn prepare(
         slot_arrays,
         functions,
         statics,
+        assets,
         trait_tables,
         inline_trait_payloads,
         inline,

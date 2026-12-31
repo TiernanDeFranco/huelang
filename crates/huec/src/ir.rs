@@ -1294,6 +1294,8 @@ pub enum ExprKind {
     DataTruncate(Box<Expr>,Box<Expr>),
     /// Remove an existing indexed Copy element, preserving order.
     DataRemove(Box<Expr>,Box<Expr>),
+    /// Immutable file snapshot in static native storage.
+    AssetBytes(std::sync::Arc<[u8]>),
 }
 
 /// Runtime operands only. Proof expressions carry additional children that
@@ -1394,7 +1396,7 @@ macro_rules! runtime_children_impl {
             E::Int(_)
             | E::Bool(_)
             | E::Char(_)
-            | E::Text(_)
+            | E::Text(_) | E::AssetBytes(_)
             | E::None
             | E::Unit
             | E::Local(_)
@@ -2474,7 +2476,7 @@ fn summarize_expr(expr: &Expr, effects: &mut Effects, calls: &mut CalleeUses, st
         E::Int(_)
         | E::Bool(_)
         | E::Char(_)
-        | E::Text(_)
+        | E::Text(_) | E::AssetBytes(_)
         | E::None
         | E::Unit
         | E::Local(_)

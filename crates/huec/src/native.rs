@@ -555,6 +555,7 @@ fn emit_c_target(
         if check.project.ape { 1 } else { max_units },
     );
     emit_statics(&program, &mut types, &mut declarations, &mut units)?;
+    emit_assets(&program, &mut declarations, &mut units);
     emit_trait_tables(&program, &mut types, &mut declarations, &mut units)?;
     if let Some(entry) = program.entry {
         if let Some(symbol) = vendor_main {
@@ -628,6 +629,21 @@ fn emit_c_target(
     if let Some(symbol) = vendor_main { source.exports.push(symbol.to_owned()); source.exports.sort(); }
     source.optimization_ms = optimization_ms;
     Ok(source)
+}
+
+fn emit_assets(program: &plan::Program<'_>, declarations: &mut String, units: &mut [String]) {
+    let local = units.len() == 1;
+    let mut definitions = String::new();
+    for (symbol, bytes) in &program.assets {
+        let len = bytes.len().max(1);
+        if !local { writeln!(declarations, "extern const uint8_t {symbol}[{len}];").unwrap(); }
+        let linkage = if local { "static " } else { "" };
+        write!(definitions, "{linkage}const uint8_t {symbol}[{len}] = \"").unwrap();
+        if bytes.is_empty() { definitions.push_str("\\000"); }
+        for byte in bytes.iter() { write!(definitions, "\\{byte:03o}").unwrap(); }
+        definitions.push_str("\";\n");
+    }
+    units[0].insert_str(0, &definitions);
 }
 
 fn emit_statics(
@@ -3163,6 +3179,11 @@ impl Body<'_> {
     /// and must be saved before a later effect can change the storage it reads.
     fn value(&mut self, expr: &Expr) -> Result<String, Diagnostic> {
         let value = match &expr.kind {
+            E::AssetBytes(bytes) => {
+                let ty = self.types.name(&expr.ty, expr.span)?;
+                let symbol = plan::asset_symbol(bytes);
+                format!("(({ty}){{ (uint8_t *){symbol}, UINT64_C({}) }})", bytes.len())
+            }
             E::Text(bytes) if utf8_view(&expr.ty) || crate::ffi::c_str_view(&expr.ty) => {
                 let mut literal = String::from("\"");
                 for byte in bytes.bytes() {

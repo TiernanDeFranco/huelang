@@ -1374,6 +1374,8 @@ pub enum ExprKind {
     Error,
     /// A lexical nonescaping callback literal.
     ArrowClosure { params: Vec<ClosureParam>, body: Box<Expr> },
+    /// Resolved, declared build input. Never parsed as per-byte tokens.
+    AssetBytes { bytes: std::sync::Arc<[u8]>, text: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -351,7 +351,7 @@ Stages have no ambient filesystem, environment, clock or network access. Declare
 
 ## Declared byte assets
 
-An entry file can declare `#[asset(level = "data/level.txt")]`. The path is relative to the entry file's directory. Absolute paths, parent traversal, files resolving outside that directory, and nonregular files are rejected. A project can declare up to 64 assets and read at most 1 MiB in total. Dependencies cannot declare build assets or query the entry package's assets from their own bodies.
+An entry file can declare `#[asset(level = "data/level.txt")]`. The path is relative to the entry file's directory. Absolute paths, parent traversal, files resolving outside that directory, and nonregular files are rejected. A project can declare up to 64 distinct canonical files and read at most 1 MiB in total; repeated aliases count once against both budgets (at most 4096 input aliases). Dependencies cannot declare build assets or query the entry package's assets from their own bodies.
 
 `#std::syntax::asset_len[level]` and `#std::syntax::asset_byte[level, 0]` fold to integer literals. `asset_byte` takes a literal index and rejects reads past the declared input. These compiler queries expose a snapshot of bytes. Ordinary compile-time assertions can prove properties of the resulting values. No runtime input or validation code is emitted for the query. The asset manifest in JSON check output includes the path, byte count, SHA-256, and declaration location. Each check reads fresh bytes and semantic proof keys reflect the staged values observed by a function, so unobserved edits need not discard its proof.
 
@@ -392,3 +392,19 @@ struct Old { #[default(40)] hits:i32 }
 The `annotate_record` builder explicitly selects the attribute role, including when called by the same-name block role. Reversing declaration order does not change behavior. Duplicate roles, third overloads, mismatched visibility, pattern/procedural combinations and fake syntax types are rejected. This is a narrowly defined source metaprogramming feature, not general value-based function overloading. Binary native libraries expose ABI interfaces, not procedural macro source.
 
 The method declaration builders also accept an optional literal receiver mode: `inherent_methods(block, "State", "mut")` inserts `&mut self`; `"shared"` inserts `&self`; `"value"` or omission retains the existing by-value receiver. For `trait_methods(block, trait, "State", "mut", ConcreteAPI)` the receiver mode precedes the concrete trait type arguments. The generated reference receivers are ordinary typed method receivers and must satisfy the selected trait and normal verifier rules. No state copy or allocation is implied. A private alias resolving to the actual nominal record can serve as the adapter receiver name.
+
+### Whole-file static inclusion
+
+Use `#include["path"]` directly in entry-package source; the path is itself an explicit build-input declaration relative to the entry file directory. `#include[name]` selects an existing root `#[asset(name = "path")]` declaration. Generated macro code may include an already declared input but cannot silently introduce new filesystem reads. Duplicate direct paths reuse the same snapshot. `#include[name, text]` and the equivalent literal-path form yield a `string` view after strict compile-time UTF-8 validation. Byte mode returns `&[u8]`, preserving arbitrary bytes including embedded NUL. The 64-distinct-file and 1 MiB budgets remain, and all bytes observed by `include` participate in proof and native code cache identities.
+
+The compiler records a single immutable blob expression, not a generated array of byte expressions. Native lowering pools equal blobs in read-only data and constructs only a pointer/length descriptor. Its extent is known to the verifier; an asset byte is not modeled as a compile-time scalar unless explicitly queried with `asset_byte`. Pass the view into verified parser functions; general bare slice return lifetime inference remains restricted. Neither runtime file I/O nor heap storage is needed. These views do not themselves prove an asset format, alignment, offsets or internal references. Parse and validate before interpreting layout; use typed build-time transforms only when a later build stage verifies the record/wire representation.
+
+```hue
+fn first(bytes: &[u8]) -> u8 req: [bytes.len() >= 1] { bytes[0] }
+fn main() -> i32 {
+    let data = #include["data/level.bin"];
+    #[assert(data.len() > 0)];
+    if first(data) == 0 { return 1; }
+    0
+}
+```

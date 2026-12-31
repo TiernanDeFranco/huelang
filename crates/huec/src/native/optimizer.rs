@@ -741,7 +741,7 @@ fn discardable(expr: &Expr) -> bool {
         return false;
     }
     match &expr.kind {
-        E::Local(_) | E::Int(_) | E::Bool(_) | E::Unit | E::Char(_) | E::Text(_) => true,
+        E::Local(_) | E::Int(_) | E::Bool(_) | E::Unit | E::Char(_) | E::Text(_) | E::AssetBytes(_) => true,
         E::Record(fields) => fields.iter().all(|(_, field)| value(field).is_some()),
         E::Array(items) => items.iter().all(|item| value(item).is_some()),
         E::PackTraitRef { reference, .. } => {

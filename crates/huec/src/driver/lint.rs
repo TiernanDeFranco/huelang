@@ -729,7 +729,7 @@ fn visit_expression(expr: &Expr, exposing_address: bool, visit: &mut impl FnMut(
         E::Int(_)
         | E::Bool(_)
         | E::Char(_)
-        | E::Text(_)
+        | E::Text(_) | E::AssetBytes(_)
         | E::Unit
         | E::None
         | E::Local(_)

@@ -4914,6 +4914,7 @@ impl<'a> Lower<'a> {
             }
             E::Bool(b) => ex(K::Bool(*b), Type::Bool, e.span),
             E::Char(c) => ex(K::Char(*c), Type::Char, e.span),
+            E::AssetBytes { bytes, text } => ex(K::AssetBytes(bytes.clone()), if *text { Type::String } else { byte_view() }, e.span),
             E::Text(text) => {
                 let ty = match hint {
                     Some(
@@ -6107,6 +6108,7 @@ impl<'a> Lower<'a> {
             E::Bool(_) => Some(Type::Bool),
             E::Char(_) => Some(Type::Char),
             E::Text(_) => Some(Type::String),
+            E::AssetBytes { text, .. } => Some(if *text { Type::String } else { byte_view() }),
             E::Unary(UnOp::Neg, value) => self.hint(value),
             E::Unary(UnOp::Deref, value) => match self.hint(value)? {
                 Type::Ptr { inner, .. } | Type::RawPtr { inner, .. } | Type::Owner(inner) => {
