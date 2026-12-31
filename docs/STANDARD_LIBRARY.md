@@ -183,7 +183,7 @@ establish arbitrary C memory safety.
 | `std::collections` | `SlotMap<T; N>` and `SlotKey` for inline, generation-checked storage |
 | `std::collections::slots` | Four inline optional integers with allocation-free insertion, lookup and removal |
 
-For example, `array::get_i32(items, i)` exposes a caller obligation on the index and proves its result equals the element at that index. `array::try_get_i32` keeps the check inside the callee and returns `None` on an invalid index. The implemented helpers do not allocate or require an OS. `std::math::x` and `y` prove their results equal the selected coordinate in the supplied view. These examples use concrete helpers; the checked generic slice helpers below support Copy elements. The modular checker supports two writable Copy slices when the caller proves a full-extent `Disjoint` requirement.
+For example, `array::get_i32(items, i)` exposes a caller obligation on the index and proves its result equals the element at that index. `array::try_get` keeps the check inside the callee and returns `None` on an invalid index. The implemented helpers do not allocate or require an OS. `std::math::x` and `y` prove their results equal the selected coordinate in the supplied view. These examples use concrete helpers; the checked generic slice helpers below support Copy elements. The modular checker supports two writable Copy slices when the caller proves a full-extent `Disjoint` requirement.
 
 ```hue
 #[target(freestanding)]

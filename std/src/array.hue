@@ -92,17 +92,6 @@ pub fn get_i32(items: &[i32], i: usize) -> i32
     items[i]
 }
 
-pub fn try_get_i32(items: &[i32], i: usize) -> Option<i32> {
-    if i < items.len() {
-        return items[i];
-    }
-    None
-}
-
-pub fn middle_i32(items: &[i32; 3]) -> i32 {
-    items[1]
-}
-
 /// Returns both inputs in ascending order in a two-element inline array.
 ///
 /// ```hue,check

@@ -1,4 +1,4 @@
-use std::array::try_get_i32;
+use std::array::try_get;
 
 struct Player {
     hp: i32,
@@ -25,7 +25,7 @@ fn heal(player: &mut Player, hp: i32)
 fn main() -> i32 {
     let mut player = Player { hp: 10, gold: 25 };
     let health_levels = [15, 20];
-    let hp = try_get_i32(&health_levels, 0) ?? 10;
+    let hp = try_get(&health_levels, 0) ?? 10;
     heal(&mut player, hp);
     inspect_gold(&player)
 }

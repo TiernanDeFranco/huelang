@@ -580,6 +580,7 @@ fn freestanding_full_std_discovery_keeps_generic_indices_and_core_time() {
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src/lib.hue");
     for (relative, expected) in [
         ("pass/std_generic_indices.hue", None),
+        ("pass/std_generic_try_get.hue", None),
         ("fail/std_freestanding_clock.hue", Some("HUE-R004")),
         ("fail/std_hosted_capability.hue", Some("HUE-R004")),
         ("fail/std_freestanding_last_index.hue", Some("HUE-M009")),

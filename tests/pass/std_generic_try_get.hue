@@ -1,0 +1,10 @@
+use std::array::try_get;
+struct Entry { number:u64 }
+fn main()->i32 {
+ let items = [Entry{number:11}, Entry{number:19}];
+ let present=try_get(&items,1);
+ let absent=try_get(&items,2);
+ if absent!=None || present==None { return 1; }
+ let entry=present.inner(); if entry.number!=19 { return 2; }
+ 0
+}
