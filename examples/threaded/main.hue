@@ -1,0 +1,24 @@
+use std::thread::Thread;
+
+@fn main() -> i32 {
+    let made = Thread::new@("Physics");
+    if made == None { return 1; }
+    let physics = made.inner();
+    let tick: u64 = 21;
+    let accepted = #threaded[physics, tick] {
+        (tick % 1000) * 2
+    };
+    if accepted == 0 || !physics.wait() { return 2; }
+    if (physics.latest() ?? 0) != 42 { return 3; }
+    #threaded["Physics"] {
+        let distance: u64 = 100;
+        distance + 1
+    }
+    if !physics.wait() || (physics.latest() ?? 0) != 101 { return 4; }
+    #threaded[Thread::Main] { 123 }
+    let main = Thread::main();
+    if Thread::pump(1) != 1 || (main.latest() ?? 0) != 123 { return 5; }
+    if !physics.stop() { return 6; }
+    0
+}
+

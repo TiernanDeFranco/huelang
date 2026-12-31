@@ -663,7 +663,8 @@ pub(super) fn prepare(
                     "FFI symbol conflicts with a compiler-generated or runtime identifier",
                 ));
             }
-            if let Some(previous) = external_symbols.insert(symbol, original.signature.declaration)
+            if !(symbol == "hue_std_thread_dispatch_copy" && original.signature.name.contains("$threaded_"))
+                && let Some(previous) = external_symbols.insert(symbol, original.signature.declaration)
             {
                 let mut error = unsupported(
                     original.signature.declaration,

@@ -1,0 +1,35 @@
+use std::thread::{Thread, launch, shutdown};
+
+fn simulate(tick: u64) -> u64 {
+    tick % 1000
+}
+
+fn observe() -> Option<u64> {
+    let found = Thread::find("Physics");
+    if found == None { return None; }
+    let physics = found.inner();
+    physics.latest()
+}
+
+@fn main() -> i32 {
+    let owner = launch@(simulate, 3);
+    if owner.is_null() { return 1; }
+    let named = Thread::register("Physics".bytes(), owner);
+    if named == None { shutdown(owner); return 2; }
+    let physics = named.inner();
+    let id = physics.id();
+    while !physics.try_submit(42) {}
+    while (observe() ?? 0) != 42 {}
+    let snapshot = physics.latest() ?? 0;
+    shutdown(owner);
+    if snapshot != 42 || physics.latest() != None || Thread::find("Physics") != None { return 3; }
+    let next = launch@(simulate, 1);
+    if next.is_null() { return 4; }
+    let again = Thread::register("Physics".bytes(), next);
+    if again == None { shutdown(next); return 5; }
+    let replacement = again.inner();
+    let stale = physics.try_submit(7);
+    shutdown(next);
+    if stale || replacement.id() == id { return 6; }
+    0
+}

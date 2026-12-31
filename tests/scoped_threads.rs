@@ -352,6 +352,8 @@ fn partitioned_and_async_workers_run_on_both_backends() {
     let serial_pool = parallel.replace("pool_open@(4, 1)", "pool_open@(1, 1)");
     for source in [
         include_str!("../examples/thread/main.hue"),
+        include_str!("../examples/threaded/main.hue"),
+        include_str!("../examples/threaded_struct/main.hue"),
         include_str!("../examples/parallel_particles/main.hue"),
         include_str!("../examples/worker_channel/main.hue"),
         parallel,
@@ -450,5 +452,63 @@ void pass(struct particle *items, uint64_t length, void (*job)(struct particle *
                 .code(),
             Some(0)
         );
+    }
+}
+
+#[test]
+fn threaded_blocks_lift_verified_workers_and_reject_implicit_captures() {
+    let compiler = Path::new(env!("CARGO_BIN_EXE_hue"));
+    let fixture = Fixture::new(
+        r#"fn main() -> i32 {
+            let value: u64 = 5;
+            #threaded["Physics", value] { value % 3 }
+            #threaded[Thread::Main] { let local = 42; }
+            0
+        }"#,
+    );
+    for args in [["verify", "main.hue", "--clean"], ["verify", "main.hue", "--audit"]] {
+        let (output, report) = fixture.run(compiler, &args);
+        assert!(output.status.success(), "{report:#}");
+        let functions = report["verification"].as_array().unwrap();
+        assert_eq!(
+            functions
+                .iter()
+                .filter(|f| f["function"].as_str().unwrap().contains("::$threaded_"))
+                .count(),
+            2
+        );
+        assert!(functions.iter().any(|f| {
+            f["foreign_effects"]["dispatched_callbacks"] == serde_json::json!([1])
+        }));
+    }
+
+    for (source, code) in [
+        (r#"struct Body { name: string }
+struct Batch { body: Body }
+fn main() {
+    let data = Batch { body: Body { name: "no" } };
+    #threaded["Physics", data] { 42 }
+}"#, "HUE-T041"),
+        (r#"use std::thread::Thread;
+struct Large { a: [u64; 24] }
+fn main() -> i32 {
+    let data = Large { a: [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7] };
+    let queued = #threaded[Thread::Main, data] { data.a[23] };
+    let main = Thread::main();
+    if queued != 1 || Thread::pump(1) != 1 || (main.latest() ?? 0) != 7 { return 1; }
+    0
+}"#, "HUE-M018"),
+        (r#"fn main() { let x: u64 = 1; #threaded["P"] { x } }"#, "HUE-T002"),
+        (r#"fn main() { let x: i32 = 1; #threaded["P", x] { x } }"#, "HUE-T004"),
+        (r#"fn main() { #threaded["P"] { std::thread::current_id() } }"#, "HUE-F018"),
+        (r#"trusted ffi fn bad(f: fn(u64) -> u64, p: &u64) -> u8
+            effects: [Dispatch(f), Read(p)];
+            fn main() {}"#, "HUE-F022"),
+    ] {
+        let fixture = Fixture::new(source);
+        let (output, report) = fixture.run(compiler, &["verify", "main.hue", "--clean"]);
+        assert!(!output.status.success(), "{report:#}");
+        assert!(report["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == code),
+                "{report:#}");
     }
 }

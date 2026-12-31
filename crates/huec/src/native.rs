@@ -587,6 +587,12 @@ fn emit_c_target(
     } else {
         ""
     };
+    for (&id, (payload, span)) in &work.copy_callbacks {
+        let ty = types.name(payload, *span)?;
+        let head = format!("{linkage}uint64_t hue_copy_callback_{id}(const void *data)");
+        writeln!(declarations, "{head};").unwrap();
+        writeln!(units[0], "{head} {{ {ty} value; memcpy(&value, data, sizeof(value)); return hue_f{id}(&value); }}").unwrap();
+    }
     for (&id, (parameters, span)) in &work.void_callbacks {
         let mut head = format!("{linkage}void hue_c_callback_{id}(");
         let mut arguments = String::new();
@@ -1032,8 +1038,12 @@ fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work),
         if explicit_extern(signature) {
             let symbol = ffi_link_name(signature);
             work.externs.insert(function.id, symbol.to_owned());
-            let head = types.c_head(signature, symbol, false)?;
-            writeln!(declarations, "extern {head};").unwrap();
+            if symbol == "hue_std_thread_dispatch_copy" && signature.name.contains("$threaded_") {
+                writeln!(declarations, "extern uint8_t {symbol}(uint64_t, uint64_t (*)(const void *), const void *, uint64_t);").unwrap();
+            } else {
+                let head = types.c_head(signature, symbol, false)?;
+                writeln!(declarations, "extern {head};").unwrap();
+            }
             let module = work.foreign.entry(program.module(function.id)).or_default();
             module.origin.get_or_insert(signature.declaration);
         } else if signature.ffi.is_some() {
@@ -1768,6 +1778,7 @@ struct Work {
     foreign: BTreeMap<usize, ModuleC>,
     // Generated Hue functions return a byte for Unit. A C callback with this
     // result type needs a void-returning wrapper, once per referenced function.
+    copy_callbacks: BTreeMap<usize, (Type, Span)>,
     void_callbacks: BTreeMap<usize, (Vec<Type>, Span)>,
     archive: bool,
     firmware: bool,
@@ -5030,6 +5041,10 @@ impl Body<'_> {
         {
             if let Some(symbol) = self.work.ffi_definitions.get(&id) {
                 return Ok(symbol.clone());
+            }
+            if crate::ffi::copy_callback(ty) && let Type::Ptr { inner, .. } = &params[0] {
+                self.work.copy_callbacks.insert(id, ((**inner).clone(), span));
+                return Ok(format!("hue_copy_callback_{id}"));
             }
             if **ret == Type::Unit {
                 self.work

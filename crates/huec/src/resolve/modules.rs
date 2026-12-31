@@ -150,6 +150,12 @@ impl StdHints {
             }
             let span = token.span;
             let name = &text[span.start..span.end];
+            if name == "threaded" && i > 0 && tokens[i - 1].kind == TokenKind::Hash
+                && tokens.get(i + 1).is_some_and(|next| next.kind == TokenKind::LBracket)
+            {
+                hints.token.get_or_insert(span);
+                hints.providers.entry("thread".into()).or_insert(span);
+            }
             if name == "std" {
                 hints.token.get_or_insert(span);
             }

@@ -1,0 +1,46 @@
+use std::thread::{current_id, start_u64, try_result_u64, wait_u64, worker_id, close};
+use std::thread::channel;
+
+fn square(input: u64) -> u64 {
+    let n = input % 10000;
+    n * n
+}
+
+@fn standalone() -> i32 {
+    let main_id = current_id();
+    let worker = start_u64@(square, 9);
+    if worker.is_null() { return 1; }
+    let id = worker_id(worker);
+    let mut value: u64 = 0;
+    let ready = try_result_u64(worker, &mut value);
+    let result = wait_u64(worker);
+    let same_id = worker_id(worker) == id;
+    close(worker);
+    if id == main_id || !same_id || result != 81 || (ready != 0 && value != 81) { return 2; }
+
+    0
+}
+
+@fn main() -> i32 {
+    let check = standalone@();
+    if check != 0 { return check; }
+    let main_id = current_id();
+    let physics = channel::open_u64@(square, 3);
+    if physics.is_null() { return 3; }
+    let named = channel::set_name(physics, "Physics".bytes());
+    let physics_id = channel::worker_id(physics);
+    let mut snapshot: u64 = 42;
+    let mut tick: u64 = 1;
+    let mut status = 0;
+    if physics_id == main_id { status = 4; }
+    if channel::try_latest_u64(physics, &mut snapshot) != 0 || snapshot != 42 { status = 5; }
+    // A real game does other work between polls. Retry a busy tick.
+    while snapshot != 9 {
+        if tick <= 3 && channel::try_submit_u64(physics, tick) != 0 {
+            tick = tick + 1;
+        }
+        channel::try_latest_u64(physics, &mut snapshot);
+    }
+    channel::close(physics);
+    status
+}

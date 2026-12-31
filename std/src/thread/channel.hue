@@ -34,3 +34,122 @@ pub trusted ffi fn hue_std_channel_receive_u64(channel: ^mut (), output: &mut u6
 pub use hue_std_channel_close as close;
 pub trusted ffi fn hue_std_channel_close(channel: ^mut ())
     effects: [Release(channel)];
+
+/// Native identity. The host can reuse IDs after thread exit.
+pub use hue_std_channel_worker_id as worker_id;
+pub trusted ffi fn hue_std_channel_worker_id(channel: ^mut ()) -> u64
+    effects: [BorrowHandle(channel, hue_std_channel_close)];
+
+/// Set a debugger label from UTF-8 bytes. Returns zero on failure.
+pub use hue_std_channel_set_name as set_name;
+pub trusted ffi fn hue_std_channel_set_name(channel: ^mut (), name: &[u8]) -> u8
+    effects: [BorrowHandle(channel, hue_std_channel_close), Read(name)];
+
+/// Submit without waiting for the lock. Zero means retry (busy or full).
+pub use hue_std_channel_try_submit_u64 as try_submit_u64;
+pub trusted ffi fn hue_std_channel_try_submit_u64(channel: ^mut (), input: u64) -> u8
+    effects: [BorrowHandle(channel, hue_std_channel_close)];
+
+/// Consume the latest completed value and discard older results. Zero leaves output unchanged.
+pub use hue_std_channel_try_latest_u64 as try_latest_u64;
+pub trusted ffi fn hue_std_channel_try_latest_u64(channel: ^mut (), output: &mut u64) -> u8
+    effects: [BorrowHandle(channel, hue_std_channel_close), Write(output)];
+
+/// Launch a snapshot worker. Only the launch owner can shut it down.
+pub use hue_std_thread_launch as launch;
+pub trusted ffi @fn hue_std_thread_launch(worker: fn(u64) -> u64, capacity: usize) -> ^mut ()
+    req: [capacity > 0]
+    effects: [Start(worker), Acquire(hue_std_thread_shutdown), Dealloc];
+
+pub use hue_std_thread_shutdown as shutdown;
+pub trusted ffi fn hue_std_thread_shutdown(owner: ^mut ())
+    effects: [Release(owner)];
+
+trusted ffi fn hue_std_thread_bind(owner: ^mut (), name: &[u8]) -> u64
+    effects: [BorrowHandle(owner, hue_std_thread_shutdown), Read(name)];
+trusted ffi fn hue_std_thread_find(name: &[u8]) -> u64
+    effects: [Read(name)];
+trusted ffi fn hue_std_thread_peek(key: u64, output: &mut u64) -> u8
+    effects: [Write(output)];
+trusted ffi fn hue_std_thread_submit(key: u64, input: u64) -> u8
+    effects: [];
+
+/// Bind an independently verified function until unbind drains the accepted jobs.
+pub use hue_std_thread_attach as bind;
+pub trusted ffi @fn hue_std_thread_attach(key: u64, worker: fn(u64) -> u64) -> ^mut ()
+    effects: [Start(worker), Acquire(hue_std_thread_detach), Dealloc];
+pub use hue_std_thread_detach as unbind;
+pub trusted ffi fn hue_std_thread_detach(binding: ^mut ())
+    effects: [Release(binding)];
+
+trusted ffi @fn hue_std_thread_create(name: &[u8], capacity: usize) -> u64
+    effects: [Read(name), Dealloc];
+trusted ffi fn hue_std_thread_stop(key: u64) -> u8 effects: [Dealloc];
+trusted ffi fn hue_std_thread_run_to(key: u64, destination: u64, input: u64) -> u8 effects: [];
+trusted ffi fn hue_std_thread_busy(key: u64) -> u8 effects: [];
+trusted ffi fn hue_std_thread_sync(first: u64, second: u64) -> u8 effects: [];
+trusted ffi fn hue_std_thread_publish(key: u64, value: u64) -> u8 effects: [];
+trusted ffi fn hue_std_thread_push(key: u64, value: u64) -> u8 effects: [];
+trusted ffi fn hue_std_thread_pull(key: u64, output: &mut u64) -> u8 effects: [Write(output)];
+
+/// Copyable address for a live worker. No pointer escapes a registry lookup.
+pub struct Thread { key: u64 }
+
+trusted ffi fn hue_std_thread_try_find(name: &[u8]) -> u64 effects: [Read(name)];
+pub fn destination(name: string) -> u64 { hue_std_thread_try_find(name.bytes()) }
+pub use hue_std_thread_dispatch as dispatch;
+pub trusted ffi fn hue_std_thread_dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
+    effects: [Dispatch(block)];
+trusted ffi fn hue_std_thread_pump(limit: usize) -> usize effects: [];
+
+impl Thread {
+    pub fn pump(limit: usize) -> usize { hue_std_thread_pump(limit) }
+
+    pub @fn new(name: string) -> Option<Thread> {
+        let key = hue_std_thread_create@(name.bytes(), 32);
+        if key == 0 { return None; }
+        Thread { key: key }
+    }
+
+    pub fn main() -> Thread { Thread { key: 1 } }
+    pub fn get(name: string) -> Option<Thread> { Thread::find(name) }
+
+    pub fn run(&self, input: u64) -> bool { hue_std_thread_submit(self.key, input) != 0 }
+    pub fn run_to(&self, destination: &Thread, input: u64) -> bool {
+        hue_std_thread_run_to(self.key, destination.key, input) != 0
+    }
+    pub fn busy(&self) -> bool { hue_std_thread_busy(self.key) != 0 }
+    pub fn wait(&self) -> bool { hue_std_thread_sync(self.key, self.key) != 0 }
+    pub fn sync(&self, other: &Thread) -> bool { hue_std_thread_sync(self.key, other.key) != 0 }
+    pub fn stop(&self) -> bool { hue_std_thread_stop(self.key) != 0 }
+
+    pub fn push(&self, value: u64) -> bool { hue_std_thread_push(self.key, value) != 0 }
+    pub fn pull(&self) -> Option<u64> {
+        let mut output: u64 = 0;
+        if hue_std_thread_pull(self.key, &mut output) == 0 { return None; }
+        output
+    }
+    pub fn publish(&self, value: u64) -> bool { hue_std_thread_publish(self.key, value) != 0 }
+
+    pub fn register(name: &[u8], owner: ^mut ()) -> Option<Thread>
+        effects: [BorrowHandle(owner, hue_std_thread_shutdown), Read(name)]
+    {
+        let key = hue_std_thread_bind(owner, name);
+        if key == 0 { return None; }
+        Thread { key: key }
+    }
+
+    pub fn find(name: string) -> Option<Thread> {
+        let key = hue_std_thread_find(name.bytes());
+        if key == 0 { return None; }
+        Thread { key: key }
+    }
+
+    pub fn id(&self) -> u64 { self.key }
+    pub fn try_submit(&self, input: u64) -> bool { hue_std_thread_submit(self.key, input) != 0 }
+    pub fn latest(&self) -> Option<u64> {
+        let mut output: u64 = 0;
+        if hue_std_thread_peek(self.key, &mut output) == 0 { return None; }
+        output
+    }
+}

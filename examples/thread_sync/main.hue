@@ -1,0 +1,36 @@
+use std::thread::{Thread, bind, unbind};
+use pkg::physics::step;
+
+fn read_physics() -> Option<u64> {
+    let worker = Thread::get("Physics");
+    if worker == None { return None; }
+    let physics = worker.inner();
+    physics.latest()
+}
+
+fn exchange(physics: &Thread) -> i32 {
+    let main = Thread::main();
+    if !physics.run_to(&main, 21) { return 3; }
+    // Independent work belongs here. Wait only if this result is required.
+    if !physics.sync(&main) { return 4; }
+    if (main.pull() ?? 0) != 42 { return 5; }
+    if main.pull() != None { return 6; }
+    if (read_physics() ?? 0) != 42 { return 7; }
+    if !main.push(99) || !main.publish(7) { return 8; }
+    if (main.pull() ?? 0) != 99 || (main.latest() ?? 0) != 7 { return 9; }
+    if !physics.run(14) || !physics.wait() || physics.busy() { return 10; }
+    if (physics.latest() ?? 0) != 28 { return 11; }
+    0
+}
+
+@fn main() -> i32 {
+    let created = Thread::new@("Physics");
+    if created == None { return 1; }
+    let physics = created.inner();
+    let binding = bind@(physics.id(), step);
+    if binding.is_null() { physics.stop(); return 2; }
+    let status = exchange(&physics);
+    unbind(binding);
+    if !physics.stop() || physics.run(1) { return 12; }
+    status
+}

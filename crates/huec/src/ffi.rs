@@ -281,6 +281,26 @@ pub(crate) fn c_scalar_callback(ty: &Type) -> bool {
             && (**ret == Type::Unit || c_scalar(ret)))
 }
 
+/// The queue owns a bitwise copy. A copyable pointer or view still aliases
+/// the sender, so check every field, including nested arrays and options.
+pub(crate) fn thread_data(ty: &Type) -> bool {
+    fn closed(ty: &Type) -> bool {
+        match ty {
+            Type::Bool | Type::Char | Type::Int(_) | Type::CFloat(_) | Type::SlotKey => true,
+            Type::Record(r) => r.fields.iter().all(|f| closed(&f.ty)),
+            Type::Inline(t, _) | Type::Simd(t, _) | Type::SimdMask(t, _) | Type::Option(t) => closed(t),
+            _ => false,
+        }
+    }
+    ty.is_copy() && closed(ty) && crate::layout::value(ty).is_some_and(|l| l.size > 0 && l.align <= 16)
+}
+
+pub(crate) fn copy_callback(ty: &Type) -> bool {
+    matches!(ty, Type::Function { params, ret, allocation: crate::syntax::AllocationEffect::Free }
+        if matches!(params.as_slice(), [Type::Ptr { mutable:false, inner }] if thread_data(inner))
+        && **ret == Type::USIZE)
+}
+
 pub(crate) fn c_thread_entry(ty: &Type) -> bool {
     matches!(ty, Type::Function { params, ret, allocation: crate::syntax::AllocationEffect::Free }
         if params.iter().all(c_scalar) && (**ret == Type::Unit || c_scalar(ret)))
@@ -325,7 +345,7 @@ pub(crate) fn c_lent_callback(ty: &Type) -> Option<&Type> {
 
 /// Both callback protocols use a thin native function pointer.
 pub(crate) fn c_callback_type(ty: &Type) -> bool {
-    c_scalar_callback(ty) || c_partition_callback(ty).is_some() || c_lent_callback(ty).is_some()
+    copy_callback(ty) || c_scalar_callback(ty) || c_partition_callback(ty).is_some() || c_lent_callback(ty).is_some()
 }
 
 pub(crate) fn type_layout(ty: &Type) -> Option<(u64, u64)> {

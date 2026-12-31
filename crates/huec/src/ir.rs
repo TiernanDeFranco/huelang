@@ -1758,6 +1758,8 @@ pub struct PermissionFrame {
     pub lent_callbacks: Vec<LentCallback>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub started_callbacks: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dispatched_callbacks: Vec<usize>,
     pub(crate) handle: Option<HandleEffect>,
     pub(crate) handle_borrows: Vec<HandleBorrow>,
 }

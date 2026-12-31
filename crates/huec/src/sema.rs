@@ -382,6 +382,16 @@ pub(crate) fn lower_cached(
                     .trait_ensures
                     .or_else(|| entry.bound_instance.as_ref().map(|_| f.ensures.len())),
             };
+            // The generated bridge uses inline storage through 128 bytes
+            // (INLINE_BLOCK_BYTES in std/thread/channel.c). Larger copies
+            // must participate in Hue's ordinary allocation effect checks.
+            if f.name.starts_with("$threaded_") && f.foreign.is_some()
+                && let Some(Local { ty: Type::Ptr { inner, .. }, .. }) = signature.params.get(2)
+                && crate::layout::value(inner).is_some_and(|l| l.size > 128)
+            {
+                signature.allocation = AllocationEffect::MayAllocate;
+                signature.body_allocation = AllocationEffect::MayAllocate;
+            }
             if signature.ret.contains_data_array() {
                 errors.push(data_stack_position(signature.declaration));
             }
@@ -392,6 +402,9 @@ pub(crate) fn lower_cached(
             }
             if let Some(interface) = &f.ffi {
                 let symbol = interface.symbol.as_deref().unwrap_or(&f.name);
+                if symbol == "hue_std_thread_dispatch_copy" && !f.name.starts_with("$threaded_") {
+                    errors.push(Diagnostic::error("HUE-F019", "Reserved thread payload bridge", f.header));
+                }
                 if !valid_ffi_symbol(symbol) {
                     errors.push(Diagnostic::error(
                         "HUE-F019",
@@ -414,6 +427,9 @@ pub(crate) fn lower_cached(
                 });
                 if (f.foreign.is_some() || interface.export)
                     && !project.is_generated_c_function(id)
+                    // Each private typed block has a distinct Hue signature.
+                    // The native queue sees the same erased byte-copy ABI.
+                    && !f.name.starts_with("$threaded_")
                     && let Some(previous) = foreign_symbols.insert(symbol, f.header)
                 {
                     let mut diagnostic = Diagnostic::error(
@@ -1754,7 +1770,12 @@ fn check_foreign_declaration(
             ));
         }
         for param in &signature.params {
-            if param.mutable || (!ffi::c_argument(&param.ty) && !param.ty.is_private_record_loan()) || matches!(param.ty, Type::Inline(..))
+            let private_copy = function.name.starts_with("$threaded_") && matches!(&param.ty,
+                Type::Ptr { mutable:false, inner } if ffi::thread_data(inner));
+            if ffi::copy_callback(&param.ty) && !function.name.starts_with("$threaded_") {
+                errors.push(Diagnostic::error("HUE-F002", "Copied payload callbacks are private to #threaded", param.span));
+            }
+            if param.mutable || (!private_copy && !ffi::c_argument(&param.ty) && !param.ty.is_private_record_loan()) || matches!(param.ty, Type::Inline(..))
             {
                 errors.push(Diagnostic::error(
                     "HUE-F002",
@@ -1937,6 +1958,28 @@ fn check_c_frame(params: &[Local], frame: &ir::PermissionFrame, errors: &mut Vec
         );
         errors.push(diagnostic);
     }
+    // An existing queue copies scalar inputs. It may invoke the worker after
+    // returning, so apply the independent-worker proof, never Call semantics.
+    if !frame.dispatched_callbacks.is_empty() {
+        let copied = matches!(params, [_, cb, input, _] if ffi::copy_callback(&cb.ty)
+            && matches!(&cb.ty, Type::Function { params, .. } if params[0] == input.ty)
+            && matches!(frame.reads.as_slice(), [p] if p.parameter == 2 && p.projections.is_empty()));
+        let only_scalar_inputs = params.iter().enumerate().all(|(i, p)| {
+            frame.dispatched_callbacks.contains(&i) || ffi::c_scalar(&p.ty)
+        });
+        if frame.dispatched_callbacks.len() != 1 || (!copied && !only_scalar_inputs)
+            || frame.handle.is_some() || !frame.handle_borrows.is_empty()
+            || (!copied && !frame.reads.is_empty()) || !frame.writes.is_empty()
+            || !frame.static_reads.is_empty() || !frame.static_writes.is_empty()
+            || !frame.callbacks.is_empty() || !frame.spawned_callbacks.is_empty()
+            || !frame.spawned_partitions.is_empty() || !frame.lent_callbacks.is_empty()
+            || !frame.started_callbacks.is_empty()
+        {
+            errors.push(Diagnostic::error("HUE-F022",
+                "Dispatch requires one independent callback and copied scalar inputs only",
+                frame.span));
+        }
+    }
     if !frame.started_callbacks.is_empty()
         && (frame.started_callbacks.len() != 1
             || !matches!(frame.handle, Some(ir::HandleEffect::Acquire { .. }))
@@ -1989,6 +2032,7 @@ fn check_c_frame(params: &[Local], frame: &ir::PermissionFrame, errors: &mut Vec
                 .any(|effect| effect.callback == index)
             && !frame.lent_callbacks.iter().any(|effect| effect.callback == index)
             && !frame.started_callbacks.contains(&index)
+            && !frame.dispatched_callbacks.contains(&index)
         {
             let mut diagnostic = Diagnostic::error(
                 "HUE-F011",
@@ -8289,6 +8333,9 @@ impl<'a> Lower<'a> {
         let signature = &self.signatures[id];
         let offset = usize::from(first.is_some());
         let arg_count = offset + args.len();
+        let marker = if signature.foreign.is_some() && signature.name.starts_with("$threaded_") {
+            signature.allocation
+        } else { marker };
         self.check_call_marker(
             marker,
             signature.allocation,

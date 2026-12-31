@@ -9613,6 +9613,7 @@ impl Checker<'_> {
                 frame
                     .started_callbacks
                     .iter()
+                    .chain(&frame.dispatched_callbacks)
                     .map(|&index| (index, true, false)),
             )
         {
@@ -9621,11 +9622,12 @@ impl Checker<'_> {
                 Value::Function(id) => Some((*id, &self.signatures[*id])),
                 _ => None,
             };
+            let copied = frame.dispatched_callbacks.contains(&index) && crate::ffi::copy_callback(&argument.ty);
             let within_partition = |path: &crate::ir::WritePath| partitioned && path.parameter == 0;
             let isolated = |target: &Signature| {
                 target.call_permissions.as_ref().is_some_and(|effects| {
                     !effects.reads.unknown
-                        && effects.reads.reads.iter().all(within_partition)
+                        && effects.reads.reads.iter().all(|p| within_partition(p) || (copied && p.parameter == 0))
                         && !effects.deallocates
                 }) && target.call_write_footprint.as_ref().is_some_and(|writes| {
                     !writes.unknown && writes.writes.iter().all(within_partition)

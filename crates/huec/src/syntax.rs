@@ -1742,6 +1742,8 @@ fn parser<'a>(tokens: &'a [Token], text: &'a str) -> Option<Parser<'a>> {
         inactive: Vec::new(),
         capacity_uses: Vec::new(),
         local_imports: Vec::new(),
+        track_captures: text.contains("threaded"),
+        capture_types: Vec::new(),
         import_scopes: Vec::new(),
         local_bindings: Vec::new(),
         import_ranges: Vec::new(),
@@ -1887,8 +1889,10 @@ struct Parser<'a> {
     target_gate_depth: usize,
     inactive: Vec<Span>,
     capacity_uses: Vec<CapacityUse>,
-    // Lexical aliases resolve to private synthetic imports, never authored module names.
+    // Synthetic imports and lifted workers share the same rollback checkpoints.
     local_imports: Vec<Item>,
+    track_captures: bool,
+    capture_types: Vec<(String, Option<Type>)>,
     import_scopes: Vec<BTreeMap<String, (String, Span)>>,
     local_bindings: Vec<(String, Span)>,
     import_ranges: Vec<(String, Span)>,
@@ -4441,7 +4445,13 @@ impl<'a> Parser<'a> {
                 kind == FunctionContext::Trait && body.stmts.is_empty() && body.tail.is_none();
             (!abstract_predicate, body)
         } else {
-            (true, self.block()?)
+            let mark = self.capture_types.len();
+            if self.track_captures {
+                self.capture_types.extend(params.iter().map(|p| (p.name.clone(), Some(p.ty.clone()))));
+            }
+            let body = self.block();
+            self.capture_types.truncate(mark);
+            (true, body?)
         };
         let runtime_requirement = runtime_requirements
             .first()
@@ -4849,7 +4859,9 @@ impl<'a> Parser<'a> {
     fn block_inner(&mut self, contract_body: bool) -> Parse<Block> {
         self.import_scopes.push(BTreeMap::new());
         let previous=std::mem::replace(&mut self.record_header,false);
+        let mark = self.capture_types.len();
         let block = self.block_contents(contract_body);
+        self.capture_types.truncate(mark);
         self.record_header=previous;
         let scope = self.import_scopes.pop().expect("block scope");
         if let Ok(body) = &block {
@@ -4921,6 +4933,7 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
+            let threaded = self.threaded_start();
             let expr = match self.expr(0) {
                 Ok(expr) => expr,
                 Err(()) => {
@@ -4928,7 +4941,7 @@ impl<'a> Parser<'a> {
                     continue;
                 }
             };
-            if self.eat(Semi) {
+            if self.eat(Semi) || (threaded && self.tokens[self.at - 1].kind == RBrace) {
                 stmts.push(Stmt {
                     span: self.finish(expr.span),
                     kind: StmtKind::Expr(expr),
@@ -5444,6 +5457,15 @@ impl<'a> Parser<'a> {
             Option::None
         };
         self.expect(Semi, "`;` after binding")?;
+        if self.track_captures {
+            let inferred = ty.clone().or_else(|| match &init.as_ref()?.kind {
+                ExprKind::Record(path, _) => Some(Type { kind: TypeKind::Named(path.clone()), span: init.as_ref()?.span }),
+                ExprKind::Path(path) if path.len() == 1 => self.capture_types.iter().rev()
+                    .find(|(n, _)| n == &path[0]).and_then(|(_, t)| t.clone()),
+                _ => Option::None,
+            });
+            self.capture_types.push((name.clone(), inferred));
+        }
         Ok(StmtKind::Let {
             name,
             mutable,
@@ -6037,6 +6059,111 @@ impl<'a> Parser<'a> {
         self.at(TokenKind::Hash) && (self.next_name_is(self.attribute_name_offset(), Word::Feature) || self.target_selector().is_some())
     }
 
+    fn threaded_start(&self) -> bool {
+        self.at(TokenKind::Hash) && self.next(2) == Some(TokenKind::LBracket)
+            && self.tokens.get(self.at + 1).is_some_and(|t| {
+                t.kind == TokenKind::Ident && &self.text[t.span.start..t.span.end] == "threaded"
+            })
+    }
+
+    // Lift the body before resolution. A worker has its own lexical scope,
+    // and only the explicitly copied argument is a local in that scope.
+    fn threaded_block(&mut self) -> Parse<Expr> {
+        use TokenKind::{Comma, LBracket, RBracket};
+        let start = self.bump().span;
+        let marker = self.bump().span;
+        self.mark(marker, HighlightKind::Macro);
+        self.expect(LBracket, "`[` before thread destination")?;
+        let target = self.expr(0)?;
+        let mut payload = None;
+        let (arg, input) = if self.eat(Comma) {
+            let span = self.peek().span;
+            let name = self.name()?;
+            payload = if self.eat(TokenKind::Colon) { Some(self.ty()?) } else {
+                self.capture_types.iter().rev().find(|(n, _)| n == &name).and_then(|(_, ty)| ty.clone())
+            };
+            let value = Expr { kind: ExprKind::Path(vec![name.clone()]), span };
+            (name, value)
+        } else {
+            ("$unused".into(), Expr { kind: ExprKind::Int(0), span: marker })
+        };
+        self.expect(RBracket, "`]` after destination and optional copied variable")?;
+        let header = self.finish(start);
+        let mut body = self.block()?;
+        let span = self.finish(start);
+        if body.tail.is_none() {
+            body.tail = Some(Box::new(Expr { kind: ExprKind::Int(0), span: body.span }));
+        }
+        let ty = Type { kind: TypeKind::Named(vec!["u64".into()]), span: marker };
+        let worker = format!("$threaded_{}_{}", start.start, self.local_imports.len());
+        let copied = payload.filter(|t| !matches!(&t.kind, TypeKind::Named(p) if p == &["u64"]));
+        let mut param = Param { name: arg, mutable: false, ty: ty.clone(), span: input.span };
+        if let Some(data) = &copied {
+            let local = std::mem::replace(&mut param.name, "$payload".into());
+            param.ty = Type { kind: TypeKind::Pointer { mutable: false, inner: Box::new(data.clone()) }, span: header };
+            let ptr = Expr { kind: ExprKind::Path(vec![param.name.clone()]), span: header };
+            body.stmts.insert(0, Stmt { span: header, kind: StmtKind::Let {
+                name: local, mutable: false, ty: None,
+                init: Some(Expr { kind: ExprKind::Unary(UnOp::Deref, Box::new(ptr)), span: header }),
+            }});
+        }
+        self.local_imports.push(Item {
+            visibility: Visibility::Private, span,
+            kind: ItemKind::Function(Function {
+                name: worker.clone(), kind: FunctionKind::Runtime, allocation: AllocationEffect::Free,
+                header, generics: vec![], copy_generics: vec![], value_params: vec![],
+                trait_bound: None, ffi: None, foreign: None,
+                params: vec![param.clone()],
+                ret: Some(ty), requires: vec![], ensures: vec![], permissions: None,
+                cost: None, async_contract: None, runtime_requirement: None, body: Arc::new(body),
+            }),
+        });
+        let path = |name: &str| Expr {
+            kind: ExprKind::Path(vec!["std".into(), "thread".into(), name.into()]), span: header
+        };
+        let call = |name: &str, args: Vec<Expr>| Expr {
+            kind: ExprKind::Call(Box::new(path(name)), args, AllocationEffect::Free), span
+        };
+        let key = match &target.kind {
+            ExprKind::Text(_) => call("destination", vec![target]),
+            ExprKind::Path(p) if p == &["Thread", "Main"] =>
+                call("destination", vec![Expr { kind: ExprKind::Text("Main".into()), span: target.span }]),
+            _ => Expr { span: target.span, kind: ExprKind::Method(
+                Box::new(target), "id".into(), vec![], AllocationEffect::Free) },
+        };
+        let callback = Expr { kind: ExprKind::Path(vec![worker.clone()]), span: header };
+        let Some(data) = copied else { return Ok(call("dispatch", vec![key, callback, input])); };
+        // Only the private, generated bridge may copy a native Hue layout.
+        // Size and source type come from the same AST, never caller-provided bytes.
+        let bridge = format!("{worker}_copy");
+        let ident = |name:&str| Expr { kind: ExprKind::Path(vec![name.into()]), span: header };
+        let effect = |name:&str, parameter:&str| Expr {
+            kind: ExprKind::Call(Box::new(ident(name)), vec![ident(parameter)], AllocationEffect::Free), span: header
+        };
+        let named = |name:&str| Type { kind: TypeKind::Named(vec![name.into()]), span: header };
+        let formal = |name:&str, ty:Type| Param { name:name.into(), ty, mutable:false, span:header };
+        let function = Type { kind: TypeKind::Function {
+            params: vec![param.ty.clone()], ret: Box::new(named("u64")), allocation: AllocationEffect::Free
+        }, span:header };
+        self.local_imports.push(Item {
+            visibility: Visibility::Private, span:header,
+            kind: ItemKind::Function(Function {
+                name: bridge.clone(), kind: FunctionKind::Runtime, allocation: AllocationEffect::Free,
+                header, generics: vec![], copy_generics: vec![], value_params: vec![], trait_bound: None,
+                ffi: Some(FfiInterface { symbol:Some("hue_std_thread_dispatch_copy".into()), ..Default::default() }),
+                foreign: Some(ForeignDeclaration { trust: None, contract:true }),
+                params: vec![formal("key",named("u64")),formal("block",function),formal("input",param.ty),formal("size",named("usize"))],
+                ret: Some(named("u8")), requires: vec![], ensures: vec![],
+                permissions: Some(Box::new(PermissionClause { entries:vec![effect("Dispatch","block"),effect("Read","input")], span:header })),
+                cost: None, async_contract: None, runtime_requirement: None,
+                body: Arc::new(Block { stmts:vec![], tail:None, span:header }),
+            }),
+        });
+        let address = Expr { span:input.span, kind:ExprKind::Unary(UnOp::Addr,Box::new(input)) };
+        let size = Expr { span:header, kind:ExprKind::Layout(LayoutQuery::Size,Box::new(data)) };
+        Ok(Expr { kind:ExprKind::Call(Box::new(ident(&bridge)),vec![key,callback,address,size],AllocationEffect::Free),span })
+    }
+
     fn prefix(&mut self) -> Parse<Expr> {
         use TokenKind::*;
         let start = self.peek().span;
@@ -6044,6 +6171,7 @@ impl<'a> Parser<'a> {
             Integer => ExprKind::Int(self.integer()?),
             Float => self.floating()?,
             Char | Text => self.literal()?,
+            Hash if self.threaded_start() => return self.threaded_block(),
             Hash if self.lexical_selector() => self.feature_block()?,
             Hash => {
                 self.has_staging = true;

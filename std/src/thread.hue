@@ -17,3 +17,25 @@ pub trusted ffi fn hue_std_thread_wait_u64(thread: ^mut ()) -> u64
 pub use hue_std_thread_close as close;
 pub trusted ffi fn hue_std_thread_close(thread: ^mut ())
     effects: [Release(thread)];
+
+/// Native identity. The host can reuse IDs after thread exit.
+pub use hue_std_thread_worker_id as worker_id;
+pub trusted ffi fn hue_std_thread_worker_id(thread: ^mut ()) -> u64
+    effects: [BorrowHandle(thread, hue_std_thread_close)];
+
+/// Set a debugger label from UTF-8 bytes. Returns zero on failure.
+pub use hue_std_thread_set_name as set_name;
+pub trusted ffi fn hue_std_thread_set_name(thread: ^mut (), name: &[u8]) -> u8
+    effects: [BorrowHandle(thread, hue_std_thread_close), Read(name)];
+
+/// Native identity of the caller, including the main thread.
+pub use hue_std_thread_current_id as current_id;
+pub trusted ffi fn hue_std_thread_current_id() -> u64
+    effects: [];
+
+/// Read a published result without joining. Zero leaves output unchanged.
+pub use hue_std_thread_try_result_u64 as try_result_u64;
+pub trusted ffi fn hue_std_thread_try_result_u64(thread: ^mut (), output: &mut u64) -> u8
+    effects: [BorrowHandle(thread, hue_std_thread_close), Write(output)];
+
+pub use self::channel::{Thread, bind, unbind, launch, shutdown, destination, dispatch};

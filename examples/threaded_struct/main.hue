@@ -1,0 +1,30 @@
+use std::thread::Thread;
+
+struct Position { x: f32, y: f32 }
+struct Tick { id: u64, point: Position, active: bool }
+
+struct Large { a: [u64; 24] }
+
+@fn main() -> i32 {
+    let created = Thread::new@("Physics");
+    if created == None { return 1; }
+    let physics = created.inner();
+    let mut tick = Tick { id: 42, point: Position { x: 3.0, y: 4.0 }, active: true };
+    let sent = #threaded[physics, tick] {
+        if tick.active && tick.point.x < tick.point.y { tick.id } else { 0 }
+    };
+    tick.id = 100;
+    if sent == 0 || !physics.wait() || (physics.latest() ?? 0) != 42 { return 2; }
+    let point = Position { x: 7.0, y: 1.0 };
+    let posted = #threaded[Thread::Main, point] {
+        if point.x > point.y { 123 } else { 0 }
+    };
+    if posted == 0 || Thread::pump(1) != 1 { return 3; }
+    let main = Thread::main();
+    if (main.latest() ?? 0) != 123 { return 4; }
+    let data = Large { a: [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7] };
+    let queued = #threaded[Thread::Main, data] { data.a[23] };
+    if queued != 1 || Thread::pump(1) != 1 || (main.latest() ?? 0) != 7 { return 6; }
+    if !physics.stop() { return 5; }
+    0
+}

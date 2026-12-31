@@ -26,6 +26,7 @@ pub(super) fn lower_permissions(
         spawned_partitions: Vec::new(),
         lent_callbacks: Vec::new(),
         started_callbacks: Vec::new(),
+        dispatched_callbacks: Vec::new(),
         handle: None,
         handle_borrows: Vec::new(),
     };
@@ -47,6 +48,20 @@ pub(super) fn lower_permissions(
                     let [name] = path.as_slice() else {
                         return Err("A permission entry uses a built-in effect name.");
                     };
+                    if name == "Dispatch" {
+                        if !foreign { return Err("Dispatch requires a trusted foreign interface."); }
+                        let [Expr { kind: ExprKind::Path(path), .. }] = args.as_slice() else {
+                            return Err("Use Dispatch(callback) with one scalar worker.");
+                        };
+                        let [callback] = path.as_slice() else {
+                            return Err("Name the dispatched callback parameter.");
+                        };
+                        let index = params.iter().position(|param| {
+                            &param.name == callback && (crate::ffi::c_thread_entry(&param.ty) || crate::ffi::copy_callback(&param.ty))
+                        }).ok_or("Dispatch requires a scalar or self-contained copyable input without pointers or borrowed data.")?;
+                        frame.dispatched_callbacks.push(index);
+                        return Ok(());
+                    }
                     if name == "Start" {
                         if !foreign {
                             return Err("Start describes a thread entry on a trusted C interface.");
