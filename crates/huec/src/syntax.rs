@@ -1057,8 +1057,26 @@ impl AllocationEffect {
     }
 }
 
+// Only the parser's built-in #threaded lowering can construct these
+// origins. A source or macro-produced identifier never confers bridge authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ThreadArtifactId {
+    file: usize,
+    start: usize,
+    ordinal: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(crate) enum FunctionOrigin {
+    #[default]
+    Authored,
+    ThreadWorker(ThreadArtifactId),
+    ThreadCopyBridge(ThreadArtifactId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Function {
+    pub(crate) origin: FunctionOrigin,
     pub name: String,
     pub kind: FunctionKind,
     pub allocation: AllocationEffect,
@@ -4535,6 +4553,7 @@ impl<'a> Parser<'a> {
             span: self.finish(start),
             has_body,
             function: Function {
+                origin: FunctionOrigin::Authored,
                 name,
                 kind: declaration,
                 allocation,
@@ -6120,7 +6139,8 @@ impl<'a> Parser<'a> {
             body.tail = Some(Box::new(Expr { kind: ExprKind::Int(0), span: body.span }));
         }
         let ty = Type { kind: TypeKind::Named(vec!["u64".into()]), span: marker };
-        let worker = format!("$threaded_{}_{}", start.start, self.local_imports.len());
+        let id = ThreadArtifactId { file: start.file, start: start.start, ordinal: self.local_imports.len() };
+        let worker = format!("$threaded_{}_{}_{}", id.file, id.start, id.ordinal);
         let copied = payload.filter(|t| !matches!(&t.kind, TypeKind::Named(p) if p == &["u64"]));
         let mut param = Param { name: arg, mutable: false, ty: ty.clone(), span: input.span };
         if let Some(data) = &copied {
@@ -6135,6 +6155,7 @@ impl<'a> Parser<'a> {
         self.local_imports.push(Item {
             visibility: Visibility::Private, span,
             kind: ItemKind::Function(Function {
+                origin: FunctionOrigin::ThreadWorker(id),
                 name: worker.clone(), kind: FunctionKind::Runtime, allocation: AllocationEffect::Free,
                 header, generics: vec![], copy_generics: vec![], value_params: vec![],
                 trait_bound: None, ffi: None, foreign: None,
@@ -6173,6 +6194,7 @@ impl<'a> Parser<'a> {
         self.local_imports.push(Item {
             visibility: Visibility::Private, span:header,
             kind: ItemKind::Function(Function {
+                origin: FunctionOrigin::ThreadCopyBridge(id),
                 name: bridge.clone(), kind: FunctionKind::Runtime, allocation: AllocationEffect::Free,
                 header, generics: vec![], copy_generics: vec![], value_params: vec![], trait_bound: None,
                 ffi: Some(FfiInterface { symbol:Some("hue_std_thread_dispatch_copy".into()), ..Default::default() }),

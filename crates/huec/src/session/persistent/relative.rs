@@ -147,6 +147,7 @@ impl Relative {
         // Deliberately exhaustive destructuring without '..'. The projection
         // retains every field; only verified in-function coordinates change.
         let Signature {
+            generated_thread_copy,
             name,
             type_params,
             foreign,
@@ -171,7 +172,7 @@ impl Relative {
             ensures,
             declared_ensures,
         } = s;
-        (name, type_params, foreign, ffi, allocation, body_allocation).hash(h);
+        (generated_thread_copy, name, type_params, foreign, ffi, allocation, body_allocation).hash(h);
         self.span(*declaration, h)?;
         self.locals(params, h)?;
         ret.hash(h);

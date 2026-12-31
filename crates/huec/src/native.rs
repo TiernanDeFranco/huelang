@@ -1038,7 +1038,7 @@ fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work),
         if explicit_extern(signature) {
             let symbol = ffi_link_name(signature);
             work.externs.insert(function.id, symbol.to_owned());
-            if symbol == "hue_std_thread_dispatch_copy" && signature.name.contains("$threaded_") {
+            if symbol == "hue_std_thread_dispatch_copy" && signature.generated_thread_copy {
                 writeln!(declarations, "extern uint8_t {symbol}(uint64_t, uint64_t (*)(const void *), const void *, uint64_t);").unwrap();
             } else {
                 let head = types.c_head(signature, symbol, false)?;

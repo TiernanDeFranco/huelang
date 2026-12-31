@@ -2284,17 +2284,36 @@ impl Loader<'_> {
             let file = self.sources.add_shared(path, shared);
             self.files.insert(identity.clone(), module);
             let fragment = self.source_syntax(module, file, &identity);
-            fn ordinary(item: &Item) -> bool {
+            // Parser-generated companions belong to the original #threaded
+            // expression, not an authored native interface in the fragment.
+            // Require the typed origin and its private worker in this file.
+            let workers: std::collections::BTreeSet<_> = fragment.items.iter().filter_map(|item| {
+                let ItemKind::Function(function) = &item.kind else { return None; };
+                match function.origin {
+                    syntax::FunctionOrigin::ThreadWorker(id)
+                        if item.visibility.is_private() && function.ffi.is_none() && function.foreign.is_none() => Some(id),
+                    _ => None,
+                }
+            }).collect();
+            fn ordinary(item: &Item, workers: &std::collections::BTreeSet<syntax::ThreadArtifactId>) -> bool {
                 match &item.kind {
                     ItemKind::Directive(directive) => directive.name == "include_source",
                     ItemKind::CSource(_) | ItemKind::CImport { .. } | ItemKind::Ffi(_) => false,
-                    ItemKind::Attributed { item, .. } => ordinary(item),
-                    ItemKind::UseGroup(items) => items.iter().all(ordinary),
-                    ItemKind::Function(f) => f.foreign.is_none() && f.ffi.is_none(),
+                    ItemKind::Attributed { item, .. } => ordinary(item, workers),
+                    ItemKind::UseGroup(items) => items.iter().all(|item| ordinary(item, workers)),
+                    ItemKind::Function(f) => match f.origin {
+                        syntax::FunctionOrigin::ThreadCopyBridge(id) => item.visibility.is_private()
+                            && workers.contains(&id)
+                            && f.foreign.as_ref().is_some_and(|d| d.contract && d.trust.is_none())
+                            && f.ffi.as_ref().is_some_and(|i| i.abi == syntax::FfiAbi::C
+                                && i.symbol.as_deref() == Some("hue_std_thread_dispatch_copy")
+                                && i.library.is_none() && !i.export && !i.trusted_caller),
+                        _ => f.foreign.is_none() && f.ffi.is_none(),
+                    },
                     _ => true,
                 }
             }
-            if let Some(item) = fragment.items.iter().find(|item| !ordinary(item)) {
+            if let Some(item) = fragment.items.iter().find(|item| !ordinary(item, &workers)) {
                 self.diagnostics.push(Diagnostic::error("HUE-R014", "source fragments contain ordinary Hue declarations, not native imports or project configuration", item.span));
                 continue;
             }

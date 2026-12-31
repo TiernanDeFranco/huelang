@@ -715,6 +715,7 @@ impl Expander<'_> {
         };
         let name = format!("<lend-arrow:{}:{}:{}>", span.file, span.start, self.generated_callbacks.len());
         let function = Function {
+            origin: syntax::FunctionOrigin::Authored,
             name: name.clone(), kind: syntax::FunctionKind::Runtime, allocation: syntax::AllocationEffect::Free,
             header: span, generics: Vec::new(), copy_generics: Vec::new(), value_params: Vec::new(),
             trait_bound: None, ffi: None, foreign: None, params: arguments, ret: Some(interface.ret.clone()),

@@ -657,13 +657,18 @@ pub(super) fn prepare(
         let import = explicit_extern(&original.signature);
         if export || import {
             let symbol = ffi_link_name(&original.signature);
+            if (symbol == "hue_std_thread_dispatch_copy") != original.signature.generated_thread_copy
+                || original.signature.generated_thread_copy && !import
+            {
+                return Err(unsupported(original.signature.declaration, "Reserved thread payload bridge"));
+            }
             if compiler_symbol(symbol) || export && runtime_symbol(symbol) {
                 return Err(unsupported(
                     original.signature.declaration,
                     "FFI symbol conflicts with a compiler-generated or runtime identifier",
                 ));
             }
-            if !(symbol == "hue_std_thread_dispatch_copy" && original.signature.name.contains("$threaded_"))
+            if !(symbol == "hue_std_thread_dispatch_copy" && original.signature.generated_thread_copy)
                 && let Some(previous) = external_symbols.insert(symbol, original.signature.declaration)
             {
                 let mut error = unsupported(

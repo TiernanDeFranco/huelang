@@ -1814,6 +1814,7 @@ fn publish_requirements(signature: &mut Signature, requirements: &[LiftedRequire
 fn same_call_contract(cached: &Signature, current: &Signature) -> bool {
     // A body's end offset can change independently of its call contract.
     cached.name == current.name
+        && cached.generated_thread_copy == current.generated_thread_copy
         && cached.type_params == current.type_params
         && cached.foreign == current.foreign
         && cached.ffi == current.ffi

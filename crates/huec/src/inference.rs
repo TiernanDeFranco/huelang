@@ -641,6 +641,7 @@ mod requirement_tests {
         Function {
             id: 0,
             signature: Signature {
+                generated_thread_copy: false,
                 type_params: 0,
                 foreign: None,
                 ffi: None,

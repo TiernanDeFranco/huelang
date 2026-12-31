@@ -344,6 +344,7 @@ pub(crate) fn lower_cached(
                 }
             }
             let mut signature = Signature {
+                generated_thread_copy: matches!(f.origin, ast::FunctionOrigin::ThreadCopyBridge(_)),
                 name: f.name.clone(),
                 foreign: None,
                 ffi: None,
@@ -385,7 +386,7 @@ pub(crate) fn lower_cached(
             // The generated bridge uses inline storage through 128 bytes
             // (INLINE_BLOCK_BYTES in std/thread/channel.c). Larger copies
             // must participate in Hue's ordinary allocation effect checks.
-            if f.name.starts_with("$threaded_") && f.foreign.is_some()
+            if signature.generated_thread_copy && f.foreign.is_some()
                 && let Some(Local { ty: Type::Ptr { inner, .. }, .. }) = signature.params.get(2)
                 && crate::layout::value(inner).is_some_and(|l| l.size > 128)
             {
@@ -402,7 +403,9 @@ pub(crate) fn lower_cached(
             }
             if let Some(interface) = &f.ffi {
                 let symbol = interface.symbol.as_deref().unwrap_or(&f.name);
-                if symbol == "hue_std_thread_dispatch_copy" && !f.name.starts_with("$threaded_") {
+                if (symbol == "hue_std_thread_dispatch_copy") != signature.generated_thread_copy
+                    || signature.generated_thread_copy && f.foreign.is_none()
+                {
                     errors.push(Diagnostic::error("HUE-F019", "Reserved thread payload bridge", f.header));
                 }
                 if !valid_ffi_symbol(symbol) {
@@ -429,7 +432,7 @@ pub(crate) fn lower_cached(
                     && !project.is_generated_c_function(id)
                     // Each private typed block has a distinct Hue signature.
                     // The native queue sees the same erased byte-copy ABI.
-                    && !f.name.starts_with("$threaded_")
+                    && !signature.generated_thread_copy
                     && let Some(previous) = foreign_symbols.insert(symbol, f.header)
                 {
                     let mut diagnostic = Diagnostic::error(
@@ -1770,9 +1773,9 @@ fn check_foreign_declaration(
             ));
         }
         for param in &signature.params {
-            let private_copy = function.name.starts_with("$threaded_") && matches!(&param.ty,
+            let private_copy = signature.generated_thread_copy && matches!(&param.ty,
                 Type::Ptr { mutable:false, inner } if ffi::thread_data(inner));
-            if ffi::copy_callback(&param.ty) && !function.name.starts_with("$threaded_") {
+            if ffi::copy_callback(&param.ty) && !signature.generated_thread_copy {
                 errors.push(Diagnostic::error("HUE-F002", "Copied payload callbacks are private to #threaded", param.span));
             }
             if param.mutable || (!private_copy && !ffi::c_argument(&param.ty) && !param.ty.is_private_record_loan()) || matches!(param.ty, Type::Inline(..))
@@ -5518,6 +5521,7 @@ impl<'a> Lower<'a> {
         self.trait_queries.extend(proof.trait_queries);
         let allocation = AllocationEffect::from_marker(frame.allocates);
         let contract = Signature {
+            generated_thread_copy: false,
             name: "trusted C".into(),
             type_params: 0,
             foreign: None,
@@ -8333,7 +8337,7 @@ impl<'a> Lower<'a> {
         let signature = &self.signatures[id];
         let offset = usize::from(first.is_some());
         let arg_count = offset + args.len();
-        let marker = if signature.foreign.is_some() && signature.name.starts_with("$threaded_") {
+        let marker = if signature.foreign.is_some() && signature.generated_thread_copy {
             signature.allocation
         } else { marker };
         self.check_call_marker(
@@ -9836,6 +9840,7 @@ impl Lower<'_> {
         let mut function = Function {
             id: self.id,
             signature: Signature {
+                generated_thread_copy: false,
                 name: "<compile-time block>".into(),
                 type_params: 0,
                 foreign: None,

@@ -553,6 +553,7 @@ impl Generated {
         tail: Option<Expr>,
     ) -> Function {
         Function {
+            origin: crate::syntax::FunctionOrigin::Authored,
             name,
             params,
             ret: Some(ret),
