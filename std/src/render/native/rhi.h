@@ -13,6 +13,7 @@
 #define RHI_BACKEND_TARGET_FORMAT_ABI_VERSION 7u
 #define RHI_BACKEND_FILE_RELOAD_ABI_VERSION 8u
 #define RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION 9u
+#define RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION 10u
 #define RHI_MAX_PUSH_CONSTANTS 128u
 #define RHI_MAX_AUTO_BIND 16u
 #define RHI_HANDLE_SLOT_MASK 0xfffu
@@ -205,11 +206,53 @@ typedef struct rhi_stats {
     uint32_t buffers, textures, samplers, pipelines;
 } rhi_stats_t;
 
+/* GPU-resident storage roles, not a new buffer handle type. Both roles
+ * retain ordinary shader-read/index/copy use and destroy_buffer ownership.
+ * Writable storage opts into the provider's GPU-write capable allocation.
+ * For resident bindings, BOTH read and read/write buffers must be created
+ * via the opt-in entry, so the provider can establish owner and access facts. */
+enum { RHI_STORAGE_READ = 1u, RHI_STORAGE_WRITE = 2u };
+#define RHI_RESIDENT_MAX_BINDINGS 8u
+#define RHI_RESIDENT_MAX_STORAGE_BYTES (256u*1024u*1024u)
+#define RHI_RESIDENT_MAX_INVOCATIONS (16u*1024u*1024u)
+#define RHI_RESIDENT_MAX_WORKGROUP_SIZE 256u
+#define RHI_RESIDENT_MAX_GROUPS 65535u
+#define RHI_RESIDENT_COMPUTE_TABLE_VERSION 1u
+
+typedef struct rhi_storage_desc {
+    size_t size;
+    const void *data; /* NULL means zero initialize; otherwise exactly size bytes. */
+    uint32_t access; /* READ or READ|WRITE, no implicit writable fallback. */
+} rhi_storage_desc_t;
+
+typedef struct rhi_resident_limits {
+    uint32_t max_bindings, max_storage_bytes, max_workgroup_size, max_workgroups;
+    uint32_t max_pipelines, max_dispatches_per_frame;
+} rhi_resident_limits_t;
+
+/* Complete optional table. Every callback must exist for support.
+ * Creation/destruction are idle-only. Dispatch uses the existing recording
+ * command stream between passes; it must not perform CPU buffer readback,
+ * implicit host copies, per-dispatch allocation or a synchronous GPU wait.
+ * Backend independently validates actual shader packet reflection, live
+ * owner/role/size/alignment of each buffer, no conflicting writable alias,
+ * group count and retirement; no pointer/callback authority is implied.
+ * Pipeline and buffer handles remain the existing device-scoped types. */
+typedef struct rhi_resident_compute_backend {
+    uint32_t abi_version;
+    rhi_result_t (*limits)(const void *, rhi_resident_limits_t *);
+    rhi_result_t (*create_storage)(void *, const rhi_storage_desc_t *, rhi_buffer_t *);
+    rhi_result_t (*create_pipeline)(void *, const uint32_t *, size_t, rhi_pipeline_t *);
+    rhi_result_t (*dispatch)(void *, rhi_pipeline_t, const rhi_buffer_t *, uint32_t, uint32_t);
+    rhi_result_t (*destroy_pipeline)(void *, rhi_pipeline_t);
+} rhi_resident_compute_backend_t;
+
 /* Version 1 has only the core table. Version 2 ends at pipeline_live.
  * Version 3 appends texture_chain; version 4 appends indexed draws.
  * Version 5 adds explicit raster pipelines. Version 6 appends buffer updates.
  * Version 7 adds target format pipelines. Version 8 separates SPIR-V file
  * reload from prewarmed pipeline liveness. Version 9 appends cache identity.
+ * Version 10 appends an optional resident compute table pointer.
  * All callbacks are optional. */
 typedef struct rhi_backend_ext {
     rhi_backend_t core;
@@ -235,6 +278,8 @@ typedef struct rhi_backend_ext {
     uint32_t spirv_file_reload;
     /* Read only for v9+. */
     rhi_result_t (*cache_identity)(const void *, rhi_cache_identity_t *);
+    /* Read only for v10+. Table has its own version; NULL is unsupported. */
+    const rhi_resident_compute_backend_t *resident_compute;
 } rhi_backend_ext_t;
 
 const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi);
@@ -250,6 +295,15 @@ rhi_result_t rhi_create_compute(rhi_t *, const uint32_t *words, size_t bytes,
                                 uint32_t width, uint32_t capacity, uint32_t *out);
 rhi_result_t rhi_run_compute(rhi_t *, uint32_t handle, const uint32_t *in, uint32_t *out, uint32_t count);
 rhi_result_t rhi_destroy_compute(rhi_t *, uint32_t handle);
+/* No CPU fallback. Query returns UNSUPPORTED and a zero descriptor for
+ * old/incomplete/unsupported providers. The HCR1 packet and buffers are
+ * borrowed for the respective calls; all GPU lifetimes are provider-owned.
+ * Storage uses regular destroy_buffer, update_buffer and graphics binding. */
+rhi_result_t rhi_resident_limits(const rhi_t *, rhi_resident_limits_t *);
+rhi_result_t rhi_create_resident_storage(rhi_t *, const rhi_storage_desc_t *, rhi_buffer_t *);
+rhi_result_t rhi_create_resident_pipeline(rhi_t *, const uint32_t *words, size_t bytes, rhi_pipeline_t *);
+rhi_result_t rhi_dispatch_resident(rhi_t *, rhi_pipeline_t, const rhi_buffer_t *bindings, uint32_t count, uint32_t groups_x);
+rhi_result_t rhi_destroy_resident_pipeline(rhi_t *, rhi_pipeline_t);
 rhi_result_t rhi_create_mesh_pipeline(rhi_t *, const rhi_pipeline_desc_t *graphics,
                                       const rhi_shader_desc_t *mesh, rhi_pipeline_t *out);
 rhi_result_t rhi_draw_mesh(rhi_t *, uint32_t groups, uint32_t fallback_vertices);
@@ -260,7 +314,8 @@ rhi_result_t rhi_draw_indexed(rhi_t *, rhi_buffer_t indices, uint32_t index_coun
                               uint32_t instance_count, uint32_t first_instance);
 
 /* Single-threaded recording. Create and destroy persistent resources between
- * frames. Buffers are read-only to shaders; uploads are usable only in their
+ * frames. Ordinary buffers are shader-read-only; v10 opt-in resident
+ * storage can be shader-written only by its checked compute API. Uploads are usable only in their
  * issuing frame and can be made inside a pass. The caller supplies in-bounds
  * shader data and vertex ranges. A Vulkan pass clears depth to 1.0.
  * Vulkan shaders use entry point "main"; SPIR-V lengths are in bytes.
@@ -368,7 +423,8 @@ rhi_result_t rhi_init(const rhi_device_desc_t *desc, rhi_t **out)
         backend->abi_version != RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION &&
         backend->abi_version != RHI_BACKEND_TARGET_FORMAT_ABI_VERSION &&
         backend->abi_version != RHI_BACKEND_FILE_RELOAD_ABI_VERSION &&
-        backend->abi_version != RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION) return RHI_ERROR_UNSUPPORTED;
+        backend->abi_version != RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION &&
+        backend->abi_version != RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION) return RHI_ERROR_UNSUPPORTED;
     if (!backend->init || !backend->shutdown || !backend->is_bindless ||
         !backend->create_buffer || !backend->create_texture ||
         !backend->create_sampler || !backend->create_pipeline ||

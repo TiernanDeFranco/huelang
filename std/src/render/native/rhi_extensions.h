@@ -1,5 +1,6 @@
 /* Included in the RHI implementation. No extension callbacks are required. */
 #include "rhi_texture_chain.h"
+#include "rhi_resident_packet.h"
 
 const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi)
 {
@@ -11,7 +12,8 @@ const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi)
             rhi->backend->abi_version == RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION ||
             rhi->backend->abi_version == RHI_BACKEND_TARGET_FORMAT_ABI_VERSION ||
             rhi->backend->abi_version == RHI_BACKEND_FILE_RELOAD_ABI_VERSION ||
-            rhi->backend->abi_version == RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION)
+            rhi->backend->abi_version == RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION)
         ? (const rhi_backend_ext_t *)rhi->backend : NULL;
 }
 
@@ -153,6 +155,98 @@ rhi_result_t rhi_destroy_compute(rhi_t *rhi, uint32_t handle)
     if (rhi->recording != RHI_STATE_IDLE) return RHI_ERROR_INVALID_STATE;
     if (!ext || !ext->compute_destroy) return RHI_ERROR_UNSUPPORTED;
     return ext->compute_destroy(rhi->state, handle);
+}
+
+/* Never read the appended pointer on an older exact-sized ext table.
+ * A nested table with unknown version is rejected before reading callbacks. */
+static const rhi_resident_compute_backend_t *rhi_resident_ops(const rhi_t *rhi)
+{
+    const rhi_backend_ext_t *ext=rhi_extensions(rhi);
+    const rhi_resident_compute_backend_t *ops;
+    if(!ext||rhi->backend->abi_version!=RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION)return NULL;
+    ops=ext->resident_compute;
+    if(!ops||ops->abi_version!=RHI_RESIDENT_COMPUTE_TABLE_VERSION)return NULL;
+    return ops->limits&&ops->create_storage&&ops->create_pipeline&&ops->dispatch&&ops->destroy_pipeline?ops:NULL;
+}
+
+rhi_result_t rhi_resident_limits(const rhi_t *rhi,rhi_resident_limits_t *out)
+{
+    const rhi_resident_compute_backend_t *ops;
+    rhi_resident_limits_t limits={0};
+    rhi_result_t rc;
+    if(!out)return RHI_ERROR_INVALID_ARGUMENT;
+    *out=(rhi_resident_limits_t){0};
+    if(!rhi)return RHI_ERROR_INVALID_ARGUMENT;
+    if(!(ops=rhi_resident_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    rc=ops->limits(rhi->state,&limits);
+    if(rc!=RHI_OK)return rc;
+    if(!limits.max_bindings||limits.max_bindings>RHI_RESIDENT_MAX_BINDINGS||
+       !limits.max_storage_bytes||limits.max_storage_bytes>RHI_RESIDENT_MAX_STORAGE_BYTES||
+       (limits.max_storage_bytes&3u)||
+       !limits.max_workgroup_size||limits.max_workgroup_size>RHI_RESIDENT_MAX_WORKGROUP_SIZE||
+       !limits.max_workgroups||limits.max_workgroups>RHI_RESIDENT_MAX_GROUPS||
+       !limits.max_pipelines||limits.max_pipelines>RHI_HANDLE_SLOT_MASK+1u||
+       !limits.max_dispatches_per_frame)return RHI_ERROR_UNSUPPORTED;
+    *out=limits;return RHI_OK;
+}
+
+rhi_result_t rhi_create_resident_storage(rhi_t *rhi,const rhi_storage_desc_t *desc,rhi_buffer_t *out)
+{
+    const rhi_resident_compute_backend_t *ops;
+    rhi_buffer_t handle=0;
+    rhi_result_t rc;
+    if(out)*out=0;
+    if(!rhi||!desc||!out||!desc->size||(desc->size&3u)||
+       (desc->access!=RHI_STORAGE_READ&&desc->access!=(RHI_STORAGE_READ|RHI_STORAGE_WRITE)))
+        return RHI_ERROR_INVALID_ARGUMENT;
+    if(desc->size>RHI_RESIDENT_MAX_STORAGE_BYTES)return RHI_ERROR_LIMIT;
+    if(rhi->recording!=RHI_STATE_IDLE)return RHI_ERROR_INVALID_STATE;
+    if(!(ops=rhi_resident_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    rc=ops->create_storage(rhi->state,desc,&handle);
+    if(rc!=RHI_OK)return rc;
+    if(!handle)return RHI_ERROR_BACKEND;
+    *out=handle;return RHI_OK;
+}
+
+rhi_result_t rhi_create_resident_pipeline(rhi_t *rhi,const uint32_t *words,size_t bytes,rhi_pipeline_t *out)
+{
+    const rhi_resident_compute_backend_t *ops;
+    rhi_resident_packet_t packet;
+    rhi_pipeline_t handle=0;
+    rhi_result_t rc;
+    if(out)*out=0;
+    if(!rhi||!words||!out||bytes<32u||(bytes&3u))return RHI_ERROR_INVALID_ARGUMENT;
+    if(rhi->recording!=RHI_STATE_IDLE)return RHI_ERROR_INVALID_STATE;
+    if(!(ops=rhi_resident_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    if((rc=rhi_resident_parse_packet(words,bytes,&packet))!=RHI_OK)return rc;
+    rc=ops->create_pipeline(rhi->state,words,bytes,&handle);
+    if(rc!=RHI_OK)return rc;
+    if(!handle)return RHI_ERROR_BACKEND;
+    *out=handle;return RHI_OK;
+}
+
+rhi_result_t rhi_dispatch_resident(rhi_t *rhi,rhi_pipeline_t pipeline,const rhi_buffer_t *bindings,
+                                   uint32_t count,uint32_t groups_x)
+{
+    const rhi_resident_compute_backend_t *ops;
+    uint32_t i;
+    if(!rhi||!pipeline||!bindings||((uintptr_t)bindings&3u)||!count||!groups_x)return RHI_ERROR_INVALID_ARGUMENT;
+    if(count>RHI_RESIDENT_MAX_BINDINGS||groups_x>RHI_RESIDENT_MAX_GROUPS)return RHI_ERROR_LIMIT;
+    for(i=0;i<count;++i)if(!bindings[i])return RHI_ERROR_INVALID_HANDLE;
+    if(rhi->recording!=RHI_STATE_FRAME)return RHI_ERROR_INVALID_STATE;
+    if(!(ops=rhi_resident_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    /* The selected pipeline owns typed roles; the backend checks exact
+     * binding count, aliasing, ownership, group count and resource hazards. */
+    return ops->dispatch(rhi->state,pipeline,bindings,count,groups_x);
+}
+
+rhi_result_t rhi_destroy_resident_pipeline(rhi_t *rhi,rhi_pipeline_t pipeline)
+{
+    const rhi_resident_compute_backend_t *ops;
+    if(!rhi||!pipeline)return RHI_ERROR_INVALID_ARGUMENT;
+    if(rhi->recording!=RHI_STATE_IDLE)return RHI_ERROR_INVALID_STATE;
+    if(!(ops=rhi_resident_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    return ops->destroy_pipeline(rhi->state,pipeline);
 }
 
 rhi_result_t rhi_create_mesh_pipeline(rhi_t *rhi, const rhi_pipeline_desc_t *graphics,

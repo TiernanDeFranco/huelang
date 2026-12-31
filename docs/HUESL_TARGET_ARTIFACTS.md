@@ -576,3 +576,36 @@ SPIR-V follows. An imported shader generates `compute_artifact()`,
 This milestone is compile-time reflection/artifact only. There is no native
 resident-dispatch API yet, and D3D12/Metal resident shader emission reports
 unsupported. Existing graphics artifacts and prepared map APIs are unchanged.
+
+The optional RHI v10 resident-compute extension is separate from existing
+fixed-map compute capabilities. Query `compute::resident_limits` on the
+selected device; old providers, incomplete tables and providers without
+resident execution return `unsupported()` and zero limits. No CPU fallback
+or automatic backend switch is performed.
+
+Resident buffers use the existing `render::Buffer` handle. Both the
+read-only and read/write compute-bound allocations must opt into
+`compute::create_storage@` with `storage_read()` or
+`storage_read_write()`. Initial data is empty (zero-initialize) or exactly
+the requested byte length. Ordinary raster bindings, buffer updates and
+`render::destroy_buffer` retain the same buffer identity. A resident
+pipeline uses `render::Pipeline`, created with
+`compute::create_pipeline@` from a checked `compute_artifact()` packet,
+and retired with `compute::destroy_pipeline`. Creation and destruction
+are between frames. `compute::dispatch_buffers` records work in an active
+frame between raster passes; no CPU map, hidden upload/readback, synchronous
+GPU wait or per-dispatch allocation belongs to that API.
+
+The v10 table appends one optional pointer after the exact v9 prefix, with
+its own version and required callbacks. Older exact-sized tables are never
+read past their declared version. The shared HCR1 parser checks the bounded
+wire shape, dense roles, checked byte extents, guarded workgroup count and
+SPIR-V magic, not arbitrary shader behavior. The selected provider is still
+responsible for backend bytecode/reflection validation, live owner/role/size/
+alignment and no conflicting writable aliases, resource states, barriers
+and GPU-fence lifetime. Legacy raw buffers remain device-scoped (their raw
+integer IDs alone are not a universal cross-device authority).
+
+This ABI-only milestone does not install an executing resident provider:
+Vulkan, D3D12 and Metal continue to report unsupported for this new API
+until their real native implementations are verified.

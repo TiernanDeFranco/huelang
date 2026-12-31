@@ -46,7 +46,7 @@ fn d3d12_additive_straight_alpha_matches_unorm_and_hdr(){
         .output().unwrap(),"link D3D12 oracle");
     let result=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"D3D12 additive readback");
     let text=String::from_utf8_lossy(&result.stdout);
-    assert!(text.contains("PASS dispatcher accepts exact-size ABI 1-9 tables"),"{text}");
+    assert!(text.contains("PASS dispatcher accepts exact-size ABI 1-10 tables"),"{text}");
     assert!(text.contains("4096 exact RGBA8 and 3072 exact RGBA16_FLOAT pixels plus 3072 unchanged blend controls, validation=0"),"{text}");
     println!("{text}");
 }

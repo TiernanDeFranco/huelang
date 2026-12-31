@@ -121,7 +121,7 @@ static int other_blends(rhi_t*r,rhi_target_t target,rhi_pipeline_t wrong,
 }
 
 /* Minimal exact-size legacy table wrappers, not claimed real GPU backends.
- * The dispatcher must accept versions 1..8 and not require extension callbacks
+ * The dispatcher must accept versions 1..10 and not require extension callbacks
  * absent from older tables. Only init/shutdown below are ever invoked. */
 static rhi_result_t mock_init(const rhi_device_desc_t *desc,void **state){
     (void)desc;*state=NULL;return RHI_OK;
@@ -139,7 +139,7 @@ static int abi_compatibility(void){
         0,sizeof(rhi_backend_t),offsetof(rhi_backend_ext_t,texture_chain),
         offsetof(rhi_backend_ext_t,draw_indexed),offsetof(rhi_backend_ext_t,create_raster_pipeline),
         offsetof(rhi_backend_ext_t,update_buffer),offsetof(rhi_backend_ext_t,create_target_raster_pipeline),
-        offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),sizeof(rhi_backend_ext_t)
+        offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),offsetof(rhi_backend_ext_t,resident_compute),sizeof(rhi_backend_ext_t)
     };
     rhi_backend_ext_t full={0};full.core=*rhi_d3d12_backend();
     full.core.init=mock_init;full.core.shutdown=mock_shutdown;
@@ -149,7 +149,7 @@ static int abi_compatibility(void){
     const size_t page=sys.dwPageSize;
     char *memory=VirtualAlloc(NULL,page*2,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
     DWORD old;CHECK(memory&&VirtualProtect(memory+page,page,PAGE_NOACCESS,&old));
-    for(uint32_t v=1;v<=RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION;++v){
+    for(uint32_t v=1;v<=RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION;++v){
         full.core.abi_version=v;
         void *table=memory+page-sizes[v];memcpy(table,&full,sizes[v]);
         rhi_device_desc_t desc={0};desc.backend=(const rhi_backend_t *)table;
@@ -160,6 +160,8 @@ static int abi_compatibility(void){
         rhi_cache_identity_t identity,zero={0};
         memset(&identity,0xa5,sizeof identity);
         CHECK(rhi_cache_identity(r,&identity)==RHI_ERROR_UNSUPPORTED&&!memcmp(&identity,&zero,sizeof identity));
+        rhi_resident_limits_t resident,empty={0};memset(&resident,0xa5,sizeof resident);
+        CHECK(rhi_resident_limits(r,&resident)==RHI_ERROR_UNSUPPORTED&&!memcmp(&resident,&empty,sizeof resident));
         rhi_shutdown(r);
     }
     CHECK(VirtualFree(memory,0,MEM_RELEASE));
@@ -183,10 +185,10 @@ static int abi_compatibility(void){
     memset(&result,0xa5,sizeof result);
     CHECK(rhi_cache_identity(NULL,&result)==RHI_ERROR_INVALID_ARGUMENT&&!memcmp(&result,&zero,sizeof result));
     CHECK(rhi_cache_identity(&fake,NULL)==RHI_ERROR_INVALID_ARGUMENT);
-    full.core.abi_version=RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION+1;
+    full.core.abi_version=RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION+1;
     rhi_device_desc_t desc={0};desc.backend=&full.core;
     rhi_t*r=NULL;CHECK(rhi_init(&desc,&r)==RHI_ERROR_UNSUPPORTED&&!r);
-    puts("PASS dispatcher accepts exact-size ABI 1-9 tables and rejects unknown ABI");
+    puts("PASS dispatcher accepts exact-size ABI 1-10 tables and rejects unknown ABI");
     return 0;
 }
 

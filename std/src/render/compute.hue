@@ -3,7 +3,7 @@
 //! The generated compute_spirv() name is historical: its words carry SPIR-V
 //! for Vulkan, HMC1 for Metal, or HDC1 for D3D12.
 use C "native/hue_compute.c";
-use std::render::{Device, shutdown};
+use std::render::{Device, Buffer, Pipeline, shutdown};
 
 #[abi(C)]
 pub struct Kernel { pub handle: u32, pub capacity: u32 }
@@ -32,3 +32,45 @@ pub trusted ffi fn dispatch(device: Device, handle: u32, data: &[u32], output: &
 pub trusted ffi fn dispose(device: Device, kernel: &mut Kernel) -> i32
     symbol: "hue_compute_dispose"
     effects: [Dealloc, BorrowHandle(device, shutdown), Read(kernel), Write(kernel)];
+
+/// Resident compute is optional and has no CPU fallback. Legacy fixed-map
+/// capabilities are unchanged; this query reflects the selected provider.
+#[abi(C)]
+pub struct ResidentLimits {
+    pub max_bindings: u32,
+    pub max_storage_bytes: u32,
+    pub max_workgroup_size: u32,
+    pub max_workgroups: u32,
+    pub max_pipelines: u32,
+    pub max_dispatches_per_frame: u32,
+}
+pub fn storage_read() -> u32 { 1 }
+pub fn storage_read_write() -> u32 { 3 }
+pub trusted ffi fn resident_limits(device: Device, out: &mut ResidentLimits) -> i32
+    symbol: "hue_compute_resident_limits"
+    effects: [BorrowHandle(device, shutdown), Write(out)];
+
+/// Opt into resident storage using the ordinary render::Buffer handle.
+/// Initial data is either empty (zero-initialize) or exactly size bytes.
+/// Use render::destroy_buffer, update_buffer and ordinary raster bindings.
+pub trusted ffi @fn create_storage(device: Device, access: u32, size: u64,
+                                    initial: &[u8], out: &mut Buffer) -> i32
+    symbol: "hue_compute_create_storage"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(initial), Write(out)];
+
+/// Create a resident pipeline from an offline checked compute_artifact().
+pub trusted ffi @fn create_pipeline(device: Device, artifact: &[u32], out: &mut Pipeline) -> i32
+    symbol: "hue_compute_create_pipeline"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(artifact), Write(out)];
+
+/// Record GPU work between passes in the active frame. No CPU buffer
+/// readback, host wait, implicit allocation or scalar fallback.
+pub trusted ffi fn dispatch_buffers(device: Device, pipeline: Pipeline,
+                                     bindings: &[Buffer], groups_x: u32) -> i32
+    symbol: "hue_compute_dispatch_buffers"
+    effects: [BorrowHandle(device, shutdown), Read(bindings)];
+
+/// Destroy the resident pipeline between frames, with GPU-safe retirement.
+pub trusted ffi fn destroy_pipeline(device: Device, pipeline: Pipeline) -> i32
+    symbol: "hue_compute_destroy_pipeline"
+    effects: [Dealloc, BorrowHandle(device, shutdown)];
