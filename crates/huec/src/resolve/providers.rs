@@ -74,7 +74,7 @@ impl Loader<'_> {
                 self.diagnostics.push(Diagnostic::error("HUE-R017","provider implementation must belong to the declaring package, entry project, or explicitly selected target module",span));continue;
             }
             if !implementation.target_selected {
-                let mut error=Diagnostic::error("HUE-R017",format!("provider '{}' implementation requires an explicit #[target(Windows)], #[target(Linux)], #[target(MacOS)] or named custom target selector",provider.declaration.name),span);
+                let mut error=Diagnostic::error("HUE-R017",format!("provider '{}' implementation requires an explicit #[target(Windows)], #[target(Linux)], #[target(MacOS)], #[target(Freestanding)], #[target(Hosted)], #[target(X86_64Qemu)] or named custom target selector",provider.declaration.name),span);
                 error.related.push(Related{span:provider.span,message:"provider declared here".into()});self.diagnostics.push(error);continue;
             }
             if let Some(previous)=provider.implementation {
@@ -142,7 +142,7 @@ impl super::Project {
     pub(crate) fn unavailable_provider_message(&self,id:usize)->Option<String> {
         let &(provider,method)=self.unavailable_provider_slots.get(&id)?;
         let capability=&self.providers[provider];
-        Some(format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.external_target.as_ref().and_then(|t|t.name.as_deref()).unwrap_or(self.source_os.name()), capability.declaration.methods[method].function.name))
+        Some(format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.provider_target_label(), capability.declaration.methods[method].function.name))
     }
 
     pub(crate) fn lazy_provider_native_module(&self,module:usize)->bool {

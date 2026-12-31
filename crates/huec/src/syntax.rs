@@ -1,7 +1,8 @@
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use crate::diag::{Diagnostic, Span};
-use crate::target::SourceOs;
+use crate::target::{SourceOs, FirmwareTarget};
+use crate::resolve::{Project, TargetKind};
 
 mod highlight;
 use highlight::Highlighting;
@@ -1693,12 +1694,25 @@ pub(crate) fn parse_declarations_with_features<'a>(
     os: Option<SourceOs>,
     features: Option<&'a BTreeSet<String>>,
 ) -> DeclarationParse {
-    parse_declarations_with_target(tokens,text,os,features,None,None)
+    parse_declarations_with_target(tokens,text,os,features,None,None,TargetKind::Hosted,None)
 }
 
-pub(crate) fn parse_declarations_with_target<'a>(
+/// Every compiler-backed parser, including generated declarations, uses the
+/// same effective project projection. Structural tooling has no projection.
+pub(crate) fn parse_declarations_for_project<'a>(
+    tokens: &'a [Token], text: &'a str, project: &'a Project,
+) -> DeclarationParse {
+    parse_declarations_with_target(tokens, text, Some(project.source_os),
+        project.external_target.as_ref().map(|target| &target.features),
+        Some(project.shader_backend.name()),
+        project.external_target.as_ref().and_then(|target| target.name.as_deref()),
+        project.target, project.firmware)
+}
+
+fn parse_declarations_with_target<'a>(
     tokens: &'a [Token], text: &'a str, os: Option<SourceOs>,
     features: Option<&'a BTreeSet<String>>, shader_backend: Option<&'static str>, target_name: Option<&'a str>,
+    environment: TargetKind, firmware: Option<FirmwareTarget>,
 ) -> DeclarationParse {
     let Some(mut parser) = parser(tokens, text) else {
         return DeclarationParse {
@@ -1713,6 +1727,8 @@ pub(crate) fn parse_declarations_with_target<'a>(
     parser.features = features;
     parser.shader_backend = shader_backend;
     parser.target_name = target_name;
+    parser.environment = environment;
+    parser.firmware = firmware;
     DeclarationParse {
         body: parser.module(),
         errors: parser.errors,
@@ -1738,6 +1754,8 @@ fn parser<'a>(tokens: &'a [Token], text: &'a str) -> Option<Parser<'a>> {
         features: None,
         shader_backend: None,
         target_name: None,
+        environment: TargetKind::Hosted,
+        firmware: None,
         target_gate_depth: 0,
         inactive: Vec::new(),
         capacity_uses: Vec::new(),
@@ -1868,7 +1886,7 @@ impl FunctionContext {
 }
 
 #[derive(Clone, Copy)]
-enum TargetSelector<'a> { Os(SourceOs), Custom(&'a str) }
+enum TargetSelector<'a> { Os(SourceOs), Environment(TargetKind), Firmware(FirmwareTarget), Custom(&'a str) }
 
 struct Parser<'a> {
     tokens: &'a [Token],
@@ -1886,6 +1904,8 @@ struct Parser<'a> {
     features: Option<&'a BTreeSet<String>>,
     shader_backend: Option<&'static str>,
     target_name: Option<&'a str>,
+    environment: TargetKind,
+    firmware: Option<FirmwareTarget>,
     target_gate_depth: usize,
     inactive: Vec<Span>,
     capacity_uses: Vec<CapacityUse>,
@@ -2556,6 +2576,9 @@ impl<'a> Parser<'a> {
             "Windows" => Some(TargetSelector::Os(SourceOs::Windows)),
             "Linux" => Some(TargetSelector::Os(SourceOs::Linux)),
             "MacOS" | "macOS" => Some(TargetSelector::Os(SourceOs::Macos)),
+            "Hosted" => Some(TargetSelector::Environment(TargetKind::Hosted)),
+            "Freestanding" => Some(TargetSelector::Environment(TargetKind::Freestanding)),
+            "X86_64Qemu" => Some(TargetSelector::Firmware(FirmwareTarget::X86_64Qemu)),
             // Named custom targets use PascalCase identifiers, not arbitrary
             // environment text. Inactive SDK source can still be parsed on
             // hosts where its manifest is deliberately unavailable.
@@ -2568,6 +2591,8 @@ impl<'a> Parser<'a> {
     fn selector_active(&self, selector: Option<TargetSelector<'_>>) -> bool {
         self.os.is_none() || selector.is_some_and(|target| match target {
             TargetSelector::Os(os) => Some(os)==self.os,
+            TargetSelector::Environment(environment) => environment == self.environment,
+            TargetSelector::Firmware(firmware) => self.firmware == Some(firmware),
             TargetSelector::Custom(name) => self.target_name==Some(name),
         })
     }
@@ -2582,7 +2607,7 @@ impl<'a> Parser<'a> {
             let token = self.expect(Ident, "a target identifier")?;
             let name = &self.text[token.span.start..token.span.end];
             let Some(selector) = Self::target_name_selector(name) else {
-                self.error(token.span, "expected Windows, Linux, MacOS or a PascalCase named target");
+                self.error(token.span, "expected Windows, Linux, MacOS, Hosted, Freestanding, X86_64Qemu or a PascalCase named target");
                 return Err(());
             };
             if !names.insert(name) {

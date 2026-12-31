@@ -36,7 +36,7 @@ impl Entry {
         // the resolver and must never be recovered from the old project.
         hash.update(&file.to_le_bytes());
         hash.update(&[entry as u8, project.source_os as u8, project.c_abi as u8, project.shader_backend.key()]);
-        hash.update(&crate::target::feature_key(project.external_target.as_ref()));
+        hash.update(&crate::target::feature_key(project.external_target.as_ref(), project.target, project.firmware));
         hash.update(text.as_bytes());
         Some(Self {
             store: Store::open(root, "syntax-v1", "ast").ok()?,

@@ -431,6 +431,12 @@ impl Project {
     }
 
     /// Effective firmware recipe after resolving manifest and CLI settings.
+    pub(crate) fn provider_target_label(&self) -> &str {
+        self.external_target.as_ref().and_then(|t|t.name.as_deref())
+            .or_else(|| self.firmware.map(|f| f.name()))
+            .unwrap_or_else(|| if self.target == TargetKind::Freestanding { "freestanding" } else { self.source_os.name() })
+    }
+
     pub fn firmware_target(&self) -> Option<crate::target::FirmwareTarget> {
         self.firmware
     }
@@ -555,7 +561,7 @@ impl Project {
             Target::Provider(id) => Err(format!("'{}' is provider '{}'; choose one of its functions", path.join("::"), self.providers[id].declaration.name)),
             Target::ProviderMethod(provider, method) => self.providers[provider].implementations.get(&method).or_else(||self.providers[provider].unavailable.get(&method)).copied().ok_or_else(|| {
                 let capability = &self.providers[provider];
-                format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.external_target.as_ref().and_then(|t|t.name.as_deref()).unwrap_or(self.source_os.name()), capability.declaration.methods[method].function.name)
+                format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.provider_target_label(), capability.declaration.methods[method].function.name)
             }),
             Target::BoundFunction(_) => Err(format!(
                 "'{}' names a trait-bounded generic function. Call it directly with a concrete receiver",
@@ -1442,7 +1448,8 @@ pub(crate) fn load_cached_with_externs(
             .target
             .or(graph.firmware.map(|_| TargetKind::Freestanding))
             .or(ape.then_some(TargetKind::Hosted))
-    }).or(options.external_target.is_some().then_some(TargetKind::Hosted));
+    }).or(firmware.map(|_| TargetKind::Freestanding))
+        .or(options.external_target.is_some().then_some(TargetKind::Hosted));
     // Choose a platform default only for an ordinary hosted native Mac
     // compiler. External targets and freestanding/firmware/APE projects retain
     // the previous portable default; explicit shader selections are untouched.
@@ -1511,6 +1518,16 @@ pub(crate) fn load_cached_with_externs(
         package_dirs: packages.map(|graph| &graph.package_dirs),
         disk_collisions: std::collections::BTreeSet::new(),
     };
+    if let Some(name) = options.external_target.and_then(|t| t.name.as_deref())
+        && crate::target::reserved_provider_target_name(name)
+    {
+        loader.diagnostics.push(Diagnostic::error("HUE-R008",
+            format!("external target name '{name}' is reserved for a built-in target selector"), Span::default()));
+    }
+    if firmware.is_some() && manifest_target != Some(TargetKind::Freestanding) {
+        loader.diagnostics.push(Diagnostic::error("HUE-R008",
+            "firmware requires the freestanding build environment", Span::default()));
+    }
     if let Some(target) = options.external_target
         && let Some(firmware) = firmware
         && target.abi != firmware.c_abi()
@@ -2292,7 +2309,7 @@ impl Loader<'_> {
         // in otherwise byte-identical children. Key on the incoming projection.
         let source_os = self.project.source_os;
         let shader_backend_key = self.project.shader_backend.key();
-        let feature_key = crate::target::feature_key(self.project.external_target.as_ref());
+        let feature_key = crate::target::feature_key(self.project.external_target.as_ref(), self.project.target, self.project.firmware);
         if let Some(entry) = self
             .cache
             .as_ref()
@@ -2347,6 +2364,7 @@ impl Loader<'_> {
                 && diagnostics.is_empty()
                 && source_os == self.project.source_os
                 && shader_backend_key == self.project.shader_backend.key()
+                && feature_key == crate::target::feature_key(self.project.external_target.as_ref(), self.project.target, self.project.firmware)
             {
                 let start = Instant::now();
                 entry.store(&parsed);
@@ -2364,6 +2382,7 @@ impl Loader<'_> {
         if let Some(cache) = &mut self.cache
             && source_os == self.project.source_os
             && shader_backend_key == self.project.shader_backend.key()
+            && feature_key == crate::target::feature_key(self.project.external_target.as_ref(), self.project.target, self.project.firmware)
         {
             cache.files.insert(
                 identity.clone(),
@@ -2397,30 +2416,19 @@ impl Loader<'_> {
         let (mut tokens, mut diagnostics) = syntax::lex(file, text);
         self.project.lex_time += lex.elapsed();
         let parse = Instant::now();
-        let features = self
-            .project
-            .external_target
-            .as_ref()
-            .map(|target| &target.features);
-        let mut parsed = syntax::parse_declarations_with_target(
-            &tokens,
-            text,
-            Some(self.project.source_os),
-            features,
-            Some(self.project.shader_backend.name()),
-            self.project.external_target.as_ref().and_then(|target|target.name.as_deref()),
-        );
+        let mut parsed = syntax::parse_declarations_for_project(&tokens,text,&self.project);
         // A source-only environment or non-native ABI declaration may appear
         // after gated items. Reproject before loading names or imports.
         if module == 0 && self.project.modules[module].file == file {
-            let freestanding=self.project.source_os!=SourceOs::Other && parsed.body.items.iter().any(|item| matches!(&item.kind,
+            let freestanding=self.project.target!=TargetKind::Freestanding
+                && self.manifest_target.is_none() && parsed.body.items.iter().any(|item| matches!(&item.kind,
                 ItemKind::Directive(d) if d.name=="target" && matches!(&d.argument.kind,ExprKind::Path(p) if p.as_slice()==["freestanding"])));
             let foreign_abi=self.default_metal && parsed.body.items.iter().any(|item| matches!(&item.kind,
                 ItemKind::Directive(d) if d.name=="c_abi" && matches!(&d.argument.kind,ExprKind::Path(p) if p.as_slice()==["win64"] || p.as_slice()==["sysv64"] || p.as_slice()==["aapcs64"])));
             if freestanding || foreign_abi {
-                if freestanding {self.project.source_os=SourceOs::Other;}
+                if freestanding {self.project.source_os=SourceOs::Other;self.project.target=TargetKind::Freestanding;}
                 if self.default_metal {self.project.shader_backend=crate::shader::ShaderBackend::Vulkan;}
-                parsed=syntax::parse_declarations_with_target(&tokens,text,Some(self.project.source_os),features,Some(self.project.shader_backend.name()),self.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
+                parsed=syntax::parse_declarations_for_project(&tokens,text,&self.project);
             }
         }
         let syntax::DeclarationParse {

@@ -1,4 +1,4 @@
-use crate::ffi::CAbi;
+use crate::{ffi::CAbi, resolve::TargetKind};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -31,18 +31,31 @@ pub fn valid_feature_name(name: &str) -> bool {
 /// Exact stable identity for source projection caches. Empty profiles share
 /// the ordinary host projection; sorted length-framed names cannot collide
 /// through concatenation or ordering.
-pub(crate) fn feature_key(target: Option<&ExternalTarget>) -> [u8; 32] {
-    let Some(target) = target.filter(|t| !t.features.is_empty() || t.name.is_some()) else {return [0; 32];};
+pub(crate) fn feature_key(target: Option<&ExternalTarget>, environment: TargetKind, firmware: Option<FirmwareTarget>) -> [u8; 32] {
+    if environment == TargetKind::Hosted && firmware.is_none()
+        && target.is_none_or(|t| t.features.is_empty() && t.name.is_none()) {
+        return [0; 32];
+    }
     let mut hash = blake3::Hasher::new();
-    hash.update(b"Hue target projection v2\0");
-    if let Some(name)=&target.name {
+    hash.update(b"Hue target projection v3\0");
+    hash.update(&[environment as u8]);
+    if let Some(firmware) = firmware {
+        hash.update(&[1]); hash.update(firmware.name().as_bytes()); hash.update(&[0]);
+    } else {hash.update(&[0]);}
+    if let Some(name)=target.and_then(|t|t.name.as_ref()) {
         hash.update(&[1]);hash.update(&(name.len() as u64).to_le_bytes());hash.update(name.as_bytes());
     } else {hash.update(&[0]);}
-    for name in &target.features {
+    for name in target.into_iter().flat_map(|target| &target.features) {
         hash.update(&(name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
     }
     *hash.finalize().as_bytes()
+}
+
+/// These selector names denote actual built-in environments or recipes,
+/// never an arbitrary external profile.
+pub fn reserved_provider_target_name(name: &str) -> bool {
+    matches!(name, "Hosted" | "Freestanding" | "X86_64Qemu")
 }
 
 impl ExternalTarget {

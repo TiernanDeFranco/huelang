@@ -39,7 +39,7 @@ impl Snapshot {
             project.c_abi as u8,
             project.target as u8,
         ]);
-        hash.update(&crate::target::feature_key(project.external_target.as_ref()));
+        hash.update(&crate::target::feature_key(project.external_target.as_ref(), project.target, project.firmware));
         // Source order binds all origin spans. Paths may relocate.
         hash.update(&sources.files.len().to_le_bytes());
         for file in &sources.files {

@@ -184,6 +184,9 @@ impl Target {
                 "expected target format = 1 and a simple alphanumeric name (also - or _)".into(),
             );
         }
+        if hue::target::reserved_provider_target_name(&m.name) {
+            return Err(format!("external target name '{}' is reserved for a built-in target selector", m.name));
+        }
         if !matches!(m.arch.as_str(), "x86_64" | "aarch64") || m.backend != "c" || m.environment != "hosted" {
             return Err("external targets require arch = 'x86_64' or 'aarch64', backend = 'c', environment = 'hosted'".into());
         }

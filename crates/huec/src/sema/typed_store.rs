@@ -220,8 +220,8 @@ fn key(
         project.target as u8,
         project.c_abi as u8,
         project.ape as u8,
-        project.firmware.is_some() as u8,
     ]);
+    hash.update(&crate::target::feature_key(project.external_target.as_ref(), project.target, project.firmware));
     hash.update(&module.to_le_bytes());
     // Dependency probes name modules by index. Rebind paths on relocation,
     // but never probe a different graph with an old module number.
