@@ -45,8 +45,9 @@ native vkCmdBindIndexBuffer/vkCmdDrawIndexed path.
 
 The dispatcher defines an optional sealed stable-compaction capability. Old
 v1–v10 providers, missing or incomplete v11 tables, and unsupported devices
-return `RHI_ERROR_UNSUPPORTED`. At this ABI-only milestone no stock provider
-advertises the new capability. There is no implicit CPU fallback.
+return `RHI_ERROR_UNSUPPORTED`. Vulkan v11 implements the optional table when
+actual device/queue limits permit the sealed kernels. Other stock providers
+remain unsupported. There is no implicit CPU fallback.
 
 * `compute::compaction_limits` reports device capacity and plan count.
 * `render::prepare_compacted_draw@` fixes a persistent mesh index range and
@@ -72,3 +73,38 @@ the existing indexed draw trust boundary. The CPU draw statistic increments
 once per accepted indirect submission; the GPU-only instance count is not
 read back, so the triangle statistic excludes compacted draws. No subsequent
 provider support or GPU execution is implied by the ABI itself.
+
+#### Vulkan sealed implementation
+
+The three SPIR-V modules are provider-owned, reproduced by
+`tools/embed_indexed_compaction.py` from the exact reviewed compiler HCP1
+packet. The script rejects a different digest, ABI or stage bytes. No runtime
+shader compilation, public writable indirect argument, or arbitrary shader
+trust is introduced. Each prepared plan owns two frame slots of private
+count/offset storage (256 u32 each) and one five-word indirect command per
+slot. Only preparation allocates the three pipelines, descriptor sets and
+scratch; dispatch records on the current graphics/compute queue and uses
+buffer dependencies between stages and before indirect/graphics reads.
+The mandatory scan always overwrites all command words (including zero
+instance count), even when candidate count is zero. Nonzero flags produce
+stable increasing IDs, and only the initialized prefix is drawn.
+
+Plan, resident mask and output IDs have per-module issued generation IDs.
+Existing ordinary persistent index buffers retain the existing local raw
+handle contract: their numeric IDs are not unique across devices, and
+callers must supply the originating device. The plan fixes its index range,
+revalidates the live local handle before compaction and draw, and rejects
+transient and resident writable index buffers. The raster shader still
+owns adjusted vertex indexing and its interpretation of the reflected
+output Buffer. A current frame token requires that exact live output in
+the active reflected Buffer field; CPU buffer updates, other compactions
+and resident shader writes invalidate it. Destroyed plans retain native
+resources through the existing actual frame-fence retirement protocol.
+Unknown queue completion follows the existing terminal quarantine path.
+
+No host map, wait, submit or dynamic descriptor allocation is needed
+inside compaction. Ordinary raster fallback descriptor caching still has
+its existing first-use allocation behavior. No indirect-count array,
+arbitrary command writing or general user scatter/atomics capability is
+introduced. Native tests are required to establish executable support;
+this API does not by itself establish an application speedup.

@@ -73,6 +73,8 @@ typedef struct rv_buffer {
     VkDeviceSize offset;
     VkDeviceSize size;
     uint32_t access,ordinary_generation; /* only opt-in resident storage */
+    rhi_pipeline_t compact_owner;
+    uint64_t compact_epoch;
 } rv_buffer_t;
 
 typedef struct rv_texture {
@@ -124,6 +126,28 @@ typedef struct rv_resident {
     VkDescriptorSet sets[RV_FRAME_COUNT*RV_RESIDENT_DISPATCHES];
     rhi_resident_binding_t binding[RHI_RESIDENT_MAX_BINDINGS];
 } rv_resident_t;
+#define RV_COMPACT_PLANS 8u
+#define RV_COMPACT_SLOT_BASE (RV_PIPELINE_CAPACITY+RV_KERNEL_CAPACITY+RV_RESIDENT_PIPELINES)
+#define RV_COMPACT_TILE 256u
+static _Atomic uint32_t rv_compact_ids[RV_COMPACT_PLANS];
+typedef struct rv_compact_stage {
+    VkPipeline pipeline;
+    VkPipelineLayout layout;
+    VkDescriptorSetLayout bindings;
+    VkDescriptorPool pool;
+    VkDescriptorSet sets[RV_FRAME_COUNT];
+} rv_compact_stage_t;
+typedef struct rv_compact_frame {
+    rv_buffer_t counts, offsets, args;
+} rv_compact_frame_t;
+typedef struct rv_compact_plan {
+    uint32_t generation,retire_mask,capacity,index_count,first_index;
+    int32_t base_vertex;
+    rhi_buffer_t indices,visible;
+    uint64_t compact_epoch,draw_epoch;
+    rv_compact_stage_t stages[3];
+    rv_compact_frame_t frames[RV_FRAME_COUNT];
+} rv_compact_plan_t;
 typedef struct rv_kernel {
     uint32_t generation, width, capacity;
     VkPipeline pipeline;
@@ -240,6 +264,9 @@ typedef struct rv {
     rv_kernel_t kernels[RV_KERNEL_CAPACITY];
     rv_resident_t resident[RV_RESIDENT_PIPELINES];
     uint32_t retired_resident,resident_cursor,swap_pass_active;
+    rv_compact_plan_t compact[RV_COMPACT_PLANS];
+    uint32_t retired_compact,compact_epoch_exhausted;
+    uint64_t compact_epoch;
     VkDevice device;
     VkQueue graphics_queue;
     uint32_t graphics_family;
@@ -751,6 +778,7 @@ static void rv_drop_buffer(rv_t *vk, rv_buffer_t *slot)
     slot->buffer = VK_NULL_HANDLE;
     slot->memory = VK_NULL_HANDLE;
     slot->retire_mask = 0;
+    slot->compact_owner=0;slot->compact_epoch=0;
     if(slot->access){slot->generation=slot->ordinary_generation;slot->access=0;slot->ordinary_generation=0;}
 }
 
@@ -761,6 +789,23 @@ static void rv_drop_resident(rv_t *vk,rv_resident_t *slot)
     if(slot->pool)vkDestroyDescriptorPool(vk->device,slot->pool,NULL);
     if(slot->bindings)vkDestroyDescriptorSetLayout(vk->device,slot->bindings,NULL);
     memset(slot,0,sizeof *slot);
+}
+
+static void rv_drop_compact(rv_t *vk,rv_compact_plan_t *plan)
+{
+    for(uint32_t i=0;i<3;++i){
+        rv_compact_stage_t *stage=&plan->stages[i];
+        if(stage->pipeline)vkDestroyPipeline(vk->device,stage->pipeline,NULL);
+        if(stage->layout)vkDestroyPipelineLayout(vk->device,stage->layout,NULL);
+        if(stage->pool)vkDestroyDescriptorPool(vk->device,stage->pool,NULL);
+        if(stage->bindings)vkDestroyDescriptorSetLayout(vk->device,stage->bindings,NULL);
+    }
+    for(uint32_t i=0;i<RV_FRAME_COUNT;++i){
+        rv_drop_buffer(vk,&plan->frames[i].counts);
+        rv_drop_buffer(vk,&plan->frames[i].offsets);
+        rv_drop_buffer(vk,&plan->frames[i].args);
+    }
+    memset(plan,0,sizeof *plan);
 }
 
 static void rv_drop_texture(rv_t *vk, rv_texture_t *slot)
@@ -848,6 +893,10 @@ static void rv_reap_resource_frame(rv_t *vk,uint32_t frame_index)
         rv_resident_t *slot=&vk->resident[i];if(!(slot->retire_mask&completed))continue;
         slot->retire_mask&=~completed;if(!slot->retire_mask){rv_drop_resident(vk,slot);if(!--vk->retired_resident)break;}
     }
+    if(vk->retired_compact)for(uint32_t i=0;i<RV_COMPACT_PLANS;++i){
+        rv_compact_plan_t *plan=&vk->compact[i];if(!(plan->retire_mask&completed))continue;
+        plan->retire_mask&=~completed;if(!plan->retire_mask){rv_drop_compact(vk,plan);if(!--vk->retired_compact)break;}
+    }
 }
 
 static rhi_result_t rv_poll_resource_frames(rv_t *vk,uint32_t *pending)
@@ -890,6 +939,7 @@ static void rv_destroy_resources(rv_t *vk)
     for (i = 0; i < RV_PERSISTENT_BUFFER_CAPACITY; ++i)
         rv_drop_buffer(vk, &resources->buffers[i]);
     for(i=0;i<RV_RESIDENT_PIPELINES;++i)rv_drop_resident(vk,&vk->resident[i]);
+    for(i=0;i<RV_COMPACT_PLANS;++i)rv_drop_compact(vk,&vk->compact[i]);
     rv_drop_buffer(vk,&resources->transfer_buffer);
     rv_free_mapped_buffer(vk, &resources->transfer_staging);
     rv_drop_texture(vk, &resources->transfer_texture);
@@ -1086,6 +1136,7 @@ static rhi_result_t rv_update_buffer(void *state,rhi_buffer_t handle,size_t offs
     barrier.dstStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     barrier.dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT;
     vkCmdPipelineBarrier2(cmd,&dependency);
+    slot->compact_owner=0;slot->compact_epoch=0;
     return RHI_OK;
 }
 
@@ -2785,6 +2836,10 @@ static rhi_result_t rv_begin_frame(void *backend)
         ctx->image_acquired = 1;
     }
     ctx->frame_recording = 1;
+    /* Never allow a wrapped frame token to revive an old plan. Exhaustion
+     * disables only this optional capability, not ordinary rendering. */
+    if(ctx->compact_epoch==UINT64_MAX)ctx->compact_epoch_exhausted=1;
+    else ++ctx->compact_epoch;
     rv_start_timing(ctx, frame);
     ctx->rendered = 0;
     ctx->active_pipeline = NULL;
@@ -3124,7 +3179,7 @@ static rhi_result_t rv_fallback_grow(rv_frame_resources_t*f)
 }
 static rhi_result_t rv_record_draw(void *state, uint32_t vertex_count, uint32_t first_vertex, uint32_t groups,
                                   const rv_buffer_t *indices, int32_t base_vertex,
-                                  uint32_t instance_count, uint32_t first_instance)
+                                  uint32_t instance_count, uint32_t first_instance, VkBuffer indirect_args)
 {
     rv_t *v = state;
     if(v->failed||v->resources.transfer_pending)return RHI_ERROR_BACKEND;
@@ -3193,14 +3248,15 @@ static rhi_result_t rv_record_draw(void *state, uint32_t vertex_count, uint32_t 
     if (pipeline->mesh) v->draw_mesh(frame->cmd, groups, 1, 1);
     else if (indices) {
         vkCmdBindIndexBuffer(frame->cmd, indices->buffer, indices->offset, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(frame->cmd, vertex_count, instance_count, first_vertex, base_vertex, first_instance);
+        if(indirect_args)vkCmdDrawIndexedIndirect(frame->cmd,indirect_args,0,1,sizeof(VkDrawIndexedIndirectCommand));
+        else vkCmdDrawIndexed(frame->cmd, vertex_count, instance_count, first_vertex, base_vertex, first_instance);
     } else vkCmdDraw(frame->cmd, vertex_count, instance_count, first_vertex, first_instance);
     return RHI_OK;
 }
 
 static rhi_result_t rv_draw(void *state, uint32_t vertex_count, uint32_t first_vertex)
 {
-    return rv_record_draw(state, vertex_count, first_vertex, 0, NULL, 0, 1, 0);
+    return rv_record_draw(state, vertex_count, first_vertex, 0, NULL, 0, 1, 0, VK_NULL_HANDLE);
 }
 
 static rhi_result_t rv_draw_indexed(void *state, rhi_buffer_t handle, uint32_t count,
@@ -3213,16 +3269,17 @@ static rhi_result_t rv_draw_indexed(void *state, rhi_buffer_t handle, uint32_t c
     if (!indices) return RHI_ERROR_INVALID_HANDLE;
     if ((indices->offset & 3u) || end > indices->size / sizeof(uint32_t))
         return RHI_ERROR_INVALID_ARGUMENT;
-    return rv_record_draw(state, count, first, 0, indices, base_vertex, instances, first_instance);
+    return rv_record_draw(state, count, first, 0, indices, base_vertex, instances, first_instance, VK_NULL_HANDLE);
 }
 
 static rhi_result_t rv_draw_mesh(void *state, uint32_t groups, uint32_t vertices)
 {
-    return rv_record_draw(state, vertices, 0, groups, NULL, 0, 1, 0);
+    return rv_record_draw(state, vertices, 0, groups, NULL, 0, 1, 0, VK_NULL_HANDLE);
 }
 
 #include "rhi_vulkan_targets.h"
 #include "rhi_vulkan_resident.h"
+#include "rhi_vulkan_compaction.h"
 
 static uint32_t rv_pipeline_live(void *state, uint32_t handle)
 {
@@ -3246,13 +3303,14 @@ const rhi_backend_t *rhi_vulkan_backend(void)
         .spirv_file_reload = 1,
         .cache_identity = rv_cache_identity,
         .resident_compute = &rv_resident_backend,
+        .compacted_draw = &rv_compacted_backend,
         .texture_chain = rv_create_texture_chain,
         .draw_indexed = rv_draw_indexed,
         .create_raster_pipeline = rv_create_raster_pipeline,
         .update_buffer = rv_update_buffer,
         .create_target_raster_pipeline = rv_create_target_raster_pipeline,
         .core = {
-        .abi_version = RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION,
+        .abi_version = RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION,
         .init = rv_init,
         .shutdown = rv_shutdown,
         .is_bindless = rv_is_bindless,

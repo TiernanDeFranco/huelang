@@ -111,3 +111,42 @@ fn real_vulkan_resident_compute_to_raster(){
         }
     }
 }
+
+#[test]
+#[ignore="requires actual Vulkan GPU, bundled Clang, SDK and portable CLI"]
+fn real_vulkan_sealed_indexed_compaction(){
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=Scratch(env::temp_dir().join(format!("hue-vulkan-compaction-{}-{stamp}",std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let native=root.join("std/src/render/native");let fixtures=root.join("tests/fixtures/vulkan");
+    let mut artifacts=Vec::new();
+    for name in ["compaction-mask","compaction-draw"]{
+        let source=fixtures.join(format!("{name}.huesl"));let (report,bytes)=hue::shader_artifact(&source,&fixtures).unwrap();
+        if name=="compaction-draw"{assert_eq!(report["draw_bytes"],4);assert_eq!(&bytes[..4],b"HSP1");}
+        else{assert_eq!(&bytes[..4],b"HCR1");assert_eq!(report["dispatch_extent"],65536);}
+        let path=scratch.0.join(format!("{name}.artifact"));fs::write(&path,bytes).unwrap();artifacts.push(path);
+    }
+    let sdk=PathBuf::from(env::var_os("HUE_TEST_VULKAN_MINGW").expect("installed Vulkan SDK"));
+    let clang=PathBuf::from(env::var_os("HUE_TEST_CUSTOM_CC").expect("bundled Clang"));
+    let exe=scratch.0.join("compaction.exe");
+    ok(Command::new(clang).current_dir(&scratch.0).args(["-std=c11","-O2","-I"]).arg(native).arg("-I").arg(sdk.join("include"))
+        .arg(fixtures.join("compaction-gpu.c")).arg("-L").arg(sdk.join("lib")).args(["-lvulkan-1","-luser32","-o"]).arg(&exe).output().unwrap(),"native compaction oracle");
+    let out=ok(Command::new(exe).args(artifacts).output().unwrap(),"actual sealed compute -> indexed indirect raster");
+    let text=String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text.matches("PASS sealed indexed compaction: six reused frames").count(),2,"{text}");
+    assert_eq!(text.matches("exact RGBA8_SRGB stable rank pixels").count(),12,"{text}");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Vulkan validation error"));
+    let cli=PathBuf::from(env::var_os("HUE_TEST_PORTABLE_CLI").expect("portable CLI"));
+    for backend in ["c","cranelift"]{
+        let project=scratch.0.join(format!("{backend}-source"));fs::create_dir(&project).unwrap();
+        fs::copy(fixtures.join("compaction-main.hue"),project.join("main.hue")).unwrap();
+        fs::copy(fixtures.join("compaction-public-draw.huesl"),project.join("compaction_public_draw.huesl")).unwrap();
+        let output=scratch.0.join(format!("{backend}.exe"));let cache=scratch.0.join("public-cache");
+        let mut build=Command::new(&cli);build.current_dir(&project).env("HUE_STD_PATH",root.join("std"))
+            .args(["build","main.hue","--shader-backend","vulkan","--backend",backend,"--c-include"]).arg(sdk.join("include"))
+            .arg("--c-library-path").arg(sdk.join("lib")).args(["--jobs","1","--shared-cache"]).arg(cache).arg("--out").arg(&output);
+        if backend=="cranelift"{build.arg("--release");}
+        ok(build.output().unwrap(),"public compacted draw build");fs::remove_dir_all(&project).unwrap();
+        ok(Command::new(output).current_dir(&scratch.0).env("PATH","").env_remove("HUE_STD_PATH").output().unwrap(),"source-free actual compacted draw");
+    }
+}

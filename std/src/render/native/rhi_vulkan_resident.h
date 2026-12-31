@@ -88,7 +88,13 @@ static rhi_result_t rv_resident_dispatch(void *state,rhi_pipeline_t handle,const
         if(b->access&RHI_STORAGE_WRITE){after[across]=before[ac-1];after[across].srcStageMask=VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;after[across].srcAccessMask=VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;after[across].dstStageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;after[across++].dstAccessMask=VK_ACCESS_2_MEMORY_READ_BIT|VK_ACCESS_2_MEMORY_WRITE_BIT;}
     }
     ++v->resident_cursor;vkUpdateDescriptorSets(v->device,count,writes,0,NULL);VkCommandBuffer cmd=v->frames[v->frame_index].cmd;VkDependencyInfo dep={.sType=VK_STRUCTURE_TYPE_DEPENDENCY_INFO,.bufferMemoryBarrierCount=ac,.pBufferMemoryBarriers=before};vkCmdPipelineBarrier2(cmd,&dep);
-    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k->pipeline);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k->layout,0,1,&set,0,NULL);vkCmdDispatch(cmd,groups,1,1);dep.bufferMemoryBarrierCount=across;dep.pBufferMemoryBarriers=after;vkCmdPipelineBarrier2(cmd,&dep);return RHI_OK;
+    vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k->pipeline);vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k->layout,0,1,&set,0,NULL);vkCmdDispatch(cmd,groups,1,1);dep.bufferMemoryBarrierCount=across;dep.pBufferMemoryBarriers=after;vkCmdPipelineBarrier2(cmd,&dep);
+    /* A successful ordinary resident writer invalidates compacted-ID
+     * provenance, even when the shader stores the same values. */
+    for(uint32_t i=0;i<count;++i)if(k->binding[i].access&RHI_STORAGE_WRITE){
+        rv_buffer_t *slot=rv_find_buffer(v,handles[i]);slot->compact_owner=0;slot->compact_epoch=0;
+    }
+    return RHI_OK;
 }
 static rhi_result_t rv_resident_destroy_pipeline(void *state,rhi_pipeline_t handle){rv_t *v=state;if(v->frame_recording)return RHI_ERROR_INVALID_STATE;rv_resident_t *k=rv_find_resident(v,handle);if(!k)return RHI_ERROR_INVALID_HANDLE;uint32_t pending;rhi_result_t status=rv_poll_resource_frames(v,&pending);if(status!=RHI_OK)return status;if(pending){k->retire_mask=pending;++v->retired_resident;}else rv_drop_resident(v,k);return RHI_OK;}
 static const rhi_resident_compute_backend_t rv_resident_backend={RHI_RESIDENT_COMPUTE_TABLE_VERSION,rv_resident_limits,rv_resident_create_storage,rv_resident_create_pipeline,rv_resident_dispatch,rv_resident_destroy_pipeline};

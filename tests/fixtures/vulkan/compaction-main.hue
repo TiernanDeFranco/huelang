@@ -1,0 +1,42 @@
+#[link(dynamic("vulkan-1"))]
+use std::render;
+use std::render::{compute,target};
+use pkg::compaction_public_draw;
+@fn exercise(force:u32)->i32 {
+    let mut status:i32=0;
+    let d=#render::open_offscreen[force,0,&mut status];
+    if d.is_null(){return 1;}
+    let mut limits=compute::CompactionLimits{max_candidates:0,max_plans:0};
+    if compute::compaction_limits(d,&mut limits)!=0 || limits.max_candidates<4 {render::shutdown(d);return 2;}
+    let indices:[u32;9]=[999,999,999,1,2,3,3,2,4];
+    let mut mesh:render::Buffer=0;
+    if render::create_index_buffer@(d,&indices,&mut mesh)!=0{render::shutdown(d);return 3;}
+    let flags:[u8;16]=[0,0,0,0,2,0,0,0,0,0,0,0,5,0,0,0];
+    let empty:[u8]=[];
+    let mut mask:render::Buffer=0;let mut ids:render::Buffer=0;
+    if compute::create_storage@(d,compute::storage_read(),16,&flags,&mut mask)!=0 ||
+       compute::create_storage@(d,compute::storage_read_write(),16,empty[0..empty.len()],&mut ids)!=0 {render::shutdown(d);return 4;}
+    let mut plan:render::Pipeline=0;
+    if render::prepare_compacted_draw@(d,mesh,6,3,-1,4,&mut plan)!=0{render::shutdown(d);return 5;}
+    let mut t:target::Target=0;let mut tex:render::Texture=0;
+    if target::create@(d,4,1,0,target::format_rgba8_srgb(),&mut t,&mut tex)!=0{render::shutdown(d);return 6;}
+    let mut raster:render::Pipeline=0;let program=compaction_public_draw::program();
+    let state=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    status=#render::target_raster_pipeline[d,program,&state,target::format_rgba8_srgb(),&mut raster];
+    if status!=0{render::shutdown(d);return 7;}
+    for frame in 0..5 {
+        let count:u32=if frame%2==0 {4} else {0};
+        if render::begin_frame@(d)!=0 || compute::compact_indices(d,plan,mask,ids,count)!=0 {render::shutdown(d);return 8;}
+        if target::begin(d,t,0.0,0.0,0.0,0.0)!=0 || render::set_pipeline(d,raster)!=0{render::shutdown(d);return 9;}
+        let draw=compaction_public_draw::pack(compaction_public_draw::Draw{visible_ids:compaction_public_draw::buffer(ids)});
+        if render::push_constants(d,&draw)!=0 || render::draw_indexed_compacted(d,plan,0)!=0 || target::end(d)!=0 || render::end_frame(d)!=0{render::shutdown(d);return 10;}
+        let mut bytes:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+        if target::readback@(d,t,&mut bytes,16)!=0{render::shutdown(d);return 11;}
+        let expected:[u8;16]=if count==0 {[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]} else {[1,0,255,255,3,0,255,255,0,0,0,0,0,0,0,0]};
+        for i in 0..16 {if bytes[i]!=expected[i]{render::shutdown(d);return 12;}}
+    }
+    if render::destroy_compacted_draw(d,plan)!=0 || render::destroy_buffer(d,mesh)!=0 || render::destroy_buffer(d,mask)!=0 ||
+       render::destroy_buffer(d,ids)!=0 || render::destroy_pipeline(d,raster)!=0 || target::destroy(d,t)!=0{render::shutdown(d);return 13;}
+    render::shutdown(d);0
+}
+@fn main()->i32 {let a=exercise@(0);if a!=0{return a;}exercise@(1)}
