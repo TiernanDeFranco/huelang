@@ -195,20 +195,43 @@ fn ape_build_publishes_a_single_com_when_cosmocc_is_configured() {
 
 const FILE_IO: &str = r#"
 use std::ffi::CStr;
-use std::fs::File;
-use std::fs::ok;
+use std::fs::{File,FileSystem,read_all,ok};
 
 @fn main() -> i32 {
     let mut data: [u8; 1] = [0];
     let read = File::read_all@(CStr::literal("input.bin"), &mut data);
     if read.status != ok() || read.bytes != 1 { return 1; }
     if data[0] != 42 { return 2; }
+    let provider = FileSystem::read_all@(CStr::literal("input.bin"), &mut data);
+    let alias = read_all@(CStr::literal("input.bin"), &mut data);
+    if provider.status != ok() || provider.bytes != 1 || alias.status != ok() || alias.bytes != 1 { return 4; }
 
     let written = File::write_all@(CStr::literal("output.bin"), &data);
     if written.status != ok() || written.bytes != 1 { return 3; }
     0
 }
 "#;
+
+#[test]
+fn ape_whole_file_provider_aliases_check_without_cosmocc() {
+    // The ordinary driver checks both source OS projections with the same
+    // SysV64 ABI before locating the external Cosmopolitan toolchain.
+    let fixture = Fixture::new(FILE_IO);
+    report(fixture.without_tools(&["check", "--json"]));
+    for unsupported in [
+        r#"use std::fs::File; use std::ffi::CStr;
+@fn main(){let mut status:i32=0;let f=File::open@(CStr::literal("input.bin"),0,&mut status);if !f.is_null(){File::close(f);}}"#,
+        r#"use std::fs::File;
+fn main(){let close=File::close;}"#,
+        r#"use std::fs::File; use std::ffi::CStr;
+@fn main(){let mut data:[u8;1]=[0];let read=File::read_all;let result=read@(CStr::literal("input.bin"),&mut data);}"#,
+    ] {
+        fs::write(fixture.0.join("main.hue"),unsupported).unwrap();
+        let result=fixture.without_tools(&["check"]);
+        assert!(!result.status.success(),"unexpected APE native/indirect authority: {unsupported}");
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("not-installed"));
+    }
+}
 
 #[test]
 fn ape_reads_and_writes_a_byte_in_a_private_directory() {

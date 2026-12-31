@@ -48,12 +48,20 @@ fn provider_rejects_strengthened_requirement_weakened_guarantee_and_unproven_cal
 }
 #[test]
 fn fs_provider_absent_on_freestanding_import_is_fine_call_is_not(){
-    let f=Fixture::new(r#"#[target(freestanding)] use std::fs::FileSystem; fn main()->i32{0}"#);
+    let f=Fixture::new(r#"#[target(freestanding)] use std::fs::{FileSystem,File,read_all}; fn main()->i32{0}"#);
     let mut s=Session::default();s.set_firmware_target(Some(hue::target::FirmwareTarget::X86_64Qemu));let checked=f.check(&mut s);assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
     let source=native::emit_firmware_c(&checked,native::Optimizations::default()).unwrap();assert!(source.c_sources.is_empty()&&source.links.is_empty()&&source.foreign_units.is_empty());
     f.write("main.hue",r#"#[target(freestanding)] use std::fs::FileSystem; use std::ffi::CStr;
 @fn main(){let mut data:[u8;1]=[0];let r=FileSystem::read_all@(CStr::literal("asset.bin"),&mut data);}"#);
     let missing=f.check(&mut s);assert!(missing.diagnostics.iter().any(|d|d.message.contains("provider 'FileSystem' has no implementation")),"{:#?}",missing.diagnostics);assert!(native::emit(&missing).is_err());
+    for call in ["File::read_all@", "read_all@"] {
+        f.write("main.hue",format!(r#"#[target(freestanding)] use std::fs::{{FileSystem,File,read_all}}; use std::ffi::CStr;
+@fn main(){{let mut data:[u8;1]=[0];let r={call}(CStr::literal("asset.bin"),&mut data);}}"#));
+        let missing=f.check(&mut s);
+        assert!(missing.diagnostics.iter().any(|d|d.message.contains("provider 'FileSystem' has no implementation")),"{:#?}",missing.diagnostics);
+        assert!(native::emit(&missing).is_err());
+    }
+
 }
 #[test]
 fn custom_filesystem_provider_keeps_same_interface_and_needs_no_host_native_fs(){
@@ -81,7 +89,7 @@ use std::ffi::CStr;
     let source=native::emit(&checked).unwrap();assert!(!source.c_sources.iter().any(|(p,_)|p.ends_with("fs/native.c")));
 }
 const FILE_SOURCE:&str=r#"
-use std::fs::{FileSystem,File,ok,not_found,capacity_exceeded};
+use std::fs::{FileSystem,File,read_all,ok,not_found,capacity_exceeded};
 use std::ffi::CStr;
 @fn main()->i32{
     let mut bytes:[u8;4]=[0,0,0,0];
@@ -97,9 +105,64 @@ use std::ffi::CStr;
     if empty.status!=ok()||empty.bytes!=0{return 4;}
     let legacy=File::read_all@(CStr::literal("test.bin"),&mut bytes);
     if legacy.status!=complete.status||legacy.bytes!=complete.bytes{return 5;}
+    let alias=read_all@(CStr::literal("test.bin"),&mut bytes);
+    if alias.status!=complete.status||alias.bytes!=complete.bytes{return 7;}
     0
 }
 "#;
+
+fn filesystem_ids(checked:&hue::Check)->[usize;3] {
+    ["std::fs::FileSystem::read_all","std::fs::File::read_all","std::fs::read_all"]
+        .map(|path|checked.project.lookup_function(0,&path.split("::").map(str::to_owned).collect::<Vec<_>>()).unwrap())
+}
+#[test]
+fn filesystem_legacy_aliases_have_selected_provider_identity_on_all_hosted_projections(){
+    let f=Fixture::new(FILE_SOURCE);
+    let mut s=Session::default();
+    for os in [SourceOs::Windows,SourceOs::Linux,SourceOs::Macos] {
+        s.set_source_os(os);
+        let checked=f.check(&mut s);
+        assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+        let [provider,file,legacy]=filesystem_ids(&checked);
+        assert_eq!([file,legacy],[provider,provider]);
+        assert!(checked.functions[provider].signature.name.starts_with("provider("));
+    }
+}
+#[test]
+fn filesystem_legacy_aliases_use_free_custom_provider_without_host_fs(){
+    let f=Fixture::new(r#"
+#[target(freestanding)]
+use std::fs::{FileSystem,File,Transfer,read_all};
+use std::ffi::CStr;
+#[target(Freestanding)]
+impl FileSystem {
+    fn read_all(path:&CStr,out:&mut [u8])->Transfer {
+        if out.len()==0 {return Transfer{bytes:0,status:6};}
+        out[0]=42; Transfer{bytes:1,status:0}
+    }
+}
+@fn main()->i32{
+    let mut out:[u8;1]=[0];
+    let direct=FileSystem::read_all@(CStr::literal("virtual"),&mut out);
+    let legacy=File::read_all@(CStr::literal("virtual"),&mut out);
+    let alias=read_all@(CStr::literal("virtual"),&mut out);
+    #[assert(direct.bytes<=out.len())];
+    #[assert(legacy.bytes<=out.len())];
+    #[assert(alias.bytes<=out.len())];
+    if direct.bytes==1 && legacy.bytes==1 && alias.bytes==1 && out[0]==42{42}else{1}
+}
+"#);
+    let mut s=Session::default();
+    s.set_firmware_target(Some(hue::target::FirmwareTarget::X86_64Qemu));
+    let checked=f.check(&mut s);
+    assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+    let [provider,file,legacy]=filesystem_ids(&checked);
+    assert_eq!([file,legacy],[provider,provider]);
+    let summary=checked.runtime_entry_summary().unwrap();
+    assert!(summary.independently_verified()&&!summary.effects.may_allocate);
+    let source=native::emit_firmware_c(&checked,native::Optimizations::default()).unwrap();
+    assert!(source.c_sources.is_empty()&&source.links.is_empty()&&source.foreign_units.is_empty());
+}
 #[test]
 #[ignore="requires native C/linker and HUE_TEST_PORTABLE_CLI on Windows"]
 fn real_filesystem_provider_native_backends_match_legacy_caller_buffer_semantics(){

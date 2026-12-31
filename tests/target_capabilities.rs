@@ -114,10 +114,10 @@ fn reached_hosted_call_reports_the_trace_and_still_works_on_hosted_targets() {
     let diagnostic = checked
         .diagnostics
         .iter()
-        .find(|error| error.code == "HUE-PKG004")
+        .find(|error| error.code == "HUE-R017")
         .unwrap_or_else(|| panic!("{:?}", checked.diagnostics));
     assert!(
-        diagnostic.message.contains("requires a hosted target"),
+        diagnostic.message.contains("provider 'FileSystem' has no implementation"),
         "{diagnostic:?}"
     );
     let trace = diagnostic
@@ -127,15 +127,15 @@ fn reached_hosted_call_reports_the_trace_and_still_works_on_hosted_targets() {
         .collect::<Vec<_>>();
     assert_eq!(trace.len(), 3, "{trace:?}");
     assert!(
-        trace[0].contains("main") && trace[0].contains("forward"),
+        trace[0].contains("forward"),
         "{trace:?}"
     );
     assert!(
-        trace[1].contains("forward") && trace[1].contains("load_file"),
+        trace[1].contains("load_file"),
         "{trace:?}"
     );
     assert!(
-        trace[2].contains("load_file") && trace[2].contains("std::fs"),
+        trace[2].contains("unavailable provider(") && trace[2].contains("::read_all"),
         "{trace:?}"
     );
     assert!(native::emit_firmware_c(&checked, native::Optimizations::default()).is_err());
@@ -207,7 +207,7 @@ fn unknown_branch_is_conservative_but_literal_dead_branch_is_not_reached() {
         checked
             .diagnostics
             .iter()
-            .any(|error| error.code == "HUE-PKG004")
+            .any(|error| error.code == "HUE-R017" && error.message.contains("provider 'FileSystem' has no implementation"))
     );
 }
 

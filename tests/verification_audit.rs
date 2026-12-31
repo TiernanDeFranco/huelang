@@ -819,8 +819,10 @@ fn audit_follows_reached_std_wrappers_and_reports_transitive_dependencies() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|name| name == "std::fs::read_all")
+            .any(|name| name == "std::fs::read_all_native")
     );
+    assert!(main["transitive_conditional_dependencies"].as_array().unwrap().iter().any(|name|
+        name.as_str().is_some_and(|name|name.starts_with("std::fs::provider(")&&name.ends_with("::read_all"))));
     assert!(
         report["audit"]["sites"]
             .as_array()

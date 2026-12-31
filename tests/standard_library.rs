@@ -261,7 +261,10 @@ use std::ffi::CStr;
         if index == 1 {
             assert!(check.std_portable_hits > 0);
         }
-        for name in ["main", "read_all", "hue_fs_open"] {
+        let provider=check.project.lookup_function(0,&["std".into(),"fs".into(),"read_all".into()]).unwrap();
+        let provider_name=check.functions[provider].signature.name.as_str();
+        assert!(provider_name.starts_with("provider(")&&provider_name.ends_with("::read_all"));
+        for name in ["main", "read_all_native", provider_name, "hue_fs_open"] {
             let id = check
                 .functions
                 .iter()

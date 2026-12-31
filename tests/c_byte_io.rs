@@ -124,7 +124,7 @@ fn main() {
     for (program, expected_error) in [
         (pure.to_string(), None),
         (with_file_import, None),
-        (with_file_call, Some(("HUE-PKG004", "std::fs::read_all"))),
+        (with_file_call, Some(("HUE-R017", "provider 'FileSystem' has no implementation"))),
         (with_zstd_import, Some(("HUE-R004", "std::compress::zstd"))),
     ] {
         fs::write(&source, program).unwrap();
@@ -141,7 +141,7 @@ fn main() {
             assert_eq!(diagnostic["code"], code, "{report}");
             let message = diagnostic["message"].as_str().unwrap();
             assert!(
-                message.contains(api) && message.contains("requires a hosted target"),
+                message.contains(api) && (code == "HUE-R017" || message.contains("requires a hosted target")),
                 "{report}"
             );
         } else {

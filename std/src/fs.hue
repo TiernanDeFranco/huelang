@@ -139,7 +139,7 @@ pub @fn write_from(file:^mut (), data:&[u8])->Transfer
 /// Read a complete file into an initialized buffer. On a short buffer,
 /// report capacity_exceeded and the bytes transferred. This form owns and
 /// closes the file on every return path. It never grows the caller's buffer.
-pub @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer
+@fn read_all_native(path: &CStr, out: &mut [u8]) -> Transfer
     ens: [result.bytes <= out.len()]
 {
     let mut status: i32 = 0;
@@ -164,9 +164,12 @@ pub provider FileSystem {
 #[target(Windows, Linux, MacOS)]
 impl FileSystem {
     @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer {
-        read_all@(path, out)
+        read_all_native@(path, out)
     }
 }
+
+/// The legacy API is the same target-selected function, not a wrapper.
+pub use self::FileSystem::read_all as read_all;
 
 /// Create or truncate a file, write every byte or report the partial
 /// transfer. Check the buffered close for delayed writes and release the

@@ -186,11 +186,12 @@ pub(super) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Op
         crate::native::capability_operands(
             function,
             |expr| match &expr.kind {
-                E::Call(target, ..) | E::FunctionRef(target) => edges.push((*target, expr.span)),
+                E::Call(target, ..) => edges.push((*target, expr.span, true)),
+                E::FunctionRef(target) => edges.push((*target, expr.span, false)),
                 E::PackTraitRef { methods, .. }
                 | E::PackTraitOwner { methods, .. }
                 | E::PackTraitInline { methods, .. } => {
-                    edges.extend(methods.iter().map(|target| (*target, expr.span)));
+                    edges.extend(methods.iter().map(|target| (*target, expr.span, false)));
                 }
                 E::CallIndirect(..) | E::CallTrait { .. } => {
                     opaque.get_or_insert((id, expr.span, "the call uses indirect dispatch"));
@@ -209,12 +210,12 @@ pub(super) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Op
         edges.extend(
             selectors
                 .into_iter()
-                .map(|id| (id, function.signature.declaration)),
+                .map(|id| (id, function.signature.declaration, false)),
         );
-        for (target, span) in edges {
+        for (target, span, direct) in edges {
             // Check the caller on every edge, not merely the first visit to a
             // symbol. Direct access to a handle API is not a whole-file call.
-            if ape && ape_file_edge(result, id, target) {
+            if ape && direct && ape_file_edge(result, id, target) {
                 continue;
             }
             if let Some(was_seen) = visited.get_mut(target) {
@@ -319,19 +320,15 @@ fn ape_file_edge(result: &Check, caller: usize, target: usize) -> bool {
     {
         return false;
     }
-    let valid_call = matches!(
-        (
-            result.functions[caller].signature.name.as_str(),
-            signature.name.as_str()
-        ),
-        (
-            "read_all",
-            "hue_fs_open" | "hue_fs_read_all_into" | "hue_fs_close"
-        ) | (
-            "write_all",
-            "hue_fs_create" | "hue_fs_write_all_bytes" | "hue_fs_finish" | "hue_fs_close"
-        )
-    );
+    // The whole-file provider calls a private, ordinary Hue helper in the
+    // real standard module. Resolve that exact function identity rather than
+    // trusting the name of an arbitrary provider method or a native alias.
+    let native_read = project.lookup_function(module, &["self".into(), "read_all_native".into()]);
+    let native_write = project.lookup_function(module, &["self".into(), "write_all".into()]);
+    let valid_call = (native_read == Ok(caller)
+        && matches!(signature.name.as_str(), "hue_fs_open" | "hue_fs_read_all_into" | "hue_fs_close"))
+        || (native_write == Ok(caller)
+        && matches!(signature.name.as_str(), "hue_fs_create" | "hue_fs_write_all_bytes" | "hue_fs_finish" | "hue_fs_close"));
     let Some(c) = project.c_modules.get(&module) else {
         return false;
     };
