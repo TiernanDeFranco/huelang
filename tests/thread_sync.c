@@ -88,6 +88,13 @@ int main(void) {
     while (!hue_std_thread_dispatch_copy(first, big_check, &big, sizeof big)) {}
     assert(hue_std_thread_sync(first, first));
     assert(hue_std_thread_peek(first, &observed) && observed == 1);
+    while (!hue_std_thread_dispatch_copy(1, big_check, &big, sizeof big)) {}
+    big.bytes[0] = 0;
+    big.bytes[191] = 0;
+    assert(hue_std_thread_pump(0) == 0);
+    assert(hue_std_thread_pump(1) == 1);
+    assert(hue_std_thread_peek(1, &observed) && observed == 1);
+    assert(hue_std_thread_pump(1) == 0);
     while (!hue_std_thread_dispatch(first, identity, 0)) {}
     assert(hue_std_thread_sync(first, first));
     assert(hue_std_thread_peek(first, &observed) && observed != identity(0));

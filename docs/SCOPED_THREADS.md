@@ -78,7 +78,12 @@ other locals, borrow scene memory or call foreign code. Its final `u64`
 expression becomes the latest
 result (zero if omitted). Read via `physics.latest()`. Later completions may
 overwrite earlier values. The main loop must call `Thread::pump(limit)` to run
-up to that many Main blocks on the calling thread. Only pump from main.
+up to that many Main blocks on the calling thread. Only pump from main;
+the API does not check the calling thread's identity. Pumping does not
+allocate, but it may release private queue storage for large copied inputs.
+It is therefore an ordinary allocation-free function with a deallocation
+effect, not suitable for heap-forbidden builds, protected timer expressions,
+or independently verified worker callbacks.
 See `examples/threaded/main.hue` for creation, completion checks and shutdown.
 
 ### Native hosts and ordinary blocks
