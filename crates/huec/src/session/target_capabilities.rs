@@ -17,6 +17,7 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
     let ape = result.project.ape;
     let freestanding = result.project.target == TargetKind::Freestanding;
     let external_target = result.project.external_target.as_ref();
+    let pure_external = external_target.is_some_and(|t| t.environment==TargetKind::Freestanding);
     // Portable packages can mention the interface, even with no native
     // provider on this target. Only an edge to the actual service needs it.
     let window = if ape
@@ -167,6 +168,12 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
                 format!("'{}' requires a hosted target", qualified_name(result, id)),
             ));
         }
+        if pure_external && (function.signature.foreign.is_some()
+            || function.signature.ffi.as_ref().is_some())
+        {
+            return Some(diagnose(result,&parents,id,function.signature.declaration,
+                "external freestanding targets currently require pure Hue code; native SDK imports/exports require a reviewed target boundary".into()));
+        }
         if function.signature.foreign.is_some() {
             opaque.get_or_insert((
                 id,
@@ -221,6 +228,10 @@ pub(super) fn check(result: &Check) -> Option<Diagnostic> {
         }
     }
     let (id, span, reason) = opaque?;
+    if pure_external {
+        return Some(diagnose(result,&parents,id,span,
+            format!("Cannot prove external freestanding target uses only pure Hue calls: {reason}")));
+    }
     if ape {
         return Some(diagnose(
             result,

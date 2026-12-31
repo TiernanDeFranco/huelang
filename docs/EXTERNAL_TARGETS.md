@@ -518,7 +518,7 @@ in specialization is also not a replacement for source-discovery selectors.
 
 ### Generated loose-source entry and Windows native data regions
 
-For a generated single Hue entry, use an explicit target TOML path, an explicit output, and ordinary source dependencies: `hue build generated.hue --target ./sdk.toml --extern api=path/to/lib.hue --out game.exe`. Named profiles, workspace locking, packaging and deployment remain project operations. The external target ABI, hosted mode, resource capabilities and heap policy still apply to the generated entry and dependencies. The SDK manifest and compiler inputs remain protected from output replacement.
+For a generated single Hue entry, use an explicit target TOML path, an explicit output, and ordinary source dependencies: `hue build generated.hue --target ./sdk.toml --extern api=path/to/lib.hue --out game.exe`. Named profiles, workspace locking, packaging and deployment remain project operations. The external target ABI, environment, resource capabilities and heap policy still apply to the generated entry and dependencies. The SDK manifest and compiler inputs remain protected from output replacement.
 
 A verified hosted Windows x86_64 SDK target can explicitly declare `virtual_data_stack` among its capabilities. This allows the same guarded, lazily committed private VirtualAlloc backing as native Windows Hue. Without it, external targets retain conservative fixed-storage limits. Linux/console/other SDK declarations cannot enable this Windows-specific capability. It does not turn large logical data-stack capacity into a physical stack frame or implicit heap allocation.
 
@@ -531,3 +531,52 @@ hue shader material.huesl --backend d3d12 --dxc C:/path/to/dxc.exe --out materia
 ```
 
 The compiler composes and validates the same HueSL source and draw layout as its SPIR-V path, normalizes vertex clip Y in typed IR, lowers supported reflected resources to shader-model 6.0 descriptor tables, and compiles both stages using the installed absolute DXC executable. HDX1 carries exact bytecode extents, ABI layout ID and draw bindings; the JSON records source-graph and DXC executable/companion DLL hashes. Missing tools, unsupported compute/mesh entries, invalid source, or invalid containers fail before replacing a previous artifact. D3D12 uses the current 4096 buffer/4096 texture/2048 sampler table ABI. Vulkan remains the default shader command. No HLSL or DXC is needed in the shipped game.
+
+## Allocation-free external freestanding targets
+
+An external target may specify the exact named target and an explicit
+freestanding environment. This first mode supports pure verified Hue code
+and a separately supplied, trusted startup/runtime object; it is not a
+generic proprietary SDK integration. The example configuration below is
+illustrative: supply actual compatible tools/objects and board-specific
+linker arguments locally.
+
+```toml
+format = 1
+name = "MockBoard"
+arch = "x86_64"
+abi = "sysv64"
+data_layout = "lp64-le"
+os = "none"
+environment = "freestanding"
+backend = "c"
+capabilities = []
+entry = "vendor-main"
+entry_symbol = "board_main"
+[toolchain]
+cc = ["clang", "--target=x86_64-unknown-none-elf", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-stack-protector"]
+linker = ["ld.lld", "-m", "elf_x86_64", "-static"]
+startup = ["startup.o", "runtime.o"]
+link_arguments = ["{startup}", "{objects}", "-o", "{output}"]
+```
+
+With `[targets]` mapping `MockBoard` to this manifest, run
+`hue verify . --target MockBoard --audit --json` or
+`hue build . --target MockBoard --out board.elf`.
+`#[target(Freestanding)]` and `#[target(MockBoard)]` select the declared
+environment and name independently; `#[target(X86_64Qemu)]` remains the
+specific built-in boot recipe. Ordinary Hue `fn main() -> i32` is directly
+exported as the configured entry symbol. The startup defines the real
+entry point, stack and any runtime setup. Clang must report a freestanding
+C implementation. The final output must be a little-endian executable
+ELF64 for the selected ABI, with no dynamic loader, dynamic segment or
+unresolved global/weak symbols.
+
+The driver cannot prove external startup correctness, board boot behavior,
+or runtime primitive contracts from an object. Allocate-through-provider,
+foreign SDK imports/exports, native source/libraries, opaque indirect calls,
+math runtime dependencies, and ordinary hosted output are not supported in
+this mode. The existing audited hosted SDK route remains unchanged. Native
+SDK operations need an independently reviewed capability and memory
+contract; granting a heap flag is not a substitute. No actual Nintendo or
+other proprietary console SDK is implied.

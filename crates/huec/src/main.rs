@@ -553,6 +553,11 @@ fn run() -> Result<bool, String> {
         {
             return Err("cannot run this external target on the build host; use build".into());
         }
+        if external.frontend.environment==hue::resolve::TargetKind::Freestanding
+            && building && native.output.is_none()
+        {
+            return Err("external freestanding builds require explicit --out (linked ELF image)".into());
+        }
         if native.package_target && external.package.is_empty()
             || native.deploy && external.deploy.is_empty()
         {
@@ -954,12 +959,12 @@ fn run() -> Result<bool, String> {
         if target.kind != hue::resolve::PackageKind::Exe
             || target.build.firmware.is_some()
             || target.build.ape
-            || target.build.environment == Some(hue::resolve::TargetKind::Freestanding)
+            || target.build.environment.is_some_and(|environment| environment!=ext.frontend.environment)
             || !target.build.huelibs.is_empty()
         {
-            return Err("external targets require a hosted executable without prebuilt host .huelib dependencies".into());
+            return Err("external targets require an executable with matching environment, without built-in firmware, APE or prebuilt host .huelib dependencies".into());
         }
-        target.packages.target = Some(hue::resolve::TargetKind::Hosted);
+        target.packages.target = Some(ext.frontend.environment);
         target.packages.forbid_heap |= !ext.frontend.capabilities.contains("heap");
         target.build.c_cache = Some(false);
     }

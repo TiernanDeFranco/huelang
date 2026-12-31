@@ -207,7 +207,7 @@ pub fn emit_c(
     max_units: usize,
     optimizations: Optimizations,
 ) -> Result<NativeSource, Diagnostic> {
-    emit_c_target(check, max_units, optimizations, false, None, None)
+    emit_c_target(check, max_units, optimizations, false, None, None, false)
 }
 
 /// C translation units for the cross-linked freestanding x86-64 firmware target.
@@ -222,6 +222,7 @@ pub fn emit_firmware_c(
         false,
         Some(FirmwareTarget::X86_64Qemu),
         None,
+        false,
     )
 }
 
@@ -231,14 +232,22 @@ pub fn emit_c_archive(
     optimizations: Optimizations,
 ) -> Result<NativeSource, Diagnostic> {
     // One generated C unit keeps private Hue symbols local to the archive member.
-    emit_c_target(check, 1, optimizations, true, None, None)
+    emit_c_target(check, 1, optimizations, true, None, None, false)
 }
 
 /// Map the ordinary verified program entry onto the SDK's C startup symbol.
 /// The native SDK must call this once, on its initialization thread.
 pub fn emit_c_vendor_main(check: &Check, optimizations: Optimizations, symbol: &str) -> Result<NativeSource, Diagnostic> {
     validate_vendor_main_name(check, symbol)?;
-    emit_c_target(check, 1, optimizations, false, None, Some(symbol))
+    emit_c_target(check, 1, optimizations, false, None, Some(symbol), false)
+}
+
+/// External freestanding output is a pure Hue C closure; the explicitly
+/// configured SDK startup calls the ordinary verified Hue entry exactly once.
+/// This is separate from the built-in board recipe and hosted emitters.
+pub fn emit_c_external_freestanding(check: &Check, optimizations: Optimizations, symbol: &str) -> Result<NativeSource, Diagnostic> {
+    validate_vendor_main_name(check, symbol)?;
+    emit_c_target(check, 1, optimizations, false, None, Some(symbol), true)
 }
 
 fn validate_vendor_main_name(check: &Check, symbol: &str) -> Result<(), Diagnostic> {
@@ -510,14 +519,26 @@ fn emit_c_target(
     archive: bool,
     firmware: Option<FirmwareTarget>,
     vendor_main: Option<&str>,
+    external_freestanding: bool,
 ) -> Result<NativeSource, Diagnostic> {
     let start = Instant::now();
-    let program = prepare_target(check, optimizations, archive, firmware, 1)?;
+    let program = prepare_target(check, optimizations, archive, firmware, external_freestanding, 1)?;
     if firmware.is_some() && !firmware_foreign_allowed(&program) {
         return Err(unsupported(
             program.root,
             "firmware cannot depend on foreign code",
         ));
+    }
+    if external_freestanding {
+        let entry=program.entry.expect("external freestanding has one checked entry");
+        if program.functions.iter().any(|f| f.signature.foreign.is_some() || f.signature.ffi.is_some())
+            || !program.inline.is_empty()
+            || !check.summaries[entry].independently_verified()
+            || program.math || program.slot_layout().is_some()
+        {
+            return Err(unsupported(program.root,
+                "external freestanding currently requires an independently verified allocation-free Hue closure without native SDK or math runtime dependencies"));
+        }
     }
     let optimization_ms = start.elapsed().as_secs_f64() * 1000.0;
     let (mut types, mut declarations, mut work) = prepare_c_units(&program)?;
@@ -823,7 +844,7 @@ fn emit_cranelift_target(
             "external toolchain targets require the C backend",
         ));
     }
-    let program = prepare_target(check, optimizations, archive, None, jobs)?;
+    let program = prepare_target(check, optimizations, archive, None, false, jobs)?;
     let optimization_ms = start.elapsed().as_secs_f64() * 1000.0;
     let (types, declarations, work) = prepare_c_units(&program)?;
     let foreign = finish_c_units(&program, types, declarations, work, false)?;
@@ -877,7 +898,7 @@ fn prepare(
     optimizations: Optimizations,
     archive: bool,
 ) -> Result<plan::Program<'_>, Diagnostic> {
-    prepare_target(check, optimizations, archive, None, 1)
+    prepare_target(check, optimizations, archive, None, false, 1)
 }
 
 fn prepare_target(
@@ -885,6 +906,7 @@ fn prepare_target(
     optimizations: Optimizations,
     archive: bool,
     firmware: Option<FirmwareTarget>,
+    external_freestanding: bool,
     jobs: usize,
 ) -> Result<plan::Program<'_>, Diagnostic> {
     if let Some(error) = check.diagnostics.first() {
@@ -895,7 +917,14 @@ fn prepare_target(
         .modules
         .first()
         .map_or(Span::default(), |module| Span::new(module.file, 0, 0));
-    let expected = if firmware.is_some() {
+    if external_freestanding && (archive || firmware.is_some() || check.project.ape
+        || check.project.external_target.as_ref().is_none_or(|target|
+            target.environment!=TargetKind::Freestanding || target.capabilities.contains("heap")
+                || !matches!(target.abi,CAbi::Sysv64|CAbi::Aapcs64)))
+    {
+        return Err(unsupported(root,"check for an explicit allocation-free external freestanding ELF target before native emission"));
+    }
+    let expected = if firmware.is_some() || external_freestanding {
         TargetKind::Freestanding
     } else {
         TargetKind::Hosted
@@ -903,7 +932,7 @@ fn prepare_target(
     if check.project.target != expected {
         return Err(unsupported(
             root,
-            if firmware.is_some() {
+            if firmware.is_some() || external_freestanding {
                 "firmware requires the freestanding build environment"
             } else {
                 "native output requires a hosted target; use --firmware x86_64-qemu for the freestanding C backend"
@@ -1029,7 +1058,7 @@ fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work),
         trust_checks: program.trust_checks.clone(),
         instrument_trust: program.instrument_trust,
         archive: program.entry.is_none() || program.check.project.ape,
-        firmware: program.check.project.firmware.is_some(),
+        freestanding: program.check.project.target==TargetKind::Freestanding,
         virtual_stack: virtual_stack_host(program),
         ..Work::default()
     };
@@ -1292,14 +1321,18 @@ fn finish_c_units(
         || !declarations.is_empty()
         || !work.foreign.is_empty()
     {
-        let runtime = if work.firmware {
+        let external_freestanding=check.project.external_target.as_ref().is_some_and(|t|t.environment==TargetKind::Freestanding);
+        let memory = if external_freestanding {
+            "void *memcpy(void *, const void *, size_t);\nvoid *memmove(void *, const void *, size_t);\nvoid *memset(void *, int, size_t);\nint memcmp(const void *, const void *, size_t);"
+        } else { "#include <string.h>" };
+        let runtime = if work.freestanding {
             "_Noreturn void abort(void);"
         } else {
             "#include <stdlib.h>"
         };
         format!(
             "#include <limits.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\
-         {runtime}\n#include <string.h>\n\n\
+         {runtime}\n{memory}\n\n\
          _Static_assert(INT_MAX == INT32_MAX && INT_MIN == INT32_MIN, \"Hue requires 32-bit C int\");\n\
          _Static_assert(SIZE_MAX == UINT64_MAX && sizeof(void *) == 8, \"Hue requires a 64-bit host\");\n\n",
         )
@@ -1349,6 +1382,16 @@ fn finish_c_units(
     header.push_str(&types.declarations);
     header.push_str(&declarations);
     let mut foreign_units = foreign_units(check, work.foreign)?;
+    // First external freestanding slice is pure Hue. Preserve the
+    // QEMU-specific reviewed foreign exception below, but do not grant it
+    // or any SDK authority to a named profile merely because of its name.
+    if check.project.external_target.as_ref().is_some_and(|t|t.environment==TargetKind::Freestanding)
+        && (!foreign_units.is_empty() || !c_sources.is_empty() || !links.is_empty()
+            || program.maps || program.strings || virtual_stack)
+    {
+        return Err(unsupported(program.root,
+            "external freestanding currently supports pure Hue without linked SDK code or allocating container/runtime providers"));
+    }
     // Check user-provided C before adding compiler helpers. Only the fixed
     // slot variants of the container helpers are freestanding.
     if check.project.firmware.is_some() {
@@ -1781,7 +1824,7 @@ struct Work {
     copy_callbacks: BTreeMap<usize, (Type, Span)>,
     void_callbacks: BTreeMap<usize, (Vec<Type>, Span)>,
     archive: bool,
-    firmware: bool,
+    freestanding: bool,
     virtual_stack: bool,
     frame_data_locals:BTreeSet<usize>,
     frame_data_colors:BTreeMap<usize,usize>,
@@ -2967,7 +3010,7 @@ impl Body<'_> {
     fn drop_owner(&mut self, value: &str) {
         let release = if self.slot_layout.is_some() {
             "hue_c_slot_release"
-        } else if self.work.firmware {
+        } else if self.work.freestanding {
             // Without a slot provider, firmware can only produce empty arrays
             // and refused requests. Neither has backing storage to release.
             return;
@@ -3248,7 +3291,7 @@ impl Body<'_> {
                     let alloc=if let crate::ir::AllocatorMode::SlotProvider(provider)=self.allocator {
                         let kind=self.slot_layout.expect("slot layout").array(item,expr.span)?;
                         format!("hue_c_slot_resize(UINT64_C({provider}), UINT64_C({kind}), NULL, 0, {len} * sizeof({ty}), _Alignof({ty}))")
-                    }else if self.work.firmware{return Err(unsupported(expr.span,"firmware array fill requires an allocator provider"));}else{format!("malloc({len} * sizeof({ty}))")};
+                    }else if self.work.freestanding{return Err(unsupported(expr.span,"firmware array fill requires an allocator provider"));}else{format!("malloc({len} * sizeof({ty}))")};
                     writeln!(self.out,"    else if ({len} <= {limit}) {{ {result}.payload.data = {alloc}; if ({result}.payload.data != NULL) {{ for(size_t i=0;i<{len};++i) {{ {result}.payload.data[i]={item_value}; }} {result}.payload.len={len}; {result}.payload.cap={len}; {result}.present=true; }} }}").unwrap();
                 }
                 return Ok(result);
@@ -3266,7 +3309,7 @@ impl Body<'_> {
                     let alloc = if let crate::ir::AllocatorMode::SlotProvider(provider) = self.allocator {
                         let kind=self.slot_layout.expect("slot layout").array(item,expr.span)?;
                         format!("hue_c_slot_resize(UINT64_C({provider}), UINT64_C({kind}), NULL, 0, {input}.len * sizeof({ty}), _Alignof({ty}))")
-                    } else if self.work.firmware {return Err(unsupported(expr.span,"firmware array copy requires an allocator provider"));} else {format!("malloc({input}.len * sizeof({ty}))")};
+                    } else if self.work.freestanding {return Err(unsupported(expr.span,"firmware array copy requires an allocator provider"));} else {format!("malloc({input}.len * sizeof({ty}))")};
                     writeln!(self.out,"    else if ({input}.len <= {limit}) {{ {result}.payload.data = {alloc}; if ({result}.payload.data != NULL) {{ memcpy({result}.payload.data, {input}.data, {input}.len * sizeof({ty})); {result}.payload.len = {input}.len; {result}.payload.cap = {input}.len; {result}.present = true; }} }}").unwrap();
                 }
                 return Ok(result);
@@ -3378,7 +3421,7 @@ impl Body<'_> {
                     format!(
                         "hue_c_slot_alloc(UINT64_C({provider}), UINT64_C({kind}), sizeof({payload}), _Alignof({payload}))"
                     )
-                } else if self.work.firmware {
+                } else if self.work.freestanding {
                     return Err(unsupported(
                         expr.span,
                         "firmware allocation requires a fixed-slot provider or Refuse",
@@ -5332,7 +5375,7 @@ impl Body<'_> {
                 format!(
                     "hue_c_slot_resize(UINT64_C({provider}), UINT64_C({kind}), {data}, {len} * sizeof({type_name}), {requested} * sizeof({type_name}), _Alignof({type_name}))"
                 )
-            } else if self.work.firmware {
+            } else if self.work.freestanding {
                 return Err(unsupported(
                     array.span,
                     "firmware array growth requires a fixed-slot provider or Refuse",

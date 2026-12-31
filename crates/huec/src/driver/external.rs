@@ -95,7 +95,10 @@ pub(super) fn compile(
     let abi = target.frontend.abi;
     let mut generated = vec![BRIDGE.to_owned(), HEADER.to_owned(), ABI.to_owned()];
     generated.extend((0..source.units.len() + source.foreign_units.len()).map(c_name));
-    let guard = abi_guard(abi);
+    let mut guard = abi_guard(abi);
+    if target.frontend.environment==hue::resolve::TargetKind::Freestanding {
+        guard.push_str("\n#if !defined(__STDC_HOSTED__) || __STDC_HOSTED__ != 0\n#error Freestanding target compiler must explicitly select freestanding C\n#endif\n");
+    }
     fs::write(dir.join(ABI), &guard).map_err(|e| e.to_string())?;
     source_bytes += guard.len() as u64;
     if target.generate_main {
@@ -243,6 +246,9 @@ pub(super) fn compile(
     invoke(cmd, &tools.linker.program, "linking external target")?;
     let binary = dir.join(BINARY);
     target_object::inspect(&binary, abi, true)?;
+    if target.frontend.environment==hue::resolve::TargetKind::Freestanding {
+        target_object::inspect_freestanding(&binary)?;
+    }
     let link_ms = super::super::ms(link.elapsed());
     let publish = Instant::now();
     let output_bytes = fs::metadata(&binary).map_err(|e| e.to_string())?.len();

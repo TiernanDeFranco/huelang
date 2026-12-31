@@ -334,7 +334,9 @@ pub(super) fn run(
             match (options.backend, options.library) {
                 (Backend::C, false) if options.external.is_some() => {
                     let target = options.external.as_ref().unwrap();
-                    if target.vendor_main {
+                    if target.frontend.environment==hue::resolve::TargetKind::Freestanding {
+                        native::emit_c_external_freestanding(&check,options.optimizations,target.vendor_entry.as_deref().expect("validated freestanding vendor-main entry")).map(Generated::C)
+                    } else if target.vendor_main {
                         native::emit_c_vendor_main(&check, options.optimizations, target.vendor_entry.as_deref().expect("validated entry")).map(Generated::C)
                     } else if let Some(symbol) = &target.vendor_entry {
                         native::emit_c_archive(&check, options.optimizations).and_then(|source| {

@@ -1456,7 +1456,7 @@ pub(crate) fn load_cached_with_externs(
             .or(graph.firmware.map(|_| TargetKind::Freestanding))
             .or(ape.then_some(TargetKind::Hosted))
     }).or(firmware.map(|_| TargetKind::Freestanding))
-        .or(options.external_target.is_some().then_some(TargetKind::Hosted));
+        .or(options.external_target.map(|target| target.environment));
     // Choose a platform default only for an ordinary hosted native Mac
     // compiler. External targets and freestanding/firmware/APE projects retain
     // the previous portable default; explicit shader selections are untouched.
@@ -1530,6 +1530,20 @@ pub(crate) fn load_cached_with_externs(
     {
         loader.diagnostics.push(Diagnostic::error("HUE-R008",
             format!("external target name '{name}' is reserved for a built-in target selector"), Span::default()));
+    }
+    if let Some(target) = options.external_target {
+        if manifest_target != Some(target.environment) {
+            loader.diagnostics.push(Diagnostic::error("HUE-R008",
+                "external target environment conflicts with the package environment", Span::default()));
+        }
+        if target.environment==TargetKind::Freestanding {
+            if firmware.is_some() || ape || !matches!(target.abi,CAbi::Sysv64|CAbi::Aapcs64)
+                || target.capabilities.contains("heap")
+            {
+                loader.diagnostics.push(Diagnostic::error("HUE-R008",
+                    "external freestanding targets currently require allocation-free ELF LP64 code without a built-in firmware recipe or APE", Span::default()));
+            }
+        }
     }
     if firmware.is_some() && manifest_target != Some(TargetKind::Freestanding) {
         loader.diagnostics.push(Diagnostic::error("HUE-R008",

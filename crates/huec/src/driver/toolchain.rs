@@ -3,6 +3,7 @@
 use hue::{
     ffi::{CAbi, bindgen::ExternalParser},
     target::{ExternalTarget, SourceOs},
+    resolve::TargetKind,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -187,9 +188,14 @@ impl Target {
         if hue::target::reserved_provider_target_name(&m.name) {
             return Err(format!("external target name '{}' is reserved for a built-in target selector", m.name));
         }
-        if !matches!(m.arch.as_str(), "x86_64" | "aarch64") || m.backend != "c" || m.environment != "hosted" {
-            return Err("external targets require arch = 'x86_64' or 'aarch64', backend = 'c', environment = 'hosted'".into());
+        if !matches!(m.arch.as_str(), "x86_64" | "aarch64") || m.backend != "c" {
+            return Err("external targets require arch = 'x86_64' or 'aarch64', backend = 'c'".into());
         }
+        let environment=match m.environment.as_str() {
+            "hosted"=>TargetKind::Hosted,
+            "freestanding"=>TargetKind::Freestanding,
+            _=>return Err("external target environment must be 'hosted' or 'freestanding'".into()),
+        };
         let (abi, os) = match (m.abi.as_str(), m.data_layout.as_str(), m.os.as_str()) {
             ("win64", "llp64-le", "windows") => (CAbi::Win64, SourceOs::Windows),
             ("sysv64", "lp64-le", "linux") => (CAbi::Sysv64, SourceOs::Linux),
@@ -200,6 +206,17 @@ impl Target {
             ("apple_arm64", "lp64-le", "macos") => (CAbi::AppleArm64, SourceOs::Macos),
             _ => return Err("incompatible target ABI, data_layout or os: use win64/llp64-le/windows, sysv64/lp64-le/linux, aapcs64/lp64-le/linux, or apple_arm64/lp64-le/macos; os = 'none' is also allowed for non-Apple ABIs".into()),
         };
+        if environment==TargetKind::Freestanding {
+            if os!=SourceOs::Other || !matches!(abi,CAbi::Sysv64|CAbi::Aapcs64) {
+                return Err("external freestanding targets currently require os = 'none' and a supported ELF LP64 ABI".into());
+            }
+            if m.entry!="vendor-main" {
+                return Err("external freestanding targets currently require entry = 'vendor-main' and an explicit entry_symbol".into());
+            }
+            if m.capabilities.contains("heap") {
+                return Err("external freestanding targets currently support allocation-free Hue code; heap capability cannot supply an allocator".into());
+            }
+        }
         if m.arch != abi.architecture() { return Err(format!("target arch '{}' is incompatible with {} ABI (requires {})", m.arch, abi.name(), abi.architecture())); }
         if m.capabilities.contains("virtual_data_stack")
             && (abi != CAbi::Win64 || os != SourceOs::Windows)
@@ -241,6 +258,14 @@ impl Target {
             modules.insert(name, PathBuf::from(resolve(&file)?));
         }
         let mut tools = m.toolchain;
+        if environment==TargetKind::Freestanding {
+            if tools.startup.is_empty() || tools.link_arguments.is_empty() {
+                return Err("external freestanding targets require explicit startup objects and toolchain.link_arguments".into());
+            }
+            if !tools.sources.is_empty() || !tools.libraries.is_empty() || !tools.library_paths.is_empty() {
+                return Err("external freestanding targets currently accept pure Hue plus explicit startup objects; native SDK sources and libraries require a reviewed target boundary".into());
+            }
+        }
         if let Some(triple) = &tools.header_target {
             let windows = triple
                 .split('-')
@@ -347,6 +372,7 @@ impl Target {
             os,
             frontend: ExternalTarget {
                 abi,
+                environment,
                 name: Some(m.name),
                 capabilities: m.capabilities,
                 features: m.features,
@@ -400,7 +426,7 @@ impl Target {
         json!({
             "name": self.name, "arch":self.frontend.abi.architecture(), "abi":self.frontend.abi.name(),
             "data_layout": if self.frontend.abi == CAbi::Win64 { "llp64-le" } else { "lp64-le" },
-            "os":self.os.name(), "environment":"hosted", "backend":"c",
+            "os":self.os.name(), "environment":if self.frontend.environment==TargetKind::Freestanding {"freestanding"} else {"hosted"}, "backend":"c",
             "capabilities":self.frontend.capabilities,
             "features":self.frontend.features,
             "modules":self.frontend.modules.keys().collect::<Vec<_>>(),

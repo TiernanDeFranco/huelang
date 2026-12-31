@@ -20,6 +20,32 @@ pub(super) fn inspect(path: &Path, abi: CAbi, image: bool) -> Result<(), String>
     inspect_bytes(&bytes, abi, image).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// The first external freestanding image is an explicitly linked static
+/// ELF executable. A hosted PIE/loader or unresolved imported symbol is not
+/// a freestanding runtime, even if its machine layout matches.
+pub(super) fn inspect_freestanding(path:&Path)->Result<(),String>{
+    let bytes=fs::read(path).map_err(|error|format!("{}: {error}",path.display()))?;
+    inspect_freestanding_bytes(&bytes).map_err(|error|format!("{}: {error}",path.display()))
+}
+
+fn inspect_freestanding_bytes(bytes:&[u8])->Result<(),String>{
+    use object::{ObjectSymbol,read::elf::ProgramHeader};
+    let file=object::File::parse(bytes).map_err(|error|format!("cannot parse freestanding artifact: {error}"))?;
+    let object::File::Elf64(elf)=&file else {
+        return Err("external freestanding output requires ELF64".into());
+    };
+    if file.kind()!=ObjectKind::Executable {
+        return Err("external freestanding output requires a static ELF executable, not a shared image or PIE".into());
+    }
+    if elf.elf_program_headers().iter().any(|ph|matches!(ph.p_type(elf.endian()),object::elf::PT_INTERP|object::elf::PT_DYNAMIC)){
+        return Err("external freestanding ELF must not depend on a dynamic loader or runtime".into());
+    }
+    if file.symbols().any(|symbol|symbol.is_undefined()&&(symbol.is_global()||symbol.is_weak())){
+        return Err("external freestanding ELF contains unresolved native symbols".into());
+    }
+    Ok(())
+}
+
 fn inspect_bytes(bytes: &[u8], abi: CAbi, image: bool) -> Result<(), String> {
     let file =
         object::File::parse(bytes).map_err(|error| format!("cannot parse artifact: {error}"))?;
@@ -207,6 +233,33 @@ mod tests {
                 .unwrap_err()
                 .contains("entry point")
         );
+    }
+
+    #[test]
+    fn external_freestanding_requires_static_elf_without_loader() {
+        let mut bytes = [0u8; 176];
+        bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+        bytes[20] = 1;
+        bytes[24] = 64;
+        bytes[32] = 64;
+        bytes[52] = 64;
+        bytes[54] = 56;
+        bytes[56] = 2;
+        bytes[64] = 1; // PT_LOAD
+        bytes[68] = 5; // PF_R | PF_X
+        bytes[96] = 176;
+        bytes[104] = 176;
+        inspect_bytes(&bytes, CAbi::Sysv64, true).unwrap();
+        inspect_freestanding_bytes(&bytes).unwrap();
+        bytes[120] = 3; // PT_INTERP
+        assert!(inspect_freestanding_bytes(&bytes).unwrap_err().contains("dynamic loader"));
+        bytes[120] = 2; // PT_DYNAMIC
+        assert!(inspect_freestanding_bytes(&bytes).unwrap_err().contains("dynamic loader"));
+        bytes[120] = 0;
+        bytes[16] = 3; // ET_DYN
+        assert!(inspect_freestanding_bytes(&bytes).unwrap_err().contains("static ELF"));
     }
 
     #[test]

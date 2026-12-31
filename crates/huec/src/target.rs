@@ -13,6 +13,8 @@ use std::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalTarget {
     pub abi: CAbi,
+    /// Explicit source and runtime environment, never inferred from an OS label.
+    pub environment: TargetKind,
     /// Source selector identity of this exact manifest, independent of ABI and OS.
     pub name: Option<String>,
     pub capabilities: BTreeSet<String>,
@@ -62,6 +64,7 @@ impl ExternalTarget {
     pub fn new(abi: CAbi) -> Self {
         Self {
             abi,
+            environment: TargetKind::Hosted,
             name: None,
             capabilities: BTreeSet::new(),
             features: BTreeSet::new(),
