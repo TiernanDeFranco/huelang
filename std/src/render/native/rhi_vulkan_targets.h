@@ -241,6 +241,7 @@ static rhi_result_t rv_target_create_common(void *state, const rhi_target_desc_t
                                      rhi_target_t *out_target, rhi_texture_t *out_texture, rhi_texture_t *out_depth)
 {
     rv_t *ctx = state;
+    if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     rv_target_t *target;
     uint32_t index;
     rhi_result_t result;
@@ -323,7 +324,7 @@ static rhi_result_t rv_target_destroy(void *state,rhi_target_t handle)
     rv_t *ctx=state;
     rv_target_t *target=rv_target_find(ctx,handle);
     if(!target)return RHI_ERROR_INVALID_HANDLE;
-    if(ctx->failed)return RHI_ERROR_BACKEND;
+    if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     if(ctx->target_active==target)return RHI_ERROR_INVALID_STATE;
     rv_texture_t *color=rv_target_owned_texture(ctx,target->texture);
     rv_texture_t *depth=target->depth_texture?rv_target_owned_texture(ctx,target->depth_texture):NULL;
@@ -381,6 +382,7 @@ static void rv_target_depth_barrier(rv_t *ctx, rv_target_t *target, VkImageLayou
 static rhi_result_t rv_target_begin(void *state, rhi_target_t handle, const float clear_color[4])
 {
     rv_t *ctx = state;
+    if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     rv_target_t *target = rv_target_find(ctx, handle);
     const rv_texture_t *texture;
     VkRenderingAttachmentInfo color = {0};
@@ -433,6 +435,7 @@ static rhi_result_t rv_target_begin(void *state, rhi_target_t handle, const floa
 static rhi_result_t rv_target_end(void *state)
 {
     rv_t *ctx = state;
+    if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     if (!ctx->target_active) return RHI_ERROR_INVALID_STATE;
     vkCmdEndRendering(ctx->frames[ctx->frame_index].cmd);
     rv_target_barrier(ctx, ctx->target_active, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -463,7 +466,7 @@ static rhi_result_t rv_target_copy_to_host(rv_t *ctx, rv_target_t *target,
     size_t row_bytes;
     rhi_result_t result;
     if (!texture) return RHI_ERROR_INVALID_HANDLE;
-    if(ctx->failed)return RHI_ERROR_BACKEND;
+    if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     if (target->layout == VK_IMAGE_LAYOUT_UNDEFINED) return RHI_ERROR_INVALID_STATE;
     const uint32_t bpp=target->color_format==VK_FORMAT_R16G16B16A16_SFLOAT?8u:4u;
     if (!desc->row_pitch || target->width > UINT32_MAX / bpp ||
@@ -475,8 +478,10 @@ static rhi_result_t rv_target_copy_to_host(rv_t *ctx, rv_target_t *target,
     if (bytes > desc->size || bytes > RHI_TARGET_MAX_READBACK_BYTES)
         return RHI_ERROR_LIMIT;
     native = vkDeviceWaitIdle(ctx->device);
-    if (native != VK_SUCCESS)
+    if (native != VK_SUCCESS) {
+        ctx->failed=1;
         return rv_vk_result(ctx, native, "vkDeviceWaitIdle (target readback)");
+    }
     result = rv_make_mapped_buffer(ctx, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &staging);
     if (result != RHI_OK) return result;
     native = vkResetCommandPool(ctx->device, ctx->resources.transfer_pool, 0);

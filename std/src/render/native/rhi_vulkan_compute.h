@@ -24,8 +24,8 @@ static rhi_result_t rv_compute_destroy(void *state, uint32_t handle)
 {
     rv_t *v = state;
     rv_kernel_t *k = rv_find_kernel(v, handle);
+    if(v->failed||v->resources.transfer_pending)return RHI_ERROR_BACKEND;
     if (!k) return RHI_ERROR_INVALID_HANDLE;
-    if (v->resources.transfer_pending) return RHI_ERROR_INVALID_STATE;
     rv_drop_kernel(v, k);
     return RHI_OK;
 }
@@ -34,6 +34,7 @@ static rhi_result_t rv_compute_create(void *state, const uint32_t *words, size_t
                                       uint32_t width, uint32_t capacity, uint32_t *out)
 {
     rv_t *v = state;
+    if(v->failed||v->resources.transfer_pending)return RHI_ERROR_BACKEND;
     rv_kernel_t *k;
     uint32_t index, i;
     const VkDeviceSize size = (VkDeviceSize)capacity * 4;

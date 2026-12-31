@@ -48,3 +48,25 @@ fn real_surface_free_vulkan_raster_and_public_factory(){
         }
     }
 }
+
+#[test]
+#[ignore="requires Vulkan GPU, Vulkan headers/MinGW import library and bundled Clang"]
+fn terminal_vulkan_resource_lifetime(){
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=Scratch(env::temp_dir().join(format!("hue-vulkan-terminal-{}-{stamp}",std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let native=root.join("std/src/render/native");
+    let sdk=PathBuf::from(env::var_os("HUE_TEST_VULKAN_MINGW").expect("installed Vulkan SDK"));
+    let clang=PathBuf::from(env::var_os("HUE_TEST_CUSTOM_CC").expect("bundled Clang"));
+    let exe=scratch.0.join("terminal-native.exe");
+    ok(Command::new(clang).current_dir(&scratch.0).args(["-std=c11","-O2","-I"])
+        .arg(&native).arg("-I").arg(sdk.join("include")).arg(root.join("tests/fixtures/vulkan/terminal-lifetime.c"))
+        .arg("-L").arg(sdk.join("lib")).args(["-lvulkan-1","-luser32","-o"]).arg(&exe).output().unwrap(),"Vulkan terminal lifetime oracle");
+    let out=ok(Command::new(exe).output().unwrap(),"real Vulkan resources and injected completion results");
+    let text=String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text.matches("PASS Vulkan terminal slot and unknown completion retain native ownership").count(),2,"{text}");
+    assert_eq!(text.matches("PASS actual accepted readback transfer failure keeps staging/source and caller bytes untouched").count(),2,"{text}");
+    assert!(text.contains("PASS Vulkan shutdown acquire failure and terminal retirement protocol"),"{text}");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("Vulkan validation error"));
+    println!("{text}");
+}

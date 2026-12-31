@@ -18,6 +18,7 @@
 #include <vulkan/vulkan_win32.h>
 #endif
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -206,6 +207,7 @@ typedef struct rv {
     rhi_surface_desc_t surface_desc;
     VkInstance instance;
     VkDebugUtilsMessengerEXT debug_messenger;
+    PFN_vkDestroyDebugUtilsMessengerEXT destroy_debug;
     VkSurfaceKHR surface;
     VkPhysicalDevice physical;
     VkPhysicalDeviceLimits limits;
@@ -246,7 +248,11 @@ typedef struct rv {
     rv_pipeline_t *active_pipeline;
     uint8_t push_data[RHI_MAX_PUSH_CONSTANTS];
     uint32_t push_size;
+    struct rv *quarantine_next;
 } rv_t;
+
+/* Unknown live completion: retain native ownership until process teardown. */
+static _Atomic(rv_t *) rv_quarantine_list;
 
 static void rv_log(rv_t *v, const char *message)
 {
@@ -257,6 +263,7 @@ static rhi_result_t rv_vk_result(rv_t *v, VkResult result, const char *operation
 {
     char message[256];
     if (result == VK_SUCCESS) return RHI_OK;
+    if (result == VK_ERROR_DEVICE_LOST) v->failed=1;
     snprintf(message, sizeof message, "%s failed (VkResult %d)", operation, (int)result);
     rv_log(v, message);
     switch (result) {
@@ -814,11 +821,14 @@ static void rv_reap_resource_frame(rv_t *vk,uint32_t frame_index)
 static rhi_result_t rv_poll_resource_frames(rv_t *vk,uint32_t *pending)
 {
     *pending=0;
+    // Graphics fences do not prove completion of an unresolved transfer.
+    // A terminal device must not release any slots against those fences.
+    if(vk->failed||vk->resources.transfer_pending)return RHI_ERROR_BACKEND;
     for(uint32_t i=0;i<RV_FRAME_COUNT;++i){
         VkResult result=vkGetFenceStatus(vk->device,vk->frames[i].fence);
         if(result==VK_SUCCESS)rv_reap_resource_frame(vk,i);
         else if(result==VK_NOT_READY)*pending|=1u<<i;
-        else return rv_vk_result(vk,result,"vkGetFenceStatus (resource retirement)");
+        else {vk->failed=1;return rv_vk_result(vk,result,"vkGetFenceStatus (resource retirement)");}
     }
     return RHI_OK;
 }
@@ -856,6 +866,7 @@ static void rv_destroy_resources(rv_t *vk)
 static rhi_result_t rv_create_buffer(void *state, const rhi_buffer_desc_t *desc, rhi_buffer_t *out)
 {
     rv_t *vk = state;
+    if(vk->failed||vk->resources.transfer_pending)return RHI_ERROR_BACKEND;
     rv_buffer_t *slot;
     rv_mapped_buffer_t allocation = {0};
     VkDescriptorBufferInfo info;
@@ -971,6 +982,7 @@ static rhi_result_t rv_stage_upload(rv_t *vk,const void *data,size_t size,VkBuff
 static rhi_result_t rv_upload_buffer(void *state,const void *data,size_t size,rhi_buffer_t *out)
 {
     rv_t *vk=state;
+    if(vk->failed||vk->resources.transfer_pending)return RHI_ERROR_BACKEND;
     rv_resources_t *resources=&vk->resources;
     rv_frame_resources_t *frame=&vk->frames[vk->frame_index].resources;
     const uint32_t first=rv_first_frame_buffer_slot(vk->frame_index);
@@ -1006,6 +1018,7 @@ static rhi_result_t rv_upload_buffer(void *state,const void *data,size_t size,rh
 static rhi_result_t rv_update_buffer(void *state,rhi_buffer_t handle,size_t offset,const void *data,size_t size)
 {
     rv_t *vk=state;
+    if(vk->failed||vk->resources.transfer_pending)return RHI_ERROR_BACKEND;
     rv_buffer_t *slot=rv_find_buffer(vk,handle);
     VkBuffer staging;
     VkDeviceSize source_offset;
@@ -1153,14 +1166,7 @@ static rhi_result_t rv_create_texture_chain(void *state, uint32_t width, uint32_
     if (size != required) return RHI_ERROR_INVALID_ARGUMENT;
     if ((format == RHI_TEXTURE_BC1_SRGB || format == RHI_TEXTURE_BC3_SRGB) && !vk->bc_compression)
         return RHI_ERROR_UNSUPPORTED;
-    if (resources->transfer_pending) {
-        VkResult idle = vkQueueWaitIdle(vk->graphics_queue);
-        if (idle != VK_SUCCESS)
-            return rv_vk_result(vk, idle, "vkQueueWaitIdle (upload recovery)");
-        resources->transfer_pending = VK_FALSE;
-        rv_free_mapped_buffer(vk, &resources->transfer_staging);
-        rv_drop_texture(vk, &resources->transfer_texture);
-    }
+    if(vk->failed||resources->transfer_pending)return RHI_ERROR_BACKEND;
     if(vk->resources.retired_textures||vk->resources.retired_targets){
         uint32_t pending;
         result=rv_poll_resource_frames(vk,&pending);
@@ -1229,6 +1235,7 @@ static rhi_result_t rv_create_texture_chain(void *state, uint32_t width, uint32_
     if (result == RHI_OK)
         result = rv_transfer_texture(vk, staging.buffer, slot->image, layout, levels);
     if (resources->transfer_pending) {
+        vk->failed=1;
         /* Preserve the upload objects until we can establish completion. */
         resources->transfer_staging = staging;
         resources->transfer_texture = *slot;
@@ -1264,6 +1271,7 @@ static rhi_result_t rv_create_texture(void *state, const rhi_texture_desc_t *des
 static rhi_result_t rv_create_sampler(void *state, const rhi_sampler_desc_t *desc, rhi_sampler_t *out)
 {
     rv_t *vk = state;
+    if(vk->failed||vk->resources.transfer_pending)return RHI_ERROR_BACKEND;
     VkSamplerCreateInfo create = {0};
     VkDescriptorImageInfo info = {0};
     VkSampler sampler;
@@ -1479,6 +1487,7 @@ static rhi_result_t rv_build_pipeline(void *state, const rhi_pipeline_desc_t *de
                                       rhi_pipeline_t *out, uint32_t mesh, const rhi_raster_state_t *raster,uint32_t target_format)
 {
     rv_t *vk = state;
+    if(vk->failed||vk->resources.transfer_pending)return RHI_ERROR_BACKEND;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPushConstantRange range = {0};
     VkPipelineLayoutCreateInfo layout = {0};
@@ -1841,7 +1850,10 @@ static rhi_result_t rv_create_instance(rv_t *ctx, const rhi_device_desc_t *desc)
     if (debug_utils) {
         create_debug = (PFN_vkCreateDebugUtilsMessengerEXT)
             vkGetInstanceProcAddr(ctx->instance, "vkCreateDebugUtilsMessengerEXT");
-        if (create_debug) {
+        ctx->destroy_debug=(PFN_vkDestroyDebugUtilsMessengerEXT)
+            vkGetInstanceProcAddr(ctx->instance,"vkDestroyDebugUtilsMessengerEXT");
+        // Never create a callback which cannot be detached on shutdown.
+        if (create_debug&&ctx->destroy_debug) {
             result = create_debug(ctx->instance, &debug_info, NULL, &ctx->debug_messenger);
             if (result != VK_SUCCESS) {
                 ctx->debug_messenger = VK_NULL_HANDLE;
@@ -2428,8 +2440,10 @@ static rhi_result_t rv_resize_swapchain(rv_t *ctx, VkExtent2D requested, int hav
 
     if (info.oldSwapchain) {
         result = rv_wait_for_swapchain(ctx);
-        if (result != VK_SUCCESS)
+        if (result != VK_SUCCESS) {
+            ctx->failed=1;
             return rv_vk_result(ctx, result, "wait for swapchain resize");
+        }
     }
     result = vkCreateSwapchainKHR(ctx->device, &info, NULL, &replacement.handle);
     /* A create call with oldSwapchain retires it even when create fails. */
@@ -2539,6 +2553,35 @@ static rhi_result_t rv_init_frames(rv_t *ctx)
 #include "rhi_vulkan_info.h"
 #include "rhi_vulkan_compute.h"
 
+static void rv_detach_debug(rv_t *ctx)
+{
+    if (ctx->debug_messenger) {
+        // Created only when both extension functions were resolved.
+        ctx->destroy_debug(ctx->instance,ctx->debug_messenger,NULL);
+        ctx->debug_messenger=VK_NULL_HANDLE;
+    }
+    ctx->destroy_debug=NULL;
+}
+static int rv_completion_safe(VkResult result)
+{
+    return result==VK_SUCCESS||result==VK_ERROR_DEVICE_LOST;
+}
+static void rv_quarantine(rv_t *ctx,VkResult result,const char *operation)
+{
+    rv_t *head;
+    (void)rv_vk_result(ctx,result,operation);
+    rv_log(ctx,"Vulkan queue completion unproved; retaining failed device until process teardown");
+    // No further native calls after shutdown returns. The retained context
+    // must not retain caller callback authority beyond the device lifetime.
+    rv_detach_debug(ctx);
+    ctx->log=NULL;ctx->log_user=NULL;
+    memset(&ctx->surface_desc,0,sizeof ctx->surface_desc);
+    ctx->failed=1;
+    head=atomic_load_explicit(&rv_quarantine_list,memory_order_relaxed);
+    do{ctx->quarantine_next=head;}
+    while(!atomic_compare_exchange_weak_explicit(&rv_quarantine_list,&head,ctx,
+        memory_order_release,memory_order_relaxed));
+}
 static void rv_shutdown(void *backend)
 {
     rv_t *ctx = backend;
@@ -2546,6 +2589,7 @@ static void rv_shutdown(void *backend)
     if (!ctx)
         return;
     if (ctx->device) {
+        VkResult completed=VK_SUCCESS;
         if (ctx->image_acquired) {
             VkSemaphoreSubmitInfo wait = {0};
             VkSubmitInfo2 submit = {0};
@@ -2555,9 +2599,18 @@ static void rv_shutdown(void *backend)
             submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
             submit.waitSemaphoreInfoCount = 1;
             submit.pWaitSemaphoreInfos = &wait;
-            (void)vkQueueSubmit2(ctx->graphics_queue, 1, &submit, VK_NULL_HANDLE);
+            completed=vkQueueSubmit2(ctx->graphics_queue, 1, &submit, VK_NULL_HANDLE);
+            if (!rv_completion_safe(completed)) {
+                rv_quarantine(ctx,completed,"vkQueueSubmit2 (shutdown acquire)");
+                return;
+            }
         }
-        (void)rv_wait_for_swapchain(ctx);
+        if (completed!=VK_ERROR_DEVICE_LOST)
+            completed=rv_wait_for_swapchain(ctx);
+        if (!rv_completion_safe(completed)) {
+            rv_quarantine(ctx,completed,"vkDeviceWaitIdle/present fences (shutdown)");
+            return;
+        }
         for (i = 0; i < RV_KERNEL_CAPACITY; ++i) rv_drop_kernel(ctx, &ctx->kernels[i]);
         if (ctx->pipeline_cache) vkDestroyPipelineCache(ctx->device, ctx->pipeline_cache, NULL);
         for (i = 0; i < RV_TARGET_CAPACITY; ++i) {
@@ -2588,13 +2641,7 @@ static void rv_shutdown(void *backend)
     }
     if (ctx->surface)
         vkDestroySurfaceKHR(ctx->instance, ctx->surface, NULL);
-    if (ctx->debug_messenger) {
-        PFN_vkDestroyDebugUtilsMessengerEXT destroy_debug =
-            (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(
-                ctx->instance, "vkDestroyDebugUtilsMessengerEXT");
-        if (destroy_debug)
-            destroy_debug(ctx->instance, ctx->debug_messenger, NULL);
-    }
+    rv_detach_debug(ctx);
     if (ctx->instance)
         vkDestroyInstance(ctx->instance, NULL);
     free(ctx);
@@ -2651,7 +2698,7 @@ static rhi_result_t rv_begin_frame(void *backend)
     VkResult result;
     rhi_result_t status;
     int have_extent;
-    if (ctx->failed)
+    if (ctx->failed||ctx->resources.transfer_pending)
         return RHI_ERROR_BACKEND;
     if (ctx->frame_recording) return RHI_ERROR_INVALID_STATE;
     if (!ctx->headless) {
@@ -2668,8 +2715,10 @@ static rhi_result_t rv_begin_frame(void *backend)
     }
 
     result = vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX);
-    if (result != VK_SUCCESS)
+    if (result != VK_SUCCESS) {
+        ctx->failed=1;
         return rv_vk_result(ctx, result, "vkWaitForFences (frame)");
+    }
     rv_reap_resource_frame(ctx,ctx->frame_index);
     result = vkResetCommandPool(ctx->device, frame->pool, 0);
     if (result != VK_SUCCESS)
@@ -2754,6 +2803,7 @@ static void rv_swap_image_barrier(rv_t *ctx, VkImageLayout previous, VkImageLayo
 static rhi_result_t rv_begin_pass(void *backend, const rhi_pass_desc_t *desc)
 {
     rv_t *ctx = backend;
+    if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     VkCommandBuffer cmd = ctx->frames[ctx->frame_index].cmd;
     const rv_swap_image_t *image = &ctx->swapchain.images[ctx->image_index];
     VkRenderingAttachmentInfo color = {0};
@@ -2802,6 +2852,7 @@ static rhi_result_t rv_begin_pass(void *backend, const rhi_pass_desc_t *desc)
 static rhi_result_t rv_end_pass(void *backend)
 {
     rv_t *ctx = backend;
+    if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     vkCmdEndRendering(ctx->frames[ctx->frame_index].cmd);
     rv_profile_pass_end(ctx);
     ctx->active_pipeline = NULL;
@@ -2825,6 +2876,7 @@ static rhi_result_t rv_end_frame(void *backend)
 #endif
 
     ctx->frame_recording = 0;
+    if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     if (image) rv_swap_image_barrier(ctx, ctx->rendered ?
                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
                           VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -2921,6 +2973,7 @@ static uint32_t rv_is_bindless(const void *state)
 static rhi_result_t rv_set_pipeline(void *state, rhi_pipeline_t handle)
 {
     rv_t *v = state;
+    if(v->failed||v->resources.transfer_pending)return RHI_ERROR_BACKEND;
     rv_pipeline_t *pipeline = rv_find_pipeline(v, handle);
     VkCommandBuffer cmd = v->frames[v->frame_index].cmd;
 
@@ -2940,6 +2993,7 @@ static rhi_result_t rv_set_pipeline(void *state, rhi_pipeline_t handle)
 static rhi_result_t rv_push_constants(void *state, const void *data, uint32_t size)
 {
     rv_t *v = state;
+    if(v->failed||v->resources.transfer_pending)return RHI_ERROR_BACKEND;
     if (size != v->active_pipeline->push_size) return RHI_ERROR_INVALID_ARGUMENT;
     if (size) memcpy(v->push_data, data, size);
     v->push_size = size;
@@ -3036,6 +3090,7 @@ static rhi_result_t rv_record_draw(void *state, uint32_t vertex_count, uint32_t 
                                   uint32_t instance_count, uint32_t first_instance)
 {
     rv_t *v = state;
+    if(v->failed||v->resources.transfer_pending)return RHI_ERROR_BACKEND;
     rv_pipeline_t *pipeline = v->active_pipeline;
     rv_frame_t *frame = &v->frames[v->frame_index];
     VkWriteDescriptorSet writes[RHI_MAX_AUTO_BIND];

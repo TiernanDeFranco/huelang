@@ -64,7 +64,7 @@ inside a frame between passes. The existing persistent handle is retained.
 A raw mapped staging slice is suballocated on demand and a GPU copy is
 ordered by range-specific synchronization before/after it. Staging-only
 copies consume zero shader-visible descriptor slots. Buffer update extension
-ABI6 is additive; ABI1–5 are still accepted and return unsupported for this
+ABI6 is additive; ABI1â€“5 are still accepted and return unsupported for this
 operation. 4-byte offset/size alignment, lifetime, range, and frame/pass state
 are checked; rejected calls submit no copy. No vkDeviceWaitIdle, host overwrite
 of in-flight storage, or per-update persistent allocation. Persistent buffers
@@ -175,3 +175,23 @@ The intervals can include overlap and pipeline barriers; do not sum them
 as disjoint GPU execution or compare them as exact scope matches to another engine.
 Normal full-frame timestamp remains unchanged. Native HDR raw/readback
 and final SDR output passed with Vulkan validation both descriptor modes.
+
+## Vulkan terminal queue completion
+
+A terminal device or unresolved accepted transfer cannot retire live buffers,
+textures, target attachments or pipelines merely because the ordinary
+graphics frame fences indicate completion. New recording/resource work is
+rejected after terminal failure. Existing texture/readback staging and
+their device-owned source/destination resources are retained until safe
+completion is established. Device-lost errors mark the device terminal.
+
+Shutdown checks the acquired-image semaphore consume submission, then
+the actual device-idle and outstanding presentation-fence result. Success
+or confirmed device loss permits normal Vulkan object release. An unknown
+live-queue result retains the entire affected device/instance and resources
+until process teardown, detaching the debug messenger and caller callbacks;
+normal successful frames and ordinary resource retirement are unchanged.
+The retained instance context has no caller callback authority even if
+an instance creation/destruction pNext diagnostic is invoked.
+Vulkan's existing `vkDeviceWaitIdle` has no timeout; this does not claim
+bounded driver wait time, nor a new asynchronous recovery interface.
