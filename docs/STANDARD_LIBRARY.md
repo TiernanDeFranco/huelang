@@ -169,7 +169,7 @@ establish arbitrary C memory safety.
 | `std::serialize` | Allocation-free `Serialize` trait and an i32 record derive |
 | `std::io`, `std::bits` | Checked byte, endian integer, variable-length integer and bit-field operations over borrowed buffers. [Asset I/O](ASSET_IO.md) |
 | `std::parallel` | Scoped joins, reusable pools, indexed map and zip, stable filter, fixed-block reductions and proof-checked mutable elements and chunks. [Worker pools](SCOPED_THREADS.md#worker-pools) |
-| `std::thread` | Owned scalar threads and a bounded scalar request/result channel. [Standalone workers and channels](SCOPED_THREADS.md#standalone-workers-and-channels) |
+| `std::thread` | Target-selected owned scalar jobs (`ThreadJobs`); hosted bounded scalar request/result channel and named worker registry. [Standalone workers and channels](SCOPED_THREADS.md#standalone-workers-and-channels) |
 | `std::task` | Native inline task states, scoped child composition, elapsed tick timers, and a monotonic manual clock. [Native async tasks](ASYNC.md) |
 | `std::random` | Seeded allocation-free SplitMix64, explicit full-width integer samples and bounded rejection sampling. [Example](../examples/random/) |
 | `std::time` | Freestanding nanosecond durations and distinct monotonic/UTC time values; checked arithmetic and conversions. [Example](../examples/time_values/) |

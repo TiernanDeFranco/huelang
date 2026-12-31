@@ -526,6 +526,16 @@ impl Project {
         name == "std::fs" || name.starts_with("std::fs::")
     }
 
+    /// The built-in scalar job/channel adapters and compiler-only typed
+    /// dispatch bridge use native Windows/POSIX implementations. A named
+    /// custom OS must supply its own selected jobs adapter instead. Only
+    /// callers handling reached native imports invoke this predicate.
+    pub(crate) fn host_thread_adapter_unavailable(&self,module:usize,generated_copy:bool)->bool {
+        self.external_target.is_some() && self.source_os==SourceOs::Other
+            && (generated_copy || self.is_std_module(module)
+                && matches!(self.qualified_module(module).as_str(),"std::thread" | "std::thread::channel"))
+    }
+
     pub(crate) fn library_entry(&self) -> bool {
         self.entry_kind.map_or_else(
             || {

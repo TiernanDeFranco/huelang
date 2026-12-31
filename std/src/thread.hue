@@ -4,38 +4,67 @@
 use C "thread/native.c";
 
 /// Start a worker with a copied input. Null reports that no worker started.
-pub use hue_std_thread_start_u64 as start_u64;
+pub use self::ThreadJobs::start_u64 as start_u64;
 pub trusted ffi @fn hue_std_thread_start_u64(worker: fn(u64) -> u64, input: u64) -> ^mut ()
     effects: [Start(worker), Dealloc, Acquire(hue_std_thread_close)];
 
 /// Join the worker if necessary and read its result. The handle stays live.
-pub use hue_std_thread_wait_u64 as wait_u64;
+pub use self::ThreadJobs::wait_u64 as wait_u64;
 pub trusted ffi fn hue_std_thread_wait_u64(thread: ^mut ()) -> u64
     effects: [BorrowHandle(thread, hue_std_thread_close), Dealloc];
 
 /// Join the worker if necessary and consume the handle.
-pub use hue_std_thread_close as close;
+pub use self::ThreadJobs::close as close;
 pub trusted ffi fn hue_std_thread_close(thread: ^mut ())
     effects: [Release(thread)];
 
 /// Native identity. The host can reuse IDs after thread exit.
-pub use hue_std_thread_worker_id as worker_id;
+pub use self::ThreadJobs::worker_id as worker_id;
 pub trusted ffi fn hue_std_thread_worker_id(thread: ^mut ()) -> u64
     effects: [BorrowHandle(thread, hue_std_thread_close)];
 
 /// Set a debugger label from UTF-8 bytes. Returns zero on failure.
-pub use hue_std_thread_set_name as set_name;
+pub use self::ThreadJobs::set_name as set_name;
 pub trusted ffi fn hue_std_thread_set_name(thread: ^mut (), name: &[u8]) -> u8
     effects: [BorrowHandle(thread, hue_std_thread_close), Read(name)];
 
 /// Native identity of the caller, including the main thread.
-pub use hue_std_thread_current_id as current_id;
+pub use self::ThreadJobs::current_id as current_id;
 pub trusted ffi fn hue_std_thread_current_id() -> u64
     effects: [];
 
 /// Read a published result without joining. Zero leaves output unchanged.
-pub use hue_std_thread_try_result_u64 as try_result_u64;
+pub use self::ThreadJobs::try_result_u64 as try_result_u64;
 pub trusted ffi fn hue_std_thread_try_result_u64(thread: ^mut (), output: &mut u64) -> u8
     effects: [BorrowHandle(thread, hue_std_thread_close), Write(output)];
+
+/// Selected independently running scalar job family. This is distinct
+/// from the named worker registry `Thread` and from bounded channels.
+/// A successful start owns a handle until its concrete close releases it.
+pub provider ThreadJobs {
+    @fn start_u64(worker: fn(u64) -> u64, input: u64) -> ^mut ()
+        effects: [Start(worker), Dealloc, Acquire(ThreadJobs::close)];
+    fn wait_u64(thread: ^mut ()) -> u64
+        effects: [BorrowHandle(thread, ThreadJobs::close), Dealloc];
+    fn close(thread: ^mut ()) effects: [Release(thread)];
+    fn worker_id(thread: ^mut ()) -> u64
+        effects: [BorrowHandle(thread, ThreadJobs::close)];
+    fn set_name(thread: ^mut (), name: &[u8]) -> u8
+        effects: [BorrowHandle(thread, ThreadJobs::close), Read(name)];
+    fn current_id() -> u64 effects: [];
+    fn try_result_u64(thread: ^mut (), output: &mut u64) -> u8
+        effects: [BorrowHandle(thread, ThreadJobs::close), Write(output)];
+}
+
+#[target(Windows,Linux,MacOS)]
+impl ThreadJobs {
+    use self::hue_std_thread_start_u64 as start_u64;
+    use self::hue_std_thread_wait_u64 as wait_u64;
+    use self::hue_std_thread_close as close;
+    use self::hue_std_thread_worker_id as worker_id;
+    use self::hue_std_thread_set_name as set_name;
+    use self::hue_std_thread_current_id as current_id;
+    use self::hue_std_thread_try_result_u64 as try_result_u64;
+}
 
 pub use self::channel::{Thread, bind, unbind, launch, shutdown, destination, dispatch};

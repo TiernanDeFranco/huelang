@@ -141,6 +141,14 @@ pub(super) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Op
             return Some(diagnose(result, &parents, id, function.signature.declaration,
                 "std::os native helpers require a hosted Windows, Linux or macOS adapter; use the target-selected Clock for portable clock operations".into()));
         }
+        if (function.signature.foreign.is_some() || function.signature.ffi.is_some())
+            && result.project.host_thread_adapter_unavailable(entry.module,function.signature.generated_thread_copy)
+        {
+            let mut diagnostic=diagnose(result,&parents,id,function.signature.declaration,
+                "the selected external target has no hosted thread backend; built-in native jobs, channels and generated dispatch require Windows, Linux or macOS".into());
+            diagnostic.help=vec!["Use the target-selected ThreadJobs provider for supported scalar jobs. Hosted queues and generated threading require their own target adapter.".into()];
+            return Some(diagnostic);
+        }
         if Some(entry.module) == window && function.signature.foreign.is_some() {
             let mut diagnostic = diagnose(
                 result,
