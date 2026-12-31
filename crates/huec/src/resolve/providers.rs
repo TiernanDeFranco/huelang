@@ -42,12 +42,12 @@ fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
 fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
     for method in &declaration.methods {
         let Some(clause)=&method.function.permissions else{continue};
-        let (mut starts,mut deallocs,mut acquisitions,mut borrows)=(0,0,0,0);
+        let (mut starts,mut deallocs,mut acquisitions,mut borrows,mut reads,mut writes)=(0,0,0,0,0,0);
         for entry in &clause.entries {
             let fail=|message|Diagnostic::error("HUE-R017",message,entry.span);
-            // Allocation permission still comes solely from @fn. Dealloc is
-            // admitted only for the existing thread start or handle wait
-            // shapes below, never as a standalone arbitrary effect.
+            // Allocation permission still comes solely from @fn. Explicit
+            // Dealloc is limited to the existing thread shapes or scoped
+            // cleanup-on-acquire below, never a standalone arbitrary effect.
             if matches!(&entry.kind,ExprKind::Path(path) if path.as_slice()==["Dealloc"]) {
                 deallocs+=1;continue;
             }
@@ -56,7 +56,9 @@ fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
             };
             let ExprKind::Path(name)=&callee.kind else{return Err(fail("name a built-in provider effect"))};
             let closer=match (name.as_slice(),args.as_slice()) {
-                ([name],[_]) if matches!(name.as_str(),"Read"|"Write"|"Release")=>None,
+                ([name],[_]) if name=="Read"=>{reads+=1;None},
+                ([name],[_]) if name=="Write"=>{writes+=1;None},
+                ([name],[_]) if name=="Release"=>None,
                 ([name],[value]) if name=="Acquire"=>{acquisitions+=1;Some(value)},
                 ([name],[_,value]) if name=="BorrowHandle"=>{borrows+=1;Some(value)},
                 ([name],[value]) if name=="Start"=>{
@@ -85,9 +87,12 @@ fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
                 && clause.entries.len()==3&&method.function.allocation==AllocationEffect::MayAllocate;
             let wait=starts==0&&deallocs==1&&acquisitions==0&&borrows==1
                 && clause.entries.len()==2&&method.function.allocation==AllocationEffect::Free;
-            if !start&&!wait {
+            let cleanup=starts==0&&deallocs==1&&acquisitions==1&&borrows==0
+                && reads==1&&writes==1&&clause.entries.len()==4
+                && method.function.allocation==AllocationEffect::MayAllocate;
+            if !start&&!wait&&!cleanup {
                 return Err(Diagnostic::error("HUE-R017",
-                    "provider thread effects require exactly @fn Start(callback), Dealloc, Acquire(close), or fn BorrowHandle(handle,close), Dealloc",
+                    "provider Dealloc requires exactly @fn Start(callback), Dealloc, Acquire(close), fn BorrowHandle(handle,close), Dealloc, or @fn Read(input), Write(output), Dealloc, Acquire(close)",
                     clause.span));
             }
         }

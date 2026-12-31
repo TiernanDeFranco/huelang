@@ -306,3 +306,27 @@ trusted native service behavior remains conditional. The broader
 `std::crypto` hosted-import restriction and pure external freestanding
 native-boundary restrictions are unchanged, so this is not a certificate
 for arbitrary hardware entropy or proprietary console SDKs.
+
+
+### Native cleanup-on-acquire protocol
+
+A selected native acquisition can open resources or allocate intermediate
+storage and release them on failure before returning its one owned opaque
+handle. For this shape the provider may declare exactly
+`@fn open(input: &CStr, size: usize, status: &mut i32) -> ^mut ()`
+with `effects: [Read(input), Write(status), Dealloc, Acquire(Resource::close)]`.
+The rule is typed, not special to filesystem names or CStr: one distinct
+whole shared C-readable region and one whole mutable C-writable region,
+other immutable copied scalar parameters only, no additional callbacks,
+raw untracked addresses, static effects, borrowed handles or Start.
+The existing signature/contract/permission comparison binds the exact
+trusted native function and exact concrete Release identity; the native
+implementation must not retain either caller view. The usual C frame
+and caller preconditions still apply (including explicit Disjoint
+requirements if overlapping buffers are not allowed by the native
+contract). Neither an abstract nor an unavailable provider method installs
+native authority. This is not a general Dealloc permission, async
+scheduler, callback bridge or a way to manufacture a handle in Hue.
+A cleanup acquisition does not establish the separate Start family
+required for a BorrowHandle/Dealloc wait. Existing ordinary ownership
+and native scalar-worker protocols are unchanged.

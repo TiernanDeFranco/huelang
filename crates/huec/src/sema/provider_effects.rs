@@ -77,12 +77,37 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                 && frame.reads.is_empty()&&frame.writes.is_empty()&&frame.static_reads.is_empty()&&frame.static_writes.is_empty()
                 && frame.callbacks.is_empty()&&frame.spawned_callbacks.is_empty()&&frame.spawned_partitions.is_empty()
                 && frame.lent_callbacks.is_empty()&&frame.dispatched_callbacks.is_empty();
+            // Native acquisition may need to release intermediate storage
+            // or a local resource on failure before returning its one owned
+            // result. This is not Start: neither caller borrows nor callbacks
+            // may be retained. Exactly one whole shared Read and one distinct
+            // whole mutable Write, with copied scalar arguments, are admitted.
+            let cleanup_shape=match (frame.reads.as_slice(),frame.writes.as_slice()) {
+                ([read],[write]) if read.parameter!=write.parameter
+                    && read.projections.is_empty()&&write.projections.is_empty()=> {
+                    frame.allocates&&frame.deallocates
+                        && matches!(frame.handle,Some(HandleEffect::Acquire{..}))
+                        && ffi::c_owned_handle(&sig.ret)
+                        && frame.handle_borrows.is_empty()
+                        && frame.static_reads.is_empty()&&frame.static_writes.is_empty()
+                        && frame.callbacks.is_empty()&&frame.started_callbacks.is_empty()
+                        && frame.spawned_callbacks.is_empty()&&frame.spawned_partitions.is_empty()
+                        && frame.lent_callbacks.is_empty()&&frame.dispatched_callbacks.is_empty()
+                        && params.get(read.parameter).is_some_and(|p|!p.mutable
+                            && matches!(p.ty,Type::Ptr{mutable:false,..})&&ffi::c_argument(&p.ty))
+                        && params.get(write.parameter).is_some_and(|p|!p.mutable
+                            && matches!(p.ty,Type::Ptr{mutable:true,..})&&ffi::c_argument(&p.ty))
+                        && params.iter().enumerate().all(|(i,p)| !p.mutable
+                            && (i==read.parameter||i==write.parameter||ffi::c_scalar(&p.ty)))
+                }
+                _=>false,
+            };
             // Release intrinsically sets the may-deallocate frame bit. Do
             // not mistake that existing ownership protocol for an explicit
             // additional Dealloc directive.
             let explicit_dealloc=clause.entries.iter().any(|e|matches!(&e.kind,crate::syntax::ExprKind::Path(path) if path.as_slice()==["Dealloc"]));
-            if (!frame.started_callbacks.is_empty()||explicit_dealloc)&&!start_shape&&!wait_shape {
-                errors.push(Diagnostic::error("HUE-F013","provider thread effects require one independent scalar Start callback and copied scalar parameters, or one concrete handle BorrowHandle/Dealloc wait",clause.span));
+            if (!frame.started_callbacks.is_empty()||explicit_dealloc)&&!start_shape&&!wait_shape&&!cleanup_shape {
+                errors.push(Diagnostic::error("HUE-F013","provider Dealloc requires one independent scalar Start callback, one concrete handle BorrowHandle/Dealloc wait, or a cleanup-on-acquire method with distinct whole scoped Read/Write regions and copied scalar arguments",clause.span));
             }
             let valid_types=params.iter().enumerate().all(|(i,p)|ffi::c_argument(&p.ty)
                 && (!ffi::c_callback_type(&p.ty)||(start_shape&&worker==Some(i))))
