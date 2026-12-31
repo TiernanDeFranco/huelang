@@ -1412,13 +1412,22 @@ fn requires_one(clauses: &[Expr], predicate: MemoryPredicate, parameter: usize) 
         .any(|clause| entails(clause, predicate, parameter))
 }
 
+// An ordinary Hue raw pointer to a closed Copy record may also be eligible
+// for private native borrowing by its type. Only a trusted exported
+// definition actually receives that interface's externally backed owner graph.
+fn private_opaque_read(signature: &Signature, ty: &Type) -> bool {
+    signature.ffi.as_ref().is_some_and(|ffi| ffi.export && ffi.trusted_caller)
+        && ty.is_opaque_owner_borrow()
+}
+
 // A raw address is opaque at entry unless the caller must establish this
 // complete shape. No result can return the synthetic identity to the caller.
 fn raw_entries(signature: &Signature) -> Option<Vec<RawEntry>> {
     if signature.type_params != 0 || signature.foreign.is_some()
         || signature.declared_ensures.is_some() || !raw_boundary_value(&signature.ret)
     { return None; }
-    let opaque = signature.params.iter().any(|param| param.ty.is_opaque_owner_borrow());
+    let opaque = signature.ffi.is_some()
+        && signature.params.iter().any(|param| param.ty.is_opaque_owner_borrow());
     if opaque && !(signature.ffi.as_ref().is_some_and(|ffi| ffi.export && ffi.trusted_caller)
         && matches!(signature.ret, Type::Int(_) | Type::CFloat(_) | Type::Unit)
         && signature.params.iter().filter(|param| param.ty.is_opaque_owner_borrow()).count() == 1
@@ -1434,7 +1443,7 @@ fn raw_entries(signature: &Signature) -> Option<Vec<RawEntry>> {
         };
         if parameter.mutable || !matches!(inner.as_ref(),
             Type::Int(_) | Type::Bool | Type::Char | Type::CFloat(_) | Type::Record(_))
-            || (!raw_boundary_value(inner) && !parameter.ty.is_opaque_owner_borrow()) { return None; }
+            || (!raw_boundary_value(inner) && !private_opaque_read(signature, &parameter.ty)) { return None; }
         let requires = |predicate| requires_one(&signature.requires, predicate, index);
         let initialized = requires(MemoryPredicate::Readable) || requires(MemoryPredicate::Initialized);
         let entry = if !mutable && initialized {
@@ -2628,7 +2637,7 @@ impl Checker<'_> {
                     let contents = if raw.as_ref().is_some_and(|entries| entries.contains(&RawEntry::Initialize(id))) {
                         Contents::Uninitialized(parameter.span)
                     } else {
-                        let value = if parameter.ty.is_opaque_owner_borrow() {
+                        let value = if private_opaque_read(&function.signature, &parameter.ty) {
                             borrowed_owner_value(&mut initial, inner, parameter.span, &mut borrowed_backing)
                         } else { unknown(inner) };
                         let Some(mut value) = value else {
@@ -2641,7 +2650,7 @@ impl Checker<'_> {
                     let root = initial.allocate(parameter.span, contents);
                     initial.roots[root].may_alias_external = true;
                     initial.roots[root].entry_parameter = std::num::NonZeroUsize::new(id + 1);
-                    if parameter.ty.is_opaque_owner_borrow() {
+                    if private_opaque_read(&function.signature, &parameter.ty) {
                         initial.roots[root].stable_reads = true;
                         // Model all owned leaves as externally backed, borrowed
                         // from this entire object. No caller contents move into Hue.

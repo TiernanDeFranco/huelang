@@ -493,3 +493,75 @@ fn edits_recheck_writable_effects_and_owned_return_facts() {
         assert!(local.cache.hits > 0);
     }
 }
+
+#[test]
+fn ordinary_copy_record_raw_reads_keep_explicit_provenance_without_private_export() {
+    let file = Fixture::new();
+    let mut session = Session::default();
+    let source = r#"
+        struct Pair { first:i32, second:i32 }
+        fn direct(p:^Pair)->i32 req:[Readable(p,1)] { (*p).first }
+        fn via_view(p:^Pair)->i32 req:[Initialized(p,1)] { (*p.as_ref()).first }
+        fn main()->i32 {
+            let mut pair=Pair{first:21,second:2};
+            let read=^pair;
+            let write=^mut pair;
+            let before=direct(read);
+            (*write.as_mut()).first=42;
+            let after=via_view(read);
+            if before==21 && after==42 {0}else{1}
+        }
+    "#;
+    file.write(source);
+    let checked=session.check(&file.0,Settings::default());
+    assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+    assert!(checked.summaries.iter().all(|s|s.independently_verified()));
+    assert!(hue::native::emit(&checked).is_ok());
+    for bad in [
+        source.replace("req:[Readable(p,1)]",""),
+        source.replace("req:[Initialized(p,1)]",""),
+        source.replace("fn main()->i32 {","fn opaque(p:^Pair)->i32 { direct(p) } fn main()->i32 {"),
+    ] {
+        file.write(&bad);
+        let checked=session.check(&file.0,Settings::default());
+        let cold=Session::one_shot().check(&file.0,Settings::default());
+        assert_eq!(checked.diagnostics,cold.diagnostics);
+        assert!(checked.diagnostics.iter().any(|e|matches!(e.code.as_str(),"HUE-M021"|"HUE-M009")),"{bad}: {:#?}",checked.diagnostics);
+        assert!(hue::native::emit(&checked).is_err());
+    }
+}
+
+#[test]
+fn ordinary_raw_record_reads_do_not_admit_private_owner_or_untrusted_foreign_shapes() {
+    let file=Fixture::new();
+    let mut session=Session::default();
+    let owner=r#"
+        use std::string::String;
+        struct State{note:@String,count:i32}
+        trusted ffi export fn read(p:^State)->i32 req:[Readable(p,1),Initialized(p,1)] {
+            (*p.as_ref()).count
+        }
+        fn main()->i32 {0}
+    "#;
+    // The established executable-only private read bridge remains legal.
+    file.write(owner);
+    let positive=session.check(&file.0,Settings::default());
+    assert!(positive.diagnostics.is_empty(),"{:#?}",positive.diagnostics);
+    assert!(hue::native::emit(&positive).is_ok());
+    for bad in [
+        owner.replace("trusted ffi export ",""),
+        owner.replace("trusted ffi export ","ffi export "),
+        owner.replace("req:[Readable(p,1),Initialized(p,1)]",""),
+        r#"struct State{count:i32}
+        ffi export fn read(p:^State)->i32 req:[Readable(p,1)] {(*p.as_ref()).count}
+        fn main()->i32{0}"#.into(),
+        r#"struct State{p:^i32,count:i32}
+        fn read(p:^State)->i32 req:[Readable(p,1)] {(*p.as_ref()).count}
+        fn main()->i32{0}"#.into(),
+    ] {
+        file.write(&bad);
+        let checked=session.check(&file.0,Settings::default());
+        assert!(!checked.diagnostics.is_empty(),"{bad} unexpectedly accepted");
+        assert!(hue::native::emit(&checked).is_err());
+    }
+}
