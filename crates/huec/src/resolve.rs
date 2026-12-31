@@ -23,6 +23,7 @@ mod capacity_records;
 pub(crate) use async_tasks::{SCHEDULED_TASK_PREFIX, TASK_BODY_PREFIX};
 pub(crate) use value_generics::Request as ValueRequest;
 mod assets;
+mod app_icon;
 mod c_config;
 mod coherence;
 mod headers;
@@ -39,6 +40,7 @@ pub use modules::{
 mod staging;
 
 pub use assets::Asset;
+pub use app_icon::ApplicationIcon;
 pub use c_config::CBuildConfig;
 pub use headers::{HeaderBinding, HeaderFunction, HeaderRecord};
 pub(crate) use scoped::LookupError as TraitLookupError;
@@ -246,6 +248,7 @@ pub struct Project {
     pub allocator: Option<AllocatorSelection>,
     pub(crate) module_allocators: BTreeMap<usize, AllocatorSelection>,
     pub assets: BTreeMap<String, Asset>,
+    pub application_icon: Option<ApplicationIcon>,
     pub std_root: Option<usize>,
     /// Source roots supplied by an external target, keyed by source-level name.
     pub(crate) custom_roots: BTreeMap<String, usize>,
@@ -354,6 +357,7 @@ pub const RESERVED_DIRECTIVES: &[&str] = &[
     "feature",
     "allocator",
     "asset",
+    "icon",
     "include_source",
     "derive",
     "serialize",
@@ -1573,6 +1577,7 @@ pub(crate) fn load_cached_with_externs(
             if !loader.project.macro_role_alternates.is_empty() && loader.diagnostics.is_empty() { loader.validate_macro_roles(); }
             loader.record_qualified_dependencies();
             loader.validate_allocator_scopes();
+            loader.validate_application_icon();
             loader.resolve_inherent_impls(options.value_requests);
             staging::expand_project(&mut loader);
             value_generics::seed_requests(&mut loader, options.value_requests);
@@ -3150,7 +3155,7 @@ impl Loader<'_> {
         }
         if !matches!(
             name.as_str(),
-            "allocator" | "asset" | "target" | "c_abi" | "link"
+            "allocator" | "asset" | "icon" | "target" | "c_abi" | "link"
         ) && !c_config::is_directive(&name)
         {
             let message = if matches!(
@@ -3192,6 +3197,17 @@ impl Loader<'_> {
             return;
         }
         match name.as_str() {
+            "icon" => {
+                if let Some(previous) = &self.project.application_icon {
+                    self.duplicate_directive(&name, previous.span, span);
+                    return;
+                }
+                let entry = &self.project.modules[0].path;
+                match app_icon::load(entry, &argument, span) {
+                    Ok(icon) => self.project.application_icon = Some(icon),
+                    Err(diagnostic) => self.diagnostics.push(*diagnostic),
+                }
+            }
             "asset" => {
                 let entry = &self.project.modules[0].path;
                 match assets::load(entry, &self.project.assets, &argument, span) {
@@ -3349,6 +3365,18 @@ impl Loader<'_> {
                 }
             }
             _ => unreachable!(),
+        }
+    }
+
+    fn validate_application_icon(&mut self) {
+        if let Some(icon) = &self.project.application_icon {
+            if self.project.library_entry() || self.project.target != TargetKind::Hosted
+                || self.project.ape || self.project.firmware.is_some()
+                || self.project.external_target.is_some()
+                || self.project.source_os == SourceOs::Other {
+                self.diagnostics.push(Diagnostic::error("HUE-R015",
+                    "Application icon requires an ordinary hosted desktop executable", icon.span));
+            }
         }
     }
 

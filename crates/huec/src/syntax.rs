@@ -78,6 +78,7 @@ contextual_words! {
     AssertFail => "assert_fail",
     AssertNe => "assert_ne",
     Asset => "asset",
+    Icon => "icon",
     Async => "async",
     Cancel => "cancel",
     CAbi => "c_abi",
@@ -2363,7 +2364,8 @@ impl Parser<'_> {
                     || self.next_name_is(1, Word::Trust)
                     || self.next_name_is(1, Word::Unchecked)
                     || self.next_name_is(1, Word::Target)
-                    || self.next_name_is(1, Word::Asset)))
+                    || self.next_name_is(1, Word::Asset)
+                    || self.next_name_is(1, Word::Icon)))
     }
 
     fn proof_assertion_start(&self) -> bool {
@@ -2743,6 +2745,7 @@ impl Parser<'_> {
                 .is_some_and(|kind| matches!(kind, Requires | Ensures | Assert | Invariant))
                 || self.next_name_is(name, Word::Target)
                 || self.next_name_is(name, Word::Asset)
+                || self.next_name_is(name, Word::Icon)
                 || self.next_name_is(name, Word::Allocator)
                 || self.next_name_is(name, Word::CAbi)
                 || self.next_name_is(name, Word::IncludeSource)
@@ -5000,7 +5003,7 @@ impl Parser<'_> {
                 return Err(());
             }
             "allocator" => StmtKind::Allocator(first),
-            "target" | "asset" => {
+            "target" | "asset" | "icon" => {
                 self.error(start, "Project directives belong at the project root");
                 return Err(());
             }

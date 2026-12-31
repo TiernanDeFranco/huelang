@@ -26,6 +26,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 num-bigint = "0.4.6"
+png = "=0.18.1"
 target-lexicon = "0.13"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 unicode-ident = "1"

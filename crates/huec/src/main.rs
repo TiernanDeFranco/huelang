@@ -1840,6 +1840,9 @@ fn run_target(
                 "location":result.sources.location(asset.span)})
         }).collect::<Vec<_>>();
         response["configuration"] = json!({"target":target,"allocator":allocator,"c_abi":result.project.c_abi,"c_build":result.project.c_build,"links":links,"assets":assets});
+        if let Some(icon) = &result.project.application_icon {
+            response["configuration"]["application_icon"] = json!({"path":icon.path,"sha256":icon.sha256,"bytes":icon.bytes,"width":icon.width});
+        }
         if library.is_some() {
             response["configuration"]["native_library"] = json!(true);
         }

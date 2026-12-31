@@ -181,3 +181,38 @@ must agree with the target file's name. An explicit `--target ./file.toml`
 remains supported. An unavailable or absent unselected target is harmless;
 its configuration is not evaluated on a normal build. Target configuration
 files are protected from build-output overwrites. See [external target manifests](EXTERNAL_TARGETS.md#target-format-1).
+
+## Desktop application icon
+
+Declare one image beside an executable's root entry source, for example in
+`main.hue`:
+
+~~~hue
+#[icon("assets/icon.png")]
+
+fn main() -> i32 {
+    0
+}
+~~~
+
+The compiler checks the file at build time: it must be a non-animated square
+PNG (at most 2048 × 2048 and 16 MiB), inside the entry file's directory.
+A transparent square 1024 × 1024 source is recommended. Resolution and alpha
+are handled automatically; the developer does not create platform-specific
+resource files. The PNG's digest is reported in `--json` build and check
+reports. Changes are read on the next build even when code objects are cached.
+
+- Windows x64: the executable contains genuine PE icon resources in seven
+  common resolutions, including 256 × 256 PNG.
+- macOS: a sibling `<executable>.app` contains the executable, generated
+  Info.plist, ICNS icon family, and a local ad-hoc signature. The original
+  executable and `hue run` workflow stay available. Distribution signing
+  and notarization remain separate.
+- Linux: a sibling `<executable>.desktop-entry/` contains a desktop launcher
+  (with the absolute executable path) and a PNG icon. No global launcher
+  installation occurs; this is not an icon embedded in ELF. For local launcher
+  creation, executable paths must be ASCII and exclude percent signs,
+  equals signs and control characters. Rebuild after moving the output.
+
+This directive applies to ordinary native hosted desktop executable builds,
+not library, freestanding, APE, firmware, or external custom target builds.

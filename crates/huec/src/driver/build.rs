@@ -42,6 +42,18 @@ mod external;
 #[path = "windows_link.rs"]
 mod windows_link;
 
+#[cfg(windows)]
+#[path = "app_icon_windows.rs"]
+mod app_icon_windows;
+
+#[cfg(target_os = "linux")]
+#[path = "app_icon_linux.rs"]
+mod app_icon_linux;
+
+#[cfg(target_os = "macos")]
+#[path = "app_icon_macos.rs"]
+mod app_icon_macos;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Backend {
     #[default]
@@ -61,6 +73,7 @@ impl Backend {
 #[derive(Clone, Default)]
 pub(super) struct Options {
     pub huelibs: huelib_consumer::Dependencies,
+    application_icon: Option<hue::resolve::ApplicationIcon>,
     pub backend: Backend,
     pub external: Option<super::toolchain::Target>,
     pub package_target: bool,
@@ -253,6 +266,7 @@ pub(super) fn run(
         interfaces,
     ) = {
         let mut check = check;
+        options.application_icon = check.project.application_icon.clone();
         let c_config = &check.project.c_build;
         options
             .c_includes
@@ -469,6 +483,13 @@ pub(super) fn run(
             phases["object_cache_key_ms"] = json!(object_cache_times.0);
             phases["object_cache_lookup_ms"] = json!(object_cache_times.1);
             phases["object_cache_publish_ms"] = json!(object_cache_times.2);
+            if let Some(icon) = &options.application_icon {
+                phases["application_icon"] = json!({"path":icon.path,"sha256":icon.sha256,"bytes":icon.bytes,"width":icon.width});
+                #[cfg(target_os = "macos")]
+                { phases["application_bundle"] = json!(output.with_file_name(format!("{}.app",output.file_name().unwrap().to_string_lossy()))); }
+                #[cfg(target_os = "linux")]
+                { phases["desktop_entry"] = json!(output.with_file_name(format!("{}.desktop-entry",output.file_name().unwrap().to_string_lossy()))); }
+            }
             if options.emit_header {
                 phases["header"] = json!(external::output_dir(output).join(external::BRIDGE));
             }
@@ -685,6 +706,7 @@ const DEBUG_TWIN: &str = "program.debug";
 const LINK_MAP: &str = "program.map";
 const HEADER: &str = "program.h";
 const EXPORTS: &str = "exports.def";
+const APPLICATION_ICON: &str = "application-icon.obj";
 const RUN_OWNER: &str = "target";
 const RUN_OWNER_TEMP: &str = "target.tmp";
 const INCLUDE: &[u8] = b"#include \"program.h\"\n";
@@ -1054,6 +1076,7 @@ fn clear_run(dir: &Path) -> io::Result<()> {
             DEBUG_TWIN,
             LINK_MAP,
             EXPORTS,
+            APPLICATION_ICON,
             RUN_OWNER,
             RUN_OWNER_TEMP,
             "start.S",
@@ -1182,6 +1205,12 @@ fn compile(
     if options.optimizations.target_cpu==native::TargetCpu::Native && (!options.optimizations.target_cpu.supported() || options.external.is_some() || options.ape || options.firmware.is_some()){
         return Err("native CPU specialization requires a hosted x86-64 Windows or Linux target".into());
     }
+    if options.application_icon.is_some() &&
+        (options.library || options.ape || options.external.is_some() || options.firmware.is_some()
+            || !cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")))
+    {
+        return Err("application icon requires an ordinary hosted desktop executable".into());
+    }
     if options.library && (options.debug_artifact.is_some() || options.link_map.is_some()) {
         return Err("debug artifacts and link maps require an executable target".into());
     }
@@ -1239,6 +1268,7 @@ fn compile(
         .map(|file| &file.path)
         .chain(source.c_sources.iter().map(|(path, _)| path))
         .chain(headers.iter().map(|(path, _)| path))
+        .chain(options.application_icon.iter().map(|icon| &icon.canonical_path))
         .filter_map(|path| fs::canonicalize(path).ok())
         .any(|file| {
             outputs.iter().any(|path| same_path(&file, path))
@@ -1439,10 +1469,18 @@ fn compile(
             0
         };
     let start = Instant::now();
-    let objects: Vec<_> = direct
+    #[allow(unused_mut)]
+    let mut objects: Vec<_> = direct
         .into_iter()
         .chain((0..units.len()).map(object_name))
         .collect();
+    #[cfg(windows)]
+    if let Some(icon) = &options.application_icon {
+        let name = APPLICATION_ICON.to_string();
+        let bytes = app_icon_windows::resource_object(icon)?;
+        fs::write(workspace.dir.join(&name), bytes).map_err(|error| error.to_string())?;
+        objects.push(name);
+    }
     #[cfg(windows)]
     if !options.library && !source.exports.is_empty() {
         let contents = format!("EXPORTS\n{}\n", source.exports.join("\n"));
@@ -1531,6 +1569,14 @@ fn compile(
         external::publish_sources(&workspace.dir, &output, &[external::BRIDGE.into()])?;
     }
     flags.binaries.publish()?;
+    #[cfg(target_os = "macos")]
+    if let Some(icon) = &options.application_icon {
+        app_icon_macos::publish(icon, &binary, &output)?;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(icon) = &options.application_icon {
+        app_icon_linux::publish(icon, &binary, &output)?;
+    }
     publish_file(&binary, &output)?;
     Ok(Built {
         c_compile_ms,
