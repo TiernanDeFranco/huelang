@@ -642,6 +642,7 @@ mod requirement_tests {
             id: 0,
             signature: Signature {
                 generated_thread_copy: false,
+                provider_allocation:crate::ir::ProviderAllocation::None,
                 type_params: 0,
                 foreign: None,
                 ffi: None,

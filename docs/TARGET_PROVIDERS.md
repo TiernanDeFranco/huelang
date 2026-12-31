@@ -22,7 +22,7 @@ fn main() -> i32 {
 }
 ```
 
-These are illustrative, pure mock implementations, not Steam/Nintendo SDK calls. A provider function is selected by the compiler and lowers to an ordinary verified function call: no `self`, nominal implementation struct, allocation, cast, function pointer table or dynamic target test. `#[target(Windows, Linux, MacOS)]` selects any of the listed targets; nested target blocks intersect. Explicit target selection is required for provider implementations. Two active implementations of the same capability are rejected even if unused. The selected implementation must define exactly the declared functions, with identical canonical parameter and return types and the same allocation marker.
+These are illustrative, pure mock implementations, not Steam/Nintendo SDK calls. A provider function is selected by the compiler and lowers to an ordinary verified function call: no `self`, nominal implementation struct, allocation, cast, function pointer table or dynamic target test. `#[target(Windows, Linux, MacOS)]` selects any of the listed targets; nested target blocks intersect. Explicit target selection is required for provider implementations. Two active implementations of the same capability are rejected even if unused. The selected implementation must define exactly the declared functions, with identical canonical parameter and return types. The declared allocation marker is an upper bound: a provider declared fn must have a fn implementation, while a declared @fn may select a plain fn body.
 
 A provider name, function alias, or ordinary authored dependency function may mention an unavailable target capability. The interface still receives ordinary type checking, but no selected implementation means no code or proof authority. A function depending on an absent provider is marked **UNAVAILABLE PROVIDER**, not verified, and its proofs, inferred contracts and body-derived memory summaries are not published or cached. An entry, native export, or compiled library that can reach such a definition is rejected with a target/provider call-chain diagnostic. References used as callbacks, trait witness tables and allocator-slot selectors participate in this gate; a missing method actually evaluated at compile time is also rejected. The compiler excludes literal-unreachable control-flow blocks, not arbitrary speculative dead code. Native output independently refuses a missing provider or unavailable definition: no runtime stub, trap, fallback or dummy trusted foreign declaration is generated. Unreachable selected methods need not be emitted as native code.
 
@@ -78,3 +78,63 @@ fn main()->i32 { if Clock::now()==None { 1 } else { 0 } }
 ```
 
 This is intentionally not a hardware timer. Selecting a firmware recipe grants no additional FFI, allocation, SDK or native ownership authority. A broad and an exact implementation active simultaneously are rejected, even if unused. Named external freestanding SDK manifests remain a separate driver capability; `os = "none"` on an external hosted profile does not select Freestanding.
+
+## Portable allocation markers and selected free implementations
+
+A provider's declared allocation marker is the portable calling interface.
+An allocation-capable provider can have an allocation-free implementation
+on a target; this does not change the source call signature.
+
+```hue
+provider Storage {
+    @fn read(out: &mut [u8]) -> usize ens: [result <= out.len()];
+}
+
+#[target(Hosted)]
+impl Storage {
+    @fn read(out: &mut [u8]) -> usize {
+        // Hosted implementation is permitted to allocate.
+        let value = try_alloc@(42);
+        if value == None || out.len() == 0 { return 0; }
+        out[0] = 42;
+        1
+    }
+}
+
+#[target(Freestanding)]
+impl Storage {
+    fn read(out: &mut [u8]) -> usize {
+        if out.len() == 0 { return 0; }
+        out[0] = 42;
+        1
+    }
+}
+
+@fn main() -> i32 {
+    let mut data: [u8; 1] = [0];
+    let n = Storage::read@(&mut data);
+    if n == 1 && data[0] == 42 { 42 } else { 1 }
+}
+```
+
+Both branches use the exact same `Storage::read@(...)` notation and
+caller allocation permission. An ordinary `fn` cannot call this
+allocation-capable interface, even when the selected provider currently
+has a free body. A `fn` provider declaration cannot be implemented
+by an `@fn`. The compiler retains separate interface and body markers.
+
+When the selected plain `fn` provider closure is independently verified
+to have no allocation, resize or deallocation effects, the verifier may
+recognize that actual fact at a direct, concrete call site. It does not
+change the allocation permission, manufacture ownership facts, waive
+native trust, or grant the same effect refinement to indirect calls,
+generic proof fallbacks, unresolved recursive callees or ordinary
+allocation-capable function interfaces. A strict heap audit may accept
+the free selected provider on the freestanding target while rejecting
+the same portable source on a target that uses allocation. Existing
+trusted native calls remain conditional and cannot establish this fact.
+
+The public filesystem and native handle APIs are not migrated by this
+change. The reviewed native provider bridge remains the existing plain
+`fn` interface; the separate native protocol and ownership restrictions
+remain unchanged.

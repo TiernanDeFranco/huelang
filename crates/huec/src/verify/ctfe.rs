@@ -252,6 +252,7 @@ impl Pass<'_> {
             signatures: self.signatures,
             verified_callees: &[],
             declared_interfaces: false,
+            concrete_body: false,
             track_statics: false,
             assume_allocation_success: false,
             heap: HeapPolicy::Hosted,

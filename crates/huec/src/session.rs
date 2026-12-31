@@ -1106,6 +1106,13 @@ impl Session {
                         publish_requirements(&mut signatures[id], &requirements[id]);
                         let report = reports[id].as_deref().expect("verified function report");
                         let summary = summaries.completed[id].expect("completed summary");
+                        if signatures[id].provider_allocation==crate::ir::ProviderAllocation::Candidate
+                            && signatures[id].body_allocation==crate::syntax::AllocationEffect::Free
+                            && summary.independently_verified() && !summary.effects.may_allocate
+                            && !summary.effects.may_resize && !summary.effects.may_deallocate
+                        {
+                            signatures[id].provider_allocation=crate::ir::ProviderAllocation::VerifiedFree;
+                        }
                         signatures[id].dispatch_ready = persistent::trusted(summary)
                             && signatures[id].foreign.is_none()
                             && signatures[id].permission_frame.as_ref().is_none_or(|frame| frame.handle_borrows.is_empty())
@@ -1824,6 +1831,8 @@ fn same_call_contract(cached: &Signature, current: &Signature) -> bool {
     // A body's end offset can change independently of its call contract.
     cached.name == current.name
         && cached.generated_thread_copy == current.generated_thread_copy
+        && cached.provider_allocation == current.provider_allocation
+        && cached.body_allocation == current.body_allocation
         && cached.type_params == current.type_params
         && cached.foreign == current.foreign
         && cached.ffi == current.ffi

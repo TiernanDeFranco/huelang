@@ -277,6 +277,13 @@ pub(crate) fn lower_cached(
             );
         }
     }
+    // Typed selection identity, not the generated function name. A
+    // candidate's body effect is verified before it becomes a no-heap fact.
+    let provider_candidates: BTreeSet<usize>=project.providers.iter()
+        .flat_map(|provider|provider.implementations.iter().filter_map(|(&index,&id)|
+            (provider.declaration.methods[index].function.allocation==AllocationEffect::MayAllocate
+                && project.functions[id].function.allocation==AllocationEffect::Free).then_some(id)))
+        .collect();
     let mut foreign_symbols = BTreeMap::new();
     let mut signatures: Vec<_> = project
         .functions
@@ -345,6 +352,7 @@ pub(crate) fn lower_cached(
             }
             let mut signature = Signature {
                 generated_thread_copy: matches!(f.origin, ast::FunctionOrigin::ThreadCopyBridge(_)),
+                provider_allocation: if provider_candidates.contains(&id) {ir::ProviderAllocation::Candidate} else {ir::ProviderAllocation::None},
                 name: f.name.clone(),
                 foreign: None,
                 ffi: None,
@@ -523,6 +531,7 @@ pub(crate) fn lower_cached(
                 if params.len() != actual.params.len()
                     || params.iter().zip(&actual.params).any(|(a,b)| a != &b.ty)
                     || ret != actual.ret || f.allocation != actual.allocation
+                    || f.allocation==AllocationEffect::Free && actual.body_allocation!=AllocationEffect::Free
                 {
                     let mut diagnostic = Diagnostic::error("HUE-T017",format!("implementation of provider '{}::{}' does not match its typed signature or allocation marker",provider.declaration.name,f.name),actual.declaration);
                     diagnostic.related.push(crate::diag::Related { span: declaration.span, message: "provider signature declared here".into() });
@@ -5522,6 +5531,7 @@ impl<'a> Lower<'a> {
         let allocation = AllocationEffect::from_marker(frame.allocates);
         let contract = Signature {
             generated_thread_copy: false,
+            provider_allocation:ir::ProviderAllocation::None,
             name: "trusted C".into(),
             type_params: 0,
             foreign: None,
@@ -9841,6 +9851,7 @@ impl Lower<'_> {
             id: self.id,
             signature: Signature {
                 generated_thread_copy: false,
+                provider_allocation:ir::ProviderAllocation::None,
                 name: "<compile-time block>".into(),
                 type_params: 0,
                 foreign: None,

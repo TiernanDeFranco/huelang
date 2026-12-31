@@ -2122,6 +2122,7 @@ fn verify_project_body(
         signatures,
         verified_callees,
         declared_interfaces,
+        concrete_body:function.signature.type_params==0,
         track_statics,
         assume_allocation_success,
         heap,
@@ -2197,6 +2198,7 @@ struct Checker<'a> {
     signatures: &'a [Signature],
     verified_callees: &'a [bool],
     declared_interfaces: bool,
+    concrete_body:bool,
     track_statics: bool,
     assume_allocation_success: bool,
     heap: HeapPolicy,
@@ -5797,7 +5799,7 @@ impl Checker<'_> {
             );
             return Err(());
         }
-        self.call(state, callee, arguments, AllocationEffect::Free, &[], span)?;
+        self.call(state, callee, arguments, AllocationEffect::Free, &[], span, false)?;
         for guarantee in guarantees {
             if matches!(self.eval_proof(state, guarantee)?, Value::Bool(Some(false)))
                 || !self.assume(state, guarantee, true)
@@ -7442,13 +7444,13 @@ impl Checker<'_> {
                 let Value::Function(id) = self.eval(state, target)? else {
                     unreachable!("verified function value has a known named target");
                 };
-                self.call(state, id, args, *allocation, &[], at)
+                self.call(state, id, args, *allocation, &[], at, false)
             }
             ExprKind::Call(id, args, allocation, types) => {
                 if self.stage.is_some() {
                     self.call_staged(state, *id, args, types, at)
                 } else {
-                    self.call(state, *id, args, *allocation, types, at)
+                    self.call(state, *id, args, *allocation, types, at, true)
                 }
             }
             ExprKind::Push(array, element) => self.push(state, array, element, at),
@@ -8557,6 +8559,7 @@ impl Checker<'_> {
         allocation: AllocationEffect,
         types: &[Type],
         span: Span,
+        direct:bool,
     ) -> Checked<Value> {
         let signature = &self.signatures[id];
         if let Some(foreign) = signature.foreign {
@@ -8672,7 +8675,14 @@ impl Checker<'_> {
             self.check_record_transfer(state, &param.ty, value, arg.span)?;
         }
         if allocation == AllocationEffect::MayAllocate {
-            self.report.reached_allocating_call = true;
+            // The syntactic permission remains MayAllocate even when this
+            // particular target supplies a proved allocation-free body.
+            // Only a direct concrete call can use the completed target fact.
+            let proved_provider_free=direct && types.is_empty() && self.concrete_body
+                && !self.declared_interfaces && self.verified_callees.get(id)==Some(&true)
+                && signature.provider_allocation==crate::ir::ProviderAllocation::VerifiedFree
+                && signature.body_allocation==AllocationEffect::Free;
+            if !proved_provider_free {self.report.reached_allocating_call = true;}
             if self
                 .require_allocation_effect(
                     state,

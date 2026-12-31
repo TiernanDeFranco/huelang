@@ -1,7 +1,7 @@
 //! Target-independent provider capabilities. No nominal record, receiver,
 //! trait object or dynamic lookup survives native lowering.
 use super::{FunctionEntry, Loader, Symbol, Target};
-use crate::{diag::{Diagnostic,Related,Span}, syntax::{FunctionKind,Method,ProviderDecl,TypeKind,Visibility}};
+use crate::{diag::{Diagnostic,Related,Span}, syntax::{AllocationEffect,FunctionKind,Method,ProviderDecl,TypeKind,Visibility}};
 use std::collections::{BTreeMap,BTreeSet};
 
 #[derive(Debug)]
@@ -94,6 +94,12 @@ impl Loader<'_> {
                 let Some(index)=provider.declaration.methods.iter().position(|decl| decl.function.name==method.function.name) else {
                     self.diagnostics.push(Diagnostic::error("HUE-R017",format!("'{}' is not declared by provider '{}'",method.function.name,provider.declaration.name),method.span));valid=false;continue;
                 };
+                if provider.declaration.methods[index].function.allocation==AllocationEffect::Free
+                    && method.function.allocation==AllocationEffect::MayAllocate {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017",
+                        "provider allocation marker fn cannot be implemented by an allocation-capable @fn",method.span));
+                    valid=false;continue;
+                }
                 if let Err(error)=crate::traits::inherit_provider_contract(&provider.declaration.methods[index].function,&mut method.function,method.span) {
                     self.diagnostics.push(error);valid=false;continue;
                 }
@@ -115,7 +121,10 @@ impl Loader<'_> {
                 let function_id=self.project.functions.len();
                 let declared_ensures=provider.declaration.methods[index].function.ensures.len();
                 let visible_contract=(!function.ensures.is_empty()).then_some(declared_ensures);
-                self.project.functions.push(FunctionEntry { module,function,span:method.span,visibility:Visibility::Private,trait_contract:None,trait_allocation:None,trait_ensures:visible_contract,bound_instance:None });
+                // Like trait calls, provider calls retain the declared
+                // upper allocation marker. The body retains its own marker.
+                let interface_allocation=provider.declaration.methods[index].function.allocation;
+                self.project.functions.push(FunctionEntry { module,function,span:method.span,visibility:Visibility::Private,trait_contract:None,trait_allocation:Some(interface_allocation),trait_ensures:visible_contract,bound_instance:None });
                 provider.implementations.insert(index,function_id);
             }
         }

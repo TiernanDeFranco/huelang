@@ -1591,9 +1591,21 @@ pub struct InlineC {
     pub module: usize,
 }
 
+/// A selected provider may refine a may-allocate interface with a plain
+/// fn body. Only the current proof scheduler upgrades Candidate to
+/// VerifiedFree, after independent verification of the selected closure.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Hash)]
+pub(crate) enum ProviderAllocation {
+    #[default]
+    None,
+    Candidate,
+    VerifiedFree,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Signature {
     pub(crate) generated_thread_copy: bool,
+    pub(crate) provider_allocation: ProviderAllocation,
     pub name: String,
     pub type_params: usize,
     pub foreign: Option<crate::ffi::ForeignSignature>,
