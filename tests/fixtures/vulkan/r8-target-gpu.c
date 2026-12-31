@@ -86,7 +86,7 @@ static int check_pixels(rhi_t*r,rhi_target_t small,rhi_target_t rgba,uint32_t mo
 static int exercise(const rhi_pipeline_desc_t*writer,const rhi_pipeline_desc_t*sampler,unsigned force){
     rhi_device_desc_t desc={.backend=rhi_vulkan_backend(),.force_bindful_fallback=force,.enable_validation=1};
     rhi_t*r=NULL;CHECK(rhi_init(&desc,&r)==RHI_OK&&r);
-    rv_t*v=r->state;CHECK(v->headless&&rhi_target_capabilities(r)==RHI_TARGET_CAP_R8_COLOR_ONLY);
+    rv_t*v=r->state;CHECK(v->headless&&(rhi_target_capabilities(r)&RHI_TARGET_CAP_R8_COLOR_ONLY)!=0);
     CHECK(!force||!v->bindless);
     const rhi_target_desc_t td={5,3,1,RHI_TARGET_FORMAT_R8_UNORM};
     const rhi_target_desc_t gd={5,3,1,RHI_TARGET_FORMAT_RGBA8_SRGB};
@@ -95,7 +95,8 @@ static int exercise(const rhi_pipeline_desc_t*writer,const rhi_pipeline_desc_t*s
     rhi_pipeline_t wrong=99,write=0,sample=0,feedback=0;
     unsigned n=images,dep=depth_images;
     for(format_fault=1;format_fault<=2;++format_fault){
-        CHECK(rhi_target_capabilities(r)==0);
+        CHECK(!(rv_query_target_caps(v)&RHI_TARGET_CAP_R8_COLOR_ONLY));
+        CHECK(rhi_target_capabilities(r)&RHI_TARGET_CAP_R8_COLOR_ONLY); /* immutable actual selected snapshot */
         CHECK(rhi_create_target(r,&td,&small,&red)==RHI_ERROR_UNSUPPORTED&&!small&&!red);
         CHECK(rhi_create_target_raster_pipeline(r,writer,&rs,RHI_TARGET_FORMAT_R8_UNORM,&wrong)==RHI_ERROR_UNSUPPORTED&&!wrong);
     }
@@ -103,7 +104,7 @@ static int exercise(const rhi_pipeline_desc_t*writer,const rhi_pipeline_desc_t*s
     CHECK(rhi_create_target_with_depth(r,&td,&small,&red,&depth)==RHI_ERROR_INVALID_ARGUMENT&&!small&&!red&&!depth);
     CHECK(rhi_create_target(r,&td,&small,&red)==RHI_OK&&small&&red&&images==n+1&&depth_images==dep);
     rv_target_t*t=rv_target_find(v,small);CHECK(t&&t->color_format==VK_FORMAT_R8_UNORM&&!t->depth_image&&!t->depth_view&&!t->depth_memory&&!t->depth_texture);
-    const rv_texture_t*tex=rv_find_texture(v,red);CHECK(tex&&tex->r8_owner==t&&tex->image);
+    const rv_texture_t*tex=rv_find_texture(v,red);CHECK(tex&&tex->color_owner==t&&tex->image);
     CHECK(rhi_target_color_format(r,small)==RHI_TARGET_FORMAT_R8_UNORM);
     CHECK(rhi_create_target_with_depth(r,&gd,&rgba,&color,&depth)==RHI_OK&&color&&depth&&depth_images==dep+1);
     CHECK(rhi_target_color_format(r,rgba)==RHI_TARGET_FORMAT_RGBA8_SRGB);

@@ -1,0 +1,11 @@
+// Diagnostic half-resolution depth reader, not the Perro SSAO algorithm.
+@draw var depth_image:texture_2d<f32>;
+@vertex fn vertex(@builtin(vertex_index) index:u32)->@builtin(position) vec4f {
+    let points=array<vec2f,3>(vec2f(-1.0,-1.0),vec2f(3.0,-1.0),vec2f(-1.0,3.0));
+    return vec4f(points[index],0.0,1.0);
+}
+@fragment fn fragment(@builtin(position) pixel:vec4f)->@location(0) vec4f {
+    let x=u32(pixel.x);
+    let at=vec2i(i32(min(2u*x+x%2u,8u)),i32(min(2u*u32(pixel.y),6u)));
+    return vec4f(textureLoad(depth_image,at,0).x,0.0,0.0,1.0);
+}

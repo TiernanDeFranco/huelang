@@ -46,7 +46,7 @@ static const rv_target_t *rv_target_find_const(const rv_t *ctx, rhi_target_t han
     return rv_target_find((rv_t *)ctx, handle);
 }
 
-static void rv_target_barrier(rv_t *ctx, rv_target_t *target, VkImageLayout next)
+static void rv_target_barrier(rv_t *ctx, rv_target_t *target, VkImageLayout next, uint32_t load)
 {
     VkImageMemoryBarrier2 barrier = {0};
     VkDependencyInfo dependency = {0};
@@ -71,8 +71,10 @@ static void rv_target_barrier(rv_t *ctx, rv_target_t *target, VkImageLayout next
             : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
     if (!texture) return;
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-    barrier.srcStageMask = source_stage;
-    barrier.srcAccessMask = source_access;
+    /* LOAD must preserve the stored attachment, including its actual producer
+     * even when there was no intervening sampled read. */
+    barrier.srcStageMask = source_stage | (load ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : 0);
+    barrier.srcAccessMask = source_access | (load ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0);
     barrier.dstStageMask = target_stage;
     barrier.dstAccessMask = target_access;
     barrier.oldLayout = target->layout;
@@ -161,7 +163,7 @@ static rhi_result_t rv_target_create_image(rv_t *ctx, const rhi_target_desc_t *d
     descriptor.imageView = slot->view;
     descriptor.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     rv_write_heap(ctx, RHI_RESOURCE_TEXTURE, index, NULL, &descriptor);
-    slot->r8_owner = format == VK_FORMAT_R8_UNORM ? target : NULL;
+    slot->color_owner = target;
     *out_texture = rv_make_handle(++slot->generation, RHI_RESOURCE_TEXTURE, index);
     return RHI_OK;
 fail:
@@ -346,7 +348,7 @@ static rhi_result_t rv_target_destroy(void *state,rhi_target_t handle)
     return RHI_OK;
 }
 
-static void rv_target_depth_barrier(rv_t *ctx, rv_target_t *target, VkImageLayout next)
+static void rv_target_depth_barrier(rv_t *ctx, rv_target_t *target, VkImageLayout next, uint32_t load)
 {
     VkImageMemoryBarrier2 barrier = {0};
     VkDependencyInfo dependency = {0};
@@ -364,6 +366,7 @@ static void rv_target_depth_barrier(rv_t *ctx, rv_target_t *target, VkImageLayou
         barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
         barrier.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
     }
+    if(load){barrier.srcStageMask|=tests;barrier.srcAccessMask|=VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;}
     if (next == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
         barrier.dstStageMask = tests;
         barrier.dstAccessMask = depth_access;
@@ -384,7 +387,8 @@ static void rv_target_depth_barrier(rv_t *ctx, rv_target_t *target, VkImageLayou
     target->depth_layout = next;
 }
 
-static rhi_result_t rv_target_begin(void *state, rhi_target_t handle, const float clear_color[4])
+static rhi_result_t rv_target_begin_common(void *state, rhi_target_t handle,
+    const float clear_color[4],const rhi_target_pass_desc_t *pass)
 {
     rv_t *ctx = state;
     if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
@@ -399,32 +403,59 @@ static rhi_result_t rv_target_begin(void *state, rhi_target_t handle, const floa
     if (!clear_color) return RHI_ERROR_INVALID_ARGUMENT;
     if (ctx->target_active || !ctx->frame_recording || ctx->rendered)
         return RHI_ERROR_INVALID_STATE;
+    const uint32_t color_op=pass?pass->color_op:RHI_ATTACHMENT_CLEAR;
+    const uint32_t depth_op=pass?pass->depth_op:target->depth_image?RHI_ATTACHMENT_CLEAR:RHI_ATTACHMENT_OMIT;
+    const uint32_t use_color=color_op!=RHI_ATTACHMENT_OMIT;
+    const uint32_t use_depth=depth_op!=RHI_ATTACHMENT_OMIT;
+    if(pass){
+        if(color_op>RHI_ATTACHMENT_LOAD||depth_op>RHI_ATTACHMENT_LOAD||(!use_color&&!use_depth))
+            return RHI_ERROR_INVALID_ARGUMENT;
+        if(color_op==RHI_ATTACHMENT_CLEAR)for(unsigned i=0;i<4;++i)
+            if(!(clear_color[i]>=0.0f&&clear_color[i]<=1.0f))return RHI_ERROR_INVALID_ARGUMENT;
+        if(depth_op==RHI_ATTACHMENT_CLEAR&&!(pass->depth_clear>=0.0f&&pass->depth_clear<=1.0f))
+            return RHI_ERROR_INVALID_ARGUMENT;
+        if(target->color_format==VK_FORMAT_R8_UNORM){
+            if(use_depth||!use_color)return RHI_ERROR_INVALID_ARGUMENT;
+            const uint32_t needed=RHI_TARGET_CAP_R8_COLOR_ONLY|RHI_TARGET_CAP_LOAD_PRESERVE;
+            if((ctx->target_caps&needed)!=needed)return RHI_ERROR_UNSUPPORTED;
+        }else{
+            if(!use_depth)return RHI_ERROR_INVALID_ARGUMENT;
+            const uint32_t needed=RHI_TARGET_CAP_DEPTH_ONLY_D32|
+                (use_color||depth_op==RHI_ATTACHMENT_LOAD?RHI_TARGET_CAP_LOAD_PRESERVE:0u);
+            if((ctx->target_caps&needed)!=needed||ctx->depth_format!=VK_FORMAT_D32_SFLOAT||
+               !target->depth_texture||!target->depth_image||!target->depth_view)
+                return RHI_ERROR_UNSUPPORTED;
+        }
+        if((color_op==RHI_ATTACHMENT_LOAD&&target->layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)||
+           (depth_op==RHI_ATTACHMENT_LOAD&&target->depth_layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
+            return RHI_ERROR_INVALID_STATE;
+    }
     texture = rv_find_texture(ctx, target->texture);
     if (!texture) return RHI_ERROR_INVALID_HANDLE;
     rv_profile_pass_begin(ctx, handle);
-    rv_target_barrier(ctx, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    if (target->depth_image)
-        rv_target_depth_barrier(ctx, target, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    if(use_color)rv_target_barrier(ctx,target,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,color_op==RHI_ATTACHMENT_LOAD);
+    if(use_depth)rv_target_depth_barrier(ctx,target,VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,depth_op==RHI_ATTACHMENT_LOAD);
     color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     color.imageView = texture->view;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.loadOp = color_op==RHI_ATTACHMENT_LOAD?VK_ATTACHMENT_LOAD_OP_LOAD:VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    memcpy(color.clearValue.color.float32, clear_color, sizeof(color.clearValue.color.float32));
+    if(color_op==RHI_ATTACHMENT_CLEAR)
+        memcpy(color.clearValue.color.float32, clear_color, sizeof(color.clearValue.color.float32));
     depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     depth.imageView = target->depth_view;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.loadOp = depth_op==RHI_ATTACHMENT_LOAD?VK_ATTACHMENT_LOAD_OP_LOAD:VK_ATTACHMENT_LOAD_OP_CLEAR;
     depth.storeOp = target->depth_texture ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    depth.clearValue.depthStencil.depth = 1.0f;
+    depth.clearValue.depthStencil.depth = pass&&depth_op==RHI_ATTACHMENT_CLEAR?pass->depth_clear:1.0f;
     area.extent.width = target->width;
     area.extent.height = target->height;
     rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
     rendering.renderArea = area;
     rendering.layerCount = 1;
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachments = &color;
-    rendering.pDepthAttachment = target->depth_view ? &depth : NULL;
+    rendering.colorAttachmentCount = use_color?1u:0u;
+    rendering.pColorAttachments = use_color?&color:NULL;
+    rendering.pDepthAttachment = use_depth?&depth:NULL;
     vkCmdBeginRendering(ctx->frames[ctx->frame_index].cmd, &rendering);
     viewport.width = (float)target->width;
     viewport.height = (float)target->height;
@@ -433,10 +464,16 @@ static rhi_result_t rv_target_begin(void *state, rhi_target_t handle, const floa
     vkCmdSetScissor(ctx->frames[ctx->frame_index].cmd, 0, 1, &area);
     ctx->target_active = target;
     ctx->target_active_handle = handle;
+    ctx->target_active_color=use_color;ctx->target_active_depth=use_depth;
     ctx->active_pipeline = NULL;
     ctx->push_size = 0;
     return RHI_OK;
 }
+
+static rhi_result_t rv_target_begin(void *state,rhi_target_t handle,const float clear_color[4])
+{return rv_target_begin_common(state,handle,clear_color,NULL);}
+static rhi_result_t rv_target_begin_pass(void *state,rhi_target_t handle,const rhi_target_pass_desc_t *pass)
+{return pass?rv_target_begin_common(state,handle,pass->color_clear,pass):RHI_ERROR_INVALID_ARGUMENT;}
 
 static rhi_result_t rv_target_end(void *state)
 {
@@ -444,12 +481,13 @@ static rhi_result_t rv_target_end(void *state)
     if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     if (!ctx->target_active) return RHI_ERROR_INVALID_STATE;
     vkCmdEndRendering(ctx->frames[ctx->frame_index].cmd);
-    rv_target_barrier(ctx, ctx->target_active, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    if (ctx->target_active->depth_texture)
-        rv_target_depth_barrier(ctx, ctx->target_active, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if(ctx->target_active_color)rv_target_barrier(ctx,ctx->target_active,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,0);
+    if(ctx->target_active_depth&&ctx->target_active->depth_texture)
+        rv_target_depth_barrier(ctx,ctx->target_active,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,0);
     rv_profile_pass_end(ctx);
     ctx->target_active = NULL;
     ctx->target_active_handle = 0;
+    ctx->target_active_color=ctx->target_active_depth=0;
     ctx->active_pipeline = NULL;
     ctx->push_size = 0;
     return RHI_OK;
@@ -631,7 +669,7 @@ static rhi_texture_t rv_target_texture(const void *state, rhi_target_t handle)
 static uint32_t rv_target_capabilities(const void *state)
 {
     const rv_t *ctx = state;
-    return ctx && rv_supports_r8_target(ctx) ? RHI_TARGET_CAP_R8_COLOR_ONLY : 0u;
+    return ctx?ctx->target_caps:0u;
 }
 
 static uint32_t rv_target_format_query(const void *state, rhi_target_t handle)
@@ -648,7 +686,7 @@ static uint32_t rv_target_format_query(const void *state, rhi_target_t handle)
 }
 
 static const rhi_target_backend_t rv_targets = {
-    RHI_TARGET_BACKEND_COLOR_ONLY_ABI_VERSION,
+    RHI_TARGET_BACKEND_ATTACHMENT_PASS_ABI_VERSION,
     rv_target_create,
     rv_target_destroy,
     rv_target_begin,
@@ -656,7 +694,7 @@ static const rhi_target_backend_t rv_targets = {
     rv_target_readback,
     rv_target_texture,
     rv_target_create_with_depth,
-    rv_target_capabilities, rv_target_format_query, NULL
+    rv_target_capabilities, rv_target_format_query, rv_target_begin_pass
 };
 
 #endif

@@ -126,7 +126,24 @@ sentinel, not an allocatable color format. A real vertex and fragment stage,
 depth comparison enabled and opaque blend are required. Shader compilation
 and native depth-only implementation are separate milestones: this ABI
 definition alone does **not** advertise support for either advanced capability
-on stock providers. Nested ABI 1–3 tables and old target calls remain valid.
+on stock providers unless the selected native backend implements them. Nested
+ABI 1–3 tables and old target calls remain valid.
+
+Vulkan's optional ABI 4 supports real depth-only rendering with no color
+attachment and a sampled D32 target on a selected physical device supporting
+single-sample optimal D32 depth attachment and sampled image in combination.
+R8 load-preserve also uses the selected format capability. The immutable
+capability snapshot avoids querying the physical device between passes. Actual
+attachment layout is tracked separately: omitted color remains undefined until
+stored, and LOAD is rejected until that same attachment has been stored. The
+ordinary target color and sampled depth handles identify the original images;
+no temporary depth is allocated. The same-target feedback guard and the color/
+depth owner layout checks reject sampling active or undefined attachments. A
+real void fragment stage (including discard) executes in the depth-only
+pipeline; no color attachment or blend target is declared. A later RGBA pass
+can load the same D32, and a separate half-resolution R8 pass can read the
+stored depth in between, all in one command stream. Metal and D3D12 advanced
+attachment operations remain unsupported pending their native implementation.
 
 ## Vulkan backend hook
 
