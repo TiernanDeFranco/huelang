@@ -195,3 +195,38 @@ fn native_console_encoding_and_partial_progress_use_complete_scalars(){
  assert!(b.status.success(),"{} {}",String::from_utf8_lossy(&b.stdout),String::from_utf8_lossy(&b.stderr));
  assert_eq!(Command::new(exe).status().unwrap().code(),Some(0));
 }
+
+#[cfg(all(target_os="macos",target_arch="aarch64"))]
+#[test]
+#[ignore="requires Apple Clang"]
+fn macos_console_source_free_native_c(){
+    let mut stdout=vec![0,255,10];stdout.extend("hello ☃".as_bytes());stdout.extend([0,255,10]);stdout.extend("🙂42 ok\n".as_bytes());
+    let mut stderr=vec![0,255,10];stderr.extend("é🙂".as_bytes());stderr.extend([0,255,10]);
+    let payload=[65,0,10,13,255,128,1,2,0,9,14,23,4,3,32,76,77,78,79,80,81,82,83,84,85,86,87];
+    let formatted="Game: Hue; score=690; enabled=true\n{escaped}: 99 -42 99\n\n2/1/2\nlabel\n-9223372036854775808 18446744073709551615\ncafé\nHue: ☃ 1.25 0.5, repeat 1.25\n".as_bytes();
+    for (name,source) in [("host",HOST),("buffered",include_str!("../examples/buffered_stdio/main.hue")),("printing",include_str!("../examples/printing/main.hue"))]{
+        let f=Fixture::new(source);let runtime=f.0.join("runtime");fs::create_dir(&runtime).unwrap();
+        for release in [false,true]{
+            let out=runtime.join(format!("native-{release}"));
+            let mut cmd=Command::new(env!("CARGO_BIN_EXE_hue"));cmd.current_dir(&f.0).args(["build","main.hue","--backend","c","--out"]).arg(&out);
+            if release{cmd.arg("--release");}
+            let b=cmd.output().unwrap();assert!(b.status.success(),"{}",String::from_utf8_lossy(&b.stderr));
+        }
+        fs::remove_file(f.0.join("main.hue")).unwrap();
+        for release in [false,true]{
+            let out=runtime.join(format!("native-{release}"));
+            let cases:Vec<(&[u8],&[u8],&[u8])>=match name {
+                "host"=>vec![(&[255],&stdout,&stderr)],
+                "buffered"=>[&payload[..],&payload[..1],&payload[..0]].into_iter().map(|p|(p,p,&[69,0,10,255][..])).collect(),
+                _=>vec![(&[],formatted,&[])],
+            };
+            for (input,expected_stdout,expected_stderr) in cases {
+                let mut p=Command::new(&out).current_dir(&runtime).env_remove("HUE_STD_PATH").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+                p.stdin.take().unwrap().write_all(input).unwrap();
+                let r=p.wait_with_output().unwrap();
+                assert_eq!(r.status.code(),Some(0),"{name}/{release}: {r:?}");
+                assert_eq!(r.stdout,expected_stdout);assert_eq!(r.stderr,expected_stderr);
+            }
+        }
+    }
+}

@@ -115,3 +115,40 @@ fn real_filesystem_provider_native_backends_match_legacy_caller_buffer_semantics
         }
     }
 }
+
+#[cfg(all(target_os="macos",target_arch="aarch64"))]
+#[test]
+#[ignore="requires Apple Clang"]
+fn macos_filesystem_provider_source_free_native_c(){
+    let source=FILE_SOURCE.replace("    0\n}",r#"    let large=FileSystem::read_all@(CStr::literal("largé.bin"),&mut bytes);
+    if large.status!=capacity_exceeded()||large.bytes!=4||bytes[0]!=0||bytes[3]!=3{return 6;}
+    0
+}"#);
+    let f=Fixture::new(&source);
+    let runtime=f.0.join("runtime");fs::create_dir(&runtime).unwrap();
+    fs::write(runtime.join("test.bin"),[1,2,3,4]).unwrap();
+    fs::write(runtime.join("empty.bin"),[]).unwrap();
+    let large:Vec<u8>=(0..1048576).map(|i|i as u8).chain([123]).collect();
+    fs::write(runtime.join("largé.bin"),large).unwrap();
+    let cli=PathBuf::from(env!("CARGO_BIN_EXE_hue"));
+    for release in [false,true]{
+        let out=runtime.join(format!("native-{release}"));
+        let mut cmd=std::process::Command::new(&cli);cmd.current_dir(&f.0)
+            .args(["build","main.hue","--backend","c","--out"]).arg(&out);
+        if release{cmd.arg("--release");}
+        let build=cmd.output().unwrap();assert!(build.status.success(),"{}",String::from_utf8_lossy(&build.stderr));
+    }
+    fs::remove_file(f.0.join("main.hue")).unwrap();
+    for release in [false,true]{
+        let out=runtime.join(format!("native-{release}"));
+        let run=std::process::Command::new(out).current_dir(&runtime).env_remove("HUE_STD_PATH").status().unwrap();
+        assert_eq!(run.code(),Some(0),"release={release}");
+    }
+    let root=PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let out=runtime.join("native-boundary");
+    let build=std::process::Command::new("xcrun").args(["clang","-std=c11","-O2","-Wall","-Wextra","-Werror"])
+        .arg(root.join("std/src/fs/native.c")).arg(root.join("tests/fixtures/fs/macos_read_all.c"))
+        .arg("-o").arg(&out).output().unwrap();
+    assert!(build.status.success(),"{}",String::from_utf8_lossy(&build.stderr));
+    assert_eq!(std::process::Command::new(out).current_dir(&runtime).status().unwrap().code(),Some(0));
+}
