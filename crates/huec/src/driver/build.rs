@@ -31,6 +31,9 @@ mod default_backend;
 
 #[path = "c_cache.rs"]
 mod c_cache;
+#[cfg(all(target_os="macos",target_arch="aarch64"))]
+#[path = "apple_c_cache.rs"]
+mod apple_c_cache;
 
 #[path = "firmware.rs"]
 mod firmware;
@@ -716,6 +719,8 @@ const INCLUDE: &[u8] = b"#include \"program.h\"\n";
 struct Toolchain {
     driver: OsString,
     linker: Option<Linker>,
+    #[cfg(all(target_os="macos",target_arch="aarch64"))]
+    apple_cache: Option<apple_c_cache::Identity>,
 }
 
 enum Linker {
@@ -800,7 +805,7 @@ impl Toolchain {
             Some(name) => Some(Linker::DriverName(name.to_owned())),
             None => None,
         };
-        Ok(Self { driver, linker })
+        Ok(Self { driver, linker, #[cfg(all(target_os="macos",target_arch="aarch64"))] apple_cache:None })
     }
 
     fn name(&self) -> &'static str {
@@ -810,6 +815,8 @@ impl Toolchain {
     fn command(&self, dir: &Path) -> Command {
         let mut command = Command::new(&self.driver);
         command.current_dir(dir);
+        #[cfg(all(target_os="macos",target_arch="aarch64"))]
+        if let Some(identity)=&self.apple_cache {identity.configure(&mut command);}
         #[cfg(windows)]
         {
             let bin = Path::new(&self.driver).parent().expect("bundled bin path");
@@ -822,6 +829,14 @@ impl Toolchain {
                 .arg(option_argument("--config-system-dir=", bin));
         }
         command
+    }
+
+    fn check_apple_cache_identity(&self)->Result<(),String> {
+        #[cfg(all(target_os="macos",target_arch="aarch64"))]
+        if self.apple_cache.as_ref().is_some_and(|identity|!identity.unchanged()) {
+            return Err("selected Apple toolchain changed during C object caching; retry the build".into());
+        }
+        Ok(())
     }
 
     fn linker_name(&self) -> &OsStr {
@@ -1167,6 +1182,8 @@ struct Unit {
     foreign: Option<Span>,
 }
 
+fn apple_cache_unit(unit:&Unit)->bool{unit.path.extension().is_some_and(|ext|ext=="c")}
+
 struct ForeignFlags {
     binaries: huelib_consumer::LinkInputs,
     include_dirs: Vec<PathBuf>,
@@ -1287,7 +1304,8 @@ fn compile(
     let c_count = source.units.len() + source.foreign_units.len() + source.c_sources.len();
     let object = object.filter(|_| !options.library || source.functions != 0);
     let empty_archive = options.library && c_count == 0 && object.is_none();
-    let toolchain = (!empty_archive && options.external.is_none())
+    #[allow(unused_mut)]
+    let mut toolchain = (!empty_archive && options.external.is_none())
         .then(|| Toolchain::select(options, c_count != 0 || object.is_none()))
         .transpose()?;
     if let Some(Linker::Override(path)) = toolchain.as_ref().and_then(|tools| tools.linker.as_ref())
@@ -1389,13 +1407,36 @@ fn compile(
             &outputs,
         )?;
     }
-    // Central native caching is supported for the bundled Windows compiler.
-    // Other targets still share eligible verification results, but compile fresh.
+    // Central native object caching requires an identified toolchain.
     let jobs = options
         .jobs
         .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
-    let shared_objects = cfg!(windows) && options.shared_cache.is_some() && !units.is_empty();
-    let object_cache = if shared_objects {
+    // An Apple tool identity hashes the complete Xcode Clang executable.
+    // Avoid this cost on small builds and count only eligible C sources;
+    // Objective-C still uses its ordinary direct compilation path.
+    #[cfg(all(target_os="macos",target_arch="aarch64"))]
+    let apple_workload = source.header.len() as u64 + units.iter().filter(|unit|apple_cache_unit(unit))
+        .filter_map(|unit|fs::metadata(workspace.dir.join(&unit.path)).ok())
+        .map(|metadata|metadata.len()).sum::<u64>();
+    #[cfg(all(target_os="macos",target_arch="aarch64"))]
+    let apple_objects = if options.shared_cache.is_some() && apple_workload>=256*1024 && units.iter().any(apple_cache_unit) {
+        toolchain.as_mut().and_then(|tools| {
+            let identity=apple_c_cache::Identity::discover(options,&tools.driver)?;
+            let root=options.shared_cache.as_deref()?;
+            fs::create_dir_all(root).ok()?;
+            let cache=c_cache::ObjectCache::open_apple_shared(root,identity.compiler).ok()?;
+            tools.driver=OsString::from("/usr/bin/cc");
+            tools.apple_cache=Some(identity);
+            Some(cache)
+        })
+    } else {None};
+    #[cfg(not(all(target_os="macos",target_arch="aarch64")))]
+    let apple_objects:Option<c_cache::ObjectCache>=None;
+    let shared_windows = cfg!(windows) && options.shared_cache.is_some() && !units.is_empty();
+    let shared_apple=apple_objects.is_some();
+    let object_cache = if apple_objects.is_some() {
+        apple_objects
+    } else if shared_windows {
         let root = options.shared_cache.as_deref().unwrap();
         fs::create_dir_all(root)
             .and_then(|()| {
@@ -1406,7 +1447,7 @@ fn compile(
                 )
             })
             .ok()
-    } else if options.c_cache && units.iter().any(|unit| unit.foreign.is_some()) {
+    } else if !cfg!(target_os="macos") && options.c_cache && units.iter().any(|unit| unit.foreign.is_some()) {
         Some(
             c_cache::ObjectCache::open(
                 &workspace.root,
@@ -1418,6 +1459,7 @@ fn compile(
     } else {
         None
     };
+    let cache_applies=|unit:&Unit| shared_windows || (shared_apple && apple_cache_unit(unit)) || (!shared_apple && unit.foreign.is_some());
     let compile_unit = |(index, unit): (usize, &Unit)| {
         codegen(
             toolchain.as_ref().expect("tools for C units"),
@@ -1429,7 +1471,7 @@ fn compile(
             &flags,
             object_cache
                 .as_ref()
-                .filter(|_| shared_objects || unit.foreign.is_some()),
+                .filter(|_| cache_applies(unit)),
         )
         .map_err(|message| BuildFailure {
             message,
@@ -1456,6 +1498,7 @@ fn compile(
             Ok::<_, BuildFailure>(())
         })?;
     }
+    if let Some(tools)=&toolchain {tools.check_apple_cache_identity()?;}
     let c_compile_ms = if units.is_empty() {
         0.0
     } else {
@@ -1465,7 +1508,7 @@ fn compile(
         + if object_cache.is_some() {
             units
                 .iter()
-                .filter(|unit| shared_objects || unit.foreign.is_some())
+                .filter(|unit| cache_applies(unit))
                 .count()
         } else {
             0
@@ -1788,6 +1831,7 @@ fn codegen(
     cache: Option<&c_cache::ObjectCache>,
 ) -> Result<bool, String> {
     let input = if let Some(cache) = cache {
+        toolchain.check_apple_cache_identity()?;
         let path = PathBuf::from(format!("unit{index}.i"));
         let absolute = dir.join(&path);
         let mut preprocess = toolchain.command(dir);
@@ -1802,6 +1846,7 @@ fn codegen(
             configure_c_flags(&mut preprocess, dir, sources, origin, options, flags);
         }
         invoke(preprocess, toolchain.name(), "C preprocessing")?;
+        toolchain.check_apple_cache_identity()?;
         match cache.key(&absolute, options.release, unit.foreign.is_some(),options.optimizations.target_cpu) {
             Ok(key) => {
                 let output = dir.join(object_name(index));
@@ -1838,6 +1883,7 @@ fn codegen(
     }
     invoke(codegen, toolchain.name(), "code generation")?;
     if let (Some(cache), Some((key, preprocessed))) = (cache, input) {
+        toolchain.check_apple_cache_identity()?;
         if let Err(error) =
             cache.store(&key, &dir.join(object_name(index)), &dir.join(preprocessed))
             && options.shared_cache.is_none()

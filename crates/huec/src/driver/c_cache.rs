@@ -22,6 +22,7 @@ struct Entry {
 pub(super) struct ObjectCache {
     root: PathBuf,
     compiler: [u8; 32],
+    target: &'static [u8],
     limit:u64,
 }
 
@@ -29,6 +30,15 @@ impl ObjectCache {
     pub(super) fn open(workspace: &Path, driver: &Path, jobs: usize) -> io::Result<Self> {Self::open_with_limit(workspace,driver,jobs,BYTE_BUDGET)}
     pub(super) fn open_shared(workspace:&Path,driver:&Path,jobs:usize)->io::Result<Self>{Self::open_with_limit(workspace,driver,jobs,hue::cache_limits::limit(BYTE_BUDGET))}
     fn open_with_limit(workspace:&Path,driver:&Path,jobs:usize,limit:u64)->io::Result<Self>{
+        Self::open_fingerprinted(workspace, compiler_fingerprint(driver,jobs)?, b"x86_64-w64-windows-gnu\0",limit)
+    }
+
+    #[cfg(all(target_os="macos",target_arch="aarch64"))]
+    pub(super) fn open_apple_shared(workspace:&Path,compiler:[u8;32])->io::Result<Self>{
+        Self::open_fingerprinted(workspace,compiler,b"arm64-apple-macos-stock-v1\0",hue::cache_limits::limit(BYTE_BUDGET))
+    }
+
+    fn open_fingerprinted(workspace:&Path,compiler:[u8;32],target:&'static [u8],limit:u64)->io::Result<Self>{
         let root = workspace.join("c-objects");
         match fs::create_dir(&root) {
             Ok(()) => {}
@@ -42,7 +52,8 @@ impl ObjectCache {
         }
         let cache = Self {
             root,
-            compiler: compiler_fingerprint(driver, jobs)?,
+            compiler,
+            target,
             limit,
         };
         let _lock = cache.lock(false)?;
@@ -119,7 +130,8 @@ impl ObjectCache {
     ) -> io::Result<String> {
         let mut hash = blake3::Hasher::new();
         // v6: independent file digests, deterministically combined.
-        hash.update(b"Hue C11 object v8\0x86_64-w64-windows-gnu\0");
+        hash.update(b"Hue C11 object v8\0");
+        hash.update(self.target);
         hash.update(&[u8::from(release), u8::from(foreign)]);
         hash.update(&self.compiler);
         for (_, flag) in cpu.features() {
@@ -336,7 +348,7 @@ fn compiler_fingerprint(driver: &Path, jobs: usize) -> io::Result<[u8; 32]> {
     Ok(*hash.finalize().as_bytes())
 }
 
-fn digest_tool(path: &Path, size: u64) -> io::Result<[u8; 32]> {
+pub(super) fn digest_tool(path: &Path, size: u64) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let before = file.metadata()?;
     if before.len() != size {
@@ -381,6 +393,26 @@ fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_c_object_target_and_full_compiler_identity_are_distinct() {
+        let nonce=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("hue-c-object-target-{}-{nonce}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let input=root.join("unit.i");fs::write(&input,b"int main(void){return 0;}").unwrap();
+        let windows=ObjectCache::open_fingerprinted(&root,[1;32],b"x86_64-w64-windows-gnu\0",BYTE_BUDGET).unwrap();
+        let apple=ObjectCache::open_fingerprinted(&root,[1;32],b"arm64-apple-macos-stock-v1\0",BYTE_BUDGET).unwrap();
+        let changed=ObjectCache::open_fingerprinted(&root,[2;32],b"arm64-apple-macos-stock-v1\0",BYTE_BUDGET).unwrap();
+        let key=|cache:&ObjectCache|cache.key(&input,true,false,hue::native::TargetCpu::Baseline).unwrap();
+        assert_ne!(key(&windows),key(&apple));assert_ne!(key(&apple),key(&changed));
+        let mut previous=blake3::Hasher::new();
+        previous.update(b"Hue C11 object v8\0x86_64-w64-windows-gnu\0");
+        previous.update(&[1,0]);previous.update(&[1;32]);previous.update(&[0]);
+        hash_file(&input,&mut previous).unwrap();
+        assert_eq!(key(&windows),previous.finalize().to_hex().to_string());
+        assert_eq!(key(&apple),key(&apple));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn compiler_fingerprint_is_independent_of_job_count_and_tracks_all_bytes() {

@@ -1,0 +1,449 @@
+//! Native Apple C object cache: actual executable behavior and conservative misses.
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use serde_json::Value;
+use std::{
+    env, fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus},
+    time::{Instant, SystemTime},
+};
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        let stamp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let p = env::temp_dir().join(format!("hue-mac-c-cache-{}-{stamp}", std::process::id()));
+        fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn cli() -> PathBuf {
+    env::var_os("HUE_TEST_PORTABLE_CLI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hue")))
+}
+fn build(
+    cli: &Path,
+    root: &Path,
+    project: &Path,
+    cache: &Path,
+    label: &str,
+    args: &[&str],
+    variables: &[(&str, &Path)],
+) -> Value {
+    let mut cmd = Command::new(cli);
+    // Cargo injects dynamic-library lookup directories into test subprocesses.
+    // Our fixture CLI is statically linked to its Rust dependencies and must
+    // emulate an ordinary stock shell; production always fails closed on
+    // these overrides. Explicit test overrides are applied after this.
+    cmd.current_dir(project)
+        .env_remove("DYLD_LIBRARY_PATH")
+        .env_remove("DYLD_FALLBACK_LIBRARY_PATH")
+        .env("HUE_STD_PATH", root.join("std"))
+        .arg("build")
+        .arg("main.hue")
+        .args([
+            "--backend",
+            "c",
+            "--jobs",
+            "2",
+            "--json",
+            "--timings",
+            "--shared-cache",
+        ])
+        .arg(cache)
+        .args(["--out", "app"])
+        .args(args);
+    for (k, v) in variables {
+        cmd.env(k, v);
+    }
+    let t = Instant::now();
+    let out = cmd.output().unwrap();
+    let elapsed = t.elapsed().as_secs_f64() * 1000.0;
+    let json: Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{label}: {out:?}"));
+    assert!(
+        out.status.success(),
+        "{label}: {json:#}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    println!(
+        "{label}: wall {elapsed:.2} ms c_compile {} ms hits {} c_units {} generated {} source_bytes {}",
+        json["native"]["c_compile_ms"],
+        json["native"]["c_cache_hits"],
+        json["native"]["c_units"],
+        json["native"]["units"],
+        json["native"]["source_bytes"]
+    );
+    json
+}
+fn hits(json: &Value) -> u64 {
+    json["native"]["c_cache_hits"].as_u64().unwrap()
+}
+fn run(project: &Path, exit: i32) -> ExitStatus {
+    let status = Command::new(project.join("app"))
+        .current_dir(project)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(exit));
+    status
+}
+fn text_bytes(project: &Path) -> Vec<u8> {
+    let out = Command::new("/usr/bin/otool")
+        .args(["-s", "__TEXT", "__text"])
+        .arg(project.join("app"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // Ignore file name and virtual addresses, retain all instruction bytes.
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .skip(2)
+        .flat_map(|line| line.split_whitespace().skip(1))
+        .flat_map(|word| word.as_bytes().iter().copied())
+        .collect()
+}
+fn entries(cache: &Path) -> Vec<PathBuf> {
+    fs::read_dir(cache.join("c-objects"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "cobj"))
+        .collect()
+}
+
+#[test]
+#[ignore = "requires the stock Apple Silicon C SDK; no compiler/SDK env overrides"]
+fn apple_c_object_cache_hits_and_invalidates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = Scratch::new();
+    let cache = scratch.0.join("cache");
+    let cli = cli();
+    let source = include_str!("../examples/compression/main.hue")
+        .replace("@fn main() -> i32 {", "@fn codec_main() -> i32 {");
+    let source = format!(
+        "use C \"probe.c\";\nuse C \"probe.m\";\ntrusted ffi fn cache_probe()->i32 effects: [];\ntrusted ffi fn cache_objc_probe()->i32 effects: [];\n{source}\n@fn main()->i32{{let s=codec_main@();if s!=0{{return 100+s;}}if cache_objc_probe()!=0{{return 200;}}cache_probe()}}\n"
+    );
+    let a = scratch.0.join("a");
+    let b = scratch.0.join("b");
+    for p in [&a, &b] {
+        fs::create_dir(p).unwrap();
+        fs::write(p.join("main.hue"), &source).unwrap();
+        fs::write(p.join("probe.c"),"#include \"probe.h\"\n#ifndef HUE_MAC_CACHE_TEST_BIAS_89\n#define HUE_MAC_CACHE_TEST_BIAS_89 2\n#endif\nint cache_probe(void){return BASE+HUE_MAC_CACHE_TEST_BIAS_89;}\n").unwrap();
+        fs::write(p.join("probe.h"), "#define BASE 7\n").unwrap();
+        fs::write(
+            p.join("probe.m"),
+            "int cache_objc_probe(void){return @encode(int)[0]=='i'?0:1;}\n",
+        )
+        .unwrap();
+    }
+    let cold = build(&cli, root, &a, &cache, "cold release", &["--release"], &[]);
+    assert_eq!(hits(&cold), 0);
+    run(&a, 9);
+    let all =
+        cold["native"]["units"].as_u64().unwrap() + cold["native"]["c_units"].as_u64().unwrap() - 1;
+    assert!(all >= 5); // one Objective-C unit always compiles fresh
+    let original = fs::read(a.join("app")).unwrap();
+    let original_text = text_bytes(&a);
+    assert!(!original_text.is_empty());
+    let warm = build(
+        &cli,
+        root,
+        &a,
+        &cache,
+        "same path warm release",
+        &["--release"],
+        &[],
+    );
+    assert_eq!(hits(&warm), all);
+    run(&a, 9);
+    println!(
+        "same-source Mach-O byte-identical: {}",
+        fs::read(a.join("app")).unwrap() == original
+    );
+    assert_eq!(
+        text_bytes(&a),
+        original_text,
+        "same-source cached instruction bytes differ"
+    );
+    let cross = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "cross-project warm release",
+        &["--release"],
+        &[],
+    );
+    assert!(hits(&cross) >= 3);
+    run(&b, 9);
+    let warm = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "cross-project repeated release",
+        &["--release"],
+        &[],
+    );
+    assert_eq!(hits(&warm), all);
+    let cached_text = text_bytes(&b);
+    let clean = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "stock uncached release",
+        &["--release", "--clean"],
+        &[],
+    );
+    assert_eq!(hits(&clean), 0);
+    run(&b, 9);
+    assert_eq!(
+        text_bytes(&b),
+        cached_text,
+        "uncached versus cached executable instruction mismatch"
+    );
+    fs::write(b.join("probe.h"), "#define BASE 9\n").unwrap();
+    let changed = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "changed same-size header",
+        &["--release"],
+        &[],
+    );
+    assert!(hits(&changed) < all);
+    run(&b, 11);
+    let changed = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "changed macro",
+        &["--release", "--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[],
+    );
+    assert!(hits(&changed) < all);
+    run(&b, 14);
+    let dev = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "changed profile",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[],
+    );
+    assert_eq!(hits(&dev), 0);
+    run(&b, 14);
+    let dev_warm = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "warm dev",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[],
+    );
+    assert_eq!(hits(&dev_warm), all);
+    run(&b, 14);
+    let objects = entries(&cache);
+    assert!(objects.len() >= all as usize);
+    for p in &objects {
+        let mut bytes = fs::read(p).unwrap();
+        bytes[0] ^= 1;
+        fs::write(p, bytes).unwrap();
+    }
+    let repaired = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "corrupt checksum miss and regenerate",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[],
+    );
+    assert_eq!(hits(&repaired), 0);
+    run(&b, 14);
+    let repaired = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "repaired warm",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[],
+    );
+    assert_eq!(hits(&repaired), all);
+    run(&b, 14);
+    let stock = Path::new("/usr/bin/cc");
+    let explicit = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "explicit compiler bypass",
+        &[
+            "--cc",
+            "/usr/bin/cc",
+            "--c-define",
+            "HUE_MAC_CACHE_TEST_BIAS_89=5",
+        ],
+        &[],
+    );
+    assert_eq!(hits(&explicit), 0);
+    run(&b, 14);
+    let custom = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "HUE_CC bypass",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[("HUE_CC", stock)],
+    );
+    assert_eq!(hits(&custom), 0);
+    run(&b, 14);
+    let sdk = Command::new("/usr/bin/xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .unwrap();
+    assert!(sdk.status.success());
+    let sdk = PathBuf::from(String::from_utf8(sdk.stdout).unwrap().trim());
+    let override_sdk = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "SDK override bypass",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[("SDKROOT", &sdk)],
+    );
+    assert_eq!(hits(&override_sdk), 0);
+    run(&b, 14);
+    let loader_override = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "explicit loader environment bypass",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[("DYLD_LIBRARY_PATH", &scratch.0)],
+    );
+    assert_eq!(hits(&loader_override), 0);
+    run(&b, 14);
+    let wrapper = scratch.0.join("wrapper");
+    fs::create_dir(&wrapper).unwrap();
+    let cc = wrapper.join("cc");
+    fs::write(&cc, "#!/bin/sh\nexec /usr/bin/cc \"$@\"\n").unwrap();
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut path = vec![wrapper];
+    path.extend(env::split_paths(&env::var_os("PATH").unwrap()));
+    let path = PathBuf::from(env::join_paths(path).unwrap());
+    let path_override = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "PATH wrapper bypass",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[("PATH", &path)],
+    );
+    assert_eq!(hits(&path_override), 0);
+    run(&b, 14);
+    // Modify generated Hue code, not a vendor/helper translation unit.
+    let changed_source = source.replace("cache_probe()}\n", "if cache_probe()==14{15}else{99}}\n");
+    assert_ne!(changed_source, source);
+    fs::write(b.join("main.hue"), changed_source).unwrap();
+    let body = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "changed Hue caller",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[],
+    );
+    assert!(hits(&body) < all && hits(&body) >= 3);
+    run(&b, 15);
+    let tiny = scratch.0.join("tiny");
+    fs::create_dir(&tiny).unwrap();
+    fs::write(tiny.join("main.hue"), "fn main()->i32{0}").unwrap();
+    for label in ["tiny cold bypass", "tiny warm bypass"] {
+        let t = build(&cli, root, &tiny, &cache, label, &["--release"], &[]);
+        assert_eq!(hits(&t), 0);
+        run(&tiny, 0);
+    }
+}
+
+#[test]
+#[ignore = "requires the stock Apple Silicon C SDK; measures matched builds, not a performance gate"]
+fn apple_c_object_cache_matched_build_timings() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = Scratch::new();
+    let cache = scratch.0.join("cache");
+    let cli = cli();
+    let a = scratch.0.join("a");
+    let b = scratch.0.join("b");
+    for p in [&a, &b] {
+        fs::create_dir(p).unwrap();
+        fs::copy(
+            root.join("examples/compression/main.hue"),
+            p.join("main.hue"),
+        )
+        .unwrap();
+    }
+    let first = build(&cli, root, &a, &cache, "seed A", &["--release"], &[]);
+    assert_eq!(hits(&first), 0);
+    run(&a, 0);
+    let all =
+        first["native"]["units"].as_u64().unwrap() + first["native"]["c_units"].as_u64().unwrap();
+    let cross = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "first B cross-project",
+        &["--release"],
+        &[],
+    );
+    assert!(hits(&cross) >= 3);
+    run(&b, 0);
+    let mut uncached = Vec::new();
+    let mut warm = Vec::new();
+    for _ in 0..3 {
+        let t = Instant::now();
+        let report = build(
+            &cli,
+            root,
+            &b,
+            &cache,
+            "matched uncached",
+            &["--release", "--clean"],
+            &[],
+        );
+        uncached.push(t.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(hits(&report), 0);
+        run(&b, 0);
+        let expected = text_bytes(&b);
+        let t = Instant::now();
+        let report = build(&cli, root, &b, &cache, "matched warm", &["--release"], &[]);
+        warm.push(t.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(hits(&report), all);
+        run(&b, 0);
+        assert_eq!(text_bytes(&b), expected);
+    }
+    uncached.sort_by(f64::total_cmp);
+    warm.sort_by(f64::total_cmp);
+    println!(
+        "Matched stock Apple C release build wall ms, clean {uncached:?}, warm {warm:?}, medians {:.2}/{:.2}",
+        uncached[1], warm[1]
+    );
+}

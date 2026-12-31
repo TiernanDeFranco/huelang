@@ -44,7 +44,7 @@ Set `HUE_SHARED_CACHE_BUDGET_BYTES` to a nonnegative decimal byte count to propo
 | Cranelift | Complete native object for the checked, specialized runtime closure, keyed by compiler build, host target, source projection, lowering and optimization settings | 128 objects / 64 MiB |
 | Shader modules | Validated generated Hue from the exact composed shader graph, compiler, GPU backend and SDK identity | 128 artifacts / 16 MiB |
 | Cranelift function stencils | Independently compiled machine-code stencil on a whole-object miss, keyed by Cranelift's version, exact CLIF stencil and target ISA/flags; current symbol and source parameters reapplied | 32 MiB payload, 32,768 entries, up to 2 MiB per stencil (plus bounded index/header) |
-| C (bundled Windows compiler) | Foreign or generated C translation unit, keyed by complete preprocessed input, compiler contents, target and profile | 64 objects / 32 MiB |
+| C (bundled Windows; stock Apple Silicon hosted Clang for larger C workloads) | Eligible foreign or generated C translation unit, keyed by complete preprocessed input, compiler contents, target and profile | 64 objects / 32 MiB |
 
 The proof snapshot retains different fingerprints, so switching between two
 edits does not replace one with the other. An unchanged independent function
@@ -98,6 +98,46 @@ requested build job budget permits, one worker hashes the largest file while
 the caller hashes the remaining files. `--jobs 1` and tiny toolsets are
 serial. Both modes produce the same key; no timestamp-only reuse is allowed.
 The v6 C-object cache key cannot reuse older fingerprints.
+
+On Apple Silicon, hosted C builds use the shared object cache only when
+eligible C source files and the generated header total at least 256 KiB.
+This conservative workload gate avoids hashing the large Clang executable
+for tiny builds; source size is a heuristic, not a guaranteed speedup.
+Objective-C and other non-C translation units compile directly. External
+targets and firmware keep their existing separate paths.
+
+Only the stock `/usr/bin/cc` route is eligible. Hue checks the actual PATH
+selection, selected Xcode, complete resolved Clang executable contents,
+canonical SDK and SDK metadata, resource directory, OS build and exact
+effective preprocessing/codegen profile flags. It checks that pinning the
+selected developer directory preserves the stock effective cc1 commands;
+it does not override SDKROOT. Explicit compiler/SDK/deployment/include
+environment overrides, custom configurations, modules/plugins and
+unrecognized tools or targets bypass the native cache. The complete
+preprocessed input still determines each unit's object key.
+Within a build, file identity and SDK/resource symlink checks also reject
+a concurrent toolchain change before cached objects are used or published;
+these checks are not a timestamp-only cross-build cache key.
+The Windows key format is unchanged, and Apple object keys use a distinct
+target namespace. Cache checksums detect corruption, not malicious writers.
+See `tests/macos_native_c_cache.rs` for the actual stock native C test,
+including header/macro/profile changes, corrupted cache repair, executable
+instruction comparison, cross-project reuse, and deliberate toolchain
+override bypasses.
+
+On the tested M1 with Apple Clang 21 and an optimized Hue executable,
+the unmodified compression example (2,026,857 emitted/header/C-source
+bytes, one generated and three foreign C units, jobs=2, release profile)
+had three matched uncached build wall times of 3.374, 3.477 and 3.481 seconds
+and warm times of 0.522, 0.522 and 0.523 seconds: median 3.477 to 0.522 seconds
+(6.66x, including current analysis and linking). Each run had identical
+ARM64 instruction bytes and correct exit behavior. The cold seed took
+4.005 seconds; no cold-build speedup is claimed. An independent project
+reused all four eligible objects. A mixed C/Objective-C fixture reuses
+five C objects but keeps the Objective-C unit uncached, and its repeated
+same-source Mach-O is byte-identical. Tiny 454-byte emitted-C fixtures
+bypass native caching and took around 0.10 seconds. These are the measured
+fixtures, not general compiler-performance guarantees.
 
 The loader reads the source on every invocation. The syntax key includes
 the exact bytes, compiler and bundled std identity, source index for spans,
@@ -243,9 +283,10 @@ or object files from untrusted services. This is a machine-local cache, not an
 authenticated distributed cache server. Build/compiler fingerprints and
 native target identities prevent cross-platform binary reuse. macOS and Windows
 do not yet share target-independent proof artifacts across compiler builds.
-External/vendor, firmware and portable target native object caching is not
-enabled in this implementation. Native object reuse is tested on Windows
-x86-64; no macOS or Linux native execution is claimed here.
+External target profiles, firmware and portable target native object caching
+are not enabled in this implementation. Native object reuse is tested on
+Windows x86-64 and the stock Apple Silicon C SDK; no Linux native execution
+or Apple Cranelift support is claimed here.
 
 ## Adaptive disk compression
 
