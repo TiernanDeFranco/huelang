@@ -139,6 +139,56 @@ pub(super) fn normalize_vertex_y(module:&mut naga::Module)->Result<(),String> {
 }
 
 
+// Naga 30's HLSL writer prints scalar F32 literals as unsuffixed decimal
+// tokens. DXC can then infer double for a nested expression (notably a
+// select with two literal branches), even though validated Naga IR is f32.
+// Keep the type explicit in IR: named constants emit static const float
+// declarations and references, rather than an untyped HLSL literal token.
+// This changes no shader value, resource layout, expression evaluation order,
+// or non-DXIL backend. The final validation runs after this transform.
+fn preserve_f32_literals(module: &mut Module) -> Result<(), String> {
+    use naga::{Constant, Expression as E, Literal, Scalar, Type, TypeInner};
+    use std::collections::BTreeMap;
+
+    let ty = module.types.insert(Type { name: None, inner: TypeInner::Scalar(Scalar::F32) }, naga::Span::UNDEFINED);
+    let mut interned: BTreeMap<u32, naga::Handle<Constant>> = BTreeMap::new();
+    let functions = module.functions.iter_mut().map(|(_, f)| f)
+        .chain(module.entry_points.iter_mut().map(|e| &mut e.function));
+    for f in functions {
+        for (_, expr) in f.expressions.iter_mut() {
+            let value = match *expr {
+                E::Literal(Literal::F32(v)) => v,
+                E::Constant(id) => {
+                    let c = &module.constants[id];
+                    // A named scalar already has an explicit HLSL type.
+                    // Anonymous scalar constants with literal initializers
+                    // otherwise inline exactly the problematic token.
+                    if c.name.is_some() || !matches!(module.types[c.ty].inner, TypeInner::Scalar(Scalar::F32)) {
+                        continue;
+                    }
+                    match module.global_expressions[c.init] {
+                        E::Literal(Literal::F32(v)) => v,
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            };
+            if !value.is_finite() { return Err("non-finite F32 literal in DXIL shader IR".into()); }
+            let bits = value.to_bits();
+            let id = *interned.entry(bits).or_insert_with(|| {
+                let init = module.global_expressions.append(E::Literal(Literal::F32(value)), naga::Span::UNDEFINED);
+                // Naga's name allocator guarantees escaping/uniqueness.
+                // Distinct raw bits, including +0 and -0, never alias.
+                module.constants.append(Constant { name: Some(format!("hue_literal_f32_{bits:08x}")), ty, init }, naga::Span::UNDEFINED)
+            });
+            // Only function expression uses change; no existing global
+            // initializer references a later appended constant.
+            *expr = E::Constant(id);
+        }
+    }
+    Ok(())
+}
+
 // Keep the validated source and reflected packet together; there is no
 // second source read between layout reflection and native-stage compilation.
 fn emit_hlsl(program:&Graphics)->Result<Vec<(&'static str,String)>,String>{
@@ -177,6 +227,7 @@ fn emit_hlsl(program:&Graphics)->Result<Vec<(&'static str,String)>,String>{
         m.entry_points[0].name="main".into();
         if stage==ShaderStage::Vertex{normalize_vertex_y(&mut m)?;}
         compact(&mut m,KeepUnused::No);
+        preserve_f32_literals(&mut m)?;
         let info=checked(&m,src).map_err(|e|e.to_string())?;
         let mut source=String::new();
         let pipeline=hlsl::PipelineOptions{entry_point:Some((stage,"main".into()))};
@@ -338,7 +389,58 @@ fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool)->
 
 #[cfg(test)]
 mod tests {
-    use super::checked_container;
+    use super::{checked_container,preserve_f32_literals};
+    #[test]
+    fn typed_f32_literals_stay_named_and_exact_in_stage_ir() {
+        use naga::{Expression as E, Literal, TypeInner, Scalar, Constant, Span};
+        // Name collision, duplicate literals, signed zero, subnormal,
+        // explicit/runtime integer, a nested helper and dynamic select.
+        let source = r#"
+const hue_literal_f32_3f000000: f32 = 2.0;
+fn helper(x:f32)->f32 { return x + 0.5; }
+@fragment fn main(@location(0) mode:f32)->@location(0) vec4f {
+    let phase = select(0.0,-0.0,mode>0.0);
+    let tiny = select(1.0e-45,1.17549435e-38,mode<1.0);
+    let value = sin(helper(mode)+select(0.5,3.14159, i32(mode)==66));
+    return vec4f(value,phase,tiny,hue_literal_f32_3f000000);
+}
+"#;
+        let mut m=naga::front::wgsl::parse_str(source).unwrap();
+        super::optimize::specialize(&mut m);
+        // Include an anonymous scalar constant in an existing runtime literal
+        // position; Naga's IR constant handles are global, not local.
+        let ty=m.types.insert(naga::Type{name:None,inner:TypeInner::Scalar(Scalar::F32)},Span::UNDEFINED);
+        let helper=m.functions.iter_mut().next().unwrap().1;
+        let expr=helper.expressions.iter_mut().find(|(_,e)|matches!(e,E::Literal(Literal::F32(v)) if *v==0.5)).unwrap().1;
+        let init=m.global_expressions.append(E::Literal(Literal::F32(0.5)),Span::UNDEFINED);
+        let id=m.constants.append(Constant{name:None,ty,init},Span::UNDEFINED);
+        *expr=E::Constant(id);
+        let original=m.constants.len();
+        preserve_f32_literals(&mut m).unwrap();
+        let literals=m.constants.iter().skip(original).map(|(_,c)|{
+            assert!(c.name.is_some());
+            assert!(matches!(m.types[c.ty].inner,TypeInner::Scalar(Scalar::F32)));
+            let E::Literal(Literal::F32(v))=m.global_expressions[c.init] else {panic!("expected scalar initializer")};
+            v.to_bits()
+        }).collect::<std::collections::BTreeSet<_>>();
+        for v in [0.5f32,0.0,-0.0,1.0e-45,1.17549435e-38,3.14159]{
+            assert!(literals.contains(&v.to_bits()),"missing {v:?}: {literals:?}");
+        }
+        assert_eq!(literals.len(),m.constants.len()-original);
+        for f in m.functions.iter().map(|(_,f)|f).chain(m.entry_points.iter().map(|e|&e.function)){
+            assert!(!f.expressions.iter().any(|(_,e)|matches!(e,E::Literal(Literal::F32(_)))));
+        }
+        assert!(m.entry_points[0].function.expressions.iter().any(|(_,e)|matches!(e,E::Literal(Literal::I32(66)))));
+        let info=naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(&m).unwrap();
+        let opts=naga::back::hlsl::Options::default();
+        let pipeline=naga::back::hlsl::PipelineOptions{entry_point:Some((naga::ShaderStage::Fragment,"main".into()))};
+        let mut hlsl=String::new();
+        naga::back::hlsl::Writer::new(&mut hlsl,&opts,&pipeline).write(&m,&info,None).unwrap();
+        assert!(hlsl.contains("static const float hue_literal_f32_3f000000"),"{hlsl}");
+        assert!(hlsl.contains("static const float hue_literal_f32_80000000"),"{hlsl}");
+        assert!(hlsl.contains("sin(")&&!hlsl.contains("? 3.14159 :"),"{hlsl}");
+    }
+
     fn container()->Vec<u8>{
         let mut data=vec![0u8;68];
         data[..4].copy_from_slice(b"DXBC");

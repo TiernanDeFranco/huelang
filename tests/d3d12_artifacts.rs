@@ -119,3 +119,47 @@ fn d3d12_explicit_texture_grad_selects_native_mips_and_address_modes(){
     assert!(text.contains("PASS explicit gradient 9 cases, 2304 pixels, lod0-3 and fractional mip/repeat/clamp, validation=0"),"{text}");
     println!("{text}");
 }
+
+#[test]
+#[ignore="requires installed DXC, Visual Studio x64 developer environment, D3D12 GPU and debug layer"]
+fn d3d12_f32_select_and_intrinsic_preserve_native_type_and_pixels(){
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=Scratch(env::temp_dir().join(format!("hue-d3d12-f32-{}-{stamp}",std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let native=root.join("std/src/render/native");
+    let fixture=root.join("tests/fixtures/d3d12");
+    let dxc=PathBuf::from(env::var_os("HUE_TEST_DXC").expect("set HUE_TEST_DXC to installed dxc.exe"));
+    let artifact=scratch.0.join("float_select.hdx");
+    for (name,out) in [("float_select_repro.huesl",scratch.0.join("repro.hdx")),("float_select.huesl",artifact.clone())]{
+        let input=fixture.join(name);
+        let dx=hue::dxil_artifact(&input,&fixture,&out,&dxc).unwrap();
+        let (vk,spirv)=hue::shader_artifact(&input,&fixture).unwrap();
+        assert_eq!(&spirv[..4],b"HSP1");assert_eq!(dx["artifact"],"HDX1");
+        for field in ["layout_id","draw_bytes"]{assert_eq!(dx[field],vk[field],"{field}");}
+        assert_eq!(dx["draw_bytes"],4);
+        // The HDX container has no descriptors in this fixture.
+        let bytes=fs::read(&out).unwrap();
+        let vs=u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+        let ps=scratch.0.join("fragment.dxil");fs::write(&ps,&bytes[32+vs..]).unwrap();
+        let dump=ok(Command::new(&dxc).arg("-dumpbin").arg(&ps).output().unwrap(),"DXIL disassembly");
+        let disassembly=String::from_utf8_lossy(&dump.stdout);
+        assert!(disassembly.contains("dx.op.unary.f32")&&!disassembly.contains("dx.op.unary.f64"),"{disassembly}");
+    }
+    let cl=env::var_os("HUE_TEST_MSVC_CL").unwrap_or_else(||"cl.exe".into());
+    let core=scratch.0.join("oracle.obj");let provider=scratch.0.join("provider.obj");let exe=scratch.0.join("f32-native.exe");
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TC","/std:c11","/W4","/WX","/O2","/MT","/D_CRT_SECURE_NO_WARNINGS","/I"])
+        .arg(&native).arg(fixture.join("float-select-gpu.c")).arg(format!("/Fo{}",core.display()))
+        .output().unwrap(),"native C f32 oracle");
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TP","/std:c++20","/EHsc","/O2","/MT","/I"])
+        .arg(&native).arg(native.join("rhi_d3d12.cpp")).arg(format!("/Fo{}",provider.display()))
+        .output().unwrap(),"D3D12 provider");
+    ok(Command::new(&cl).current_dir(&scratch.0).arg("/nologo").arg(&core).arg(&provider).arg(format!("/Fe{}",exe.display()))
+        .args(["/link","d3d12.lib","dxgi.lib","dxguid.lib","user32.lib"]).output().unwrap(),"link f32 oracle");
+    let result=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"D3D12 f32 pixel readback");
+    let text=String::from_utf8_lossy(&result.stdout);
+    assert!(text.contains("PASS D3D12 f32 select 2 cases, 512 pixels, tolerance<=1, validation=0"),"{text}");
+    println!("{text}");
+}

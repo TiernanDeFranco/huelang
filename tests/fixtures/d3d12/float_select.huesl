@@ -1,0 +1,12 @@
+// Validate explicit f32 preservation across literal and helper expressions.
+@draw var mode:f32;
+@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+ let positions=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+ return vec4f(positions[i],0.0,1.0);
+}
+fn phase()->f32 { return 0.25+0.25; }
+@fragment fn fragment()->@location(0) vec4f {
+ let pattern=i32(mode);
+ let pulse=0.5+0.5*sin(phase()+select(0.0,3.14159,pattern==66));
+ return vec4f(pulse,pulse,pulse,1.0);
+}

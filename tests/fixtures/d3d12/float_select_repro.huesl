@@ -1,0 +1,12 @@
+@draw var mode:f32;
+@vertex
+fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+ let x=f32(i32(i)*2-1);return vec4f(x,x,0.0,1.0);
+}
+@fragment
+fn fragment()->@location(0) vec4f {
+ let t=0.0;
+ let pattern=i32(mode);
+ let pulse=0.5+0.5*sin(t*4.6+select(0.0,3.14159,pattern==66));
+ return vec4f(pulse,pulse,pulse,1.0);
+}
