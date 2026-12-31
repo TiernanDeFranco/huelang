@@ -21,6 +21,21 @@ pub struct ExternalTarget {
     /// Project-defined compile-time switches, independent of std capability permissions.
     pub features: BTreeSet<String>,
     pub modules: BTreeMap<String, PathBuf>,
+    /// Explicit conditional native trust for one bounded provider leaf.
+    pub reviewed_provider: Option<ReviewedProvider>,
+}
+
+/// First native provider contract: synchronous initialized mutable byte
+/// buffer -> written prefix length; no heap, escaping views or callbacks.
+/// The target author explicitly trusts the exact pinned object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewedProvider {
+    pub module: String,
+    pub provider: String,
+    pub method: String,
+    pub symbol: String,
+    pub object: PathBuf,
+    pub blake3: String,
 }
 
 /// Features are simple source identifiers, never paths, flags, or permissions.
@@ -35,7 +50,7 @@ pub fn valid_feature_name(name: &str) -> bool {
 /// through concatenation or ordering.
 pub(crate) fn feature_key(target: Option<&ExternalTarget>, environment: TargetKind, firmware: Option<FirmwareTarget>) -> [u8; 32] {
     if environment == TargetKind::Hosted && firmware.is_none()
-        && target.is_none_or(|t| t.features.is_empty() && t.name.is_none()) {
+        && target.is_none_or(|t| t.features.is_empty() && t.name.is_none() && t.reviewed_provider.is_none()) {
         return [0; 32];
     }
     let mut hash = blake3::Hasher::new();
@@ -50,6 +65,12 @@ pub(crate) fn feature_key(target: Option<&ExternalTarget>, environment: TargetKi
     for name in target.into_iter().flat_map(|target| &target.features) {
         hash.update(&(name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
+    }
+    if let Some(bridge)=target.and_then(|t|t.reviewed_provider.as_ref()) {
+        hash.update(b"reviewed-provider-buffer-v1\0");
+        for value in [&bridge.module,&bridge.provider,&bridge.method,&bridge.symbol,&bridge.blake3] {
+            hash.update(&(value.len() as u64).to_le_bytes());hash.update(value.as_bytes());
+        }
     }
     *hash.finalize().as_bytes()
 }
@@ -69,6 +90,7 @@ impl ExternalTarget {
             capabilities: BTreeSet::new(),
             features: BTreeSet::new(),
             modules: BTreeMap::new(),
+            reviewed_provider: None,
         }
     }
 }

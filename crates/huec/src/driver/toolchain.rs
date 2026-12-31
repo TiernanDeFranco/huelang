@@ -33,9 +33,23 @@ struct Manifest {
     entry_symbol: Option<String>,
     toolchain: Tools,
     #[serde(default)]
+    reviewed_provider: Option<ReviewedProviderManifest>,
+    #[serde(default)]
     package: Vec<Step>,
     #[serde(default)]
     deploy: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedProviderManifest {
+    module: String,
+    provider: String,
+    method: String,
+    symbol: String,
+    object: String,
+    blake3: String,
+    contract: String,
 }
 
 /// GNU driver or a command prefix, e.g. ["zig", "cc", "-target", "x86_64-linux-gnu"].
@@ -257,6 +271,19 @@ impl Target {
             }
             modules.insert(name, PathBuf::from(resolve(&file)?));
         }
+        let reviewed_provider = if let Some(review)=m.reviewed_provider {
+            if environment!=TargetKind::Freestanding || review.contract!="write-buffer-noalloc-v1"
+                || !modules.contains_key(&review.module) || !identifier(&review.provider)
+                || !identifier(&review.method) || !identifier(&review.symbol)
+                || review.blake3.len()!=64 || !review.blake3.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))
+            {
+                return Err("reviewed_provider requires a freestanding target, registered module, exact identifiers, lowercase BLAKE3 digest and contract = 'write-buffer-noalloc-v1'".into());
+            }
+            Some(hue::target::ReviewedProvider {
+                module:review.module,provider:review.provider,method:review.method,symbol:review.symbol,
+                object:PathBuf::from(resolve(&review.object)?),blake3:review.blake3,
+            })
+        } else { None };
         let mut tools = m.toolchain;
         if environment==TargetKind::Freestanding {
             if tools.startup.is_empty() || tools.link_arguments.is_empty() {
@@ -377,6 +404,7 @@ impl Target {
                 capabilities: m.capabilities,
                 features: m.features,
                 modules,
+                reviewed_provider,
             },
             vendor_entry,
             generate_main: m.entry == "c-main",
@@ -419,6 +447,7 @@ impl Target {
             "adapter_blake3": self.tools.sources.iter().map(|path| digest(Path::new(path))).collect::<Vec<_>>(),
             "startup_blake3": self.tools.startup.iter().map(|path| digest(Path::new(path))).collect::<Vec<_>>(),
             "libraries": self.tools.libraries,
+            "reviewed_provider_expected_blake3":self.frontend.reviewed_provider.as_ref().map(|r|&r.blake3),
         })
     }
 
@@ -430,6 +459,11 @@ impl Target {
             "capabilities":self.frontend.capabilities,
             "features":self.frontend.features,
             "modules":self.frontend.modules.keys().collect::<Vec<_>>(),
+            "reviewed_provider": self.frontend.reviewed_provider.as_ref().map(|r|json!({
+                "module":r.module,"provider":r.provider,"method":r.method,"symbol":r.symbol,
+                "contract":"write-buffer-noalloc-v1","blake3":r.blake3,
+                "trust":"conditional native memory, no-allocation and behavior contract, not independently proven"
+            })),
             "entry": if self.vendor_main { "vendor-main" } else if self.generate_main { "c-main" } else if self.vendor_entry.is_some() { "vendor" } else { "hue" },
             "entry_symbol":self.vendor_entry,
             "link_mode":if self.tools.link_arguments.is_empty(){"gnu-driver"}else{"sdk-template"},
@@ -443,6 +477,7 @@ impl Target {
         for path in [&self.manifest]
             .into_iter()
             .chain(self.frontend.modules.values())
+            .chain(self.frontend.reviewed_provider.iter().map(|r|&r.object))
             .map(PathBuf::as_path)
             .chain(
                 self.tools

@@ -580,3 +580,85 @@ this mode. The existing audited hosted SDK route remains unchanged. Native
 SDK operations need an independently reviewed capability and memory
 contract; granting a heap flag is not a substitute. No actual Nintendo or
 other proprietary console SDK is implied.
+
+### Explicit reviewed native provider leaf (conditional)
+
+An allocation-free external freestanding profile is pure Hue unless it
+declares one narrow reviewed provider boundary. This is a target author
+assertion about a pinned precompiled native object, not verification of
+the object's implementation. Existing strict project
+`build.heap = "forbid"` rejects reached native trust, including this
+boundary; ordinary implicit external no-heap policy remains unchanged
+unless this exact opt-in is present and its entire reachable graph
+passes the conditional bridge checks.
+
+The first contract is intentionally limited to a synchronous initialized
+caller-owned mutable byte slice, returning its written prefix length.
+For example a custom registered module `device.hue` may contain:
+
+```hue
+pub provider Storage {
+    fn read(out: &mut [u8]) -> usize ens: [result <= out.len()];
+}
+trusted ffi fn device_copy(out: &mut [u8]) -> usize
+    ens: [result <= out.len()] effects: [Write(out)];
+
+#[target(MockBoard)]
+impl Storage {
+    fn read(out: &mut [u8]) -> usize { device_copy(out) }
+}
+```
+
+The rest of the application can import `device::Storage` normally.
+The target manifest explicitly registers this exact module and its
+single reviewed native leaf:
+
+```toml
+[modules]
+device = "device.hue"
+[reviewed_provider]
+module = "device"
+provider = "Storage"
+method = "read"
+symbol = "device_copy"
+object = "provider.o"
+blake3 = "<actual 64 lowercase hexadecimal BLAKE3 digits of provider.o>"
+contract = "write-buffer-noalloc-v1"
+```
+
+These fields do not grant permission to another function, capability,
+module, object or target. The digest placeholder is illustrative and
+must be replaced with the actual object's digest. The object must be
+a regular file no larger than 16 MiB, a matching little-endian ELF64
+relocatable with exactly its one strong global function symbol and
+no unresolved global or weak symbols. It is read and checked only
+when that native leaf is reachable. The compiler snapshots the exact
+pinned bytes; the linker receives the checked snapshot and checked
+startup snapshots, not re-opened mutable input paths. A competing
+startup definition or malformed final static ELF is rejected.
+
+Hue verifies the wrapper's typed interface, lifetime, bounds,
+requirements and return guarantee subject to the explicit native
+contract. The native declaration must be private, plain allocation-free
+`fn`, exactly one `&mut [u8]` argument, `usize` return, no extra
+requirements, exact length guarantee and only `Write(out)` permission.
+Its one allowed native edge is a direct call from the selected
+implementation in the same registered module. Unknown native code,
+other direct foreign paths, function references to the provider
+method or leaf, indirect calls, callback/handle/allocator protocols,
+exports, inline native code, unchecked trusts and heap operations
+remain rejected. The graph admission verifies actual direct trust
+witnesses and propagated conditional assumptions; proof summaries
+remain conditional and never authorize independently verified
+optimizations on the basis of native assertions.
+
+The native object must not allocate, deallocate, retain caller
+storage, escape pointers, unwind, perform callbacks/reentry or
+access unrelated application state. These native behavior assertions
+are **trusted**, not established from a BLAKE3 digest or ELF symbol
+table. Startup and the selected compiler/linker remain separately
+trusted external inputs. This interface is not a general SDK
+permission, a filesystem handle interface, a thread scheduler,
+or a cryptographic-entropy guarantee. Existing standard providers and
+allocation markers remain unchanged. No actual proprietary console
+SDK is claimed.

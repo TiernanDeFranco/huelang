@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet,VecDeque};
 
 use crate::{
     diag::{Diagnostic, Related},
@@ -10,7 +10,7 @@ use super::Check;
 
 /// An executable starts at main and its native exports. For a source library,
 /// any of its own runtime functions may be consumed downstream.
-pub(super) fn check(result: &Check, kind: PackageKind) -> Option<Diagnostic> {
+pub(super) fn check(result: &Check, kind: PackageKind, reviewed_provider:Option<&BTreeSet<usize>>) -> Option<Diagnostic> {
     let mut parents = vec![None; result.reports.len()];
     let mut visited = vec![false; result.reports.len()];
     let mut pending = VecDeque::new();
@@ -46,7 +46,11 @@ pub(super) fn check(result: &Check, kind: PackageKind) -> Option<Diagnostic> {
             origin = Some((id, bounds, "reachable resize or deallocation"));
             break;
         }
-        let unknown = report.assumes_foreign_contracts || function.signature.foreign.is_some();
+        // The separate complete provider graph audit must succeed before
+        // this narrow conditional policy is selected. Explicit forbid never
+        // sets it, and all allocation/resize/deallocation checks remain.
+        let exact_native_assumption=reviewed_provider.is_some_and(|functions|functions.contains(&id));
+        let unknown = !exact_native_assumption && (report.assumes_foreign_contracts || function.signature.foreign.is_some());
         if fallback.is_none()
             && (unknown
                 || report.reached_allocating_call

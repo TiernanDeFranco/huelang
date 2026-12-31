@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod heap_policy;
+pub(crate) mod provider_bridge;
 mod library;
 mod persistent;
 mod target_capabilities;
@@ -72,6 +73,7 @@ pub struct CacheInventory {
 pub struct Check {
     pub sources: Sources,
     pub project: Project,
+    pub(crate) strict_heap_forbidden: bool,
     pub functions: Vec<Arc<Function>>,
     pub reports: Vec<Arc<verify::Report>>,
     pub summaries: Vec<FunctionSummary>,
@@ -734,6 +736,7 @@ impl Session {
         diagnostics.dedup();
         timings.diagnostics += diagnostics_start.elapsed();
         let mut check = Check {
+            strict_heap_forbidden: packages.is_some_and(|graph|graph.forbid_heap),
             sources,
             project,
             functions,
@@ -765,7 +768,11 @@ impl Session {
             persistent_cache: verification.persistent_cache,
             cache_decisions: verification.cache_decisions,
         };
-        if let Some(diagnostic) = target_capabilities::check(&check) {
+        let approved_provider = match provider_bridge::admit(&check) {
+            Ok(bridge) => bridge,
+            Err(diagnostic) => { check.diagnostics.push(diagnostic); None }
+        };
+        if let Some(diagnostic) = target_capabilities::check(&check,approved_provider.as_ref().map(|b|b.leaf)) {
             check.diagnostics.push(diagnostic);
         } else if check.project.ape && check.diagnostics.is_empty() {
             // Keep the entry-package ban on foreign declarations. Reachable
@@ -788,6 +795,8 @@ impl Session {
             && let Some(diagnostic) = heap_policy::check(
                 &check,
                 packages.map_or(resolve::PackageKind::Exe, |graph| graph.root.kind),
+                approved_provider.as_ref()
+                    .filter(|_|!check.strict_heap_forbidden).map(|p|&p.conditional_heap_functions),
             )
         {
             check.diagnostics.push(diagnostic);

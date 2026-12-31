@@ -28,6 +28,26 @@ pub(super) fn inspect_freestanding(path:&Path)->Result<(),String>{
     inspect_freestanding_bytes(&bytes).map_err(|error|format!("{}: {error}",path.display()))
 }
 
+/// Avoid a second startup definition of the explicitly reviewed function.
+pub(super) fn reject_symbol(path:&Path,name:&str)->Result<(),String>{
+    use object::ObjectSymbol;
+    let bytes=fs::read(path).map_err(|e|e.to_string())?;
+    let file=object::File::parse(bytes.as_slice()).map_err(|e|e.to_string())?;
+    if file.symbols().any(|s|!s.is_undefined() && (s.is_global()||s.is_weak()) && s.name().ok()==Some(name)){
+        return Err(format!("startup object also defines reviewed provider symbol '{name}'"));
+    }
+    Ok(())
+}
+pub(super) fn require_symbol(path:&Path,name:&str)->Result<(),String>{
+    use object::{ObjectSymbol,SymbolKind};
+    let bytes=fs::read(path).map_err(|e|e.to_string())?;
+    let file=object::File::parse(bytes.as_slice()).map_err(|e|e.to_string())?;
+    if file.symbols().filter(|s|!s.is_undefined() && s.is_global() && !s.is_weak() && s.kind()==SymbolKind::Text && s.name().ok()==Some(name)).count()!=1{
+        return Err(format!("linked image must retain one reviewed provider symbol '{name}'"));
+    }
+    Ok(())
+}
+
 fn inspect_freestanding_bytes(bytes:&[u8])->Result<(),String>{
     use object::{ObjectSymbol,read::elf::ProgramHeader};
     let file=object::File::parse(bytes).map_err(|error|format!("cannot parse freestanding artifact: {error}"))?;

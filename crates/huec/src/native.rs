@@ -73,6 +73,7 @@ pub struct NativeSource {
     pub header: String,
     pub units: Vec<String>,
     pub foreign_units: Vec<ForeignUnit>,
+    pub reviewed_provider_object: Option<ReviewedProviderObject>,
     pub c_sources: Vec<(PathBuf, Span)>,
     pub ape_std_sources: BTreeSet<PathBuf>,
     pub links: Vec<NativeLibrary>,
@@ -85,6 +86,12 @@ pub struct NativeSource {
     pub instrumented_postconditions: Vec<Span>,
     /// Local trust premises guarded in an instrumented native build.
     pub instrumented_local_trust: Vec<InstrumentedTrust>,
+}
+
+/// Exact object snapshot of a reached, explicitly approved native provider.
+pub struct ReviewedProviderObject {
+    pub symbol: String,
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -529,11 +536,13 @@ fn emit_c_target(
             "firmware cannot depend on foreign code",
         ));
     }
+    let reviewed_provider = if external_freestanding { crate::session::provider_bridge::admit(check)? } else { None };
     if external_freestanding {
         let entry=program.entry.expect("external freestanding has one checked entry");
-        if program.functions.iter().any(|f| f.signature.foreign.is_some() || f.signature.ffi.is_some())
+        if program.functions.iter().any(|f| (f.signature.foreign.is_some() || f.signature.ffi.is_some())
+                && reviewed_provider.as_ref().is_none_or(|b|b.leaf!=f.id))
             || !program.inline.is_empty()
-            || !check.summaries[entry].independently_verified()
+            || (reviewed_provider.is_none() && !check.summaries[entry].independently_verified())
             || program.math || program.slot_layout().is_some()
         {
             return Err(unsupported(program.root,
@@ -653,6 +662,7 @@ fn emit_c_target(
         ));
     }
     source.units = units;
+    source.reviewed_provider_object=reviewed_provider.map(|bridge|bridge.object);
     if let Some(symbol) = vendor_main { source.exports.push(symbol.to_owned()); source.exports.sort(); }
     source.optimization_ms = optimization_ms;
     Ok(source)
@@ -1465,6 +1475,7 @@ fn finish_c_units(
         header,
         units: Vec::new(),
         foreign_units,
+        reviewed_provider_object:None,
         c_sources: c_sources.into_iter().collect(),
         ape_std_sources,
         links,

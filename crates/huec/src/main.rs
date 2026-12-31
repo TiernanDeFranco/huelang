@@ -965,7 +965,13 @@ fn run() -> Result<bool, String> {
             return Err("external targets require an executable with matching environment, without built-in firmware, APE or prebuilt host .huelib dependencies".into());
         }
         target.packages.target = Some(ext.frontend.environment);
-        target.packages.forbid_heap |= !ext.frontend.capabilities.contains("heap");
+        // Preserve explicit project policy. Session independently audits all
+        // external targets without the heap capability. Only an explicitly
+        // reviewed provider may request the separate conditional native
+        // policy; the strict default and explicit forbid remain unchanged.
+        if ext.frontend.reviewed_provider.is_none() {
+            target.packages.forbid_heap |= !ext.frontend.capabilities.contains("heap");
+        }
         target.build.c_cache = Some(false);
     }
     if bundle {

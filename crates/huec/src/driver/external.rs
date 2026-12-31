@@ -134,8 +134,23 @@ pub(super) fn compile(
     }
     let mut object_bytes = 0;
     let mut objects = Vec::new();
-    for startup in &tools.startup {
-        target_object::inspect(Path::new(startup), abi, false)?;
+    let mut startup_inputs=tools.startup.clone();
+    if let Some(bridge)=&source.reviewed_provider_object {
+        // Check precisely the same startup object bytes passed to the linker:
+        // a competing definition cannot race a prior symbol inspection.
+        for (index,startup) in startup_inputs.iter_mut().enumerate(){
+            let bytes=fs::read(&*startup).map_err(|e|e.to_string())?;
+            let name=object_name(units.len()+index);
+            let path=dir.join(&name);
+            fs::write(&path,&bytes).map_err(|e|e.to_string())?;
+            target_object::inspect(&path,abi,false)?;
+            target_object::reject_symbol(&path,&bridge.symbol)?;
+            *startup=name;
+        }
+    }else{
+        for startup in &startup_inputs {
+            target_object::inspect(Path::new(startup), abi, false)?;
+        }
     }
     for (index, unit) in units.iter().enumerate() {
         let adapter = index >= adapter_start;
@@ -179,11 +194,25 @@ pub(super) fn compile(
         object_bytes += fs::metadata(object).map_err(|e| e.to_string())?.len();
         objects.push(name);
     }
+    if let Some(bridge)=&source.reviewed_provider_object {
+        if target.frontend.reviewed_provider.as_ref().is_none_or(|review|
+            review.symbol!=bridge.symbol || blake3::hash(&bridge.bytes).to_hex().as_str()!=review.blake3) {
+            return Err("native reviewed-provider snapshot does not match the selected target pin".into());
+        }
+        // The compiler has already hashed the exact immutable snapshot;
+        // never reopen the original provider object after verification.
+        let name=object_name(units.len()+startup_inputs.len());
+        let object=dir.join(&name);
+        fs::write(&object,&bridge.bytes).map_err(|e|e.to_string())?;
+        target_object::inspect(&object,abi,false)?;
+        object_bytes+=bridge.bytes.len() as u64;
+        objects.push(name);
+    }
     let c_compile_ms = super::super::ms(begin.elapsed());
     let link = Instant::now();
     let cmd = if tools.link_arguments.is_empty() {
         let mut cmd = command(target, &tools.linker, dir);
-        cmd.args(&tools.ldflags).args(&tools.startup).args(&objects);
+        cmd.args(&tools.ldflags).args(&startup_inputs).args(&objects);
         for path in &flags.library_dirs {
             cmd.arg("-L").arg(tool_path(path).as_ref());
         }
@@ -211,7 +240,7 @@ pub(super) fn compile(
         let mut args = BTreeMap::new();
         args.insert("output",vec![BINARY.to_owned()]);
         args.insert("objects",objects.clone());
-        args.insert("startup",tools.startup.clone());
+        args.insert("startup",startup_inputs);
         args.insert("library_paths",flags.library_dirs.iter().map(|p|tool_path(p).to_string_lossy().into_owned()).collect());
         args.insert("libraries",tools.libraries.clone());
         let mut archives=Vec::new(); let mut static_libs=Vec::new(); let mut dynamic_libs=Vec::new();
@@ -248,6 +277,9 @@ pub(super) fn compile(
     target_object::inspect(&binary, abi, true)?;
     if target.frontend.environment==hue::resolve::TargetKind::Freestanding {
         target_object::inspect_freestanding(&binary)?;
+        if let Some(bridge)=&source.reviewed_provider_object {
+            target_object::require_symbol(&binary,&bridge.symbol)?;
+        }
     }
     let link_ms = super::super::ms(link.elapsed());
     let publish = Instant::now();
