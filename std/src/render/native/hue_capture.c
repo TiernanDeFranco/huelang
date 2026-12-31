@@ -41,6 +41,12 @@ int32_t hue_render_capture_save_bmp(void *device, uint32_t target,
 
     if (!device || !target || !width || !height || !path || !*path)
         return RHI_ERROR_INVALID_ARGUMENT;
+    /* This exporter consumes RGBA8 rows. Do not treat one-byte R8 rows as
+     * four-channel pixels or open/overwrite the destination on that request. */
+    if (rhi_target_capabilities(device) & RHI_TARGET_CAP_R8_COLOR_ONLY) {
+        if (rhi_target_color_format(device, target) == RHI_TARGET_FORMAT_R8_UNORM)
+            return RHI_ERROR_UNSUPPORTED;
+    }
     if (width > UINT32_MAX / 4u)
         return RHI_ERROR_LIMIT;
     pixels = (uint64_t)width * (uint64_t)height;

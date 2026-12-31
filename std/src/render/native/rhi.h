@@ -135,7 +135,8 @@ enum { RHI_FRONT_CCW, RHI_FRONT_CW };
 /* Color attachment formats. The 8-bit variants retain the surface's
  * channel order; RGBA16_FLOAT is a linear offscreen target. */
 enum { RHI_TARGET_FORMAT_RGBA8_UNORM = 0, RHI_TARGET_FORMAT_RGBA8_SRGB = 1,
-       RHI_TARGET_FORMAT_RGBA16_FLOAT = 2 };
+       RHI_TARGET_FORMAT_RGBA16_FLOAT = 2, RHI_TARGET_FORMAT_R8_UNORM = 3 };
+enum { RHI_TARGET_CAP_R8_COLOR_ONLY = 1u };
 typedef struct rhi_raster_state {
     uint32_t depth_compare, depth_write, blend_mode, cull_mode, front_face;
 } rhi_raster_state_t;
@@ -305,6 +306,7 @@ typedef struct rhi_backend_ext {
 
 const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi);
 rhi_result_t rhi_capabilities(const rhi_t *rhi, rhi_capabilities_t *out);
+uint32_t rhi_target_capabilities(const rhi_t *rhi);
 rhi_result_t rhi_cache_identity(const rhi_t *rhi, rhi_cache_identity_t *out);
 rhi_result_t rhi_stats(const rhi_t *rhi, rhi_stats_t *out);
 /* Ordered persistent buffer update between passes, 4-byte-aligned range.
@@ -590,6 +592,8 @@ static rhi_result_t rhi_build_pipeline(rhi_t *rhi, const rhi_pipeline_desc_t *de
         if(target_format!=UINT32_MAX){
             if(!ext||rhi->backend->abi_version<RHI_BACKEND_TARGET_FORMAT_ABI_VERSION||
                !ext->create_target_raster_pipeline)return RHI_ERROR_UNSUPPORTED;
+            if(target_format==RHI_TARGET_FORMAT_R8_UNORM &&
+               !(rhi_target_capabilities(rhi)&RHI_TARGET_CAP_R8_COLOR_ONLY))return RHI_ERROR_UNSUPPORTED;
             return ext->create_target_raster_pipeline(rhi->state,&merged,raster,target_format,out);
         }
         if (!ext || rhi->backend->abi_version < RHI_BACKEND_EXT_ABI_VERSION ||
@@ -623,7 +627,9 @@ rhi_result_t rhi_create_target_raster_pipeline(rhi_t *rhi,const rhi_pipeline_des
     if(!state||state->depth_compare>RHI_DEPTH_ALWAYS||state->depth_write>1||
        (state->depth_compare==RHI_DEPTH_OFF&&state->depth_write)||state->blend_mode>RHI_BLEND_ADDITIVE||
        state->cull_mode>RHI_CULL_FRONT||state->front_face>RHI_FRONT_CW||
-       format>RHI_TARGET_FORMAT_RGBA16_FLOAT)return RHI_ERROR_INVALID_ARGUMENT;
+       format>RHI_TARGET_FORMAT_R8_UNORM ||
+       (format==RHI_TARGET_FORMAT_R8_UNORM &&
+        (state->depth_compare!=RHI_DEPTH_OFF || state->depth_write)))return RHI_ERROR_INVALID_ARGUMENT;
     return rhi_build_pipeline(rhi,desc,out,0,state,format);
 }
 

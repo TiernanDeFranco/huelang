@@ -11,6 +11,12 @@ static const uint8_t source_pixels[2u * 2u * 4u] = {
     0, 0, 255, 255, 255, 255, 255, 255
 };
 static int fail_readback;
+/* Exact old provider mock: target capability query returns zero and no
+ * format-specific query is allowed on that provider. */
+uint32_t rhi_target_capabilities(const rhi_t *device)
+{ assert(device); return 0; }
+uint32_t rhi_target_color_format(const rhi_t *device, rhi_target_t target)
+{ (void)device; (void)target; assert(!"legacy format query"); return UINT32_MAX; }
 
 rhi_result_t rhi_target_readback(rhi_t *device, rhi_target_t target,
                                  rhi_target_readback_desc_t *desc)

@@ -1,5 +1,14 @@
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#define _DEFAULT_SOURCE
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #define RHI_IMPLEMENTATION
 #include "rhi.h"
+#include "hue_capture.c"
 
 #include <assert.h>
 #include <string.h>
@@ -115,9 +124,157 @@ static const rhi_backend_ext_t backend = {
     },
     .targets = &(const rhi_target_backend_t){
         RHI_TARGET_BACKEND_LEGACY_ABI_VERSION, target_create, target_destroy,
-        target_begin, target_end, target_readback, target_texture, NULL
+        target_begin, target_end, target_readback, target_texture, NULL, NULL, NULL
     }
 };
+
+/* ABI and dispatch validation only, not actual native GPU support. */
+static unsigned format_calls, cap_calls, r8_calls, raster_calls, r8_readbacks;
+static uint32_t r8_enabled = 1;
+static uint32_t advanced_caps(const void *state)
+{ (void)state; ++cap_calls; return r8_enabled ? RHI_TARGET_CAP_R8_COLOR_ONLY : 0u; }
+static uint32_t advanced_format(const void *state, rhi_target_t target)
+{
+    (void)state; ++format_calls;
+    return target == 12 ? RHI_TARGET_FORMAT_R8_UNORM :
+           target == 11 ? RHI_TARGET_FORMAT_RGBA8_SRGB : UINT32_MAX;
+}
+static rhi_result_t advanced_create(void *state,const rhi_target_desc_t *d,
+                                    rhi_target_t *target,rhi_texture_t *image)
+{
+    if (d->color_format != RHI_TARGET_FORMAT_R8_UNORM)
+        return target_create(state,d,target,image);
+    ++r8_calls;
+    assert(d->width == 5 && d->height == 3 && d->sampled == 1);
+    *target=12; *image=28; return RHI_OK;
+}
+static rhi_result_t advanced_readback(void *state,rhi_target_t target,rhi_target_readback_desc_t *d)
+{
+    if (target != 12) return target_readback(state,target,d);
+    ++r8_readbacks;
+    if (d->row_pitch < 5 || d->size < d->row_pitch*3u) return RHI_ERROR_INVALID_ARGUMENT;
+    for (uint32_t y=0;y<3;++y) memset((uint8_t *)d->pixels+y*d->row_pitch,0x80,5);
+    return RHI_OK;
+}
+static rhi_result_t advanced_depth(void *state,const rhi_target_desc_t *d,
+                                   rhi_target_t *target,rhi_texture_t *image,rhi_texture_t *depth)
+{
+    rhi_result_t result=target_create(state,d,target,image);
+    *depth=29; return result;
+}
+static rhi_result_t advanced_raster(void *state,const rhi_pipeline_desc_t *d,
+                                   const rhi_raster_state_t *r,uint32_t format,rhi_pipeline_t *out)
+{
+    (void)state;(void)d;
+    assert(format==RHI_TARGET_FORMAT_R8_UNORM&&r->depth_compare==RHI_DEPTH_OFF&&!r->depth_write);
+    ++raster_calls;*out=4;return RHI_OK;
+}
+static void advanced_abi(void)
+{
+    size_t page;char *mem;
+#if defined(_WIN32)
+    SYSTEM_INFO sys;DWORD protection;GetSystemInfo(&sys);page=sys.dwPageSize;
+    mem=VirtualAlloc(NULL,2*page,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+    assert(mem&&VirtualProtect(mem+page,page,PAGE_NOACCESS,&protection));
+#else
+    long n=sysconf(_SC_PAGESIZE);assert(n>0);page=(size_t)n;
+    mem=mmap(NULL,2*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+    assert(mem!=MAP_FAILED&&!mprotect(mem+page,page,PROT_NONE));
+#endif
+    rhi_backend_ext_t ext=backend;
+    ext.core.abi_version=RHI_BACKEND_TARGET_FORMAT_ABI_VERSION;
+    ext.create_target_raster_pipeline=advanced_raster;
+    rhi_target_backend_t table={RHI_TARGET_BACKEND_COLOR_ONLY_ABI_VERSION,
+        advanced_create,target_destroy,target_begin,target_end,advanced_readback,target_texture,
+        advanced_depth,advanced_caps,advanced_format};
+    const size_t sizes[]={0,offsetof(rhi_target_backend_t,create_with_depth),
+                            offsetof(rhi_target_backend_t,capabilities),sizeof table};
+    const rhi_target_desc_t r8={5,3,1,RHI_TARGET_FORMAT_R8_UNORM};
+    const rhi_target_desc_t rgba={32,16,1,RHI_TARGET_FORMAT_RGBA8_SRGB};
+    rhi_raster_state_t raster={RHI_DEPTH_OFF,0,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};
+    const rhi_pipeline_desc_t pipeline={0};
+    probe_t probe={0};
+    rhi_device_desc_t device={0};device.backend=&ext.core;device.backend_user=&probe;
+    uint8_t pixels[21];memset(pixels,0xa5,sizeof pixels);
+    rhi_target_readback_desc_t read={pixels,sizeof pixels,7};
+    for (uint32_t v=1;v<=3;++v) {
+        table.abi_version=v;void *slot=mem+page-sizes[v];memcpy(slot,&table,sizes[v]);ext.targets=slot;
+        rhi_t *r=NULL;assert(rhi_init(&device,&r)==RHI_OK);
+        assert(rhi_target_capabilities(r)==(v==3?(uint32_t)RHI_TARGET_CAP_R8_COLOR_ONLY:0u));
+        rhi_target_t target=99;rhi_texture_t image=99,depth=99;rhi_pipeline_t p=99;
+        assert(rhi_create_target(r,&r8,&target,&image)==(v==3?RHI_OK:RHI_ERROR_UNSUPPORTED));
+        assert(target==(v==3?12u:0u)&&image==(v==3?28u:0u));
+        assert(rhi_create_target_raster_pipeline(r,&pipeline,&raster,RHI_TARGET_FORMAT_R8_UNORM,&p)==
+               (v==3?RHI_OK:RHI_ERROR_UNSUPPORTED)&&p==(v==3?4u:0u));
+        assert(rhi_create_target_with_depth(r,&r8,&target,&image,&depth)!=RHI_OK&&!target&&!image&&!depth);
+        assert(rhi_target_readback(r,11,&read)==RHI_ERROR_INVALID_ARGUMENT);
+        assert(rhi_target_readback(r,1234,&read)==RHI_ERROR_INVALID_ARGUMENT);
+        assert(rhi_target_readback(r,12,&read)==(v==3?RHI_OK:RHI_ERROR_INVALID_ARGUMENT));
+        assert(rhi_create_target(r,&rgba,&target,&image)==RHI_OK&&target==11&&image==27);
+        assert(rhi_create_target_with_depth(r,&rgba,&target,&image,&depth)==
+               (v==1?RHI_ERROR_UNSUPPORTED:RHI_OK));
+        rhi_shutdown(r);
+    }
+    assert(r8_calls==1&&raster_calls==1&&r8_readbacks==1&&format_calls==3);
+    for (uint32_t y=0;y<3;++y) for (uint32_t x=0;x<7;++x)
+        assert(pixels[y*7+x]==(x<5?0x80:0xa5));
+    uint32_t *unknown=(uint32_t *)(mem+page-sizeof(uint32_t));*unknown=4;ext.targets=(const void*)unknown;
+    rhi_t *r=NULL;assert(rhi_init(&device,&r)==RHI_OK);
+    assert(rhi_target_backend(r)==NULL&&rhi_target_capabilities(r)==0);
+    rhi_shutdown(r);
+    table.abi_version=3;ext.targets=&table;
+    assert(rhi_init(&device,&r)==RHI_OK);
+    unsigned before=cap_calls;
+    table.color_format=NULL;assert(rhi_target_capabilities(r)==0&&cap_calls==before);
+    table.color_format=advanced_format;table.capabilities=NULL;assert(rhi_target_capabilities(r)==0);
+    table.capabilities=advanced_caps;table.readback=NULL;assert(rhi_target_capabilities(r)==0);
+    table.readback=advanced_readback;ext.create_target_raster_pipeline=NULL;
+    assert(rhi_target_capabilities(r)==0);
+    ext.create_target_raster_pipeline=advanced_raster;r8_enabled=0;
+    assert(rhi_target_capabilities(r)==0);
+    rhi_target_t t=99;rhi_texture_t image=99;
+    assert(rhi_create_target(r,&r8,&t,&image)==RHI_ERROR_UNSUPPORTED&&!t&&!image);
+    r8_enabled=1;
+    char path[96];
+#if defined(_WIN32)
+    snprintf(path,sizeof path,"hue-r8-capture-guard-%lu.bmp",(unsigned long)GetCurrentProcessId());
+#else
+    snprintf(path,sizeof path,"hue-r8-capture-guard-%lu.bmp",(unsigned long)getpid());
+#endif
+    FILE *file=fopen(path,"wbx");assert(file);
+    assert(fwrite("KEEP",1,4,file)==4&&!fclose(file));
+    assert(hue_render_capture_save_bmp(r,12,5,3,path)==RHI_ERROR_UNSUPPORTED);
+    file=fopen(path,"rb");assert(file);
+    char kept[4];assert(fread(kept,1,4,file)==4&&!memcmp(kept,"KEEP",4)&&fgetc(file)==EOF);
+    assert(!fclose(file)&&!remove(path));
+    raster.depth_compare=RHI_DEPTH_ALWAYS;rhi_pipeline_t p=99;
+    assert(rhi_create_target_raster_pipeline(r,&pipeline,&raster,RHI_TARGET_FORMAT_R8_UNORM,&p)==RHI_ERROR_INVALID_ARGUMENT&&!p);
+    raster.depth_compare=RHI_DEPTH_OFF;raster.depth_write=1;
+    assert(rhi_create_target_raster_pipeline(r,&pipeline,&raster,RHI_TARGET_FORMAT_R8_UNORM,&p)==RHI_ERROR_INVALID_ARGUMENT&&!p);
+    const rhi_target_desc_t oversize={UINT32_MAX,2,1,RHI_TARGET_FORMAT_R8_UNORM};
+    assert(rhi_create_target(r,&oversize,&t,&image)==RHI_ERROR_LIMIT&&!t&&!image);
+    read.row_pitch=0;assert(rhi_target_readback(r,12,&read)==RHI_ERROR_INVALID_ARGUMENT);
+    assert(r8_calls==1&&raster_calls==1&&r8_readbacks==1);
+    rhi_shutdown(r);
+    /* Exact outer table prefixes 1-11, with complete nested v3. Only v7+
+     * actually carries the format-specific raster callback. */
+    const size_t outer_sizes[]={0,sizeof(rhi_backend_t),offsetof(rhi_backend_ext_t,texture_chain),
+        offsetof(rhi_backend_ext_t,draw_indexed),offsetof(rhi_backend_ext_t,create_raster_pipeline),
+        offsetof(rhi_backend_ext_t,update_buffer),offsetof(rhi_backend_ext_t,create_target_raster_pipeline),
+        offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),
+        offsetof(rhi_backend_ext_t,resident_compute),offsetof(rhi_backend_ext_t,compacted_draw),sizeof ext};
+    for(uint32_t v=1;v<=11;++v){
+        ext.core.abi_version=v;void *slot=mem+page-outer_sizes[v];memcpy(slot,&ext,outer_sizes[v]);
+        device.backend=slot;assert(rhi_init(&device,&r)==RHI_OK);
+        assert(rhi_target_capabilities(r)==(v>=7?(uint32_t)RHI_TARGET_CAP_R8_COLOR_ONLY:0u));
+        rhi_shutdown(r);
+    }
+#if defined(_WIN32)
+    assert(VirtualFree(mem,0,MEM_RELEASE));
+#else
+    assert(!munmap(mem,page*2));
+#endif
+}
 
 int main(void)
 {
@@ -153,5 +310,6 @@ int main(void)
     assert(rhi_destroy_target(rhi, target) == RHI_OK);
     assert(probe.target_destroyed == 1);
     rhi_shutdown(rhi);
+    advanced_abi();
     return 0;
 }

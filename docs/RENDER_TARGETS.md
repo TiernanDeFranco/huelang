@@ -67,6 +67,26 @@ rejected until the owning target is destroyed.
 Backends without this extension return `unsupported`. The extension does not
 change bindless or auto-bind resource selection.
 
+## Optional R8 color-only targets (target extension ABI 3)
+
+Check `target::capabilities(device)` for `target::capability_r8_color_only()`
+before requesting `target::format_r8_unorm()`. Legacy target ABI 1 and 2 and
+providers without this actual capability return zero; requests are unsupported,
+not silently converted to RGBA. ABI 3 adds two read-only queries, feature bits
+and exact target color format (unknown target returns UINT32_MAX). The outer
+backend ABI and the existing target table prefixes are unchanged.
+
+A supporting provider creates a native one-byte normalized red color target
+without a depth attachment. Its raster pipeline must disable depth testing and
+writes. `create_with_depth` does not support R8. The color fragment still has the
+existing vec4 interface; the attachment stores only R. Readback accepts pitches
+of at least width bytes, including odd pitches, and preserves padding. The
+RGBA-only BMP exporter rejects R8; use the raw one-byte readback. The
+provider validates actual format, extent and destination size. Legacy RGBA
+pitch, depth and clear behavior remains unchanged. The capability is not enabled
+by this ABI definition alone: native providers must separately implement and
+advertise the complete render/sample/transfer path.
+
 ## Vulkan backend hook
 
 The Vulkan implementation keeps target handles in a fixed 64-slot pool. Its

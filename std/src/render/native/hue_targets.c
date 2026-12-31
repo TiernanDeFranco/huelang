@@ -2,6 +2,11 @@
 
 #include <limits.h>
 
+uint32_t hue_render_target_capabilities(void *device)
+{
+    return rhi_target_capabilities(device);
+}
+
 int32_t hue_render_create_target(void *device, uint32_t width, uint32_t height,
                                  uint32_t sampled, uint32_t format,
                                  uint32_t *out_target, uint32_t *out_texture)

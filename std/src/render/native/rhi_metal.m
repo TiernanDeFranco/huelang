@@ -838,7 +838,7 @@ static void stats(const void*state,rhi_stats_t*out){
     out->samplers=live_count(s,METAL_SAMPLER_ROW_BASE,METAL_DIRECT_SAMPLERS);
     out->pipelines=live_count(s,METAL_PIPELINE_ROW_BASE,METAL_PIPELINES);
 }
-static const rhi_target_backend_t targets={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_with_depth};
+static const rhi_target_backend_t targets={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_with_depth,NULL,NULL};
 static const rhi_backend_ext_t backend={
     .core={RHI_BACKEND_FILE_RELOAD_ABI_VERSION,init,metal_shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload,begin_frame,begin_pass,set_pipeline,push,draw,end_pass,end_frame},
     .targets=&targets,.pipeline_live=pipeline_live,.texture_chain=texture_chain,.capabilities=caps,.stats=stats,.compute_create=compute_create,.compute_run=compute_run,.compute_destroy=compute_destroy,.draw_indexed=draw_indexed,.update_buffer=update_buffer,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster

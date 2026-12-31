@@ -716,7 +716,7 @@ static void caps(const void*s,rhi_capabilities_t*out){out->bindless=1;out->compu
 static void stats(const void*s,rhi_stats_t*out){out->gpu_ns=static_cast<const Device*>(s)->gpu_ns;}
 #include "rhi_d3d12_resident.h"
 #include "rhi_d3d12_compaction.h"
-static const rhi_target_backend_t target_ops={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_target_depth};
+static const rhi_target_backend_t target_ops={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_target_depth,nullptr,nullptr};
 static const rhi_backend_ext_t ops=[](){rhi_backend_ext_t x{};x.core={RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION,init,shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload_buffer,begin_frame,begin_swap_pass,set_pipeline,push,draw,end_swap_pass,end_frame};x.targets=&target_ops;x.texture_chain=texture_chain;x.capabilities=caps;x.stats=stats;x.compute_create=compute_create;x.compute_run=compute_run;x.compute_destroy=compute_destroy;x.draw_indexed=draw_indexed;x.update_buffer=update_buffer;x.create_raster_pipeline=create_raster;x.create_target_raster_pipeline=make_pipeline;x.cache_identity=cache_identity;x.resident_compute=&resident_ops;x.compacted_draw=&compacted_ops;return x;}();
 }
 extern "C" const rhi_backend_t*rhi_d3d12_backend(void){return &ops.core;}

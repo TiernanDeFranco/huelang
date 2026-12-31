@@ -203,3 +203,36 @@ struct Standard {
         assert_eq!(native::emit(&c).unwrap().units,native::emit(&f.check(&mut clean)).unwrap().units);
     }
 }
+
+#[test]
+fn optional_r8_target_capability_and_handle_contract() {
+    let tail=r#"
+    let features=target::capabilities(d);
+    if features.bit_and(target::capability_r8_color_only()) == 0 {
+        render::shutdown(d); return 0;
+    }
+    let mut t:target::Target=0;
+    let mut tex:render::Texture=0;
+    let made=target::create@(d,5,3,1,target::format_r8_unorm(),&mut t,&mut tex);
+    if made==0 {
+        let mut pixels:[u8;21]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+        target::readback@(d,t,&mut pixels,7);
+        target::destroy(d,t);
+    }
+"#;
+    let prefix=OFFSCREEN_PREFIX.replace("use std::render;","use std::render; use std::render::target;");
+    let source=format!("{prefix}{tail}{OFFSCREEN_SUFFIX}");
+    let f=Fixture::new(&source);let mut s=Session::default();
+    for (os,backend) in [(SourceOs::Windows,ShaderBackend::Vulkan),
+        (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("unused-dxc")}),
+        (SourceOs::Linux,ShaderBackend::Vulkan),(SourceOs::Macos,ShaderBackend::Metal)]{
+        s.set_source_os(os);s.set_shader_backend(backend);
+        let checked=f.check(&mut s);assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+        let emitted=native::emit(&checked).unwrap();
+        let units=emitted.units.join("\n");
+        assert!(units.contains("hue_render_target_capabilities"));
+        assert!(units.contains("hue_render_create_target"));
+    }
+    f.write(&source.replace("let features=target::capabilities(d);","render::shutdown(d); let features=target::capabilities(d);"));
+    let checked=f.check(&mut s);assert!(!checked.diagnostics.is_empty());assert!(native::emit(&checked).is_err());
+}

@@ -7,6 +7,7 @@
 
 #define RHI_TARGET_BACKEND_LEGACY_ABI_VERSION 1u
 #define RHI_TARGET_BACKEND_ABI_VERSION 2u
+#define RHI_TARGET_BACKEND_COLOR_ONLY_ABI_VERSION 3u
 #define RHI_TARGET_MAX_READBACK_BYTES (256u * 1024u * 1024u)
 
 typedef uint32_t rhi_target_t;
@@ -35,11 +36,18 @@ typedef struct rhi_target_backend {
     rhi_result_t (*readback)(void *state, rhi_target_t, rhi_target_readback_desc_t *);
     rhi_texture_t (*texture)(const void *state, rhi_target_t);
     rhi_result_t (*create_with_depth)(void *, const rhi_target_desc_t *, rhi_target_t *, rhi_texture_t *, rhi_texture_t *);
+    /* v3 only. Pure read-only queries; format returns UINT32_MAX for an
+     * unknown target. R8 capability promises a complete color-only path,
+     * including sampling, raster pipeline and native one-byte readback. */
+    uint32_t (*capabilities)(const void *state);
+    uint32_t (*color_format)(const void *state, rhi_target_t);
 } rhi_target_backend_t;
 
 /* The core dispatcher exposes an extension table only when the backend has
  * one. These wrappers preserve the normal rhi_t lifetime and state checks. */
 const rhi_target_backend_t *rhi_target_backend(const rhi_t *rhi);
+/* Unknown (including legacy providers) returns UINT32_MAX. */
+uint32_t rhi_target_color_format(const rhi_t *rhi, rhi_target_t target);
 rhi_result_t rhi_create_target(rhi_t *rhi, const rhi_target_desc_t *desc,
                                rhi_target_t *out_target, rhi_texture_t *out_texture);
 rhi_result_t rhi_create_target_with_depth(rhi_t *, const rhi_target_desc_t *, rhi_target_t *, rhi_texture_t *, rhi_texture_t *);
@@ -63,7 +71,8 @@ static const rhi_target_backend_t *rhi_target_backend_checked(const rhi_t *rhi)
     extension = rhi_extensions(rhi);
     targets = extension ? extension->targets : NULL;
     if (!targets || (targets->abi_version != RHI_TARGET_BACKEND_LEGACY_ABI_VERSION &&
-                     targets->abi_version != RHI_TARGET_BACKEND_ABI_VERSION) ||
+                     targets->abi_version != RHI_TARGET_BACKEND_ABI_VERSION &&
+                     targets->abi_version != RHI_TARGET_BACKEND_COLOR_ONLY_ABI_VERSION) ||
         !targets->create || !targets->destroy || !targets->begin || !targets->end ||
         !targets->texture)
         return NULL;
@@ -73,6 +82,27 @@ static const rhi_target_backend_t *rhi_target_backend_checked(const rhi_t *rhi)
 const rhi_target_backend_t *rhi_target_backend(const rhi_t *rhi)
 {
     return rhi_target_backend_checked(rhi);
+}
+
+uint32_t rhi_target_capabilities(const rhi_t *rhi)
+{
+    const rhi_target_backend_t *targets = rhi_target_backend_checked(rhi);
+    const rhi_backend_ext_t *ext;
+    if (!targets || targets->abi_version != RHI_TARGET_BACKEND_COLOR_ONLY_ABI_VERSION ||
+        !targets->capabilities || !targets->color_format || !targets->readback ||
+        rhi->backend->abi_version < RHI_BACKEND_TARGET_FORMAT_ABI_VERSION)
+        return 0;
+    ext = rhi_extensions(rhi);
+    if (!ext || !ext->create_target_raster_pipeline) return 0;
+    return targets->capabilities(rhi->state) & RHI_TARGET_CAP_R8_COLOR_ONLY;
+}
+
+uint32_t rhi_target_color_format(const rhi_t *rhi, rhi_target_t target)
+{
+    const rhi_target_backend_t *targets = rhi_target_backend_checked(rhi);
+    if (!targets || targets->abi_version != RHI_TARGET_BACKEND_COLOR_ONLY_ABI_VERSION ||
+        !targets->color_format || !target) return UINT32_MAX;
+    return targets->color_format(rhi->state, target);
 }
 
 rhi_result_t rhi_create_target(rhi_t *rhi, const rhi_target_desc_t *desc,
@@ -86,10 +116,13 @@ rhi_result_t rhi_create_target(rhi_t *rhi, const rhi_target_desc_t *desc,
     if (rhi->recording != RHI_STATE_IDLE) return RHI_ERROR_INVALID_STATE;
     if (!desc || !out_target || !out_texture || !desc->width || !desc->height)
         return RHI_ERROR_INVALID_ARGUMENT;
-    if(desc->color_format>RHI_TARGET_FORMAT_RGBA16_FLOAT)return RHI_ERROR_INVALID_ARGUMENT;
+    if(desc->color_format>RHI_TARGET_FORMAT_R8_UNORM)return RHI_ERROR_INVALID_ARGUMENT;
+    if(desc->color_format==RHI_TARGET_FORMAT_R8_UNORM &&
+       !(rhi_target_capabilities(rhi)&RHI_TARGET_CAP_R8_COLOR_ONLY))return RHI_ERROR_UNSUPPORTED;
     if(desc->color_format==RHI_TARGET_FORMAT_RGBA16_FLOAT&&
        rhi->backend->abi_version<RHI_BACKEND_TARGET_FORMAT_ABI_VERSION)return RHI_ERROR_UNSUPPORTED;
-    const uint32_t bpp=desc->color_format==RHI_TARGET_FORMAT_RGBA16_FLOAT?8u:4u;
+    const uint32_t bpp=desc->color_format==RHI_TARGET_FORMAT_R8_UNORM?1u:
+        desc->color_format==RHI_TARGET_FORMAT_RGBA16_FLOAT?8u:4u;
     if (desc->width > UINT32_MAX / bpp || desc->height > UINT32_MAX / desc->width ||
         (size_t)desc->width * desc->height > RHI_TARGET_MAX_READBACK_BYTES / bpp)
         return RHI_ERROR_LIMIT;
@@ -182,8 +215,14 @@ rhi_result_t rhi_target_readback(rhi_t *rhi, rhi_target_t target,
         return RHI_ERROR_INVALID_ARGUMENT;
     if (desc->size > RHI_TARGET_MAX_READBACK_BYTES)
         return RHI_ERROR_LIMIT;
-    if (desc->row_pitch < 4u || (desc->row_pitch % 4u) != 0u)
-        return RHI_ERROR_INVALID_ARGUMENT;
+    if (!desc->row_pitch) return RHI_ERROR_INVALID_ARGUMENT;
+    if (desc->row_pitch < 4u || (desc->row_pitch % 4u) != 0u) {
+        /* Preserve the legacy rejection on old providers and non-R8 targets.
+         * Providers remain responsible for the actual width/height/pitch bounds. */
+        if (!(rhi_target_capabilities(rhi) & RHI_TARGET_CAP_R8_COLOR_ONLY) ||
+            targets->color_format(rhi->state, target) != RHI_TARGET_FORMAT_R8_UNORM)
+            return RHI_ERROR_INVALID_ARGUMENT;
+    }
     return targets->readback(rhi->state, target, desc);
 }
 

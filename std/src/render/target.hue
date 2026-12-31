@@ -13,9 +13,18 @@ pub type Target = u32;
 pub fn format_rgba8_unorm() -> u32 { 0 }
 pub fn format_rgba8_srgb() -> u32 { 1 }
 pub fn format_rgba16_float() -> u32 { 2 }
+pub fn format_r8_unorm() -> u32 { 3 }
+pub fn capability_r8_color_only() -> u32 { 1 }
+
+/// Optional target features. Older providers return zero. R8 is one native
+/// normalized red channel with no depth attachment; use a depth-disabled pipeline.
+pub trusted ffi fn capabilities(device: Device) -> u32
+    symbol: "hue_render_target_capabilities"
+    effects: [BorrowHandle(device, shutdown)];
 
 /// Create an offscreen color target and its sampled texture handle.
 /// `sampled` should be nonzero when the texture will be read by a later draw.
+/// R8 requires capability_r8_color_only() and is not accepted by create_with_depth.
 pub trusted ffi @fn create(
     device: Device, width: u32, height: u32, sampled: u32, format: u32,
     out_target: &mut Target, out_texture: &mut Texture
@@ -52,7 +61,8 @@ pub trusted ffi fn texture(device: Device, target: Target) -> Texture
 
 /// Copy native color pixels into a caller-owned buffer. RGBA8 is 4 bytes/pixel;
 /// RGBA16_FLOAT is 8 bytes/pixel (four native-endian binary16 lanes).
-/// Row pitch must be at least width * bytes_per_pixel and divisible by that size.
+/// R8_UNORM has one byte/pixel. Row pitch must be at least width *
+/// bytes_per_pixel and divisible by that size.
 pub trusted ffi @fn readback(
     device: Device, target: Target, pixels: &mut [u8], row_pitch: u32
 ) -> i32
