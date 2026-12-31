@@ -74,6 +74,9 @@ use std::fs::FileSystem; use std::ffi::CStr;
 use std::fs::{FileSystem,Transfer};
 use std::ffi::CStr;
 #[target(MockDisk)] impl FileSystem {
+    unavailable open;
+    unavailable read;
+    unavailable close;
     @fn read_all(path:&CStr,out:&mut [u8])->Transfer {
         if out.len()==0{return Transfer{bytes:0,status:6};}
         out[0]=42;
@@ -136,6 +139,9 @@ use std::fs::{FileSystem,File,Transfer,read_all};
 use std::ffi::CStr;
 #[target(Freestanding)]
 impl FileSystem {
+    unavailable open;
+    unavailable read;
+    unavailable close;
     fn read_all(path:&CStr,out:&mut [u8])->Transfer {
         if out.len()==0 {return Transfer{bytes:0,status:6};}
         out[0]=42; Transfer{bytes:1,status:0}
@@ -214,4 +220,281 @@ fn macos_filesystem_provider_source_free_native_c(){
         .arg("-o").arg(&out).output().unwrap();
     assert!(build.status.success(),"{}",String::from_utf8_lossy(&build.stderr));
     assert_eq!(std::process::Command::new(out).current_dir(&runtime).status().unwrap().code(),Some(0));
+}
+
+const HOST_HANDLES:&str=r#"
+use std::fs::{FileSystem,File,hue_fs_open,hue_fs_read,hue_fs_close,buffered,ok,end_of_file,not_found};
+use std::ffi::CStr;
+@fn main()->i32{
+    let mut status:i32=0;
+    let data:[u8;3]=[42,17,9];
+    let w=File::create@(CStr::literal("fixture.bin"),buffered(),&mut status);
+    if w.is_null(){return 1;}
+    let written=File::write_all_bytes@(w,&data,&mut status);
+    let write_ok=status==ok() && written==3;
+    FileSystem::close(w);
+    if !write_ok{return 2;}
+    let h=FileSystem::open@(CStr::literal("fixture.bin"),buffered(),&mut status);
+    if h.is_null(){return 3;}
+    let mut out:[u8;2]=[0,0];
+    let n=File::read@(h,&mut out,&mut status);
+    #[assert(n<=out.len())];
+    let first=status==ok() && n==2 && out[0]==42 && out[1]==17;
+    let m=hue_fs_read@(h,&mut out,&mut status);
+    let last=status==end_of_file() && m==1 && out[0]==9;
+    File::close(h);
+    if !first || !last{return 4;}
+    let raw=hue_fs_open@(CStr::literal("fixture.bin"),buffered(),&mut status);
+    if raw.is_null(){return 5;}
+    let k=FileSystem::read@(raw,&mut out,&mut status);
+    let raw_ok=k==2 && out[0]==42 && out[1]==17;
+    hue_fs_close(raw);
+    if !raw_ok{return 6;}
+    let missing=File::open@(CStr::literal("absent.bin"),buffered(),&mut status);
+    if !missing.is_null(){File::close(missing);return 7;}
+    if status!=not_found(){return 8;}
+    42
+}
+"#;
+
+fn fs_id(c:&hue::Check,path:&str)->usize{
+    c.project.lookup_function(0,&path.split("::").map(str::to_owned).collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn filesystem_handle_aliases_keep_same_native_ids_and_legacy_family_on_all_hosted_projections(){
+    let f=Fixture::new(HOST_HANDLES);
+    let mut s=Session::default();
+    for os in [SourceOs::Windows,SourceOs::Linux,SourceOs::Macos,SourceOs::Windows]{
+        s.set_source_os(os);
+        let c=f.check(&mut s);assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+        for method in ["open","read","close"]{
+            let id=fs_id(&c,&format!("std::fs::FileSystem::{method}"));
+            assert_eq!(id,fs_id(&c,&format!("std::fs::File::{method}")));
+            assert_eq!(id,fs_id(&c,&format!("std::fs::hue_fs_{method}")));
+            let sig=&c.functions[id].signature;
+            assert!(sig.foreign.is_some()&&sig.permission_frame.is_some());
+            assert_eq!(sig.ffi.as_ref().unwrap().symbol,format!("hue_fs_{method}"));
+        }
+        assert!(c.assumes_foreign_contracts());
+    }
+}
+
+#[test]
+fn filesystem_handle_aliases_preserve_nullable_and_release_checks(){
+    let f=Fixture::new("");
+    let mut s=Session::default();s.set_source_os(SourceOs::Windows);
+    let open=r#"let mut status:i32=0;let h=FileSystem::open@(CStr::literal("fixture.bin"),0,&mut status);"#;
+    let guard="if h.is_null(){return;}";
+    for (body,code) in [
+        (format!(r#"{open}let mut out:[u8;1]=[0];File::read@(h,&mut out,&mut status);"#),"HUE-F014"),
+        (format!("{open}{guard}File::close(h);hue_fs_close(h);"),"HUE-F014"),
+        (format!(r#"{open}{guard}let alias=h;File::close(h);let mut out:[u8;1]=[0];FileSystem::read@(alias,&mut out,&mut status);"#),"HUE-F014"),
+        (format!("{open}{guard}"),"HUE-F015"),
+        (format!("{open}let _escaped=[h];"),"HUE-F015"),
+        ("let _release=File::close;".into(),"HUE-F001"),
+    ]{
+        f.write("main.hue",format!("use std::fs::{{FileSystem,File,hue_fs_close}};use std::ffi::CStr;@fn main(){{{body}}}"));
+        let c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code==code),"{body}\n{:#?}",c.diagnostics);
+        assert!(native::emit(&c).is_err());
+    }
+}
+
+const CUSTOM_ADAPTER:&str=r#"
+use std::fs::{FileSystem,Transfer};
+use std::ffi::CStr;
+use C "mock.c";
+trusted ffi @fn mock_open(path:&CStr,mode:i32,status:&mut i32)->^mut ()
+    effects:[Read(path),Write(status),Acquire(mock_close)];
+trusted ffi @fn mock_read(file:^mut (),out:&mut [u8],status:&mut i32)->usize
+    ens:[result<=out.len()]
+    effects:[BorrowHandle(file,mock_close),Write(out),Write(status)];
+trusted ffi fn mock_close(file:^mut ()) effects:[Release(file)];
+#[target(MockDisk)]
+impl FileSystem {
+    fn read_all(path:&CStr,out:&mut [u8])->Transfer {
+        if out.len()==0{return Transfer{bytes:0,status:6};}
+        out[0]=42;Transfer{bytes:1,status:0}
+    }
+    use self::mock_open as open;
+    use self::mock_read as read;
+    use self::mock_close as close;
+}
+"#;
+const CUSTOM_C:&str=r#"
+#include <stdint.h>
+#include <stdlib.h>
+void *mock_open(const char *path,int32_t mode,int32_t *status){
+    if(path[0]!='g'||mode<0){*status=1;return NULL;}
+    uint8_t *h=malloc(1);if(!h){*status=4;return NULL;}*h=42;*status=0;return h;
+}
+uint64_t mock_read(void *file,uint8_t *out,uint64_t cap,int32_t *status){
+    *status=0;if(!cap)return 0;out[0]=*(const uint8_t*)file;return 1;
+}
+void mock_close(void *file){free(file);}
+"#;
+const CUSTOM_MAIN:&str=r#"
+use std::fs::{FileSystem,File,read_all,ok};
+use std::ffi::CStr;
+@fn main()->i32{
+    let mut status:i32=0;
+    let h=File::open@(CStr::literal("good"),0,&mut status);
+    if h.is_null(){return 1;}
+    let mut out:[u8;1]=[0];
+    let n=FileSystem::read@(h,&mut out,&mut status);
+    #[assert(n<=out.len())];
+    let correct=n==1 && status==ok() && out[0]==42;
+    File::close(h);
+    if !correct{return 2;}
+    let result=read_all@(CStr::literal("good"),&mut out);
+    if result.bytes!=1||result.status!=ok(){return 3;}
+    42
+}
+"#;
+fn custom_target(f:&Fixture)->ExternalTarget{
+    let mut target=ExternalTarget::new(CAbi::Win64);
+    target.name=Some("MockDisk".into());
+    target.capabilities.insert("fs".into());target.capabilities.insert("heap".into());
+    target.modules.insert("adapter".into(),f.0.join("adapter.hue"));
+    target
+}
+
+#[test]
+fn selected_custom_fs_handle_family_cannot_mix_with_host_raw_or_remaining_host_methods(){
+    let f=Fixture::new(CUSTOM_MAIN);
+    f.write("adapter.hue",CUSTOM_ADAPTER);f.write("mock.c",CUSTOM_C);
+    let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(custom_target(&f));
+    let valid=f.check(&mut s);assert!(valid.diagnostics.is_empty(),"{:#?}",valid.diagnostics);
+    for method in ["open","read","close"]{
+        let selected=fs_id(&valid,&format!("std::fs::FileSystem::{method}"));
+        assert_eq!(selected,fs_id(&valid,&format!("std::fs::File::{method}")));
+        assert_ne!(selected,fs_id(&valid,&format!("std::fs::hue_fs_{method}")));
+    }
+    let source=native::emit(&valid).unwrap();
+    assert!(source.c_sources.iter().any(|(p,_)|p.ends_with("mock.c")));
+    assert!(!source.c_sources.iter().any(|(p,_)|p.ends_with("fs/native.c")));
+    let open=r#"let mut status:i32=0;let h=File::open@(CStr::literal("good"),0,&mut status);if h.is_null(){return;} "#;
+    let wrong_close=r#"let mut status:i32=0;let h=hue_fs_open@(CStr::literal("good"),0,&mut status);if h.is_null(){return;}File::close(h);"#;
+    for body in [
+        format!("{open}hue_fs_close(h);"),
+        format!("{open}let mut out:[u8;1]=[0];hue_fs_read@(h,&mut out,&mut status);File::close(h);"),
+        format!("{open}let data:[u8;1]=[0];File::write@(h,&data,&mut status);File::close(h);"),
+        wrong_close.into(),
+    ]{
+        f.write("main.hue",format!("use std::fs::{{File,FileSystem,hue_fs_open,hue_fs_read,hue_fs_close}};use std::ffi::CStr;@fn main(){{{body}}}"));
+        let c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F014"),"{body}\n{:#?}",c.diagnostics);
+        assert!(native::emit(&c).is_err());
+    }
+}
+
+#[test]
+fn partial_custom_filesystem_requires_explicit_missing_methods_and_rejects_reached_alias(){
+    let f=Fixture::new(r#"use std::fs::{File,FileSystem};fn main()->i32{42}"#);
+    let partial=r#"use std::fs::{FileSystem,Transfer};use std::ffi::CStr;
+#[target(MockDisk)] impl FileSystem {
+    fn read_all(path:&CStr,out:&mut [u8])->Transfer {Transfer{bytes:0,status:0}}
+    unavailable open;unavailable read;unavailable close;
+}"#;
+    f.write("adapter.hue",partial);
+    let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(custom_target(&f));
+    let c=f.check(&mut s);assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+    assert!(native::emit(&c).unwrap().c_sources.is_empty());
+    f.write("adapter.hue",partial.replace("unavailable open;unavailable read;unavailable close;",""));
+    let c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("missing: open, read, close")),"{:#?}",c.diagnostics);
+    f.write("adapter.hue",partial);
+    f.write("main.hue",r#"use std::fs::File;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=File::open@(CStr::literal("good"),0,&mut status);if !h.is_null(){File::close(h);}}"#);
+    let c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("FileSystem::open")&&d.message.contains("explicitly unavailable")),"{:#?}",c.diagnostics);
+    assert!(native::emit(&c).is_err());
+}
+
+#[test]
+#[ignore="requires packaged Hue C/Cranelift native tools"]
+fn filesystem_handle_aliases_execute_source_free_on_host_backends(){
+    let f=Fixture::new(HOST_HANDLES);
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let runtime=f.0.join("runtime");fs::create_dir(&runtime).unwrap();
+    for backend in ["c","cranelift"]{
+        for release in [false,true]{
+            let out=runtime.join(format!("{backend}-{release}.exe"));
+            let mut cmd=std::process::Command::new(&cli);
+            cmd.current_dir(&f.0).args(["build","main.hue","--backend",backend,"--out"]).arg(&out);
+            if release{cmd.arg("--release");}
+            let build=cmd.output().unwrap();
+            assert!(build.status.success(),"{} {}",String::from_utf8_lossy(&build.stdout),String::from_utf8_lossy(&build.stderr));
+        }
+    }
+    fs::remove_file(f.0.join("main.hue")).unwrap();
+    for backend in ["c","cranelift"]{
+        for release in [false,true]{
+            let out=runtime.join(format!("{backend}-{release}.exe"));
+            assert_eq!(std::process::Command::new(out).current_dir(&runtime).status().unwrap().code(),Some(42));
+            assert_eq!(fs::read(runtime.join("fixture.bin")).unwrap(),[42,17,9]);
+        }
+    }
+}
+
+#[test]
+#[ignore="requires the explicit custom target C compiler"]
+fn selected_custom_fs_runs_only_its_native_adapter(){
+    let f=Fixture::new(CUSTOM_MAIN);
+    f.write("adapter.hue",CUSTOM_ADAPTER);f.write("mock.c",CUSTOM_C);
+    let cc=std::env::var("HUE_TEST_CUSTOM_CC").expect("set mock target compiler").replace('\\',"/");
+    let quoted=serde_json::to_string(&cc).unwrap();
+    let profile=format!(r#"format=1
+name="MockDisk"
+arch="x86_64"
+abi="win64"
+data_layout="llp64-le"
+os="none"
+environment="hosted"
+backend="c"
+capabilities=["fs","heap"]
+entry="hue"
+[modules]
+adapter="adapter.hue"
+[toolchain]
+cc=[{quoted},"--target=x86_64-w64-windows-gnu"]
+linker=[{quoted},"--target=x86_64-w64-windows-gnu"]
+"#);
+    f.write("mock.toml",profile);
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let out=f.0.join("custom.exe");
+    let build=std::process::Command::new(&cli).current_dir(&f.0).args(["build","main.hue","--target","mock.toml","--release","--json","--out"]).arg(&out).output().unwrap();
+    assert!(build.status.success(),"{} {}",String::from_utf8_lossy(&build.stdout),String::from_utf8_lossy(&build.stderr));
+    let report:serde_json::Value=serde_json::from_slice(&build.stdout).unwrap();
+    assert_eq!(report["native"]["c_units"],1);
+    for file in ["main.hue","adapter.hue","mock.c","mock.toml"]{fs::remove_file(f.0.join(file)).unwrap();}
+    assert_eq!(std::process::Command::new(out).status().unwrap().code(),Some(42));
+}
+
+
+#[cfg(target_os="linux")]
+#[test]
+#[ignore="requires native Linux /dev/full and packaged C/Cranelift tools"]
+fn linux_whole_file_write_reports_delayed_buffered_close_failure(){
+    assert!(std::path::Path::new("/dev/full").exists());
+    let f=Fixture::new(r#"
+use std::fs::{File,ok};
+use std::ffi::CStr;
+@fn main()->i32{
+    let data:[u8;1]=[42];
+    let r=File::write_all@(CStr::literal("/dev/full"),&data);
+    if r.bytes!=1 || r.status==ok(){return 1;}
+    let name:[u8;9]=[47,100,101,118,47,102,117,108,108];
+    let dynamic=File::write_all_path@(&name,&data);
+    if dynamic.bytes!=1 || dynamic.status==ok(){return 2;}
+    42
+}
+"#);
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    for backend in ["c","cranelift"]{
+        let out=f.0.join(backend);
+        let build=std::process::Command::new(&cli).current_dir(&f.0).args(["build","main.hue","--backend",backend,"--release","--out"]).arg(&out).output().unwrap();
+        assert!(build.status.success(),"{} {}",String::from_utf8_lossy(&build.stdout),String::from_utf8_lossy(&build.stderr));
+        assert_eq!(std::process::Command::new(out).status().unwrap().code(),Some(42));
+    }
 }

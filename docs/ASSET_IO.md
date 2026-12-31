@@ -14,7 +14,7 @@ For stream-oriented reads on an existing handle, `File::read_exact@(file, out, &
 
 `std::fs::rename_no_replace@(source, destination)` refuses an existing destination using the host's native no-replace policy (Windows MoveFileExW, Linux renameat2 with RENAME_NOREPLACE, or Apple renamex_np when available). It never substitutes a racy existence check. `rename_replace@` explicitly permits the host's native replacement rules. Neither enables cross-volume copy/delete or recursive deletion; `cross_device()` and `unsupported()` are distinct failure categories, and durability is not promised. The host controls directory/file replacement compatibility. Empty path arguments refuse. These are explicitly effectful native filesystem calls, not pure lexical operations.
 
-The hosted C adapters use UTF-16 Windows paths and byte-preserving POSIX paths. Use a checked `&CStr` path. Current file handles are local resources with explicit close and the APIs accept initialized buffers with capacity chosen by the caller.
+The selected `FileSystem::open/read/close` and `File::open/read/close` share one concrete native handle family and are direct aliases. A custom provider can supply that family, or explicitly mark those members unavailable while still supporting `read_all`. The other file operations and directory operations are currently hosted APIs: a custom handle cannot be passed to a different host family. The hosted C adapters use UTF-16 Windows paths and byte-preserving POSIX paths. Use a checked `&CStr` path. Current file handles are local resources with explicit close and the APIs accept initialized buffers with capacity chosen by the caller.
 
 Native Apple Silicon C tests now execute the existing scoped file and directory
 fixture matrix, including seek/size/metadata, read/write and flush, partial
@@ -27,8 +27,8 @@ cancellation oracle pass in release. The ordinary file/directory fixture also
 runs in both C profiles after removal of its isolated source/build workspace.
 Reproduce on Apple Silicon with
 `cargo test --locked --test file_io -- --include-ignored --test-threads=1`.
-This is native runtime evidence for the existing local-handle APIs, not a
-migration of these APIs to the `FileSystem` target provider. Apple ARM
+This matrix was recorded for the original local-handle APIs prior to the
+`FileSystem` open/read/close provider migration. Apple ARM
 Cranelift and Linux native runtime are not claimed by this matrix. Windows/Linux
 retain their existing two-backend test selections.
 

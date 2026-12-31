@@ -223,6 +223,10 @@ fn ape_whole_file_provider_aliases_check_without_cosmocc() {
 @fn main(){let mut status:i32=0;let f=File::open@(CStr::literal("input.bin"),0,&mut status);if !f.is_null(){File::close(f);}}"#,
         r#"use std::fs::File;
 fn main(){let close=File::close;}"#,
+        r#"use std::fs::FileSystem; use std::ffi::CStr;
+@fn main(){let mut status:i32=0;let f=FileSystem::open@(CStr::literal("input.bin"),0,&mut status);if !f.is_null(){FileSystem::close(f);}}"#,
+        r#"use std::fs::{hue_fs_open,hue_fs_close};use std::ffi::CStr;
+@fn main(){let mut status:i32=0;let f=hue_fs_open@(CStr::literal("input.bin"),0,&mut status);if !f.is_null(){hue_fs_close(f);}}"#,
         r#"use std::fs::File; use std::ffi::CStr;
 @fn main(){let mut data:[u8;1]=[0];let read=File::read_all;let result=read@(CStr::literal("input.bin"),&mut data);}"#,
     ] {

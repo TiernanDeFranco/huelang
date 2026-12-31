@@ -1,14 +1,14 @@
-pub use super::hue_fs_open as open;
+pub use super::FileSystem::open as open;
 pub use super::hue_fs_create as create;
 pub use super::hue_fs_create_new as create_new;
-pub use super::hue_fs_read as read;
+pub use super::FileSystem::read as read;
 pub use super::hue_fs_write as write;
 pub use super::hue_fs_seek as seek;
 pub use super::hue_fs_tell as position;
 pub use super::hue_fs_flush as flush;
 pub use super::hue_fs_size as size;
 pub use super::hue_fs_metadata as metadata;
-pub use super::hue_fs_close as close;
+pub use super::FileSystem::close as close;
 pub use super::read_all;
 pub use super::write_all;
 

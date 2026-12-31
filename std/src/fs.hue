@@ -152,13 +152,18 @@ pub @fn write_from(file:^mut (), data:&[u8])->Transfer
     Transfer { bytes: count, status: status }
 }
 
-/// Target-selected filesystem capability. This first operation transfers into
-/// caller storage and retains no open resource at the interface. Raw owning
-/// handle operations continue using their verified native protocol until the
-/// provider interface can express acquisition and release.
+/// Target-selected filesystem capability. The complete-file read retains no
+/// open resource. The native open/read/close methods use the selected
+/// implementation's concrete handle protocol, not an interchangeable pointer.
 pub provider FileSystem {
     @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer
         ens: [result.bytes <= out.len()];
+    @fn open(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
+        effects: [Read(path), Write(status), Acquire(FileSystem::close)];
+    @fn read(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+        ens: [result <= out.len()]
+        effects: [BorrowHandle(file, FileSystem::close), Write(out), Write(status)];
+    fn close(file: ^mut ()) effects: [Release(file)];
 }
 
 #[target(Windows, Linux, MacOS)]
@@ -166,6 +171,9 @@ impl FileSystem {
     @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer {
         read_all_native@(path, out)
     }
+    use self::hue_fs_open as open;
+    use self::hue_fs_read as read;
+    use self::hue_fs_close as close;
 }
 
 /// The legacy API is the same target-selected function, not a wrapper.
