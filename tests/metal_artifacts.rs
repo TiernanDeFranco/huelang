@@ -277,13 +277,24 @@ fn hue_metal_hdr_tone_map_and_depth() {
     let output=Command::new(env!("CARGO_BIN_EXE_hue"))
         .env("HUE_STD_PATH",root.join("std"))
         .arg("build").arg(root.join("examples/render_metal_hdr"))
-        .args(["--shader-backend","metal","--backend","c","--jobs","2","--json","--out"])
+        .args(["--backend","c","--jobs","2","--json","--out"])
         .arg(&exe).arg("--shared-cache").arg(scratch.join("cache")).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     let json:serde_json::Value=serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["ok"],true);
     let output=Command::new(exe).output().unwrap();
     assert!(output.status.success(),"exit {:?}\n{}\n{}",output.status.code(),String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    // An explicit portable shader override remains respected. It cannot
+    // silently pass SPIR-V to the actual native Metal renderer.
+    let wrong=scratch.join("hdr-vulkan");
+    let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .env("HUE_STD_PATH",root.join("std"))
+        .arg("build").arg(root.join("examples/render_metal_hdr"))
+        .args(["--shader-backend","vulkan","--backend","c","--jobs","2","--json","--out"])
+        .arg(&wrong).arg("--shared-cache").arg(scratch.join("cache")).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    let output=Command::new(wrong).output().unwrap();
+    assert_eq!(output.status.code(),Some(255),"SPIR-V must fail as an invalid native Metal pipeline: {output:?}");
     fs::remove_dir_all(scratch).unwrap();
 }
 

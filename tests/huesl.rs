@@ -820,6 +820,8 @@ fn gpu_backend_predicate_specializes_shader_access_and_scoped_imports() {
         let word=if name=="vertex_bindless"{119734787}else{1128421444};
         assert_eq!(shader_words(&check,name)[0],word);
     }
-    f.write("main.hue","fn main(){let x=target_shader_backend(\"metal\");}");
+    f.write("main.hue","fn main(){#[assert(!target_shader_backend(\"metal\"))];#[assert(target_shader_backend(\"d3d12\"))];}");
+    assert!(f.check(&mut s).diagnostics.is_empty());
+    f.write("main.hue","fn main(){let x=target_shader_backend(\"unknown_backend\");}");
     assert!(!f.check(&mut s).diagnostics.is_empty());
 }

@@ -401,8 +401,12 @@ They describe the selected ABI, not the machine running the compiler.
 `target_hosted()` reports the selected source environment.
 `target_feature("name")` is true only for a feature declared by the
 selected external target profile; an ordinary host has no custom features.
-`target_shader_backend("vulkan" | "d3d12")` reports the explicit GPU compiler
-selection (Vulkan by default), independently of the CPU backend. It does not
+`target_shader_backend("vulkan" | "d3d12" | "metal")` reports the GPU compiler
+selection, independently of the CPU backend. Ordinary hosted Apple arm64
+CLI projects default to Metal, other hosts, non-native explicit source ABIs and APE/external/freestanding/
+firmware profiles retain Vulkan by default. Explicit `--shader-backend` takes precedence.
+Programmatic compiler sessions retain their Vulkan default unless opted into
+native defaults. The standalone `hue shader` command is unchanged. It does not
 probe the GPU or add a runtime dependency. A staged `#if` whose condition is
 known from literal target facts (`target_shader_backend`, `target_feature`,
 `target_os`, Boolean literals and Boolean operations) checks syntax on both

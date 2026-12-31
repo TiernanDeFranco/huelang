@@ -1372,6 +1372,7 @@ impl ParseCache {
 struct CachedSyntax {
     file: usize,
     source_os: SourceOs,
+    shader_backend_key: u8,
     feature_key: [u8; 32],
     text: Arc<String>,
     body: Module,
@@ -1419,6 +1420,7 @@ pub(crate) struct LoadOptions<'a> {
     pub firmware: Option<crate::target::FirmwareTarget>,
     pub external_target: Option<&'a ExternalTarget>,
     pub shader_backend: Option<&'a crate::shader::ShaderBackend>,
+    pub native_shader_default: bool,
 }
 
 pub(crate) fn load_cached_with_externs(
@@ -1441,13 +1443,23 @@ pub(crate) fn load_cached_with_externs(
             .or(graph.firmware.map(|_| TargetKind::Freestanding))
             .or(ape.then_some(TargetKind::Hosted))
     }).or(options.external_target.is_some().then_some(TargetKind::Hosted));
+    // Choose a platform default only for an ordinary hosted native Mac
+    // compiler. External targets and freestanding/firmware/APE projects retain
+    // the previous portable default; explicit shader selections are untouched.
+    let default_metal = options.native_shader_default
+        && cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && options.os == SourceOs::Macos
+        && options.external_target.is_none()
+        && firmware.is_none()
+        && !ape
+        && manifest_target != Some(TargetKind::Freestanding);
     let mut loader = Loader {
         header_dirs: options
             .c_headers
             .map(|h| h.include_dirs.clone())
             .unwrap_or_default(),
         project: Project {
-            shader_backend: options.shader_backend.cloned().unwrap_or_default(),
+            shader_backend: if default_metal {crate::shader::ShaderBackend::Metal} else {options.shader_backend.cloned().unwrap_or_default()},
             source_os: if firmware.is_some() || manifest_target == Some(TargetKind::Freestanding) {
                 SourceOs::Other
             } else {
@@ -1474,6 +1486,7 @@ pub(crate) fn load_cached_with_externs(
         sources,
         cache,
         syntax_cache: options.syntax_cache,
+        default_metal,
         shader_dxc: match options.shader_backend {Some(crate::shader::ShaderBackend::D3d12{dxc})=>Some(crate::shader::DxcTarget::new(dxc)),_=>None},
         external_target: options.external_target.cloned(),
         target_directive: None,
@@ -1758,6 +1771,7 @@ struct Loader<'a> {
     sources: &'a mut Sources,
     cache: Option<&'a mut ParseCache>,
     syntax_cache: Option<&'a Path>,
+    default_metal: bool,
     shader_dxc: Option<Result<crate::shader::DxcTarget,String>>,
     external_target: Option<ExternalTarget>,
     target_directive: Option<Span>,
@@ -2277,6 +2291,7 @@ impl Loader<'_> {
         // An entry edit can change which declarations and paths are active
         // in otherwise byte-identical children. Key on the incoming projection.
         let source_os = self.project.source_os;
+        let shader_backend_key = self.project.shader_backend.key();
         let feature_key = crate::target::feature_key(self.project.external_target.as_ref());
         if let Some(entry) = self
             .cache
@@ -2284,6 +2299,7 @@ impl Loader<'_> {
             .and_then(|cache| cache.files.get(identity))
             && entry.file == file
             && entry.source_os == source_os
+            && entry.shader_backend_key == shader_backend_key
             && entry.feature_key == feature_key
             && Arc::ptr_eq(&entry.text, text)
         {
@@ -2330,6 +2346,7 @@ impl Loader<'_> {
             if let Some(entry) = disk
                 && diagnostics.is_empty()
                 && source_os == self.project.source_os
+                && shader_backend_key == self.project.shader_backend.key()
             {
                 let start = Instant::now();
                 entry.store(&parsed);
@@ -2344,12 +2361,16 @@ impl Loader<'_> {
         self.capacity_uses
             .extend(capacity_uses.iter().cloned().map(|site| (module, site)));
         let text = &self.sources.files[file].text;
-        if let Some(cache) = &mut self.cache {
+        if let Some(cache) = &mut self.cache
+            && source_os == self.project.source_os
+            && shader_backend_key == self.project.shader_backend.key()
+        {
             cache.files.insert(
                 identity.clone(),
                 CachedSyntax {
                     file,
                     source_os,
+                    shader_backend_key,
                     feature_key,
                     text: text.clone(),
                     body: body.clone(),
@@ -2389,12 +2410,18 @@ impl Loader<'_> {
             Some(self.project.shader_backend.name()),
             self.project.external_target.as_ref().and_then(|target|target.name.as_deref()),
         );
-        // A source-only freestanding declaration may appear after gated items.
-        // Reproject before loading names or paths; the host has no OS there.
-        if module == 0 && self.project.modules[module].file == file && self.project.source_os != SourceOs::Other && parsed.body.items.iter().any(|item| matches!(&item.kind,
-            ItemKind::Directive(d) if d.name == "target" && matches!(&d.argument.kind, ExprKind::Path(p) if p.as_slice() == ["freestanding"]))) {
-            self.project.source_os = SourceOs::Other;
-            parsed = syntax::parse_declarations_with_target(&tokens, text, Some(SourceOs::Other), features, Some(self.project.shader_backend.name()), self.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
+        // A source-only environment or non-native ABI declaration may appear
+        // after gated items. Reproject before loading names or imports.
+        if module == 0 && self.project.modules[module].file == file {
+            let freestanding=self.project.source_os!=SourceOs::Other && parsed.body.items.iter().any(|item| matches!(&item.kind,
+                ItemKind::Directive(d) if d.name=="target" && matches!(&d.argument.kind,ExprKind::Path(p) if p.as_slice()==["freestanding"])));
+            let foreign_abi=self.default_metal && parsed.body.items.iter().any(|item| matches!(&item.kind,
+                ItemKind::Directive(d) if d.name=="c_abi" && matches!(&d.argument.kind,ExprKind::Path(p) if p.as_slice()==["win64"] || p.as_slice()==["sysv64"] || p.as_slice()==["aapcs64"])));
+            if freestanding || foreign_abi {
+                if freestanding {self.project.source_os=SourceOs::Other;}
+                if self.default_metal {self.project.shader_backend=crate::shader::ShaderBackend::Vulkan;}
+                parsed=syntax::parse_declarations_with_target(&tokens,text,Some(self.project.source_os),features,Some(self.project.shader_backend.name()),self.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
+            }
         }
         let syntax::DeclarationParse {
             body,
@@ -3316,6 +3343,7 @@ impl Loader<'_> {
                     return;
                 }
                 self.project.c_abi = abi;
+                if self.default_metal && abi!=CAbi::AppleArm64 {self.project.shader_backend=crate::shader::ShaderBackend::Vulkan;}
             }
             "link" => {
                 let library = match &argument.kind {
@@ -3391,6 +3419,7 @@ impl Loader<'_> {
                 self.project.target = target;
                 if target == TargetKind::Freestanding {
                     self.project.source_os = SourceOs::Other;
+                    if self.default_metal {self.project.shader_backend = crate::shader::ShaderBackend::Vulkan;}
                 }
             }
             _ => unreachable!(),
@@ -4367,7 +4396,7 @@ mod tests {
                 LoadOptions {
                     value_requests: None, syntax_cache: None, os: SourceOs::default(),
                     c_headers: Some(&HeaderOptions::default()), firmware: None,
-                    external_target: None, shader_backend: None,
+                    external_target: None, shader_backend: None, native_shader_default: false,
                 },
             );
             assert!(

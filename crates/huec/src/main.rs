@@ -831,15 +831,17 @@ fn run() -> Result<bool, String> {
         Ok(project) => project,
         Err(error) => return Ok(error.report(json)),
     };
-    let shader_backend=match shader_backend.as_deref().map(|v|v.to_str().ok_or("shader backend must be UTF-8")).transpose()?.unwrap_or("vulkan") {
-        "vulkan" if shader_dxc.is_none()=>hue::ShaderBackend::Vulkan,
-        "vulkan"=>return Err("--dxc requires --shader-backend d3d12".into()),
-        "metal" if shader_dxc.is_none()=>hue::ShaderBackend::Metal,
-        "metal"=>return Err("--dxc requires --shader-backend d3d12".into()),
-        "d3d12"=>{
+    let shader_backend=match shader_backend.as_deref().map(|v|v.to_str().ok_or("shader backend must be UTF-8")).transpose()? {
+        None if shader_dxc.is_none()=>None,
+        None=>return Err("--dxc requires --shader-backend d3d12".into()),
+        Some("vulkan") if shader_dxc.is_none()=>Some(hue::ShaderBackend::Vulkan),
+        Some("vulkan")=>return Err("--dxc requires --shader-backend d3d12".into()),
+        Some("metal") if shader_dxc.is_none()=>Some(hue::ShaderBackend::Metal),
+        Some("metal")=>return Err("--dxc requires --shader-backend d3d12".into()),
+        Some("d3d12")=>{
             let dxc=shader_dxc.ok_or("--shader-backend d3d12 requires --dxc <absolute executable path>")?;
             if !dxc.is_absolute()||!dxc.is_file(){return Err("explicit absolute path to DXC required".into());}
-            hue::ShaderBackend::D3d12{dxc}
+            Some(hue::ShaderBackend::D3d12{dxc})
         }
         _=>return Err("--shader-backend expects vulkan, d3d12 or metal".into()),
     };
@@ -1245,7 +1247,7 @@ fn run_program(
 }
 
 struct TargetCommand<'a> {
-    shader_backend: hue::ShaderBackend,
+    shader_backend: Option<hue::ShaderBackend>,
     command: &'a str,
     library: Option<hue::resolve::PackageGraph>,
     query: Option<&'a str>,
@@ -1381,7 +1383,11 @@ fn run_target(
     // Library analysis validates the in-memory header and contract table without
     // invoking a native compiler or publishing any of the producer's artifacts.
     let analyze = |session: &mut Session, edit: Option<String>| {
-        session.set_shader_backend(shader_backend.clone());
+        if let Some(backend)=shader_backend {
+            session.set_shader_backend(backend.clone());
+        } else {
+            session.use_native_shader_default();
+        }
         if let Some(ext) = &native.external {
             session.set_source_os(ext.os);
             session.set_external_target(ext.frontend.clone());

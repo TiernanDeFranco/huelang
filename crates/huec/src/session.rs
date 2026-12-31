@@ -211,6 +211,7 @@ pub struct Session {
     firmware: Option<FirmwareTarget>,
     external_target: Option<ExternalTarget>,
     shader_backend: crate::shader::ShaderBackend,
+    native_shader_default: bool,
     c_options: crate::ffi::bindgen::HeaderOptions,
     cache: HashMap<usize, Cached>,
     parsed: ParseCache,
@@ -296,8 +297,20 @@ impl Session {
 
     /// Choose GPU bytecode for imports; C/Cranelift CPU selection is unrelated.
     pub fn set_shader_backend(&mut self, backend: crate::shader::ShaderBackend) {
-        if self.shader_backend != backend {
+        if self.native_shader_default || self.shader_backend != backend {
+            self.native_shader_default = false;
             self.shader_backend = backend;
+            self.reset_frontend();
+        }
+    }
+
+    /// Select the CLI's ordinary native-host shader default. This is resolved
+    /// with the actual project environment; explicit backend selections and
+    /// the programmatic session's existing Vulkan default remain available.
+    pub fn use_native_shader_default(&mut self) {
+        if !self.native_shader_default {
+            self.native_shader_default = true;
+            self.shader_backend = crate::shader::ShaderBackend::Vulkan;
             self.reset_frontend();
         }
     }
@@ -498,6 +511,7 @@ impl Session {
                 firmware: self.firmware,
                 external_target: self.external_target.as_ref(),
                 shader_backend: Some(&self.shader_backend),
+                native_shader_default: self.native_shader_default,
             },
         );
         let mut timings = Timings {
@@ -565,6 +579,7 @@ impl Session {
                         firmware: self.firmware,
                         external_target: self.external_target.as_ref(),
                 shader_backend: Some(&self.shader_backend),
+                native_shader_default: self.native_shader_default,
                     },
                 );
                 replay_time += replay_started.elapsed();

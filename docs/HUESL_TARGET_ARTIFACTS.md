@@ -172,7 +172,16 @@ member/record reads, descriptor swaps, and a same-slot resource generation
 change before collecting previous GPU work. Invalid indices return zero,
 not another buffer or element. No measured performance advantage is claimed.
 High-level Hue graphics imports are available through
-`hue build examples/render_metal_triangle --shader-backend metal --backend c`.
+`hue build examples/render_metal_triangle --backend c` on ordinary hosted
+Apple arm64; the CLI now defaults to Metal for this actual native host.
+`--shader-backend metal` remains an equivalent explicit choice, and explicit
+Vulkan/D3D12 requests are not silently changed. External/cross, non-native
+source ABI overrides, APE and freestanding/firmware targets retain the portable Vulkan default; the
+standalone `hue shader` command keeps its original default. No GPU is probed
+at compile time. The native Metal renderer still rejects incompatible SPIR-V
+packets rather than compiling source at runtime. The offscreen HDR/depth
+example verifies a no-GPU-flag native build and explicit Vulkan rejection;
+separate backend packet and projection cache tests cover default→Vulkan→default.
 The same generated Program/Draw/pack API carries versioned native stage packets
 with entry names, buffer minima and size-slot reflection. Direct MTLB libraries
 are always compiled offline; texture/sampler and guarded storage native Tier 2

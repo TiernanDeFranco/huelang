@@ -1,4 +1,5 @@
-//! macOS native Metal backend; compile HueSL imports with --shader-backend metal.
+//! macOS native Metal backend; ordinary Apple arm64 hosted CLI builds default
+//! to Metal shader artifacts. --shader-backend metal is an explicit override.
 #[target(MacOS)]
 use C "native/hue_metal.m";
 #[target(MacOS)]
