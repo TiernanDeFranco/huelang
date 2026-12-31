@@ -42,17 +42,32 @@ fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
 fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
     for method in &declaration.methods {
         let Some(clause)=&method.function.permissions else{continue};
+        let (mut starts,mut deallocs,mut acquisitions,mut borrows)=(0,0,0,0);
         for entry in &clause.entries {
             let fail=|message|Diagnostic::error("HUE-R017",message,entry.span);
+            // Allocation permission still comes solely from @fn. Dealloc is
+            // admitted only for the existing thread start or handle wait
+            // shapes below, never as a standalone arbitrary effect.
+            if matches!(&entry.kind,ExprKind::Path(path) if path.as_slice()==["Dealloc"]) {
+                deallocs+=1;continue;
+            }
             let ExprKind::Call(callee,args,AllocationEffect::Free)=&entry.kind else {
-                return Err(fail("provider effects currently support Read, Write, Acquire, BorrowHandle and Release only"));
+                return Err(fail("provider effects support Read, Write, Acquire, BorrowHandle, Release, and restricted thread Start/Dealloc only"));
             };
             let ExprKind::Path(name)=&callee.kind else{return Err(fail("name a built-in provider effect"))};
             let closer=match (name.as_slice(),args.as_slice()) {
                 ([name],[_]) if matches!(name.as_str(),"Read"|"Write"|"Release")=>None,
-                ([name],[value]) if name=="Acquire"=>Some(value),
-                ([name],[_,value]) if name=="BorrowHandle"=>Some(value),
-                _=>return Err(fail("provider effects currently support Read, Write, Acquire, BorrowHandle and Release only")),
+                ([name],[value]) if name=="Acquire"=>{acquisitions+=1;Some(value)},
+                ([name],[_,value]) if name=="BorrowHandle"=>{borrows+=1;Some(value)},
+                ([name],[value]) if name=="Start"=>{
+                    let ExprKind::Path(path)=&value.kind else{return Err(fail("Start requires one named provider callback parameter"))};
+                    let [callback]=path.as_slice() else{return Err(fail("Start requires one named provider callback parameter"))};
+                    if !method.function.params.iter().any(|p|p.name==*callback&&!p.mutable) {
+                        return Err(fail("Start requires one immutable provider callback parameter"));
+                    }
+                    starts+=1;None
+                },
+                _=>return Err(fail("provider effects support Read, Write, Acquire, BorrowHandle, Release, and restricted thread Start/Dealloc only")),
             };
             if let Some(closer)=closer {
                 let ExprKind::Path(path)=&closer.kind else{return Err(fail("name the provider's declared closing method"))};
@@ -63,6 +78,17 @@ fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
                 {
                     return Err(fail("ownership effects must name a Release slot declared by the same provider"));
                 }
+            }
+        }
+        if starts!=0 || deallocs!=0 {
+            let start=starts==1&&deallocs==1&&acquisitions==1&&borrows==0
+                && clause.entries.len()==3&&method.function.allocation==AllocationEffect::MayAllocate;
+            let wait=starts==0&&deallocs==1&&acquisitions==0&&borrows==1
+                && clause.entries.len()==2&&method.function.allocation==AllocationEffect::Free;
+            if !start&&!wait {
+                return Err(Diagnostic::error("HUE-R017",
+                    "provider thread effects require exactly @fn Start(callback), Dealloc, Acquire(close), or fn BorrowHandle(handle,close), Dealloc",
+                    clause.span));
             }
         }
     }

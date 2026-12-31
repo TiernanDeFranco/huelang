@@ -125,10 +125,27 @@ function. Ordinary Hue functions cannot acquire or release native
 ownership by declaring a provider effect. An absent target slot carries
 no native frame, proof or linkage.
 
-This first slice supports only Read, Write, Acquire, BorrowHandle and
-Release. No callbacks, loans, heap exceptions, library-symbol
+Effects support Read, Write, Acquire, BorrowHandle and Release plus a
+restricted existing independent-thread protocol. A provider may declare
+`@fn start(worker: fn(u64)->u64, input:u64)->^mut ()`
+with exactly `effects: [Start(worker), Dealloc, Acquire(Jobs::close)]`,
+and an allocation-free `fn wait(handle:^mut ())->u64` with exactly
+`effects: [BorrowHandle(handle, Jobs::close), Dealloc]`. One immutable
+allocation-free scalar callback and copied scalar parameters are required;
+waiting borrows one live opaque handle and returns a scalar or unit.
+The wait must share the same typed Release slot with a valid declared
+Start method in this same provider. An unavailable Start describes the
+abstract family only; a selected wait still needs its concrete closer.
+The Release slot must resolve to the same concrete closer. No new runtime
+callback conversion, native trust, heap exception or synchronization proof
+is inferred. The existing trusted native Start contract and caller-side
+independent-worker verifier remain operative; missing or explicitly
+unavailable members never install a permission frame. Start and Dealloc
+are not general provider effects: other callback protocols (Call, Spawn,
+Dispatch, Lend), arbitrary Alloc/Dealloc, loans, library-symbol
 bindings, associated native types or custom runtime resource ownership
-are added. It does not yet migrate standard filesystem handle methods.
+are not supported by this extension. It does not yet migrate the standard
+thread job, channel or registry APIs.
 Bound native methods cannot be reached on APE or external pure
 freestanding targets; existing whole-file APE support and the
 reviewed freestanding caller-buffer leaf boundary are unchanged.

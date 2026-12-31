@@ -3,7 +3,7 @@
 //! trust, reaches the verifier as a native frame, or changes an imported ID.
 use super::{Diagnostic, ForeignSignature, ForeignTrust, Project, Related, Signature, Type, ffi, frames};
 use crate::{ir::{HandleEffect,PermissionFrame},syntax::{AllocationEffect,FfiAbi}};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 
 /// The absent slot may describe the right *shape* of Release, not
 /// an actual closer or foreign capability. Check it without installing
@@ -32,6 +32,8 @@ pub(super) fn abstract_release_matches(project:&Project,signatures:&[Signature],
 pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<Diagnostic>) {
     for provider in &project.providers {
         let mut expected=BTreeMap::<usize,PermissionFrame>::new();
+        let mut typed_starts=BTreeSet::new();
+        let mut typed_waits=Vec::new();
         for (index,method) in provider.declaration.methods.iter().enumerate() {
             let f=&method.function;
             let Some(clause)=&f.permissions else{continue};
@@ -53,10 +55,46 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
             let mut frame=frames::lower_permissions(project,provider.module,&params,clause,true,errors);
             frame.allocates=f.allocation==AllocationEffect::MayAllocate;
             super::check_c_frame(&params,&frame,errors);
-            let valid_types=params.iter().all(|p|ffi::c_argument(&p.ty)&&!ffi::c_callback_type(&p.ty))
+            // Revalidate the precise thread shape against typed parameters,
+            // including missing slots. Only a Start callback may be retained;
+            // no reference-bearing payload, extra callback or mutable formal
+            // is admitted. The actual foreign frame still must match exactly.
+            let worker = if let [index]=frame.started_callbacks.as_slice() {Some(*index)}else{None};
+            let start_shape=worker.is_some_and(|index| {
+                frame.allocates&&frame.deallocates&&matches!(frame.handle,Some(HandleEffect::Acquire{..}))
+                    && params.get(index).is_some_and(|p|!p.mutable&&ffi::c_thread_entry(&p.ty))
+                    && params.iter().enumerate().all(|(i,p)|i==index||(!p.mutable&&ffi::c_scalar(&p.ty)))
+                    && frame.handle_borrows.is_empty()&&frame.reads.is_empty()&&frame.writes.is_empty()
+                    && frame.static_reads.is_empty()&&frame.static_writes.is_empty()
+                    && frame.callbacks.is_empty()&&frame.spawned_callbacks.is_empty()
+                    && frame.spawned_partitions.is_empty()&&frame.lent_callbacks.is_empty()
+                    && frame.dispatched_callbacks.is_empty()
+            });
+            let wait_shape=frame.started_callbacks.is_empty()&&!frame.allocates&&frame.deallocates
+                && frame.handle.is_none()&&matches!(frame.handle_borrows.as_slice(),[borrow] if borrow.parameter==0)
+                && matches!(params.as_slice(),[p] if !p.mutable&&ffi::c_owned_handle(&p.ty))
+                && (sig.ret==Type::Unit||ffi::c_scalar(&sig.ret))
+                && frame.reads.is_empty()&&frame.writes.is_empty()&&frame.static_reads.is_empty()&&frame.static_writes.is_empty()
+                && frame.callbacks.is_empty()&&frame.spawned_callbacks.is_empty()&&frame.spawned_partitions.is_empty()
+                && frame.lent_callbacks.is_empty()&&frame.dispatched_callbacks.is_empty();
+            // Release intrinsically sets the may-deallocate frame bit. Do
+            // not mistake that existing ownership protocol for an explicit
+            // additional Dealloc directive.
+            let explicit_dealloc=clause.entries.iter().any(|e|matches!(&e.kind,crate::syntax::ExprKind::Path(path) if path.as_slice()==["Dealloc"]));
+            if (!frame.started_callbacks.is_empty()||explicit_dealloc)&&!start_shape&&!wait_shape {
+                errors.push(Diagnostic::error("HUE-F013","provider thread effects require one independent scalar Start callback and copied scalar parameters, or one concrete handle BorrowHandle/Dealloc wait",clause.span));
+            }
+            let valid_types=params.iter().enumerate().all(|(i,p)|ffi::c_argument(&p.ty)
+                && (!ffi::c_callback_type(&p.ty)||(start_shape&&worker==Some(i))))
                 && (sig.ret==Type::Unit || ffi::c_copy_value(&sig.ret) || ffi::c_owned_handle(&sig.ret));
             if !valid_types {
                 errors.push(Diagnostic::error("HUE-F013","provider ownership effect signatures require supported C argument and return types",clause.span));
+            }
+            if start_shape && valid_types {typed_starts.insert(id);}
+            if explicit_dealloc && wait_shape && valid_types {
+                // The shape check guarantees exactly one borrow. Store the
+                // typed selected/placeholder closer identity, not its name.
+                if let [borrow]=frame.handle_borrows.as_slice(){typed_waits.push((borrow.closer,frame.span));}
             }
             if let Some(&span)=provider.native_bindings.get(&index) {
                 let acquired_closer=match frame.handle {Some(HandleEffect::Acquire{closer})=>Some(closer),_=>None};
@@ -97,6 +135,7 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                 && matches!(s.params.as_slice(),[p] if ffi::c_owned_handle(&p.ty)&&ffi::c_handle_pointee(&p.ty)==ffi::c_handle_pointee(ty))
                 && close.handle==Some(HandleEffect::Release{parameter:0}) && close.handle_borrows.is_empty()
         };
+        let mut start_closers=BTreeSet::new();
         for (&id,frame) in &expected {
             let Some(sig)=signatures.get(id) else{continue};
             let valid=(match frame.handle {
@@ -108,6 +147,17 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
             })&&frame.handle_borrows.iter().all(|borrow|borrow.closer!=id&&sig.params.get(borrow.parameter).is_some_and(|param|closes(borrow.closer,&param.ty)));
             if !valid {
                 errors.push(Diagnostic::error("HUE-F013","invalid provider ownership protocol: Acquire, BorrowHandle and Release must share the provider's exact typed closing slot",frame.span));
+            } else if typed_starts.contains(&id) {
+                if let Some(HandleEffect::Acquire{closer})=frame.handle {start_closers.insert(closer);}
+            }
+        }
+        // BorrowHandle+Dealloc is reserved for a declared thread family.
+        // Even an unavailable Start slot may establish the abstract shape,
+        // but it supplies no frame or authority. Concrete wait binding must
+        // still use a real available Release and all ordinary call checks.
+        for (closer,span) in typed_waits {
+            if !start_closers.contains(&closer) {
+                errors.push(Diagnostic::error("HUE-F013","provider BorrowHandle/Dealloc wait must share the exact typed Release slot of a valid Start method in the same provider",span));
             }
         }
     }
