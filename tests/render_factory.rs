@@ -67,18 +67,49 @@ fn window_factory_selects_only_the_matching_native_backend_in_warm_and_clean_ses
 }
 
 #[test]
+fn offscreen_factory_selects_matching_backend_and_no_window_borrow() {
+    let f=Fixture::new(&format!("{OFFSCREEN_PREFIX}{OFFSCREEN_SUFFIX}"));
+    let mut s=Session::default();
+    s.set_shared_proof_cache_path(f.0.join("cache/proofs-v1.json"));
+    for (os,backend,selected,symbol) in [
+        (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("not-used-dxc")},"hue_d3d12.c","hue_render_d3d12_open_offscreen"),
+        (SourceOs::Macos,ShaderBackend::Metal,"hue_metal.m","hue_render_metal_open_offscreen"),
+        (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("not-used-dxc")},"hue_d3d12.c","hue_render_d3d12_open_offscreen"),
+    ] {
+        s.set_source_os(os);s.set_shader_backend(backend.clone());
+        let checked=f.check(&mut s);assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+        let source=native::emit(&checked).unwrap();
+        for name in ["hue_metal.m","hue_vulkan.c","hue_d3d12.c"]{
+            assert_eq!(source.c_sources.iter().any(|(p,_)|p.ends_with(name)),name==selected,"{selected} vs {name}");
+        }
+        assert!(source.units.join("\n").contains(symbol));
+        let mut fresh=Session::default();fresh.set_source_os(os);fresh.set_shader_backend(backend);
+        let clean=native::emit(&f.check(&mut fresh)).unwrap();
+        assert_eq!(source.c_sources.iter().map(|(p,_)|p).collect::<Vec<_>>(),clean.c_sources.iter().map(|(p,_)|p).collect::<Vec<_>>());
+    }
+    for (os,backend) in [(SourceOs::Windows,ShaderBackend::Vulkan),(SourceOs::Linux,ShaderBackend::Vulkan),(SourceOs::Macos,ShaderBackend::Vulkan),(SourceOs::Windows,ShaderBackend::Metal)] {
+        s.set_source_os(os);s.set_shader_backend(backend);
+        let checked=f.check(&mut s);assert!(!checked.diagnostics.is_empty());assert!(native::emit(&checked).is_err());
+    }
+}
+
+#[test]
 fn macro_acquire_is_checked_at_the_real_call_site(){
     let f=Fixture::new(&format!("{OFFSCREEN_PREFIX}{OFFSCREEN_SUFFIX}"));
-    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
-    let valid=f.check(&mut s);assert!(valid.diagnostics.is_empty(),"{:#?}",valid.diagnostics);
-    assert!(native::emit(&valid).is_ok());
-    for tail in [
-        "0 }", // leak
-        "render::shutdown(d); render::shutdown(d); 0 }",
-        "render::shutdown(d); let caps=render::capabilities(d); 0 }",
-    ]{
-        f.write(&format!("{OFFSCREEN_PREFIX}{tail}"));
-        let checked=f.check(&mut s);assert!(!checked.diagnostics.is_empty(),"{tail} accepted");assert!(native::emit(&checked).is_err());
+    let mut s=Session::default();
+    for (os,backend) in [(SourceOs::Macos,ShaderBackend::Metal),(SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("not-used-dxc")})] {
+        s.set_source_os(os);s.set_shader_backend(backend);
+        f.write(&format!("{OFFSCREEN_PREFIX}{OFFSCREEN_SUFFIX}"));
+        let valid=f.check(&mut s);assert!(valid.diagnostics.is_empty(),"{:#?}",valid.diagnostics);
+        assert!(native::emit(&valid).is_ok());
+        for tail in [
+            "0 }", // leak
+            "render::shutdown(d); render::shutdown(d); 0 }",
+            "render::shutdown(d); let caps=render::capabilities(d); 0 }",
+        ]{
+            f.write(&format!("{OFFSCREEN_PREFIX}{tail}"));
+            let checked=f.check(&mut s);assert!(!checked.diagnostics.is_empty(),"{tail} accepted");assert!(native::emit(&checked).is_err());
+        }
     }
 }
 

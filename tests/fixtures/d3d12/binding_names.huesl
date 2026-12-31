@@ -1,0 +1,13 @@
+// Resource names which Naga sanitizes/uniquifies before HLSL output.
+@draw var tex_0:texture_2d<f32>;
+@draw var tex_0_:sampler;
+@draw var<storage,read> custom__data_:array<vec4<f32>>;
+@draw var Texture2D:texture_2d<f32>;
+@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+    let positions=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+    return vec4f(positions[i],0.0,1.0);
+}
+@fragment fn fragment()->@location(0) vec4f {
+    return textureSampleGrad(tex_0,tex_0_,vec2f(0.5),vec2f(0.25,0.0),vec2f(0.0,0.25))
+          + textureSample(Texture2D,tex_0_,vec2f(0.5)) + custom__data_[0];
+}

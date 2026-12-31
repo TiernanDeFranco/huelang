@@ -163,3 +163,58 @@ fn d3d12_f32_select_and_intrinsic_preserve_native_type_and_pixels(){
     assert!(text.contains("PASS D3D12 f32 select 2 cases, 512 pixels, tolerance<=1, validation=0"),"{text}");
     println!("{text}");
 }
+
+#[test]
+#[ignore="requires installed DXC, Visual Studio x64 developer environment, MinGW dlltool, packaged Hue and real D3D12 GPU/debug layer"]
+fn d3d12_no_window_factory_renders_srgb_through_public_hue_and_native_bridge(){
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=Scratch(env::temp_dir().join(format!("hue-d3d12-offscreen-{}-{stamp}",std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let native=root.join("std/src/render/native");let fixture=root.join("tests/fixtures/d3d12");
+    let dxc=PathBuf::from(env::var_os("HUE_TEST_DXC").expect("set HUE_TEST_DXC to installed dxc.exe"));
+    let shader=fixture.join("offscreen_factory.huesl");let artifact=scratch.0.join("offscreen.hdx");
+    let dx=hue::dxil_artifact(&shader,&fixture,&artifact,&dxc).unwrap();
+    assert_eq!(dx["artifact"],"HDX1");assert_eq!(dx["draw_bytes"],4);
+    let cl=env::var_os("HUE_TEST_MSVC_CL").unwrap_or_else(||"cl.exe".into());
+    let core=scratch.0.join("oracle.obj");let bridge=scratch.0.join("bridge.obj");let provider=scratch.0.join("provider.obj");let exe=scratch.0.join("offscreen-native.exe");
+    for (input,out) in [(fixture.join("offscreen-factory-gpu.c"),&core),(native.join("hue_d3d12.c"),&bridge)] {
+        ok(Command::new(&cl).current_dir(&scratch.0)
+            .args(["/nologo","/c","/TC","/std:c11","/W4","/WX","/O2","/MT","/D_CRT_SECURE_NO_WARNINGS","/I"])
+            .arg(&native).arg(input).arg(format!("/Fo{}",out.display())).output().unwrap(),"native C factory oracle/bridge");
+    }
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TP","/std:c++20","/EHsc","/O2","/MT","/I"])
+        .arg(&native).arg(native.join("rhi_d3d12.cpp")).arg(format!("/Fo{}",provider.display())).output().unwrap(),"D3D12 provider");
+    ok(Command::new(&cl).current_dir(&scratch.0).arg("/nologo").arg(&core).arg(&bridge).arg(&provider).arg(format!("/Fe{}",exe.display()))
+        .args(["/link","d3d12.lib","dxgi.lib","dxguid.lib","user32.lib"]).output().unwrap(),"link factory oracle");
+    let run=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"real factory GPU and hidden-window control");
+    let text=String::from_utf8_lossy(&run.stdout);assert!(text.contains("PASS headless factory: 140 RGBA8_SRGB pixels, no window accessor calls or windows, swap pass rejected safely"),"{text}");
+    assert!(text.contains("PASS existing hidden-window factory and swapchain control"),"{text}");
+    assert!(!String::from_utf8_lossy(&run.stderr).contains("D3D12 validation ERROR"),"{}",String::from_utf8_lossy(&run.stderr));println!("{text}");
+    // The same exact backend object is linked as the ordinary provider DLL for
+    // the Hue-source test. No hidden Window instance or native shader compiler.
+    let dll=scratch.0.join("hue_d3d12.dll");let implib=scratch.0.join("hue_d3d12.lib");let def=native.join("hue_d3d12.def");
+    ok(Command::new(&cl).current_dir(&scratch.0).arg("/nologo").arg("/LD").arg(&provider)
+        .args(["/link","d3d12.lib","dxgi.lib","dxguid.lib","user32.lib"])
+        .arg(format!("/OUT:{}",dll.display())).arg(format!("/IMPLIB:{}",implib.display())).arg(format!("/DEF:{}",def.display())).output().unwrap(),"real provider DLL");
+    let dlltool=env::var_os("HUE_TEST_DLLTOOL").unwrap_or_else(||"C:/msys64/mingw64/bin/dlltool.exe".into());
+    ok(Command::new(dlltool).current_dir(&scratch.0).arg("-d").arg(&def).args(["-D","hue_d3d12.dll","-l","libhue_d3d12.dll.a"]).output().unwrap(),"GNU provider import library");
+    let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    for backend in ["c","cranelift"] {
+        for profile in ["dev","release"] {
+            let project=scratch.0.join(format!("{backend}-{profile}-source"));fs::create_dir(&project).unwrap();
+            fs::copy(&shader,project.join("offscreen_factory.huesl")).unwrap();
+            fs::copy(fixture.join("offscreen-factory-main.hue"),project.join("main.hue")).unwrap();
+            let output=scratch.0.join(format!("{backend}-{profile}.exe"));let cache=scratch.0.join(format!("{backend}-{profile}-cache"));
+            let mut build=Command::new(&cli);build.current_dir(&project).env("HUE_STD_PATH",root.join("std"))
+                .args(["build","main.hue","--shader-backend","d3d12","--dxc"]).arg(&dxc)
+                .args(["--backend",backend,"--c-library-path"]).arg(&scratch.0).args(["--jobs","2","--shared-cache"]).arg(&cache).arg("--out").arg(&output);
+            if profile=="release"{build.arg("--release");}
+            ok(build.output().unwrap(),"public Hue offscreen build");
+            fs::remove_dir_all(&project).unwrap();if cache.exists(){fs::remove_dir_all(&cache).unwrap();}
+            let output=ok(Command::new(&output).current_dir(&scratch.0).env("PATH","").env_remove("HUE_STD_PATH").output().unwrap(),"source-free Hue offscreen GPU readback");
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("D3D12 validation ERROR"),"{}",String::from_utf8_lossy(&output.stderr));
+        }
+    }
+}

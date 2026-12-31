@@ -81,6 +81,14 @@ The installed Windows SDK and x64 Visual Studio developer environment can
 run the opt-in `cargo test --locked --test d3d12_artifacts -- --ignored`
 fixture with `HUE_TEST_DXC` set to the installed DXC path. This headless
 native RHI oracle uses an actual HDX1 artifact rather than a separately
-authored shader. D3D12's ordinary Hue factory remains window-based; this
-test does not add a new windowless application factory, a bindful D3D12
-backend, or imply complete cross-backend engine parity.
+authored shader. The generic `#render::open_offscreen[0, validation, &mut status]` also
+selects D3D12 for Windows/HDX artifacts. It uses the existing device, GPU
+queue, resource, raster and readback implementation without a window or
+swapchain. Use an explicit target and `render::create_native_raster_pipeline@`
+with the generated program's `vertex_dxil`, `fragment_dxil`, bindings and draw
+size (the existing `#render::target_raster_pipeline` macro uses the SPIR-V/Metal
+program fields). The generic factory does not alter the existing pipeline APIs.
+`render::begin_pass` (the swapchain pass) reports `unsupported()` without
+consuming the current frame. Nonzero force remains unsupported; no bindful
+or compute capability is added by the factory. Ordinary window creation and
+presentation remain unchanged.

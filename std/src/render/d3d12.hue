@@ -33,3 +33,10 @@ pub trusted ffi @fn open_with_options(
 ) -> Device
     symbol: "hue_render_d3d12_open_with_options"
     effects: [Alloc, Dealloc, BorrowHandle(window, close), Write(status), Acquire(shutdown)];
+
+/// Open the same D3D12 GPU renderer without a Win32 window or swapchain.
+/// Use explicit color targets and readback. A nonzero force is unsupported.
+#[target(Windows)]
+pub trusted ffi @fn open_offscreen(force: u32, validation: u32, status: &mut i32) -> Device
+    symbol: "hue_render_d3d12_open_offscreen"
+    effects: [Alloc, Dealloc, Write(status), Acquire(shutdown)];

@@ -1,0 +1,10 @@
+// The same real GPU raster fixture for C/Cranelift public headless factory.
+@draw var mode: u32;
+@vertex fn vertex(@builtin(vertex_index) i: u32)->@builtin(position) vec4f {
+    let positions=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+    return vec4f(positions[i],0.0,1.0);
+}
+@fragment fn fragment()->@location(0) vec4f {
+    if mode==0u {return vec4f(0.25,0.5,0.75,0.25);}
+    return vec4f(0.75,0.25,0.5,0.5);
+}

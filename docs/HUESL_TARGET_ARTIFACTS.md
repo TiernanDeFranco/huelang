@@ -462,3 +462,14 @@ ABI 1–7 and v8 capability behavior, including unknown-version refusal. An
 ordinary Hue source-free C application exercises the same public replacement
 API with compiler-generated Metal artifacts. This is a Metal implementation,
 not a Windows-native or file-reload parity claim.
+
+### D3D12 generated descriptor names
+
+HLSL backend identifier spelling is not the HueSL source identifier. Numeric
+suffixes, trailing underscores, case-insensitive HLSL keywords, and collisions
+may all trigger a Naga-generated name change. D3D12 descriptor-table lowering
+matches the exact generated declaration shape and validated typed resource
+kind/group/slot, then uses the backend's emitted identifier. A missing,
+duplicate, malformed, or conflicting binding is rejected rather than guessed.
+The reflected layout/slot ABI is unchanged; Vulkan and Metal lowering are
+unaffected.

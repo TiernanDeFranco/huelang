@@ -43,3 +43,21 @@ void *hue_render_d3d12_open_with_options(void *window, uint32_t force,
     }
     return hue_render_d3d12_open(window, validation, status);
 }
+
+/* Same real GPU/queue provider, with an explicitly empty surface descriptor. */
+void *hue_render_d3d12_open_offscreen(uint32_t force, uint32_t validation,
+                                     int32_t *status)
+{
+    rhi_device_desc_t desc = {0};
+    rhi_t *device = NULL;
+    if (!status) return NULL;
+    if (force) {
+        *status = RHI_ERROR_UNSUPPORTED;
+        return NULL;
+    }
+    desc.backend = rhi_d3d12_backend();
+    desc.enable_validation = validation;
+    desc.log = hue_d3d12_log;
+    *status = rhi_init(&desc, &device);
+    return device;
+}

@@ -5,16 +5,50 @@ use std::{fs, path::Path, process::Command};
 use serde_json::{Value,json};
 
 // Only accepts declarations emitted by the pinned Naga HLSL backend for
-// validated @draw resources. Never translate arbitrary HLSL source.
+// validated @draw resources. Never translate arbitrary HLSL source. Naga's
+// ReflectionInfo exposes entry-point names, not its actual global identifiers.
+// The validated resource kind and register coordinate are authoritative, not
+// the source spelling (Naga sanitizes names and adds uniqueness suffixes).
+fn emitted_binding(hlsl:&str, slot:u8, kind:u8, source_name:&str)->Result<(String,String),String> {
+    let (prefix,suffix)=match kind {
+        0=>("ByteAddressBuffer ",format!(" : register(t{slot}, space1);")),
+        1=>("Texture2D<float4> ",format!(" : register(t{slot}, space2);")),
+        2=>("static const SamplerState ",format!(" = nagaSamplerHeap[nagaGroup0SamplerIndexArray[{slot}]];")),
+        _=>return Err("invalid D3D12 resource kind".into()),
+    };
+    let mut found=None;
+    for line in hlsl.lines().map(str::trim) {
+        let Some(name)=line.strip_prefix(prefix).and_then(|tail|tail.strip_suffix(suffix.as_str())) else {continue};
+        let mut chars=name.chars();
+        if !chars.next().is_some_and(|c|c.is_ascii_alphabetic()||c=='_')
+            || !chars.all(|c|c.is_ascii_alphanumeric()||c=='_') {
+            return Err(format!("invalid emitted D3D12 identifier for {source_name} at slot {slot}"));
+        }
+        if found.replace((name.to_owned(),line.to_owned())).is_some() {
+            return Err(format!("duplicate generated D3D12 binding for {source_name} at slot {slot}"));
+        }
+    }
+    found.ok_or_else(||format!("unexpected generated binding declaration for {source_name}: {prefix}<identifier>{suffix}"))
+}
+
+fn has_identifier(hlsl:&str,name:&str)->bool {
+    hlsl.split(|c:char| !(c.is_ascii_alphanumeric()||c=='_')).any(|word|word==name)
+}
+
 pub(super) fn descriptor_tables(hlsl: &str, module: &naga::Module, bindings: &[Binding]) -> Result<String,String> {
     let mut resources = Vec::new();
+    let mut coordinates=std::collections::BTreeSet::new();
     for (_, g) in module.global_variables.iter() {
         let Some(rb)=g.binding else {continue};
-        let Some(b)=bindings.iter().find(|b| rb.group==0 && rb.binding==u32::from(b.slot)) else {
+        let mut reflected=bindings.iter().filter(|b| rb.group==0 && rb.binding==u32::from(b.slot));
+        let Some(b)=reflected.next() else {
             return Err(format!("D3D12 currently only supports reflected @draw bindings: {rb:?}"));
         };
+        if reflected.next().is_some()||!coordinates.insert((rb.group,rb.binding)){
+            return Err(format!("duplicate D3D12 reflected resource coordinate: {rb:?}"));
+        }
         let name=g.name.as_deref().ok_or("unnamed reflected resource")?;
-        if !name.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') {return Err("invalid resource identifier".into());}
+        if name.is_empty()||!name.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') {return Err("invalid resource identifier".into());}
         let kind=match (&g.space,&module.types[g.ty].inner) {
             (naga::AddressSpace::Storage { access }, _) if *access==naga::StorageAccess::LOAD => 0,
             (naga::AddressSpace::Handle,naga::TypeInner::Image{dim:naga::ImageDimension::D2,arrayed:false,class:naga::ImageClass::Sampled{kind:naga::ScalarKind::Float,multi:false}})=>1,
@@ -24,21 +58,33 @@ pub(super) fn descriptor_tables(hlsl: &str, module: &naga::Module, bindings: &[B
         if kind!=b.kind||b.offset!=u32::from(b.slot)*4 {return Err("draw reflection mismatch".into());}
         resources.push((name,b.slot,kind));
     }
-    if resources.is_empty(){return Ok(hlsl.into());}
-    let has_push=hlsl.lines().any(|l|l.trim()=="ConstantBuffer<_huesl_draw> _huesl_push: register(b0);");
-    let has_sampler=resources.iter().any(|r|r.2==2);
-    let mut names=Vec::new();
-    for (name,slot,kind) in &resources {
-        let expected=match kind {
-            0=>format!("ByteAddressBuffer {name} : register(t{slot}, space1);"),
-            1=>format!("Texture2D<float4> {name} : register(t{slot}, space2);"),
-            2=>format!("static const SamplerState {name} = nagaSamplerHeap[nagaGroup0SamplerIndexArray[{slot}]];"),
-            _=>unreachable!(),
-        };
-        if hlsl.lines().filter(|l|l.trim()==expected).count()!=1 {
-            return Err(format!("unexpected generated binding declaration for {name}: {expected}"));
+    if resources.is_empty(){
+        if hlsl.lines().any(|l|l.contains(": register(t")||l.contains(": register(s")){
+            return Err("unhandled generated D3D12 descriptor declaration".into());
         }
-        names.push(expected);
+        return Ok(hlsl.into());
+    }
+    let push_count=hlsl.lines().filter(|l|l.trim()=="ConstantBuffer<_huesl_draw> _huesl_push: register(b0);").count();
+    if push_count>1 || (push_count==0 && hlsl.lines().any(|l|l.contains("register(b0)"))) {
+        return Err("unexpected generated D3D12 push declaration".into());
+    }
+    let has_push=push_count==1;
+    let has_sampler=resources.iter().any(|r|r.2==2);
+    let mut declarations=Vec::new();
+    let mut emitted_names=std::collections::BTreeSet::new();
+    let mut emitted=Vec::new();
+    for (name,slot,kind) in &resources {
+        let (actual,declaration)=emitted_binding(hlsl,*slot,*kind,name)?;
+        if !emitted_names.insert(actual.clone()) {
+            return Err(format!("duplicate generated D3D12 resource identifier {actual}"));
+        }
+        // Macro replacement must not shadow the push/sampler internals.
+        if matches!(actual.as_str(),"_huesl_push"|"_huesl_draw"|"_hue_root"|"_hue_buffers"|"_hue_textures"|"_hue_samplers"|"nagaSamplerHeap"|"nagaComparisonSamplerHeap"|"nagaGroup0SamplerIndexArray")
+            ||resources.iter().any(|(_,other_slot,_)|actual==format!("field_{other_slot}_")) {
+            return Err(format!("generated D3D12 binding identifier {actual} collides with internal names"));
+        }
+        declarations.push(declaration);
+        emitted.push((actual,*slot,*kind));
     }
     // Naga emits the sampler pool and remap buffer. This RHI ABI uses a direct
     // descriptor table per kind, so these three backend-only declarations
@@ -52,9 +98,13 @@ pub(super) fn descriptor_tables(hlsl: &str, module: &naga::Module, bindings: &[B
         return Err("unexpected Naga sampler indirection layout".into());
     }
     let mut prefix=String::new();
+    // All injected names must be absent from the generated source, including
+    // nonresource symbols. Never shadow an author/compiler identifier.
+    let reserve=|name:&str| if has_identifier(hlsl,name){Err(format!("generated D3D12 binding collides with reserved descriptor name {name}"))}else{Ok(())};
     if !has_push {
+        reserve("_hue_root")?;
         prefix.push_str("cbuffer _hue_root : register(b0) {\n");
-        for b in bindings {writeln!(prefix,"uint _hue_slot_{};",b.slot).unwrap();}
+        for b in bindings {let name=format!("_hue_slot_{}",b.slot);reserve(&name)?;writeln!(prefix,"uint {name};").unwrap();}
         prefix.push_str("};\n");
     } else {
         for (_,slot,_) in &resources {
@@ -64,19 +114,22 @@ pub(super) fn descriptor_tables(hlsl: &str, module: &naga::Module, bindings: &[B
             }
         }
     }
-    for (kind,decl) in [(0,"ByteAddressBuffer _hue_buffers[4096] : register(t0, space1);"),(1,"Texture2D<float4> _hue_textures[4096] : register(t0, space2);"),(2,"SamplerState _hue_samplers[2048] : register(s0, space3);")] {
-        if resources.iter().any(|r|r.2==kind) {writeln!(prefix,"{decl}").unwrap();}
+    for (kind,name,decl) in [(0,"_hue_buffers","ByteAddressBuffer _hue_buffers[4096] : register(t0, space1);"),(1,"_hue_textures","Texture2D<float4> _hue_textures[4096] : register(t0, space2);"),(2,"_hue_samplers","SamplerState _hue_samplers[2048] : register(s0, space3);")] {
+        if resources.iter().any(|r|r.2==kind) {reserve(name)?;writeln!(prefix,"{decl}").unwrap();}
     }
-    for (name,slot,kind) in &resources {
+    for (name,slot,kind) in &emitted {
         let array=match kind {0=>"_hue_buffers",1=>"_hue_textures",2=>"_hue_samplers",_=>unreachable!()};
         let word=if has_push{format!("_huesl_push.field_{slot}_")}else{format!("_hue_slot_{slot}")};
         writeln!(prefix,"#define {name} {array}[({word} & 4095u)]").unwrap();
     }
     let mut out=prefix;
     for line in hlsl.lines() {
-        if names.iter().any(|d|d==line.trim()) || (has_sampler && sampler_lines.contains(&line.trim())) {continue;}
+        if declarations.iter().any(|d|d==line.trim()) || (has_sampler && sampler_lines.contains(&line.trim())) {continue;}
         if line.contains("nagaSamplerHeap")||line.contains("nagaGroup0SamplerIndexArray")||line.contains("nagaComparisonSamplerHeap") {
             return Err("unhandled Naga sampler usage".into());
+        }
+        if line.contains(": register(t")||line.contains(": register(s") {
+            return Err("unhandled generated D3D12 descriptor declaration".into());
         }
         writeln!(out,"{line}").unwrap();
     }
@@ -439,6 +492,66 @@ fn helper(x:f32)->f32 { return x + 0.5; }
         assert!(hlsl.contains("static const float hue_literal_f32_3f000000"),"{hlsl}");
         assert!(hlsl.contains("static const float hue_literal_f32_80000000"),"{hlsl}");
         assert!(hlsl.contains("sin(")&&!hlsl.contains("? 3.14159 :"),"{hlsl}");
+    }
+
+    #[test]
+    fn emitted_binding_coordinates_reject_malformed_or_ambiguous_declarations() {
+        use super::{descriptor_tables,Binding};
+        let module=naga::front::wgsl::parse_str(r#"
+            @group(0) @binding(0) var<storage,read> raw_buffer:array<vec4<f32>>;
+            @group(0) @binding(1) var raw_texture:texture_2d<f32>;
+            @group(0) @binding(2) var raw_sampler:sampler;
+        "#).unwrap();
+        let bindings=||vec![Binding{name:"raw_buffer".into(),offset:0,slot:0,kind:0},Binding{name:"raw_texture".into(),offset:4,slot:1,kind:1},Binding{name:"raw_sampler".into(),offset:8,slot:2,kind:2}];
+        let actual=r#"ByteAddressBuffer buffer_0_ : register(t0, space1);
+Texture2D<float4> tex_0_1 : register(t1, space2);
+SamplerState nagaSamplerHeap[2048]: register(s0, space0);
+SamplerComparisonState nagaComparisonSamplerHeap[2048]: register(s0, space1);
+StructuredBuffer<uint> nagaGroup0SamplerIndexArray : register(t0, space4);
+static const SamplerState samp_0_ = nagaSamplerHeap[nagaGroup0SamplerIndexArray[2]];
+float4 use_values() { return tex_0_1.Sample(samp_0_, float2(0.5,0.5)) + asfloat(buffer_0_.Load4(0)); }
+"#;
+        let rewritten=descriptor_tables(actual,&module,&bindings()).unwrap();
+        assert!(rewritten.contains("#define buffer_0_ _hue_buffers[(_hue_slot_0 & 4095u)]"));
+        assert!(rewritten.contains("#define tex_0_1 _hue_textures[(_hue_slot_1 & 4095u)]"));
+        assert!(rewritten.contains("#define samp_0_ _hue_samplers[(_hue_slot_2 & 4095u)]"));
+        assert!(!rewritten.contains("raw_texture")&&!rewritten.contains("nagaSamplerHeap"));
+        for changed in [
+            actual.replace("register(t1, space2)","register(t7, space2)"),
+            actual.replace("register(t1, space2)","register(t1, space1)"),
+            actual.replace("Texture2D<float4> tex_0_1", "Texture2D<int4> tex_0_1"),
+            actual.replace("tex_0_1 :", "bad.name :"),
+            actual.replace("tex_0_1 :", "7texture :"),
+            actual.replace("tex_0_1 :", "buffer_0_ :"),
+            actual.replace("tex_0_1 :", "_hue_textures :"),
+            actual.replace("tex_0_1 :", "field_1_ :"),
+            actual.replace("nagaGroup0SamplerIndexArray[2]", "nagaGroup0SamplerIndexArray[3]"),
+            actual.replace("nagaSamplerHeap[2048]", "nagaSamplerHeap[1024]"),
+            format!("{actual}Texture2D<float4> second : register(t1, space2);\n"),
+            format!("{actual}Texture2D<float4> extra : register(t9, space2);\n"),
+            format!("{actual}uint _hue_textures=1;\n"),
+        ] {assert!(descriptor_tables(&changed,&module,&bindings()).is_err(),"accepted {changed}");}
+        let mut wrong=bindings();wrong[1].offset=8;assert!(descriptor_tables(actual,&module,&wrong).is_err());
+        let mut wrong=bindings();wrong[1].kind=0;assert!(descriptor_tables(actual,&module,&wrong).is_err());
+        let mut wrong=bindings();wrong.push(Binding{name:"duplicate".into(),offset:4,slot:1,kind:1});assert!(descriptor_tables(actual,&module,&wrong).is_err());
+        let mut duplicate=module.clone();duplicate.global_variables.iter_mut().nth(2).unwrap().1.binding=Some(naga::ResourceBinding{group:0,binding:1});
+        assert!(descriptor_tables(actual,&duplicate,&bindings()).is_err());
+        let mut wrong_group=module;wrong_group.global_variables.iter_mut().next().unwrap().1.binding=Some(naga::ResourceBinding{group:1,binding:0});
+        assert!(descriptor_tables(actual,&wrong_group,&bindings()).is_err());
+    }
+
+    #[test]
+    fn real_naga_hlsl_uses_emitted_names_for_numeric_underscore_and_colliding_resources() {
+        let source=super::super::Source::file("binding_names.huesl".into(),include_str!("../../../../tests/fixtures/d3d12/binding_names.huesl").into());
+        let g=super::graphics(source).unwrap();
+        assert_eq!(g.lowered.bindings.iter().map(|b|(b.name.as_str(),b.slot,b.kind)).collect::<Vec<_>>(),[("tex_0",0,1),("tex_0_",1,2),("custom__data_",2,0),("Texture2D",3,1)]);
+        let code=super::emit_hlsl(&g).unwrap();let ps=&code.iter().find(|(stage,_)|*stage=="ps").unwrap().1;
+        assert!(ps.contains("#define tex_0_ _hue_textures[")||ps.contains("#define tex_0_1 _hue_textures["),"{ps}");
+        assert!(ps.contains("#define custom_data _hue_buffers["),"{ps}");
+        assert!(ps.contains("#define Texture2D_ _hue_textures["),"{ps}");
+        let names:std::collections::BTreeSet<_>=ps.lines().filter_map(|l|l.strip_prefix("#define ")).filter_map(|l|l.split_once(' ')).map(|(name,_)|name).collect();
+        assert_eq!(names.len(),4,"{ps}");
+        assert!(!ps.contains("nagaSamplerHeap"));
     }
 
     fn container()->Vec<u8>{
