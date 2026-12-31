@@ -29,7 +29,11 @@ static inline rhi_result_t rhi_texture_chain_layout(uint32_t width, uint32_t hei
         }
         if (blocks_wide > (SIZE_MAX - total) / block_bytes / blocks_high)
             return RHI_ERROR_LIMIT;
-        if (layout) layout[level] = (rhi_texture_level_t){width, height, total};
+        if (layout) {
+            layout[level].width = width;
+            layout[level].height = height;
+            layout[level].offset = total;
+        }
         total += blocks_wide * blocks_high * block_bytes;
         if (level + 1u < levels && width == 1u && height == 1u)
             return RHI_ERROR_INVALID_ARGUMENT;

@@ -16,6 +16,7 @@
 extern "C" {
 #include "rhi.h"
 #include "rhi_targets.h"
+#include "rhi_texture_chain.h"
 }
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -289,31 +290,80 @@ static rhi_result_t update_buffer(void*s,rhi_buffer_t h,size_t offset,const void
     transition(d,b->data.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_GENERIC_READ);return RHI_OK;
 }
 static rhi_result_t destroy_buffer(void*s,rhi_buffer_t h){auto*d=static_cast<Device*>(s);auto*b=find(d->buffer_slot,buffer_kind,h);if(!b)return RHI_ERROR_INVALID_HANDLE;if(b->transient)return RHI_ERROR_INVALID_STATE;defer(d,*b);return RHI_OK;}
-static rhi_result_t create_texture_format(void*s,const rhi_texture_desc_t*desc,DXGI_FORMAT format,rhi_texture_t*out){
-    auto*d=static_cast<Device*>(s);if(!desc->width||!desc->height||desc->width>16384||desc->height>16384)return RHI_ERROR_LIMIT;unsigned i=vacant(d->texture);if(i==UINT_MAX){
-        if(!d->pending_count)return RHI_ERROR_LIMIT;
-        auto rc=drain_pending(d);
-        if(rc)return rc;
-        return create_texture_format(s,desc,format,out);
-    }
-    Texture tx;tx.generation=d->texture[i].generation;
-    auto hp=heap(D3D12_HEAP_TYPE_DEFAULT);auto desc2=image(desc->width,desc->height,format,D3D12_RESOURCE_FLAG_NONE);HRESULT hr=d->device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&desc2,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&tx.image));if(FAILED(hr))return error(d,hr,"texture");
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};UINT64 n=0;d->device->GetCopyableFootprints(&desc2,0,1,0,&fp,nullptr,nullptr,&n);ComPtr<ID3D12Resource> staging;auto rc=new_buffer(d,(size_t)n,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,staging);if(rc)return rc;
-    void*data=nullptr;D3D12_RANGE empty{};if(FAILED(hr=staging->Map(0,&empty,&data)))return error(d,hr,"texture upload map");for(UINT y=0;y<desc->height;++y)memcpy(static_cast<char*>(data)+fp.Offset+(size_t)y*fp.Footprint.RowPitch,static_cast<const char*>(desc->rgba8)+(size_t)y*desc->width*4,desc->width*4);staging->Unmap(0,nullptr);
-    if((rc=begin_recording(d,false)))return rc;
-    D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=tx.image.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=staging.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;src.PlacedFootprint=fp;d->cmd->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
-    transition(d,tx.image.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    if((rc=end_frame(d))||(rc=idle(d)))return rc;
-    D3D12_SHADER_RESOURCE_VIEW_DESC v{};v.Format=desc2.Format;v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;v.Texture2D.MipLevels=1;d->device->CreateShaderResourceView(tx.image.Get(),&v,cpu(d->resource_heap.Get(),buffers+i,d->resource_stride));tx.live=true;d->texture[i]=std::move(tx);*out=handle(texture_kind,i,d->texture[i].generation);return RHI_OK;
-}
-static rhi_result_t create_texture(void*s,const rhi_texture_desc_t*desc,rhi_texture_t*out){
-    return create_texture_format(s,desc,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,out);
-}
 static rhi_result_t texture_chain(void*s,uint32_t w,uint32_t h,uint32_t format,uint32_t levels,const void*data,size_t size,rhi_texture_t*out){
     *out=0;
-    if(levels!=1||format!=RHI_TEXTURE_RGBA8_UNORM)return RHI_ERROR_UNSUPPORTED;
-    if(!data||!w||!h||(size_t)w>SIZE_MAX/4u/h||(size_t)w*h*4u!=size)return RHI_ERROR_INVALID_ARGUMENT;
-    const rhi_texture_desc_t desc={w,h,data};return create_texture_format(s,&desc,DXGI_FORMAT_R8G8B8A8_UNORM,out);
+    if(format!=RHI_TEXTURE_RGBA8_UNORM&&format!=RHI_TEXTURE_RGBA8_SRGB)return RHI_ERROR_UNSUPPORTED;
+    if(!data)return RHI_ERROR_INVALID_ARGUMENT;
+    if(w>D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION||h>D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)return RHI_ERROR_LIMIT;
+    rhi_texture_level_t layout[RHI_MAX_TEXTURE_LEVELS];
+    size_t required=0;auto rc=rhi_texture_chain_layout(w,h,format,levels,layout,&required);
+    if(rc)return rc;if(required!=size)return RHI_ERROR_INVALID_ARGUMENT;
+    auto*d=static_cast<Device*>(s);if(d->failed)return RHI_ERROR_BACKEND;
+    if(d->issued==UINT64_MAX)return RHI_ERROR_LIMIT;
+    unsigned i=vacant(d->texture);if(i==UINT_MAX){
+        if(!d->pending_count)return RHI_ERROR_LIMIT;
+        rc=drain_pending(d);if(rc)return rc;
+        return texture_chain(s,w,h,format,levels,data,size,out);
+    }
+    // Each texture has one immutable sampling format: a typed sRGB or UNORM
+    // resource, and the matching typed SRV. No cross-format reinterpretation.
+    const auto fmt=format==RHI_TEXTURE_RGBA8_SRGB?DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_UNORM;
+    auto desc=image(w,h,fmt,D3D12_RESOURCE_FLAG_NONE);desc.MipLevels=static_cast<UINT16>(levels);
+    Texture tx;tx.generation=d->texture[i].generation;
+    auto hp=heap(D3D12_HEAP_TYPE_DEFAULT);
+    HRESULT hr=d->device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&tx.image));
+    if(FAILED(hr))return error(d,hr,"texture chain");
+    std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT,RHI_MAX_TEXTURE_LEVELS> footprints{};
+    std::array<UINT,RHI_MAX_TEXTURE_LEVELS> rows{};
+    std::array<UINT64,RHI_MAX_TEXTURE_LEVELS> row_bytes{};
+    UINT64 bytes=0;
+    d->device->GetCopyableFootprints(&desc,0,levels,0,footprints.data(),rows.data(),row_bytes.data(),&bytes);
+    if(!bytes||bytes>SIZE_MAX-3u)return RHI_ERROR_LIMIT;
+    for(UINT level=0;level<levels;++level){
+        const auto&l=layout[level];const auto&fp=footprints[level];const auto&f=fp.Footprint;
+        const UINT64 row=(UINT64)l.width*4u;
+        if(f.Width!=l.width||f.Height!=l.height||f.Depth!=1||rows[level]!=l.height||row_bytes[level]!=row||
+           f.RowPitch<row||fp.Offset>bytes||row>bytes-fp.Offset||
+           (UINT64)(l.height-1u)*f.RowPitch>bytes-fp.Offset-row||
+           fp.Offset%D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT||f.RowPitch%D3D12_TEXTURE_DATA_PITCH_ALIGNMENT)
+            return RHI_ERROR_BACKEND;
+    }
+    ComPtr<ID3D12Resource> staging;
+    rc=new_buffer(d,(size_t)bytes,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,staging);if(rc)return rc;
+    void*mapped=nullptr;D3D12_RANGE empty{};
+    if(FAILED(hr=staging->Map(0,&empty,&mapped)))return error(d,hr,"texture chain upload map");
+    const auto*source=static_cast<const char*>(data);auto*destination=static_cast<char*>(mapped);
+    for(UINT level=0;level<levels;++level){
+        const auto&l=layout[level];const auto&fp=footprints[level];const size_t row=(size_t)l.width*4u;
+        for(UINT y=0;y<l.height;++y)
+            memcpy(destination+(size_t)fp.Offset+(size_t)y*fp.Footprint.RowPitch,source+l.offset+(size_t)y*row,row);
+    }
+    staging->Unmap(0,nullptr);
+    // Reserve while idle; begin_recording waits and clears this same frame
+    // slot. Both GPU objects stay fence-owned even if submission/wait fails.
+    auto&owned=d->frame[d->current].staging;
+    try{owned.reserve(2);}catch(...){return RHI_ERROR_OUT_OF_MEMORY;}
+    if((rc=begin_recording(d,false)))return rc;
+    owned.push_back(staging);owned.push_back(tx.image);
+    D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=tx.image.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=staging.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    for(UINT level=0;level<levels;++level){
+        dst.SubresourceIndex=level;src.PlacedFootprint=footprints[level];
+        d->cmd->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
+    }
+    transition(d,tx.image.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    if((rc=end_frame(d))||(rc=idle(d)))return rc;
+    // No descriptor or live generation becomes visible until upload completed.
+    owned.clear();
+    D3D12_SHADER_RESOURCE_VIEW_DESC v{};v.Format=fmt;v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+    v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;v.Texture2D.MipLevels=levels;
+    d->device->CreateShaderResourceView(tx.image.Get(),&v,cpu(d->resource_heap.Get(),buffers+i,d->resource_stride));
+    tx.live=true;d->texture[i]=std::move(tx);*out=handle(texture_kind,i,d->texture[i].generation);return RHI_OK;
+}
+static rhi_result_t create_texture(void*s,const rhi_texture_desc_t*desc,rhi_texture_t*out){
+    *out=0;
+    size_t bytes=0;auto rc=rhi_texture_chain_layout(desc->width,desc->height,RHI_TEXTURE_RGBA8_SRGB,1,nullptr,&bytes);
+    return rc?rc:texture_chain(s,desc->width,desc->height,RHI_TEXTURE_RGBA8_SRGB,1,desc->rgba8,bytes,out);
 }
 static rhi_result_t destroy_texture(void*s,rhi_texture_t h){auto*d=static_cast<Device*>(s);auto*t=find(d->texture,texture_kind,h);if(!t)return RHI_ERROR_INVALID_HANDLE;if(t->owner!=UINT_MAX)return RHI_ERROR_INVALID_STATE;defer(d,*t);return RHI_OK;}
 static rhi_result_t create_sampler(void*s,const rhi_sampler_desc_t*desc,rhi_sampler_t*out){auto*d=static_cast<Device*>(s);unsigned i=vacant(d->sampler);if(i==UINT_MAX){

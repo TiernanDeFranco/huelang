@@ -95,3 +95,33 @@ small frame; no validation errors. Not a whole Perro performance claim.
 Source tests/native/render_d3d12_swapchain_gpu.cpp takes vertex/fragment
 DXIL files like the resource test. Link user32.lib in addition to D3D12/DXGI.
 Compiler DXIL artifact and standard binding selection are still pending.
+
+
+## RGBA8 mip-chain candidate
+
+The chain extension now selects RGBA8 SRGB or UNORM typed textures with all
+provided levels; the legacy single-level SRGB path uses the same upload.
+Shared layout validation supports tightly packed odd-size and partial chains.
+D3D12 places each subresource in one aligned upload allocation using queried
+footprints, copies each level in one command list, transitions all levels and
+retires the upload by its fence before publishing one matching SRV/handle.
+Existing linear and nearest sampler modes already select linear and point
+mip filtering; alpha stays linear, while SRGB RGB is decoded by the view.
+BC1/BC3, force-bindful, compute and mesh remain outside this feature.
+No RHI ABI or descriptor capacity change. The opt-in
+`d3d12_rgba8_mip_chains_match_native_sampling_oracle` compiles the same checked
+HueSL SampleLevel shader used by Metal to HDX and compares actual GPU
+readback, including row gradients, fractional LOD, old single texture and
+stale handle checks. Native D3D12 verification: 19 sampling/lifetime cases (4,864 pixels),
+zero validation errors, original backend rejects first 3-level UNORM chain.
+
+A second independently authored HueSL `textureSampleGrad` fixture uses explicit
+fragment-local derivatives on an 8x8 full chain (known LOD0 through LOD3 and
+LOD1.5), nonuniform base texels and out-of-range UVs to verify linear repeat
+versus clamp. It emits both HDX and HSP with identical draw layout. The C
+oracle can also be built with `HUE_TEST_VULKAN` and the Vulkan backend to
+exercise actual SPIR-V in bindless or forced-fallback mode. Actual Windows
+GPU verification passed nine cases (2,304 pixels each) on D3D12, Vulkan
+bindless and Vulkan forced fallback. D3D12 debug validation reported zero
+errors; Vulkan Khronos validation layer was unavailable, so no Vulkan
+validation-layer claim. All four SPIR-V modules passed spirv-val Vulkan 1.3.

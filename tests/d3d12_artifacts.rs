@@ -50,3 +50,72 @@ fn d3d12_additive_straight_alpha_matches_unorm_and_hdr(){
     assert!(text.contains("4096 exact RGBA8 and 3072 exact RGBA16_FLOAT pixels plus 3072 unchanged blend controls, validation=0"),"{text}");
     println!("{text}");
 }
+
+
+#[test]
+#[ignore="requires installed DXC, Visual Studio x64 developer environment, D3D12 GPU and debug layer"]
+fn d3d12_rgba8_mip_chains_match_native_sampling_oracle(){
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=Scratch(env::temp_dir().join(format!("hue-d3d12-mips-{}-{stamp}",std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let native=root.join("std/src/render/native");
+    let input=root.join("tests/fixtures/metal/texture_chain.huesl");
+    let dxc=PathBuf::from(env::var_os("HUE_TEST_DXC").expect("set HUE_TEST_DXC to installed dxc.exe"));
+    let artifact=scratch.0.join("texture_chain.hdx");
+    let report=hue::dxil_artifact(&input,input.parent().unwrap(),&artifact,&dxc).unwrap();
+    assert_eq!(report["artifact"],"HDX1");assert_eq!(report["draw_bytes"],32);
+    let cl=env::var_os("HUE_TEST_MSVC_CL").unwrap_or_else(||"cl.exe".into());
+    let core=scratch.0.join("oracle.obj");let provider=scratch.0.join("provider.obj");let exe=scratch.0.join("mips-native.exe");
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TC","/std:c11","/W4","/WX","/O2","/MT","/D_CRT_SECURE_NO_WARNINGS","/I"])
+        .arg(&native).arg(root.join("tests/fixtures/d3d12/texture-chain-gpu.c")).arg(format!("/Fo{}",core.display()))
+        .output().unwrap(),"native C mip oracle");
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TP","/std:c++20","/EHsc","/O2","/MT","/I"])
+        .arg(&native).arg(native.join("rhi_d3d12.cpp")).arg(format!("/Fo{}",provider.display()))
+        .output().unwrap(),"D3D12 provider");
+    ok(Command::new(&cl).current_dir(&scratch.0).arg("/nologo").arg(&core).arg(&provider).arg(format!("/Fe{}",exe.display()))
+        .args(["/link","d3d12.lib","dxgi.lib","dxguid.lib","user32.lib"]).output().unwrap(),"link D3D12 mip oracle");
+    let result=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"D3D12 texture mip readback");
+    let text=String::from_utf8_lossy(&result.stdout);
+    assert!(text.contains("PASS D3D12 RGBA8 mip chains 19 cases, 4864 pixels, sRGB/mip tolerance<=1, validation=0"),"{text}");
+    println!("{text}");
+}
+
+
+#[test]
+#[ignore="requires installed DXC, Visual Studio x64 developer environment, D3D12 GPU and debug layer"]
+fn d3d12_explicit_texture_grad_selects_native_mips_and_address_modes(){
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=Scratch(env::temp_dir().join(format!("hue-d3d12-grad-{}-{stamp}",std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let native=root.join("std/src/render/native");
+    let input=root.join("tests/fixtures/d3d12/texture_grad.huesl");
+    let dxc=PathBuf::from(env::var_os("HUE_TEST_DXC").expect("set HUE_TEST_DXC to installed dxc.exe"));
+    let artifact=scratch.0.join("texture_grad.hdx");
+    let dx=hue::dxil_artifact(&input,input.parent().unwrap(),&artifact,&dxc).unwrap();
+    let (vk,spirv)=hue::shader_artifact(&input,input.parent().unwrap()).unwrap();
+    assert_eq!(&spirv[..4],b"HSP1");assert_eq!(dx["artifact"],"HDX1");
+    for field in ["layout_id","draw_bytes"]{assert_eq!(dx[field],vk[field],"{field}");}
+    assert_eq!(dx["draw_bytes"],32);
+    fs::write(scratch.0.join("texture_grad.hsp"),spirv).unwrap();
+    let cl=env::var_os("HUE_TEST_MSVC_CL").unwrap_or_else(||"cl.exe".into());
+    let core=scratch.0.join("oracle.obj");let provider=scratch.0.join("provider.obj");let exe=scratch.0.join("grad-native.exe");
+    let fixture=root.join("tests/fixtures/d3d12/texture-grad-gpu.c");
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TC","/std:c11","/W4","/WX","/O2","/MT","/D_CRT_SECURE_NO_WARNINGS","/I"])
+        .arg(&native).arg(&fixture).arg(format!("/Fo{}",core.display()))
+        .output().unwrap(),"native C gradient oracle");
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TP","/std:c++20","/EHsc","/O2","/MT","/I"])
+        .arg(&native).arg(native.join("rhi_d3d12.cpp")).arg(format!("/Fo{}",provider.display()))
+        .output().unwrap(),"D3D12 provider");
+    ok(Command::new(&cl).current_dir(&scratch.0).arg("/nologo").arg(&core).arg(&provider).arg(format!("/Fe{}",exe.display()))
+        .args(["/link","d3d12.lib","dxgi.lib","dxguid.lib","user32.lib"]).output().unwrap(),"link D3D12 gradient oracle");
+    let result=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"D3D12 texture gradient readback");
+    let text=String::from_utf8_lossy(&result.stdout);
+    assert!(text.contains("PASS explicit gradient 9 cases, 2304 pixels, lod0-3 and fractional mip/repeat/clamp, validation=0"),"{text}");
+    println!("{text}");
+}
