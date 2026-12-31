@@ -250,7 +250,13 @@ fn emit_hlsl(program:&Graphics)->Result<Vec<(&'static str,String)>,String>{
     use naga::back::hlsl;
     let src=&program.lowered.fallback;
     let mut module:Module=parse_module(src).map_err(|e|e.to_string())?;
+    if super::is_depth_only(&module)!=program.native.depth_only{
+        return Err("D3D12 reflected graphics class differs from native fragment".into());
+    }
     optimize::specialize(&mut module);
+    if super::is_depth_only(&module)!=program.native.depth_only{
+        return Err("D3D12 specialization changed the graphics output class".into());
+    }
     let mut opts=hlsl::Options{
         shader_model:hlsl::ShaderModel::V6_6,
         fake_missing_bindings:false,
@@ -348,11 +354,18 @@ fn module_source(g:&Graphics,stages:&[Vec<u8>])->Result<String,String>{
         if bytes.len()%4!=0{return Err("DXIL bytecode is not word-aligned".into());}
         let words:Vec<u32>=bytes.chunks_exact(4).map(|v|u32::from_le_bytes(v.try_into().unwrap())).collect();
         counts[index]=words.len();
+        let stage=if g.native.depth_only{if stage=="vertex" {"depth_vertex"} else {"depth_fragment"}}else{stage};
         super::emit_words(&mut out,stage,"dxil",&words);
     }
     let count=g.lowered.bindings.len();
     // `emit_draw` only borrows the canonical layout. Reuse it for D3D12 and SPIR-V.
     super::emit_draw(&mut out,&g.lowered,&g.values);
+    if g.native.depth_only {
+        writeln!(out,"pub struct DepthProgram {{\n    pub depth_vertex_dxil: [u32; {}],\n    pub depth_fragment_dxil: [u32; {}],\n    pub bindings: [AutoBind; {count}],\n    pub draw_size: u32,\n}}",counts[0],counts[1]).unwrap();
+        out.push_str("pub fn program() -> DepthProgram { DepthProgram { depth_vertex_dxil: depth_vertex_dxil(), depth_fragment_dxil: depth_fragment_dxil(), bindings: bindings(), draw_size: draw_size() } }\n");
+        if out.len()>16*1024*1024{return Err("D3D12 shader module exceeds 16 MiB".into());}
+        return Ok(out);
+    }
     writeln!(out,"pub struct Program {{\n    pub vertex_dxil: [u32; {}],\n    pub fragment_dxil: [u32; {}],\n    pub bindings: [AutoBind; {count}],\n    pub draw_size: u32,\n}}",counts[0],counts[1]).unwrap();
     out.push_str("pub fn program() -> Program { Program { vertex_dxil: vertex_dxil(), fragment_dxil: fragment_dxil(), bindings: bindings(), draw_size: draw_size() } }\n");
     if out.len()>16*1024*1024{return Err("D3D12 shader module exceeds 16 MiB".into());}
@@ -435,13 +448,13 @@ fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool,re
         if blake3::hash(current.text.as_bytes()).to_hex().to_string()!=graph{
             return Err("shader import graph changed during compilation".into());
         }
-        let mut words=vec![0x31584448u32,g.layout_id as u32,(g.layout_id>>32) as u32,(g.lowered.bindings.len()+g.values.words.len()) as u32*4,g.lowered.bindings.len() as u32,stages[0].len() as u32,stages[1].len() as u32,1];
+        let mut words=vec![if g.native.depth_only {0x31444448u32} else {0x31584448u32},g.layout_id as u32,(g.layout_id>>32) as u32,(g.lowered.bindings.len()+g.values.words.len()) as u32*4,g.lowered.bindings.len() as u32,stages[0].len() as u32,stages[1].len() as u32,1];
         for b in &g.lowered.bindings{words.extend([b.offset,b.slot.into(),b.kind.into()]);}
         let mut bytes:Vec<u8>=words.iter().flat_map(|w|w.to_le_bytes()).collect();
         for code in &stages{bytes.extend_from_slice(code);}
         if bytes.len()>16*1024*1024{return Err("D3D12 shader output exceeds 16 MiB".into());}
-        let report=json!({"kind":"graphics","backend":"d3d12","artifact":"HDX1","layout_id":format!("{:016x}",g.layout_id),"draw_bytes":words[3],"source_graph_blake3":graph,"dxc_blake3":identity,"dxc_companions_blake3":companions,"flags":["-O3"],"clip_space":"huesl-vulkan-positive-viewport","resource_abi":"sm60_table_4096_4096_2048_v1","resources":g.lowered.bindings.iter().map(|b|json!({"name":b.name,"offset":b.offset,"slot":b.slot,"kind":b.kind})).collect::<Vec<_>>(),"stages":reports});
-        let mut report=report;
+        let mut report=json!({"kind":"graphics","backend":"d3d12","artifact":if g.native.depth_only {"HDD1"} else {"HDX1"},"layout_id":format!("{:016x}",g.layout_id),"draw_bytes":words[3],"source_graph_blake3":graph,"dxc_blake3":identity,"dxc_companions_blake3":companions,"flags":["-O3"],"clip_space":"huesl-vulkan-positive-viewport","resource_abi":"sm60_table_4096_4096_2048_v1","resources":g.lowered.bindings.iter().map(|b|json!({"name":b.name,"offset":b.offset,"slot":b.slot,"kind":b.kind})).collect::<Vec<_>>(),"stages":reports});
+        if g.native.depth_only {report["graphics_class"]=json!("depth_only");}
         if reachable {report["draw_reflection"]=json!("entry_reachable_v1");}
         // The SDK executable and companion libraries are part of the artifact identity.
         if tool_identity(dxc)?!=(identity,companions){return Err("DXC toolchain changed during compilation".into());}

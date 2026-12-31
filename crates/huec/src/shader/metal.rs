@@ -141,6 +141,9 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool, 
             resources.insert(rb, msl::BindTarget { buffer: Some(rb.binding as u8), ..Default::default() });
         }
     }
+    if super::is_depth_only(&module)!=g.native.depth_only {
+        return Err("Metal reflected graphics class differs from native fragment".into());
+    }
     let info = checked(&module,if bindless {metal_storage_source.as_ref().unwrap_or(&g.lowered.bindless)} else {&g.lowered.fallback}).map_err(|e|e.to_string())?;
     let mut entries = Vec::new();
     for ep in &module.entry_points {
@@ -167,6 +170,7 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool, 
         "bindings":reflected,"entries":entries,
         "layout_id":g.layout_id,"bytes":bytes.len(),"source_graph_blake3":graph_hash,
         "metal_tool_version":version.trim(),"artifact_blake3":blake3::hash(&bytes).to_hex().to_string()});
+    if g.native.depth_only {report["graphics_class"]=json!("depth_only");}
     if reachable {report["draw_reflection"]=json!("entry_reachable_v1");}
     Ok(report)
 }
@@ -344,11 +348,18 @@ pub(super) fn imported_module(path:&Path,root:&Path,source:&str,identity:&str)->
     for (mode,report) in [("bindless",native.as_ref().map(|(r,b)|(r,b.as_slice()))),("fallback",Some((&direct,data.as_slice())))]{
         for stage in ["vertex","fragment"]{
             let words=if let Some((r,b))=report {packet(r,b,stage,mode=="bindless")?}else{Vec::new()};
+            let stage=if g.native.depth_only{if stage=="vertex" {"depth_vertex"} else {"depth_fragment"}}else{stage};
             super::emit_words(&mut out,stage,mode,&words);
             writeln!(fields,"    pub {stage}_{mode}: [u32; {}],",words.len()).unwrap();
         }
     }
     super::emit_draw(&mut out,&g.lowered,&g.values);
+    if g.native.depth_only {
+        writeln!(out,"pub struct DepthProgram {{\n{fields}    pub bindings: [AutoBind; {}],\n    pub draw_size: u32,\n}}",g.lowered.bindings.len()).unwrap();
+        out.push_str("pub fn program() -> DepthProgram { DepthProgram { depth_vertex_bindless: depth_vertex_bindless(), depth_fragment_bindless: depth_fragment_bindless(), depth_vertex_fallback: depth_vertex_fallback(), depth_fragment_fallback: depth_fragment_fallback(), bindings: bindings(), draw_size: draw_size() } }\n");
+        if out.len()>16*1024*1024{return Err("Metal shader module exceeds 16 MiB".into());}
+        return Ok(out);
+    }
     writeln!(out,"pub struct Program {{\n{fields}    pub bindings: [AutoBind; {}],\n    pub draw_size: u32,\n}}",g.lowered.bindings.len()).unwrap();
     out.push_str("pub fn program() -> Program { Program { vertex_bindless: vertex_bindless(), fragment_bindless: fragment_bindless(), vertex_fallback: vertex_fallback(), fragment_fallback: fragment_fallback(), bindings: bindings(), draw_size: draw_size() } }\n");
     if out.len()>16*1024*1024{return Err("Metal shader module exceeds 16 MiB".into());}

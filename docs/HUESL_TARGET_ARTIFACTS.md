@@ -684,3 +684,25 @@ and thread dimensions. No user-supplied program is admitted to the sealed
 path. The report records exact source/bytecode hashes and DXC identity. This
 stage establishes reproducible offline artifacts only; native execution,
 indirect draw, and Perro CPU-to-GPU culling replacement are separate milestones.
+
+
+## Depth-only graphics artifact class
+
+A graphics module may declare a real void fragment (no result), for example
+an alpha-cutout or camera-fade depth prepass. Vertex and fragment entries
+remain required; the compiler does not replace the fragment with a vertex-only
+pipeline. Existing vertex input/output and typed draw validation apply.
+Mesh stages and non-void non-RGBA fragment results are unsupported for this
+class.
+
+Depth-only imports produce a distinct `DepthProgram` with
+`depth_vertex_*` and `depth_fragment_*` fields. Ordinary color pipeline macros
+cannot mistake these fields for a color `Program`. The draw layout carries
+a distinct domain identity even when the reflected resources match.
+Vulkan offline packets use magic HSD1 instead of HSP1 and D3D12 uses HDD1
+instead of HDX1 (same file extension and respective packet layout); the
+ordinary HSP/HDX artifact output is unchanged. Existing color reload rejects
+the depth magic. Metal, when emitted by the installed Apple toolchain, retains
+native MTLB bytes with separate depth-class report and typed import fields.
+Compilation alone is not native depth-only pass support; actual RHI provider
+capabilities and attachment semantics are separate.

@@ -825,3 +825,131 @@ fn gpu_backend_predicate_specializes_shader_access_and_scoped_imports() {
     f.write("main.hue","fn main(){let x=target_shader_backend(\"unknown_backend\");}");
     assert!(!f.check(&mut s).diagnostics.is_empty());
 }
+
+const DEPTH_ONLY:&str=include_str!("fixtures/huesl/depth_only.huesl");
+const DEPTH_AS_COLOR_MACRO:&str=r#"
+use std::render;
+use pkg::shaders::quad;
+@fn main()->i32 {
+    let mut status:i32=0;
+    let d=#render::open_offscreen[0,0,&mut status];
+    if d.is_null(){return 1;}
+    let state=render::RasterState{depth_compare:render::depth_off(),depth_write:0,
+        blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    let mut pipeline:render::Pipeline=0;
+    let program=quad::program();
+    status=#render::target_raster_pipeline[d,program,&state,0,&mut pipeline];
+    render::shutdown(d);status
+}
+"#;
+fn depth_with_result(result:&str,tail:&str)->String{
+    DEPTH_ONLY.replace("fn fragment(input:Out) {",&format!("fn fragment(input:Out) -> {result} {{"))
+        .replace("    test_camera_fade(input.pos);","    test_camera_fade(input.pos);\n    return TEMP;")
+        .replace("return TEMP;",&format!("return {tail};"))
+}
+
+#[test]
+fn depth_void_is_distinct_typed_graphics_with_alpha_discard() {
+    let f=Fixture::quad();let mut s=Session::default();
+    s.set_shared_proof_cache_path(f.0.join("cache/proofs-v1.json"));
+    f.write("shaders/quad.huesl",DEPTH_ONLY);
+    f.write("main.hue",r#"use pkg::shaders::quad;
+fn main()->i32 {
+    let program:quad::DepthProgram=quad::program();
+    if program.depth_fragment_bindless[0]==119734787 && program.depth_fragment_fallback[0]==119734787 {0}else{1}
+}"#);
+    let checked=f.check(&mut s);assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+    let warm=f.check(&mut s);assert!(warm.diagnostics.is_empty(),"{:#?}",warm.diagnostics);
+    assert!(warm.project.shader_cache_hits>0);
+    for stage in ["depth_fragment_bindless","depth_fragment_fallback"]{
+        let words=shader_words(&checked,stage);
+        assert_eq!(words,shader_words(&warm,stage));
+        assert!(has_opcode(&words,252)||has_opcode(&words,4416),"{stage} lost discard");
+        // OpVariable storage class Output=3: a real void fragment exposes none.
+        assert!(!instructions(&words).any(|op|op[0]&0xffff==59&&op.len()>=4&&op[3]==3),
+            "{stage} unexpectedly declares fragment outputs");
+    }
+    let path=f.0.join("shaders/quad.huesl");
+    let (report,packet)=hue::shader_artifact(&path,&f.0).unwrap();
+    assert_eq!(&packet[..4],b"HSD1");assert_eq!(report["artifact"],"HSD1");assert_eq!(report["graphics_class"],"depth_only");
+    let (again,bytes)=hue::shader_artifact(&path,&f.0).unwrap();
+    assert_eq!(packet,bytes);assert_eq!(report,again);
+    f.write("main.hue","use pkg::shaders::quad; fn main()->i32 {let p=quad::program(); i32(p.fragment_bindless[0])}");
+    let wrong=f.check(&mut s);assert!(!wrong.diagnostics.is_empty(),"ordinary color fields unexpectedly available");
+    // Same typed inputs/reflection, different output class. Cache cannot return
+    // the previous DepthProgram after switching to/from ordinary color source.
+    let color=depth_with_result("@location(0) vec4f","vec4f(1.0)");
+    f.write("shaders/quad.huesl",&color);
+    let (color_report,color_packet)=hue::shader_artifact(&path,&f.0).unwrap();
+    assert_eq!(&color_packet[..4],b"HSP1");assert!(color_report.get("graphics_class").is_none());
+    assert_ne!(color_report["layout_id"],report["layout_id"]);
+    assert_eq!(color_report["resources"],report["resources"]);
+    assert_eq!(color_report["draw_bytes"],report["draw_bytes"]);
+    f.write("main.hue","use pkg::shaders::quad; fn main()->i32 {let p:quad::Program=quad::program(); if p.fragment_bindless[0]==119734787 {0}else{1}}");
+    let ordinary=f.check(&mut s);assert!(ordinary.diagnostics.is_empty(),"{:#?}",ordinary.diagnostics);
+    f.write("main.hue",DEPTH_AS_COLOR_MACRO);
+    s.set_source_os(hue::target::SourceOs::Windows);
+    let color_macro=f.check(&mut s);assert!(color_macro.diagnostics.is_empty(),"{:#?}",color_macro.diagnostics);
+    f.write("shaders/quad.huesl",DEPTH_ONLY);
+    let depth_macro=f.check(&mut s);assert!(depth_macro.diagnostics.iter().any(|d|
+        d.message.contains("vertex_bindless")||d.message.contains("fragment_bindless")||
+        d.message.contains("vertex_fallback")||d.message.contains("fragment_fallback")),"{:#?}",depth_macro.diagnostics);
+    f.write("main.hue","use pkg::shaders::quad; fn main()->i32 {let p:quad::Program=quad::program(); if p.fragment_bindless[0]==119734787 {0}else{1}}");
+    let retarget=f.check(&mut s);assert!(!retarget.diagnostics.is_empty(),"stale color Program after depth edit");
+    f.write("main.hue","use pkg::shaders::quad; fn main()->i32 {let p:quad::DepthProgram=quad::program(); if p.depth_fragment_bindless[0]==119734787 {0}else{1}}");
+    let repaired=f.check(&mut s);assert!(repaired.diagnostics.is_empty(),"{:#?}",repaired.diagnostics);
+    assert_eq!(packet,hue::shader_artifact(&path,&f.0).unwrap().1);
+    let mut restarted=Session::default();
+    restarted.set_shared_proof_cache_path(f.0.join("cache/proofs-v1.json"));
+    let persisted=f.check(&mut restarted);
+    assert!(persisted.diagnostics.is_empty()&&persisted.project.shader_cache_hits>0,"{:#?}",persisted.diagnostics);
+    for bad in [depth_with_result("@location(0) f32","0.5"),depth_with_result("@builtin(frag_depth) f32","0.5")]{
+        f.write("shaders/quad.huesl",&bad);
+        assert!(hue::shader_artifact(&path,&f.0).unwrap_err().contains("fragment output"),"non-void non-color output accepted");
+    }
+    let (prefix,_)=DEPTH_ONLY.split_once("@fragment").unwrap();
+    let mismatched=format!("{prefix} struct Bad {{ @location(0) @interpolate(flat) packed_color:vec2u, }} @fragment fn fragment(input:Bad) {{ if input.packed_color.x!=0u {{ discard; }} }}");
+    f.write("shaders/quad.huesl",&mismatched);
+    assert!(hue::shader_artifact(&path,&f.0).unwrap_err().contains("must match a vertex output"));
+    let mesh=include_str!("../examples/render_stages/src/triangle.huesl");
+    f.write("shaders/quad.huesl",mesh);
+    assert_eq!(&hue::shader_artifact(&path,&f.0).unwrap().1[..4],b"HSP1");
+    let depth_mesh=mesh.replace("fn fragment() -> @location(0) vec4f { return ink; }","fn fragment() {}");
+    assert_ne!(depth_mesh,mesh);
+    f.write("shaders/quad.huesl",&depth_mesh);
+    assert!(hue::shader_artifact(&path,&f.0).unwrap_err().contains("mesh stages are unsupported"));
+}
+
+#[test]
+#[ignore="requires actual installed DXC; checks native void pixel shader, not GPU support"]
+fn depth_void_dxc_is_real_pixel_stage_without_color_output(){
+    let fixture=Fixture::quad();fixture.write("shaders/quad.huesl",DEPTH_ONLY);
+    let input=fixture.0.join("shaders/quad.huesl");
+    let dxc=PathBuf::from(std::env::var_os("HUE_TEST_DXC").expect("installed DXC"));
+    let artifact=fixture.0.join("depth.hdx");
+    let vk=hue::shader_artifact(&input,&fixture.0).unwrap().0;
+    let dx=hue::dxil_artifact(&input,&fixture.0,&artifact,&dxc).unwrap();
+    assert_eq!(dx["artifact"],"HDD1");assert_eq!(dx["graphics_class"],"depth_only");
+    assert_eq!(dx["layout_id"],vk["layout_id"]);assert_eq!(dx["draw_bytes"],vk["draw_bytes"]);
+    let bytes=fs::read(&artifact).unwrap();assert_eq!(&bytes[..4],b"HDD1");
+    let u32_at=|word:usize|u32::from_le_bytes(bytes[word*4..word*4+4].try_into().unwrap())as usize;
+    let header=32+u32_at(4)*12;let start=header+u32_at(5);
+    assert_eq!(bytes.len(),start+u32_at(6));assert_eq!(&bytes[start..start+4],b"DXBC");
+    let ps=fixture.0.join("depth-ps.dxil");fs::write(&ps,&bytes[start..]).unwrap();
+    let dis=std::process::Command::new(&dxc).arg("-dumpbin").arg(&ps).output().unwrap();
+    assert!(dis.status.success(),"{}",String::from_utf8_lossy(&dis.stderr));
+    let text=String::from_utf8_lossy(&dis.stdout);
+    assert!(text.contains("dx.op.discard")&&!text.contains("dx.op.storeOutput")&&!text.contains("SV_Target"),"{text}");
+    let module=fixture.0.join("depth.hue");
+    hue::dxil_module(&input,&fixture.0,&module,&dxc).unwrap();
+    let generated=fs::read_to_string(module).unwrap();
+    assert!(generated.contains("pub struct DepthProgram")&&generated.contains("pub depth_fragment_dxil:")&&!generated.contains("pub fragment_dxil:"));
+    let mut session=Session::default();
+    session.set_source_os(hue::target::SourceOs::Windows);
+    session.set_shader_backend(hue::ShaderBackend::D3d12{dxc:dxc.clone()});
+    fixture.write("main.hue",DEPTH_AS_COLOR_MACRO);
+    let bad=fixture.check(&mut session);assert!(bad.diagnostics.iter().any(|d|
+        d.message.contains("vertex_dxil")||d.message.contains("fragment_dxil")),"{:#?}",bad.diagnostics);
+    fixture.write("shaders/quad.huesl",&depth_with_result("@location(0) vec4f","vec4f(1.0)"));
+    let good=fixture.check(&mut session);assert!(good.diagnostics.is_empty(),"{:#?}",good.diagnostics);
+}

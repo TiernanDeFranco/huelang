@@ -191,6 +191,9 @@ fn graphics_with_reachable_draw(specialized: Source, reachable: bool) -> Result<
     } else {
         Some(compile_stages(&lowered.fallback, &[])?)
     };
+    if fallback.as_ref().is_some_and(|fallback|fallback.depth_only != native.depth_only) {
+        return Err(lowered.fallback.error(0,"shader variants disagree about color vs depth-only output"));
+    }
     let layout_id = export::layout_id(
         &lowered.bindings,
         &values,
@@ -219,6 +222,9 @@ fn emit_graphics(
             writeln!(fields, "    pub mesh_{name}: [u32; {}],", mesh.len()).unwrap();
         }
         for (stage, words) in [("vertex", &stages.vertex), ("fragment", &stages.fragment)] {
+            let stage = if native.depth_only {
+                if stage=="vertex" {"depth_vertex"} else {"depth_fragment"}
+            }else{stage};
             emit_words(output, stage, name, words);
             writeln!(fields, "    pub {stage}_{name}: [u32; {}],", words.len()).unwrap();
         }
@@ -227,6 +233,11 @@ fn emit_graphics(
     emit_draw(output, lowered, &values);
     // Array lengths are part of the shader's Hue type. A named value keeps
     // all borrowed slices alive for the duration of the pipeline factory.
+    if native.depth_only {
+        writeln!(output, "pub struct DepthProgram {{\n{fields}    pub bindings: [AutoBind; {count}],\n    pub draw_size: u32,\n}}").unwrap();
+        output.push_str("pub fn program() -> DepthProgram { DepthProgram { depth_vertex_bindless: depth_vertex_bindless(), depth_fragment_bindless: depth_fragment_bindless(), depth_vertex_fallback: depth_vertex_fallback(), depth_fragment_fallback: depth_fragment_fallback(), bindings: bindings(), draw_size: draw_size() } }\n");
+        return;
+    }
     writeln!(output, "pub struct Program {{\n{fields}    pub bindings: [AutoBind; {count}],\n    pub draw_size: u32,\n}}").unwrap();
     output.push_str("pub fn program() -> Program {\n    Program {\n");
     if native.mesh.is_some() {
@@ -307,6 +318,7 @@ fn emit_words(output: &mut String, stage: &str, mode: &str, words: &[u32]) {
 }
 
 struct Stages {
+    depth_only: bool,
     storage: blake3::Hash,
     mesh: Option<Vec<u32>>,
     vertex: Vec<u32>,
@@ -351,7 +363,11 @@ fn parse_module(source: &Source) -> Result<Module, ShaderError> {
 
 fn compile_stages(source: &Source, aliases: &[draw::NativeStorageAlias]) -> Result<Stages, ShaderError> {
     let mut module = parse_module(source)?;
+    let depth_only=is_depth_only(&module);
     optimize::specialize(&mut module);
+    if is_depth_only(&module)!=depth_only {
+        return Err(source.error(0,"specialization changed the graphics output class"));
+    }
     // WGSL has stricter rules for constant operands, e.g. a runtime shift by
     // 32 is legal but the same literal shift is rejected. If the specialized
     // stage fails validation or emission, retry the already checked source.
@@ -366,6 +382,7 @@ fn emit_stages(mut module: Module, source: &Source, aliases: &[draw::NativeStora
         constant.name = None;
     }
     Ok(Stages {
+        depth_only: is_depth_only(&module),
         storage: export::storage_signature(&module),
         mesh: if module
             .entry_points
@@ -403,8 +420,14 @@ fn locations(module: &Module, ty: Handle<Type>, binding: Option<&Binding>, outpu
     }
 }
 
+fn is_depth_only(module:&Module)->bool {
+    module.entry_points.iter().any(|entry|entry.stage==ShaderStage::Fragment &&
+        entry.function.result.is_none())
+}
+
 // A WGSL module can be valid in isolation while its entry points cannot form
-// a pipeline. Enforce the RHI's pulled vertices and one RGBA color attachment.
+// a pipeline. Enforce pulled vertices and either one RGBA color attachment
+// or an actual void fragment with no output (depth-only).
 fn check_interface(module: &Module, source: &Source) -> Result<(), ShaderError> {
     let entry = |stage| module.entry_points.iter().find(|ep| ep.stage == stage);
     let (Some(vertex), Some(fragment)) = (entry(ShaderStage::Vertex), entry(ShaderStage::Fragment))
@@ -472,6 +495,12 @@ fn check_interface(module: &Module, source: &Source) -> Result<(), ShaderError> 
             ));
         }
     }
+    if fragment.function.result.is_none() {
+        if mesh.is_some() {
+            return Err(interface_error(source,"fragment","depth-only void fragments require a vertex pipeline; mesh stages are unsupported"));
+        }
+        return Ok(());
+    }
     let mut colors = Locations::new();
     if let Some(result) = &fragment.function.result {
         locations(module, result.ty, result.binding.as_ref(), &mut colors);
@@ -490,7 +519,7 @@ fn check_interface(module: &Module, source: &Source) -> Result<(), ShaderError> 
         return Err(interface_error(
             source,
             "fragment",
-            "fragment output must be @location(0) vec4<f32>",
+            "fragment output must be @location(0) vec4<f32> or exactly void for a depth-only pipeline",
         ));
     }
     Ok(())

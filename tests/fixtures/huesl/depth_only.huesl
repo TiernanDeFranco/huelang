@@ -1,0 +1,28 @@
+// Alpha-cutout behavior uses the actual rigid/skinned Perro prepass
+// fragment rule; the small camera-fade witness is deliberately standalone.
+@draw var<storage,read> vertices:array<vec4f>;
+@draw var<storage,read> packed_material:array<u32>;
+@draw var camera_fade:u32;
+struct Out {
+    @builtin(position) pos:vec4f,
+    @location(0) @interpolate(flat) packed_color:u32,
+    @location(1) @interpolate(flat) packed_material_params:u32,
+}
+@vertex fn vertex(@builtin(vertex_index) index:u32)->Out {
+    return Out(vertices[index],packed_material[0],packed_material[1]);
+}
+fn unpack_unorm8(packed:u32,shift:u32)->f32 {
+    return f32((packed>>shift)&0xffu)/255.0;
+}
+fn test_camera_fade(pos:vec4f) {
+    if camera_fade!=0u && (u32(pos.x)%2u)==0u { discard; }
+}
+@fragment fn fragment(input:Out) {
+    let alpha_mode=input.packed_material_params&0x3u;
+    if alpha_mode==1u {
+        let alpha=unpack_unorm8(input.packed_color,24u);
+        let cutoff=unpack_unorm8(input.packed_material_params,16u);
+        if alpha<cutoff { discard; }
+    }
+    test_camera_fade(input.pos);
+}

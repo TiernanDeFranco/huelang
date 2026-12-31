@@ -149,6 +149,18 @@ int main(int argc, char **argv)
     write_words(path, words, count);
     assert(hue_render_reload_pipeline(&rhi, path, id ^ 1u, &state, &current) == RHI_ERROR_INVALID_ARGUMENT);
     assert(current == 7 && probe.creates == 0);
+    /* New depth-only artifacts cannot enter the old color reload path, even
+     * if their layout ID and remaining bytes match an existing color program.
+     * This reload ABI is Vulkan HSP1 only, not a D3D native file loader. */
+    words[0]=UINT32_C(0x31445348); /* HSD1 */
+    write_words(path,words,count);
+    assert(hue_render_reload_pipeline(&rhi,path,id,&state,&current)==RHI_ERROR_INVALID_ARGUMENT);
+    words[0]=UINT32_C(0x31444448); /* HDD1 */
+    write_words(path,words,count);
+    assert(hue_render_reload_pipeline(&rhi,path,id,&state,&current)==RHI_ERROR_INVALID_ARGUMENT);
+    assert(current==7&&probe.creates==0&&probe.live==(1u<<7));
+    count=fixture(words,0);
+    write_words(path,words,count);
     assert(hue_render_reload_pipeline(&rhi, path, id, &state, &current) == RHI_OK);
     assert(current == 8 && probe.live == (1u << 8) && probe.creates == 1 && probe.mesh_creates == 0);
 
