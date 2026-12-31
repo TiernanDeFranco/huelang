@@ -3,6 +3,7 @@ use super::{draw::Binding, Graphics, ShaderStage, Module, constants, modules, gr
 use naga::compact::{KeepUnused, compact};
 use std::{fs, path::Path, process::Command};
 use serde_json::{Value,json};
+mod compute_native;
 
 // Only accepts declarations emitted by the pinned Naga HLSL backend for
 // validated @draw resources. Never translate arbitrary HLSL source. Naga's
@@ -389,8 +390,9 @@ fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool,re
     let composed=modules::compose(path,root).map_err(|e|e.to_string())?;
     let graph=blake3::hash(composed.text.as_bytes()).to_hex().to_string();
     let specialized=constants::specialize(composed).map_err(|e|e.to_string())?;
-    if super::compute::compile(&specialized).map_err(|e|e.to_string())?.is_some(){
-        return Err("D3D12 compute artifacts are not yet supported".into());
+    if let Some(kernel)=super::compute::lower(&specialized).map_err(|e|e.to_string())?{
+        if reachable{return Err("reachable draw reflection requires graphics".into());}
+        return compute_native::publish(kernel,path,root,out,dxc,module,graph,identity,companions);
     }
     let g=graphics_with_reachable_draw(specialized,reachable).map_err(|e|e.to_string())?;
     if g.native.mesh.is_some(){return Err("D3D12 mesh shaders are not yet supported; use a vertex entry".into());}

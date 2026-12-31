@@ -82,7 +82,7 @@ pub(crate) fn compile_module(
     let lookup=if let Some(identity)=&metal_identity {
         format!("metal:stage_packet_v1_checked_storage_compute_v1:{identity}\0{}",source.text)
     }else if let Some(dxc)=dxc {
-        format!("dxil:sm60_table_4096_4096_2048_v1:typed_f32_constants_v1:emitted_binding_names_v1:{}:{:?}\0{}",dxc.identity,dxc.companions,source.text)
+        format!("dxil:sm60_table_4096_4096_2048_v1:typed_f32_constants_v1:emitted_binding_names_v1:fixed_compute_hdc1_v1:{}:{:?}\0{}",dxc.identity,dxc.companions,source.text)
     }else{format!("spirv\0{}",source.text)};
     if let Some(cache) = &mut cache
         && let Some(index) = cache

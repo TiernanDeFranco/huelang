@@ -25,8 +25,11 @@ the canonical typed `Draw` / `pack` interface. It can be imported like any other
 Hue module. No SPIR-V or HLSL shader compiler is shipped. Both exports validate
 the exact DXIL containers; malformed shader source leaves a prior export intact.
 The current desktop D3D12 descriptor-table ABI is 4096 buffers, 4096 textures,
-2048 samplers. A non-bindless D3D12 variant, compute and mesh shaders are
-not implemented by the D3D12 provider. Direct `.huesl` imports also support selecting the GPU backend
+2048 samplers. The fixed portable u32 map has an offline D3D12 compiler
+path (HDC1), separate from the HDX1 graphics bundle. Native dispatch remains
+a provider milestone; until available the existing CPU fallback is used.
+A non-bindless D3D12 graphics variant, general GPU-resident compute and mesh
+shaders are not implemented by the D3D12 provider. Direct `.huesl` imports also support selecting the GPU backend
 independently of CPU code generation:
 
 ```powershell
@@ -36,6 +39,20 @@ hue build main.hue --shader-backend d3d12 --dxc C:/path/to/dxc.exe
 `use pkg::shaders::mesh;` now yields the DXIL typed interface directly without
 writing a generated `.hue` file into the package. Vulkan remains the default.
 An explicit SDK compiler and, on Windows, both adjacent DXC DLLs are required.
+For the existing straight-line portable u32 compute map, `--out map.hdx` emits
+HDC1: magic, DXIL byte length, workgroup width, fixed-map ABI 1, reserved zero,
+then validated offline `cs_6_0` DXBC/DXIL words. The `--out map.hue` and direct
+import forms expose the same packet through the historical `compute_spirv()`
+word array, workgroup size and generated scalar CPU implementation. The exact
+native roles are bounded raw input SRV t0, output UAV u0, and count constant b0;
+the checked scalar IR can let DXC eliminate an unused input. There is no
+arbitrary writable bindless resource, storage texture or runtime HLSL path.
+The compiler checks the actual DXIL compute kind, PSV0 group width and
+resource coordinates before publishing. A malformed or unsupported artifact
+does not replace an existing export. These checks establish compatibility
+metadata, not the semantic safety of arbitrary hand-authored shader bytecode;
+the native map packet remains a trusted compiler-generated input, just like
+the existing GPU shader artifact boundary.
 The in-process and compressed shared disk shader caches key the full composed source, backend/resource ABI,
 and tool identity. A changed transitive import or tool changes the bytecode;
 invalid source or missing tool fails instead of returning a cached shader.

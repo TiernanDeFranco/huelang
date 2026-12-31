@@ -97,8 +97,8 @@ fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
     Ok(Some(LoweredKernel { module, source: lowered, cpu, width }))
 }
 
-// compute_spirv is the original generated entry name. On Metal its words are
-// an HMC1 native library packet consumed by the same std::render::compute API.
+// compute_spirv is the original generated entry name. Its words carry
+// SPIR-V, Metal HMC1, or D3D12 HDC1 for the same std::render::compute API.
 pub(super) fn generated(mut result: String,width:u32,words:&[u32])->String{
     emit_words(&mut result, "compute", "spirv", words);
     writeln!(result, "pub fn workgroup_size() -> u32 {{ {width} }}").unwrap();
