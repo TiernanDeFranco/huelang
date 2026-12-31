@@ -157,3 +157,10 @@ For any distinct request, start with the [unrelated-key proof](../../tests/fixtu
 Only the observed key needs a live mapping. The requested mapping may
 even select the observed row incorrectly. Check the component at the
 **exit** inverse because a successful removal can move the tail.
+
+Run `cargo test --locked --test inline_prefix_cache unrelated_live_key`.
+The proof requires the exact entry inverse. A weaker upper bound is insufficient.
+Substituting the requested key for the surviving key fails identity (HUE-M009).
+Reading the old tail row on exit fails bounds (HUE-M002), even with the
+correct old component as the comparison value. The test compares clean and
+cached diagnostics and rechecks the original source after these mutations.

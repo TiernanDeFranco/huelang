@@ -1712,6 +1712,16 @@ fn unrelated_live_key_survives_any_distinct_public_remove_request() {
     );
     for (from, to, assertion) in [
         (
+            "entities.data[(*p).sparse.data[keep.slot]] == keep",
+            "entities.data[(*p).sparse.data[keep.slot]] == key",
+            "entities.data[(*p).sparse.data[keep.slot]] == key",
+        ),
+        (
+            "(*p).sparse.data[keep.slot] == watch]",
+            "(*p).sparse.data[keep.slot] <= watch]",
+            "sparse.data[keep.slot] == watch",
+        ),
+        (
             "keep.generation != key.generation",
             "keep.generation == key.generation",
             "refused == None",
@@ -1733,6 +1743,31 @@ fn unrelated_live_key_survives_any_distinct_public_remove_request() {
         f.write("main.hue", &changed);
         rejected_observation(&f, assertion);
     }
+
+    // A moved tail's entry row is outside the new live prefix. The exit
+    // inverse is essential even when comparing against the correct old value.
+    let stale = source.replace(
+        "components.data[(*p).sparse.data[keep.slot]]",
+        "components.data[watch]",
+    );
+    assert_ne!(stale, source);
+    f.write("main.hue", &stale);
+    let bad = f.verify(STRICT);
+    assert_eq!(bad["status"], "REJECTED");
+    assert_ne!(cache_decision(&bad, "pkg::main::observe"), "persistent_hit");
+    assert!(
+        bad["diagnostics"].as_array().unwrap().iter().any(|d| {
+            d["code"] == "HUE-M002"
+                && d["location"]["source_line"]
+                    .as_str()
+                    .is_some_and(|line| line.contains("CopiedFrom((*p).components.data[watch]"))
+        }),
+        "{}",
+        bad["diagnostics"]
+    );
+    equivalent(&bad, &f.verify(STRICT_CLEAN));
+    f.write("main.hue", source);
+    equivalent(&cold, &f.verify(STRICT));
 }
 
 #[test]
