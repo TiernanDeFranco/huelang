@@ -1,0 +1,22 @@
+format = 1
+name = "linux-x64"
+arch = "x86_64"
+abi = "sysv64"
+data_layout = "lp64-le"
+os = "linux"
+environment = "hosted"
+backend = "c"
+capabilities = ["heap", "io"]
+entry = "hue"
+[toolchain]
+cc = ["${HUE_TARGET_DIR}/../llvm-mingw/bin/clang.exe", "--no-default-config", "--target=x86_64-linux-musl"]
+linker = ["${HUE_TARGET_DIR}/../llvm-mingw/bin/clang.exe", "--no-default-config", "--target=x86_64-linux-musl", "--sysroot=${HUE_TARGET_DIR}/../sysroots/linux-x64-musl", "-fuse-ld=lld"]
+sysroot = "${HUE_TARGET_DIR}/../sysroots/linux-x64-musl"
+header_clang = "${HUE_TARGET_DIR}/../llvm-mingw/bin/clang.exe"
+header_target = "x86_64-unknown-linux-musl"
+startup = ["${HUE_TARGET_DIR}/../sysroots/linux-x64-musl/usr/lib/crt1.o", "${HUE_TARGET_DIR}/../sysroots/linux-x64-musl/usr/lib/crti.o"]
+library_paths = ["${HUE_TARGET_DIR}/../sysroots/linux-x64-musl/usr/lib"]
+libraries = ["c"]
+cflags = ["-fno-stack-protector"]
+ldflags = ["-static", "-nostdlib"]
+link_arguments = ["{startup}", "{objects}", "-L{library_paths}", "{archives}", "-l{static_libraries}", "-l{libraries}", "${HUE_TARGET_DIR}/../sysroots/linux-x64-musl/usr/lib/crtn.o", "-o", "{output}"]

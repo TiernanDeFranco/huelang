@@ -30,6 +30,8 @@ pub(super) fn publish_sources(dir: &Path, output: &Path, files: &[String]) -> Re
 
 fn command(target: &Target, driver: &Driver, dir: &Path) -> Command {
     let mut cmd = Command::new(&driver.program);
+    #[cfg(windows)]
+    hue::installation::configure_if_bundled_native_tool(&mut cmd);
     cmd.args(&driver.args);
     cmd.current_dir(tool_path(dir).as_ref());
     if let Some(root) = &target.tools.sysroot {
@@ -221,6 +223,8 @@ pub(super) fn compile(
         // Explicit SDK argument dialect: do not inject GNU -Wl, -L, -l,
         // --sysroot, or common C-driver flags into the proprietary linker.
         let mut cmd=Command::new(&tools.linker.program);
+        #[cfg(windows)]
+        hue::installation::configure_if_bundled_native_tool(&mut cmd);
         cmd.current_dir(tool_path(dir).as_ref()).args(&tools.linker.args).args(&tools.ldflags);
         let mut seen=BTreeSet::new();
         for arg in &tools.link_arguments {

@@ -202,7 +202,10 @@ fn parser_command(
             .clang
             .as_deref()
             .ok_or("external header imports require [toolchain].header_clang and header_target")?;
-        return Ok((Command::new(clang), &external.triple));
+        let mut command = Command::new(clang);
+        #[cfg(windows)]
+        crate::installation::configure_if_bundled_native_tool(&mut command);
+        return Ok((command, &external.triple));
     }
     #[cfg(windows)]
     if crate::installation::portable_root().is_some()

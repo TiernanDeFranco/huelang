@@ -22,6 +22,9 @@ struct Args {
     /// Run just the native crypto and dead-code smoke test.
     #[arg(long)]
     crypto_only: bool,
+    /// Run only the bundled Linux cross-target test (does not need WSL).
+    #[arg(long)]
+    linux_only: bool,
 }
 struct Smoke {
     install: PathBuf,
@@ -64,6 +67,68 @@ impl Smoke {
         ];
         args.extend_from_slice(extra);
         self.hue(&args, expected)
+    }
+    fn linux(&self) -> Result<()> {
+        let project = self.work.join("linux-project");
+        fs::create_dir(&project)?;
+        fs::write(
+            project.join("hue.toml"),
+            "name = \"linux_smoke\"\nversion = \"0.1.0\"\n",
+        )?;
+        fs::write(
+            project.join("bridge.c"),
+            "#include <stdint.h>\nextern int32_t hue_value(void);\nint32_t c_double(int32_t v) { return v * 2; }\nint32_t c_call_hue(void) { return hue_value(); }\n",
+        )?;
+        fs::write(
+            project.join("main.hue"),
+            r#"use std::io::printing::{println};
+use C "bridge.c";
+trusted ffi fn c_double(value: i32) -> i32 effects: [];
+trusted ffi fn c_call_hue() -> i32 effects: [];
+ffi export fn hue_value() -> i32 { 17 }
+#[target(Linux)] fn os_code() -> i32 { 1 }
+#[target(Windows)] fn os_code() -> i32 { 2 }
+#[target(MacOS)] fn os_code() -> i32 { 3 }
+fn main() -> i32 {
+    let actual = c_double(21);
+    let roundtrip = c_call_hue();
+    if os_code()!=1 || actual!=42 || roundtrip!=17 { return 1; }
+    #println["Hue Linux: {} / {}", actual, roundtrip]
+}
+"#,
+        )?;
+        let out = self.work.join("linux-smoke");
+        self.build(
+            &project,
+            &out,
+            &["--target".as_ref(), "linux-x64".as_ref()],
+            0,
+        )?;
+        let elf = fs::read(&out)?;
+        if elf.len() < 64 || elf[..6] != *b"\x7fELF\x02\x01" || elf[18..20] != [62, 0] {
+            return Err("Linux output was not an ELF64 x86-64 executable".into());
+        }
+        let offset = u64::from_le_bytes(elf[32..40].try_into()?) as usize;
+        let entry_size = u16::from_le_bytes(elf[54..56].try_into()?) as usize;
+        let count = u16::from_le_bytes(elf[56..58].try_into()?) as usize;
+        if entry_size < 56
+            || count == 0
+            || offset
+                .checked_add(entry_size.checked_mul(count).ok_or("ELF overflow")?)
+                .is_none_or(|end| end > elf.len())
+        {
+            return Err("invalid ELF program headers".into());
+        }
+        for i in 0..count {
+            let at = offset + i * entry_size;
+            if u32::from_le_bytes(elf[at..at + 4].try_into()?) == 3 {
+                return Err("Linux output unexpectedly requires a dynamic interpreter".into());
+            }
+        }
+        println!(
+            "Linux cross-target: genuine static x86-64 ELF, using only bundled Clang and sysroot"
+        );
+        Ok(())
     }
     fn execute(&self, output: &Path) -> Result<()> {
         self.invoke(output, std::iter::empty::<&OsStr>(), 0)?;
@@ -116,7 +181,12 @@ values = "deps/values"
             0,
         )?;
         self.execute(&output)?;
-        fs::write(&entry, "use values::ANSWER;\nfn main() {}\n")?;
+        // Package-root imports now resolve public reexports; verify both spellings
+        // really execute, then check a missing symbol still fails resolution.
+        fs::write(&entry, "use values::ANSWER;\nfn main() -> i32 { if ANSWER == 42 { 0 } else { 1 } }\n")?;
+        self.build(&project, &output, &["--locked".as_ref(), "--backend".as_ref(), "cranelift".as_ref()], 0)?;
+        self.execute(&output)?;
+        fs::write(&entry, "use values::DOES_NOT_EXIST;\nfn main() {}\n")?;
         let result = decode(&self.hue(
             &[
                 "check".as_ref(),
@@ -127,9 +197,9 @@ values = "deps/values"
             1,
         )?)?;
         if !diagnostic(&result, "HUE-R004", "") {
-            return Err("Package imports must include their filesystem module path".into());
+            return Err("Missing package export must reject with HUE-R004".into());
         }
-        println!("modules: verified and ran a locked package with file-qualified imports");
+        println!("modules: verified locked file-qualified and package-root reexport imports; missing export rejected");
         Ok(())
     }
     fn crypto(&self) -> Result<()> {
@@ -370,5 +440,12 @@ fn main() -> Result<()> {
         ),
     ]);
     let smoke = Smoke { install, work, settings };
-    if args.crypto_only { smoke.crypto() } else { smoke.run(args.alternate_linker) }
+    if args.linux_only {
+        smoke.linux()
+    } else if args.crypto_only {
+        smoke.crypto()
+    } else {
+        smoke.linux()?;
+        smoke.run(args.alternate_linker)
+    }
 }

@@ -122,3 +122,19 @@ pub fn configure_native_tool(command: &mut std::process::Command, tools: &std::p
         }
     }
 }
+
+/// A target pack using Hue's shipped compiler must be just as hermetic as
+/// an ordinary portable Windows build. Leave explicitly external SDK tools
+/// alone, since they may require their vendor-provided environment.
+#[cfg(windows)]
+pub fn configure_if_bundled_native_tool(command: &mut std::process::Command) {
+    if portable_root().is_none() {
+        return;
+    }
+    let Ok(tools) = bundled_native_tools() else { return; };
+    let Ok(bin) = tools.canonicalize() else { return; };
+    let Ok(program) = std::path::Path::new(command.get_program()).canonicalize() else { return; };
+    if program.parent() == Some(bin.as_path()) {
+        configure_native_tool(command, &tools);
+    }
+}
