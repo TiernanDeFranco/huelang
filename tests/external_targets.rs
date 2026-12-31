@@ -288,7 +288,8 @@ fn named_target_configs_are_protected_and_aliases_are_validated() {
         "untouched target config"
     );
     for entry in [
-        "UPPER = \"other.toml\"",
+        "\"bad/name\" = \"other.toml\"",
+        "\"../escape\" = \"other.toml\"",
         "bad = \"other.c\"",
         "bad = \"/absolute.toml\"",
     ] {
@@ -712,4 +713,61 @@ fn installed_target_is_relocatable_and_project_alias_has_priority() {
     // An explicitly declared project alias takes priority.
     p.write("hue.toml", "name = \"external\"\nentry = \"main.hue\"\n[targets]\nmock = \"missing.toml\"\n");
     assert!(invoke(false)["diagnostics"].to_string().contains("missing.toml"));
+}
+
+#[test]
+fn pascal_case_named_provider_selects_exact_profile_and_rejects_case_collisions(){
+    let p=Project::new();
+    p.write("hue.toml","name=\"external\"\n[targets]\nMockTarget=\"platform.toml\"\nmissing=\"no-sdk.toml\"\n");
+    p.write("platform.toml",&TARGET.replace("name = \"mock\"","name = \"MockTarget\"").replace("gcc","not-invoked"));
+    p.write("main.hue",r#"
+        provider Service{fn run()->i32;}
+        #[target(MockTarget)] impl Service{fn run()->i32{42}}
+        fn main()->i32{Service::run()}
+    "#);
+    let invoke=|args:&[&str],success:bool|{
+        let output=Command::new(env!("CARGO_BIN_EXE_hue")).current_dir(&p.0)
+            .args(["verify",".","--json"]).args(args).output().unwrap();
+        let report:Value=serde_json::from_slice(&output.stdout).unwrap_or_else(|e|panic!("{e}: {output:?}"));
+        assert_eq!(output.status.success(),success,"{report}");report
+    };
+    assert_eq!(invoke(&["--target","MockTarget","--audit"],true)["audit"]["target"]["external"]["name"],"MockTarget");
+    assert_eq!(invoke(&["--target","./platform.toml"],true)["status"],"VERIFIED");
+    let wrong=invoke(&["--target","mocktarget"],false);
+    assert!(wrong["diagnostics"].to_string().contains("exact declared name 'MockTarget'"),"{wrong}");
+    p.write("platform.toml",&TARGET.replace("name = \"mock\"","name = \"mocktarget\""));
+    let mismatch=invoke(&["--target","MockTarget"],false);
+    assert!(mismatch["diagnostics"].to_string().contains("must match manifest name"),"{mismatch}");
+    p.write("hue.toml","name=\"external\"\n[targets]\nMockTarget=\"platform.toml\"\nmocktarget=\"other.toml\"\n");
+    for args in [vec![],vec!["--target","MockTarget"]] {
+        let report=invoke(&args,false);
+        assert!(report["diagnostics"].to_string().contains("differ only by case"),"{report}");
+    }
+}
+
+#[test]
+fn installed_target_registry_uses_exact_filename_and_case_collision_rules(){
+    let p=Project::new();
+    let install=p.0.join("relocated compiler exact target");
+    let registry=install.join("libexec/targets");
+    fs::create_dir_all(&registry).unwrap();
+    let binary=install.join(if cfg!(windows){"hue.exe"}else{"hue"});
+    fs::copy(env!("CARGO_BIN_EXE_hue"),&binary).unwrap();
+    let profile=TARGET.replace("name = \"mock\"","name = \"MockTarget\"").replace("gcc","not-invoked");
+    fs::write(registry.join("MockTarget.toml"),&profile).unwrap();
+    let invoke=|name:&str,success:bool|{
+        let output=Command::new(&binary).current_dir(&p.0)
+            .args(["verify",".","--target",name,"--json"]).output().unwrap();
+        let report:Value=serde_json::from_slice(&output.stdout).unwrap_or_else(|e|panic!("{e}: {output:?}"));
+        assert_eq!(output.status.success(),success,"{report}");report
+    };
+    assert_eq!(invoke("MockTarget",true)["status"],"VERIFIED");
+    let wrong=invoke("mocktarget",false);
+    assert!(wrong["diagnostics"].to_string().contains("exact installed file 'MockTarget.toml'"),"{wrong}");
+    let alternate=registry.join("mocktarget.toml");
+    if !alternate.exists(){
+        fs::write(alternate,profile.replace("MockTarget","mocktarget")).unwrap();
+        let ambiguous=invoke("MockTarget",false);
+        assert!(ambiguous["diagnostics"].to_string().contains("differ only by case"),"{ambiguous}");
+    }
 }

@@ -186,7 +186,10 @@ windows-sdk = "targets/windows-sdk.toml"
 controller-stub = "targets/controller-stub.toml"
 ```
 
-The lowercase ASCII key must match the selected target manifest's `name`.
+The ASCII key must match the selected target manifest's `name` exactly, including case.
+PascalCase named providers such as `MockTarget` can be selected with
+`hue build --target MockTarget` just like lowercase profiles. Names that differ
+only in case are rejected to keep artifact directories unique on every filesystem.
 Paths are local relative `.toml` files; selecting a profile explicitly loads
 only that manifest, and a missing unused SDK does not break another build.
 Use an explicit `./path.toml` to bypass name selection. Unknown names fail

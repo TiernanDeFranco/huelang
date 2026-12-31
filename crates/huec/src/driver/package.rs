@@ -1352,13 +1352,17 @@ fn local_path(manifest: &Path, base: &Path, path: &Path) -> Result<PathBuf, Erro
 /// Simple project-selected target names cannot be confused with paths.
 pub(super) fn target_label(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn target_files(manifest: &Path, targets: &BTreeMap<String, PathBuf>) -> Result<BTreeMap<String, PathBuf>, Error> {
+    let mut folded = BTreeMap::new();
     targets.iter().map(|(name, path)| {
         if !target_label(name) || path.extension().and_then(|v| v.to_str()) != Some("toml") {
-            return Err(Error::manifest(manifest, format!("target '{name}' must use a lowercase ASCII name and a relative .toml file")));
+            return Err(Error::manifest(manifest, format!("target '{name}' must use an ASCII label (letters, digits, hyphens, underscores) and a relative .toml file")));
+        }
+        if let Some(previous) = folded.insert(name.to_ascii_lowercase(), name) {
+            return Err(Error::manifest(manifest, format!("target names '{previous}' and '{name}' differ only by case; target artifact namespaces must be unambiguous on every filesystem")));
         }
         Ok((name.clone(), local_path(manifest, manifest.parent().unwrap(), path)?))
     }).collect()
@@ -1368,6 +1372,9 @@ fn target_files(manifest: &Path, targets: &BTreeMap<String, PathBuf>) -> Result<
 /// Merely declaring a target never loads its SDK or executes its commands.
 pub(super) fn named_target(project: &Path, name: &str) -> Result<PathBuf, Error> {
     let manifest = manifest_path(project)?;
+    if !target_label(name) {
+        return Err(Error::manifest(&manifest, "target names must be ASCII labels, not paths"));
+    }
     let bytes = bounded_bytes(&manifest).map_err(|error| Error::manifest(&manifest, error))?;
     let text = std::str::from_utf8(&bytes).map_err(|error| Error::manifest(&manifest, error.to_string()))?;
     let data: Manifest = toml::from_str(text).map_err(|error| Error::manifest(&manifest, error.to_string()))?;
@@ -1378,15 +1385,37 @@ pub(super) fn named_target(project: &Path, name: &str) -> Result<PathBuf, Error>
     if let Some(file) = files.get(name) {
         return Ok(file.clone());
     }
+    // Do not accidentally fall back to an installed profile with a spelling
+    // differing only in case from a project declaration. The alias uniquely
+    // names its artifact namespace, including on case-insensitive filesystems.
+    if let Some((exact, _)) = files.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)) {
+        return Err(Error::manifest(&manifest, format!("target '{name}' does not match the exact declared name '{exact}'; target names are case-sensitive")));
+    }
     // Only explicitly selected installed targets are loaded. Project overrides
     // win, and the compiler's installation (not PATH/CWD) supplies the registry.
     let registry = std::env::current_exe().ok().and_then(|exe| {
         exe.parent().map(|dir| dir.join("libexec").join("targets"))
     });
     if let Some(registry) = registry {
-        let installed = registry.join(format!("{name}.toml"));
-        if installed.is_file() {
-            return Ok(installed);
+        // Directory entry spelling is authoritative even on a filesystem that
+        // treats Foo.toml and foo.toml as the same path. Never load a differently
+        // cased profile by accident, or accept two case-colliding target packs.
+        if let Ok(entries) = fs::read_dir(&registry) {
+            let wanted = format!("{name}.toml");
+            let mut matching = entries.filter_map(Result::ok).filter_map(|entry| {
+                let filename = entry.file_name().into_string().ok()?;
+                (filename.eq_ignore_ascii_case(&wanted) && entry.path().is_file()).then_some((filename, entry.path()))
+            }).collect::<Vec<_>>();
+            matching.sort_by(|a,b| a.0.cmp(&b.0));
+            if matching.len() > 1 {
+                return Err(Error::manifest(&manifest, format!("installed targets {} differ only by case; target artifact namespaces must be unambiguous", matching.iter().map(|(filename,_)| filename.as_str()).collect::<Vec<_>>().join(", "))));
+            }
+            if let Some((filename, installed)) = matching.pop() {
+                if filename == wanted {
+                    return Ok(installed);
+                }
+                return Err(Error::manifest(&manifest, format!("target '{name}' does not match exact installed file '{filename}'; target names are case-sensitive")));
+            }
         }
     }
     Err(Error::manifest(&manifest, format!("unknown target '{name}'; declared targets: {}. Install the matching Hue target pack or use --target ./file.toml for a direct manifest.", files.keys().cloned().collect::<Vec<_>>().join(", "))))

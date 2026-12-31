@@ -176,8 +176,9 @@ Declare `[targets]` in the root `hue.toml` to map explicitly selected names to
 local external target manifests. For example, `windows-sdk = "targets/windows-sdk.toml"`
 selects `hue build --target windows-sdk` from the workspace, or
 `hue build PROJECT --target windows-sdk` from another directory. Names are
-lowercase ASCII letters/digits/hyphens/underscores, up to 64 characters, and
-must agree with the target file's name. An explicit `--target ./file.toml`
+ASCII letters (either case)/digits/hyphens/underscores, up to 64 characters, and
+must match the target file's name exactly. Names differing only by case are
+rejected for portable artifact namespace isolation. An explicit `--target ./file.toml`
 remains supported. An unavailable or absent unselected target is harmless;
 its configuration is not evaluated on a normal build. Target configuration
 files are protected from build-output overwrites. See [external target manifests](EXTERNAL_TARGETS.md#target-format-1).
