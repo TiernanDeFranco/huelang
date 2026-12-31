@@ -14,12 +14,17 @@
 #define METAL_TEXTURE_HEAP 256u
 #define METAL_SAMPLER_HEAP 128u
 #define METAL_HEAP_BYTES (METAL_BUFFER_HEAP*8+METAL_TEXTURE_HEAP*8+METAL_SAMPLER_HEAP*8+METAL_BUFFER_HEAP*4)
-enum { METAL_BUFFER=1, METAL_TEXTURE, METAL_SAMPLER, METAL_PIPELINE, METAL_TARGET };
+#define METAL_COMPUTE_GROUPS 65535u
+#define METAL_COMPUTE_WIDTH 256u
+#define METAL_COMPUTE_ELEMENTS (16u*1024u*1024u)
+enum { METAL_BUFFER=1, METAL_TEXTURE, METAL_SAMPLER, METAL_PIPELINE, METAL_TARGET, METAL_COMPUTE };
 typedef struct {
     id object;
     id<MTLRenderPipelineState> window_pipeline;
     id<MTLDepthStencilState> depth_state;
     id<MTLTexture> depth;
+    id<MTLBuffer> compute_input,compute_output;
+    uint32_t compute_width,compute_capacity;
     uint32_t depth_texture, cull, winding;
     MTLPixelFormat color_format;
     id<MTLCommandBuffer> written; /* exact latest target producer */
@@ -89,7 +94,7 @@ static MetalResource *reserve(MetalState *s,uint32_t kind,id object,uint32_t *ou
     return NULL;
 }
 static void release_row(MetalResource *r) {
-    [r->written release];[r->last_use release];[r->depth_state release];[r->depth release];[r->window_pipeline release];[r->object release];memset(r,0,sizeof(*r));
+    [r->written release];[r->last_use release];[r->compute_input release];[r->compute_output release];[r->depth_state release];[r->depth release];[r->window_pipeline release];[r->object release];memset(r,0,sizeof(*r));
 }
 static rhi_result_t remove_kind(void *state,uint32_t h,uint32_t kind) {
     MetalResource *r=lookup(state,h,kind);
@@ -612,8 +617,80 @@ static rhi_result_t readback(void*state,rhi_target_t h,rhi_target_readback_desc_
     [r->written waitUntilCompleted];if(r->written.status!=MTLCommandBufferStatusCompleted)return RHI_ERROR_BACKEND;
     [t getBytes:d->pixels bytesPerRow:d->row_pitch fromRegion:MTLRegionMake2D(0,0,t.width,t.height) mipmapLevel:0];return RHI_OK;
 }
+/* The portable map is an idle-only synchronous operation. HMC1 embeds the
+ * offline MTLB and declared workgroup width. Slots 0,1,29,30 are a fixed
+ * compiler/host ABI: input, output, count, logical byte lengths. No runtime
+ * source compiler, resource heap, or storage binding array is involved. */
+static int compute_packet(const uint32_t*words,size_t bytes,uint32_t width,rhi_metal_shader_t*out){
+    if(bytes<20||bytes%4||words[0]!=UINT32_C(0x31434d48)||words[3]!=width||words[4])return 0;
+    if(!width||width>METAL_COMPUTE_WIDTH)return 0;
+    size_t library=words[1],entry=words[2];
+    if(library<4||library>16u*1024u*1024u||entry<2||entry>256)return 0;
+    size_t ew=(entry+3)/4,lw=(library+3)/4;
+    if(bytes/4!=5+ew+lw)return 0;
+    const unsigned char*name=(const unsigned char*)(words+5);
+    const unsigned char*lib=(const unsigned char*)(words+5+ew);
+    if(name[entry-1]!=0||memcmp(lib,"MTLB",4))return 0;
+    for(size_t i=0;i<entry-1;++i)if(!((name[i]>='a'&&name[i]<='z')||(name[i]>='A'&&name[i]<='Z')||
+        (name[i]>='0'&&name[i]<='9')||name[i]=='_'))return 0;
+    for(size_t i=entry;i<ew*4;++i)if(name[i])return 0;
+    for(size_t i=library;i<lw*4;++i)if(lib[i])return 0;
+    memset(out,0,sizeof(*out));out->library=lib;out->library_size=library;out->entry=(const char*)name;
+    return 1;
+}
+static rhi_result_t compute_create(void*state,const uint32_t*words,size_t bytes,uint32_t width,uint32_t capacity,uint32_t*out){@autoreleasepool{
+    MetalState*s=state;rhi_metal_shader_t artifact;
+    if(!compute_packet(words,bytes,width,&artifact))return RHI_ERROR_INVALID_ARGUMENT;
+    if(width>s->device.maxThreadsPerThreadgroup.width||capacity>METAL_COMPUTE_ELEMENTS||
+        capacity>s->device.maxBufferLength/4||1+(capacity-1)/width>METAL_COMPUTE_GROUPS)return RHI_ERROR_UNSUPPORTED;
+    uint32_t free_slot=0;for(uint32_t i=0;i<METAL_SLOTS;++i)if(!s->rows[i].handle){free_slot=1;break;}
+    if(!free_slot)return RHI_ERROR_LIMIT;
+    id<MTLFunction> fn=load_function(s,&artifact,NO);
+    if(!fn||fn.functionType!=MTLFunctionTypeKernel){[fn release];return RHI_ERROR_INVALID_ARGUMENT;}
+    NSError*err=nil;id<MTLComputePipelineState> pipeline=[s->device newComputePipelineStateWithFunction:fn error:&err];[fn release];
+    if(!pipeline)return RHI_ERROR_BACKEND;
+    if(width>pipeline.maxTotalThreadsPerThreadgroup){[pipeline release];return RHI_ERROR_UNSUPPORTED;}
+    size_t size=(size_t)capacity*4;
+    id<MTLBuffer> input=[s->device newBufferWithLength:size options:MTLResourceStorageModeShared|MTLResourceCPUCacheModeWriteCombined];
+    id<MTLBuffer> output=[s->device newBufferWithLength:size options:MTLResourceStorageModeShared];
+    if(!input||!output||!input.contents||!output.contents){
+        [input release];[output release];[pipeline release];return RHI_ERROR_OUT_OF_MEMORY;
+    }
+    MetalResource*r=reserve(s,METAL_COMPUTE,pipeline,out);[pipeline release];
+    if(!r){[input release];[output release];return RHI_ERROR_LIMIT;}
+    r->compute_input=input;r->compute_output=output;r->compute_width=width;r->compute_capacity=capacity;return RHI_OK;
+}}
+static rhi_result_t compute_run(void*state,uint32_t handle,const uint32_t*in,uint32_t*out,uint32_t count){@autoreleasepool{
+    MetalState*s=state;MetalResource*r=lookup(s,handle,METAL_COMPUTE);
+    if(!r)return RHI_ERROR_INVALID_HANDLE;
+    if(count>r->compute_capacity)return RHI_ERROR_LIMIT;
+    if(!count)return RHI_OK;
+    uint32_t size=count*4,sizes[2]={size,size};
+    memcpy(r->compute_input.contents,in,size);
+    // Submit on the same queue as graphics and ordered buffer updates. Its
+    // completion establishes visibility of this dispatch and all earlier
+    // queued work. The private prepared pair is never borrowed by a frame.
+    id<MTLCommandBuffer> command=[s->queue commandBuffer];
+    if(!command)return RHI_ERROR_BACKEND;
+    id<MTLComputeCommandEncoder> encoder=[command computeCommandEncoder];
+    if(!encoder)return RHI_ERROR_BACKEND;
+    [encoder setComputePipelineState:r->object];
+    [encoder setBuffer:r->compute_input offset:0 atIndex:0];
+    [encoder setBuffer:r->compute_output offset:0 atIndex:1];
+    [encoder setBytes:&count length:4 atIndex:29];
+    [encoder setBytes:sizes length:sizeof(sizes) atIndex:30];
+    [encoder dispatchThreadgroups:MTLSizeMake(1+(count-1)/r->compute_width,1,1)
+        threadsPerThreadgroup:MTLSizeMake(r->compute_width,1,1)];
+    [encoder endEncoding];[command commit];[command waitUntilCompleted];
+    if(command.status!=MTLCommandBufferStatusCompleted||(s->last&&s->last.status==MTLCommandBufferStatusError))return RHI_ERROR_BACKEND;
+    memcpy(out,r->compute_output.contents,size);
+    return RHI_OK;
+}}
+static rhi_result_t compute_destroy(void*state,uint32_t handle){return remove_kind(state,handle,METAL_COMPUTE);}
 static void caps(const void*state,rhi_capabilities_t*out){
-    (void)state;out->timestamps=1;out->max_texture_size=16384;out->max_buffers=out->max_textures=out->max_samplers=out->max_pipelines=METAL_SLOTS;out->upload_capacity=METAL_UPLOAD_CAPACITY;out->max_frame_uploads=METAL_SLOTS;out->rgba8_srgb=1;
+    const MetalState*s=state;out->compute=1;out->timestamps=1;
+    out->max_workgroup_size=(uint32_t)MIN(s->device.maxThreadsPerThreadgroup.width,METAL_COMPUTE_WIDTH);
+    out->max_workgroups=METAL_COMPUTE_GROUPS;out->max_texture_size=16384;out->max_buffers=out->max_textures=out->max_samplers=out->max_pipelines=METAL_SLOTS;out->upload_capacity=METAL_UPLOAD_CAPACITY;out->max_frame_uploads=METAL_SLOTS;out->rgba8_srgb=1;
 }
 static void stats(const void*state,rhi_stats_t*out){
     const MetalState*s=state;out->gpu_ns=hue_metal_frame_gpu_ns(s->ring);
@@ -621,7 +698,7 @@ static void stats(const void*state,rhi_stats_t*out){
 static const rhi_target_backend_t targets={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_with_depth};
 static const rhi_backend_ext_t backend={
     .core={RHI_BACKEND_TARGET_FORMAT_ABI_VERSION,init,metal_shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload,begin_frame,begin_pass,set_pipeline,push,draw,end_pass,end_frame},
-    .targets=&targets,.capabilities=caps,.stats=stats,.draw_indexed=draw_indexed,.update_buffer=update_buffer,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster
+    .targets=&targets,.capabilities=caps,.stats=stats,.compute_create=compute_create,.compute_run=compute_run,.compute_destroy=compute_destroy,.draw_indexed=draw_indexed,.update_buffer=update_buffer,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster
 };
 const rhi_backend_t *rhi_metal_backend(void){return &backend.core;}
 

@@ -1,8 +1,8 @@
 //! Offline Metal graphics artifacts. The first supported ABI is a pulled
 //! vertex/fragment pair with canonical draw data. Direct slots are the
 //! portable fallback; optional Tier 2 tables use native binding-array lowering.
-//! Mesh and compute remain explicit unsupported cases.
-use super::{constants, dxil, graphics, modules, parse_module, checked};
+//! Portable u32 compute maps use their own fixed direct-buffer ABI; mesh is unsupported.
+use super::{compute, constants, dxil, graphics, modules, parse_module, checked};
 use naga::{back::msl, ShaderStage};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, process::Command};
@@ -29,9 +29,13 @@ pub fn metal_bindless_artifact(path: &Path, root: &Path, out: &Path) -> Result<V
 fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) -> Result<Value, String> {
     if !cfg!(target_os = "macos") { return Err("Metal offline compilation requires the Apple macOS SDK".into()); }
     if out.extension().is_none_or(|x| x != "metallib") { return Err("Metal output must be .metallib".into()); }
-    let source = constants::specialize(modules::compose(path,root).map_err(|e|e.to_string())?)
-        .map_err(|e|e.to_string())?;
-    let graph_hash = blake3::hash(source.text.as_bytes()).to_hex().to_string();
+    let composed=modules::compose(path,root).map_err(|e|e.to_string())?;
+    let graph_hash=blake3::hash(composed.text.as_bytes()).to_hex().to_string();
+    let source=constants::specialize(composed).map_err(|e|e.to_string())?;
+    if let Some(kernel)=compute::lower(&source).map_err(|e|e.to_string())?{
+        if bindless{return Err("Metal portable compute uses direct storage buffers; bindless is unsupported".into());}
+        return compute_artifact(&kernel,&graph_hash,out);
+    }
     let g = graphics(source).map_err(|e|e.to_string())?;
     if g.native.mesh.is_some() {
         return Err("Metal graphics currently supports vertex/fragment, not mesh stages".into());
@@ -140,6 +144,20 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) 
         entries.push(json!({"stage": if ep.stage==ShaderStage::Vertex {"vertex"} else {"fragment"},
             "entry": entry.map_err(|e| format!("{e:?}"))?}));
     }
+    let (bytes,version)=write_library(&msl_text,out)?;
+    Ok(json!({"kind":"graphics","backend":"metal","binding_model":if bindless {"tier2_argument_tables"} else {"direct"},
+        "heap_capacities":if bindless {json!([512,256,128])} else {Value::Null},
+        "draw_size":(g.lowered.bindings.len()+g.values.words.len())*4,
+        "immediates_buffer":29,"sizes_buffer":30,"buffer_size_slots":buffer_size_slots,
+        "bindings":reflected,"entries":entries,
+        "layout_id":g.layout_id,"bytes":bytes.len(),"source_graph_blake3":graph_hash,
+        "metal_tool_version":version.trim(),"artifact_blake3":blake3::hash(&bytes).to_hex().to_string()}))
+}
+
+
+// Publish only a complete SDK-produced MTLB. Both graphics and compute share
+// this offline path; failure leaves a previous artifact untouched.
+fn write_library(msl_text:&str,out:&Path)->Result<(Vec<u8>,String),String>{
     let version = tool(&["metal", "--version"])?;
     let parent = out.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let parent = parent.canonicalize().map_err(|e|e.to_string())?;
@@ -150,7 +168,7 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) 
     let msl=scratch.0.join("shader.metal");
     let air=scratch.0.join("shader.air");
     let lib=scratch.0.join("shader.metallib");
-    fs::write(&msl, &msl_text).map_err(|e|e.to_string())?;
+    fs::write(&msl, msl_text).map_err(|e|e.to_string())?;
     let text = |p: &Path| p.to_str().map(str::to_owned).ok_or("Metal work path is not UTF-8");
     tool(&["metal","-std=macos-metal2.4","-c",&text(&msl)?,"-o",&text(&air)?])?;
     tool(&["metallib",&text(&air)?,"-o",&text(&lib)?])?;
@@ -159,15 +177,61 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) 
         return Err("invalid or oversized Metal library".into());
     }
     fs::rename(&lib,out).map_err(|e|e.to_string())?;
-    Ok(json!({"kind":"graphics","backend":"metal","binding_model":if bindless {"tier2_argument_tables"} else {"direct"},
-        "heap_capacities":if bindless {json!([512,256,128])} else {Value::Null},
-        "draw_size":(g.lowered.bindings.len()+g.values.words.len())*4,
-        "immediates_buffer":29,"sizes_buffer":30,"buffer_size_slots":buffer_size_slots,
-        "bindings":reflected,"entries":entries,
-        "layout_id":g.layout_id,"bytes":bytes.len(),"source_graph_blake3":graph_hash,
-        "metal_tool_version":version.trim(),"artifact_blake3":blake3::hash(&bytes).to_hex().to_string()}))
+    Ok((bytes,version))
 }
 
+fn compute_artifact(kernel:&compute::LoweredKernel,graph:&str,out:&Path)->Result<Value,String>{
+    use naga::proc::{BoundsCheckPolicies,BoundsCheckPolicy::ReadZeroSkipWrite};
+    let module=&kernel.module;
+    let info=checked(module,&kernel.source).map_err(|e|e.to_string())?;
+    let ep=module.entry_points.first().ok_or("missing Metal compute entry")?;
+    let mut resources=msl::BindingMap::new();
+    let mut size_slots=Vec::new();
+    for(_,var)in module.global_variables.iter(){
+        let Some(rb)=var.binding else {continue};
+        if rb.group!=0||rb.binding>1 || !matches!(var.space,naga::AddressSpace::Storage{..})
+            || !module.types[var.ty].inner.needs_host_buffer_byte_size(&module.types){
+            return Err("invalid Metal compute map binding".into());
+        }
+        resources.insert(rb,msl::BindTarget{buffer:Some(rb.binding as u8),mutable:rb.binding==1,..Default::default()});
+        size_slots.push(rb.binding);
+    }
+    if ep.stage!=ShaderStage::Compute||size_slots!=[0,1]||ep.workgroup_size!=[kernel.width,1,1]{
+        return Err("invalid Metal compute map reflection".into());
+    }
+    let mut opts=msl::Options{lang_version:(2,4),fake_missing_bindings:false,
+        bounds_check_policies:BoundsCheckPolicies{index:ReadZeroSkipWrite,buffer:ReadZeroSkipWrite,
+            image_load:ReadZeroSkipWrite,binding_array:ReadZeroSkipWrite},..Default::default()};
+    opts.per_entry_point_map.insert(ep.name.clone(),msl::EntryPointResources{
+        resources,immediates_buffer:Some(29),sizes_buffer:Some(30)});
+    let (text,translation)=msl::write_string(module,&info,&opts,&msl::PipelineOptions{
+        vertex_pulling_transform:false,..Default::default()}).map_err(|e|e.to_string())?;
+    let entry=translation.entry_point_names.into_iter().next().ok_or("missing Metal compute entry name")?
+        .map_err(|e|format!("{e:?}"))?;
+    let(bytes,version)=write_library(&text,out)?;
+    Ok(json!({"kind":"compute","backend":"metal","binding_model":"direct","workgroup_size":kernel.width,
+        "bindings":[{"slot":0,"access":"read"},{"slot":1,"access":"read_write"}],
+        "immediates_buffer":29,"sizes_buffer":30,"buffer_size_slots":[0,1],
+        "entries":[{"stage":"compute","entry":entry}],"bytes":bytes.len(),
+        "source_graph_blake3":graph,"metal_tool_version":version.trim(),
+        "artifact_blake3":blake3::hash(&bytes).to_hex().to_string()}))
+}
+fn compute_packet(report:&Value,bytes:&[u8])->Result<Vec<u32>,String>{
+    let entry=report["entries"][0]["entry"].as_str().ok_or("missing Metal compute entry")?;
+    if entry.is_empty()||entry.len()>255||!entry.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')
+        ||bytes.len()>16*1024*1024||!bytes.starts_with(b"MTLB"){return Err("invalid Metal compute packet".into());}
+    let width=report["workgroup_size"].as_u64().ok_or("missing Metal workgroup size")?;
+    if !(1..=256).contains(&width){return Err("invalid Metal compute width".into());}
+    // HMC1: magic, library bytes, entry bytes (NUL included), declared map
+    // workgroup width, reserved zero. Entry and MTLB padded independently.
+    let mut words=vec![0x31434d48,bytes.len() as u32,entry.len() as u32+1,width as u32,0];
+    let mut name=entry.as_bytes().to_vec();name.push(0);
+    for mut data in [name,bytes.to_vec()]{
+        while data.len()%4!=0{data.push(0);}
+        words.extend(data.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())));
+    }
+    Ok(words)
+}
 
 // The imported packet uses the same canonical Draw, pack and Program fields as
 // the generic render::pipeline macro. The native bridge recognizes the packet
@@ -209,14 +273,27 @@ fn packet(report:&Value,bytes:&[u8],stage:&str,native:bool)->Result<Vec<u32>,Str
 }
 pub(super) fn imported_module(path:&Path,root:&Path,source:&str,identity:&str)->Result<String,String>{
     use std::fmt::Write;
-    let g=graphics(constants::specialize(modules::compose(path,root).map_err(|e|e.to_string())?)
-        .map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    let composed=modules::compose(path,root).map_err(|e|e.to_string())?;
+    if composed.text!=source{return Err("Metal shader source changed during import".into());}
+    let specialized=constants::specialize(composed).map_err(|e|e.to_string())?;
     let graph=blake3::hash(source.as_bytes()).to_hex().to_string();
     let stamp=std::time::SystemTime::UNIX_EPOCH.elapsed().map_err(|e|e.to_string())?.as_nanos();
     let work=std::env::temp_dir().join(format!("hue-metal-import-{}-{stamp}",std::process::id()));
     fs::create_dir(&work).map_err(|e|e.to_string())?;
     let work=Scratch(work);
     let path_direct=work.0.join("direct.metallib");
+    if let Some(kernel)=compute::lower(&specialized).map_err(|e|e.to_string())?{
+        let report=compute_artifact(&kernel,&graph,&path_direct)?;
+        let data=fs::read(path_direct).map_err(|e|e.to_string())?;
+        if tool_identity()?!=identity||modules::compose(path,root).map_err(|e|e.to_string())?.text!=source{
+            return Err("Metal shader source or Apple toolchain changed during import".into());
+        }
+        let words=compute_packet(&report,&data)?;
+        let result=compute::generated(kernel.cpu,kernel.width,&words);
+        if result.len()>16*1024*1024{return Err("Metal shader module exceeds 16 MiB".into());}
+        return Ok(result);
+    }
+    let g=graphics(specialized).map_err(|e|e.to_string())?;
     let direct=metal_artifact(path,root,&path_direct)?;
     if direct["source_graph_blake3"]!=graph||direct["layout_id"]!=g.layout_id{return Err("Metal shader source changed during import".into());}
     let data=fs::read(path_direct).map_err(|e|e.to_string())?;

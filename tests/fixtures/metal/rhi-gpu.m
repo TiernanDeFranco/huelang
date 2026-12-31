@@ -111,7 +111,7 @@ int main(int argc,const char **argv){@autoreleasepool{
     BOOL tier2=device.argumentBuffersSupport==MTLArgumentBuffersTier2;
     CHECK(rhi_is_bindless(r)==(tier2&&!forced));
     [device release];
-    rhi_capabilities_t caps;CHECK(rhi_capabilities(r,&caps)==RHI_OK&&caps.bindless==(tier2&&!forced)&&!caps.compute&&caps.upload_capacity>0);
+    rhi_capabilities_t caps;CHECK(rhi_capabilities(r,&caps)==RHI_OK&&caps.bindless==(tier2&&!forced)&&caps.compute&&caps.upload_capacity>0);
     rhi_metal_shader_t vertex={.library=lib.bytes,.library_size=lib.length,.entry=argv[2],.draw_size=textured?48:16};
     if(textured){vertex.min_bytes[0]=16;vertex.min_bytes[1]=16;vertex.sizes_count=2;vertex.sizes_slots[0]=0;vertex.sizes_slots[1]=1;}
     NSData*nlib=native?[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[5]]]:nil;

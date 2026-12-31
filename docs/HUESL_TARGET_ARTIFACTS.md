@@ -9,6 +9,7 @@ embeds them in a Hue Program, and
 generates strongly typed Draw plus pack. No game-time source compilation or
 shader source files are required. hue shader exports the same validated
 graphics bundle or compute SPIR-V for development and compatible hot reload.
+The Metal target emits native offline metallib for supported graphics and portable maps.
 
 D3D12 graphics now have an explicit checked offline path using installed DXC:
 
@@ -88,8 +89,8 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   not in weakened safety checks or generated text substitution. Direct
   storage artifacts retain their guarded reads; a separately reviewed
   native MSL witness tests the GPU-address ABI for explicit storage-table
-  shaders. Mesh and compute remain separate gates. Graphics imports are
-  supported through the Metal build target described below.
+  shaders. Mesh remains a separate gate. Graphics and portable compute imports
+  are supported through the Metal build target described below.
   The Apple Silicon GPU tests
   compare 12,288 exact output pixels, including a texture+buffer draw and an
   out-of-bounds read, and assert a failed compile preserves the valid library.
@@ -231,6 +232,41 @@ HDR target with 256 exact binary16 pixels and refuses an HDR bind in a
 BGRA8 drawable pass. These checks cover linear HDR render and post-processing;
 they do not claim macOS EDR/HDR display output or color-management support.
 
-Compiler-generated storage bindless, additive blending, compute, mesh and
-discrete-memory support are not implemented by this provider. This is not yet a complete Perro renderer port.
+The existing portable `@compute @workgroup_size(1..256)` u32 map now also
+lowers its validated scalar IR to MSL and an offline MTLB using the installed
+Apple SDK. Imports with `--shader-backend metal` supply an HMC1 native stage
+packet through the historical generated `compute_spirv()` word-array
+function; `std::render::compute::prepare`, `#compute::run` and `dispose`
+are unchanged. The exact packet includes library bytes, entry, width and
+version magic. The native fixed direct ABI uses input/output storage buffers
+0/1, immediate invocation count 29, and logical byte lengths 30. Compiler-
+generated storage binding arrays are **not** used, even on a Tier 2 device.
+The CPU fallback remains generated from the same checked scalar map.
+
+A prepared GPU kernel owns two reusable shared Metal buffers, supports partial
+workgroups and zero-length no-op dispatches, copies input before dispatch,
+and copies output only after successful completion. Dispatch is idle-only and
+synchronous on the same command queue as render/ordered buffer updates. The
+portable bounds are 1..256 threads per group, 65,535 groups, up to 16 Mi
+elements subject to those group and actual device buffer/pipeline limits;
+invalid or stale handles and malformed packets are rejected. Unsupported valid
+capacity can use the existing forced/unsupported CPU fallback. General
+storage-image compute, arbitrary compute I/O, asynchronous dispatch, compute
+timestamps and mesh shaders are outside this contract.
+
+The high-level `examples/render_metal_compute` runs real GPU maps with 257
+elements (including u32 wraparound), checks every value against the generated
+CPU implementation, and uses a GPU result as an actual index buffer. It
+submits graphics and an ordered index update, then synchronously computes
+before reading both exact rendered targets. The test deletes its private
+shader source and cache and runs the built executable without PATH tool
+discovery. A native width-7 fixture checks repeated, partial and full maps,
+zero/oversized lengths, invalid and stale packets/handles, aliasing, and
+unchanged output on refusal. A real shared-event-gated Cocoa regression
+verifies synchronous compute completes only after the earlier queued graphics
+and update. The GPU does not invoke a source compiler; only offline-produced
+library data is loaded. Graphics GPU timing remains separate from compute.
+
+Compiler-generated storage bindless, additive blending, general compute,
+mesh and discrete-memory support are not implemented by this provider. This is not yet a complete Perro renderer port.
 Console SDK backends remain unimplemented.

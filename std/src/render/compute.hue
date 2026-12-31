@@ -1,5 +1,7 @@
 //! Prepared u32 map. A handle of zero selects the generated CPU function.
 //! Use prepare followed by #compute::run. Dispose between frames.
+//! The generated compute_spirv() name is historical: its words carry SPIR-V
+//! for Vulkan or a native offline library packet for Metal.
 use C "native/hue_compute.c";
 use std::render::{Device, shutdown};
 

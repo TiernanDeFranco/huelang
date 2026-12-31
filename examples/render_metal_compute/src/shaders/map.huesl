@@ -1,0 +1,6 @@
+// Checked once, compiled into a Vulkan compute stage and a native Hue loop.
+@compute @workgroup_size(64)
+fn transform(value: u32, index: u32) -> u32 {
+    let a = value * 3u + index;
+    return a ^ (a >> 16u);
+}

@@ -97,7 +97,7 @@ static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,rhi_pipeline_t h
 /* A pending prior command is held with a real Metal shared event between
  * frames. The second frame must encode an ordered index write even though
  * the storage is shared. Never leave the gate blocked on a failing assertion. */
-static int prove_pending_update(rhi_t*r,rhi_pipeline_t pipe,Witness*w){
+static int prove_pending_update(rhi_t*r,rhi_pipeline_t pipe,uint32_t kernel,Witness*w){
     uint32_t indices[]={0,1,2},degenerate[]={0,0,0};
     const float ink[]={1,0,0,1},clear[]={0,0,0,1};
     rhi_buffer_desc_t bd={sizeof(indices),indices};rhi_buffer_t index=0;
@@ -123,7 +123,17 @@ static int prove_pending_update(rhi_t*r,rhi_pipeline_t pipe,Witness*w){
     GATE_CHECK(rhi_begin_target(r,after,clear)==RHI_OK&&rhi_set_pipeline(r,pipe)==RHI_OK);
     GATE_CHECK(rhi_push_constants(r,ink,sizeof(ink))==RHI_OK);
     GATE_CHECK(rhi_draw_indexed(r,index,3,0,0,1,0)==RHI_OK&&rhi_end_target(r)==RHI_OK&&rhi_end_frame(r)==RHI_OK);
-    gate.signaledValue=1;w->pending_gate=nil;[gate release];
+    // A delayed real shared-event signal makes completion of the earlier
+    // graphics commands impossible until released. The next synchronous
+    // compute must be queued behind them, not on an independent queue.
+    GATE_CHECK(gate.signaledValue==0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),^{
+        gate.signaledValue=1;
+    });
+    uint32_t in[]={0,0,0},out[]={99,99,99};
+    GATE_CHECK(rhi_run_compute(r,kernel,in,out,3)==RHI_OK);
+    GATE_CHECK(gate.signaledValue==1&&out[0]==0&&out[1]==1&&out[2]==2);
+    w->pending_gate=nil;[gate release];
 #undef GATE_CHECK
     uint8_t pixels[16*16*4];rhi_target_readback_desc_t rd={pixels,sizeof(pixels),16*4};
     CHECK(rhi_target_readback(r,before,&rd)==RHI_OK);
@@ -135,7 +145,7 @@ static int prove_pending_update(rhi_t*r,rhi_pipeline_t pipe,Witness*w){
     return 0;
 }
 int main(int argc,const char**argv){@autoreleasepool{
-    CHECK(argc==4);NSData*lib=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];CHECK(lib);
+    CHECK(argc==6);NSData*lib=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];CHECK(lib);
     int32_t status=-1;void*window=hue_window_create("Hue Metal presentation test",128,96,&status);CHECK(window&&status==0);
     Witness witness={0};
     NSWindow*native=(NSWindow*)(uintptr_t)hue_window_native_window(window);
@@ -184,7 +194,15 @@ int main(int argc,const char**argv){@autoreleasepool{
     for(unsigned i=0;i<16*16;++i){uint16_t*c=&hdr_pixels[4*i];CHECK(c[0]==0x4400&&c[1]==0x3800&&c[2]==0x3400&&c[3]==0x3800);}
     CHECK(rhi_destroy_target(r,target)==RHI_OK);
     puts("PASS window device offscreen HDR 256 exact binary16 pixels");
-    CHECK(prove_pending_update(r,pipe,&witness)==0);
+    NSData*maplib=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[4]]];CHECK(maplib);
+    size_t entry=strlen(argv[5])+1,ew=(entry+3)/4,lw=(maplib.length+3)/4,words=5+ew+lw;
+    uint32_t*map=calloc(words,4);CHECK(map);
+    map[0]=UINT32_C(0x31434d48);map[1]=(uint32_t)maplib.length;map[2]=(uint32_t)entry;map[3]=64;
+    memcpy(map+5,argv[5],entry);memcpy(map+5+ew,maplib.bytes,maplib.length);
+    uint32_t kernel=0;CHECK(rhi_create_compute(r,map,words*4,64,3,&kernel)==RHI_OK);free(map);
+    CHECK(prove_pending_update(r,pipe,kernel,&witness)==0);
+    CHECK(rhi_destroy_compute(r,kernel)==RHI_OK);
+    puts("PASS synchronous native compute queued behind shared-event-gated graphics");
     CHECK(prove_frame(window,r,pipe,hdr_pipe,&witness,128,96,1)==0);
     CHECK(hue_window_set_size(window,176,104));
     CHECK(prove_frame(window,r,pipe,hdr_pipe,&witness,176,104,2)==0);

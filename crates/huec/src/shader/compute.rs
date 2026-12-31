@@ -14,7 +14,21 @@ pub(super) struct Kernel {
     pub width: u32,
 }
 
+pub(super) struct LoweredKernel {
+    pub module: Module,
+    pub source: Source,
+    pub cpu: String,
+    pub width: u32,
+}
+
 pub(super) fn compile(source: &Source) -> Result<Option<Kernel>, ShaderError> {
+    let Some(kernel) = lower(source)? else { return Ok(None); };
+    let words = write_stage(kernel.module, &kernel.source, ShaderStage::Compute)?;
+    let hue = generated(kernel.cpu, kernel.width, &words);
+    Ok(Some(Kernel { hue, words, width: kernel.width }))
+}
+
+pub(super) fn lower(source: &Source) -> Result<Option<LoweredKernel>, ShaderError> {
     let tokens = text::lex(source)?;
     let Some(i) = tokens
         .windows(2)
@@ -77,13 +91,16 @@ fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
     {
         return Err(invalid());
     }
-    let mut result = String::new();
     let cpu = host(&module, name.text).ok_or_else(||source.error(at,
         "portable compute requires a straight-line u32 map with immutable locals, arithmetic (+, -, *), bitwise operations, shifts, min or max"))?;
-    result.push_str(&cpu);
     optimize::specialize(&mut module);
-    let words = write_stage(module, &lowered, ShaderStage::Compute)?;
-    emit_words(&mut result, "compute", "spirv", &words);
+    Ok(Some(LoweredKernel { module, source: lowered, cpu, width }))
+}
+
+// compute_spirv is the original generated entry name. On Metal its words are
+// an HMC1 native library packet consumed by the same std::render::compute API.
+pub(super) fn generated(mut result: String,width:u32,words:&[u32])->String{
+    emit_words(&mut result, "compute", "spirv", words);
     writeln!(result, "pub fn workgroup_size() -> u32 {{ {width} }}").unwrap();
     result.push_str(
         r#"
@@ -105,11 +122,7 @@ pub fn run_cpu(capacity: u32, data: &[u32], output: &mut [u32]) -> i32
 }
 "#,
     );
-    Ok(Some(Kernel {
-        hue: result,
-        words,
-        width,
-    }))
+    result
 }
 
 // Name intermediate scalar values once to keep the size linear even when a

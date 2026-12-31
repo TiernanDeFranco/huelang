@@ -1,0 +1,132 @@
+//! Portable compute map dispatched through native Metal, or generated CPU fallback.
+use std::render;
+use std::render::{metal,compute,target};
+use std::math::Vec4;
+use pkg::shaders::{map,triangle};
+
+fn matches_chunk(input:&[u32;257],result:&[u32;257],base:u32)->bool
+    req: [base <= 240]
+{
+    for i in 0..16 {
+        let offset=base+u32(i);
+        if result[offset]!=map::cpu(input[offset],offset) {return false;}
+    }
+    true
+}
+fn matches(input:&[u32;257],result:&[u32;257])->bool {
+    for i in 0..16 {
+        if !matches_chunk(input,result,u32(i)*16) {return false;}
+    }
+    result[256]==map::cpu(input[256],256)
+}
+fn exact(pixels:&[u8;64],red:u8,green:u8,blue:u8)->bool {
+    let expected:[u8;4]=[red,green,blue,255];
+    for i in 0..64 {if pixels[i]!=expected[i%4] {return false;} }
+    true
+}
+@fn exercise(force:u32)->i32 {
+    let mut status:i32=0;
+    let d=metal::open_offscreen@(force,0,&mut status);
+    if d.is_null(){return 1;}
+    let caps=render::capabilities(d);
+    if caps.compute!=1{render::shutdown(d);return 2;}
+    let words=map::compute_spirv();
+    let mut gpu=compute::empty();
+    let mut cpu=compute::empty();
+    status=compute::prepare@(d,&words,map::workgroup_size(),257,0,&mut gpu);
+    if status!=0 {render::shutdown(d);return status;}
+    if gpu.handle==0 {render::shutdown(d);return 3;}
+    status=compute::prepare@(d,&words,map::workgroup_size(),257,1,&mut cpu);
+    if status!=0 {render::shutdown(d);return status;}
+    if cpu.handle!=0 {render::shutdown(d);return 4;}
+    let input:[u32;257]=[4294967295,2654435760,1013904225,3668339986,2027808451,387276916,3041712677,1401181142,4055616903,2415085368,774553833,3428989594,1788458059,147926524,2802362285,1161830750,3816266511,2175734976,535203441,3189639202,1549107667,4203543428,2563011893,922480358,3576916119,1936384584,295853049,2950288810,1309757275,3964193036,2323661501,683129966,3337565727,1697034192,56502657,2710938418,1070406883,3724842644,2084311109,443779574,3098215335,1457683800,4112119561,2471588026,831056491,3485492252,1844960717,204429182,2858864943,1218333408,3872769169,2232237634,591706099,3246141860,1605610325,4260046086,2619514551,978983016,3633418777,1992887242,352355707,3006791468,1366259933,4020695694,2380164159,739632624,3394068385,1753536850,113005315,2767441076,1126909541,3781345302,2140813767,500282232,3154717993,1514186458,4168622219,2528090684,887559149,3541994910,1901463375,260931840,2915367601,1274836066,3929271827,2288740292,648208757,3302644518,1662112983,21581448,2676017209,1035485674,3689921435,2049389900,408858365,3063294126,1422762591,4077198352,2436666817,796135282,3450571043,1810039508,169507973,2823943734,1183412199,3837847960,2197316425,556784890,3211220651,1570689116,4225124877,2584593342,944061807,3598497568,1957966033,317434498,2971870259,1331338724,3985774485,2345242950,704711415,3359147176,1718615641,78084106,2732519867,1091988332,3746424093,2105892558,465361023,3119796784,1479265249,4133701010,2493169475,852637940,3507073701,1866542166,226010631,2880446392,1239914857,3894350618,2253819083,613287548,3267723309,1627191774,4281627535,2641096000,1000564465,3655000226,2014468691,373937156,3028372917,1387841382,4042277143,2401745608,761214073,3415649834,1775118299,134586764,2789022525,1148490990,3802926751,2162395216,521863681,3176299442,1535767907,4190203668,2549672133,909140598,3563576359,1923044824,282513289,2936949050,1296417515,3950853276,2310321741,669790206,3324225967,1683694432,43162897,2697598658,1057067123,3711502884,2070971349,430439814,3084875575,1444344040,4098779801,2458248266,817716731,3472152492,1831620957,191089422,2845525183,1204993648,3859429409,2218897874,578366339,3232802100,1592270565,4246706326,2606174791,965643256,3620079017,1979547482,339015947,2993451708,1352920173,4007355934,2366824399,726292864,3380728625,1740197090,99665555,2754101316,1113569781,3768005542,2127474007,486942472,3141378233,1500846698,4155282459,2514750924,874219389,3528655150,1888123615,247592080,2902027841,1261496306,3915932067,2275400532,634868997,3289304758,1648773223,8241688,2662677449,1022145914,3676581675,2036050140,395518605,3049954366,1409422831,4063858592,2423327057,782795522,3437231283,1796699748,156168213,2810603974,1170072439,3824508200,2183976665,543445130,3197880891,1557349356,4211785117,2571253582,930722047];
+    let mut result:[u32;257]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let mut ref_result:[u32;257]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let dispatch1=#compute::run[d,gpu,map,&input,&mut result];
+    if dispatch1!=0 {render::shutdown(d);return dispatch1;}
+    let dispatch2=#compute::run[d,cpu,map,&input,&mut ref_result];
+    if dispatch2!=0 {render::shutdown(d);return dispatch2;}
+    if !matches(&input,&result)||!matches(&input,&ref_result) {render::shutdown(d);return 31;}
+    let oversized:[u32;258]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let mut oversized_out:[u32;258]=[123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123,123];
+    if compute::dispatch(d,gpu.handle,&oversized,&mut oversized_out)!=render::limit() {render::shutdown(d);return 32;}
+    if oversized_out[0]!=123 || oversized_out[257]!=123 {render::shutdown(d);return 33;}
+    let empty:[u32;0]=[];
+    let mut empty_out:[u32;0]=[];
+    status=compute::dispatch(d,gpu.handle,&empty,&mut empty_out);
+    if status!=0 {render::shutdown(d);return status;}
+
+    // Compute output becomes actual GPU index input.
+    let zeros:[u32;3]=[0,0,0];
+    let mut indices:[u32;3]=[9,9,9];
+    let dispatch3=#compute::run[d,gpu,map,&zeros,&mut indices];
+    if dispatch3!=0 {render::shutdown(d);return dispatch3;}
+    if indices[0]!=0 || indices[1]!=1 || indices[2]!=2 {render::shutdown(d);return 34;}
+    let mut index:render::Buffer=0;
+    let mut pipe:render::Pipeline=0;
+    let mut before:target::Target=0;
+    let mut after:target::Target=0;
+    let mut unused:render::Texture=0;
+    status=render::create_index_buffer@(d,&indices,&mut index);
+    if status!=0 {render::shutdown(d);return status;}
+    let shader=triangle::program();
+    status=#render::pipeline[d,shader,&mut pipe];
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::create@(d,4,4,0,target::format_rgba8_unorm(),&mut before,&mut unused);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::create@(d,4,4,0,target::format_rgba8_unorm(),&mut after,&mut unused);
+    if status!=0 {render::shutdown(d);return status;}
+    let red=triangle::pack(triangle::Draw{ink:Vec4{x:1.0,y:0.0,z:0.0,w:1.0}});
+    status=render::begin_frame@(d);
+    if status!=0 {render::shutdown(d);return status;}
+    if compute::dispatch(d,gpu.handle,&zeros,&mut indices)!=render::invalid_state() {render::shutdown(d);return 35;}
+    status=target::begin(d,before,0.0,0.0,0.0,1.0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::set_pipeline(d,pipe);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::push_constants(d,&red);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::draw_indexed(d,index,3,0,0,1,0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::end(d);
+    if status!=0 {render::shutdown(d);return status;}
+    let degenerate:[u8;12]=[0,0,0,0,0,0,0,0,0,0,0,0];
+    status=render::update_buffer@(d,index,0,&degenerate);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::begin(d,after,0.0,0.0,0.0,1.0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::set_pipeline(d,pipe);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::push_constants(d,&red);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::draw_indexed(d,index,3,0,0,1,0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::end(d);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::end_frame(d);
+    if status!=0 {render::shutdown(d);return status;}
+    // No frame readback or manual wait before the next synchronous compute.
+    let dispatch4=#compute::run[d,gpu,map,&input,&mut result];
+    if dispatch4!=0 {render::shutdown(d);return dispatch4;}
+    if !matches(&input,&result) {render::shutdown(d);return 36;}
+    let mut pixels:[u8;64]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    status=target::readback@(d,before,&mut pixels,16);
+    if status!=0 {render::shutdown(d);return status;}
+    if !exact(&pixels,255,0,0) {render::shutdown(d);return 37;}
+    status=target::readback@(d,after,&mut pixels,16);
+    if status!=0 {render::shutdown(d);return status;}
+    if !exact(&pixels,0,0,0) {render::shutdown(d);return 38;}
+    let old=gpu.handle;
+    status=compute::dispose(d,&mut gpu);
+    if status!=0 {render::shutdown(d);return status;}
+    if compute::dispatch(d,old,&zeros,&mut indices)!=render::invalid_handle() {render::shutdown(d);return 39;}
+    status=compute::dispose(d,&mut cpu);
+    if status!=0 {render::shutdown(d);return status;}
+    render::shutdown(d);
+    0
+}
+@fn main()->i32 {
+    let status=exercise@(0);
+    if status!=0 {return status;}
+    exercise@(1)
+}

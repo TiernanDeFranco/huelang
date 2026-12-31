@@ -44,7 +44,7 @@ fn metal_artifact_runs_on_native_gpu() {
     // Do not replace a valid artifact when an unsupported shader fails.
     let before=fs::read(&lib).unwrap();
     let unsupported=scratch.join("unsupported.huesl");
-    fs::write(&unsupported,"@compute @workgroup_size(64) fn transform(value: u32, index: u32) -> u32 { return value + index; }").unwrap();
+    fs::write(&unsupported,"@compute @workgroup_size(257) fn transform(value: u32, index: u32) -> u32 { return value + index; }").unwrap();
     assert!(hue::metal_artifact(&unsupported,&scratch,&lib).is_err());
     assert_eq!(fs::read(&lib).unwrap(),before);
     let lib=scratch.join("textured.metallib");
@@ -91,13 +91,18 @@ fn metal_rhi_presents_native_cocoa_windows() {
     let entries=report["entries"].as_array().unwrap();
     let vertex=entries.iter().find(|e|e["stage"]=="vertex").unwrap()["entry"].as_str().unwrap();
     let fragment=entries.iter().find(|e|e["stage"]=="fragment").unwrap()["entry"].as_str().unwrap();
+    let map_source=root.join("examples/render_stages/src/map.huesl");
+    let map_lib=scratch.join("map.metallib");
+    let map_report=hue::metal_artifact(&map_source,map_source.parent().unwrap(),&map_lib).unwrap();
+    let map_entry=map_report["entries"][0]["entry"].as_str().unwrap();
     let executable=scratch.join("window-rhi");
     let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
         .arg(&native).arg("-I").arg(&window).arg(fixture.join("window-rhi.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg(window.join("cocoa.m")).arg("-o").arg(&executable).output().unwrap();
     assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
-    let output=Command::new(executable).arg(&lib).args([vertex,fragment]).output().unwrap();
+    let output=Command::new(executable).arg(&lib).args([vertex,fragment]).arg(&map_lib).arg(map_entry).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("4 presented frames, resize, hide/show, close, teardown, recreate"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS synchronous native compute queued behind shared-event-gated graphics"));
     fs::remove_dir_all(scratch).unwrap();
 }
 
@@ -247,5 +252,66 @@ fn hue_metal_hdr_tone_map_and_depth() {
     assert_eq!(json["ok"],true);
     let output=Command::new(exe).output().unwrap();
     assert!(output.status.success(),"exit {:?}\n{}\n{}",output.status.code(),String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and native GPU"]
+fn hue_metal_compute_map() {
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-compute-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example=root.join("examples/render_metal_compute");
+    let project=scratch.join("source");
+    fs::create_dir_all(project.join("src/shaders")).unwrap();
+    for file in ["hue.toml","src/main.hue","src/shaders/map.huesl","src/shaders/triangle.huesl"]{
+        fs::copy(example.join(file),project.join(file)).unwrap();
+    }
+    let exe=scratch.join("compute");
+    let cache=scratch.join("cache");
+    let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .env("HUE_STD_PATH",root.join("std"))
+        .arg("build").arg(&project)
+        .args(["--shader-backend","metal","--backend","c","--jobs","2","--json","--out"])
+        .arg(&exe).arg("--shared-cache").arg(&cache).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    let json:serde_json::Value=serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"],true);
+    // The executable must have no need for the private source, generated
+    // shader cache, or PATH tool discovery at runtime.
+    fs::remove_dir_all(project).unwrap();
+    if cache.exists(){fs::remove_dir_all(cache).unwrap();}
+    let output=Command::new(exe).current_dir(&scratch).env("PATH","").env_remove("HUE_STD_PATH").output().unwrap();
+    assert!(output.status.success(),"exit {:?}\n{}\n{}",output.status.code(),String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+
+    let map=scratch.join("map.huesl");
+    let source=fs::read_to_string(example.join("src/shaders/map.huesl")).unwrap().replace("workgroup_size(64)","workgroup_size(7)");
+    fs::write(&map,source).unwrap();
+    let lib=scratch.join("map.metallib");
+    let report=hue::metal_artifact(&map,&scratch,&lib).unwrap();
+    assert_eq!(report["kind"],"compute");
+    assert_eq!(report["binding_model"],"direct");
+    assert_eq!(report["workgroup_size"],7);
+    assert_eq!(report["buffer_size_slots"],serde_json::json!([0,1]));
+    let entry=report["entries"][0]["entry"].as_str().unwrap();
+    let before=fs::read(&lib).unwrap();
+    assert!(hue::metal_bindless_artifact(&map,&scratch,&lib).unwrap_err().contains("direct storage"));
+    assert_eq!(fs::read(&lib).unwrap(),before);
+    let native=root.join("std/src/render/native");
+    let executable=scratch.join("native-map");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(root.join("tests/fixtures/metal/compute-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&executable).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    for force in [false,true] {
+        let mut cmd=Command::new(&executable);
+        cmd.arg(&lib).arg(entry);if force{cmd.arg("force");}
+        let output=cmd.output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("243 exact u32 outputs, width 7"));
+        println!("{}",String::from_utf8_lossy(&output.stdout));
+    }
     fs::remove_dir_all(scratch).unwrap();
 }
