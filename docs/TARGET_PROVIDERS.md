@@ -277,3 +277,32 @@ The public filesystem and native handle APIs are not migrated by this
 change. The reviewed native provider bridge remains the existing plain
 `fn` interface; the separate native protocol and ownership restrictions
 remain unchanged.
+
+
+## Entropy capability
+
+`std::crypto::Entropy` (also `std::crypto::random::Entropy`) selects
+`@fn fill(out: &mut [u8]) -> bool`. Windows, Linux and macOS use the same
+existing reviewed `hue_crypto_random` C adapter and exact `Write(out)`
+boundary: BCryptGenRandom, getrandom (including interrupted reads), and
+SecRandomCopyBytes respectively. Only the selected host imports its native
+source and runtime library. No algorithm implementation or ABI has changed.
+The ordinary `std::crypto::fill@` and `std::crypto::random::fill@` names share
+the original Boolean public wrapper. Empty output succeeds; the wrapper
+clears the entire caller-supplied slice if the selected provider reports
+failure, including a partial write by a custom adapter. This is an ordinary
+observable buffer clear, not a guarantee that independent secret copies
+or registers have been erased. No additional allocation is introduced.
+
+A named hosted custom target can supply the same `Entropy` provider in its
+registered module, using only its authorized native random service. There
+is no implicit host adapter, deterministic PRNG or success fallback.
+An absent or explicitly unavailable provider cannot be reached. A provider
+must return true only after every output byte has been filled with genuine
+cryptographically secure entropy; direct provider calls rely on the actual
+selected implementation and must not use the output on failure. Neither
+randomness quality nor success completeness is proved by the signature;
+trusted native service behavior remains conditional. The broader
+`std::crypto` hosted-import restriction and pure external freestanding
+native-boundary restrictions are unchanged, so this is not a certificate
+for arbitrary hardware entropy or proprietary console SDKs.

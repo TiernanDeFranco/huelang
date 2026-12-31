@@ -1,6 +1,6 @@
 //! Cryptographic services over reviewed native providers. No deterministic RNG fallback.
 //! Algorithm names identify standardized algorithms, not implementation specialization.
-pub use self::random::fill;
+pub use self::random::{Entropy,fill};
 pub use self::hash::{sha256,hmac_sha256,verify_hmac_sha256,hkdf_extract_sha256,hkdf_expand_sha256};
 pub use self::memory::wipe;
 pub use self::hash::{HashContext,sha256_begin,sha512_begin,hash_update,hash_finish,hash_close,sha512};

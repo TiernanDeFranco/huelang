@@ -1,10 +1,34 @@
 //! System cryptographic randomness. The caller owns the output storage.
-use C "random.c";
+#[target(Windows,Linux,MacOS)] {
+    use C "random.c";
 
-trusted ffi @fn hue_crypto_random(out:&mut [u8])->u8 effects:[Write(out)];
+    trusted ffi @fn hue_crypto_random(out:&mut [u8])->u8 effects:[Write(out)];
+}
 
-/// Fill every byte using the host CSPRNG. On provider failure the output is
-/// zeroed, and false is returned. Never use output when this returns false.
+/// Target entropy boundary. A successful nonempty result must contain
+/// independent cryptographically secure random bytes from the selected system.
+/// Empty output succeeds; failure must not be treated as usable randomness.
+/// Quality and completeness of native entropy are reviewed behavioral promises,
+/// not consequences of Hue's buffer and allocation proofs.
+pub provider Entropy {
+    @fn fill(out:&mut [u8])->bool;
+}
+
+#[target(Windows,Linux,MacOS)]
+impl Entropy {
+    @fn fill(out:&mut [u8])->bool { hue_crypto_random@(out)!=0 }
+}
+
+/// Fill every byte using the selected CSPRNG. On provider failure the output
+/// is zeroed, and false is returned. Never use output when this returns false.
 /// Empty output succeeds. No fallback to the deterministic std::random module.
 /// OS internals may allocate or block; the caller supplies all Hue storage.
-pub @fn fill(out:&mut [u8])->bool { hue_crypto_random@(out)!=0 }
+pub @fn fill(out:&mut [u8])->bool {
+    if out.len()==0{return true;}
+    if Entropy::fill@(out){return true;}
+    // The hosted native implementation already clears on failure, but
+    // the public wrapper enforces the observable failure-zero rule even
+    // when a custom adapter reports failure after writing only a prefix.
+    for i in 0..out.len(){out[i]=0;}
+    false
+}
