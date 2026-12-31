@@ -22,6 +22,7 @@ mod heap_policy;
 mod library;
 mod persistent;
 mod target_capabilities;
+mod unavailable_providers;
 
 use library::{LibraryLayout, LibrarySnapshot};
 pub use persistent::{
@@ -628,6 +629,8 @@ impl Session {
                     });
                 }
                 let start = Instant::now();
+                let (unavailable, gate)=unavailable_providers::classify(&project,&functions);
+                diagnostics.extend(gate);
                 verification = self.verify(
                     &functions,
                     signatures,
@@ -635,6 +638,7 @@ impl Session {
                     &project,
                     &sources,
                     &staged.templates,
+                    &unavailable,
                 );
                 for (function, requirements) in functions.iter_mut().zip(&verification.requirements)
                 {
@@ -802,6 +806,7 @@ impl Session {
         project: &Project,
         sources: &Sources,
         deferred: &BTreeSet<usize>,
+        unavailable: &BTreeSet<usize>,
     ) -> ProjectVerification {
         let setup = Instant::now();
         let heap = Arc::new(HeapConfiguration {
@@ -903,7 +908,7 @@ impl Session {
                             group
                                 .iter()
                                 .map(|&id| {
-                                    if deferred.contains(&id) {
+                                    if deferred.contains(&id) || unavailable.contains(&id) {
                                         return None;
                                     }
                                     persistent::fingerprint(
@@ -933,7 +938,7 @@ impl Session {
                 let precomputed = parallel_fingerprints
                     .as_mut()
                     .map(|values| values.next().expect("one fingerprint per layer member"));
-                if deferred.contains(&id) {
+                if deferred.contains(&id) || unavailable.contains(&id) {
                     reports[id] = Some(Arc::new(verify::Report::default()));
                     self.cache.remove(&id);
                     continue;
@@ -1078,11 +1083,11 @@ impl Session {
             for group in layer {
                 summaries.complete_group(group, functions, &mut reports);
                 for &id in group {
-                    if deferred.contains(&id) {
+                    if deferred.contains(&id) || unavailable.contains(&id) {
                         summaries.completed[id]
                             .as_mut()
                             .expect("template summary")
-                            .status = VerificationStatus::Declared;
+                            .status = if unavailable.contains(&id) { VerificationStatus::Unavailable } else { VerificationStatus::Declared };
                         continue;
                     }
                     trusted_callees[id] =

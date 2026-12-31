@@ -2045,6 +2045,8 @@ fn run_target(
                     "FOREIGN DECLARATION"
                 } else if result.summaries[id].status == hue::VerificationStatus::Unverified {
                     "UNVERIFIED"
+                } else if result.summaries[id].status == hue::VerificationStatus::Unavailable {
+                    "UNAVAILABLE PROVIDER"
                 } else if result.summaries[id].status == hue::VerificationStatus::Declared {
                     "DEFERRED GENERIC BODY"
                 } else if result.functions[id]

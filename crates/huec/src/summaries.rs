@@ -17,6 +17,8 @@ pub enum VerificationStatus {
     /// A reached unchecked operation prevents publication of guarantees.
     Unverified,
     Rejected,
+    /// No selected provider can satisfy this definition on the current target.
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]

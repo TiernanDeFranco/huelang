@@ -767,7 +767,7 @@ pub(super) fn manifest(
         let status = if rejected {
             "REJECTED"
         } else if report.is_none()
-            || result.summaries.get(id).is_none()
+            || result.summaries.get(id).is_none_or(|s| s.status == hue::VerificationStatus::Unavailable)
             || !missing_site_ids_by_function[id].is_empty()
         {
             "UNAVAILABLE"

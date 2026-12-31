@@ -992,6 +992,27 @@ pub(crate) fn capability_operands(
     }
 }
 
+pub(crate) fn provider_dependencies(function:&Function)->Vec<usize> {
+    if function.blocks.is_empty(){return Vec::new();}
+    let live=plan::reach(&function.blocks);
+    let mut f=function.clone();
+    let mut selectors=Vec::new();
+    for (b,live) in f.blocks.iter_mut().zip(live) {
+        if !live {
+            b.instructions.clear();
+            b.end=crate::ir::Terminator::Unreachable;
+        } else if let crate::ir::AllocatorMode::SlotProvider(id)=b.allocator {
+            selectors.push(id);
+        }
+    }
+    // Includes proof-only instructions, trait witnesses and references,
+    // unlike the native executable operand walk.
+    f.summarize();
+    selectors.extend(f.callees);
+    selectors.sort_unstable();selectors.dedup();
+    selectors
+}
+
 fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work), Diagnostic> {
     let mut types = Types {
         ape: program.check.project.ape,
@@ -1481,6 +1502,9 @@ fn explicit_extern(signature: &Signature) -> bool {
 }
 
 fn require_assumptions(check: &Check, function: &Function) -> Result<(), Diagnostic> {
+    if let Some(message)=check.project.unavailable_provider_message(function.id) {
+        return Err(Diagnostic::error("HUE-R017",message,function.signature.declaration));
+    }
     let signature = &function.signature;
     let summary = check.summaries.get(function.id);
     let report = check.reports.get(function.id);

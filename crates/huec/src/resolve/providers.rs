@@ -11,6 +11,7 @@ pub(crate) struct ProviderEntry {
     pub span: Span,
     pub(crate) implementation: Option<Span>,
     pub(crate) implementations: BTreeMap<usize,usize>,
+    pub(crate) unavailable: BTreeMap<usize,usize>,
 }
 
 fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
@@ -49,7 +50,7 @@ impl Loader<'_> {
         }
         let id=self.project.providers.len();
         if self.insert_name(module,&declaration.name,span,Symbol::Definition(Target::Provider(id)),visibility) {
-            self.project.providers.push(ProviderEntry{module,declaration,span,implementation:None,implementations:BTreeMap::new()});
+            self.project.providers.push(ProviderEntry{module,declaration,span,implementation:None,implementations:BTreeMap::new(),unavailable:BTreeMap::new()});
         }
     }
 
@@ -118,6 +119,19 @@ impl Loader<'_> {
                 provider.implementations.insert(index,function_id);
             }
         }
+        // Only a genuinely absent selected implementation creates a typed
+        // slot. An invalid selected implementation remains a hard error.
+        for (id, provider) in self.project.providers.iter_mut().enumerate() {
+            if provider.implementation.is_some() { continue; }
+            for (index, method) in provider.declaration.methods.iter().enumerate() {
+                let mut function=method.function.clone();
+                function.name=format!("unavailable provider({})::{}",id,function.name);
+                let function_id=self.project.functions.len();
+                self.project.functions.push(FunctionEntry {module:provider.module,function,span:method.span,visibility:Visibility::Private,trait_contract:None,trait_allocation:None,trait_ensures:Some(method.function.ensures.len()),bound_instance:None});
+                provider.unavailable.insert(index,function_id);
+                self.project.unavailable_provider_slots.insert(function_id,(id,index));
+            }
+        }
     }
 }
 
@@ -125,6 +139,12 @@ impl Loader<'_> {
 // is a dedicated native adapter root. Ordinary user/dependency modules keep
 // their existing eager C import semantics.
 impl super::Project {
+    pub(crate) fn unavailable_provider_message(&self,id:usize)->Option<String> {
+        let &(provider,method)=self.unavailable_provider_slots.get(&id)?;
+        let capability=&self.providers[provider];
+        Some(format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.external_target.as_ref().and_then(|t|t.name.as_deref()).unwrap_or(self.source_os.name()), capability.declaration.methods[method].function.name))
+    }
+
     pub(crate) fn lazy_provider_native_module(&self,module:usize)->bool {
         let root=self.modules[module].root;
         self.custom_roots.values().any(|r|*r==root)

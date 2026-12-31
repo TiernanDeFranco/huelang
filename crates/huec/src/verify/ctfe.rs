@@ -34,6 +34,7 @@ struct CachedSite {
 struct Pass<'a> {
     functions: &'a [Arc<Function>],
     signatures: &'a [Signature],
+    project: &'a crate::resolve::Project,
     previous: StageCache,
     current: StageCache,
     errors: &'a mut Vec<Diagnostic>,
@@ -42,6 +43,7 @@ struct Pass<'a> {
 pub(crate) fn fold_staged(
     functions: Vec<Arc<Function>>,
     signatures: &[Signature],
+    project: &crate::resolve::Project,
     cache: &mut StageCache,
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<Arc<Function>> {
@@ -52,6 +54,7 @@ pub(crate) fn fold_staged(
     let mut pass = Pass {
         functions: &functions,
         signatures,
+        project,
         previous: std::mem::take(cache),
         current: StageCache::default(),
         errors,
@@ -269,6 +272,7 @@ impl Pass<'_> {
             quantified_counterexample: None,
             stage: Some(Run {
                 functions: self.functions,
+                project: self.project,
                 fuel: MAX_FUEL,
                 depth: 0,
                 dependencies: BTreeSet::new(),
@@ -318,6 +322,7 @@ impl Pass<'_> {
 
 pub(super) struct Run<'a> {
     functions: &'a [Arc<Function>],
+    project: &'a crate::resolve::Project,
     fuel: usize,
     depth: usize,
     dependencies: BTreeSet<usize>,
@@ -456,6 +461,10 @@ impl<'a> Checker<'a> {
             .stage
             .as_mut()
             .expect("evaluation requires a stage context");
+        if let Some(message)=run.project.unavailable_provider_message(id) {
+            self.stage_error("HUE-C003",message,span);
+            return Err(());
+        }
         run.dependencies.insert(id);
         let original = Arc::clone(&run.functions[id]);
         if run.depth == MAX_CALL_DEPTH || original.locals.len() > MAX_FRAME_LOCALS {

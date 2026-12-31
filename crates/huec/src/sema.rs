@@ -877,7 +877,7 @@ pub(crate) fn lower_cached(
             transient = Default::default();
             &mut transient
         };
-        crate::verify::fold_staged(functions, &signatures, staged, &mut errors)
+        crate::verify::fold_staged(functions, &signatures, project, staged, &mut errors)
     } else {
         functions
     };
@@ -3161,7 +3161,7 @@ impl<'a> Lower<'a> {
         }
         let ret = self.current_signature().ret.clone();
         self.enter();
-        if function.foreign.is_some() {
+        if function.foreign.is_some() || self.project.unavailable_provider_slots.contains_key(&self.id) {
             self.end(T::Unreachable);
         } else {
             self.statements(&function.body);

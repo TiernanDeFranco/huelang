@@ -261,6 +261,7 @@ pub struct Project {
     os_module: Option<usize>,
     pub(crate) traits: Vec<TraitEntry>,
     pub(crate) providers: Vec<providers::ProviderEntry>,
+    pub(crate) unavailable_provider_slots: BTreeMap<usize,(usize,usize)>,
     macros: Vec<MacroEntry>,
     macro_role_alternates: BTreeMap<usize, usize>,
     trait_methods: BTreeMap<(usize, String), Vec<TraitMethod>>,
@@ -552,7 +553,7 @@ impl Project {
         match target {
             Target::Function(index) => Ok(index),
             Target::Provider(id) => Err(format!("'{}' is provider '{}'; choose one of its functions", path.join("::"), self.providers[id].declaration.name)),
-            Target::ProviderMethod(provider, method) => self.providers[provider].implementations.get(&method).copied().ok_or_else(|| {
+            Target::ProviderMethod(provider, method) => self.providers[provider].implementations.get(&method).or_else(||self.providers[provider].unavailable.get(&method)).copied().ok_or_else(|| {
                 let capability = &self.providers[provider];
                 format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.external_target.as_ref().and_then(|t|t.name.as_deref()).unwrap_or(self.source_os.name()), capability.declaration.methods[method].function.name)
             }),
