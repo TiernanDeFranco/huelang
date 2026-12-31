@@ -79,6 +79,13 @@ pub struct FfiInterface {
     pub abi: crate::syntax::FfiAbi,
     pub export: bool,
     pub trusted_caller: bool,
+    /// Metadata on the selected scalar declaration, included in fingerprints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_copy: Option<String>,
+    /// Only generated typed bridges carry a selected owning native function
+    /// and module path. Different adapter modules cannot share a proof key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_copy_dispatch: Option<(usize,std::path::PathBuf)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]

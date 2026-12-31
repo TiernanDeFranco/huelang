@@ -262,6 +262,7 @@ pub struct Project {
     pub(crate) traits: Vec<TraitEntry>,
     pub(crate) providers: Vec<providers::ProviderEntry>,
     pub(crate) unavailable_provider_slots: BTreeMap<usize,(usize,usize)>,
+    pub(crate) unavailable_thread_copy: std::collections::BTreeSet<usize>,
     macros: Vec<MacroEntry>,
     macro_role_alternates: BTreeMap<usize, usize>,
     trait_methods: BTreeMap<(usize, String), Vec<TraitMethod>>,
@@ -541,7 +542,7 @@ impl Project {
     /// callers handling reached native imports invoke this predicate.
     pub(crate) fn host_thread_adapter_unavailable(&self,module:usize,generated_copy:bool)->bool {
         self.external_target.is_some() && self.source_os==SourceOs::Other
-            && (generated_copy || self.is_std_module(module)
+            && (generated_copy && self.thread_copy_adapter().is_none() || self.is_std_module(module)
                 && matches!(self.qualified_module(module).as_str(),"std::thread" | "std::thread::channel"))
     }
 
@@ -1694,6 +1695,7 @@ pub(crate) fn load_cached_with_externs(
                 );
             }
             loader.resolve_impls();
+            loader.resolve_thread_copy();
         }
         Err(message) => {
             let file = loader.sources.add(path.to_path_buf(), String::new());

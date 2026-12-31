@@ -197,10 +197,104 @@ fn validate_raw_registry(project:&Project,signatures:&[Signature],errors:&mut Ve
     }
 }
 
+/// A generated bridge remains an ordinary independently checked typed call
+/// until backend ABI erasure. The optional metadata never makes a raw
+/// callback callable in Hue.
+fn validate_thread_copy(project:&Project,signatures:&[Signature],errors:&mut Vec<Diagnostic>) {
+    let adapter=project.thread_copy_adapter();
+    let valid_metadata=|id:usize,sig:&Signature|{
+        let Some(ast)=project.functions.get(id).and_then(|e|e.function.ffi.as_ref()) else{return false};
+        project.valid_thread_copy_metadata(id)
+            && exact_raw_frame(project,id,sig)
+            && sig.permission_frame.as_ref().is_some_and(|f|scalar_dispatch_shape(sig,&sig.params,f))
+            && sig.ffi.as_ref().is_some_and(|f|f.thread_copy==ast.thread_copy
+                && f.thread_copy_dispatch.is_none()
+                && f.symbol==ast.symbol.as_deref().unwrap_or(&project.functions[id].function.name)
+                && f.thread_copy.as_ref().is_some_and(|s|s!=&f.symbol))
+    };
+    let selected_valid=adapter.is_some_and(|(dispatch,_,_)|signatures.get(dispatch)
+        .is_some_and(|sig|valid_metadata(dispatch,sig)));
+    let mut reserved=BTreeSet::from(["hue_std_thread_dispatch_copy".to_owned()]);
+    for entry in &project.functions {
+        if let Some(symbol)=entry.function.ffi.as_ref().and_then(|f|f.thread_copy.as_ref()){
+            reserved.insert(symbol.clone());
+        }
+    }
+    if let Some((dispatch,_,_))=adapter {
+        if !selected_valid {
+            errors.push(Diagnostic::error("HUE-F019","Selected ThreadRegistry copy metadata requires the exact trusted scalar Dispatch native adapter",project.functions[dispatch].span));
+        }
+    }
+    for (id,entry) in project.functions.iter().enumerate() {
+        let Some(sig)=signatures.get(id) else{continue};
+        let generated=matches!(entry.function.origin,crate::syntax::FunctionOrigin::ThreadCopyBridge(_));
+        if !generated&&!sig.generated_thread_copy {
+            let metadata=entry.function.ffi.as_ref().and_then(|f|f.thread_copy.as_ref()).is_some()
+                ||sig.ffi.as_ref().and_then(|f|f.thread_copy.as_ref()).is_some();
+            if metadata&&!valid_metadata(id,sig) {
+                errors.push(Diagnostic::error("HUE-F019","thread_copy metadata requires the exact selected canonical ThreadRegistry scalar Dispatch native adapter",sig.declaration));
+            }
+            if sig.ffi.as_ref().is_some_and(|f|f.thread_copy_dispatch.is_some()||reserved.contains(&f.symbol))
+                ||entry.function.ffi.as_ref().is_some_and(|f|reserved.contains(f.symbol.as_deref().unwrap_or(&entry.function.name))) {
+                errors.push(Diagnostic::error("HUE-F019","Reserved thread payload bridge",sig.declaration));
+            }
+            continue;
+        }
+        // Even unreachable bridges must retain their exact typed provenance.
+        // Unavailable ones carry no trusted frame and cannot produce code.
+        let typed=matches!(sig.params.as_slice(),[key,cb,input,size]
+            if sig.type_params==0&&unsigned(&key.ty,64)&&unsigned(&size.ty,64)
+            &&unsigned(&sig.ret,8)
+            &&!key.mutable&&!cb.mutable&&!input.mutable&&!size.mutable
+            &&ffi::copy_callback(&cb.ty)
+            && matches!(&cb.ty,Type::Function{params,..} if params.as_slice()==[input.ty.clone()])
+            && matches!(&input.ty,Type::Ptr{mutable:false,inner} if ffi::thread_data(inner)
+                && crate::layout::value(inner).is_some_and(|l|
+                    sig.allocation==if l.size>128{AllocationEffect::MayAllocate}else{AllocationEffect::Free}))
+            && sig.body_allocation==sig.allocation&&sig.requires.is_empty()&&sig.ensures.is_empty());
+        let worker=project.thread_copy_worker(id).and_then(|worker|signatures.get(worker));
+        let matching_worker=worker.is_some_and(|w|sig.params.get(2).is_some_and(|data|
+            w.type_params==0&&w.allocation==AllocationEffect::Free&&w.ret==Type::USIZE
+            && w.params.len()==1&&w.params[0].ty==data.ty&&w.foreign.is_none()&&w.ffi.is_none()));
+        let valid=generated&&sig.generated_thread_copy&&typed&&matching_worker
+            && if project.unavailable_thread_copy.contains(&id) {
+                adapter.is_none()&&sig.ffi.is_none()&&sig.foreign.is_none()&&sig.permission_frame.is_none()
+            } else {
+                selected_valid&&adapter.is_some_and(|(dispatch,module,symbol)|
+                    sig.ffi.as_ref().is_some_and(|f|f.symbol==symbol&&f.thread_copy.is_none()
+                        && f.thread_copy_dispatch.as_ref()==Some(&(dispatch,project.modules[module].path.clone()))
+                        && f.abi==FfiAbi::C&&!f.export&&!f.trusted_caller&&f.library.is_none()))
+                && trusted_direct_c(sig)
+                && sig.permission_frame.as_ref().is_some_and(|f|{
+                    let Some(clause)=entry.function.permissions.as_deref() else{return false};
+                    let mut failures=Vec::new();
+                    let mut exact=frames::lower_permissions(project,entry.module,&sig.params,clause,true,&mut failures);
+                    exact.allocates=sig.allocation==AllocationEffect::MayAllocate;
+                    exact.span=f.span;
+                    failures.is_empty()&&exact==**f&&clause.entries.len()==2
+                        && !f.deallocates && f.handle.is_none()&&f.handle_borrows.is_empty()
+                        && f.registry.is_none()&&f.queue_drain.is_none()
+                        && f.writes.is_empty()&&f.static_reads.is_empty()&&f.static_writes.is_empty()
+                        && f.callbacks.is_empty()&&f.spawned_callbacks.is_empty()
+                        && f.spawned_partitions.is_empty()&&f.lent_callbacks.is_empty()
+                        && f.started_callbacks.is_empty()
+                        &&f.dispatched_callbacks.as_slice()==[1]
+                        &&matches!(f.reads.as_slice(),[p] if p.parameter==2&&p.projections.is_empty())
+                })
+            };
+        if !valid {
+            errors.push(Diagnostic::error("HUE-F019","Generated thread copy requires exact closed payload, worker, selected ThreadRegistry dispatch and private native ABI/effects",sig.declaration));
+        }
+    }
+}
+
 pub(crate) fn validate_native_provider_protocols(check:&crate::Check)->Result<(),Diagnostic> {
-    if !check.project.functions.iter().any(|e|e.function.permissions.as_deref().is_some_and(|c|registry_clause(c)||drain_clause(c)))
+    if !check.project.functions.iter().any(|e|e.function.permissions.as_deref().is_some_and(|c|registry_clause(c)||drain_clause(c))
+        ||e.function.ffi.as_ref().is_some_and(|f|f.thread_copy.is_some()))
         && !check.project.providers.iter().any(|p|p.declaration.methods.iter().any(|m|m.function.permissions.as_deref().is_some_and(|clause|registry_clause(clause)||dispatch_clause(clause)||drain_clause(clause))))
-        && !check.functions.iter().any(|f|f.signature.permission_frame.as_ref().is_some_and(|frame|frame.queue_drain.is_some())) {
+        && !check.functions.iter().any(|f|f.signature.generated_thread_copy
+            ||f.signature.ffi.as_ref().is_some_and(|i|i.thread_copy_dispatch.is_some()||i.thread_copy.is_some())
+            || f.signature.permission_frame.as_ref().is_some_and(|frame|frame.queue_drain.is_some())) {
         return Ok(())
     }
     let signatures:Vec<_>=check.functions.iter().map(|f|f.signature.clone()).collect();
@@ -212,6 +306,7 @@ pub(crate) fn validate_native_provider_protocols(check:&crate::Check)->Result<()
 pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<Diagnostic>) {
     validate_raw_registry(project,signatures,errors);
     validate_raw_drains(project,signatures,errors);
+    validate_thread_copy(project,signatures,errors);
     for provider in &project.providers {
         let mut expected=BTreeMap::<usize,PermissionFrame>::new();
         let mut typed_starts=BTreeSet::new();

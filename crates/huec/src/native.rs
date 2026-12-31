@@ -310,7 +310,7 @@ pub fn c_bridge_header_for_entry(check: &Check, vendor_main: Option<&str>) -> Re
                 .project
                 .is_entry_package(check.project.functions[function.id].module)
             && !export;
-        if !export && !import {
+        if signature.generated_thread_copy || !export && !import {
             continue;
         }
         if export && signature.ffi.as_ref().is_some_and(|interface| interface.trusted_caller)
@@ -1137,13 +1137,15 @@ fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work),
         if explicit_extern(signature) {
             let symbol = ffi_link_name(signature);
             work.externs.insert(function.id, symbol.to_owned());
-            if symbol == "hue_std_thread_dispatch_copy" && signature.generated_thread_copy {
+            if signature.generated_thread_copy {
                 writeln!(declarations, "extern uint8_t {symbol}(uint64_t, uint64_t (*)(const void *), const void *, uint64_t);").unwrap();
             } else {
                 let head = types.c_head(signature, symbol, false)?;
                 writeln!(declarations, "extern {head};").unwrap();
             }
-            let module = work.foreign.entry(program.module(function.id)).or_default();
+            let module_id=program.check.project.thread_copy_adapter().filter(|_|signature.generated_thread_copy)
+                .map_or(program.module(function.id),|(_,module,_)|module);
+            let module = work.foreign.entry(module_id).or_default();
             module.origin.get_or_insert(signature.declaration);
         } else if signature.ffi.is_some() {
             let symbol = function_symbol(function);
@@ -1618,6 +1620,14 @@ fn function_symbol(function: &Function) -> Cow<'_, str> {
     } else {
         Cow::Owned(format!("hue_f{}", function.id))
     }
+}
+
+/// This private ABI cannot collide with compiler-generated C helpers even
+/// when its adapter is unused. Reserve the entire compiler namespace except
+/// the original hosted ABI spelling, also legal for a selected custom module.
+pub(crate) fn reserved_thread_copy_symbol(symbol:&str)->bool {
+    symbol!="hue_std_thread_dispatch_copy" && (symbol.starts_with("hue_")
+        ||symbol.starts_with("HUE_")||plan::compiler_symbol(symbol)||plan::runtime_symbol(symbol))
 }
 
 fn explicit_extern(signature: &Signature) -> bool {

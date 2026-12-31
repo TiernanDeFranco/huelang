@@ -311,12 +311,15 @@ fn worker(n:u64)->u64{n}
         format!("{raw}trusted ffi export @fn expose(){{hidden@();}}fn main(){{}}"),
         "use std::thread::channel::{hue_std_thread_attach,hue_std_thread_detach};fn worker(n:u64)->u64{n}@fn main(){let h=hue_std_thread_attach@(1,worker);if !h.is_null(){hue_std_thread_detach(h);}}".into(),
         "use std::thread::channel::hue_std_thread_dispatch;fn worker(n:u64)->u64{n}fn main(){let x=hue_std_thread_dispatch(1,worker,1);}".into(),
-        "use std::thread::Thread;struct Payload{n:u64}fn main(){let t=Thread::main();let p=Payload{n:42};let queued=#threaded[t,p]{p.n};}".into(),
     ]{
         f.write("main.hue",&source);let mut c=f.check(&mut s);
         assert!(c.diagnostics.iter().any(|d|d.code=="HUE-PKG004"&&d.message.contains("no hosted thread backend")),"{source}: {:#?}",c.diagnostics);
         c.diagnostics.clear();assert!(native::emit(&c).is_err());
     }
+    let typed="use std::thread::Thread;struct Payload{n:u64}fn main(){let t=Thread::main();let p=Payload{n:42};let queued=#threaded[t,p]{p.n};}";
+    f.write("main.hue",typed);let mut c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("typed copy dispatch is unavailable")),"{:#?}",c.diagnostics);
+    c.diagnostics.clear();assert!(native::emit(&c).is_err());
     f.write("main.hue",&format!("{raw}use std::thread::ThreadRegistry;fn main()->i32{{42}}"));
     let c=f.check(&mut s);valid(&c);assert!(native::emit(&c).unwrap().c_sources.is_empty());
     f.write("adapter.hue",MISSING);
@@ -483,4 +486,188 @@ fn snapshot_registry_does_not_extend_ape_or_freestanding_native_authority(){
     let c=s.check_package(&graph,Settings::default());assert!(c.diagnostics.iter().any(|d|d.code=="HUE-PKG004"&&d.message.contains("explicit native provider method bindings")),"{:#?}",c.diagnostics);assert!(native::emit(&c).is_err());
     f.write("main.hue","#[target(freestanding)] use std::thread::ThreadRegistry;fn main()->i32{42}");
     let c=f.check(&mut Session::default());assert!(c.diagnostics.iter().any(|d|d.message.contains("requires a hosted target")),"{:#?}",c.diagnostics);
+}
+
+const TYPED_MAIN:&str=r#"
+use std::thread::{Thread,ThreadRegistry};
+struct Small{a:[u64;16]}
+struct Big{a:[u64;24]}
+struct Tiny{n:u8}
+struct Exact129{a:[u8;128],last:u8}
+struct Aligned{n:u128}
+fn scalar(n:u64)->u64{n}
+@fn main()->i32{
+    let main=Thread::main();
+    if ThreadRegistry::dispatch(main.id(),scalar,42)!=1{return 1;}
+    let mut small=Small{a:[7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7]};
+    let q=#threaded[Thread::Main,small]{small.a[15]};
+    small.a[15]=99;if q!=1{return 2;}
+    let mut big=Big{a:[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9]};
+    let q=#threaded[Thread::Main,big]{big.a[23]};
+    big.a[23]=99;if q!=1{return 3;}
+    let mut tiny=Tiny{n:11};let q=#threaded[Thread::Main,tiny]{u64(tiny.n)};
+    tiny.n=99;if q!=1{return 9;}
+    let mut exact=Exact129{a:[3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3],last:13};
+    let q=#threaded[Thread::Main,exact]{u64(exact.last)+u64(exact.a[127])};
+    exact.last=99;if q!=1{return 10;}
+    let mut aligned=Aligned{n:17};let q=#threaded[Thread::Main,aligned]{if aligned.n==17{17}else{0}};
+    aligned.n=99;if q!=1{return 11;}
+    if Thread::pump(0)!=0{return 4;}
+    if Thread::pump(1)!=1||(main.latest()??0)!=42{return 5;}
+    if ThreadRegistry::pump(1)!=1||(main.latest()??0)!=7{return 6;}
+    if Thread::pump(1)!=1||(main.latest()??0)!=9{return 7;}
+    if Thread::pump(1)!=1||(main.latest()??0)!=11{return 12;}
+    if Thread::pump(1)!=1||(main.latest()??0)!=16{return 13;}
+    if Thread::pump(1)!=1||(main.latest()??0)!=17{return 14;}
+    if Thread::pump(1)!=0{return 8;}
+    let mut count:usize=0;
+    while count<32{let small=Tiny{n:2};let q=#threaded[Thread::Main,small]{u64(small.n)};if q!=1{return 15;}count+=1;}
+    let tiny=Tiny{n:99};let q=#threaded[Thread::Main,tiny]{u64(tiny.n)};
+    if q!=0||Thread::pump(100)!=32||(main.latest()??0)!=2{return 16;}
+    let candidate=Thread::new@("Retired");if candidate==None{return 17;}
+    let retired=candidate.inner();if !retired.stop(){return 18;}
+    let tiny=Tiny{n:99};let q=#threaded[retired,tiny]{u64(tiny.n)};
+    if q!=0{return 19;}
+    42
+}
+"#;
+fn copy_adapter(symbol:&str)->String{
+    ADAPTER.replace("input:u64)->u8 effects:[Dispatch(block)];",
+        &format!("input:u64)->u8 thread_copy: \"{symbol}\" effects:[Dispatch(block)];"))
+}
+fn copy_fixture(f:&Fixture,symbol:&str){
+    custom_fixture(f);
+    f.write("adapter.hue",&copy_adapter(symbol));
+    f.write("mock.c",&format!("#define hue_std_thread_dispatch_copy {symbol}\n{}",mock_c()));
+}
+fn generated_copies(c:&hue::Check)->Vec<&hue::ir::Function>{
+    c.functions.iter().filter(|f|f.signature.name.starts_with("$threaded_")&&f.signature.name.ends_with("_copy"))
+        .map(|f|f.as_ref()).collect()
+}
+#[test]
+fn typed_copy_selects_same_registry_module_and_tracks_warm_target_symbols(){
+    let f=Fixture::new(TYPED_MAIN);copy_fixture(&f,"mock_dispatch_copy");
+    let mut s=Session::default();s.set_proof_cache_path(f.0.join("proof.cache"));
+    s.set_source_os(SourceOs::Other);s.set_external_target(f.target());
+    for symbol in ["mock_dispatch_copy","hue_std_thread_dispatch_copy","mock_dispatch_copy"]{
+        copy_fixture(&f,symbol);
+        let c=f.check(&mut s);valid(&c);let copies=generated_copies(&c);assert_eq!(copies.len(),8);
+        let dispatch=id(&c,"std::thread::ThreadRegistry::dispatch");
+        for copy in copies{
+            let ffi=copy.signature.ffi.as_ref().unwrap();assert_eq!(ffi.symbol,symbol);
+            let meta=serde_json::to_value(ffi).unwrap();
+            assert_eq!(meta["thread_copy_dispatch"][0].as_u64(),Some(dispatch as u64));
+            assert!(meta["thread_copy_dispatch"][1].as_str().unwrap().ends_with("adapter.hue"));
+        }
+        let native=native::emit(&c).unwrap();assert_eq!(native.c_sources.len(),1);
+        assert!(native.c_sources[0].0.ends_with("mock.c"));
+    }
+    // Same C symbol, another selected native module. No old C source or
+    // cached adapter provenance survives the project retarget.
+    f.write("adapter2.hue",&copy_adapter("mock_dispatch_copy").replace("mock.c","mock2.c"));
+    f.write("mock2.c",&format!("#define hue_std_thread_dispatch_copy mock_dispatch_copy\n{}",mock_c()));
+    let mut target=f.target();target.modules.insert("adapter".into(),f.0.join("adapter2.hue"));s.set_external_target(target);
+    let c=f.check(&mut s);valid(&c);
+    for copy in generated_copies(&c){
+        let meta=serde_json::to_value(copy.signature.ffi.as_ref().unwrap()).unwrap();
+        assert!(meta["thread_copy_dispatch"][1].as_str().unwrap().ends_with("adapter2.hue"));
+    }
+    let native=native::emit(&c).unwrap();assert_eq!(native.c_sources.len(),1);assert!(native.c_sources[0].0.ends_with("mock2.c"));
+}
+#[test]
+fn missing_typed_copy_has_no_authority_and_private_symbol_is_not_callable(){
+    let f=Fixture::new("use std::thread::Thread;struct Payload{n:u64}fn dormant(){let t=Thread::main();let p=Payload{n:42};let queued=#threaded[t,p]{p.n};}fn main()->i32{42}");
+    custom_fixture(&f);let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(f.target());
+    let c=f.check(&mut s);valid(&c);let copies=generated_copies(&c);assert_eq!(copies.len(),1);
+    assert_eq!(c.summaries[copies[0].id].status,VerificationStatus::Unavailable);
+    assert!(copies[0].signature.foreign.is_none()&&copies[0].signature.ffi.is_none()&&copies[0].signature.permission_frame.is_none());
+    assert!(native::emit(&c).unwrap().c_sources.is_empty());
+    f.write("main.hue",TYPED_MAIN);let mut c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("typed copy dispatch is unavailable")),"{:#?}",c.diagnostics);
+    c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    copy_fixture(&f,"mock_dispatch_copy");
+    for raw in [
+        "trusted ffi fn illicit() symbol: \"mock_dispatch_copy\" effects:[];",
+        "pub ffi export fn illicit() symbol: \"mock_dispatch_copy\" {}",
+        "trusted ffi fn illicit() thread_copy: \"not_a_registry\" effects:[];",
+    ]{
+        f.write("main.hue",&format!("use std::thread::ThreadRegistry;{raw}fn main(){{}}"));
+        let mut c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F019"||d.code=="HUE-R017"),"{raw}: {:#?}",c.diagnostics);
+        c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    }
+}
+#[cfg(windows)]
+#[test]
+#[ignore="requires explicit local Win32 mock C compiler"]
+fn custom_selected_registry_typed_main_runs_source_free(){
+    let f=Fixture::new(TYPED_MAIN);copy_fixture(&f,"mock_dispatch_copy");
+    let cc=std::env::var("HUE_TEST_CUSTOM_CC").expect("local mock C compiler").replace('\\',"/");
+    let q=serde_json::to_string(&cc).unwrap();
+    let profile=format!(r#"format=1
+name="MockRegistry"
+arch="x86_64"
+abi="win64"
+data_layout="llp64-le"
+os="none"
+environment="hosted"
+backend="c"
+capabilities=["heap","thread"]
+entry="hue"
+[modules]
+adapter="adapter.hue"
+[toolchain]
+cc=[{q},"--target=x86_64-w64-windows-gnu"]
+linker=[{q},"--target=x86_64-w64-windows-gnu"]
+"#);f.write("target.toml",&profile);
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    for release in [false,true]{
+        let out=f.0.join(format!("copy-{release}.exe"));
+        let mut cmd=std::process::Command::new(&cli);cmd.current_dir(&f.0).args(["build","main.hue","--target","target.toml","--json","--out"]).arg(&out);
+        if release{cmd.arg("--release");}
+        let b=cmd.output().unwrap();assert!(b.status.success(),"{} {}",String::from_utf8_lossy(&b.stdout),String::from_utf8_lossy(&b.stderr));
+        let report:serde_json::Value=serde_json::from_slice(&b.stdout).unwrap();assert_eq!(report["native"]["c_units"],1);
+    }
+    for name in ["main.hue","adapter.hue","mock.c","pause.c","host.h","identity.h","channel.h","target.toml"]{fs::remove_file(f.0.join(name)).unwrap();}
+    for release in [false,true]{assert_eq!(std::process::Command::new(f.0.join(format!("copy-{release}.exe"))).status().unwrap().code(),Some(42));}
+}
+
+#[test]
+fn dormant_copy_metadata_is_validated_by_independent_native_plan_even_without_std_import(){
+    let f=Fixture::new(r#"trusted ffi fn unrelated(x:u64)->u64 thread_copy:"unrelated_copy" effects:[];fn main()->i32{42}"#);
+    let mut s=Session::default();let mut denied=f.check(&mut s);
+    assert!(denied.diagnostics.iter().any(|d|d.code=="HUE-R017"||d.code=="HUE-F019"),"{:#?}",denied.diagnostics);
+    denied.diagnostics.clear();assert!(native::emit(&denied).is_err());
+    // Exercise the independent validator with complete typed and verified
+    // function tables, not just the resolver's incomplete-check preflight.
+    f.write("main.hue","trusted ffi fn unrelated(x:u64)->u64 effects:[];fn main()->i32{42}");
+    let mut c=f.check(&mut s);valid(&c);assert!(native::emit(&c).is_ok());
+    let i=id(&c,"unrelated");let count=c.functions.len();
+    assert_eq!(count,c.reports.len());assert_eq!(count,c.summaries.len());
+    c.project.functions[i].function.ffi.as_mut().unwrap().thread_copy=Some("unrelated_copy".into());
+    std::sync::Arc::make_mut(&mut c.functions[i]).signature.ffi.as_mut().unwrap().thread_copy=Some("unrelated_copy".into());
+    c.diagnostics.clear();let error=native::emit(&c).err().expect("independent native denial");
+    assert!(error.message.contains("thread_copy metadata"),"{error:#?}");
+
+    // Even with a canonical selected scalar method and no typed bridge, a
+    // dormant reserved compiler/runtime copy symbol is rejected, independently
+    // from a parsed-source diagnostic. Changing just one metadata field also
+    // cannot fabricate the exact authored/typed pairing.
+    f.write("main.hue","use std::thread::ThreadRegistry;fn main()->i32{42}");
+    for symbol in ["hue_f0","hue_copy_callback_0","malloc","__imp_bad"]{
+        let mut c=f.check(&mut s);valid(&c);assert!(native::emit(&c).is_ok());
+        let i=id(&c,"std::thread::ThreadRegistry::dispatch");
+        c.project.functions[i].function.ffi.as_mut().unwrap().thread_copy=Some(symbol.into());
+        std::sync::Arc::make_mut(&mut c.functions[i]).signature.ffi.as_mut().unwrap().thread_copy=Some(symbol.into());
+        c.diagnostics.clear();assert!(native::emit(&c).is_err(),"{symbol}");
+    }
+    let mut c=f.check(&mut s);valid(&c);let i=id(&c,"std::thread::ThreadRegistry::dispatch");
+    std::sync::Arc::make_mut(&mut c.functions[i]).signature.ffi.as_mut().unwrap().thread_copy=Some("wrong_copy".into());
+    c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    // A selected custom method cannot opt in with a different scalar ABI.
+    custom_fixture(&f);
+    f.write("adapter.hue",&copy_adapter("mock_dispatch_copy").replace("mock_dispatch(key:u64","mock_dispatch(key:u32"));
+    s.set_source_os(SourceOs::Other);s.set_external_target(f.target());
+    let mut c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"||d.code=="HUE-R017"||d.code=="HUE-F019"),"{:#?}",c.diagnostics);
+    c.diagnostics.clear();assert!(native::emit(&c).is_err());
 }

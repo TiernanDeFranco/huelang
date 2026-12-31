@@ -195,6 +195,7 @@ trusted ffi fn hue_std_thread_try_find(name: &[u8]) -> u64 effects: [Read(name)]
 pub fn destination(name: string) -> u64 { ThreadRegistry::try_find_key(name.bytes()) }
 pub use self::ThreadRegistry::dispatch as dispatch;
 pub trusted ffi fn hue_std_thread_dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
+    thread_copy: "hue_std_thread_dispatch_copy"
     effects: [Dispatch(block)];
 trusted ffi fn hue_std_thread_pump(limit: usize) -> usize effects: [QueueDrain(hue_std_thread_dispatch)];
 

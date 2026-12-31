@@ -396,7 +396,7 @@ pub(crate) fn lower_cached(
             // The generated bridge uses inline storage through 128 bytes
             // (INLINE_BLOCK_BYTES in std/thread/channel.c). Larger copies
             // must participate in Hue's ordinary allocation effect checks.
-            if signature.generated_thread_copy && f.foreign.is_some()
+            if signature.generated_thread_copy
                 && let Some(Local { ty: Type::Ptr { inner, .. }, .. }) = signature.params.get(2)
                 && crate::layout::value(inner).is_some_and(|l| l.size > 128)
             {
@@ -412,9 +412,10 @@ pub(crate) fn lower_cached(
                 }
             }
             if let Some(interface) = &f.ffi {
-                let symbol = interface.symbol.as_deref().unwrap_or(&f.name);
-                if (symbol == "hue_std_thread_dispatch_copy") != signature.generated_thread_copy
-                    || signature.generated_thread_copy && f.foreign.is_none()
+                let selected=project.thread_copy_adapter().filter(|_|signature.generated_thread_copy);
+                let symbol=selected.map(|(_,_,s)|s).unwrap_or_else(||interface.symbol.as_deref().unwrap_or(&f.name));
+                if signature.generated_thread_copy && (selected.is_none() || f.foreign.is_none())
+                    || !signature.generated_thread_copy && symbol=="hue_std_thread_dispatch_copy"
                 {
                     errors.push(Diagnostic::error("HUE-F019", "Reserved thread payload bridge", f.header));
                 }
@@ -463,6 +464,8 @@ pub(crate) fn lower_cached(
                     abi: interface.abi,
                     export: interface.export,
                     trusted_caller: interface.trusted_caller,
+                    thread_copy: interface.thread_copy.clone(),
+                    thread_copy_dispatch: selected.map(|(id,module,_)|(id,project.modules[module].path.clone())),
                 }));
                 if f.foreign.is_none() {
                     check_ffi_definition(f, &signature, &mut errors);
@@ -3251,7 +3254,7 @@ impl<'a> Lower<'a> {
         }
         let ret = self.current_signature().ret.clone();
         self.enter();
-        if function.foreign.is_some() || self.project.unavailable_provider_slots.contains_key(&self.id) {
+        if function.foreign.is_some() || self.project.is_unavailable_slot(self.id) {
             self.end(T::Unreachable);
         } else {
             self.statements(&function.body);
@@ -8388,7 +8391,7 @@ impl<'a> Lower<'a> {
         let signature = &self.signatures[id];
         let offset = usize::from(first.is_some());
         let arg_count = offset + args.len();
-        let marker = if signature.foreign.is_some() && signature.generated_thread_copy {
+        let marker = if signature.generated_thread_copy {
             signature.allocation
         } else { marker };
         self.check_call_marker(

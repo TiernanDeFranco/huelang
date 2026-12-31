@@ -154,7 +154,12 @@ fn unavailable_dispatch_and_raw_host_bridge_remain_fail_closed(){
     "use std::thread::channel::hue_std_thread_dispatch;fn worker(n:u64)->u64{n}fn main(){hue_std_thread_dispatch(1,worker,42);}",
     "use std::thread::Thread;struct Data{n:u64}fn main(){let t=Thread::main();let p=Data{n:42};let x=#threaded[t,p]{p.n};}",
  ]{
-    f.write("main.hue",source);let mut c=f.check(&mut s);denied(&c,&["HUE-PKG004"]);c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    f.write("main.hue",source);let mut c=f.check(&mut s);
+    if source.contains("#threaded"){
+        denied(&c,&["HUE-R017"]);
+        assert!(c.diagnostics.iter().any(|d|d.message.contains("typed copy dispatch is unavailable")&&d.message.contains("MockDispatch")));
+    }else{denied(&c,&["HUE-PKG004"]);}
+    c.diagnostics.clear();assert!(native::emit(&c).is_err());
  }
  // The public alias is now selected. A custom Queue implementation
  // cannot silently supply the distinct std ThreadRegistry capability.

@@ -172,10 +172,11 @@ ordering behavior under the trusted SDK contract. No proprietary SDK or
 arbitrary callback conversion is provided by the compiler.
 
 Custom targets without a built-in hosted source OS cannot reach raw native
-`std::thread` or `std::thread::channel` methods, or the compiler-generated
-typed dispatch bridge, even with the thread capability enabled. The same
-restriction is independently enforced in the native emission plan, before
-linking host code. Unused imports/definitions and selected custom jobs may
+`std::thread` or `std::thread::channel` methods, even with the thread
+capability enabled. Generated typed dispatch requires explicit selected
+copy metadata on that target's registry; it never reaches the host queue
+implicitly. The same restrictions are independently enforced in the native
+emission plan, before linking host code. Unused imports/definitions and selected custom jobs may
 remain legal without native host linkage. `Thread`, channels, the named
 worker registry, generated thread fragments, and allocation protocols are
 otherwise unchanged; the current `std::thread` freestanding import
@@ -418,9 +419,8 @@ module. The pure Hue interfaces prove memory and handle use; no claim is
 made that arbitrary native code actually enforces its semantic registry
 requirements.
 
-Main scalar job pumping follows the selected registry, whereas the compiler-reserved
-typed dispatch/copy bridge remains hosted-only through the existing native gate
-on a named OS without a hosted adapter. On the existing host registry run_to accepts
+Main job pumping follows the selected registry, including compiler-reserved
+typed copy dispatch when the selected adapter supplies explicit copy metadata. On the existing host registry run_to accepts
 managed workers only; launching a plain snapshot worker does not grant
 that authority. Selected managed methods consume the same native registry. Dormant unsupported imports require no
 native linkage and no missing provider grants authority. Raw legacy host
@@ -484,8 +484,8 @@ four managed slots. A selected concrete create requires its exact paired
 stop, and attach requires its exact concrete detach; no incomplete
 available ownership pair is permitted. Raw hosted thread symbols remain
 guarded on named custom OS. Main scalar pump shares the selected registry.
-Compiler-only typed copy dispatch is not selected yet and remains hosted-only;
-no extra callback authority is introduced.
+Compiler-only typed copy dispatch additionally requires explicit copy metadata
+on the selected scalar Dispatch adapter; no extra callback authority is introduced.
 
 
 ### Bounded scalar Dispatch contract
@@ -513,8 +513,8 @@ original independently verified scalar native declaration. The legacy
 `std::thread::dispatch` alias and scalar `#threaded` lowering select that same
 function, using the selected managed key namespace. Custom implementations
 must explicitly supply or mark unavailable this method. Raw canonical hosted
-Dispatch remains guarded. The compiler-only typed-copy bridge remains
-hosted-only; selected scalar Main dispatch and pump use the same registry.
+Dispatch remains guarded. The compiler-only typed-copy bridge selects the
+same registry when its explicit copy metadata is present.
 No additional callback authority or runtime enforcement of main thread
 identity is introduced.
 
@@ -561,5 +561,18 @@ bind or mark unavailable pump; a selected concrete pump requires its
 selected concrete dispatch. Missing pump never falls back to the host.
 Hosted generated typed copies still use the original native queue and
 this same pump; they retain their existing 128-byte inline/large
-allocation boundary. Custom typed-copy remains unsupported until its
-compiler-owned bridge is selected safely.
+allocation boundary. Custom typed-copy is available only through explicit
+metadata on the selected scalar Dispatch adapter, with no hosted fallback.
+
+
+### Compiler-generated typed thread dispatch
+
+The canonical `std::thread::ThreadRegistry::dispatch` selected trusted native
+declaration may carry `thread_copy: "private_native_copy_symbol"` before its
+effects clause. This is optional metadata on that exact existing scalar
+binding, not a new provider member or general native-call permission. See
+[SCOPED_THREADS.md](SCOPED_THREADS.md) for the private erased ABI, copy ownership,
+worker proof, inline capacity and selected source-module obligations. A target
+which supplies scalar dispatch but no typed copy metadata retains scalar
+behavior; a reachable typed `#threaded` call is rejected without native host
+fallback. No implementation is selected by searching raw symbol names.

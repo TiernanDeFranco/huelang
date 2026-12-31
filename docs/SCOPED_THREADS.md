@@ -80,8 +80,9 @@ result (zero if omitted). Read via `physics.latest()`. Later completions may
 overwrite earlier values. The main loop must call `Thread::pump(limit)` to run
 up to that many Main blocks on the calling thread. Scalar jobs use the
 selected `ThreadRegistry::dispatch` and `ThreadRegistry::pump` pair, including
-on a named custom adapter; the compiler-only typed-copy bridge is still
-limited to hosted targets. Only pump from main;
+on a named custom adapter; the compiler-only typed-copy bridge uses the
+same selected registry when its explicit copy metadata is available.
+Only pump from main;
 the API does not check the calling thread's identity. Pumping does not
 allocate, but it may release private queue storage for large copied inputs.
 It is therefore an ordinary allocation-free function with a deallocation
@@ -228,3 +229,44 @@ To reuse a disjoint partition across an ordinary Hue function boundary, require 
 Arbitrary closure captures, shared Hue atomics and lock guards, thread-local state APIs, and generic parallel iterator traits need a broader transfer and sharing model. The safe interfaces here accept named workers, scalar inputs, and explicitly scoped mutable regions.
 
 [Scheduling, compile time, and binary size measurements](../benchmarks/PARALLELISM.md) · [Rayon reference](https://github.com/rayon-rs/rayon)
+
+
+Typed `#threaded` dispatch uses the same target-selected native `ThreadRegistry`
+as scalar dispatch and pump. The existing hosted adapter supplies its private
+copied-dispatch symbol. A named target may explicitly opt in on its selected
+scalar trusted C import:
+
+```hue
+trusted ffi fn adapter_dispatch(key:u64, worker:fn(u64)->u64, input:u64)->u8
+    thread_copy: "adapter_dispatch_copy"
+    effects:[Dispatch(worker)];
+```
+
+This metadata belongs only to the canonical registry's selected direct scalar
+binding; it does not declare a Hue-callable function, nor give another foreign
+declaration a typed callback or pointer permission. The private C entry has
+the erased ABI `uint8_t adapter_dispatch_copy(uint64_t,
+uint64_t (*)(const void *), const void *, uint64_t)` and is defined in the same
+native source module as the selected scalar dispatch. Use an adapter-owned
+symbol name outside the compiler/runtime namespace (the original hosted
+`hue_std_thread_dispatch_copy` spelling is also allowed). For every generated
+call Hue checks independently verified worker isolation, a closed Copy
+payload, a nonzero concrete layout of at most 16-byte alignment, the exact
+size and matching worker provenance. The existing <=128-byte ordinary
+allocation-free path and >128-byte explicit caller allocation permission
+remain. If the selected adapter has no copy metadata, typed dispatch is
+unavailable only when reached; unused declarations do not link the host
+queue. APE continues to reject this native boundary.
+
+The **trusted native implementation**, not Hue's verifier, must copy the
+entire initialized layout before reporting success, retain no sender address,
+keep its own copy aligned for the callback, enqueue exactly once into the same
+registry/FIFO as scalar dispatch, and reject stale keys, contended/full queues
+or failed allocation without publishing a partial job. At most 128 bytes must
+use allocation-free inline storage. A larger accepted copy has one privately
+owned allocation, released after the callback or during valid queue cleanup.
+The callback receives only the initialized private copy, which it must never
+retain. If supplied, the selected pump drains this same queue and conservatively
+may release private heap storage. The compiler does not prove a native
+implementation's scheduler behavior, native memory handling or Main thread
+identity. No named vendor SDK is claimed by this interface.

@@ -4,7 +4,7 @@ use std::{collections::{BTreeSet,VecDeque},sync::Arc};
 use crate::{diag::{Diagnostic,Related},ir::Function,resolve::Project,syntax::FunctionKind};
 
 pub(super) fn classify(project:&Project,functions:&[Arc<Function>])->(BTreeSet<usize>,Vec<Diagnostic>) {
-    if project.unavailable_provider_slots.is_empty() { return Default::default(); }
+    if project.unavailable_slots().next().is_none() { return Default::default(); }
     let mut callers=vec![Vec::new();functions.len()];
     for function in functions {
         for callee in crate::native::provider_dependencies(function) {
@@ -13,7 +13,7 @@ pub(super) fn classify(project:&Project,functions:&[Arc<Function>])->(BTreeSet<u
     }
     let mut paths=vec![None;functions.len()];
     let mut pending=VecDeque::new();
-    for &slot in project.unavailable_provider_slots.keys() {
+    for slot in project.unavailable_slots() {
         paths[slot]=Some(slot);
         pending.push_back(slot);
     }
@@ -29,7 +29,7 @@ pub(super) fn classify(project:&Project,functions:&[Arc<Function>])->(BTreeSet<u
     let mut diagnostics=Vec::new();
     for &id in &unavailable {
         let entry=&project.functions[id];
-        if project.unavailable_provider_slots.contains_key(&id) && project.slot_provider()!=Some(id) {continue;}
+        if project.is_unavailable_slot(id) && project.slot_provider()!=Some(id) {continue;}
         let is_root = entry.function.kind==FunctionKind::Runtime && (
             project.is_runtime_entry(entry)
             || project.library_entry() && project.is_entry_package(entry.module)

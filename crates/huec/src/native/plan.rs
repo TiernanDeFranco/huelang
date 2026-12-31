@@ -659,23 +659,29 @@ pub(super) fn prepare(
         if import && check.project.host_fs_adapter_unavailable(check.project.functions[instance.template].module) {
             return Err(unsupported(original.signature.declaration,"the selected external target has no hosted filesystem backend; use its selected FileSystem or AsyncFileReads provider"));
         }
-        if import && check.project.host_thread_adapter_unavailable(check.project.functions[instance.template].module,original.signature.generated_thread_copy) {
+        let native_module=check.project.thread_copy_adapter().filter(|_|original.signature.generated_thread_copy)
+            .map_or(check.project.functions[instance.template].module,|(_,module,_)|module);
+        if import && check.project.host_thread_adapter_unavailable(native_module,original.signature.generated_thread_copy) {
             return Err(unsupported(original.signature.declaration,"the selected external target has no hosted thread backend; use its selected ThreadJobs adapter"));
+        }
+        if original.signature.generated_thread_copy && check.project.ape {
+            return Err(unsupported(original.signature.declaration,"target 'ape' does not yet support selected native thread payload bindings"));
         }
         if export || import {
             let symbol = ffi_link_name(&original.signature);
-            if (symbol == "hue_std_thread_dispatch_copy") != original.signature.generated_thread_copy
-                || original.signature.generated_thread_copy && !import
+            if original.signature.generated_thread_copy && (!import || check.project.thread_copy_adapter().is_none_or(|(_,_,s)|s!=symbol))
+                || !original.signature.generated_thread_copy && (symbol=="hue_std_thread_dispatch_copy"
+                    || check.project.thread_copy_adapter().is_some_and(|(_,_,s)|s==symbol))
             {
                 return Err(unsupported(original.signature.declaration, "Reserved thread payload bridge"));
             }
-            if compiler_symbol(symbol) || export && runtime_symbol(symbol) {
+            if compiler_symbol(symbol) || original.signature.generated_thread_copy && symbol.starts_with("hue_copy_callback_") || (export || original.signature.generated_thread_copy) && runtime_symbol(symbol) {
                 return Err(unsupported(
                     original.signature.declaration,
                     "FFI symbol conflicts with a compiler-generated or runtime identifier",
                 ));
             }
-            if !(symbol == "hue_std_thread_dispatch_copy" && original.signature.generated_thread_copy)
+            if !original.signature.generated_thread_copy
                 && let Some(previous) = external_symbols.insert(symbol, original.signature.declaration)
             {
                 let mut error = unsupported(
@@ -775,6 +781,28 @@ pub(super) fn prepare(
             }
             visit_block_roots(block, &mut |root| {
                 walk_mut(root, &mut |expr| {
+                    match &expr.kind {
+                        E::Call(target,args,marker,types) if check.functions.get(*target).is_some_and(|f|f.signature.generated_thread_copy)=>{
+                            let signature=&check.functions[*target].signature;
+                            let valid=types.is_empty()&&*marker==signature.allocation
+                                &&match (args.as_slice(),signature.params.as_slice()) {
+                                    ([key,cb,input,size],[key_ty,cb_ty,input_ty,size_ty])=>{
+                                        let layout=match &input_ty.ty{Type::Ptr{mutable:false,inner}=>crate::layout::value(inner),_=>None};
+                                        // The existing verifier established lifetime and independently verified worker.
+                                        // Native plan additionally rejects altered callback/size/bridge provenance.
+                                        key.ty==key_ty.ty&&cb.ty==cb_ty.ty&&input.ty==input_ty.ty&&size.ty==size_ty.ty
+                                            &&matches!(&cb.kind,E::FunctionRef(worker) if check.project.thread_copy_worker(*target)==Some(*worker))
+                                            &&matches!(&size.kind,E::Int(bytes) if layout.is_some_and(|l|u128::from(l.size)==*bytes))
+                                    }
+                                    _=>false,
+                                };
+                            if !valid{return Err(unsupported(expr.span,"Generated thread payload call must preserve its exact worker, typed copy size and allocation class"))}
+                        }
+                        E::FunctionRef(target) if check.functions.get(*target).is_some_and(|f|f.signature.generated_thread_copy)=>{
+                            return Err(unsupported(expr.span,"Generated thread payload bridge cannot be addressed or called indirectly"));
+                        }
+                        _=>{}
+                    }
                     inline_value_wrapper(check, expr, &mut value_wrappers);
                     devirtualize(check, expr, None, &mut forwarders)?;
                     owner_headers(&expr.ty, &mut strings, &mut maps);
@@ -1195,7 +1223,7 @@ fn type_parameters(ty: &Type, erase_phantom_variant_arguments: bool, used: &mut 
     }
 }
 
-fn compiler_symbol(symbol: &str) -> bool {
+pub(super) fn compiler_symbol(symbol: &str) -> bool {
     symbol == "main"
         || symbol == "hue_copy_prefix_shared"
         || (cfg!(windows) && symbol.starts_with("__imp_"))
@@ -1210,7 +1238,7 @@ fn compiler_symbol(symbol: &str) -> bool {
             .any(|prefix| symbol.starts_with(prefix))
 }
 
-fn runtime_symbol(symbol: &str) -> bool {
+pub(super) fn runtime_symbol(symbol: &str) -> bool {
     symbol.starts_with("__")
         || matches!(
             symbol,

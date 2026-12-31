@@ -326,8 +326,109 @@ impl Loader<'_> {
 // A root explicitly mounted for a target and containing a selected provider
 // is a dedicated native adapter root. Ordinary user/dependency modules keep
 // their existing eager C import semantics.
+impl Loader<'_> {
+    pub(super) fn resolve_thread_copy(&mut self) {
+        let selected=self.project.thread_copy_dispatch();
+        let mut reserved=BTreeSet::from(["hue_std_thread_dispatch_copy".to_owned()]);
+        for (id,entry) in self.project.functions.iter().enumerate() {
+            let Some(interface)=&entry.function.ffi else{continue};
+            let Some(symbol)=&interface.thread_copy else{continue};
+            reserved.insert(symbol.clone());
+            if !self.project.valid_thread_copy_metadata(id) {
+                self.diagnostics.push(Diagnostic::error("HUE-R017",
+                    "thread_copy metadata belongs only to the selected canonical ThreadRegistry scalar Dispatch native source adapter",entry.span));
+            }
+        }
+        for (id,entry) in self.project.functions.iter_mut().enumerate() {
+            if let FunctionOrigin::ThreadCopyBridge(_)=entry.function.origin {
+                if selected.is_none() {
+                    self.project.unavailable_thread_copy.insert(id);
+                    entry.function.ffi=None;
+                    entry.function.foreign=None;
+                    entry.function.permissions=None;
+                }
+            } else if entry.function.ffi.as_ref().is_some_and(|f|
+                reserved.contains(f.symbol.as_deref().unwrap_or(&entry.function.name))) {
+                self.diagnostics.push(Diagnostic::error("HUE-F019","Reserved thread payload bridge",entry.span));
+            }
+        }
+    }
+}
+
 impl super::Project {
+    /// The compiler hook belongs to the canonical std capability, not a
+    /// similarly named user provider. Only its exact selected binding counts.
+    pub(crate) fn thread_copy_dispatch(&self)->Option<usize> {
+        let provider=self.providers.iter().find(|p|self.is_std_module(p.module)
+            && self.qualified_module(p.module)=="std::thread::channel"
+            && p.declaration.name=="ThreadRegistry")?;
+        let method=provider.declaration.methods.iter().position(|m|m.function.name=="dispatch")?;
+        if !provider.native_bindings.contains_key(&method){return None}
+        let id=*provider.implementations.get(&method)?;
+        let entry=self.functions.get(id)?;
+        let ffi=entry.function.ffi.as_ref()?;
+        ffi.thread_copy.as_ref()?;
+        if self.host_thread_adapter_unavailable(entry.module,false){return None}
+        Some(id)
+    }
+
+    /// Validate written metadata, including inactive canonical stock on
+    /// named targets, before granting any generated private bridge authority.
+    /// Native validation repeats this check using the complete project.
+    pub(crate) fn valid_thread_copy_metadata(&self,id:usize)->bool {
+        let Some(entry)=self.functions.get(id) else{return false};
+        let Some(interface)=&entry.function.ffi else{return false};
+        let Some(symbol)=&interface.thread_copy else{return false};
+        let native=interface.symbol.as_deref().unwrap_or(&entry.function.name);
+        // The exact canonical hosted declaration still exists on custom
+        // profiles. It cannot be selected or used as fallback there.
+        let canonical_stock=self.is_std_module(entry.module)
+            && self.qualified_module(entry.module)=="std::thread::channel"
+            && entry.function.name=="hue_std_thread_dispatch"
+            && native=="hue_std_thread_dispatch"
+            && symbol=="hue_std_thread_dispatch_copy";
+        let valid_symbol=!symbol.is_empty()&&symbol.bytes().enumerate().all(|(i,b)|
+            b.is_ascii_alphabetic()||b==b'_'||(i!=0&&b.is_ascii_digit()));
+        (self.thread_copy_dispatch()==Some(id)||canonical_stock)
+            && valid_symbol&&!crate::native::reserved_thread_copy_symbol(symbol)
+            && interface.abi==FfiAbi::C&&!interface.export&&!interface.trusted_caller
+            && interface.library.is_none()&&entry.function.origin==FunctionOrigin::Authored
+            && entry.function.foreign.as_ref().is_some_and(|f|f.contract&&f.trust.is_none())
+            && self.c_modules.get(&entry.module).is_some_and(|m|!m.sources.is_empty())
+            && native!=symbol
+    }
+
+    pub(crate) fn thread_copy_adapter(&self)->Option<(usize,usize,&str)> {
+        let id=self.thread_copy_dispatch()?;
+        let entry=self.functions.get(id)?;
+        Some((id,entry.module,entry.function.ffi.as_ref()?.thread_copy.as_deref()?))
+    }
+
+    pub(crate) fn thread_copy_worker(&self,id:usize)->Option<usize> {
+        let bridge=self.functions.get(id)?;
+        let FunctionOrigin::ThreadCopyBridge(artifact)=bridge.function.origin else{return None};
+        if !bridge.visibility.is_private(){return None}
+        let mut matches=self.functions.iter().enumerate().filter(|(_,worker)|
+            worker.module==bridge.module&&worker.visibility.is_private()
+            && worker.function.origin==FunctionOrigin::ThreadWorker(artifact)
+            && worker.function.foreign.is_none()&&worker.function.ffi.is_none());
+        let (worker,_)=matches.next()?;
+        if matches.next().is_some(){return None}
+        Some(worker)
+    }
+
+    pub(crate) fn unavailable_slots(&self)->impl Iterator<Item=usize>+'_ {
+        self.unavailable_provider_slots.keys().chain(self.unavailable_thread_copy.iter()).copied()
+    }
+
+    pub(crate) fn is_unavailable_slot(&self,id:usize)->bool {
+        self.unavailable_provider_slots.contains_key(&id)||self.unavailable_thread_copy.contains(&id)
+    }
+
     pub(crate) fn unavailable_provider_message(&self,id:usize)->Option<String> {
+        if self.unavailable_thread_copy.contains(&id) {
+            return Some(format!("ThreadRegistry typed copy dispatch is unavailable on selected target '{}'; supply thread_copy metadata on the selected scalar Dispatch adapter",self.provider_target_label()));
+        }
         let &(provider,method)=self.unavailable_provider_slots.get(&id)?;
         let capability=&self.providers[provider];
         if capability.explicit_unavailable.contains_key(&method) {

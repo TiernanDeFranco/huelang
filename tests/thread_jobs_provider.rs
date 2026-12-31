@@ -139,7 +139,12 @@ fn custom_external_target_does_not_fallback_to_raw_thread_channel_or_generated_b
   r#"use std::thread::hue_std_thread_current_id;fn hidden()->u64{hue_std_thread_current_id()}fn main()->i32{let cb=hidden;let n=cb();if n==0{return 1;}return 0;}"#,
   r#"use std::thread::hue_std_thread_current_id;trusted ffi export fn expose()->u64{hue_std_thread_current_id()}fn main(){}"#,
  ]{
-  f.write("main.hue",source);let mut c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-PKG004"),"{source}: {:#?}",c.diagnostics);denied(&c,"HUE-PKG004");assert!(c.diagnostics.iter().any(|d|d.message.contains("no hosted thread backend")),"{source}: {:#?}",c.diagnostics);
+  f.write("main.hue",source);let mut c=f.check(&mut s);
+  if source.contains("#threaded"){
+      denied(&c,"HUE-R017");assert!(c.diagnostics.iter().any(|d|d.message.contains("typed copy dispatch is unavailable")&&d.message.contains("MockJobs")),"{source}: {:#?}",c.diagnostics);
+  }else{
+      denied(&c,"HUE-PKG004");assert!(c.diagnostics.iter().any(|d|d.message.contains("no hosted thread backend")),"{source}: {:#?}",c.diagnostics);
+  }
   c.diagnostics.clear();assert!(native::emit(&c).is_err(),"native plan may not link host fallback: {source}");
  }
  // Scalar macro now resolves the selected ThreadRegistry, not raw host

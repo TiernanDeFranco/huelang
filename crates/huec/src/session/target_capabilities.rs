@@ -171,7 +171,7 @@ pub(crate) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Op
             return Some(diagnose(result, &parents, id, function.signature.declaration,
                 "std::process requires a hosted Windows, Linux or macOS process provider".into()));
         }
-        if ape && result.project.is_bound_native_provider_method(id) {
+        if ape && (result.project.is_bound_native_provider_method(id)||function.signature.generated_thread_copy) {
             return Some(diagnose(result,&parents,id,function.signature.declaration,
                 "target 'ape' does not yet support explicit native provider method bindings; use an existing portable whole-file provider".into()));
         }

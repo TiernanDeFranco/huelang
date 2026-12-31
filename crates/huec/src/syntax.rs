@@ -1168,6 +1168,9 @@ pub struct FfiInterface {
     pub symbol: Option<String>,
     pub export: bool,
     pub trusted_caller: bool,
+    /// Reserved selected ThreadRegistry dispatch metadata, never a callable.
+    #[serde(default)]
+    pub thread_copy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -4392,6 +4395,17 @@ impl<'a> Parser<'a> {
                 self.bump_as(HighlightKind::Keyword);
                 self.bump();
                 descriptor.symbol = Some(self.ffi_text("a quoted native symbol name")?);
+            } else if ffi.is_some() && self.peek().kind==Ident && self.next(1)==Some(Colon)
+                && &self.text[self.peek().span.start..self.peek().span.end]=="thread_copy"
+            {
+                let descriptor=ffi.as_mut().expect("FFI function");
+                if !trusted || descriptor.thread_copy.is_some() {
+                    self.error(self.peek().span,"thread_copy is one trusted FFI dispatch metadata clause");
+                    return Err(());
+                }
+                self.bump_as(HighlightKind::Keyword);
+                self.bump();
+                descriptor.thread_copy=Some(self.ffi_text("a quoted private native copy dispatch symbol")?);
             } else if self.clause_start(Word::Req) {
                 let clauses = self.clause_list()?;
                 if self.eat(Else) {
@@ -7171,6 +7185,7 @@ mod tests {
                 symbol: Some("ShowWindow".into()),
                 export: false,
                 trusted_caller: false,
+                thread_copy: None,
             })
         );
         assert!(show.foreign.as_ref().unwrap().contract);
@@ -7196,6 +7211,7 @@ mod tests {
                 symbol: Some("ready".into()),
                 export: true,
                 trusted_caller: false,
+                thread_copy: None,
             })
         );
     }
