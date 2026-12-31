@@ -113,3 +113,37 @@ a native release context that follows the value.
 The existing manual storage API is useful independently, but its copyable
 reservation coordinates are not a unique ownership capability. It does not
 serve as an adapter for creating an @T into borrowed backing.
+
+## Native Apple Silicon evidence
+
+The scoped Heap/Refuse, owned buffer growth, custom slot scalar/record and
+custom slot array-growth examples run as ordinary native C development and
+release executables on Apple Silicon. The private source and shared build
+cache are removed before each artifact runs. The manual storage and bounded
+arena fixtures are also checked this way, and the custom/manual executables
+have no undefined malloc/calloc/realloc/free symbol.
+
+A separate native O0/O2 oracle compiles the compiler-produced verified C with
+only that test translation unit's allocation and entry names redirected to a
+strict local observer. The observer uses actual libc storage with 16-aligned
+payloads and surrounding sentinels; the generated program does not override
+process allocation or require a globally injected library. Four scenarios
+exercise success, first malloc refusal, first realloc refusal and second
+realloc refusal. The successful aggregate append forcibly relocates the
+storage; failed growth preserves the existing view and initialized contents.
+The exact requests, releases and moves are asserted, including no hosted
+allocation in the Refuse scope, no sentinel mutation and no live allocation
+remaining. The real generated custom pool runtime separately verifies three
+successful allocations/releases, one occupied-slot refusal, and a 16-aligned
+record in both profiles, without host heap imports. Alignments greater than
+16 remain explicitly unsupported; stale backing access and Heap selection in
+freestanding remain rejected.
+
+The same custom slot scalar and growth examples also verify and emit ordinary
+x86_64-QEMU freestanding C. Apple Clang cross-compiles that exact source in
+O1/O2 to ELF objects, and `llvm-nm -u` shows only internal Hue functions and
+(for growth) memcpy, which the firmware driver supplies. No hosted heap or
+virtual-memory symbol is present. This is cross-object evidence, not a claim
+that Apple linked/booted a firmware image or ran ARM Cranelift.
+
+Reproduce with `cargo test --locked --test macos_native_allocators -- --include-ignored --test-threads=1`.

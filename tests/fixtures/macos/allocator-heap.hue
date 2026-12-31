@@ -1,0 +1,27 @@
+use std::alloc::Refuse;
+#[align(16)]
+struct Record{a:u64,b:u64}
+@fn main()->i32{
+    let value=try_alloc@(Record{a:123,b:987});
+    if value==None{return 20;}
+    let value=value.inner();
+    if (*value).a!=123||(*value).b!=987{return 21;}
+    {
+        #[allocator(Refuse)]
+        let refused=try_alloc@(Record{a:1,b:2});
+        if refused!=None{return 22;}
+    }
+    ~value;
+    let mut items:@[Record]=@[];
+    if !items.try_push@(Record{a:11,b:21}){return 30;}
+    if !items.try_push@(Record{a:12,b:22}){return 31;}
+    if !items.try_push@(Record{a:13,b:23}){return 32;}
+    if !items.try_push@(Record{a:14,b:24}){return 33;}
+    let old=items[0..4];
+    if !items.try_push@(items[0]){
+        if old[0].a!=11||old[3].b!=24||items.len()!=4{return 34;}
+        return 40;
+    }
+    if items.len()!=5||items[0].a!=11||items[3].b!=24||items[4].a!=11||items[4].b!=21{return 35;}
+    0
+}

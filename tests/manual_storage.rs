@@ -193,7 +193,10 @@ fn malformed_reservation_and_lease_constructors_are_rejected_at_source() {
             "size: 0,",
         ),
     ] {
-        let local = source.replace("pub use pool::Pool;", "");
+        // Only the copied module's own constructors are under test; these
+        // unrelated sibling re-exports do not exist in the standalone file.
+        let local = source.replace("pub use pool::Pool;", "")
+            .replace("pub use self::inline_arena::InlineArena;", "");
         fs::write(&path, &local).unwrap();
         let mut session = Session::default();
         let check = session.check(&path, Settings::default());
