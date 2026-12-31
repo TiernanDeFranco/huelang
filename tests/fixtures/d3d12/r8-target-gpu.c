@@ -55,7 +55,7 @@ static int exercise(const rhi_pipeline_desc_t*writer,const rhi_pipeline_desc_t*s
     rhi_t*denied=NULL;CHECK(rhi_init(&forced,&denied)==RHI_ERROR_UNSUPPORTED&&!denied);
     rhi_device_desc_t desc={.backend=rhi_d3d12_backend(),.enable_validation=1};
     rhi_t*r=NULL;CHECK(rhi_init(&desc,&r)==RHI_OK&&r);
-    CHECK(rhi_is_bindless(r)&&rhi_target_capabilities(r)==RHI_TARGET_CAP_R8_COLOR_ONLY&&!r8_test_format_support(r));
+    CHECK(rhi_is_bindless(r)&&(rhi_target_capabilities(r)&RHI_TARGET_CAP_R8_COLOR_ONLY)!=0&&!r8_test_format_support(r));
     const rhi_target_desc_t td={5,3,1,RHI_TARGET_FORMAT_R8_UNORM};
     const rhi_target_desc_t gd={5,3,1,RHI_TARGET_FORMAT_RGBA8_SRGB};
     rhi_target_t small=99,rgba=0;rhi_texture_t red=99,color=0,depth=99;

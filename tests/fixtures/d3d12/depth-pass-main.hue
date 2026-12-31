@@ -1,0 +1,67 @@
+#[link(dynamic("hue_d3d12"))]
+use std::render;
+use std::render::target;
+use pkg::{depth_only,depth_pass_ao,depth_pass_hdr};
+fn verify(red:&[u8;28],hdr:&[u8;560])->bool {
+    for y in 0..4 {
+        for x in 0..5 {let expected:u8=if x%2==0 {191} else {64};if red[y*7+x]!=expected{return false;}}
+        for x in 5..7 {if red[y*7+x]!=165{return false;}}
+    }
+    for y in 0..7 {
+        for x in 0..9 {
+            let i=y*80+x*8;
+            let green:u8=if x%2==0 && (x/2)%2==1 {60} else {0};
+            let blue:u8=if x%2==0 && (x/2)%2==0 {60} else {0};
+            if hdr[i]!=0||hdr[i+1]!=0||hdr[i+2]!=0||hdr[i+3]!=green||hdr[i+4]!=0||hdr[i+5]!=blue||hdr[i+6]!=0||hdr[i+7]!=60{return false;}
+        }
+        for x in 72..80 {if hdr[y*80+x]!=165{return false;}}
+    }
+    true
+}
+@fn exercise(force:u32)->i32 {
+    let mut status:i32=0;let d=#render::open_offscreen[force,0,&mut status];if d.is_null(){return 1;}
+    let caps=target::capabilities(d);
+    if caps.bit_and(7)!=7{render::shutdown(d);return 2;}
+    let mut big:target::Target=0;let mut small:target::Target=0;
+    let mut color:render::Texture=0;let mut depth:render::Texture=0;let mut red:render::Texture=0;
+    if target::create_with_depth@(d,9,7,1,target::format_rgba16_float(),&mut big,&mut color,&mut depth)!=0||
+       target::create@(d,5,4,1,target::format_r8_unorm(),&mut small,&mut red)!=0{render::shutdown(d);return 3;}
+    let cut:[f32;12]=[-1.0,-1.0,0.125,1.0,3.0,-1.0,0.125,1.0,-1.0,3.0,0.125,1.0];
+    let keep:[f32;12]=[-1.0,-1.0,0.25,1.0,3.0,-1.0,0.25,1.0,-1.0,3.0,0.25,1.0];
+    let transparent:[u8;8]=[0,0,0,0,1,0,128,0];let opaque:[u8;8]=[0,0,0,255,1,0,128,0];
+    let mut vcut:render::Buffer=0;let mut vkeep:render::Buffer=0;let mut mcut:render::Buffer=0;let mut mkeep:render::Buffer=0;
+    if render::create_float_buffer@(d,&cut,&mut vcut)!=0||render::create_float_buffer@(d,&keep,&mut vkeep)!=0||
+       render::create_buffer@(d,&transparent,&mut mcut)!=0||render::create_buffer@(d,&opaque,&mut mkeep)!=0{render::shutdown(d);return 4;}
+    let rs=render::RasterState{depth_compare:render::depth_less(),depth_write:1,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    let no_depth=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    let test_depth=render::RasterState{depth_compare:render::depth_less(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    let p=depth_only::program();let a=depth_pass_ao::program();let h=depth_pass_hdr::program();
+    let mut dp:render::Pipeline=0;let mut ap:render::Pipeline=0;let mut hp:render::Pipeline=0;
+    if render::create_native_raster_pipeline@(d,&p.depth_vertex_dxil,&p.depth_fragment_dxil,&p.bindings,p.draw_size,&rs,target::format_depth_only_d32(),&mut dp)!=0||
+       #render::target_raster_pipeline[d,a,&no_depth,target::format_r8_unorm(),&mut ap]!=0||
+       #render::target_raster_pipeline[d,h,&test_depth,target::format_rgba16_float(),&mut hp]!=0{render::shutdown(d);return 5;}
+    let dc=target::AttachmentPass{color_op:0,depth_op:1,color_clear:[0.0,0.0,0.0,0.0],depth_clear:0.75};
+    let dl=target::AttachmentPass{color_op:0,depth_op:2,color_clear:[0.0,0.0,0.0,0.0],depth_clear:0.0};
+    let ac=target::AttachmentPass{color_op:1,depth_op:0,color_clear:[0.0,0.0,0.0,1.0],depth_clear:0.0};
+    let al=target::AttachmentPass{color_op:2,depth_op:0,color_clear:[0.0,0.0,0.0,0.0],depth_clear:0.0};
+    let hc=target::AttachmentPass{color_op:1,depth_op:2,color_clear:[0.0,0.0,0.0,1.0],depth_clear:0.0};
+    let hl=target::AttachmentPass{color_op:2,depth_op:2,color_clear:[0.0,0.0,0.0,0.0],depth_clear:0.0};
+    let cut_draw=depth_only::pack(depth_only::Draw{vertices:depth_only::buffer(vcut),packed_material:depth_only::buffer(mcut),camera_fade:0});
+    let keep_draw=depth_only::pack(depth_only::Draw{vertices:depth_only::buffer(vkeep),packed_material:depth_only::buffer(mkeep),camera_fade:1});
+    let ao_draw=depth_pass_ao::pack(depth_pass_ao::Draw{depth_image:depth_pass_ao::texture(depth)});
+    let hdr_draw=depth_pass_hdr::pack(depth_pass_hdr::Draw{ao_image:depth_pass_hdr::texture(red)});
+    for frame in 0..7 {
+        if render::begin_frame@(d)!=0 {render::shutdown(d);return 6;}
+        if frame==0 && (target::begin_pass(d,big,&dl)!=render::invalid_state()||target::begin_pass(d,small,&al)!=render::invalid_state()){render::shutdown(d);return 7;}
+        if target::begin_pass(d,big,&dc)!=0||render::set_pipeline(d,dp)!=0||render::push_constants(d,&cut_draw)!=0||render::draw(d,3,0)!=0||
+           render::push_constants(d,&keep_draw)!=0||render::draw(d,3,0)!=0||target::end(d)!=0||
+           target::begin_pass(d,big,&dl)!=0||target::end(d)!=0||target::begin_pass(d,small,&ac)!=0||render::set_pipeline(d,ap)!=0||
+           render::push_constants(d,&ao_draw)!=0||render::draw(d,3,0)!=0||target::end(d)!=0||target::begin_pass(d,small,&al)!=0||target::end(d)!=0||
+           target::begin_pass(d,big,&hc)!=0||render::set_pipeline(d,hp)!=0||render::push_constants(d,&hdr_draw)!=0||render::draw(d,3,0)!=0||
+           target::end(d)!=0||target::begin_pass(d,big,&hl)!=0||target::end(d)!=0||render::end_frame(d)!=0{render::shutdown(d);return 8;}
+    }
+    let mut r:[u8;28]=[165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165];let mut h:[u8;560]=[165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165];
+    if target::readback@(d,small,&mut r,7)!=0||target::readback@(d,big,&mut h,80)!=0||!verify(&r,&h){render::shutdown(d);return 9;}
+    render::shutdown(d);0
+}
+@fn main()->i32 {exercise@(0)}

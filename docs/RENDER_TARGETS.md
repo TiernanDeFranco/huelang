@@ -142,8 +142,16 @@ depth owner layout checks reject sampling active or undefined attachments. A
 real void fragment stage (including discard) executes in the depth-only
 pipeline; no color attachment or blend target is declared. A later RGBA pass
 can load the same D32, and a separate half-resolution R8 pass can read the
-stored depth in between, all in one command stream. Metal and D3D12 advanced
-attachment operations remain unsupported pending their native implementation.
+stored depth in between, all in one command stream.
+
+D3D12 ABI 4 uses the same explicit operations with an actual R32_TYPELESS
+resource, D32_FLOAT DSV and R32_FLOAT SRV, subject to selected adapter support
+for all three formats. The depth-only PSO has a real fragment stage and zero
+RTVs; depth-only passes bind only the original DSV. LOAD emits no clear, and
+omitted resources are not transitioned or marked initialized. Sampled D32
+transitions between depth-write and shader-resource states on the same queue,
+without duplication or a CPU roundtrip. The selected capability snapshot is
+immutable for the device. Metal advanced attachment operations remain unsupported.
 
 ## Vulkan backend hook
 
