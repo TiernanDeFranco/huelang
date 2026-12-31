@@ -6,7 +6,8 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
-    time::{Instant, SystemTime},
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 struct Scratch(PathBuf);
 impl Scratch {
@@ -46,7 +47,11 @@ fn build(
         .env_remove("DYLD_FALLBACK_LIBRARY_PATH")
         .env("HUE_STD_PATH", root.join("std"))
         .arg("build")
-        .arg("main.hue")
+        .arg(if project.join("main.hue").is_file() {
+            "main.hue"
+        } else {
+            "."
+        })
         .args([
             "--backend",
             "c",
@@ -86,12 +91,23 @@ fn hits(json: &Value) -> u64 {
     json["native"]["c_cache_hits"].as_u64().unwrap()
 }
 fn run(project: &Path, exit: i32) -> ExitStatus {
-    let status = Command::new(project.join("app"))
+    let mut child = Command::new(project.join("app"))
         .current_dir(project)
-        .status()
+        .spawn()
         .unwrap();
-    assert_eq!(status.code(), Some(exit));
-    status
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(exit));
+            return status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("native fixture timed out: {}", project.display());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 fn text_bytes(project: &Path) -> Vec<u8> {
     let out = Command::new("/usr/bin/otool")
@@ -127,7 +143,7 @@ fn apple_c_object_cache_hits_and_invalidates() {
     let source = include_str!("../examples/compression/main.hue")
         .replace("@fn main() -> i32 {", "@fn codec_main() -> i32 {");
     let source = format!(
-        "use C \"probe.c\";\nuse C \"probe.m\";\ntrusted ffi fn cache_probe()->i32 effects: [];\ntrusted ffi fn cache_objc_probe()->i32 effects: [];\n{source}\n@fn main()->i32{{let s=codec_main@();if s!=0{{return 100+s;}}if cache_objc_probe()!=0{{return 200;}}cache_probe()}}\n"
+        "use C \"probe.c\";\nuse C \"probe.m\";\ntrusted ffi fn cache_probe()->i32 effects: [];\ntrusted ffi fn cache_objc_probe()->i32 effects: [];\n{source}\n@fn main()->i32{{let s=codec_main@();if s!=0{{return 100+s;}}let objc=cache_objc_probe();if objc!=23{{return objc;}}cache_probe()}}\n"
     );
     let a = scratch.0.join("a");
     let b = scratch.0.join("b");
@@ -136,9 +152,10 @@ fn apple_c_object_cache_hits_and_invalidates() {
         fs::write(p.join("main.hue"), &source).unwrap();
         fs::write(p.join("probe.c"),"#include \"probe.h\"\n#ifndef HUE_MAC_CACHE_TEST_BIAS_89\n#define HUE_MAC_CACHE_TEST_BIAS_89 2\n#endif\nint cache_probe(void){return BASE+HUE_MAC_CACHE_TEST_BIAS_89;}\n").unwrap();
         fs::write(p.join("probe.h"), "#define BASE 7\n").unwrap();
+        fs::write(p.join("probe_objc.h"), "#define HUE_OBJC_BASE 21\n").unwrap();
         fs::write(
             p.join("probe.m"),
-            "int cache_objc_probe(void){return @encode(int)[0]=='i'?0:1;}\n",
+            "#include \"probe_objc.h\"\n#ifndef HUE_MAC_OBJC_CACHE_TEST_BIAS_89\n#define HUE_MAC_OBJC_CACHE_TEST_BIAS_89 2\n#endif\nint cache_objc_probe(void){return @encode(int)[0]=='i'?HUE_OBJC_BASE+HUE_MAC_OBJC_CACHE_TEST_BIAS_89:1;}\n",
         )
         .unwrap();
     }
@@ -146,8 +163,8 @@ fn apple_c_object_cache_hits_and_invalidates() {
     assert_eq!(hits(&cold), 0);
     run(&a, 9);
     let all =
-        cold["native"]["units"].as_u64().unwrap() + cold["native"]["c_units"].as_u64().unwrap() - 1;
-    assert!(all >= 5); // one Objective-C unit always compiles fresh
+        cold["native"]["units"].as_u64().unwrap() + cold["native"]["c_units"].as_u64().unwrap();
+    assert!(all >= 6); // C and Objective-C units use distinct cache identities
     let original = fs::read(a.join("app")).unwrap();
     let original_text = text_bytes(&a);
     assert!(!original_text.is_empty());
@@ -373,6 +390,52 @@ fn apple_c_object_cache_hits_and_invalidates() {
     );
     assert!(hits(&body) < all && hits(&body) >= 3);
     run(&b, 15);
+    // Objective-C's own headers/macros must invalidate its separately
+    // namespaced object; all C units remain reusable.
+    fs::write(b.join("probe_objc.h"), "#define HUE_OBJC_BASE 31\n").unwrap();
+    let objc_header = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "Objective-C same-size header",
+        &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
+        &[],
+    );
+    assert_eq!(hits(&objc_header), all - 1);
+    run(&b, 33);
+    let objc_macro = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "Objective-C macro",
+        &[
+            "--c-define",
+            "HUE_MAC_CACHE_TEST_BIAS_89=5",
+            "--c-define",
+            "HUE_MAC_OBJC_CACHE_TEST_BIAS_89=5",
+        ],
+        &[],
+    );
+    assert!(hits(&objc_macro) < all && hits(&objc_macro) >= 3);
+    run(&b, 36);
+    let objc_warm = build(
+        &cli,
+        root,
+        &b,
+        &cache,
+        "Objective-C repeated macro",
+        &[
+            "--c-define",
+            "HUE_MAC_CACHE_TEST_BIAS_89=5",
+            "--c-define",
+            "HUE_MAC_OBJC_CACHE_TEST_BIAS_89=5",
+        ],
+        &[],
+    );
+    assert_eq!(hits(&objc_warm), all);
+    run(&b, 36);
     let tiny = scratch.0.join("tiny");
     fs::create_dir(&tiny).unwrap();
     fs::write(tiny.join("main.hue"), "fn main()->i32{0}").unwrap();
@@ -446,4 +509,81 @@ fn apple_c_object_cache_matched_build_timings() {
         "Matched stock Apple C release build wall ms, clean {uncached:?}, warm {warm:?}, medians {:.2}/{:.2}",
         uncached[1], warm[1]
     );
+}
+
+fn copy_source_tree(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap();
+    for item in fs::read_dir(from).unwrap() {
+        let path = item.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_source_tree(&path, &target);
+        } else {
+            fs::copy(path, target).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires stock Apple Silicon native C and Metal SDK (offscreen only)"]
+fn apple_objc_cache_real_metal_outputs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = Scratch::new();
+    let cli = cli();
+    for (name, expected_units) in [
+        ("render_metal_compute", 9),
+        ("render_metal_hdr", 7),
+        ("render_metal_indexed", 7),
+    ] {
+        let original = root.join("examples").join(name);
+        let project = scratch.0.join(name);
+        fs::create_dir(&project).unwrap();
+        fs::copy(original.join("hue.toml"), project.join("hue.toml")).unwrap();
+        copy_source_tree(&original.join("src"), &project.join("src"));
+        let cache = scratch.0.join(format!("{name}-cache"));
+        let flags = ["--release", "--shader-backend", "metal"];
+        let cold = build(
+            &cli,
+            root,
+            &project,
+            &cache,
+            &format!("{name} cold"),
+            &flags,
+            &[],
+        );
+        assert_eq!(hits(&cold), 0);
+        let all =
+            cold["native"]["c_units"].as_u64().unwrap() + cold["native"]["units"].as_u64().unwrap();
+        assert_eq!(all, expected_units, "{name} native unit inventory changed");
+        run(&project, 0);
+        let warm = build(
+            &cli,
+            root,
+            &project,
+            &cache,
+            &format!("{name} warm"),
+            &flags,
+            &[],
+        );
+        assert_eq!(hits(&warm), all);
+        run(&project, 0);
+        let text = text_bytes(&project);
+        let clean = build(
+            &cli,
+            root,
+            &project,
+            &cache,
+            &format!("{name} clean"),
+            &["--release", "--shader-backend", "metal", "--clean"],
+            &[],
+        );
+        assert_eq!(hits(&clean), 0);
+        assert_eq!(text_bytes(&project), text);
+        fs::remove_dir_all(project.join("src")).unwrap();
+        fs::remove_dir_all(&cache).unwrap();
+        run(&project, 0);
+        println!(
+            "PASS {name}: real native GPU output cached and source-free clean, identical instructions"
+        );
+    }
 }

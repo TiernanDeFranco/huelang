@@ -1080,7 +1080,7 @@ fn clear_run(dir: &Path) -> io::Result<()> {
             .and_then(|name| name.split_once('.'));
         let is_unit = unit.is_some_and(|(number, extension)| {
             number.parse::<usize>().is_ok()
-                && matches!(extension, "c" | "o" | "i" | "a" | "lib" | "dll")
+                && matches!(extension, "c" | "o" | "i" | "mi" | "a" | "lib" | "dll")
         });
         let is_blob = name
             .strip_prefix("hue_blob_")
@@ -1183,6 +1183,7 @@ struct Unit {
 }
 
 fn apple_cache_unit(unit:&Unit)->bool{unit.path.extension().is_some_and(|ext|ext=="c")}
+fn apple_objc_unit(unit:&Unit)->bool{unit.path.extension().is_some_and(|ext|ext=="m")}
 
 struct ForeignFlags {
     binaries: huelib_consumer::LinkInputs,
@@ -1413,25 +1414,27 @@ fn compile(
         .unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
     // An Apple tool identity hashes the complete Xcode Clang executable.
     // Avoid this cost on small builds and count only eligible C sources;
-    // Objective-C still uses its ordinary direct compilation path.
+    // The C gate is unchanged; an independently identified stock Objective-C
+    // path may reuse its own objects in the same participating large build.
     #[cfg(all(target_os="macos",target_arch="aarch64"))]
     let apple_workload = source.header.len() as u64 + units.iter().filter(|unit|apple_cache_unit(unit))
         .filter_map(|unit|fs::metadata(workspace.dir.join(&unit.path)).ok())
         .map(|metadata|metadata.len()).sum::<u64>();
     #[cfg(all(target_os="macos",target_arch="aarch64"))]
-    let apple_objects = if options.shared_cache.is_some() && apple_workload>=256*1024 && units.iter().any(apple_cache_unit) {
+    let (apple_objects,apple_objc_objects) = if options.shared_cache.is_some() && apple_workload>=256*1024 && units.iter().any(apple_cache_unit) {
         toolchain.as_mut().and_then(|tools| {
-            let identity=apple_c_cache::Identity::discover(options,&tools.driver)?;
+            let identity=apple_c_cache::Identity::discover(options,&tools.driver,units.iter().any(apple_objc_unit))?;
             let root=options.shared_cache.as_deref()?;
             fs::create_dir_all(root).ok()?;
             let cache=c_cache::ObjectCache::open_apple_shared(root,identity.compiler).ok()?;
+            let objc=identity.objc_compiler.and_then(|compiler|c_cache::ObjectCache::open_apple_objc_shared(root,compiler).ok());
             tools.driver=OsString::from("/usr/bin/cc");
             tools.apple_cache=Some(identity);
-            Some(cache)
-        })
-    } else {None};
+            Some((Some(cache),objc))
+        }).unwrap_or((None,None))
+    } else {(None,None)};
     #[cfg(not(all(target_os="macos",target_arch="aarch64")))]
-    let apple_objects:Option<c_cache::ObjectCache>=None;
+    let (apple_objects,apple_objc_objects):(Option<c_cache::ObjectCache>,Option<c_cache::ObjectCache>)=(None,None);
     let shared_windows = cfg!(windows) && options.shared_cache.is_some() && !units.is_empty();
     let shared_apple=apple_objects.is_some();
     let object_cache = if apple_objects.is_some() {
@@ -1459,7 +1462,10 @@ fn compile(
     } else {
         None
     };
-    let cache_applies=|unit:&Unit| shared_windows || (shared_apple && apple_cache_unit(unit)) || (!shared_apple && unit.foreign.is_some());
+    let cache_for=|unit:&Unit| {
+        if shared_apple && apple_objc_unit(unit) {apple_objc_objects.as_ref()}
+        else {object_cache.as_ref().filter(|_|shared_windows || (shared_apple && apple_cache_unit(unit)) || (!shared_apple && unit.foreign.is_some()))}
+    };
     let compile_unit = |(index, unit): (usize, &Unit)| {
         codegen(
             toolchain.as_ref().expect("tools for C units"),
@@ -1469,9 +1475,7 @@ fn compile(
             unit,
             options,
             &flags,
-            object_cache
-                .as_ref()
-                .filter(|_| cache_applies(unit)),
+            cache_for(unit),
         )
         .map_err(|message| BuildFailure {
             message,
@@ -1505,14 +1509,7 @@ fn compile(
         super::ms(write.elapsed())
     };
     let c_compile_invocations = units.len() - c_cache_hits
-        + if object_cache.is_some() {
-            units
-                .iter()
-                .filter(|unit| cache_applies(unit))
-                .count()
-        } else {
-            0
-        };
+        + units.iter().filter(|unit|cache_for(unit).is_some()).count();
     let start = Instant::now();
     #[allow(unused_mut)]
     let mut objects: Vec<_> = direct
@@ -1832,12 +1829,13 @@ fn codegen(
 ) -> Result<bool, String> {
     let input = if let Some(cache) = cache {
         toolchain.check_apple_cache_identity()?;
-        let path = PathBuf::from(format!("unit{index}.i"));
+        let objc=cfg!(all(target_os="macos",target_arch="aarch64")) && apple_objc_unit(unit);
+        let path = PathBuf::from(if objc {format!("unit{index}.mi")} else {format!("unit{index}.i")});
         let absolute = dir.join(&path);
         let mut preprocess = toolchain.command(dir);
-        preprocess
-            .args(["-std=c11", "-E"])
-            .arg(&unit.path)
+        preprocess.args(["-std=c11", "-E"]);
+        if objc {preprocess.args(["-x","objective-c"]);}
+        preprocess.arg(&unit.path)
             .arg("-o")
             .arg(&path);
         configure_profile(&mut preprocess, options.release, unit.foreign.is_none());
@@ -1864,9 +1862,9 @@ fn codegen(
         None
     };
     let mut codegen = toolchain.command(dir);
-    codegen
-        .args(["-std=c11", "-c"])
-        .arg(input.as_ref().map_or(&unit.path, |(_, path)| path))
+    codegen.args(["-std=c11", "-c"]);
+    if input.is_some() && cfg!(all(target_os="macos",target_arch="aarch64")) && apple_objc_unit(unit) {codegen.args(["-x","objective-c-cpp-output"]);}
+    codegen.arg(input.as_ref().map_or(&unit.path, |(_, path)| path))
         .arg("-o")
         .arg(object_name(index));
     if input.is_none()

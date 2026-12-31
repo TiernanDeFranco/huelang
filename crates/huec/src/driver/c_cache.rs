@@ -38,6 +38,11 @@ impl ObjectCache {
         Self::open_fingerprinted(workspace,compiler,b"arm64-apple-macos-stock-v1\0",hue::cache_limits::limit(BYTE_BUDGET))
     }
 
+    #[cfg(all(target_os="macos",target_arch="aarch64"))]
+    pub(super) fn open_apple_objc_shared(workspace:&Path,compiler:[u8;32])->io::Result<Self>{
+        Self::open_fingerprinted(workspace,compiler,b"arm64-apple-macos-stock-objc-v1\0",hue::cache_limits::limit(BYTE_BUDGET))
+    }
+
     fn open_fingerprinted(workspace:&Path,compiler:[u8;32],target:&'static [u8],limit:u64)->io::Result<Self>{
         let root = workspace.join("c-objects");
         match fs::create_dir(&root) {
@@ -403,8 +408,9 @@ mod tests {
         let windows=ObjectCache::open_fingerprinted(&root,[1;32],b"x86_64-w64-windows-gnu\0",BYTE_BUDGET).unwrap();
         let apple=ObjectCache::open_fingerprinted(&root,[1;32],b"arm64-apple-macos-stock-v1\0",BYTE_BUDGET).unwrap();
         let changed=ObjectCache::open_fingerprinted(&root,[2;32],b"arm64-apple-macos-stock-v1\0",BYTE_BUDGET).unwrap();
+        let objc=ObjectCache::open_fingerprinted(&root,[1;32],b"arm64-apple-macos-stock-objc-v1\0",BYTE_BUDGET).unwrap();
         let key=|cache:&ObjectCache|cache.key(&input,true,false,hue::native::TargetCpu::Baseline).unwrap();
-        assert_ne!(key(&windows),key(&apple));assert_ne!(key(&apple),key(&changed));
+        assert_ne!(key(&windows),key(&apple));assert_ne!(key(&apple),key(&changed));assert_ne!(key(&apple),key(&objc));assert_ne!(key(&windows),key(&objc));
         let mut previous=blake3::Hasher::new();
         previous.update(b"Hue C11 object v8\0x86_64-w64-windows-gnu\0");
         previous.update(&[1,0]);previous.update(&[1;32]);previous.update(&[0]);

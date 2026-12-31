@@ -12,6 +12,7 @@ use std::{
 
 pub(super) struct Identity {
     pub(super) compiler: [u8; 32],
+    pub(super) objc_compiler: Option<[u8; 32]>,
     developer: PathBuf,
     sdk: PathBuf,
     canonical_sdk: PathBuf,
@@ -45,7 +46,7 @@ impl FileState {
 }
 
 impl Identity {
-    pub(super) fn discover(options: &Options, driver: &OsStr) -> Option<Self> {
+    pub(super) fn discover(options: &Options, driver: &OsStr, has_objc: bool) -> Option<Self> {
         // Never guess the identity of a custom compiler, SDK, target, plugin
         // configuration or environment-specific compiler wrapper.
         if options.cc.is_some()
@@ -126,6 +127,7 @@ impl Identity {
         let os = output("/usr/sbin/sysctl", &["-n", "kern.osversion"])?;
         let mut identity = Self {
             compiler: [0; 32],
+            objc_compiler: None,
             developer,
             sdk,
             canonical_sdk,
@@ -159,57 +161,7 @@ impl Identity {
         // Stable probe cwd/input/output avoids project-local cache keys.
         for generated in [true, false] {
             for preprocess in [true, false] {
-                let mut stock = Command::new("/usr/bin/cc");
-                let mut pinned = Command::new("/usr/bin/cc");
-                identity.configure(&mut pinned);
-                let probe = |cmd: &mut Command| {
-                    cmd.current_dir("/").args(["-###", "-std=c11"]);
-                    super::configure_profile(cmd, options.release, generated);
-                    if preprocess {
-                        cmd.args(["-E", "-x", "c"]);
-                    } else {
-                        cmd.args(["-c", "-x", "cpp-output"]);
-                    }
-                    cmd.args(["/dev/null", "-o", "/dev/null"]);
-                };
-                probe(&mut stock);
-                probe(&mut pinned);
-                let stock = trace(&mut stock)?;
-                let pinned = trace(&mut pinned)?;
-                if stock != pinned {
-                    return None;
-                }
-                let text = std::str::from_utf8(&stock).ok()?;
-                // Reject a different compiler/program, a non-native triple,
-                // or arbitrary toolchain plugins/profiles. Stock Apple Clang
-                // emits one cc1 job for these probes.
-                let jobs: Vec<_> = text
-                    .lines()
-                    .filter(|line| line.trim_start().starts_with('"'))
-                    .collect();
-                let job = jobs.first()?;
-                let prefix = format!("\"{}\" \"-cc1\"", identity.clang.to_str()?);
-                if jobs.len() != 1
-                    || !job.trim_start().starts_with(&prefix)
-                    || !job.contains("\"-triple\" \"arm64-apple-macosx")
-                    || !job.contains(&format!(
-                        "\"-resource-dir\" \"{}\"",
-                        identity.resource.to_str()?
-                    ))
-                    || (preprocess
-                        && !job.contains(&format!("\"-isysroot\" \"{}\"", identity.sdk.to_str()?)))
-                    || text.contains("Configuration file:")
-                    || text.contains("\"-load\"")
-                    || text.contains("-fpass-plugin")
-                    || text.contains("-fplugin")
-                    || text.contains("-fprofile")
-                    || text.contains("-fmodule-file")
-                    || text.contains("-fmodules")
-                    || text.contains("-include-pch")
-                    || text.contains("-fthinlto-index")
-                {
-                    return None;
-                }
+                let stock = identity.probe(options, generated, preprocess, false)?;
                 field(&mut hash, &stock);
             }
         }
@@ -222,7 +174,104 @@ impl Identity {
             identity.snapshots.push((path.clone(), state));
         }
         identity.compiler = *hash.finalize().as_bytes();
+        if has_objc {
+            identity.objc_compiler = identity.objc_identity(options);
+        }
         identity.unchanged().then_some(identity)
+    }
+
+    // Reuse the already fingerprinted C identity, but keep Objective-C's
+    // language, runtime ABI and non-ARC codegen flags in a distinct digest.
+    // A failing Objective-C probe must not invalidate ordinary C caching.
+    fn objc_identity(&self, options: &Options) -> Option<[u8; 32]> {
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"Hue Apple stock Objective-C non-ARC identity v1\0");
+        field(&mut hash, &self.compiler);
+        for preprocess in [true, false] {
+            field(&mut hash, &self.probe(options, false, preprocess, true)?);
+        }
+        Some(*hash.finalize().as_bytes())
+    }
+
+    fn probe(
+        &self,
+        options: &Options,
+        generated: bool,
+        preprocess: bool,
+        objc: bool,
+    ) -> Option<Vec<u8>> {
+        let mut stock = Command::new("/usr/bin/cc");
+        let mut pinned = Command::new("/usr/bin/cc");
+        self.configure(&mut pinned);
+        let probe = |cmd: &mut Command| {
+            cmd.current_dir("/").args(["-###", "-std=c11"]);
+            super::configure_profile(cmd, options.release, generated);
+            if preprocess {
+                cmd.args(["-E", "-x", if objc { "objective-c" } else { "c" }]);
+            } else {
+                cmd.args([
+                    "-c",
+                    "-x",
+                    if objc {
+                        "objective-c-cpp-output"
+                    } else {
+                        "cpp-output"
+                    },
+                ]);
+            }
+            cmd.args(["/dev/null", "-o", "/dev/null"]);
+        };
+        probe(&mut stock);
+        probe(&mut pinned);
+        let stock = trace(&mut stock)?;
+        let pinned = trace(&mut pinned)?;
+        if stock != pinned {
+            return None;
+        }
+        let text = std::str::from_utf8(&stock).ok()?;
+        // Reject a different compiler/program, a non-native triple,
+        // or arbitrary toolchain plugins/profiles. Stock Apple Clang
+        // emits one cc1 job for these probes.
+        let jobs: Vec<_> = text
+            .lines()
+            .filter(|line| line.trim_start().starts_with('"'))
+            .collect();
+        let job = jobs.first()?;
+        let prefix = format!("\"{}\" \"-cc1\"", self.clang.to_str()?);
+        if jobs.len() != 1
+            || !job.trim_start().starts_with(&prefix)
+            || !job.contains("\"-triple\" \"arm64-apple-macosx")
+            || !job.contains(&format!(
+                "\"-resource-dir\" \"{}\"",
+                self.resource.to_str()?
+            ))
+            || (preprocess && !job.contains(&format!("\"-isysroot\" \"{}\"", self.sdk.to_str()?)))
+            || text.contains("Configuration file:")
+            || text.contains("\"-load\"")
+            || text.contains("-fpass-plugin")
+            || text.contains("-fplugin")
+            || text.contains("-fprofile")
+            || text.contains("-fmodule-file")
+            || text.contains("-fmodules")
+            || text.contains("-include-pch")
+            || text.contains("-fthinlto-index")
+        {
+            return None;
+        }
+        if objc {
+            let input_language = if preprocess {
+                "objective-c"
+            } else {
+                "objective-c-cpp-output"
+            };
+            if !job.contains(&format!("\"-x\" \"{input_language}\""))
+                || !job.contains("\"-fobjc-runtime=macosx-")
+                || text.contains("\"-fobjc-arc\"")
+            {
+                return None;
+            }
+        }
+        Some(stock)
     }
 
     pub(super) fn unchanged(&self) -> bool {

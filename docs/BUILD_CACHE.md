@@ -103,8 +103,12 @@ On Apple Silicon, hosted C builds use the shared object cache only when
 eligible C source files and the generated header total at least 256 KiB.
 This conservative workload gate avoids hashing the large Clang executable
 for tiny builds; source size is a heuristic, not a guaranteed speedup.
-Objective-C and other non-C translation units compile directly. External
-targets and firmware keep their existing separate paths.
+When this same C workload gate is met, stock non-ARC Objective-C `.m`
+units may also be cached under a separate language identity. Other
+non-C translation units always compile directly. Small or Objective-C-only
+builds retain the existing direct path; this does not widen the Apple
+workload gate. External targets and firmware keep their existing separate
+paths.
 
 Only the stock `/usr/bin/cc` route is eligible. Hue checks the actual PATH
 selection, selected Xcode, complete resolved Clang executable contents,
@@ -118,8 +122,16 @@ preprocessed input still determines each unit's object key.
 Within a build, file identity and SDK/resource symlink checks also reject
 a concurrent toolchain change before cached objects are used or published;
 these checks are not a timestamp-only cross-build cache key.
-The Windows key format is unchanged, and Apple object keys use a distinct
-target namespace. Cache checksums detect corruption, not malicious writers.
+The Windows and existing Apple C key formats are unchanged. For an eligible
+Objective-C unit, additional effective cc1 probes must match the pinned
+stock toolchain and identify the native macOS Objective-C runtime and
+non-ARC `objective-c` / `objective-c-cpp-output` inputs. Objective-C
+preprocesses to its own `.mi` scratch file and compiles in the preprocessed
+Objective-C language, not C. The separate Objective-C key incorporates
+that language's effective flags plus the full C compiler identity. A failed
+Objective-C probe keeps the unit direct without discarding ordinary C
+cache eligibility. No modules, ARC, Objective-C++, custom toolchains or
+other SDKs are newly enabled. Cache checksums detect corruption, not malicious writers.
 See `tests/macos_native_c_cache.rs` for the actual stock native C test,
 including header/macro/profile changes, corrupted cache repair, executable
 instruction comparison, cross-project reuse, and deliberate toolchain
@@ -133,11 +145,21 @@ and warm times of 0.522, 0.522 and 0.523 seconds: median 3.477 to 0.522 seconds
 (6.66x, including current analysis and linking). Each run had identical
 ARM64 instruction bytes and correct exit behavior. The cold seed took
 4.005 seconds; no cold-build speedup is claimed. An independent project
-reused all four eligible objects. A mixed C/Objective-C fixture reuses
-five C objects but keeps the Objective-C unit uncached, and its repeated
-same-source Mach-O is byte-identical. Tiny 454-byte emitted-C fixtures
-bypass native caching and took around 0.10 seconds. These are the measured
-fixtures, not general compiler-performance guarantees.
+reused all four eligible objects. Tiny 454-byte emitted-C fixtures
+bypass native caching and took around 0.10 seconds.
+
+The separate Objective-C extension retains all five pre-existing C cache
+keys in the offscreen Metal compute example, adding four distinct
+Objective-C keys. On the same M1, with two jobs and release mode,
+three alternating warm builds against the previous C-only optimized
+compiler measured 1.94, 1.97 and 1.90 seconds versus 1.67, 1.64 and
+1.62 seconds (median 1.94 to 1.64 seconds, 15.5% less total wall time).
+The native C/Objective-C phase median fell from 1.438 to 1.111 seconds.
+Each pair had identical ARM64 instruction bytes and passed the actual GPU
+compute/indexed readback checks. Direct stock C compiler objects and
+preprocessed Objective-C objects for all four renderer/Cocoa source files
+were byte-identical at both -O0 and -O2. These measured fixtures do not
+imply a general compiler speedup; cold misses still require compilation.
 
 The loader reads the source on every invocation. The syntax key includes
 the exact bytes, compiler and bundled std identity, source index for spans,
