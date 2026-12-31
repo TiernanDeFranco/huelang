@@ -45,4 +45,8 @@ const rhi_backend_t *rhi_metal_backend(void);
 uint64_t rhi_metal_presented_frames(const rhi_t *device);
 /* Diagnostic counters for unified-memory direct vs ordered GPU-copy writes. */
 void rhi_metal_update_bytes(const rhi_t *,uint64_t *direct,uint64_t *ordered);
+/* Native diagnostics: -1 for invalid handle, 0 direct, 1 native argument tables.
+ * Exact last submission GPU interval, or zero if no valid completed sample. */
+int32_t rhi_metal_pipeline_binding_mode(const rhi_t *,rhi_pipeline_t);
+uint64_t rhi_metal_last_gpu_ns(const rhi_t *);
 #endif

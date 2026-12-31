@@ -1,0 +1,172 @@
+// 10,000 persistent indexed instances; one draw and optional single-record update.
+use C "harness.c";
+use std::render;
+use std::render::{metal,target,Device,shutdown};
+use std::os::monotonic_nanos;
+use pkg::shaders::{storage,texture};
+
+trusted ffi fn bench_mode()->u32 effects:[];
+trusted ffi fn bench_force()->u32 effects:[];
+trusted ffi @fn bench_records(device:Device,out:&mut render::Buffer)->i32
+    effects:[Alloc,Dealloc,BorrowHandle(device,shutdown),Write(out)];
+trusted ffi fn bench_changed(odd:u32,out:&mut [u8;16]) effects:[Write(out)];
+trusted ffi @fn bench_readback(device:Device,target:target::Target)->i32
+    effects:[Alloc,Dealloc,BorrowHandle(device,shutdown)];
+trusted ffi @fn bench_capture(changed:u32)->i32 effects:[Alloc,Dealloc];
+trusted ffi fn bench_exact_gpu(device:Device)->u64 effects:[BorrowHandle(device,shutdown)];
+trusted ffi fn bench_actual_native(device:Device,pipe:render::Pipeline)->i32 effects:[BorrowHandle(device,shutdown)];
+trusted ffi @fn bench_header(mode:u32,force:u32,tier2:u32,native_words:u32,frames:u32,native:i32) effects:[Alloc,Dealloc];
+trusted ffi @fn bench_sample(frame:u32,cpu:u64,gpu:u64,readback:u64,draws:u64,triangles:u64,upload:u64)
+    effects:[Alloc,Dealloc];
+trusted ffi @fn bench_end(device:Device) effects:[Alloc,Dealloc,BorrowHandle(device,shutdown)];
+
+macro ok {
+    ($device:expr,$status:expr)=>{
+        if $status!=0 {render::shutdown($device);return $status;}
+    }
+}
+struct Scene {
+    records:render::Buffer,
+    index:render::Buffer,
+    pipe:render::Pipeline,
+    surface:target::Target,
+    storage_draw:[u32;3],
+    texture_draw:[u32;2],
+    native_words:u32,
+}
+@fn submit(d:Device,state:&Scene,mode:u32,changed:&[u8;16])->i32
+    effects:[Alloc,Dealloc,BorrowHandle(d,shutdown),Read(state),Read(changed)]
+{
+    let mut status=render::begin_frame@(d);
+    if status!=0{return status;}
+    if mode==1 {
+        status=render::update_buffer@(d,state.records,0,changed);
+        if status!=0{return status;}
+    }
+    status=target::begin(d,state.surface,0.0,0.0,0.0,1.0);
+    if status!=0{return status;}
+    status=render::set_pipeline(d,state.pipe);
+    if status!=0{return status;}
+    if mode==2 {status=render::push_constants(d,&state.texture_draw);}
+    else {status=render::push_constants(d,&state.storage_draw);}
+    if status!=0{return status;}
+    status=render::draw_indexed(d,state.index,6,0,0,10000,0);
+    if status!=0{return status;}
+    status=target::end(d);
+    if status!=0{return status;}
+    render::end_frame(d)
+}
+@fn measure(d:Device,state:&Scene,mode:u32,frame:u32,frames:u32)->i32
+    req:[frame<frames,frames<=10000]
+    effects:[Alloc,Dealloc,BorrowHandle(d,shutdown),Read(state)]
+{
+    let mut changed:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    bench_changed(frame%2,&mut changed);
+    let start=monotonic_nanos();
+    if start==None{return 3;}
+    let status=submit@(d,state,mode,&changed);
+    if status!=0{return status;}
+    let submitted=monotonic_nanos();
+    if submitted==None||submitted.inner()<start.inner(){return 4;}
+    let status=bench_readback@(d,state.surface);
+    if status!=0{return status;}
+    let completed=monotonic_nanos();
+    if completed==None||completed.inner()<submitted.inner(){return 5;}
+    let stats=render::stats(d);
+    if stats.draws!=1||stats.triangles!=20000||stats.gpu_ns==0||stats.gpu_ns!=bench_exact_gpu(d){return 6;}
+    if mode==1 && stats.uploaded_bytes!=16{return 7;}
+    if mode!=1 && stats.uploaded_bytes!=0{return 8;}
+    if frame>=30 {
+        bench_sample@(frame,submitted.inner()-start.inner(),stats.gpu_ns,completed.inner()-submitted.inner(),stats.draws,stats.triangles,stats.uploaded_bytes);
+    }
+    if frames-frame<=2 {
+        let which=if mode==1 {frame%2}else{0};
+        let status=bench_capture@(which);
+        if status!=0{return status;}
+    }
+    0
+}
+@fn setup(d:Device,mode:u32,out:&mut Scene)->i32
+    effects:[Alloc,Dealloc,BorrowHandle(d,shutdown),Write(out)]
+{
+    let mut status:i32=0;
+    let mut records:render::Buffer=0;
+    let mut index:render::Buffer=0;
+    let mut picture:render::Texture=0;
+    let mut sampler:render::Sampler=0;
+    let mut pipe:render::Pipeline=0;
+    let mut surface:target::Target=0;
+    let mut unused:render::Texture=0;
+    let indices:[u32;6]=[0,1,2,0,2,3];
+    status=render::create_index_buffer@(d,&indices,&mut index);
+    if status!=0{return status;}
+    let white:[u8;4]=[255,255,255,255];
+    status=render::create_texture@(d,1,1,&white,&mut picture);
+    if status!=0{return status;}
+    status=render::create_sampler@(d,render::nearest(),render::clamp(),&mut sampler);
+    if status!=0{return status;}
+    status=target::create@(d,1920,1080,0,target::format_rgba8_unorm(),&mut surface,&mut unused);
+    if status!=0{return status;}
+
+    let s=storage::program();
+    let t=texture::program();
+    let mut native_words:u32=0;
+    if mode==2 {
+        status=#render::pipeline[d,t,&mut pipe];
+        if status!=0{return status;}
+        native_words=u32(t.vertex_bindless.len());
+    }else{
+        status=bench_records@(d,&mut records);
+        if status!=0{return status;}
+        status=#render::pipeline[d,s,&mut pipe];
+        if status!=0{return status;}
+        native_words=u32(s.vertex_bindless.len());
+    }
+    let storage_draw=storage::pack(storage::Draw{records:storage::buffer(records),
+        white:storage::texture(picture),filtering:storage::sampler(sampler)});
+    let texture_draw=texture::pack(texture::Draw{white:texture::texture(picture),filtering:texture::sampler(sampler)});
+    *out=Scene{records:records,index:index,pipe:pipe,surface:surface,
+        storage_draw:storage_draw,texture_draw:texture_draw,native_words:native_words};
+    0
+}
+@fn run_chunk(d:Device,state:&Scene,mode:u32,base:u32)->i32
+    req:[base<=140]
+    effects:[Alloc,Dealloc,BorrowHandle(d,shutdown),Read(state)]
+{
+    for i in 0..10 {
+        let frame=base+u32(i);
+        let status=measure@(d,state,mode,frame,150);
+        if status!=0{return status;}
+    }
+    0
+}
+@fn run_frames(d:Device,state:&Scene,mode:u32)->i32
+    effects:[Alloc,Dealloc,BorrowHandle(d,shutdown),Read(state)]
+{
+    for i in 0..15 {
+        let status=run_chunk@(d,state,mode,u32(i)*10);
+        if status!=0{return status;}
+    }
+    0
+}
+@fn main()->i32 {
+    let mode=bench_mode();
+    let force=bench_force();
+    let frames:u32=150;
+    if mode>2{return 1;}
+    let mut status:i32=0;
+    let d=metal::open_offscreen@(force,0,&mut status);
+    if d.is_null(){return 2;}
+    let tier2=render::is_bindless(d);
+    let mut state=Scene{records:0,index:0,pipe:0,surface:0,storage_draw:[0,0,0],texture_draw:[0,0],native_words:0};
+    status=setup@(d,mode,&mut state);
+    #ok[d,status];
+    let actual=bench_actual_native(d,state.pipe);
+    if actual<0 {render::shutdown(d);return 9;}
+    bench_header@(mode,force,tier2,state.native_words,frames,actual);
+    status=run_frames@(d,&state,mode);
+    #ok[d,status];
+    bench_end@(d);
+    render::shutdown(d);
+    0
+}

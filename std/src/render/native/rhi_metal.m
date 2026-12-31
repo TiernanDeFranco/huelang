@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <stdlib.h>
+#include <math.h>
 
 #define METAL_SLOTS 256u
 #define METAL_UPLOAD_CAPACITY (1024u*1024u)
@@ -711,4 +712,16 @@ void rhi_metal_update_bytes(const rhi_t*device,uint64_t*direct,uint64_t*ordered)
     const MetalState*s=rhi_backend_state_if(device,rhi_metal_backend());
     if(direct)*direct=s?s->direct_update_bytes:0;
     if(ordered)*ordered=s?s->ordered_update_bytes:0;
+}
+
+int32_t rhi_metal_pipeline_binding_mode(const rhi_t*device,rhi_pipeline_t handle){
+    MetalState*s=(MetalState*)rhi_backend_state_if(device,rhi_metal_backend());
+    MetalResource*r=s?lookup(s,handle,METAL_PIPELINE):NULL;
+    return r?(int32_t)r->bindless:-1;
+}
+uint64_t rhi_metal_last_gpu_ns(const rhi_t*device){
+    const MetalState*s=rhi_backend_state_if(device,rhi_metal_backend());
+    if(!s||!s->last||s->last.status!=MTLCommandBufferStatusCompleted)return 0;
+    double start=s->last.GPUStartTime,duration=(s->last.GPUEndTime-start)*1e9;
+    return start>0.0&&isfinite(duration)&&duration>=1.0&&duration<(double)UINT64_MAX?(uint64_t)duration:0;
 }
