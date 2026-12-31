@@ -1,5 +1,6 @@
 #define RHI_IMPLEMENTATION
 #include "rhi.h"
+#include "metal_artifact_wire.h"
 
 #include <string.h>
 
@@ -155,6 +156,20 @@ int32_t hue_render_create_pipeline_with_state(
         fallback_vertex_count > SIZE_MAX / sizeof(*fallback_vertex) ||
         fallback_fragment_count > SIZE_MAX / sizeof(*fallback_fragment))
         return RHI_ERROR_LIMIT;
+    // Metal imports reuse the ordinary generated Program/pipeline macro, but
+    // these self-identifying packets contain offline native bytecode, not SPIR-V.
+    if (fallback_vertex_count && fallback_vertex && fallback_vertex[0] == HUE_METAL_DIRECT_MAGIC) {
+        rhi_metal_shader_t vs,fs;
+        if(!hue_metal_parse_stage(fallback_vertex,(size_t)fallback_vertex_count,HUE_METAL_DIRECT_MAGIC,&vs)||
+           !hue_metal_parse_stage(fallback_fragment,(size_t)fallback_fragment_count,HUE_METAL_DIRECT_MAGIC,&fs)||
+           !hue_metal_attach_native(&vs,vertex,(size_t)vertex_count)||
+           !hue_metal_attach_native(&fs,fragment,(size_t)fragment_count)||
+           vs.draw_size!=push_size||fs.draw_size!=push_size)return RHI_ERROR_INVALID_ARGUMENT;
+        desc.vertex.backend_data=&vs;desc.vertex.backend_data_size=sizeof(vs);
+        desc.fragment.backend_data=&fs;desc.fragment.backend_data_size=sizeof(fs);
+        desc.push_size=push_size;desc.depth_test=state->depth_test;desc.alpha_blend=state->alpha_blend;
+        return hue_render_pipeline(device,&desc,bindings,binding_count,out);
+    }
     desc.vertex.bindless_spirv = vertex_count ? vertex : NULL;
     desc.vertex.bindless_size = vertex_count * sizeof(*vertex);
     desc.fragment.bindless_spirv = fragment_count ? fragment : NULL;

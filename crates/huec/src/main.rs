@@ -87,7 +87,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --all                        Build every package in dependency order
   --target-cpu baseline|native  Opt in to detected host CPU features (portable default: baseline)
   --backend c|cranelift        Override the backend (Cranelift on x64 Windows/Linux, C for ape and firmware)
-  --shader-backend vulkan|d3d12 Select native bytecode for .huesl imports
+  --shader-backend vulkan|d3d12|metal Select native bytecode for .huesl imports
   --dxc FILE                   Explicit SDK compiler for D3D12 shader imports
   --emit-header                Generate a C/C++ bridge header with a host build
   --target NAME|FILE           Select a project/installed target name or external C toolchain TOML
@@ -261,7 +261,7 @@ fn run() -> Result<bool, String> {
             }
             Some("--all") => all = true,
             Some("--shader-backend") if shader_backend.is_none() => {
-                shader_backend=Some(args.next().ok_or("--shader-backend expects vulkan or d3d12")?);
+                shader_backend=Some(args.next().ok_or("--shader-backend expects vulkan, d3d12 or metal")?);
             }
             Some("--dxc") if shader_dxc.is_none() => {
                 shader_dxc=Some(PathBuf::from(args.next().ok_or("--dxc expects an absolute executable path")?));
@@ -834,12 +834,14 @@ fn run() -> Result<bool, String> {
     let shader_backend=match shader_backend.as_deref().map(|v|v.to_str().ok_or("shader backend must be UTF-8")).transpose()?.unwrap_or("vulkan") {
         "vulkan" if shader_dxc.is_none()=>hue::ShaderBackend::Vulkan,
         "vulkan"=>return Err("--dxc requires --shader-backend d3d12".into()),
+        "metal" if shader_dxc.is_none()=>hue::ShaderBackend::Metal,
+        "metal"=>return Err("--dxc requires --shader-backend d3d12".into()),
         "d3d12"=>{
             let dxc=shader_dxc.ok_or("--shader-backend d3d12 requires --dxc <absolute executable path>")?;
             if !dxc.is_absolute()||!dxc.is_file(){return Err("explicit absolute path to DXC required".into());}
             hue::ShaderBackend::D3d12{dxc}
         }
-        _=>return Err("--shader-backend expects vulkan or d3d12".into()),
+        _=>return Err("--shader-backend expects vulkan, d3d12 or metal".into()),
     };
     let request = TargetCommand {
         shader_backend,

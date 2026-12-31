@@ -141,7 +141,15 @@ static uint8_t pump(struct HueWindow*w,struct HueInputEvent*out,int wait){
         for(;;){
             if(hue_pop(&w->input,out))return 1;if(w->input.destroyed)return 0;
             NSEvent *event=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:wait?[NSDate distantFuture]:[NSDate distantPast] inMode:NSDefaultRunLoopMode dequeue:YES];
-            if(!event)return 0;[NSApp sendEvent:event];[NSApp updateWindows];
+            if(!event){
+                // Non-blocking polling must also service ready main-run-loop
+                // sources (Core Animation and Metal presentation callbacks).
+                // Otherwise a render loop with no input can starve them.
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode,0,true);
+                [NSApp updateWindows];
+                return hue_pop(&w->input,out);
+            }
+            [NSApp sendEvent:event];[NSApp updateWindows];
         }
     }
 }
@@ -149,7 +157,7 @@ uint8_t hue_window_poll_input(void*o,struct HueInputEvent*out){return pump(o,out
 uint8_t hue_window_wait_input(void*o,struct HueInputEvent*out){return pump(o,out,1);}
 uint8_t hue_window_set_title(void *o,const char *title){struct HueWindow*w=o;if(!live(w))return 0;@autoreleasepool{NSString*label=title_utf8(title);if(!label)return 0;[w->window setTitle:label];return 1;}}
 uint8_t hue_window_set_size(void *o,uint32_t width,uint32_t height){struct HueWindow*w=o;if(!live(w)||!valid_size(width,height))return 0;@autoreleasepool{[w->window setContentSize:[w->view convertSizeFromBacking:NSMakeSize(width,height)]];size_event(w);return 1;}}
-uint8_t hue_window_set_visible(void *o,uint8_t visible){struct HueWindow*w=o;if(!live(w)||visible>1)return 0;@autoreleasepool{if(visible)[w->window orderFront:nil];else{[w->window orderOut:nil];hue_capture_cancel(&w->input);}w->input.visible=visible;return 1;}}
+uint8_t hue_window_set_visible(void *o,uint8_t visible){struct HueWindow*w=o;if(!live(w)||visible>1)return 0;@autoreleasepool{if(visible)[w->window orderFrontRegardless];else{[w->window orderOut:nil];hue_capture_cancel(&w->input);}w->input.visible=visible;return 1;}}
 uint8_t hue_window_request_close(void *o){struct HueWindow*w=o;if(!live(w))return 0;@autoreleasepool{[w->window close];return 1;}}
 uint64_t hue_window_native_window(void *o){struct HueWindow*w=o;return live(w)?(uint64_t)(uintptr_t)w->window:0;}
 uint64_t hue_window_native_display(void *o){(void)o;return 0;}

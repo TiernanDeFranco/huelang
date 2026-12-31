@@ -2035,7 +2035,7 @@ impl Loader<'_> {
             };
             let start = Instant::now();
             let cache = self.cache.as_deref_mut().map(|cache| &mut cache.shaders);
-            let result = crate::shader::compile_module(source_path, &root, cache, self.shader_dxc.as_ref(), self.syntax_cache);
+            let result = crate::shader::compile_module(source_path, &root, cache, self.shader_dxc.as_ref(), self.syntax_cache, matches!(self.project.shader_backend,crate::shader::ShaderBackend::Metal));
             self.record_load(module, start.elapsed());
             match result {
                 Ok((text, hit)) => {

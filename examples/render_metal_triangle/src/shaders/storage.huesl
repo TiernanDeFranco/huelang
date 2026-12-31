@@ -1,0 +1,12 @@
+@draw var<storage,read> positions: array<vec4f>;
+@draw var<storage,read> tints: array<vec4f>;
+@draw var picture: texture_2d<f32>;
+@draw var filtering: sampler;
+@draw var ink: vec4f;
+@draw var selection: u32;
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return positions[i];
+}
+@fragment fn fragment() -> @location(0) vec4f {
+    return textureSample(picture, filtering, vec2f(0.5)) * tints[selection] * ink;
+}

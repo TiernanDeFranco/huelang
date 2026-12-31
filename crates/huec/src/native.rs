@@ -1169,6 +1169,14 @@ fn finish_c_units(
     {
         links.entry("Cocoa.framework".into()).or_insert((LinkKind::Dynamic, program.root, None));
     }
+    if check.project.source_os == crate::target::SourceOs::Macos
+        && work.foreign.keys().any(|&module| check.project.is_std_module(module)
+            && check.project.qualified_module(module) == "std::render::metal")
+    {
+        for framework in ["Cocoa.framework","Metal.framework","QuartzCore.framework"] {
+            links.entry(framework.into()).or_insert((LinkKind::Dynamic, program.root, None));
+        }
+    }
     let links: Vec<_> = links
         .into_iter()
         .map(|(name, (kind, span, dll_name))| NativeLibrary {

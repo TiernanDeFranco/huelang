@@ -26,6 +26,10 @@ typedef struct {
     uint32_t minima[RHI_MAX_AUTO_BIND];
     uint8_t sizes_slots[RHI_MAX_AUTO_BIND];
 } MetalResource;
+@interface HueMetalPresentedCounter : NSObject { @public _Atomic uint64_t count; }
+@end
+@implementation HueMetalPresentedCounter
+@end
 typedef struct {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
@@ -39,6 +43,7 @@ typedef struct {
     BOOL original_wants_layer;
     id<CAMetalDrawable> drawable;
     rhi_metal_surface_t surface;
+    HueMetalPresentedCounter *present_counter;
     uint32_t window_pass, presented, tier2, heap_bound;
     HueMetalFrameSpan heap;
     NSMutableArray *indirect_resident;
@@ -96,7 +101,7 @@ static void metal_shutdown(void *state) {
     if(s->command)hue_metal_frame_cancel(s->ring);
     wait_last(s);hue_metal_frame_ring_destroy(s->ring);
     for(uint32_t i=0;i<METAL_SLOTS;++i)release_row(&s->rows[i]);
-    [s->drawable release];[s->indirect_resident release];
+    [s->drawable release];[s->indirect_resident release];[s->present_counter release];
     [s->layer removeFromSuperlayer];
     // Only undo our own layer-backed transition. If another owner changed
     // the view layer, do not replace or disable it.
@@ -109,7 +114,7 @@ static rhi_result_t init(const rhi_device_desc_t *d,void **out) {
     *out=NULL;
     if(d->surface.create||d->surface.extent||d->surface.win32_hwnd||d->surface.win32_hinstance||d->surface.extension_count)return RHI_ERROR_UNSUPPORTED;
     const rhi_metal_surface_t *surface=d->backend_user;
-    if(surface&&(surface->abi_version!=RHI_METAL_SURFACE_ABI_VERSION||![NSThread isMainThread]||!surface->window||surface->readable_drawables>1))return RHI_ERROR_INVALID_ARGUMENT;
+    if(surface&&(surface->abi_version!=RHI_METAL_SURFACE_ABI_VERSION||![NSThread isMainThread]||!surface->window||(surface->readable_drawables>1||surface->track_presentations>1)))return RHI_ERROR_INVALID_ARGUMENT;
     MetalState *s=calloc(1,sizeof(*s));if(!s)return RHI_ERROR_OUT_OF_MEMORY;
     s->device=MTLCreateSystemDefaultDevice();
     if(!s->device||!s->device.hasUnifiedMemory){metal_shutdown(s);return RHI_ERROR_UNSUPPORTED;}
@@ -120,6 +125,7 @@ static rhi_result_t init(const rhi_device_desc_t *d,void **out) {
     if(!s->ring){metal_shutdown(s);return RHI_ERROR_OUT_OF_MEMORY;}
     if(surface){
         s->surface=*surface;s->window=[(NSWindow*)surface->window retain];
+        if(surface->track_presentations){s->present_counter=[HueMetalPresentedCounter new];atomic_init(&s->present_counter->count,0);}
         s->view=[s->window.contentView retain];
         if(!s->view){metal_shutdown(s);return RHI_ERROR_INVALID_ARGUMENT;}
         s->original_wants_layer=s->view.wantsLayer;
@@ -133,6 +139,7 @@ static rhi_result_t init(const rhi_device_desc_t *d,void **out) {
         s->layer.maximumDrawableCount=3;
         s->layer.allowsNextDrawableTimeout=YES;
         [s->host_layer addSublayer:s->layer];
+        [CATransaction flush];
     }
     *out=s;return RHI_OK;
 }
@@ -389,6 +396,12 @@ static rhi_result_t end_frame(void*state) {@autoreleasepool {
     MetalState*s=state;id<MTLCommandBuffer> command=[s->command retain];
     if(s->presented){
         if(s->surface.will_present)s->surface.will_present(s->surface.user,s->drawable,s->command);
+        if(s->present_counter){
+            HueMetalPresentedCounter *counter=s->present_counter;
+            [s->drawable addPresentedHandler:^(id<MTLDrawable> drawable){
+                if(drawable.presentedTime>0)atomic_fetch_add(&counter->count,1);
+            }];
+        }
         [s->command presentDrawable:s->drawable];
     }
     if(s->indirect_resident){
@@ -456,3 +469,8 @@ static const rhi_backend_ext_t backend={
     .targets=&targets,.capabilities=caps
 };
 const rhi_backend_t *rhi_metal_backend(void){return &backend.core;}
+
+uint64_t rhi_metal_presented_frames(const rhi_t *device){
+    const MetalState*s=rhi_backend_state_if(device,rhi_metal_backend());
+    return s&&s->present_counter?atomic_load(&s->present_counter->count):0;
+}

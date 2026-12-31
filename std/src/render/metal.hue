@@ -1,0 +1,33 @@
+//! macOS native Metal backend; compile HueSL imports with --shader-backend metal.
+#[target(MacOS)]
+use C "native/hue_metal.m";
+#[target(MacOS)]
+use C "native/rhi_metal.m";
+#[target(MacOS)]
+use C "native/metal_frame_ring.m";
+#[target(MacOS)]
+use C "../window/cocoa.m";
+
+use std::render::{Device, shutdown};
+use std::window::{Window, close};
+
+/// Create a window device on the Cocoa main thread. Shutdown before closing.
+/// Tier 2 native tables are automatic where the artifact supports them; a
+/// storage-containing artifact uses direct slots. Force disables native tables.
+#[target(MacOS)]
+pub trusted ffi @fn open(window: Window, force: u32, validation: u32, status: &mut i32) -> Device
+    symbol: "hue_render_metal_open"
+    effects: [Alloc, Dealloc, BorrowHandle(window, close), Write(status), Acquire(shutdown)];
+
+/// Same generic renderer without a window; offscreen readback is supported.
+#[target(MacOS)]
+pub trusted ffi @fn open_offscreen(force: u32, validation: u32, status: &mut i32) -> Device
+    symbol: "hue_render_metal_open_offscreen"
+    effects: [Alloc, Dealloc, Write(status), Acquire(shutdown)];
+
+/// Number of positively presented drawable timestamps; opt in with a nonzero
+/// validation/diagnostics flag at open. Zero for an offscreen or untracked device.
+#[target(MacOS)]
+pub trusted ffi fn presented_frames(device: Device) -> u64
+    symbol: "hue_render_metal_presented_frames"
+    effects: [BorrowHandle(device, shutdown)];

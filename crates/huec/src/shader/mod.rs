@@ -35,11 +35,12 @@ pub enum ShaderBackend {
     #[default]
     Vulkan,
     D3d12 { dxc: PathBuf },
+    Metal,
 }
 
 impl ShaderBackend {
-    pub(crate) fn name(&self)->&'static str {match self{Self::Vulkan=>"vulkan",Self::D3d12{..}=>"d3d12"}}
-    pub(crate) fn key(&self)->u8 {u8::from(matches!(self,Self::D3d12{..}))}
+    pub(crate) fn name(&self)->&'static str {match self{Self::Vulkan=>"vulkan",Self::D3d12{..}=>"d3d12",Self::Metal=>"metal"}}
+    pub(crate) fn key(&self)->u8 {match self{Self::Vulkan=>0,Self::D3d12{..}=>1,Self::Metal=>2}}
 }
 
 pub(crate) struct DxcTarget {
@@ -66,6 +67,7 @@ pub(crate) fn compile_module(
     mut cache: Option<&mut ShaderCache>,
     dxc: Option<&Result<DxcTarget,String>>,
     shared: Option<&Path>,
+    use_metal: bool,
 ) -> Result<(Arc<String>, bool), ShaderError> {
     // Composition enforces visibility and package boundaries even on a hit.
     // Only successful output depends solely on these bytes. A diagnostic
@@ -74,7 +76,10 @@ pub(crate) fn compile_module(
     let dxc=dxc.map(|result|result.as_ref().map_err(|message| source.error(0,message.clone()))).transpose()?;
     // Include target, toolchain and resource ABI in the cache identity. The source
     // content is still composed on each check; no stale cross-backend reuse.
-    let lookup=if let Some(dxc)=dxc {
+    let metal_identity=if use_metal {Some(metal::tool_identity().map_err(|message|source.error(0,message))?)}else{None};
+    let lookup=if let Some(identity)=&metal_identity {
+        format!("metal:stage_packet_v1_tier2_textures:{identity}\0{}",source.text)
+    }else if let Some(dxc)=dxc {
         format!("dxil:sm60_table_4096_4096_2048_v1:{}:{:?}\0{}",dxc.identity,dxc.companions,source.text)
     }else{format!("spirv\0{}",source.text)};
     if let Some(cache) = &mut cache
@@ -106,7 +111,9 @@ pub(crate) fn compile_module(
     }
     let key =
         (cache.is_some() && lookup.len() <= CACHE_ENTRY_BYTES).then_some(lookup);
-    let compiled=if let Some(dxc)=dxc {
+    let compiled=if let Some(identity)=&metal_identity {
+        metal::imported_module(path,module_root,&source.text,identity).map_err(|message|source.error(0,message))
+    }else if let Some(dxc)=dxc {
         dxil::imported_module(path,module_root,&dxc.path,&source.text,&dxc.identity,&dxc.companions)
             .map_err(|message|source.error(0,message))
     }else{compile_source(source)};

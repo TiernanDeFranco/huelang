@@ -255,6 +255,9 @@ const char *rhi_result_string(rhi_result_t result);
 rhi_result_t rhi_init(const rhi_device_desc_t *desc, rhi_t **out);
 void rhi_shutdown(rhi_t *rhi);
 uint32_t rhi_is_bindless(const rhi_t *rhi);
+/* Native diagnostics only: borrow provider state if the exact backend owns
+ * the device. The borrowed state expires on shutdown. */
+const void *rhi_backend_state_if(const rhi_t *rhi,const rhi_backend_t *backend);
 rhi_result_t rhi_create_buffer(rhi_t *rhi, const rhi_buffer_desc_t *desc, rhi_buffer_t *out);
 rhi_result_t rhi_create_texture(rhi_t *rhi, const rhi_texture_desc_t *desc, rhi_texture_t *out);
 /* Levels are tightly packed largest first. Each axis halves toward 1. RGBA8
@@ -372,6 +375,10 @@ void rhi_shutdown(rhi_t *rhi)
 uint32_t rhi_is_bindless(const rhi_t *rhi)
 {
     return rhi ? rhi->backend->is_bindless(rhi->state) : 0;
+}
+const void *rhi_backend_state_if(const rhi_t *rhi,const rhi_backend_t *backend)
+{
+    return rhi && backend && rhi->backend == backend ? rhi->state : NULL;
 }
 
 rhi_result_t rhi_create_buffer(rhi_t *rhi, const rhi_buffer_desc_t *desc, rhi_buffer_t *out)

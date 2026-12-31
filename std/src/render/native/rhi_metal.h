@@ -32,13 +32,15 @@ typedef struct rhi_metal_shader {
  * mutable, reenter the RHI, or encode another render pass. Objects are borrowed for the call.
  * readable_drawables enables blit source use for diagnostics/capture only.
  * The default framebuffer-only path omits capture bandwidth. */
-#define RHI_METAL_SURFACE_ABI_VERSION 1u
+#define RHI_METAL_SURFACE_ABI_VERSION 2u
 typedef struct rhi_metal_surface {
     uint32_t abi_version;
     void *window;
     uint32_t readable_drawables;
     void (*will_present)(void *user, void *drawable, void *command_buffer);
     void *user;
+    uint32_t track_presentations; /* opt-in diagnostic counter */
 } rhi_metal_surface_t;
 const rhi_backend_t *rhi_metal_backend(void);
+uint64_t rhi_metal_presented_frames(const rhi_t *device);
 #endif

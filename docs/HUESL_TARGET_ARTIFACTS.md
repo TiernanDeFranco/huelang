@@ -4,7 +4,8 @@
 
 Graphics .huesl imports are compiled before ordinary Hue type checking. The
 compiler validates, specializes constants, lowers draw resources, generates
-both bindless and fallback SPIR-V variants, embeds them in a Hue Program, and
+default bindless and fallback SPIR-V variants (or native target artifacts),
+embeds them in a Hue Program, and
 generates strongly typed Draw plus pack. No game-time source compilation or
 shader source files are required. hue shader exports the same validated
 graphics bundle or compute SPIR-V for development and compatible hot reload.
@@ -23,8 +24,8 @@ the canonical typed `Draw` / `pack` interface. It can be imported like any other
 Hue module. No SPIR-V or HLSL shader compiler is shipped. Both exports validate
 the exact DXIL containers; malformed shader source leaves a prior export intact.
 The current desktop D3D12 descriptor-table ABI is 4096 buffers, 4096 textures,
-2048 samplers. A non-bindless D3D12 variant, compute, mesh shaders and Metal are
-not implemented. Direct `.huesl` imports also support selecting the GPU backend
+2048 samplers. A non-bindless D3D12 variant, compute and mesh shaders are
+not implemented by the D3D12 provider. Direct `.huesl` imports also support selecting the GPU backend
 independently of CPU code generation:
 
 ```powershell
@@ -87,7 +88,8 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   not in weakened safety checks or generated text substitution. Direct
   storage artifacts retain their guarded reads; a separately reviewed
   native MSL witness tests the GPU-address ABI for explicit storage-table
-  shaders. Mesh/compute and automatic build imports remain separate gates.
+  shaders. Mesh and compute remain separate gates. Graphics imports are
+  supported through the Metal build target described below.
   The Apple Silicon GPU tests
   compare 12,288 exact output pixels, including a texture+buffer draw and an
   out-of-bounds read, and assert a failed compile preserves the valid library.
@@ -153,6 +155,21 @@ destruction before collecting results. A reviewed native storage/texture/
 sampler table witness renders 16,384 pixels per mode, including invalid and
 stale handle and undersized buffer rejection plus an out-of-range element
 read returning zero. No measured performance advantage is claimed.
-High-level Hue render device integration, compiler-generated storage bindless,
-indexed/raster/depth pipelines, other target formats, compute, mesh, GPU
-timing and discrete-memory support are not implemented by this provider. Console SDK backends remain unimplemented.
+High-level Hue graphics imports are available through
+`hue build examples/render_metal_triangle --shader-backend metal --backend c`.
+The same generated Program/Draw/pack API carries versioned native stage packets
+with entry names, buffer minima and size-slot reflection. Direct MTLB libraries
+are always compiled offline; texture/sampler-only native Tier 2 variants are
+selected when supported, and storage-containing programs use direct bindings.
+The build cache includes the Apple tool binaries and SDK identity. The native
+Metal factory in `std::render::metal` links statically and uses the same
+`std::render`, `std::render::target` and `std::window` operations as the other
+providers. The example verifies 64 aggregate exact RGBA pixels for two shaders
+with automatic and forced fallback selection, and checks an actual positive
+drawable presentation timestamp from the window path. Presentation diagnostics
+are opt-in; they do not enable Apple's Metal API validation layer.
+
+Compiler-generated storage bindless, indexed/raster/depth pipelines, other
+target formats, compute, mesh, GPU timing and discrete-memory support are not
+implemented by this provider. This is not yet a complete Perro renderer port.
+Console SDK backends remain unimplemented.

@@ -167,3 +167,83 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) 
         "layout_id":g.layout_id,"bytes":bytes.len(),"source_graph_blake3":graph_hash,
         "metal_tool_version":version.trim(),"artifact_blake3":blake3::hash(&bytes).to_hex().to_string()}))
 }
+
+
+// The imported packet uses the same canonical Draw, pack and Program fields as
+// the generic render::pipeline macro. The native bridge recognizes the packet
+// magic and unwraps the library/entry metadata, never treating MTLB as SPIR-V.
+pub(super) fn tool_identity() -> Result<String,String> {
+    if !cfg!(target_os="macos") {return Err("Metal shader imports require the installed Apple macOS SDK".into());}
+    let mut identity=tool(&["metal","--version"])?;
+    identity.push_str(&tool(&["--show-sdk-path"])?);
+    identity.push_str(&tool(&["--show-sdk-version"])?);
+    for name in ["metal","metallib"]{
+        let path=tool(&["--find",name])?;
+        identity.push_str(path.trim());
+        identity.push_str(&blake3::hash(&fs::read(path.trim()).map_err(|e|e.to_string())?).to_hex().to_string());
+    }
+    Ok(identity)
+}
+fn packet(report:&Value,bytes:&[u8],stage:&str,native:bool)->Result<Vec<u32>,String>{
+    let entry=report["entries"].as_array().ok_or("Metal entries absent")?.iter()
+        .find(|e|e["stage"]==stage).and_then(|e|e["entry"].as_str()).ok_or("Metal entry absent")?;
+    if entry.len()>255||!entry.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')||bytes.len()>16*1024*1024{return Err("invalid native shader packet".into());}
+    let mut words=vec![0u32;37];
+    words[0]=if native{0x31424d48}else{0x31544d48};words[1]=bytes.len() as u32;words[2]=entry.len() as u32+1;
+    words[3]=report["draw_size"].as_u64().ok_or("missing draw size")? as u32;
+    for b in report["bindings"].as_array().ok_or("missing Metal reflection")?{
+        let slot=b["slot"].as_u64().ok_or("missing reflection slot")? as usize;
+        if slot>=16{return Err("Metal reflection slot exceeds ABI".into());}
+        words[4+slot]=b["min_bytes"].as_u64().ok_or("missing min bytes")? as u32;
+    }
+    let sizes=report["buffer_size_slots"].as_array().ok_or("missing Metal sizes")?;
+    if sizes.len()>16{return Err("Metal sizes exceed ABI".into());}
+    words[20]=sizes.len() as u32;
+    for(i,v)in sizes.iter().enumerate(){words[21+i]=v.as_u64().ok_or("missing Metal size slot")? as u32;}
+    let mut name=entry.as_bytes().to_vec();name.push(0);
+    for mut data in [name,bytes.to_vec()] {
+        while data.len()%4!=0 {data.push(0);}
+        words.extend(data.chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())));
+    }
+    Ok(words)
+}
+pub(super) fn imported_module(path:&Path,root:&Path,source:&str,identity:&str)->Result<String,String>{
+    use std::fmt::Write;
+    let g=graphics(constants::specialize(modules::compose(path,root).map_err(|e|e.to_string())?)
+        .map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    let graph=blake3::hash(source.as_bytes()).to_hex().to_string();
+    let stamp=std::time::SystemTime::UNIX_EPOCH.elapsed().map_err(|e|e.to_string())?.as_nanos();
+    let work=std::env::temp_dir().join(format!("hue-metal-import-{}-{stamp}",std::process::id()));
+    fs::create_dir(&work).map_err(|e|e.to_string())?;
+    let work=Scratch(work);
+    let path_direct=work.0.join("direct.metallib");
+    let direct=metal_artifact(path,root,&path_direct)?;
+    if direct["source_graph_blake3"]!=graph||direct["layout_id"]!=g.layout_id{return Err("Metal shader source changed during import".into());}
+    let data=fs::read(path_direct).map_err(|e|e.to_string())?;
+    let native=if !g.lowered.bindings.is_empty()&&!g.lowered.bindings.iter().any(|b|b.kind==0){
+        let native_path=work.0.join("native.metallib");
+        let report=metal_bindless_artifact(path,root,&native_path)?;
+        for key in ["source_graph_blake3","layout_id","draw_size","bindings","buffer_size_slots"]{
+            if report[key]!=direct[key]{return Err("Metal variant reflection or source changed during import".into());}
+        }
+        Some((report,fs::read(native_path).map_err(|e|e.to_string())?))
+    }else{None};
+    if tool_identity()?!=identity||modules::compose(path,root).map_err(|e|e.to_string())?.text!=source{
+        return Err("Metal shader source or Apple toolchain changed during import".into());
+    }
+    let mut out=String::from("use std::render::AutoBind;\n");
+    writeln!(out,"pub fn layout_id() -> u64 {{ {} }}",g.layout_id).unwrap();
+    let mut fields=String::new();
+    for (mode,report) in [("bindless",native.as_ref().map(|(r,b)|(r,b.as_slice()))),("fallback",Some((&direct,data.as_slice())))]{
+        for stage in ["vertex","fragment"]{
+            let words=if let Some((r,b))=report {packet(r,b,stage,mode=="bindless")?}else{Vec::new()};
+            super::emit_words(&mut out,stage,mode,&words);
+            writeln!(fields,"    pub {stage}_{mode}: [u32; {}],",words.len()).unwrap();
+        }
+    }
+    super::emit_draw(&mut out,&g.lowered,&g.values);
+    writeln!(out,"pub struct Program {{\n{fields}    pub bindings: [AutoBind; {}],\n    pub draw_size: u32,\n}}",g.lowered.bindings.len()).unwrap();
+    out.push_str("pub fn program() -> Program { Program { vertex_bindless: vertex_bindless(), fragment_bindless: fragment_bindless(), vertex_fallback: vertex_fallback(), fragment_fallback: fragment_fallback(), bindings: bindings(), draw_size: draw_size() } }\n");
+    if out.len()>16*1024*1024{return Err("Metal shader module exceeds 16 MiB".into());}
+    Ok(out)
+}

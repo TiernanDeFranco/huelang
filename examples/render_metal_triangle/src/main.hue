@@ -1,0 +1,144 @@
+//! A real Hue program using the same renderer and window entry points as other backends.
+use pkg::shaders::{triangle, storage};
+use std::ffi::CStr;
+use std::math::Vec4;
+use std::render;
+use std::render::{metal, target};
+use std::window;
+use std::os::sleep_millis;
+
+fn pixels_ok(pixels: &[u8;64]) -> bool {
+    let expected: [u8;4] = [255,0,255,255];
+    for i in 0..64 { if pixels[i] != expected[i%4] { return false; } }
+    true
+}
+@fn exercise(force: u32) -> i32 {
+    let mut opened: i32 = 0;
+    let device = metal::open_offscreen@(force, 0, &mut opened);
+    if device.is_null() { return 1; }
+    if force != 0 && render::is_bindless(device) != 0 { render::shutdown(device); return 3; }
+    let mut texture: render::Texture = 0;
+    let mut sampler: render::Sampler = 0;
+    let mut pipeline: render::Pipeline = 0;
+    let mut storage_pipeline: render::Pipeline = 0;
+    let mut positions: render::Buffer = 0;
+    let mut tints: render::Buffer = 0;
+    let texture_bytes: [u8; 4] = [255, 0, 255, 255];
+    let coords: [f32; 12] = [-1.0,-1.0,0.0,1.0,3.0,-1.0,0.0,1.0,-1.0,3.0,0.0,1.0];
+    let tint: [f32; 4] = [1.0,1.0,1.0,1.0];
+    let mut status = render::create_texture@(device, 1, 1, &texture_bytes, &mut texture);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::create_sampler@(device, render::nearest(), render::clamp(), &mut sampler);
+    if status != 0 { render::shutdown(device); return status; }
+    let tri_shader = triangle::program(); status = #render::pipeline[device, tri_shader, &mut pipeline];
+    if status != 0 { render::shutdown(device); return status; }
+    let storage_shader = storage::program(); status = #render::pipeline[device, storage_shader, &mut storage_pipeline];
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::create_float_buffer@(device, &coords, &mut positions);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::create_float_buffer@(device, &tint, &mut tints);
+    if status != 0 { render::shutdown(device); return status; }
+
+    let draw = triangle::Draw { picture: triangle::texture(texture), filtering: triangle::sampler(sampler),
+        ink: Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 } };
+    let packed = triangle::pack(draw);
+    let storage_draw = storage::Draw { positions: storage::buffer(positions), tints: storage::buffer(tints),
+        picture: storage::texture(texture), filtering: storage::sampler(sampler),
+        ink: Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 }, selection: 0 };
+    let storage_packed = storage::pack(storage_draw);
+
+    let mut surface: target::Target = 0;
+    let mut unused: render::Texture = 0;
+    status = target::create@(device, 4, 4, 0, target::format_rgba8_unorm(), &mut surface, &mut unused);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::begin_frame@(device);
+    if status != 0 { render::shutdown(device); return status; }
+    status = target::begin(device, surface, 0.0,0.0,0.0,1.0);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::set_pipeline(device, pipeline);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::push_constants(device, &packed);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::draw(device, 3, 0);
+    if status != 0 { render::shutdown(device); return status; }
+    status = target::end(device);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::end_frame(device);
+    if status != 0 { render::shutdown(device); return status; }
+    let mut pixels: [u8; 64] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    status = target::readback@(device, surface, &mut pixels, 16);
+    if status != 0 { render::shutdown(device); return status; }
+    if !pixels_ok(&pixels) { render::shutdown(device); return 71; }
+
+    status = render::begin_frame@(device);
+    if status != 0 { render::shutdown(device); return status; }
+    status = target::begin(device, surface, 0.0,0.0,0.0,1.0);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::set_pipeline(device, storage_pipeline);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::push_constants(device, &storage_packed);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::draw(device, 3, 0);
+    if status != 0 { render::shutdown(device); return status; }
+    status = target::end(device);
+    if status != 0 { render::shutdown(device); return status; }
+    status = render::end_frame(device);
+    if status != 0 { render::shutdown(device); return status; }
+    status = target::readback@(device, surface, &mut pixels, 16);
+    if status != 0 { render::shutdown(device); return status; }
+    if !pixels_ok(&pixels) { render::shutdown(device); return 72; }
+    status = target::destroy(device, surface);
+    if status != 0 { render::shutdown(device); return status; }
+    render::shutdown(device);
+    status
+}
+
+@fn main() -> i32 {
+    let mut status = exercise@(0);
+    if status != 0 { return status; }
+    status = exercise@(1);
+    if status != 0 { return status; }
+
+    let win = window::create@(CStr::literal("Hue Metal triangle"), 160, 120, &mut status);
+    if win.is_null() { return 4; }
+    let display = metal::open@(win, 0, 1, &mut status);
+    if display.is_null() { window::close(win); return 5; }
+    let _ = window::set_visible(win,1);
+    let mut texture: render::Texture = 0;
+    let mut sampler: render::Sampler = 0;
+    let mut pipeline: render::Pipeline = 0;
+    let bytes: [u8; 4] = [255,0,255,255];
+    status = render::create_texture@(display,1,1,&bytes,&mut texture);
+    if status != 0 { render::shutdown(display); window::close(win); return status; }
+    status = render::create_sampler@(display,render::nearest(),render::clamp(),&mut sampler);
+    if status != 0 { render::shutdown(display); window::close(win); return status; }
+    let shader=triangle::program();status = #render::pipeline[display,shader,&mut pipeline];
+    let packed=triangle::pack(triangle::Draw {
+        picture: triangle::texture(texture), filtering: triangle::sampler(sampler),
+        ink: Vec4 { x:1.0,y:1.0,z:1.0,w:1.0 },
+    });
+    let mut event = window::WindowEvent {kind:0,key:0,width:0,height:0};
+    for i in 0..20 { let _ = window::poll(win,&mut event); let _ = sleep_millis(10); }
+    for frame in 0..4 {
+        if status != 0 { render::shutdown(display); window::close(win); return status; }
+        status = render::begin_frame@(display);
+        if status == render::skip_frame() { status = 0; let _ = sleep_millis(10); continue; }
+        if status != 0 { render::shutdown(display); window::close(win); return status; }
+        status = render::begin_pass(display,0.0,0.0,0.0,1.0);
+        if status != 0 { render::shutdown(display); window::close(win); return status; }
+        status = render::set_pipeline(display,pipeline);
+        if status != 0 { render::shutdown(display); window::close(win); return status; }
+        status = render::push_constants(display,&packed);
+        if status != 0 { render::shutdown(display); window::close(win); return status; }
+        status = render::draw(display,3,0);
+        if status != 0 { render::shutdown(display); window::close(win); return status; }
+        status = render::end_pass(display);
+        if status != 0 { render::shutdown(display); window::close(win); return status; }
+        status = render::end_frame(display);
+        for i in 0..20 { let _ = window::poll(win,&mut event); let _ = sleep_millis(10); }
+    }
+    if status == 0 && metal::presented_frames(display) == 0 { status = 73; }
+    render::shutdown(display);
+    window::close(win);
+    status
+}

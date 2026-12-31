@@ -48,6 +48,11 @@ static void pump(void *window){
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
 static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,Witness*w,size_t width,size_t height,unsigned frame){
+    // Core Animation can drop a valid early drawable while a newly shown
+    // window becomes composited. Never count a zero timestamp as presentation;
+    // retry a bounded number of fully pixel-checked submissions instead.
+    for(unsigned attempt=0;attempt<8;++attempt){
+    uint32_t submitted=w->submitted+1;
     float ink[]={1,0.25,0.5,1};
     rhi_pass_desc_t pass={{0,0,0,1}};
     rhi_result_t result=RHI_SKIP;
@@ -59,7 +64,7 @@ static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,Witness*w,size_t
     CHECK(rhi_draw(r,3,0)==RHI_OK);
     CHECK(rhi_end_pass(r)==RHI_OK);
     CHECK(rhi_end_frame(r)==RHI_OK);
-    CHECK(w->submitted==frame&&w->width==width&&w->height==height&&w->command);
+    CHECK(w->submitted==submitted&&w->width==width&&w->height==height&&w->command);
     CHECK(w->framebuffer_only ? !w->pixels : w->pixels!=nil);
     [w->command waitUntilCompleted];CHECK(w->command.status==MTLCommandBufferStatusCompleted);
     const unsigned char *p=w->pixels.contents;
@@ -67,11 +72,16 @@ static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,Witness*w,size_t
         const unsigned char*c=p+y*w->pitch+x*4;
         CHECK(c[0]==128&&c[1]==64&&c[2]==255&&c[3]==255);
     }
-    for(int i=0;i<300&&atomic_load(&w->presented)<frame;++i)pump(window);
-    CHECK(atomic_load(&w->presented)==frame&&atomic_load(&w->timestamp_ok)==frame);
+    for(int i=0;i<300&&atomic_load(&w->presented)<submitted;++i)pump(window);
+    CHECK(atomic_load(&w->presented)==submitted);
     [w->command release];w->command=nil;[w->pixels release];w->pixels=nil;
+    if(atomic_load(&w->timestamp_ok)<frame){pump(window);continue;}
+    CHECK(atomic_load(&w->timestamp_ok)==frame);
     printf("PASS frame %u %zux%zu %s and actual presentation timestamp\n",frame,width,height,w->framebuffer_only?"framebuffer-only":"exact BGRA pixels");
     return 0;
+    }
+    CHECK(0 && "no positively presented drawable after eight attempts");
+    return 1;
 }
 int main(int argc,const char**argv){@autoreleasepool{
     CHECK(argc==4);NSData*lib=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];CHECK(lib);
