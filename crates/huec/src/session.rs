@@ -18,11 +18,11 @@ use crate::{
     verify,
 };
 
-mod heap_policy;
+pub(crate) mod heap_policy;
 pub(crate) mod provider_bridge;
 mod library;
 mod persistent;
-mod target_capabilities;
+pub(crate) mod target_capabilities;
 mod unavailable_providers;
 
 use library::{LibraryLayout, LibrarySnapshot};
@@ -790,6 +790,13 @@ impl Session {
                 ));
             }
         }
+        if check.project.external_target.as_ref().is_some_and(|t|t.static_slots())
+            && check.project.slot_provider().is_none()
+        {
+            check.diagnostics.push(crate::diag::Diagnostic::error("HUE-PKG002",
+                "static_slots requires a root #[allocator(selector)] with an independently verified bounded slot policy",
+                Span::default()));
+        }
         if (packages.is_some_and(|graph| graph.forbid_heap)
             || self.external_target.as_ref().is_some_and(|target| !target.capabilities.contains("heap")))
             && let Some(diagnostic) = heap_policy::check(
@@ -797,6 +804,7 @@ impl Session {
                 packages.map_or(resolve::PackageKind::Exe, |graph| graph.root.kind),
                 approved_provider.as_ref()
                     .filter(|_|!check.strict_heap_forbidden).map(|p|&p.conditional_heap_functions),
+                heap_policy::bounded_static_slots(&check),
             )
         {
             check.diagnostics.push(diagnostic);

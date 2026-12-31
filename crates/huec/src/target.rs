@@ -82,6 +82,16 @@ pub fn reserved_provider_target_name(name: &str) -> bool {
 }
 
 impl ExternalTarget {
+    /// Opt-in compiler-owned bounded storage, never a host heap or SDK allocator.
+    pub fn static_slots(&self) -> bool {
+        self.environment == TargetKind::Freestanding
+            && matches!(self.abi, CAbi::Sysv64 | CAbi::Aapcs64)
+            && self.capabilities.contains("static_slots")
+            && !self.capabilities.contains("heap")
+            && !self.capabilities.contains("virtual_data_stack")
+            && self.reviewed_provider.is_none()
+    }
+
     pub fn new(abi: CAbi) -> Self {
         Self {
             abi,

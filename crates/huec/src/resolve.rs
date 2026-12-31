@@ -1546,6 +1546,10 @@ pub(crate) fn load_cached_with_externs(
             loader.diagnostics.push(Diagnostic::error("HUE-R008",
                 "external target environment conflicts with the package environment", Span::default()));
         }
+        if target.capabilities.contains("static_slots") && !target.static_slots() {
+            loader.diagnostics.push(Diagnostic::error("HUE-R008",
+                "static_slots requires a pure external freestanding target without a reviewed native provider", Span::default()));
+        }
         if target.environment==TargetKind::Freestanding {
             if firmware.is_some() || ape || !matches!(target.abi,CAbi::Sysv64|CAbi::Aapcs64)
                 || target.capabilities.contains("heap")

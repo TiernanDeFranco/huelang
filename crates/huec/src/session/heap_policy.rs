@@ -8,9 +8,16 @@ use crate::{
 
 use super::Check;
 
+/// This opt-in never overrides an explicit build.heap = "forbid".
+pub(crate) fn bounded_static_slots(result: &Check) -> bool {
+    !result.strict_heap_forbidden
+        && result.project.external_target.as_ref().is_some_and(|t|t.static_slots())
+        && result.project.slot_provider().is_some()
+}
+
 /// An executable starts at main and its native exports. For a source library,
 /// any of its own runtime functions may be consumed downstream.
-pub(super) fn check(result: &Check, kind: PackageKind, reviewed_provider:Option<&BTreeSet<usize>>) -> Option<Diagnostic> {
+pub(crate) fn check(result: &Check, kind: PackageKind, reviewed_provider:Option<&BTreeSet<usize>>, static_slots: bool) -> Option<Diagnostic> {
     let mut parents = vec![None; result.reports.len()];
     let mut visited = vec![false; result.reports.len()];
     let mut pending = VecDeque::new();
@@ -38,11 +45,14 @@ pub(super) fn check(result: &Check, kind: PackageKind, reviewed_provider:Option<
         let report = &result.reports[id];
         let function = &result.functions[id];
         let bounds = function.signature.declaration;
-        if let Some(span) = report.allocation_origin {
+        // Independently verified bounded slot code is checked for each actual
+        // allocator operation by the verifier and concrete native layout plan.
+        // It still cannot assume foreign effects or an unverified callee.
+        if !static_slots && let Some(span) = report.allocation_origin {
             origin = Some((id, span, "reachable allocation request"));
             break;
         }
-        if report.reached_resize || report.reached_deallocation {
+        if !static_slots && (report.reached_resize || report.reached_deallocation) {
             origin = Some((id, bounds, "reachable resize or deallocation"));
             break;
         }
@@ -53,15 +63,18 @@ pub(super) fn check(result: &Check, kind: PackageKind, reviewed_provider:Option<
         let unknown = !exact_native_assumption && (report.assumes_foreign_contracts || function.signature.foreign.is_some());
         if fallback.is_none()
             && (unknown
-                || report.reached_allocating_call
+                || (static_slots && !result.summaries.get(id).is_some_and(|s|s.independently_verified()))
+                || (!static_slots && (report.reached_allocating_call
                 || result.summaries.get(id).is_some_and(|summary| {
                     summary.effects.may_allocate
                         || summary.effects.may_resize
                         || summary.effects.may_deallocate
-                }))
+                }))))
         {
             let effect = if unknown {
                 "a foreign call whose heap effects cannot be certified"
+            } else if static_slots {
+                "a call not independently verified for bounded static storage"
             } else {
                 "a call that may use the heap"
             };
@@ -78,7 +91,8 @@ pub(super) fn check(result: &Check, kind: PackageKind, reviewed_provider:Option<
     let (mut id, span, effect) = origin.or(fallback)?;
     let mut diagnostic = Diagnostic::error(
         "HUE-PKG002",
-        format!("build.heap = \"forbid\": {effect}"),
+        if static_slots { format!("static_slots: {effect}") }
+        else { format!("build.heap = \"forbid\": {effect}") },
         span,
     );
     while let Some((caller, span)) = parents[id] {

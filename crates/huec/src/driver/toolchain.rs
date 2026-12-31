@@ -231,6 +231,11 @@ impl Target {
                 return Err("external freestanding targets currently support allocation-free Hue code; heap capability cannot supply an allocator".into());
             }
         }
+        if m.capabilities.contains("static_slots")
+            && (environment != TargetKind::Freestanding || m.reviewed_provider.is_some())
+        {
+            return Err("static_slots requires a pure external freestanding target without a reviewed native provider".into());
+        }
         if m.arch != abi.architecture() { return Err(format!("target arch '{}' is incompatible with {} ABI (requires {})", m.arch, abi.name(), abi.architecture())); }
         if m.capabilities.contains("virtual_data_stack")
             && (abi != CAbi::Win64 || os != SourceOs::Windows)

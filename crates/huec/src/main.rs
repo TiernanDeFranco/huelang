@@ -970,7 +970,7 @@ fn run() -> Result<bool, String> {
         // reviewed provider may request the separate conditional native
         // policy; the strict default and explicit forbid remain unchanged.
         if ext.frontend.reviewed_provider.is_none() {
-            target.packages.forbid_heap |= !ext.frontend.capabilities.contains("heap");
+            target.packages.forbid_heap |= !ext.frontend.capabilities.contains("heap") && !ext.frontend.static_slots();
         }
         target.build.c_cache = Some(false);
     }

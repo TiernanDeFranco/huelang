@@ -662,3 +662,30 @@ permission, a filesystem handle interface, a thread scheduler,
 or a cryptographic-entropy guarantee. Existing standard providers and
 allocation markers remain unchanged. No actual proprietary console
 SDK is claimed.
+
+
+### Optional compiler-owned static slots (no host heap)
+
+A pure external freestanding ELF LP64 profile can opt in with
+`capabilities = ["static_slots"]` instead of the default empty list. This is
+not the `heap` capability, an arbitrary native allocator ABI, or a way to
+allow a reviewed SDK object. Supply a root `#[allocator(selector)]` and an
+independently verified ordinary Hue selector as described in
+[ALLOCATOR_SELECTION.md](ALLOCATOR_SELECTION.md). The compiler owns the static
+backing: 64 slots per selector, at most 64 bytes per slot and alignment at
+most 16; each pool has independently tracked occupancy. An ordinary inline
+or data-stack value does not allocate a slot. Explicit `@fn` and fallible
+owner operations still expose the allocation permission. Nonempty growth
+preserves the issuer and failure preserves the original owner; destruction
+returns storage to its issuer, not the current lexical allocator.
+
+The C target must support lock-free 64-bit atomics. Generated static pools
+need only the approved startup memory routines, not a hosted malloc,
+realloc, free, or an atomic runtime library. Foreign code, indirect dispatch,
+hosted containers and math runtime dependencies remain excluded from this
+first slice. Explicit `build.heap = "forbid"` still rejects reached allocation
+operations even when static_slots is enabled. Without the capability, the
+existing allocation-free audit remains unchanged. This mode currently uses
+the external C backend; hosted C/Cranelift and the built-in firmware target
+keep their existing slot implementations. It is not a certification of any
+proprietary SDK or board.

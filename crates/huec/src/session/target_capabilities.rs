@@ -13,7 +13,7 @@ use super::Check;
 /// Freestanding excludes reachable filesystem and loader calls. APE also
 /// permits explicit trusted imports backed by portable C source. Standard
 /// library discovery also loads unrelated shims, so inspect actual edges.
-pub(super) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Option<Diagnostic> {
+pub(crate) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Option<Diagnostic> {
     let ape = result.project.ape;
     let freestanding = result.project.target == TargetKind::Freestanding;
     let external_target = result.project.external_target.as_ref();

@@ -529,6 +529,33 @@ fn emit_c_target(
     external_freestanding: bool,
 ) -> Result<NativeSource, Diagnostic> {
     let start = Instant::now();
+    let requested_slots = external_freestanding && check.project.external_target.as_ref()
+        .is_some_and(|t|t.capabilities.contains("static_slots"));
+    let slots = requested_slots && crate::session::heap_policy::bounded_static_slots(check);
+    if requested_slots {
+        let count = check.functions.len();
+        if count != check.project.functions.len()
+            || count != check.reports.len()
+            || count != check.summaries.len()
+            || check.functions.iter().enumerate().any(|(id,f)|f.id!=id)
+            || check.project.slot_provider().is_some_and(|id|id>=count)
+        {
+            return Err(unsupported(Span::default(), "external static_slots requires complete typed function and verification reports"));
+        }
+        if check.project.external_target.as_ref().is_none_or(|t|!t.static_slots())
+            || check.project.slot_provider().is_none()
+        {
+            return Err(unsupported(Span::default(), "external static_slots requires a pure target and root slot selector"));
+        }
+        if let Some(diagnostic)=crate::session::target_capabilities::check(check, None) {
+            return Err(diagnostic);
+        }
+        // Repeat the reachability audit at the machine-code boundary, including
+        // explicit forbid when the caller has cleared frontend diagnostics.
+        if let Some(diagnostic)=crate::session::heap_policy::check(check, crate::resolve::PackageKind::Exe, None, slots) {
+            return Err(diagnostic);
+        }
+    }
     let program = prepare_target(check, optimizations, archive, firmware, external_freestanding, 1)?;
     if firmware.is_some() && !firmware_foreign_allowed(&program) {
         return Err(unsupported(
@@ -538,15 +565,35 @@ fn emit_c_target(
     }
     let reviewed_provider = if external_freestanding { crate::session::provider_bridge::admit(check)? } else { None };
     if external_freestanding {
+        if slots {
+            // All executable bodies have resolved allocator modes now. No
+            // ordinary heap/inherited fallback may enter the bounded image.
+            if program.functions.iter().any(|f| f.blocks.iter().any(|b|
+                !matches!(b.allocator, crate::ir::AllocatorMode::SlotProvider(_) | crate::ir::AllocatorMode::Refuse)))
+            {
+                return Err(unsupported(program.root, "external static_slots cannot use an ordinary heap allocator"));
+            }
+            for selector in &program.slot_providers {
+                let Some(function)=check.functions.get(*selector) else {
+                    return Err(unsupported(program.root, "invalid static slot selector"));
+                };
+                let Some(summary)=check.summaries.get(*selector) else {
+                    return Err(unsupported(program.root, "missing static slot selector proof"));
+                };
+                if let Some(diagnostic)=verify_slot_selector(function, summary, function.signature.declaration) {
+                    return Err(diagnostic);
+                }
+            }
+        }
         let entry=program.entry.expect("external freestanding has one checked entry");
         if program.functions.iter().any(|f| (f.signature.foreign.is_some() || f.signature.ffi.is_some())
                 && reviewed_provider.as_ref().is_none_or(|b|b.leaf!=f.id))
             || !program.inline.is_empty()
             || (reviewed_provider.is_none() && !check.summaries[entry].independently_verified())
-            || program.math || program.slot_layout().is_some()
+            || program.math || (program.slot_layout().is_some() && !slots)
         {
             return Err(unsupported(program.root,
-                "external freestanding currently requires an independently verified allocation-free Hue closure without native SDK or math runtime dependencies"));
+                "external freestanding requires an independently verified Hue closure without native SDK or math runtime dependencies; bounded slot allocation requires static_slots"));
         }
     }
     let optimization_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -1469,6 +1516,7 @@ fn finish_c_units(
                 &slot_members,
                 &slot_cases,
                 !program.slot_arrays.is_empty(),
+                check.project.external_target.as_ref().is_some_and(|t|t.static_slots()),
             ),
             origin: check.functions[selector].signature.declaration,
         });
@@ -1667,6 +1715,7 @@ fn slot_provider_source(
     members: &str,
     cases: &str,
     growth: bool,
+    external_static: bool,
 ) -> String {
     let mut declarations = String::new();
     let mut table = String::new();
@@ -1678,13 +1727,18 @@ fn slot_provider_source(
         .unwrap();
         writeln!(table, "    {{ UINT64_C({selector}), hue_f{selector} }},").unwrap();
     }
+    let memory_header = if external_static { "" } else { "#include <string.h>" };
+    let atomic_guard = if external_static {
+        "_Static_assert(__atomic_always_lock_free(sizeof(uint64_t), 0), \"static slot occupancy requires lock-free 64-bit atomics\");"
+    } else { "" };
     let mut source = format!(
         r#"
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stddef.h>
-#include <string.h>
+{memory_header}
 #include "program.h"
+{atomic_guard}
 
 {declarations}
 typedef union {{

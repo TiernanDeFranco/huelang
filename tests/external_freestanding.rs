@@ -185,6 +185,177 @@ fn pure_external_vendor_main_links_static_elf_with_real_local_startup(){
     }else if cfg!(all(target_os="linux",target_arch="x86_64")){
         assert_eq!(Command::new(&elf).status().unwrap().code(),Some(42));
     }
+    // Same real bare ELF startup, now a bounded allocating profile. No host
+    // allocator symbols or atomic runtime imports may appear.
+    f.write("board.toml",&target.replace("capabilities=[]","capabilities=[\"static_slots\"]"));
+    for (source, expected) in [(SLOTS,0),(ALIGNED_SLOTS,0),(EMPTY_AND_STACK,42)] {
+        f.write("main.hue",source);
+        let report=f.cli(&["build",".","--target","MockBoard","--out","slots.elf","--release"],true);
+        assert_eq!(report["status"],"BUILT");
+        let elf=f.0.join("slots.elf");
+        let bytes=fs::read(&elf).unwrap();let image=object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(image.kind(),ObjectKind::Executable);
+        assert!(image.symbols().any(|s|s.name().ok()==Some("hue_c_slot_release")&&!s.is_undefined()));
+        for sym in image.symbols() {
+            let name=sym.name().unwrap_or("");
+            assert!(!["malloc","calloc","realloc","free","aligned_alloc"].contains(&name)&&!name.starts_with("__atomic_"),"{name}");
+            assert!(!sym.is_undefined()||name.is_empty(),"{name}");
+        }
+        if cfg!(windows){
+            if let Some(distro)=env::var_os("HUE_TEST_WSL_DISTRO"){
+                let path=Command::new("wsl.exe").arg("-d").arg(&distro)
+                    .args(["--","wslpath","-a"]).arg(elf.to_string_lossy().replace('\\',"/")).output().unwrap();
+                assert!(path.status.success(),"{path:?}");
+                let path=String::from_utf8(path.stdout).unwrap();
+                assert_eq!(Command::new("wsl.exe").arg("-d").arg(&distro).arg("--").arg(path.trim()).status().unwrap().code(),Some(expected));
+            }
+        }else if cfg!(all(target_os="linux",target_arch="x86_64")){
+            assert_eq!(Command::new(&elf).status().unwrap().code(),Some(expected));
+        }
+    }
+
     // OS exit syscall is only the test harness in startup.S; the generated
     // pure Hue code has no host SDK dependency and is not a board boot claim.
+}
+
+const SLOTS: &str = include_str!("../examples/custom_slot_growth/main.hue");
+const ALIGNED_SLOTS: &str = include_str!("../examples/custom_slot_provider/main.hue");
+const EMPTY_AND_STACK: &str = r#"
+#[allocator(choose)]
+fn choose(bytes:u64,alignment:u64,occupied:u64)->u64 {
+    if bytes==8 && alignment==8 && occupied==0 {return 0;}
+    64
+}
+@fn main()->i32{
+    let empty:@[u64]=@[];
+    let inline:[u64;2]=[19,23];
+    if empty.len()!=0 {return 1;}
+    let allocation=try_alloc@(u64(42));
+    if allocation==None {return 2;}
+    let owner=allocation.inner();
+    ~empty;
+    if try_alloc@(u64(19))!=None {return 3;}
+    ~owner;
+    let next=try_alloc@(u64(42));
+    if next==None {return 4;}
+    let held=next.inner();
+    if *held!=42 || inline[0]+inline[1]!=42 {return 5;}
+    ~held;
+    42
+}
+"#;
+
+#[test]
+fn external_static_slots_are_explicit_and_rechecked_after_target_changes() {
+    let f=Fixture::new(SLOTS);
+    let mut s=Session::default();s.set_source_os(SourceOs::Other);
+    let mut t=profile(TargetKind::Freestanding);
+    s.set_external_target(t.clone());
+    let denied=f.check(&mut s);
+    assert!(denied.diagnostics.iter().any(|d|d.code=="HUE-PKG002"),"{:#?}",denied.diagnostics);
+    t.capabilities.insert("static_slots".into());s.set_external_target(t.clone());
+    for source in [SLOTS,ALIGNED_SLOTS,EMPTY_AND_STACK] {
+        f.write("main.hue",source);
+        let check=f.check(&mut s);assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+        let image=native::emit_c_external_freestanding(&check,native::Optimizations::default(),"board_main").unwrap();
+        assert_eq!(image.foreign_units.len(),1);assert!(image.c_sources.is_empty()&&image.links.is_empty());
+        let runtime=&image.foreign_units[0].text;
+        assert!(runtime.contains("__atomic_always_lock_free")&&runtime.contains("hue_c_slot_release"));
+        assert!(image.units.join("\n").contains("hue_c_slot_alloc("));
+        for text in [runtime.as_str(),image.header.as_str(),&image.units.join("\n")] {
+            for header in ["#include <stdlib.h>","#include <string.h>"] {
+                assert!(!text.contains(header),"{header}");
+            }
+            for symbol in ["malloc(","calloc(","realloc(","free(","aligned_alloc("] {
+                for (at,_) in text.match_indices(symbol) {
+                    assert!(at>0 && (text.as_bytes()[at-1].is_ascii_alphanumeric() || text.as_bytes()[at-1]==b'_'),"{symbol}");
+                }
+            }
+        }
+    }
+    t.capabilities.clear();s.set_external_target(t);
+    assert!(!f.check(&mut s).diagnostics.is_empty());
+}
+
+#[test]
+fn static_slots_preserve_strict_forbid_and_reject_missing_or_unsupported_policies() {
+    let f=Fixture::new(SLOTS);
+    f.write("board.toml",&PROFILE.replace("capabilities=[]","capabilities=[\"static_slots\"]"));
+    f.cli(&["verify",".","--target","MockBoard"],true);
+    f.write("hue.toml","name=\"external_free\"\n[build]\nheap=\"forbid\"\n[targets]\nMockBoard=\"board.toml\"\n");
+    let bad=f.cli(&["verify",".","--target","MockBoard"],false);
+    assert!(bad["diagnostics"].to_string().contains("HUE-PKG002"),"{bad}");
+    f.write("hue.toml","name=\"external_free\"\n[targets]\nMockBoard=\"board.toml\"\n");
+    f.write("main.hue","fn main()->i32{42}");
+    let bad=f.cli(&["verify",".","--target","MockBoard"],false);
+    assert!(bad["diagnostics"].to_string().contains("static_slots requires a root"),"{bad}");
+    for source in [
+        "#[allocator(select)] fn select(a:u64,b:u64,c:u64)->u64 {0} @fn main(){let p = @1;}",
+        "#[allocator(select)] fn select(a:u64,b:u64,c:u64)->u64 {0} @fn main(){#[allocator(std::alloc::Heap)] let p=try_alloc@(1);}",
+        "#[allocator(select)] fn select(a:u64,b:u64,c:u64)->u64 {0} @fn main(){let data:[u64;9]=[0,0,0,0,0,0,0,0,0];let p=try_alloc@(data);}",
+        "#[allocator(select)] fn select(a:u64,b:u64,c:u64)->u64 {0} trusted ffi fn external()->i32 effects:[]; fn main()->i32{external()}",
+    ] {
+        f.write("main.hue",source);f.cli(&["verify",".","--target","MockBoard"],false);
+    }
+}
+
+#[test]
+fn native_slots_gate_rechecks_strict_and_opaque_or_unsupported_paths() {
+    use hue::resolve::{PackageGraph,PackageKind,SourcePackage};
+    const ROOT: &str = "#[allocator(select)] fn select(a:u64,b:u64,c:u64)->u64 {0}";
+    let f=Fixture::new(SLOTS);
+    let mut t=profile(TargetKind::Freestanding);t.capabilities.insert("static_slots".into());
+    let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(t);
+    let graph=PackageGraph{name:"strict_slots".into(),root:SourcePackage{
+        entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},
+        dependencies:Default::default(),target:Some(TargetKind::Freestanding),firmware:None,ape:false,
+        forbid_heap:true,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+    let mut strict=s.check_package(&graph,Settings::default());
+    assert!(strict.diagnostics.iter().any(|d|d.code=="HUE-PKG002"),"{:#?}",strict.diagnostics);
+    strict.diagnostics.clear();
+    assert!(native::emit_c_external_freestanding(&strict,native::Optimizations::default(),"board_main").is_err());
+    for (label,body) in [
+        ("explicit heap override","@fn main(){#[allocator(std::alloc::Heap)] let p=try_alloc@(1);}"),
+        ("foreign contract","trusted ffi fn external()->i32 effects:[]; fn main()->i32{external()}"),
+        ("conditional foreign allocation","trusted ffi fn external()->i32 effects:[]; @fn main(){let n=external();let p=try_alloc@(n);}"),
+        ("unverified allocator path","@fn allocate(n:i32)->i32{let p=try_alloc@(n);100/n} @fn main()->i32{allocate@(0)}"),
+        ("indirect allocation","@fn allocate()->Option<@u64>{try_alloc@(u64(1))} @fn main(){let cb=allocate;let p=cb@();}"),
+        ("owned string","use std::string::String; @fn main(){let s=String::from@(\"abc\");}"),
+        ("owning map","use std::collections::HashMap; @fn main(){let mut map: HashMap<i32> = HashMap::new(); map.try_insert@(\"key\",4);}"),
+    ] {
+        let source=format!("{ROOT} {body}");
+        f.write("main.hue",&source);let mut c=f.check(&mut s);
+        // Some unsupported container bodies are valid Hue, but not admitted
+        // into the limited external runtime. Regardless of diagnostics,
+        // emission must fail with no fallback.
+        c.diagnostics.clear();
+        assert!(native::emit_c_external_freestanding(&c,native::Optimizations::default(),"board_main").is_err(),"{label}: {source}");
+    }
+    // A real independently verified bounded source is still admitted.
+    f.write("main.hue",SLOTS);
+    let c=f.check(&mut s);assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+    assert!(native::emit_c_external_freestanding(&c,native::Optimizations::default(),"board_main").is_ok());
+}
+
+#[test]
+fn static_slots_reject_incompatible_direct_session_and_cli_profiles() {
+    let f=Fixture::new(SLOTS);
+    let mut s=Session::default();s.set_source_os(SourceOs::Other);
+    for (environment,abi,extra) in [
+        (TargetKind::Freestanding,CAbi::Sysv64,Some("heap")),
+        (TargetKind::Freestanding,CAbi::Sysv64,Some("virtual_data_stack")),
+        (TargetKind::Freestanding,CAbi::Win64,None),
+        (TargetKind::Hosted,CAbi::Sysv64,None),
+    ] {
+        let mut t=ExternalTarget::new(abi);t.environment=environment;t.name=Some("MockBoard".into());
+        t.capabilities.insert("static_slots".into());if let Some(extra)=extra {t.capabilities.insert(extra.into());}
+        s.set_external_target(t);let mut c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.message.contains("static_slots")),"{:#?}",c.diagnostics);
+        c.diagnostics.clear();
+        assert!(native::emit_c_external_freestanding(&c,native::Optimizations::default(),"board_main").is_err());
+    }
+    for caps in ["[\"heap\",\"static_slots\"]","[\"virtual_data_stack\",\"static_slots\"]"] {
+        let manifest=PROFILE.replace("capabilities=[]",&format!("capabilities={caps}"));
+        f.write("board.toml",&manifest);f.cli(&["verify",".","--target","MockBoard"],false);
+    }
 }
