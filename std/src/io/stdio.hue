@@ -1,71 +1,91 @@
-//! Hosted standard streams. No buffering or global console changes.
-//! Raw byte output preserves bytes. Text output transcodes only for a
+//! Standard-stream capability. The caller owns every buffer.
+//! Host raw byte output preserves bytes. Text output transcodes only for a
 //! Windows console; redirected files/pipes retain the original UTF-8.
-use C "stdio.c";
 pub struct Transfer{pub bytes:usize,pub status:i32}
 pub fn ok()->i32{0}
 pub fn end_of_input()->i32{1}
 pub fn unavailable()->i32{2}
 pub fn io_failure()->i32{3}
 pub fn would_block()->i32{4}
-trusted ffi fn hue_stdio_read(out:&mut [u8],status:&mut i32)->usize
-    ens:[result<=out.len()]
-    effects:[Write(out),Write(status)];
-trusted ffi fn hue_stdio_write(data:&[u8],status:&mut i32)->usize
-    ens:[result<=data.len()]
-    effects:[Read(data),Write(status)];
-trusted ffi fn hue_stdio_write_error(data:&[u8],status:&mut i32)->usize
-    ens:[result<=data.len()]
-    effects:[Read(data),Write(status)];
-trusted ffi fn hue_stdio_write_utf8(data:&[u8],status:&mut i32)->usize
-    ens:[result<=data.len()]
-    effects:[Read(data),Write(status)];
-trusted ffi fn hue_stdio_write_error_utf8(data:&[u8],status:&mut i32)->usize
-    ens:[result<=data.len()]
-    effects:[Read(data),Write(status)];
+
+/// Process standard streams. Report transferred bytes, including partial
+/// progress on failure; status uses the constants above. Empty requests
+/// succeed without touching the host. Encoded UTF-8 operations are distinct
+/// from raw bytes: the host may transcode a real text console, but redirection
+/// retains the exact bytes. Use write_text/write_error_text for validated
+/// string inputs; encoded-byte calls also support stack-encoded scalars.
+pub provider Console {
+    fn read(out:&mut [u8])->Transfer ens:[result.bytes<=out.len()];
+    fn write_all(data:&[u8])->Transfer ens:[result.bytes<=data.len()];
+    fn write_error_all(data:&[u8])->Transfer ens:[result.bytes<=data.len()];
+    fn write_encoded_utf8(bytes:&[u8])->Transfer ens:[result.bytes<=bytes.len()];
+    fn write_error_encoded_utf8(bytes:&[u8])->Transfer ens:[result.bytes<=bytes.len()];
+}
+
+#[target(Windows,Linux,MacOS)] {
+    use C "stdio.c";
+    trusted ffi fn hue_stdio_read(out:&mut [u8],status:&mut i32)->usize
+        ens:[result<=out.len()]
+        effects:[Write(out),Write(status)];
+    trusted ffi fn hue_stdio_write(data:&[u8],status:&mut i32)->usize
+        ens:[result<=data.len()]
+        effects:[Read(data),Write(status)];
+    trusted ffi fn hue_stdio_write_error(data:&[u8],status:&mut i32)->usize
+        ens:[result<=data.len()]
+        effects:[Read(data),Write(status)];
+    trusted ffi fn hue_stdio_write_utf8(data:&[u8],status:&mut i32)->usize
+        ens:[result<=data.len()]
+        effects:[Read(data),Write(status)];
+    trusted ffi fn hue_stdio_write_error_utf8(data:&[u8],status:&mut i32)->usize
+        ens:[result<=data.len()]
+        effects:[Read(data),Write(status)];
+
+    impl Console {
+        fn read(out:&mut [u8])->Transfer {
+            let mut status:i32=0;
+            let bytes=hue_stdio_read(out,&mut status);
+            Transfer{bytes:bytes,status:status}
+        }
+        fn write_all(data:&[u8])->Transfer {
+            let mut status:i32=0;
+            let bytes=hue_stdio_write(data,&mut status);
+            Transfer{bytes:bytes,status:status}
+        }
+        fn write_error_all(data:&[u8])->Transfer {
+            let mut status:i32=0;
+            let bytes=hue_stdio_write_error(data,&mut status);
+            Transfer{bytes:bytes,status:status}
+        }
+        fn write_encoded_utf8(bytes:&[u8])->Transfer {
+            let mut status:i32=0;
+            let count=hue_stdio_write_utf8(bytes,&mut status);
+            Transfer{bytes:count,status:status}
+        }
+        fn write_error_encoded_utf8(bytes:&[u8])->Transfer {
+            let mut status:i32=0;
+            let count=hue_stdio_write_error_utf8(bytes,&mut status);
+            Transfer{bytes:count,status:status}
+        }
+    }
+}
+
 /// Read at most the requested capacity, or return EOF / a host error.
 /// A zero-capacity request is a successful no-op, not EOF.
-pub fn read(out:&mut [u8])->Transfer
-    ens:[result.bytes<=out.len()]
-{
-    let mut status:i32=0;
-    let bytes=hue_stdio_read(out,&mut status);
-    Transfer{bytes:bytes,status:status}
-}
+pub fn read(out:&mut [u8])->Transfer ens:[result.bytes<=out.len()]
+{Console::read(out)}
 /// Write all bytes to stdout, or return partial progress on host failure.
-pub fn write_all(data:&[u8])->Transfer
-    ens:[result.bytes<=data.len()]
-{
-    let mut status:i32=0;
-    let bytes=hue_stdio_write(data,&mut status);
-    Transfer{bytes:bytes,status:status}
-}
+pub fn write_all(data:&[u8])->Transfer ens:[result.bytes<=data.len()]
+{Console::write_all(data)}
 /// Write all bytes to stderr, without combining it with stdout.
-pub fn write_error_all(data:&[u8])->Transfer
-    ens:[result.bytes<=data.len()]
-{
-    let mut status:i32=0;
-    let bytes=hue_stdio_write_error(data,&mut status);
-    Transfer{bytes:bytes,status:status}
-}
+pub fn write_error_all(data:&[u8])->Transfer ens:[result.bytes<=data.len()]
+{Console::write_error_all(data)}
 /// For internally encoded Unicode scalars; no mutation or buffering.
-pkg fn write_encoded_utf8(bytes:&[u8])->Transfer
-    ens:[result.bytes<=bytes.len()]
-{
-    let mut status:i32=0;
-    let count=hue_stdio_write_utf8(bytes,&mut status);
-    Transfer{bytes:count,status:status}
-}
+pkg fn write_encoded_utf8(bytes:&[u8])->Transfer ens:[result.bytes<=bytes.len()]
+{Console::write_encoded_utf8(bytes)}
 /// Write UTF-8 text without adding a newline. Windows consoles use UTF-16;
 /// redirected files/pipes receive the exact UTF-8 bytes on every host.
-pub fn write_text(text:string)->Transfer
-    ens:[result.bytes<=text.len()]
-{write_encoded_utf8(text.bytes())}
+pub fn write_text(text:string)->Transfer ens:[result.bytes<=text.len()]
+{Console::write_encoded_utf8(text.bytes())}
 /// Write validated text to stderr with the same console/redirection rules.
-pub fn write_error_text(text:string)->Transfer
-    ens:[result.bytes<=text.len()]
-{
-    let mut status:i32=0;
-    let count=hue_stdio_write_error_utf8(text.bytes(),&mut status);
-    Transfer{bytes:count,status:status}
-}
+pub fn write_error_text(text:string)->Transfer ens:[result.bytes<=text.len()]
+{Console::write_error_encoded_utf8(text.bytes())}

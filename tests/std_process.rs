@@ -296,7 +296,7 @@ fn main()->i32{
 fn stdio_verifies_bounds_and_rejects_freestanding_native_calls(){
     let s=Scratch::new();let (ok,r)=verify(&s.source(STDIO_SOURCE));assert!(ok,"{}",r["diagnostics"]);
     let (ok,r)=verify(&s.source("#[target(freestanding)] use std::io::stdio; fn main()->i32{let data:[u8;1]=[65];let w=stdio::write_all(&data);w.status}"));
-    assert!(!ok,"{}",r["diagnostics"]);assert!(r["diagnostics"].to_string().contains("std::io::stdio"));
+    assert!(!ok,"{}",r["diagnostics"]);assert!(r["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-R017"&&d["message"].as_str().is_some_and(|m|m.contains("provider 'Console' has no implementation"))));
     let (ok,r)=verify(&s.source("#[target(freestanding)] use std::io::stdio; fn main()->i32{stdio::ok()}"));
     assert!(ok,"{}",r["diagnostics"]);
 }
@@ -329,7 +329,7 @@ fn buffered_stdio_verifies_and_rejects_freestanding(){
     assert_eq!(r["audit"]["summary"]["unchecked_sites"],0);
     let (ok,r)=verify(&s.source(&format!("#[target(freestanding)]\n{BUFFERED_STDIO_SOURCE}")));
     assert!(!ok,"{}",r["diagnostics"]);
-    assert!(r["diagnostics"].to_string().contains("std::io::stdio"),"{r}");
+    assert!(r["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-R017"&&d["message"].as_str().is_some_and(|m|m.contains("provider 'Console' has no implementation"))),"{r}");
 }
 #[test]
 #[ignore="requires packaged Hue native tools"]
