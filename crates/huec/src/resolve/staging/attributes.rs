@@ -606,7 +606,7 @@ fn install(
     loader.project.lex_time += start.elapsed();
     let start = std::time::Instant::now();
     let features = loader.project.external_target.as_ref().map(|target| &target.features);
-    let mut parsed = syntax::parse_declarations_with_target(&tokens, text, Some(loader.project.source_os), features, Some(loader.project.shader_backend.name()));
+    let mut parsed = syntax::parse_declarations_with_target(&tokens, text, Some(loader.project.source_os), features, Some(loader.project.shader_backend.name()), loader.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
     diagnostics.extend(parsed.errors);
     loader.needs_staging |= parsed.has_staging;
     loader.project.parse_time += start.elapsed();

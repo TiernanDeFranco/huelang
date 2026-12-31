@@ -1042,7 +1042,7 @@ fn finish_c_units(
     let mut ape_std_sources = BTreeSet::new();
     for (module, c) in &check.project.c_modules {
         let std_module = check.project.is_std_module(*module);
-        if (std_module || check.project.ape) && !work.foreign.contains_key(module) {
+        if (std_module || check.project.ape || check.project.lazy_provider_native_module(*module)) && !work.foreign.contains_key(module) {
             continue;
         }
         if check.project.firmware.is_some() && firmware_quad_module(check,*module) {
@@ -1060,7 +1060,7 @@ fn finish_c_units(
     }
     for binding in &check.project.c_bindings {
         if binding.kind == "record"
-            && (!check.project.is_std_module(binding.module)
+            && (!(check.project.is_std_module(binding.module) || check.project.lazy_provider_native_module(binding.module))
                 || work.foreign.contains_key(&binding.module))
         {
             work.foreign

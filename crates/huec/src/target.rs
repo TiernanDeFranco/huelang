@@ -13,6 +13,8 @@ use std::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalTarget {
     pub abi: CAbi,
+    /// Source selector identity of this exact manifest, independent of ABI and OS.
+    pub name: Option<String>,
     pub capabilities: BTreeSet<String>,
     /// Project-defined compile-time switches, independent of std capability permissions.
     pub features: BTreeSet<String>,
@@ -30,9 +32,12 @@ pub fn valid_feature_name(name: &str) -> bool {
 /// the ordinary host projection; sorted length-framed names cannot collide
 /// through concatenation or ordering.
 pub(crate) fn feature_key(target: Option<&ExternalTarget>) -> [u8; 32] {
-    let Some(target) = target.filter(|t| !t.features.is_empty()) else {return [0; 32];};
+    let Some(target) = target.filter(|t| !t.features.is_empty() || t.name.is_some()) else {return [0; 32];};
     let mut hash = blake3::Hasher::new();
-    hash.update(b"Hue target features v1\0");
+    hash.update(b"Hue target projection v2\0");
+    if let Some(name)=&target.name {
+        hash.update(&[1]);hash.update(&(name.len() as u64).to_le_bytes());hash.update(name.as_bytes());
+    } else {hash.update(&[0]);}
     for name in &target.features {
         hash.update(&(name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
@@ -44,6 +49,7 @@ impl ExternalTarget {
     pub fn new(abi: CAbi) -> Self {
         Self {
             abi,
+            name: None,
             capabilities: BTreeSet::new(),
             features: BTreeSet::new(),
             modules: BTreeMap::new(),

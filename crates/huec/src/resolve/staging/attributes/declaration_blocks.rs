@@ -95,7 +95,7 @@ pub(in crate::resolve) fn expand_declaration_macros(loader: &mut Loader<'_>) {
         }
         let source = &loader.sources.files[span.file].text;
         let features = loader.project.external_target.as_ref().map(|target| &target.features);
-        let parsed = syntax::parse_declarations_with_target(&tokens, source, Some(loader.project.source_os), features, Some(loader.project.shader_backend.name()));
+        let parsed = syntax::parse_declarations_with_target(&tokens, source, Some(loader.project.source_os), features, Some(loader.project.shader_backend.name()), loader.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
         let single_record = parsed.errors.is_empty()
             && matches!(parsed.body.items.as_slice(), [Item { kind: ItemKind::Struct(_), .. }]);
         let field_list = record_body && !single_record;
@@ -107,7 +107,7 @@ pub(in crate::resolve) fn expand_declaration_macros(loader: &mut Loader<'_>) {
             let wrapped = format!("{PREFIX}{input_text}\n}}");
             let (tokens, errors) = syntax::lex(span.file, &wrapped);
             let mut field_parse = syntax::parse_declarations_with_target(
-                &tokens, &wrapped, Some(loader.project.source_os), features, Some(loader.project.shader_backend.name()));
+                &tokens, &wrapped, Some(loader.project.source_os), features, Some(loader.project.shader_backend.name()), loader.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
             field_parse.errors.extend(errors);
             if !field_parse.errors.is_empty() {
                 let remap = |s: Span| Span::new(span.file,
@@ -451,7 +451,7 @@ impl BlockEval<'_> {
         let (tokens, errors) = syntax::lex(span.file, source);
         if !errors.is_empty() { return Err(error(span, "invalid record alias input")); }
         let parsed = syntax::parse_declarations_with_target(&tokens, source, Some(self.project.source_os),
-            self.project.external_target.as_ref().map(|target| &target.features), Some(self.project.shader_backend.name()));
+            self.project.external_target.as_ref().map(|target| &target.features), Some(self.project.shader_backend.name()), self.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
         let [Item { kind: ItemKind::Struct(record), .. }] = parsed.body.items.as_slice() else {
             return Err(error(span, "record alias builder needs one ordinary struct"));
         };
@@ -510,7 +510,7 @@ impl BlockEval<'_> {
         let (tokens, errors) = syntax::lex(span.file, source);
         if !errors.is_empty() { return Err(error(span, "invalid contextual macro block tokens")); }
         let parsed = syntax::parse_declarations_with_target(&tokens, source, Some(self.project.source_os),
-            self.project.external_target.as_ref().map(|target| &target.features), Some(self.project.shader_backend.name()));
+            self.project.external_target.as_ref().map(|target| &target.features), Some(self.project.shader_backend.name()), self.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
         if !parsed.errors.is_empty() { return Err(error(span, "contextual macro builder requires an ordinary function declaration block")); }
         let mut output = empty_expansion();
         let mut cursor = 0;
@@ -605,7 +605,7 @@ impl BlockEval<'_> {
         let source=&body.output.text;
         let (tokens,errors)=syntax::lex(span.file,source);
         if !errors.is_empty(){return Err(error(span,"invalid function alias block tokens"));}
-        let parsed=syntax::parse_declarations_with_target(&tokens,source,Some(self.project.source_os),self.project.external_target.as_ref().map(|target|&target.features),Some(self.project.shader_backend.name()));
+        let parsed=syntax::parse_declarations_with_target(&tokens,source,Some(self.project.source_os),self.project.external_target.as_ref().map(|target|&target.features),Some(self.project.shader_backend.name()), self.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
         if !parsed.errors.is_empty(){return Err(error(span,"function_type_aliases requires ordinary functions"));}
         let mut output=empty_expansion();
         for item in &parsed.body.items{
@@ -632,7 +632,7 @@ impl BlockEval<'_> {
         let (tokens, errors) = syntax::lex(span.file, source);
         if !errors.is_empty() { return Err(error(span, "invalid method block tokens")); }
         let parsed = syntax::parse_declarations_with_target(&tokens, source, Some(self.project.source_os),
-            self.project.external_target.as_ref().map(|target| &target.features), Some(self.project.shader_backend.name()));
+            self.project.external_target.as_ref().map(|target| &target.features), Some(self.project.shader_backend.name()), self.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
         if !parsed.errors.is_empty() || parsed.body.items.is_empty() {
             return Err(error(span, "method builder expects an ordinary function declaration block"));
         }

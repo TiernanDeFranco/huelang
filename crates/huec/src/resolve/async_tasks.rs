@@ -679,6 +679,7 @@ impl Generated {
     fn methods(&self, name: &str, functions: Vec<Function>, visibility: Visibility) -> Item {
         self.item(
             ItemKind::InherentImpl(InherentImplDecl {
+        target_selected: false,
                 generics: Vec::new(),
                 trait_bound: None,
                 capacity: None,

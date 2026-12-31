@@ -490,6 +490,28 @@ pub(crate) fn lower_cached(
             signature
         })
         .collect();
+    // Compare canonical semantic types, not source spelling. Provider methods
+    // lower directly to the selected verified ordinary function; no cast
+    // or phantom receiver is involved.
+    for provider in &project.providers {
+        for (index, declaration) in provider.declaration.methods.iter().enumerate() {
+            let f = &declaration.function;
+            let ty = |t: &ast::Type, errors: &mut Vec<Diagnostic>| resolved_type(t, errors, project, provider.module, &records, &[], &mut BTreeMap::new());
+            let params = f.params.iter().map(|p| ty(&p.ty, &mut errors)).collect::<Vec<_>>();
+            let ret = f.ret.as_ref().map_or(Type::Unit, |t| ty(t, &mut errors));
+            if let Some(&id) = provider.implementations.get(&index) {
+                let actual = &signatures[id];
+                if params.len() != actual.params.len()
+                    || params.iter().zip(&actual.params).any(|(a,b)| a != &b.ty)
+                    || ret != actual.ret || f.allocation != actual.allocation
+                {
+                    let mut diagnostic = Diagnostic::error("HUE-T017",format!("implementation of provider '{}::{}' does not match its typed signature or allocation marker",provider.declaration.name,f.name),actual.declaration);
+                    diagnostic.related.push(crate::diag::Related { span: declaration.span, message: "provider signature declared here".into() });
+                    errors.push(diagnostic);
+                }
+            }
+        }
+    }
     validate_c_headers(project, &signatures, &records, &mut errors);
     contracts::validate(project, &signatures, &records, &mut errors);
     let contracts: Vec<_> = project

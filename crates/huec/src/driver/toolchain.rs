@@ -340,10 +340,11 @@ impl Target {
         }
         Ok(Self {
             manifest,
-            name: m.name,
+            name: m.name.clone(),
             os,
             frontend: ExternalTarget {
                 abi,
+                name: Some(m.name),
                 capabilities: m.capabilities,
                 features: m.features,
                 modules,

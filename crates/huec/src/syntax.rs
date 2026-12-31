@@ -103,6 +103,7 @@ contextual_words! {
     Link => "link",
     Pkg => "pkg",
     Pub => "pub",
+    Provider => "provider",
     Req => "req",
     Serialize => "serialize",
     Default => "default",
@@ -808,6 +809,7 @@ pub enum ItemKind {
         target: Type,
     },
     DeclarationMacro(Attribute),
+    Provider(ProviderDecl),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -943,6 +945,12 @@ pub struct Directive {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderDecl {
+    pub name: String,
+    pub methods: Vec<Method>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TraitDecl {
     pub associated: Option<String>,
     #[serde(default)]
@@ -1010,6 +1018,9 @@ impl ImplDecl {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InherentImplDecl {
+    /// Explicit outer OS/named target selector reached this implementation.
+    #[serde(default)]
+    pub target_selected: bool,
     pub generics: Vec<String>,
     pub trait_bound: Option<Type>,
     pub capacity: Option<String>,
@@ -1682,12 +1693,12 @@ pub(crate) fn parse_declarations_with_features<'a>(
     os: Option<SourceOs>,
     features: Option<&'a BTreeSet<String>>,
 ) -> DeclarationParse {
-    parse_declarations_with_target(tokens,text,os,features,None)
+    parse_declarations_with_target(tokens,text,os,features,None,None)
 }
 
 pub(crate) fn parse_declarations_with_target<'a>(
     tokens: &'a [Token], text: &'a str, os: Option<SourceOs>,
-    features: Option<&'a BTreeSet<String>>, shader_backend: Option<&'static str>,
+    features: Option<&'a BTreeSet<String>>, shader_backend: Option<&'static str>, target_name: Option<&'a str>,
 ) -> DeclarationParse {
     let Some(mut parser) = parser(tokens, text) else {
         return DeclarationParse {
@@ -1701,6 +1712,7 @@ pub(crate) fn parse_declarations_with_target<'a>(
     parser.os = os;
     parser.features = features;
     parser.shader_backend = shader_backend;
+    parser.target_name = target_name;
     DeclarationParse {
         body: parser.module(),
         errors: parser.errors,
@@ -1725,6 +1737,8 @@ fn parser<'a>(tokens: &'a [Token], text: &'a str) -> Option<Parser<'a>> {
         os: None,
         features: None,
         shader_backend: None,
+        target_name: None,
+        target_gate_depth: 0,
         inactive: Vec::new(),
         capacity_uses: Vec::new(),
         local_imports: Vec::new(),
@@ -1851,6 +1865,9 @@ impl FunctionContext {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TargetSelector<'a> { Os(SourceOs), Custom(&'a str) }
+
 struct Parser<'a> {
     tokens: &'a [Token],
     text: &'a str,
@@ -1866,6 +1883,8 @@ struct Parser<'a> {
     os: Option<SourceOs>,
     features: Option<&'a BTreeSet<String>>,
     shader_backend: Option<&'static str>,
+    target_name: Option<&'a str>,
+    target_gate_depth: usize,
     inactive: Vec<Span>,
     capacity_uses: Vec<CapacityUse>,
     // Lexical aliases resolve to private synthetic imports, never authored module names.
@@ -1875,7 +1894,7 @@ struct Parser<'a> {
     import_ranges: Vec<(String, Span)>,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn peek(&self) -> Token {
         self.virtual_token.unwrap_or_else(|| {
             self.tokens.get(self.at).copied().unwrap_or(Token {
@@ -2494,7 +2513,8 @@ impl Parser<'_> {
                     || (self.next_name_is(0, Word::Static)
                         || self.next_name_is(0, Word::Const)
                         || self.next_name_is(0, Word::Type)
-                        || self.next_name_is(0, Word::Enum))
+                        || self.next_name_is(0, Word::Enum)
+                        || self.next_name_is(0, Word::Provider))
                         && matches!(self.next(1), Some(Ident | Mut))
             }
             At => self.lookahead_kind(1) == Some(Fn),
@@ -2511,7 +2531,7 @@ impl Parser<'_> {
             && self.item_start()
     }
 
-    fn os_selector(&self) -> Option<SourceOs> {
+    fn target_selector(&self) -> Option<TargetSelector<'a>> {
         use TokenKind::*;
         if !self.directive_start() || !self.next_name_is(self.attribute_name_offset(), Word::Target)
         {
@@ -2524,12 +2544,53 @@ impl Parser<'_> {
             3
         };
         let span = self.tokens.get(self.at + offset)?.span;
-        match &self.text[span.start..span.end] {
-            "Windows" => Some(SourceOs::Windows),
-            "Linux" => Some(SourceOs::Linux),
-            "MacOS" | "macOS" => Some(SourceOs::Macos),
+        Self::target_name_selector(&self.text[span.start..span.end])
+    }
+
+    fn target_name_selector(name: &'a str) -> Option<TargetSelector<'a>> {
+        match name {
+            "Windows" => Some(TargetSelector::Os(SourceOs::Windows)),
+            "Linux" => Some(TargetSelector::Os(SourceOs::Linux)),
+            "MacOS" | "macOS" => Some(TargetSelector::Os(SourceOs::Macos)),
+            // Named custom targets use PascalCase identifiers, not arbitrary
+            // environment text. Inactive SDK source can still be parsed on
+            // hosts where its manifest is deliberately unavailable.
+            name if name.len() <= 64 && name.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') => Some(TargetSelector::Custom(name)),
             _ => Option::None,
         }
+    }
+
+    fn selector_active(&self, selector: Option<TargetSelector<'_>>) -> bool {
+        self.os.is_none() || selector.is_some_and(|target| match target {
+            TargetSelector::Os(os) => Some(os)==self.os,
+            TargetSelector::Custom(name) => self.target_name==Some(name),
+        })
+    }
+
+    /// The opening parenthesis is already consumed. All names in a
+    /// target list are ORed, while nested selector blocks intersect.
+    fn projected_target_list(&mut self) -> Parse<bool> {
+        use TokenKind::*;
+        let mut selected = false;
+        let mut names = BTreeSet::new();
+        loop {
+            let token = self.expect(Ident, "a target identifier")?;
+            let name = &self.text[token.span.start..token.span.end];
+            let Some(selector) = Self::target_name_selector(name) else {
+                self.error(token.span, "expected Windows, Linux, MacOS or a PascalCase named target");
+                return Err(());
+            };
+            if !names.insert(name) {
+                self.error(token.span, "duplicate target in selector list");
+                return Err(());
+            }
+            selected |= self.selector_active(Some(selector));
+            if !self.eat(Comma) { break; }
+        }
+        self.expect(RParen, "`)` after target list")?;
+        self.expect(RBracket, "`]` after target selector")?;
+        Ok(selected)
     }
 
     /// Accept a declaration or an OS-restricted list in the same containing
@@ -2543,7 +2604,7 @@ impl Parser<'_> {
         use TokenKind::*;
         let modern = self.modern_attribute_start();
         let feature = self.at(Hash) && self.next_name_is(self.attribute_name_offset(), Word::Feature);
-        let host = self.os_selector();
+        let host = self.target_selector();
         if !modern && (feature || host.is_some() && self.next(4)==Some(Colon)) {
             self.legacy_metadata_here();
         }
@@ -2556,7 +2617,7 @@ impl Parser<'_> {
             {
                 self.error(
                     self.tokens[self.at + 3].span,
-                    "Target blocks require Windows, Linux, or MacOS",
+                    "Target blocks require Windows, Linux, MacOS, or a PascalCase custom target name",
                 );
                 return Err(());
             }
@@ -2612,17 +2673,27 @@ impl Parser<'_> {
             self.bump_as(HighlightKind::Type);
             self.expect(Colon, "`:` after target OS")?;
             self.expect(LBrace, "`{` before target declarations")?;
-            self.os.is_none_or(|os| Some(os) == host)
+            self.selector_active(host)
+        } else if modern {
+            self.bump();
+            self.expect(LBracket, "`[` before target selector")?;
+            self.bump_as(HighlightKind::Directive);
+            self.expect(LParen, "`(` before target list")?;
+            let chosen = self.projected_target_list()?;
+            grouped = self.eat(LBrace);
+            chosen
         } else {
             let directive = self.directive()?;
             if !matches!(&directive.argument.kind, ExprKind::Path(path) if path.len() == 1) {
-                self.error(directive.span, "Expected a single target OS");
+                self.error(directive.span, "Expected a single target identifier");
                 return Err(());
             }
             if modern { grouped = self.eat(LBrace); }
-            self.os.is_none_or(|os| Some(os) == host)
+            self.selector_active(host)
         };
-        self.nested(|p| {
+        let prior_gate = self.target_gate_depth;
+        self.target_gate_depth += usize::from(!feature && host.is_some());
+        let parsed = self.nested(|p| {
             if p.at(Eof) || p.at(RBrace) {
                 p.error(
                     start,
@@ -2637,7 +2708,7 @@ impl Parser<'_> {
                 p.expect(RBrace, "`}` after target declarations")?;
                 if !modern { p.expect(RBracket, "`]` after target block")?; }
             } else {
-                if p.os_selector().is_some() || p.at(Hash) && p.next_name_is(p.attribute_name_offset(), Word::Feature) {
+                if p.target_selector().is_some() || p.at(Hash) && p.next_name_is(p.attribute_name_offset(), Word::Feature) {
                     p.error(
                         p.peek().span,
                         "Use one selector per declaration; nest selectors inside a target or feature block",
@@ -2647,7 +2718,9 @@ impl Parser<'_> {
                 out.push(declaration(p)?);
             }
             Ok(())
-        })?;
+        });
+        self.target_gate_depth = prior_gate;
+        parsed?;
         if !selected {
             out.truncate(checkpoint.0);
             self.inactive.truncate(checkpoint.1);
@@ -2988,6 +3061,12 @@ impl Parser<'_> {
             Syscall => {
                 self.error(start, "`syscall` is reserved for raw kernel interfaces");
                 return Err(());
+            }
+            Ident if self.next_name_is(0, Word::Provider) => {
+                self.bump_as(HighlightKind::Keyword);
+                let name = self.name_as(HighlightKind::Type)?;
+                self.expect(LBrace, "`{` before provider signatures")?;
+                ItemKind::Provider(ProviderDecl { name, methods: self.methods(FunctionContext::Trait)? })
             }
             Trait => ItemKind::Trait(self.trait_decl()?),
             Impl => self.impl_decl()?,
@@ -3668,6 +3747,7 @@ impl Parser<'_> {
         self.expect(LBrace, "`{` before implementation methods")?;
         let methods = self.methods(FunctionContext::Impl)?;
         Ok(ItemKind::InherentImpl(InherentImplDecl {
+            target_selected: self.target_gate_depth != 0,
             generics,
             trait_bound,
             capacity,
@@ -4943,7 +5023,7 @@ impl Parser<'_> {
 
     fn directive_stmt(&mut self) -> Parse<Stmt> {
         use TokenKind::*;
-        if self.os_selector().is_some() {
+        if self.target_selector().is_some() {
             self.error(
                 self.peek().span,
                 "OS selectors guard declarations and methods, not executable statements",
@@ -5920,21 +6000,26 @@ impl Parser<'_> {
         let start = self.peek().span;
         let modern = self.modern_attribute_start();
         let feature = self.next_name_is(self.attribute_name_offset(), Word::Feature);
-        let host = self.os_selector();
+        let host = self.target_selector();
         if !modern { self.legacy_metadata_here(); }
         self.bump();
         if modern { self.expect(LBracket, "`[` before scope selector")?; }
         self.bump_as(if modern { HighlightKind::Directive } else { HighlightKind::Keyword });
         self.expect(if modern { LParen } else { LBracket }, "scope selector arguments")?;
-        let negate = feature && self.eat(Bang);
-        let token = self.expect(Ident, "feature or target name")?;
-        let name = &self.text[token.span.start..token.span.end];
-        let selected = if feature {
-            if !crate::target::valid_feature_name(name) { self.error(token.span, "Invalid feature name"); return Err(()); }
-            self.os.is_none() || self.features.is_some_and(|f| f.contains(name)) != negate
-        } else { self.os.is_none() || self.os == host };
-        if modern { self.expect(RParen, "`)` after scope selector argument")?; }
-        self.expect(RBracket, "`]` after scope selector")?;
+        let selected = if modern && !feature {
+            self.projected_target_list()?
+        } else {
+            let negate = feature && self.eat(Bang);
+            let token = self.expect(Ident, "feature or target name")?;
+            let name = &self.text[token.span.start..token.span.end];
+            let selected = if feature {
+                if !crate::target::valid_feature_name(name) { self.error(token.span, "Invalid feature name"); return Err(()); }
+                self.os.is_none() || self.features.is_some_and(|f| f.contains(name)) != negate
+            } else { self.selector_active(host) };
+            if modern { self.expect(RParen, "`)` after scope selector argument")?; }
+            self.expect(RBracket, "`]` after scope selector")?;
+            selected
+        };
         let checkpoint = (self.local_imports.len(), self.import_ranges.len(), self.inactive.len(), self.capacity_uses.len(), self.has_staging, self.local_bindings.len());
         let body = self.block()?;
         if selected { return Ok(ExprKind::Block(body)); }
@@ -5949,7 +6034,7 @@ impl Parser<'_> {
     }
 
     fn lexical_selector(&self) -> bool {
-        self.at(TokenKind::Hash) && (self.next_name_is(self.attribute_name_offset(), Word::Feature) || self.os_selector().is_some())
+        self.at(TokenKind::Hash) && (self.next_name_is(self.attribute_name_offset(), Word::Feature) || self.target_selector().is_some())
     }
 
     fn prefix(&mut self) -> Parse<Expr> {

@@ -420,6 +420,7 @@ impl Loader<'_> {
         implementation: InherentImplDecl,
     ) {
         let InherentImplDecl {
+            target_selected: _,
             generics,
             trait_bound,
             capacity: _,

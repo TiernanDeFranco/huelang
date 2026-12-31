@@ -28,6 +28,7 @@ mod c_config;
 mod coherence;
 mod headers;
 mod inherent;
+mod providers;
 mod inline_string;
 mod modules;
 mod syntax_cache;
@@ -259,6 +260,7 @@ pub struct Project {
     syntax_module: Option<usize>,
     os_module: Option<usize>,
     pub(crate) traits: Vec<TraitEntry>,
+    pub(crate) providers: Vec<providers::ProviderEntry>,
     macros: Vec<MacroEntry>,
     macro_role_alternates: BTreeMap<usize, usize>,
     trait_methods: BTreeMap<(usize, String), Vec<TraitMethod>>,
@@ -293,6 +295,8 @@ enum Target {
     CConstant(usize),
     Macro(usize),
     Standard(StandardItem, usize),
+    Provider(usize),
+    ProviderMethod(usize, usize),
 }
 
 #[derive(Debug)]
@@ -547,6 +551,11 @@ impl Project {
         };
         match target {
             Target::Function(index) => Ok(index),
+            Target::Provider(id) => Err(format!("'{}' is provider '{}'; choose one of its functions", path.join("::"), self.providers[id].declaration.name)),
+            Target::ProviderMethod(provider, method) => self.providers[provider].implementations.get(&method).copied().ok_or_else(|| {
+                let capability = &self.providers[provider];
+                format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.external_target.as_ref().and_then(|t|t.name.as_deref()).unwrap_or(self.source_os.name()), capability.declaration.methods[method].function.name)
+            }),
             Target::BoundFunction(_) => Err(format!(
                 "'{}' names a trait-bounded generic function. Call it directly with a concrete receiver",
                 path.join("::")
@@ -637,6 +646,7 @@ impl Project {
         for _ in 0..128 {
             match target {
                 Target::Record(id) => return Ok(id),
+                Target::Provider(id) => return Err(format!("provider '{}' is a target capability, not a concrete type or trait receiver",self.providers[id].declaration.name)),
                 Target::Variant(parent, tag) => return Ok(self.enum_records[&parent][tag]),
                 Target::CAlias(id) => {
                     let (owner, ty) = &self.c_aliases[id];
@@ -700,6 +710,7 @@ impl Project {
             Target::Proof(id) => Some(self.proofs[id].module),
             Target::Module(module) => Some(module),
             Target::Trait(trait_id) => Some(self.traits[trait_id].module),
+            Target::Provider(id) | Target::ProviderMethod(id, _) => Some(self.providers[id].module),
             Target::Macro(macro_id) => Some(self.macros[macro_id].module),
             Target::Standard(_, module) => Some(module),
             Target::Record(id) | Target::Variant(id, _) => Some(self.records[id].module),
@@ -1211,6 +1222,17 @@ impl Project {
             }
             match next {
                 Target::Module(index) => current = index,
+                Target::Provider(id) => {
+                    let name = components.next().expect("provider method path");
+                    if components.next().is_some() {
+                        return Err("provider functions have no nested items".into());
+                    }
+                    let method = self.providers[id].declaration.methods.iter().position(|m| &m.function.name == name)
+                        .ok_or_else(|| format!("provider '{}' has no function '{name}'", self.providers[id].declaration.name))?;
+                    // Method references are valid interface names even if the
+                    // current target has no provider. Calling resolves its ID.
+                    return Ok((Target::ProviderMethod(id,method),ceiling));
+                }
                 Target::Standard(StandardItem::InlineString, owner)
                     if let Some(capacity) = components
                         .peek()
@@ -1310,6 +1332,7 @@ impl Project {
                     ));
                 }
                 Target::Trait(_)
+                | Target::ProviderMethod(..)
                 | Target::Macro(_)
                 | Target::Standard(..)
                 | Target::Record(_)
@@ -1573,6 +1596,8 @@ pub(crate) fn load_cached_with_externs(
                     staging::specialize_inline_strings(&mut loader);
                 }
             }
+            loader.resolve_imports(false);
+            loader.resolve_providers();
             loader.resolve_imports(true);
             if !loader.project.macro_role_alternates.is_empty() && loader.diagnostics.is_empty() { loader.validate_macro_roles(); }
             loader.record_qualified_dependencies();
@@ -2362,13 +2387,14 @@ impl Loader<'_> {
             Some(self.project.source_os),
             features,
             Some(self.project.shader_backend.name()),
+            self.project.external_target.as_ref().and_then(|target|target.name.as_deref()),
         );
         // A source-only freestanding declaration may appear after gated items.
         // Reproject before loading names or paths; the host has no OS there.
         if module == 0 && self.project.modules[module].file == file && self.project.source_os != SourceOs::Other && parsed.body.items.iter().any(|item| matches!(&item.kind,
             ItemKind::Directive(d) if d.name == "target" && matches!(&d.argument.kind, ExprKind::Path(p) if p.as_slice() == ["freestanding"]))) {
             self.project.source_os = SourceOs::Other;
-            parsed = syntax::parse_declarations_with_target(&tokens, text, Some(SourceOs::Other), features, Some(self.project.shader_backend.name()));
+            parsed = syntax::parse_declarations_with_target(&tokens, text, Some(SourceOs::Other), features, Some(self.project.shader_backend.name()), self.project.external_target.as_ref().and_then(|target|target.name.as_deref()));
         }
         let syntax::DeclarationParse {
             body,
@@ -2648,6 +2674,9 @@ impl Loader<'_> {
                 }
                 ItemKind::Directive(directive) => {
                     self.project_directive(module, visibility, directive)
+                }
+                ItemKind::Provider(declaration) => {
+                    self.register_provider(module, visibility, declaration, span);
                 }
                 ItemKind::Trait(declaration) => {
                     if self.insert_name(
@@ -3457,6 +3486,12 @@ impl Loader<'_> {
             })
             .collect();
         for (module, span, visibility, implementation) in implementations {
+            if let syntax::TypeKind::Named(path)=&implementation.target.kind
+                && matches!(self.project.lookup(module,path),Ok((Target::Provider(_),_)))
+            {
+                self.diagnostics.push(Diagnostic::error("HUE-R017","a provider is a target capability, not a trait receiver type; implement the trait for an actual type",implementation.target.span));
+                continue;
+            }
             let exported = !visibility.is_private();
             let Some((trait_path, args)) = traits::trait_reference(&implementation.trait_ty) else {
                 self.diagnostics.push(Diagnostic::error(

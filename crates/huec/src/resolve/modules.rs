@@ -484,6 +484,9 @@ impl Project {
                         variant: &self.enums[&id][index],
                     },
                     Target::Trait(id) => ExportedItem::Trait(&self.traits[id].declaration),
+                    // Provider declarations are target-selected source
+                    // capabilities, not precompiled .huelib exports.
+                    Target::Provider(_) | Target::ProviderMethod(..) => continue,
                     Target::TypeAlias(id) => {
                         let (_, name, ty) = &self.type_aliases[id];
                         ExportedItem::TypeAlias { name, ty }
@@ -1000,6 +1003,13 @@ impl Loader<'_> {
                     target?
                 }
             };
+            if let Target::Provider(id) = target
+                && step + offset + 2 == path.len()
+            {
+                let name = path.last()?;
+                let method = self.project.providers[id].declaration.methods.iter().position(|m| &m.function.name == name)?;
+                return Some(Target::ProviderMethod(id,method));
+            }
             if let Target::Module(module) = target {
                 current = module;
             } else if step + offset + 1 != path.len() {
