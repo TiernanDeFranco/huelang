@@ -1,0 +1,15 @@
+//! Allocation-free Unicode scalar encoding for text and data formats.
+#[invariant(used>=1 && used<=4)]
+pub struct Encoding{pub bytes:[u8;4],pub used:usize}
+
+/// Encode a Unicode scalar as 1-4 bytes. Surrogates and out-of-range values refuse.
+pub fn encode(code:u32)->Option<Encoding>{
+    if code>1114111 || (code>=55296 && code<=57343){return None;}
+    if code<=127{return Encoding{bytes:[u8(code),0,0,0],used:1};}
+    let b=u8(code.bit_and(63).bit_or(128));
+    if code<=2047{return Encoding{bytes:[u8(code.shr(6).bit_or(192)),b,0,0],used:2};}
+    let c=u8(code.shr(6).bit_and(63).bit_or(128));
+    if code<=65535{return Encoding{bytes:[u8(code.shr(12).bit_or(224)),c,b,0],used:3};}
+    let d=u8(code.shr(12).bit_and(63).bit_or(128));
+    Encoding{bytes:[u8(code.shr(18).bit_or(240)),d,c,b],used:4}
+}

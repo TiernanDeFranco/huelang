@@ -2,8 +2,7 @@
 //! explicit and a malformed sequence never advances the caller's position.
 pub enum DecodeKind{Scalar,End,Invalid}
 pub struct ScalarStep{pub kind:DecodeKind,pub scalar:u32,pub next:usize}
-#[invariant(used>=1 && used<=4)]
-pub struct Encoding{pub bytes:[u8;4],pub used:usize}
+pub use std::unicode::{Encoding,encode};
 
 fn invalid(offset:usize)->ScalarStep ens:[result.next==offset,result.kind==DecodeKind::Invalid]{ScalarStep{kind:DecodeKind::Invalid,scalar:0,next:offset}}
 fn scalar(code:u32,next:usize)->ScalarStep ens:[result.next==next,result.scalar==code,result.kind==DecodeKind::Scalar]{ScalarStep{kind:DecodeKind::Scalar,scalar:code,next:next}}
@@ -50,15 +49,3 @@ pub fn decode(bytes:&[u8],offset:usize)->ScalarStep
 pub fn next(text:string,offset:usize)->ScalarStep
     ens:[result.next<=text.len()]
 { decode(text.bytes(),offset) }
-
-/// Encode a Unicode scalar as 1-4 bytes. Surrogates and out-of-range values refuse.
-pub fn encode(code:u32)->Option<Encoding>{
-    if code>1114111 || (code>=55296 && code<=57343){return None;}
-    if code<=127{return Encoding{bytes:[u8(code),0,0,0],used:1};}
-    let b=u8(code.bit_and(63).bit_or(128));
-    if code<=2047{return Encoding{bytes:[u8(code.shr(6).bit_or(192)),b,0,0],used:2};}
-    let c=u8(code.shr(6).bit_and(63).bit_or(128));
-    if code<=65535{return Encoding{bytes:[u8(code.shr(12).bit_or(224)),c,b,0],used:3};}
-    let d=u8(code.shr(12).bit_and(63).bit_or(128));
-    Encoding{bytes:[u8(code.shr(18).bit_or(240)),d,c,b],used:4}
-}

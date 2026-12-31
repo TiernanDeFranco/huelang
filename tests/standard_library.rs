@@ -411,7 +411,7 @@ fn json_string_decoding_verifies_with_explicit_disjoint_buffers() {
     let entry=fixture("../examples/json_strings/main.hue");
     let check=Session::default().check(&entry,Settings::default());
     assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
-    assert_std_sources(&check,&["std::json","std::json::strings","std::lib"]);
+    assert_std_sources(&check,&["std::json","std::json::strings","std::lib","std::unicode"]);
     let output=Command::new(env!("CARGO_BIN_EXE_hue"))
         .arg("verify").arg(entry).args(["--deny-trust","--deny-unchecked","--json"])
         .output().unwrap();
@@ -422,7 +422,7 @@ fn json_string_encoding_verifies_without_trust_or_unchecked(){
     let entry=fixture("../examples/json_encode/main.hue");
     let check=Session::default().check(&entry,Settings::default());
     assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
-    assert_std_sources(&check,&["std::json","std::json::strings","std::lib"]);
+    assert_std_sources(&check,&["std::json","std::json::strings","std::lib","std::unicode"]);
     let output=Command::new(env!("CARGO_BIN_EXE_hue")).arg("verify").arg(entry)
         .args(["--deny-trust","--deny-unchecked","--json"]).output().unwrap();
     assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));

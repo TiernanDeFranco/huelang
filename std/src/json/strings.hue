@@ -1,5 +1,7 @@
 //! Decode JSON string lexemes into caller storage. Validated UTF-8 input,
 //! strict escape and surrogate semantics, no allocation or temporary heap.
+use std::unicode;
+
 pub enum DecodeKind{Ok,Invalid,CapacityExceeded,TooLong}
 pub struct Decoded{pub kind:DecodeKind,pub bytes:usize}
 #[invariant(width<=4)]
@@ -31,15 +33,11 @@ fn escaped(ch:u8)->Option<u8>{
     if ch==116{return 9;}
     None
 }
-fn utf8(code:u32,next:usize)->Unit{
-    if code>1114111 || (code>=55296 && code<=57343){return invalid();}
-    if code<=127{return one(u8(code),next);}
-    let b=u8(code.bit_and(63).bit_or(128));
-    if code<=2047{return Unit{data:[u8(code.shr(6).bit_or(192)),b,0,0],width:2,next:next,valid:true};}
-    let c=u8(code.shr(6).bit_and(63).bit_or(128));
-    if code<=65535{return Unit{data:[u8(code.shr(12).bit_or(224)),c,b,0],width:3,next:next,valid:true};}
-    let d=u8(code.shr(12).bit_and(63).bit_or(128));
-    Unit{data:[u8(code.shr(18).bit_or(240)),d,c,b],width:4,next:next,valid:true}
+fn scalar_unit(code:u32,next:usize)->Unit{
+    let encoded=unicode::encode(code);
+    if encoded==None{return invalid();}
+    let scalar=encoded.inner();
+    Unit{data:scalar.bytes,width:scalar.used,next:next,valid:true}
 }
 fn unit(bytes:&[u8],start:usize,end:usize)->Unit
     req:[bytes.len()<=4096,start<end,end<=bytes.len()]
@@ -65,9 +63,9 @@ fn unit(bytes:&[u8],start:usize,end:usize)->Unit
         let low=hex4(tail[8..12]);if low==None{return invalid();}
         let second=low.inner();if second<56320 || second>57343{return invalid();}
         let code=65536+(first-55296)*1024+(second-56320);
-        return utf8(code,start+12);
+        return scalar_unit(code,start+12);
     }
-    utf8(first,start+6)
+    scalar_unit(first,start+6)
 }
 fn emit_unit(out:&mut [u8],decoded:Unit)->bool{
     if decoded.width==1{if out.len()<1{return false;}out[0]=decoded.data[0];return true;}
