@@ -1,0 +1,63 @@
+// Ordinary Hue API path, no C fixture calls or special backend handles.
+use std::render;
+use std::render::{metal,target};
+use std::math::Vec4;
+use pkg::texture_chain;
+
+fn pixels_ok(pixels:&[u8;16],expected:&[u8;4])->bool {
+    for i in 0..16 {if pixels[i]!=expected[i%4]{return false;}}
+    true
+}
+@fn exercise(force:u32)->i32 {
+    let mut status:i32=0;
+    let device=metal::open_offscreen@(force,0,&mut status);
+    if device.is_null(){return 1;}
+    let mut picture:render::Texture=0;
+    let mut sampler:render::Sampler=0;
+    let mut pipeline:render::Pipeline=0;
+    let mut surface:target::Target=0;
+    let mut unused:render::Texture=0;
+    let data:[u8;20]=[128,64,192,255,128,64,192,255,128,64,192,255,128,64,192,255,0,255,0,255];
+    status=render::create_texture_chain@(device,2,2,render::texture_rgba8_unorm(),2,&data,&mut picture);
+    if status!=0{render::shutdown(device);return status;}
+    status=render::create_sampler@(device,render::nearest(),render::clamp(),&mut sampler);
+    if status!=0{render::shutdown(device);return status;}
+    let shader=texture_chain::program();
+    if shader.vertex_bindless.len()==0||shader.fragment_bindless.len()==0{render::shutdown(device);return 2;}
+    status=#render::pipeline[device,shader,&mut pipeline];
+    if status!=0{render::shutdown(device);return status;}
+    status=target::create@(device,2,2,0,target::format_rgba8_unorm(),&mut surface,&mut unused);
+    if status!=0{render::shutdown(device);return status;}
+    for level in 0..2 {
+        let lod:f32=if level==0 {0.0}else{1.0};
+        let packed=texture_chain::pack(texture_chain::Draw{picture:texture_chain::texture(picture),filtering:texture_chain::sampler(sampler),params:Vec4{x:lod,y:0.5,z:0.5,w:0.0}});
+        status=render::begin_frame@(device);
+        if status!=0{render::shutdown(device);return status;}
+        status=target::begin(device,surface,0.0,0.0,0.0,0.0);
+        if status!=0{render::shutdown(device);return status;}
+        status=render::set_pipeline(device,pipeline);
+        if status!=0{render::shutdown(device);return status;}
+        status=render::push_constants(device,&packed);
+        if status!=0{render::shutdown(device);return status;}
+        status=render::draw(device,3,0);
+        if status!=0{render::shutdown(device);return status;}
+        status=target::end(device);
+        if status!=0{render::shutdown(device);return status;}
+        status=render::end_frame(device);
+        if status!=0{render::shutdown(device);return status;}
+        let mut pixels:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+        status=target::readback@(device,surface,&mut pixels,8);
+        if status!=0{render::shutdown(device);return status;}
+        let base:[u8;4]=[128,64,192,255];
+        let mip:[u8;4]=[0,255,0,255];
+        if level==0&&!pixels_ok(&pixels,&base){render::shutdown(device);return 3;}
+        if level==1&&!pixels_ok(&pixels,&mip){render::shutdown(device);return 4;}
+    }
+    render::shutdown(device);
+    0
+}
+@fn main()->i32 {
+    let status=exercise@(0);
+    if status!=0{return status;}
+    exercise@(1)
+}

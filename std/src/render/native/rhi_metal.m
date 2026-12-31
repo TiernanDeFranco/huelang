@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import "metal_frame_ring.h"
 #include "rhi_metal.h"
+#include "rhi_texture_chain.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <stdlib.h>
@@ -181,17 +182,39 @@ static rhi_result_t texture_new(MetalState *s,uint32_t w,uint32_t h,MTLPixelForm
     d.usage=usage;d.storageMode=MTLStorageModeShared;
     *out=[s->device newTextureWithDescriptor:d];return *out?RHI_OK:RHI_ERROR_OUT_OF_MEMORY;
 }
-static rhi_result_t create_texture(void *state,const rhi_texture_desc_t *d,rhi_texture_t *out) {
-    MetalState *s=state;id<MTLTexture> t=nil;
-    rhi_result_t res=texture_new(s,d->width,d->height,MTLPixelFormatRGBA8Unorm_sRGB,MTLTextureUsageShaderRead,&t);
+static BOOL bc_supported(const MetalState*s){
+    if(@available(macOS 11.0,*))return s->device.supportsBCTextureCompression;
+    return NO;
+}
+static rhi_result_t texture_chain(void *state,uint32_t w,uint32_t h,uint32_t format,uint32_t levels,const void*data,size_t size,rhi_texture_t*out){@autoreleasepool{
+    MetalState*s=state;*out=0;
+    rhi_texture_level_t layout[RHI_MAX_TEXTURE_LEVELS];size_t required=0;
+    rhi_result_t res=rhi_texture_chain_layout(w,h,format,levels,layout,&required);
     if(res)return res;
-    [t replaceRegion:MTLRegionMake2D(0,0,d->width,d->height) mipmapLevel:0 withBytes:d->rgba8 bytesPerRow:(size_t)d->width*4];
-    MetalResource *r=reserve(s,METAL_TEXTURE,t,out);[t release];return r?RHI_OK:RHI_ERROR_LIMIT;
+    if(!data||size!=required)return RHI_ERROR_INVALID_ARGUMENT;
+    if(w>16384||h>16384||size>RHI_TARGET_MAX_READBACK_BYTES)return RHI_ERROR_LIMIT;
+    BOOL bc=format==RHI_TEXTURE_BC1_SRGB||format==RHI_TEXTURE_BC3_SRGB;
+    if(bc&&!bc_supported(s))return RHI_ERROR_UNSUPPORTED;
+    static const MTLPixelFormat formats[]={MTLPixelFormatRGBA8Unorm_sRGB,MTLPixelFormatBC1_RGBA_sRGB,MTLPixelFormatBC3_RGBA_sRGB,MTLPixelFormatRGBA8Unorm};
+    MTLTextureDescriptor*d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[format] width:w height:h mipmapped:NO];
+    d.mipmapLevelCount=levels;d.usage=MTLTextureUsageShaderRead;d.storageMode=MTLStorageModeShared;
+    id<MTLTexture>t=[s->device newTextureWithDescriptor:d];if(!t)return RHI_ERROR_OUT_OF_MEMORY;
+    for(uint32_t i=0;i<levels;++i){
+        rhi_texture_level_t l=layout[i];
+        size_t pitch=bc?((l.width+3u)/4u)*(format==RHI_TEXTURE_BC1_SRGB?8u:16u):(size_t)l.width*4u;
+        [t replaceRegion:MTLRegionMake2D(0,0,l.width,l.height) mipmapLevel:i withBytes:(const unsigned char*)data+l.offset bytesPerRow:pitch];
+    }
+    MetalResource*r=reserve(s,METAL_TEXTURE,t,out);[t release];return r?RHI_OK:RHI_ERROR_LIMIT;
+}}
+static rhi_result_t create_texture(void *state,const rhi_texture_desc_t *d,rhi_texture_t *out) {
+    size_t bytes=0;rhi_result_t res=rhi_texture_chain_layout(d->width,d->height,RHI_TEXTURE_RGBA8_SRGB,1,NULL,&bytes);
+    return res?res:texture_chain(state,d->width,d->height,RHI_TEXTURE_RGBA8_SRGB,1,d->rgba8,bytes,out);
 }
 static rhi_result_t create_sampler(void *state,const rhi_sampler_desc_t *d,rhi_sampler_t *out) {
     MetalState *s=state;MTLSamplerDescriptor *desc=[MTLSamplerDescriptor new];
     desc.supportArgumentBuffers=s->tier2;
     desc.minFilter=desc.magFilter=d->filter==RHI_FILTER_LINEAR?MTLSamplerMinMagFilterLinear:MTLSamplerMinMagFilterNearest;
+    desc.mipFilter=d->filter==RHI_FILTER_LINEAR?MTLSamplerMipFilterLinear:MTLSamplerMipFilterNearest;
     desc.sAddressMode=desc.tAddressMode=d->address==RHI_ADDRESS_REPEAT?MTLSamplerAddressModeRepeat:MTLSamplerAddressModeClampToEdge;
     id<MTLSamplerState> sampler=[s->device newSamplerStateWithDescriptor:desc];[desc release];
     if(!sampler)return RHI_ERROR_OUT_OF_MEMORY;
@@ -691,7 +714,7 @@ static rhi_result_t compute_destroy(void*state,uint32_t handle){return remove_ki
 static void caps(const void*state,rhi_capabilities_t*out){
     const MetalState*s=state;out->compute=1;out->timestamps=1;
     out->max_workgroup_size=(uint32_t)MIN(s->device.maxThreadsPerThreadgroup.width,METAL_COMPUTE_WIDTH);
-    out->max_workgroups=METAL_COMPUTE_GROUPS;out->max_texture_size=16384;out->max_buffers=out->max_textures=out->max_samplers=out->max_pipelines=METAL_SLOTS;out->upload_capacity=METAL_UPLOAD_CAPACITY;out->max_frame_uploads=METAL_SLOTS;out->rgba8_srgb=1;
+    out->max_workgroups=METAL_COMPUTE_GROUPS;out->max_texture_size=16384;out->max_buffers=out->max_textures=out->max_samplers=out->max_pipelines=METAL_SLOTS;out->upload_capacity=METAL_UPLOAD_CAPACITY;out->max_frame_uploads=METAL_SLOTS;out->rgba8_srgb=1;out->bc_compression=bc_supported(s);
 }
 static void stats(const void*state,rhi_stats_t*out){
     const MetalState*s=state;out->gpu_ns=hue_metal_frame_gpu_ns(s->ring);
@@ -699,7 +722,7 @@ static void stats(const void*state,rhi_stats_t*out){
 static const rhi_target_backend_t targets={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_with_depth};
 static const rhi_backend_ext_t backend={
     .core={RHI_BACKEND_TARGET_FORMAT_ABI_VERSION,init,metal_shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload,begin_frame,begin_pass,set_pipeline,push,draw,end_pass,end_frame},
-    .targets=&targets,.capabilities=caps,.stats=stats,.compute_create=compute_create,.compute_run=compute_run,.compute_destroy=compute_destroy,.draw_indexed=draw_indexed,.update_buffer=update_buffer,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster
+    .targets=&targets,.texture_chain=texture_chain,.capabilities=caps,.stats=stats,.compute_create=compute_create,.compute_run=compute_run,.compute_destroy=compute_destroy,.draw_indexed=draw_indexed,.update_buffer=update_buffer,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster
 };
 const rhi_backend_t *rhi_metal_backend(void){return &backend.core;}
 

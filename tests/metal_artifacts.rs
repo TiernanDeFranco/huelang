@@ -397,3 +397,60 @@ fn metal_checked_storage_bounds_and_cache() {
     }
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and native GPU"]
+fn metal_texture_chain_native_and_direct() {
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-mips-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let native=root.join("std/src/render/native");
+    let direct=scratch.join("mips-direct.metallib");
+    let indirect=scratch.join("mips-native.metallib");
+    let input=fixture.join("texture_chain.huesl");
+    let d=hue::metal_artifact(&input,&fixture,&direct).unwrap();
+    let b=hue::metal_bindless_artifact(&input,&fixture,&indirect).unwrap();
+    for key in ["layout_id","bindings","draw_size"]{assert_eq!(d[key],b[key]);}
+    assert_eq!(d["draw_size"],32);
+    let entries=|report: &serde_json::Value| {
+        let e=report["entries"].as_array().unwrap();
+        [e.iter().find(|e|e["stage"]=="vertex").unwrap()["entry"].as_str().unwrap().to_owned(),
+         e.iter().find(|e|e["stage"]=="fragment").unwrap()["entry"].as_str().unwrap().to_owned()]
+    };
+    let de=entries(&d);let be=entries(&b);
+    let executable=scratch.join("texture-chain");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("texture-chain-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&executable).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    for force in [false,true] {
+        let mut cmd=Command::new(&executable);
+        cmd.arg(&direct).args(&de).arg(&indirect).args(&be);
+        if force{cmd.arg("force");}
+        let output=cmd.output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        let log=String::from_utf8_lossy(&output.stdout);
+        assert!(log.contains(if log.contains("BC=1"){"4864 pixels"}else{"3072 pixels"}));
+        println!("{log}");
+    }
+    // Exercise the ordinary high-level Hue interface through fresh and
+    // warm build-cache runs, without opening any Cocoa windows.
+    let project=scratch.join("project");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join("hue.toml"),"name = \"metal_texture_chain\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::copy(fixture.join("texture-chain-main.hue"),project.join("src/main.hue")).unwrap();
+    fs::copy(&input,project.join("src/texture_chain.huesl")).unwrap();
+    let app=scratch.join("app");
+    for _ in 0..2{
+        let output=Command::new(env!("CARGO_BIN_EXE_hue")).env("HUE_STD_PATH",root.join("std"))
+            .arg("build").arg(&project).args(["--shader-backend","metal","--backend","c","--jobs","2","--json","--out"])
+            .arg(&app).arg("--shared-cache").arg(scratch.join("cache")).output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        let output=Command::new(&app).output().unwrap();
+        assert!(output.status.success(),"exit {:?}\n{}\n{}",output.status.code(),String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}

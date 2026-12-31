@@ -200,6 +200,24 @@ through resize/recreation. No cross-backend timing claim is made. Additive
 blending remains explicitly unsupported pending agreement on its source RGB
 factor (the existing Vulkan and D3D12 implementations disagree).
 
+Metal implements the existing `std::render::create_texture_chain` contract.
+RGBA8_UNORM retains numeric channels (e.g. ambient occlusion and normal maps),
+while RGBA8_SRGB decodes RGB only; both accept explicitly supplied mip levels,
+including legal partial mip chains. The shared layout checks exact byte count,
+dimensions and level count before allocating any texture. Mip sampling uses
+the same nearest/linear filter choice as the Vulkan provider. BC1 and BC3
+sRGB compressed chains are available only when the native device advertises
+BC compression; sub-block mips and non-power-of-two edge blocks use rounded
+block pitches. No automatic mip generation or CPU decompression is introduced.
+The Apple M1 native and forced-direct fixture tests 4,864 sampled pixels each,
+exact except for a one-byte tolerance on sRGB decode and half-level interpolation.
+It checks level selection and clamping, partial chains, distinct edge blocks,
+BC1 RGB and BC3 alpha, truncated/oversized/invalid-count chains, idle-only
+creation, and retirement before collecting submitted pixels. Ordinary Hue
+code also creates and samples a linear two-level texture in both modes through
+fresh and warm builds. Other Metal devices were not tested; D3D12 currently
+only implements one-level RGBA8_UNORM via the chain API.
+
 Persistent buffer writes use the existing ordered `render::update_buffer`
 contract. On the unified-memory provider, a shared MTLBuffer whose last
 encoded use is absent or complete is written directly by one memcpy, without
