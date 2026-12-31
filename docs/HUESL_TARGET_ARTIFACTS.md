@@ -220,9 +220,19 @@ pixels, including first-index/base-vertex/first-instance offsets, back/front
 culling, occlusion, disabled depth writes, and stale/invalid/feedback rejection
 in both automatic and forced-direct modes. The native Cocoa window regression
 also draws indexed from a transient offset and checks equal-depth rejection
-through resize/recreation. No cross-backend timing claim is made. Additive
-blending remains explicitly unsupported pending agreement on its source RGB
-factor (the existing Vulkan and D3D12 implementations disagree).
+through resize/recreation. No cross-backend timing claim is made. Metal
+additive blending now follows the existing public straight-source contract:
+source RGB times source alpha plus destination RGB, with additive alpha.
+On normalized attachments the accumulated result clamps. The native
+Apple M1 oracle verifies 4,096 RGBA8 and 3,072 RGBA16_FLOAT exact pixels in
+each of native argument-table and forced-direct modes, including a zero-alpha
+nonzero-color layer, successive fractional-alpha layers, normalized saturation,
+and linear HDR RGB above 1.0. The ordinary Hue API fixture also passes fresh,
+warm and source-free native execution. Vulkan already implements that
+contract. D3D12's current additive source RGB factor is ONE rather than
+SRC_ALPHA (see `rhi_d3d12.cpp` pipeline creation); correction and matched
+native zero/partial-alpha tests are still needed before cross-backend parity
+can be claimed.
 
 Metal implements the existing `std::render::create_texture_chain` contract.
 RGBA8_UNORM retains numeric channels (e.g. ambient occlusion and normal maps),

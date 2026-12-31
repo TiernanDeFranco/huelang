@@ -579,3 +579,59 @@ fn metal_slot_generation_boundaries_and_reservation_rollback() {
     println!("{receipt}");
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and a native offscreen GPU"]
+fn metal_additive_straight_alpha_matches_unorm_and_hdr(){
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-additive-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let native=root.join("std/src/render/native");
+    let input=fixture.join("bindless_texture.huesl");
+    let direct=scratch.join("direct.metallib");let indirect=scratch.join("native.metallib");
+    let d=hue::metal_artifact(&input,&fixture,&direct).unwrap();
+    let b=hue::metal_bindless_artifact(&input,&fixture,&indirect).unwrap();
+    for key in ["layout_id","bindings","draw_size"]{assert_eq!(d[key],b[key]);}
+    assert_eq!(d["draw_size"],32);
+    let entries=|report:&serde_json::Value|{
+        let e=report["entries"].as_array().unwrap();
+        [e.iter().find(|v|v["stage"]=="vertex").unwrap()["entry"].as_str().unwrap().to_owned(),
+         e.iter().find(|v|v["stage"]=="fragment").unwrap()["entry"].as_str().unwrap().to_owned()]
+    };
+    let de=entries(&d);let ne=entries(&b);
+    let exe=scratch.join("additive-native");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("additive-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    for force in [false,true]{
+        let mut cmd=Command::new(&exe);cmd.arg(&direct).args(&de).arg(&indirect).args(&ne);
+        if force{cmd.arg("force");}
+        let result=cmd.output().unwrap();
+        assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+        let output=String::from_utf8_lossy(&result.stdout);
+        assert!(output.contains("4096 exact RGBA8 and 3072 exact RGBA16_FLOAT pixels"),"{output}");
+        assert!(output.contains(if force{"mode=direct"}else{"mode=native argument tables"}),"{output}");
+        println!("{output}");
+    }
+    let project=scratch.join("project");fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join("hue.toml"),"name = \"metal_additive\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::copy(fixture.join("additive-main.hue"),project.join("src/main.hue")).unwrap();
+    fs::copy(&input,project.join("src/additive.huesl")).unwrap();
+    let cache=scratch.join("cache");let app=scratch.join("app");
+    for _ in 0..2{
+        let built=Command::new(env!("CARGO_BIN_EXE_hue")).env("HUE_STD_PATH",root.join("std"))
+            .arg("build").arg(&project).args(["--shader-backend","metal","--backend","c","--jobs","2","--json","--out"])
+            .arg(&app).arg("--shared-cache").arg(&cache).output().unwrap();
+        assert!(built.status.success(),"{}\n{}",String::from_utf8_lossy(&built.stdout),String::from_utf8_lossy(&built.stderr));
+        let result=Command::new(&app).output().unwrap();
+        assert!(result.status.success(),"exit {:?}\n{}\n{}",result.status.code(),String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+    }
+    fs::remove_dir_all(&project).unwrap();fs::remove_dir_all(&cache).unwrap();
+    let result=Command::new(&app).env_remove("HUE_STD_PATH").output().unwrap();
+    assert!(result.status.success(),"exit {:?}\n{}",result.status.code(),String::from_utf8_lossy(&result.stderr));
+    fs::remove_dir_all(scratch).unwrap();
+}

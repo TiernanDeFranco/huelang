@@ -321,9 +321,6 @@ static id<MTLFunction> load_function(MetalState *s,const rhi_metal_shader_t *a,B
 }
 static rhi_result_t create_raster_format(void *state,const rhi_pipeline_desc_t *d,const rhi_raster_state_t *raster,MTLPixelFormat format,rhi_pipeline_t *out) {
     MetalState *s=state;
-    /* Vulkan and D3D12 currently disagree on additive source factors.
-       Do not invent a third semantic until that shared contract is resolved. */
-    if(raster->blend_mode==RHI_BLEND_ADDITIVE)return RHI_ERROR_UNSUPPORTED;
     const rhi_metal_shader_t *v=artifact(&d->vertex),*f=artifact(&d->fragment);
     if(!v||!f||v->draw_size!=d->push_size||f->draw_size!=d->push_size||v->sizes_count!=f->sizes_count||
         memcmp(v->min_bytes,f->min_bytes,sizeof(v->min_bytes))||memcmp(v->sizes_slots,f->sizes_slots,v->sizes_count))return RHI_ERROR_INVALID_ARGUMENT;
@@ -349,10 +346,13 @@ static rhi_result_t create_raster_format(void *state,const rhi_pipeline_desc_t *
     MTLRenderPipelineColorAttachmentDescriptor *color=p.colorAttachments[0];
     if(raster->blend_mode!=RHI_BLEND_OPAQUE){
         color.blendingEnabled=YES;
-        color.sourceRGBBlendFactor=raster->blend_mode==RHI_BLEND_STRAIGHT?MTLBlendFactorSourceAlpha:MTLBlendFactorOne;
-        color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        // Additive uses the documented straight-source contract: src RGB
+        // weighted by src alpha, plus dst RGB. Alpha channels add.
+        BOOL additive=raster->blend_mode==RHI_BLEND_ADDITIVE;
+        color.sourceRGBBlendFactor=raster->blend_mode==RHI_BLEND_PREMULTIPLIED?MTLBlendFactorOne:MTLBlendFactorSourceAlpha;
+        color.destinationRGBBlendFactor=additive?MTLBlendFactorOne:MTLBlendFactorOneMinusSourceAlpha;
         color.sourceAlphaBlendFactor=MTLBlendFactorOne;
-        color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        color.destinationAlphaBlendFactor=additive?MTLBlendFactorOne:MTLBlendFactorOneMinusSourceAlpha;
         color.rgbBlendOperation=color.alphaBlendOperation=MTLBlendOperationAdd;
     }
     NSError *err=nil;id<MTLRenderPipelineState> ps=[s->device newRenderPipelineStateWithDescriptor:p error:&err];

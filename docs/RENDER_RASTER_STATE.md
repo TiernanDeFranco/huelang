@@ -20,7 +20,8 @@ No depth write with depth off is allowed. CPU validation of named mode values
 occurs once at pipeline creation, never per vertex or fragment. Compare modes
 include less, less-equal, equal, greater, greater-equal, not-equal, always and off.
 Additive uses straight source alpha times source color plus destination color;
-the alpha channels add and clamp. Cull mode is none/back/front. Winding follows
+the alpha channels add, and normalized attachments clamp the accumulated values.
+HDR RGB may exceed one. Cull mode is none/back/front. Winding follows
 the native rasterizer viewport convention. No topology, depth-only target or
 custom blend-factor claim yet.
 
@@ -47,3 +48,22 @@ std and SDK; MSYS2 runtime path for optional validation layer.
 
 Next: consume this API in real PerroC material variants ported from original
 Rust WGSL, then add depth texture/shadow passes and benchmark matched scenes.
+
+## Apple Silicon additive verification
+
+The existing Metal raster API now uses the documented additive source-alpha
+factor, with source and destination alpha factors both ONE. The offscreen
+native M1 fixture checks each of 4,096 RGBA8 and 3,072 RGBA16_FLOAT pixels in
+automatic native argument-table and forced-direct modes. RGB with zero
+alpha contributes nothing; single and successive fractional-alpha layers
+add their weighted RGB and alpha; normalized lanes clamp, and floating RGB
+retains values above one. A mismatched target-format pipeline and invalid
+raster enum remain rejected without losing valid draw state. The ordinary
+Hue fixture also uses `render::blend_additive()` and precompiled artifacts;
+it runs after private project sources and build cache are removed.
+
+The D3D12 raster pipeline currently chooses ONE rather than SRC_ALPHA for
+additive source RGB. Its independent Windows correction should repeat the
+zero-alpha, single partial-alpha and accumulated RGBA8/HDR oracle, not
+merely test two layers that saturate to the same result. No D3D12
+additive parity is claimed here.
