@@ -19,7 +19,7 @@ use super::{
 
 mod declaration_blocks;
 pub(in crate::resolve) use declaration_blocks::expand_declaration_macros;
-use declaration_blocks::allowed_block_declaration;
+use declaration_blocks::{allowed_block_declaration, thread_companion, valid_thread_companions};
 mod inline_string;
 mod static_map;
 pub(in crate::resolve) use inline_string::specialize_inline_strings;
@@ -619,7 +619,16 @@ fn install(
         loader.diagnostics.extend(diagnostics);
         return;
     }
-    let valid = match (kind, parsed.body.items.as_mut_slice()) {
+    if !valid_thread_companions(&parsed.body.items) {
+        loader.diagnostics.push(error(invocation, "invalid parser-generated thread companions"));
+        return;
+    }
+    // Validate the macro's actual declaration shape without counting its
+    // parser-lifted worker/bridge pairs as authored declarations. Keep all
+    // companions for discovery once, alongside the final generated methods.
+    let (mut authored, companions): (Vec<_>, Vec<_>) = std::mem::take(&mut parsed.body.items)
+        .into_iter().partition(|item| !thread_companion(item));
+    let valid = match (kind, authored.as_mut_slice()) {
         (GeneratedItem::Function(expected), [item]) => matches!(&item.kind,
                 ItemKind::Function(function) if function.name == expected
                     && function.foreign.is_none()),
@@ -678,6 +687,8 @@ fn install(
         ));
         return;
     }
+    authored.extend(companions);
+    parsed.body.items = authored;
     loader.path_requests.extend(
         super::super::modules::qualified_paths(&tokens, text)
             .into_iter()

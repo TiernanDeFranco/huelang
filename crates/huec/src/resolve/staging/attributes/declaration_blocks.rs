@@ -19,6 +19,43 @@ struct Declarations {
     field_list: bool,
 }
 
+// Parser-lifted thread companions are not declarations supplied by the
+// macro input's text. Builders transform authored token ranges, and the
+// final output parse regenerates the companions from #threaded exactly once.
+pub(super) fn thread_companion(item: &Item) -> bool {
+    matches!(&item.kind, ItemKind::Function(function)
+        if matches!(function.origin, syntax::FunctionOrigin::ThreadWorker(_) | syntax::FunctionOrigin::ThreadCopyBridge(_)))
+}
+
+pub(super) fn valid_thread_companions(items: &[Item]) -> bool {
+    use syntax::FunctionOrigin;
+    let mut workers = std::collections::BTreeSet::new();
+    let mut bridges = std::collections::BTreeSet::new();
+    for item in items.iter().filter(|item| thread_companion(item)) {
+        let ItemKind::Function(function) = &item.kind else { unreachable!() };
+        if !item.visibility.is_private() { return false; }
+        match function.origin {
+            FunctionOrigin::ThreadWorker(id) => {
+                if function.ffi.is_some() || function.foreign.is_some() || !workers.insert(id) { return false; }
+            }
+            FunctionOrigin::ThreadCopyBridge(id) => {
+                if !function.foreign.as_ref().is_some_and(|d| d.contract && d.trust.is_none())
+                    || !function.ffi.as_ref().is_some_and(|i| i.abi == syntax::FfiAbi::C
+                        && i.symbol.as_deref() == Some("hue_std_thread_dispatch_copy")
+                        && i.library.is_none() && !i.export && !i.trusted_caller)
+                    || !bridges.insert(id)
+                { return false; }
+            }
+            FunctionOrigin::Authored => unreachable!("filtered parser companions"),
+        }
+    }
+    bridges.is_subset(&workers)
+}
+
+fn authored_items(items: &[Item]) -> impl Iterator<Item=&Item> {
+    items.iter().filter(|item| !thread_companion(item))
+}
+
 pub(super) fn allowed_block_declaration(item: &Item) -> bool {
     match &item.kind {
         ItemKind::Function(function) => function.foreign.is_none(),
@@ -95,8 +132,9 @@ pub(in crate::resolve) fn expand_declaration_macros(loader: &mut Loader<'_>) {
         }
         let source = &loader.sources.files[span.file].text;
         let parsed = syntax::parse_declarations_for_project(&tokens, source, &loader.project);
+        let authored = authored_items(&parsed.body.items).collect::<Vec<_>>();
         let single_record = parsed.errors.is_empty()
-            && matches!(parsed.body.items.as_slice(), [Item { kind: ItemKind::Struct(_), .. }]);
+            && matches!(authored.as_slice(), [Item { kind: ItemKind::Struct(_), .. }]);
         let field_list = record_body && !single_record;
         if field_list {
             // Validate ordinary field syntax by parsing precisely one synthetic
@@ -129,8 +167,9 @@ pub(in crate::resolve) fn expand_declaration_macros(loader: &mut Loader<'_>) {
                 loader.diagnostics.extend(parsed.errors);
                 continue;
             }
-            if parsed.body.items.is_empty() || parsed.body.items.len() > 64
-                || !parsed.body.items.iter().all(allowed_block_declaration)
+            if authored.is_empty() || authored.len() > 64
+                || !authored.iter().all(|item| allowed_block_declaration(item))
+                || !valid_thread_companions(&parsed.body.items)
             {
                 loader.diagnostics.push(error(invocation.span, "declaration block needs ordinary source declarations"));
                 continue;
@@ -507,10 +546,10 @@ impl BlockEval<'_> {
         let (tokens, errors) = syntax::lex(span.file, source);
         if !errors.is_empty() { return Err(error(span, "invalid contextual macro block tokens")); }
         let parsed = syntax::parse_declarations_for_project(&tokens, source, &self.project);
-        if !parsed.errors.is_empty() { return Err(error(span, "contextual macro builder requires an ordinary function declaration block")); }
+        if !parsed.errors.is_empty() || !valid_thread_companions(&parsed.body.items) { return Err(error(span, "contextual macro builder requires an ordinary function declaration block")); }
         let mut output = empty_expansion();
         let mut cursor = 0;
-        for (index, item) in parsed.body.items.iter().enumerate() {
+        for (index, item) in authored_items(&parsed.body.items).enumerate() {
             let ItemKind::Function(function) = &item.kind else { return Err(error(span, "contextual macro builder accepts functions only")); };
             let mut sites = Vec::new();
             for (i, token) in tokens.iter().enumerate() {
@@ -602,9 +641,9 @@ impl BlockEval<'_> {
         let (tokens,errors)=syntax::lex(span.file,source);
         if !errors.is_empty(){return Err(error(span,"invalid function alias block tokens"));}
         let parsed=syntax::parse_declarations_for_project(&tokens, source, &self.project);
-        if !parsed.errors.is_empty(){return Err(error(span,"function_type_aliases requires ordinary functions"));}
+        if !parsed.errors.is_empty() || !valid_thread_companions(&parsed.body.items){return Err(error(span,"function_type_aliases requires ordinary functions"));}
         let mut output=empty_expansion();
-        for item in &parsed.body.items{
+        for item in authored_items(&parsed.body.items){
             let ItemKind::Function(function)=&item.kind else{return Err(error(span,"function_type_aliases accepts functions only"));};
             if item.visibility.is_private(){continue;}
             if !function.generics.is_empty()||!function.value_params.is_empty()||function.params.len()<skip||function.params.len()>32 {
@@ -628,13 +667,14 @@ impl BlockEval<'_> {
         let (tokens, errors) = syntax::lex(span.file, source);
         if !errors.is_empty() { return Err(error(span, "invalid method block tokens")); }
         let parsed = syntax::parse_declarations_for_project(&tokens, source, &self.project);
-        if !parsed.errors.is_empty() || parsed.body.items.is_empty() {
+        if !parsed.errors.is_empty() || authored_items(&parsed.body.items).next().is_none()
+            || !valid_thread_companions(&parsed.body.items) {
             return Err(error(span, "method builder expects an ordinary function declaration block"));
         }
         let mut output = empty_expansion();
         generated_text(&mut output, prefix, span);
         let mut cursor = 0;
-        for item in &parsed.body.items {
+        for item in authored_items(&parsed.body.items) {
             let ItemKind::Function(function) = &item.kind else {
                 return Err(error(span, "method builder accepts functions only"));
             };
