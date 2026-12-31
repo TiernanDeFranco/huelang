@@ -114,11 +114,15 @@ fn custom_thread_jobs_cannot_mix_host_and_channel_family_or_forge_release(){
  for body in [
   "let h=ThreadJobs::start_u64@(worker,42);if h.is_null(){return;}hue_std_thread_close(h);",
   "let h=ThreadJobs::start_u64@(worker,42);if h.is_null(){return;}hue_std_thread_wait_u64(h);ThreadJobs::close(h);",
-  "let h=ThreadJobs::start_u64@(worker,42);if h.is_null(){return;}channel::close(h);",
+  "let h=ThreadJobs::start_u64@(worker,42);if h.is_null(){return;}channel::hue_std_channel_close(h);",
   "let h=ThreadJobs::start_u64@(worker,42);if h.is_null(){return;}ThreadJobs::close(h);ThreadJobs::wait_u64(h);",
  ]{
   f.write("main.hue",&format!("use std::thread::{{ThreadJobs,hue_std_thread_close,hue_std_thread_wait_u64,channel}};fn worker(n:u64)->u64{{n}} @fn main(){{{body}}}"));denied(&f.check(&mut s),"HUE-F014");
  }
+ f.write("main.hue",r#"use std::thread::{ThreadJobs,channel};fn worker(n:u64)->u64{n} @fn main(){let h=ThreadJobs::start_u64@(worker,42);if h.is_null(){return;}channel::close(h);}"#);
+ let c=f.check(&mut s);
+ assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("provider 'ThreadChannels' has no implementation for selected target 'MockJobs'")&&d.message.contains("implement 'close'")),"{:#?}",c.diagnostics);
+ assert!(native::emit(&c).is_err());
  f.write("adapter.hue",&CUSTOM_ADAPTER.replace("use self::mock_close as close;","unavailable close;"));f.write("main.hue","use std::thread::ThreadJobs;fn main(){}");denied(&f.check(&mut s),"HUE-F013");
 }
 #[test]
@@ -127,7 +131,7 @@ fn custom_external_target_does_not_fallback_to_raw_thread_channel_or_generated_b
  for source in [
   r#"use std::thread::{hue_std_thread_start_u64,hue_std_thread_close};fn worker(n:u64)->u64{n}@fn main(){let h=hue_std_thread_start_u64@(worker,42);if !h.is_null(){hue_std_thread_close(h);}}"#,
   r#"use std::thread::hue_std_thread_current_id;fn main()->i32{if hue_std_thread_current_id()==0{1}else{0}}"#,
-  r#"use std::thread::channel;fn worker(n:u64)->u64{n}@fn main(){let h=channel::open_u64@(worker,1);if !h.is_null(){channel::close(h);}}"#,
+  r#"use std::thread::channel;fn worker(n:u64)->u64{n}@fn main(){let h=channel::hue_std_channel_open_u64@(worker,1);if !h.is_null(){channel::hue_std_channel_close(h);}}"#,
   r#"use std::thread::Thread;fn main(){let _n=Thread::pump(1);}"#,
   r#"use std::thread::Thread;fn main(){let _n=#threaded[Thread::Main]{42};}"#,
   r#"use std::thread::Thread;struct Payload{n:u64}fn main(){let p=Payload{n:42};let _n=#threaded[Thread::Main,p]{p.n};}"#,

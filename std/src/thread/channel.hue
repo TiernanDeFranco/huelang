@@ -5,55 +5,96 @@ use C "channel.c";
 
 /// Start a worker and reserve room for capacity outstanding requests.
 /// Returns null on failure.
-pub use hue_std_channel_open_u64 as open_u64;
+pub use self::ThreadChannels::open_u64 as open_u64;
 pub trusted ffi @fn hue_std_channel_open_u64(worker: fn(u64) -> u64, capacity: usize) -> ^mut ()
     req: [capacity > 0]
     effects: [Start(worker), Acquire(hue_std_channel_close), Dealloc];
 
 /// Enqueue a copied value. Returns 0 when every slot is occupied, including
 /// slots holding results the caller has yet to receive.
-pub use hue_std_channel_try_send_u64 as try_send_u64;
+pub use self::ThreadChannels::try_send_u64 as try_send_u64;
 pub trusted ffi fn hue_std_channel_try_send_u64(channel: ^mut (), input: u64) -> u8
     ens: [result <= 1]
     effects: [BorrowHandle(channel, hue_std_channel_close)];
 
 /// Receive the oldest completed result if one is ready.
-pub use hue_std_channel_try_receive_u64 as try_receive_u64;
+pub use self::ThreadChannels::try_receive_u64 as try_receive_u64;
 pub trusted ffi fn hue_std_channel_try_receive_u64(channel: ^mut (), output: &mut u64) -> u8
     ens: [result <= 1]
     effects: [BorrowHandle(channel, hue_std_channel_close), Write(output)];
 
 /// Wait for the oldest submitted result, or return 0 if the queue is empty.
-pub use hue_std_channel_receive_u64 as receive_u64;
+pub use self::ThreadChannels::receive_u64 as receive_u64;
 pub trusted ffi fn hue_std_channel_receive_u64(channel: ^mut (), output: &mut u64) -> u8
     ens: [result <= 1]
     effects: [BorrowHandle(channel, hue_std_channel_close), Write(output)];
 
 /// Discard outstanding requests and results, finish any running callback,
 /// and release the channel.
-pub use hue_std_channel_close as close;
+pub use self::ThreadChannels::close as close;
 pub trusted ffi fn hue_std_channel_close(channel: ^mut ())
     effects: [Release(channel)];
 
 /// Native identity. The host can reuse IDs after thread exit.
-pub use hue_std_channel_worker_id as worker_id;
+pub use self::ThreadChannels::worker_id as worker_id;
 pub trusted ffi fn hue_std_channel_worker_id(channel: ^mut ()) -> u64
     effects: [BorrowHandle(channel, hue_std_channel_close)];
 
 /// Set a debugger label from UTF-8 bytes. Returns zero on failure.
-pub use hue_std_channel_set_name as set_name;
+pub use self::ThreadChannels::set_name as set_name;
 pub trusted ffi fn hue_std_channel_set_name(channel: ^mut (), name: &[u8]) -> u8
     effects: [BorrowHandle(channel, hue_std_channel_close), Read(name)];
 
 /// Submit without waiting for the lock. Zero means retry (busy or full).
-pub use hue_std_channel_try_submit_u64 as try_submit_u64;
+pub use self::ThreadChannels::try_submit_u64 as try_submit_u64;
 pub trusted ffi fn hue_std_channel_try_submit_u64(channel: ^mut (), input: u64) -> u8
     effects: [BorrowHandle(channel, hue_std_channel_close)];
 
 /// Consume the latest completed value and discard older results. Zero leaves output unchanged.
-pub use hue_std_channel_try_latest_u64 as try_latest_u64;
+pub use self::ThreadChannels::try_latest_u64 as try_latest_u64;
 pub trusted ffi fn hue_std_channel_try_latest_u64(channel: ^mut (), output: &mut u64) -> u8
     effects: [BorrowHandle(channel, hue_std_channel_close), Write(output)];
+
+/// Selected bounded request/result channel with an independently verified
+/// scalar worker. A successful open owns the queue and worker until close.
+/// Outstanding inputs and unread results both count against capacity.
+/// This family is distinct from one-shot ThreadJobs and the worker registry.
+pub provider ThreadChannels {
+    @fn open_u64(worker: fn(u64) -> u64, capacity: usize) -> ^mut ()
+        req: [capacity > 0]
+        effects: [Start(worker), Acquire(ThreadChannels::close), Dealloc];
+    fn try_send_u64(channel: ^mut (), input: u64) -> u8
+        ens: [result <= 1]
+        effects: [BorrowHandle(channel, ThreadChannels::close)];
+    fn try_receive_u64(channel: ^mut (), output: &mut u64) -> u8
+        ens: [result <= 1]
+        effects: [BorrowHandle(channel, ThreadChannels::close), Write(output)];
+    fn receive_u64(channel: ^mut (), output: &mut u64) -> u8
+        ens: [result <= 1]
+        effects: [BorrowHandle(channel, ThreadChannels::close), Write(output)];
+    fn close(channel: ^mut ()) effects: [Release(channel)];
+    fn worker_id(channel: ^mut ()) -> u64
+        effects: [BorrowHandle(channel, ThreadChannels::close)];
+    fn set_name(channel: ^mut (), name: &[u8]) -> u8
+        effects: [BorrowHandle(channel, ThreadChannels::close), Read(name)];
+    fn try_submit_u64(channel: ^mut (), input: u64) -> u8
+        effects: [BorrowHandle(channel, ThreadChannels::close)];
+    fn try_latest_u64(channel: ^mut (), output: &mut u64) -> u8
+        effects: [BorrowHandle(channel, ThreadChannels::close), Write(output)];
+}
+
+#[target(Windows,Linux,MacOS)]
+impl ThreadChannels {
+    use self::hue_std_channel_open_u64 as open_u64;
+    use self::hue_std_channel_try_send_u64 as try_send_u64;
+    use self::hue_std_channel_try_receive_u64 as try_receive_u64;
+    use self::hue_std_channel_receive_u64 as receive_u64;
+    use self::hue_std_channel_close as close;
+    use self::hue_std_channel_worker_id as worker_id;
+    use self::hue_std_channel_set_name as set_name;
+    use self::hue_std_channel_try_submit_u64 as try_submit_u64;
+    use self::hue_std_channel_try_latest_u64 as try_latest_u64;
+}
 
 /// Launch a snapshot worker. Only the launch owner can shut it down.
 pub use hue_std_thread_launch as launch;

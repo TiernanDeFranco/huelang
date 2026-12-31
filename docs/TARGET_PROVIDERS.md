@@ -361,3 +361,31 @@ external freestanding restrictions are unchanged. The caller-visible
 status protocol (including pending=8, cancelled=9, destination-too-small=10)
 and real worker behavior are requirements of the native adapter, not
 claims that arbitrary custom native code is independently verified.
+
+
+## Bounded scalar thread channels
+
+`std::thread::channel::ThreadChannels` selects the existing nine bounded
+scalar request/result channel operations: open_u64, try_send_u64,
+try_receive_u64, receive_u64, close, worker_id, set_name, try_submit_u64
+and try_latest_u64. Existing channel names re-export the exact same selected
+native IDs. The hosted Windows/Linux/macOS implementation binds the
+original C declarations and independent scalar Start callback proof,
+preserving the positive capacity requirement and exact caller effects.
+Both queued work and unread results count against capacity. A receive
+returns the oldest ready result, a latest receive discards older completed
+results without consuming unfinished work, and zero leaves output
+unchanged. Try-submit and try-latest may report lock contention. Close
+finishes the running callback and releases the channel, discarding pending
+work/results. This concrete closer family is distinct from one-shot
+ThreadJobs and from registry launch/shutdown or attach/detach.
+
+A registered named hosted target can explicitly supply the same native
+channel protocol. Missing capability or method does not fall back to the
+host; reached unavailable methods fail and dormant imports do not require
+native linkage. Raw legacy hosted channel names retain the existing
+frontend and native planner guard for custom OS targets. The named worker
+registry, Thread record, generated typed dispatch/copy bridge, private
+stateful native channels and other worker APIs are not migrated by this
+change. Their callback and lifetime protocols remain distinct; no raw
+typed payload authority or extra callback effects are introduced.
