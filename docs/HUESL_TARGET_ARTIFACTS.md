@@ -528,7 +528,7 @@ without the option, reflection and compiler cache semantics remain
 unchanged. Layout IDs still hash the actual reflected ABI; callers must
 use the selected artifact's own bindings and draw size.
 
-## First typed GPU-resident compute artifact (compiler-only)
+## Typed GPU-resident compute artifacts
 
 An explicit compute entry with the global invocation builtin is distinct
 from the prepared scalar map (which still has a CPU implementation):
@@ -564,18 +564,28 @@ binding slots. The structural layout ID is informational metadata, not a
 substitute for those checks or trusted bytecode verification. No guarantee
 that the shader writes every output element is implied.
 
-Vulkan export is a distinct little-endian `HCR1` packet (.hcr), not raw
-SPIR-V, HSP1 or the fixed map. Its eight-word header encodes magic, schema=1,
-backend=1, workgroup width, guarded invocation extent, binding count, stage
+Vulkan and D3D12 export a distinct little-endian `HCR1` packet (.hcr), not raw
+SPIR-V, HDX1, HSP1 or the fixed map. Its eight-word header encodes magic, schema=1,
+backend=1 (Vulkan) or 2 (D3D12), workgroup width, guarded invocation extent, binding count, stage
 word count and reserved zero. Each dense binding adds seven words: slot,
 access (1=read,3=read/write), stride, array count, required byte count and
 two words of structural element/stride/count layout ID. Actual validated
-SPIR-V follows. An imported shader generates `compute_artifact()`,
+SPIR-V or DXIL container words follow, respectively. An imported shader generates `compute_artifact()`,
 `workgroup_size()` and `dispatch_extent()`; no CPU fallback is generated.
 
-This milestone is compile-time reflection/artifact only. There is no native
-resident-dispatch API yet, and D3D12/Metal resident shader emission reports
-unsupported. Existing graphics artifacts and prepared map APIs are unchanged.
+Vulkan has a verified native resident provider. D3D12 resident shader emission
+is compiler-only; native D3D12 dispatch remains unsupported until its real
+provider is verified. Metal resident shader emission remains unsupported.
+For D3D12, `hue shader kernel.huesl --backend d3d12 --dxc <absolute-path>
+--out kernel.hcr` uses the same proven typed IR, raw native SRV `t<slot>` or
+UAV `u<slot>` in register space zero, SM6.0, and exact compiled PSV descriptor
+and thread-group metadata. `.hue` export supports the same generated module
+API. Missing/optimized-away slots are conservatively rejected instead of
+silently changing the binding ABI. Naga emits byte-offset arithmetic using the
+checked source types, stride and member offsets, and DXC produces the actual
+code. Raw PSV buffers have no source record layout metadata; PSV is a binding
+compatibility check, not an instruction-level proof or independently derived
+source layout ID. Existing graphics artifacts and prepared map APIs are unchanged.
 
 The optional RHI v10 resident-compute extension is separate from existing
 fixed-map compute capabilities. Query `compute::resident_limits` on the
@@ -606,6 +616,7 @@ alignment and no conflicting writable aliases, resource states, barriers
 and GPU-fence lifetime. Legacy raw buffers remain device-scoped (their raw
 integer IDs alone are not a universal cross-device authority).
 
-This ABI-only milestone does not install an executing resident provider:
-Vulkan, D3D12 and Metal continue to report unsupported for this new API
-until their real native implementations are verified.
+Vulkan uses the actual native resident table. The current shared native parser
+still accepts only Vulkan backend=1 packets. D3D12 backend=2 is emitted
+for offline compiler verification and a subsequent provider milestone; its
+current native table returns unsupported. Metal also remains unsupported.

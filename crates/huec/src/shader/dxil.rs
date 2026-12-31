@@ -4,6 +4,7 @@ use naga::compact::{KeepUnused, compact};
 use std::{fs, path::Path, process::Command};
 use serde_json::{Value,json};
 mod compute_native;
+mod resident_native;
 
 // Only accepts declarations emitted by the pinned Naga HLSL backend for
 // validated @draw resources. Never translate arbitrary HLSL source. Naga's
@@ -385,7 +386,7 @@ fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool,re
     use std::io::Write as _;
     let fail=|e:std::io::Error|e.to_string();
     let ext=if module{"hue"}else{"hdx"};
-    if let Some(out)=out && out.extension().is_none_or(|x|x!=ext){return Err(format!("D3D12 output must have .{ext} extension"));}
+    if let Some(out)=out && out.extension().is_none_or(|x|x!=ext&&(module||x!="hcr")){return Err(format!("D3D12 output must have .{ext} extension (resident compute: .hcr)"));}
     let (identity,companions)=tool_identity(dxc)?;
     let composed=modules::compose(path,root).map_err(|e|e.to_string())?;
     let graph=blake3::hash(composed.text.as_bytes()).to_hex().to_string();
@@ -393,12 +394,17 @@ fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool,re
     if let Some(kernel)=super::compute::lower(&specialized).map_err(|e|e.to_string())?{
         if reachable{return Err("reachable draw reflection requires graphics".into());}
         return match kernel {
-            super::compute::LoweredCompute::Map(kernel)=>
-                compute_native::publish(kernel,path,root,out,dxc,module,graph,identity,companions),
-            super::compute::LoweredCompute::Resident(_)=>
-                Err("GPU-resident compute DXIL emission is not yet supported".into()),
+            super::compute::LoweredCompute::Map(kernel)=>{
+                if !module&&out.is_some_and(|p|p.extension().is_none_or(|x|x!="hdx")){return Err("D3D12 fixed compute output must have .hdx extension".into());}
+                compute_native::publish(kernel,path,root,out,dxc,module,graph,identity,companions)
+            }
+            super::compute::LoweredCompute::Resident(kernel)=>{
+                if !module&&out.is_some_and(|p|p.extension().is_none_or(|x|x!="hcr")){return Err("D3D12 resident compute output must have .hcr extension".into());}
+                resident_native::publish(kernel,&specialized,path,root,out,dxc,module,graph,identity,companions)
+            }
         };
     }
+    if !module&&out.is_some_and(|p|p.extension().is_none_or(|x|x!="hdx")){return Err("D3D12 graphics output must have .hdx extension".into());}
     let g=graphics_with_reachable_draw(specialized,reachable).map_err(|e|e.to_string())?;
     if g.native.mesh.is_some(){return Err("D3D12 mesh shaders are not yet supported; use a vertex entry".into());}
     let hlsl=emit_hlsl(&g)?;

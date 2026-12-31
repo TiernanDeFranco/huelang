@@ -41,8 +41,8 @@ const USAGE: &str = "Hue compiler
 Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue <lex|parse> FILE [options]
        hue highlight <file.hue|->
-       hue shader FILE.huesl [--root SOURCE_DIR] [--reachable-draw] [--out FILE.hsp|FILE.spv]
-       hue shader FILE.huesl --backend d3d12 --dxc FILE [--reachable-draw] --out FILE.hdx|FILE.hue
+       hue shader FILE.huesl [--root SOURCE_DIR] [--reachable-draw] [--out FILE.hsp|FILE.spv|FILE.hcr]
+       hue shader FILE.huesl --backend d3d12 --dxc FILE [--reachable-draw] --out FILE.hdx|FILE.hue|FILE.hcr
        hue shader FILE.huesl --backend metal [--reachable-draw] --out FILE.metallib
        hue shader FILE.huesl --backend metal-bindless [--reachable-draw] --out FILE.metallib
        hue test FILE.hue [--json]

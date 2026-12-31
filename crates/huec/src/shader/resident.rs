@@ -33,28 +33,38 @@ struct Slot {
     bytes:u32,
     layout:u64,
 }
+#[derive(Clone,Copy)]
+pub(super) enum ArtifactBackend { Vulkan, D3d12 }
+impl ArtifactBackend {
+    fn wire(self)->u32{match self{Self::Vulkan=>1,Self::D3d12=>2}}
+    fn name(self)->&'static str{match self{Self::Vulkan=>"vulkan",Self::D3d12=>"d3d12"}}
+}
 impl Reflection {
-    pub fn packet(&self, code:&[u32])->Vec<u32>{
-        // 32-bit words: magic, schema, backend(Vulkan), width, extent,
+    pub fn roles(&self)->impl Iterator<Item=u32>+'_ {self.slots.iter().map(|s|s.access)}
+    pub fn packet(&self, code:&[u32])->Vec<u32>{self.packet_for(code,ArtifactBackend::Vulkan)}
+    pub fn packet_for(&self, code:&[u32],backend:ArtifactBackend)->Vec<u32>{
+        // 32-bit words: magic, schema, backend, width, extent,
         // binding count, stage word count, reserved; then each dense slot
         // [slot,access,stride,count,min_bytes,layout low,layout high].
-        let mut words=vec![MAGIC,1,1,self.width,self.extent,self.slots.len() as u32,code.len() as u32,0];
+        let mut words=vec![MAGIC,1,backend.wire(),self.width,self.extent,self.slots.len() as u32,code.len() as u32,0];
         for (i,s) in self.slots.iter().enumerate(){
             words.extend([i as u32,s.access,s.stride,s.count,s.bytes,s.layout as u32,(s.layout>>32) as u32]);
         }
         words.extend_from_slice(code);words
     }
-    pub fn report(&self)->Value{
-        json!({"kind":"resident_compute","artifact":"HCR1","backend":"vulkan",
+    pub fn report(&self)->Value{self.report_for(ArtifactBackend::Vulkan)}
+    pub fn report_for(&self,backend:ArtifactBackend)->Value{
+        json!({"kind":"resident_compute","artifact":"HCR1","backend":backend.name(),
             "resource_abi":"resident_storage_v1","workgroup_size":self.width,"dispatch_extent":self.extent,
             "bindings":self.slots.iter().enumerate().map(|(i,s)|json!({
                 "slot":i,"name":s.name,"access":if s.access==READ{"read"}else{"read_write"},
                 "stride":s.stride,"count":s.count,"min_bytes":s.bytes,"layout_id":format!("{:016x}",s.layout)
             })).collect::<Vec<_>>()})
     }
-    pub fn generated(&self,words:&[u32])->String{
+    pub fn generated(&self,words:&[u32])->String{self.generated_for(words,ArtifactBackend::Vulkan)}
+    pub fn generated_for(&self,words:&[u32],backend:ArtifactBackend)->String{
         let mut out=String::new();
-        emit_words(&mut out,"compute","artifact",&self.packet(words));
+        emit_words(&mut out,"compute","artifact",&self.packet_for(words,backend));
         writeln!(out,"pub fn workgroup_size() -> u32 {{ {} }}",self.width).unwrap();
         writeln!(out,"pub fn dispatch_extent() -> u32 {{ {} }}",self.extent).unwrap();
         out
