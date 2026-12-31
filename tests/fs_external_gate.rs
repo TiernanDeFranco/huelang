@@ -23,6 +23,22 @@ use std::fs::{FileSystem,Transfer};use std::ffi::CStr;
     unavailable read_exact;
     unavailable read_until;
     unavailable write_all_bytes;
+    unavailable open_directory;
+    unavailable open_directory_path;
+    unavailable next_entry;
+    unavailable close_directory;
+    unavailable path_metadata;
+    unavailable create_directory;
+    unavailable remove_empty_directory;
+    unavailable remove_file;
+    unavailable rename_no_replace;
+    unavailable rename_replace;
+    unavailable path_metadata_bytes;
+    unavailable create_directory_path;
+    unavailable remove_empty_directory_path;
+    unavailable remove_file_path;
+    unavailable rename_no_replace_path;
+    unavailable rename_replace_path;
 }
 "#;
 const PURE:&str=r#"
@@ -41,11 +57,14 @@ const HOST_CALLS:&[&str]=&[
     r#"use std::fs::{hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if !h.is_null(){hue_fs_close(h);}}"#,
     r#"use std::fs::{hue_fs_write,hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if h.is_null(){return;}let data:[u8;1]=[1];let _n=hue_fs_write@(h,&data,&mut status);hue_fs_close(h);}"#,
     r#"use std::fs::File;use std::ffi::CStr;@fn main(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);}"#,
-    r#"use std::fs::{FileMetadata,path_metadata};use std::ffi::CStr;@fn main(){let mut data=FileMetadata{bytes:0,modified_seconds:0,kind:0};let _status=path_metadata@(CStr::literal("unused.bin"),&mut data);}"#,
-    r#"use std::fs::Directory;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=Directory::open@(CStr::literal("."),&mut status);if !h.is_null(){Directory::close(h);}}"#,
+    r#"use std::fs::{hue_fs_open_directory,hue_fs_close_directory};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_open_directory@(CStr::literal("."),&mut status);if !h.is_null(){hue_fs_close_directory(h);}}"#,
     r#"use std::fs::async_io;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=async_io::start_read@(CStr::literal("unused.bin"),1,&mut status);if !h.is_null(){async_io::close_read(h);}}"#,
     r#"use std::fs::File;use std::ffi::CStr;@fn hidden(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);} trusted ffi export @fn expose(){hidden@();} fn main(){}"#,
     r#"use std::fs::File;use std::ffi::CStr;@fn hidden(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);} @fn main(){let cb=hidden;cb@();}"#,
+];
+const SELECTED_UNAVAILABLE:&[(&str,&str)]=&[
+        ("path_metadata",r#"use std::fs::{FileMetadata,path_metadata};use std::ffi::CStr;@fn main(){let mut data=FileMetadata{bytes:0,modified_seconds:0,kind:0};let _status=path_metadata@(CStr::literal("unused.bin"),&mut data);}"#),
+        ("open_directory",r#"use std::fs::Directory;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=Directory::open@(CStr::literal("."),&mut status);if !h.is_null(){Directory::close(h);}}"#),
 ];
 struct Fixture(PathBuf);
 impl Fixture{
@@ -77,6 +96,13 @@ fn external_custom_fs_capability_does_not_select_host_native_fallback(){
     for source in HOST_CALLS{
         f.write("main.hue",source);
         host_denied(&f.check(&mut s));
+    }
+    // A public path operation or Directory alias now selects a typed
+    // explicitly unavailable slot instead of reaching the private host C.
+    for (method,source) in SELECTED_UNAVAILABLE{
+        f.write("main.hue",source);let c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains(&format!("FileSystem::{method}"))&&d.message.contains("explicitly unavailable")),"{:#?}",c.diagnostics);
+        assert!(native::emit(&c).is_err());
     }
     // Compile-time evaluation has its own foreign/allocator rejection,
     // independent of the runtime reachability gate.
@@ -162,6 +188,14 @@ linker=[{quoted},"--target=x86_64-w64-windows-gnu"]
         let result=build();assert!(!result.status.success(),"unexpected host fallback");
         let report:serde_json::Value=serde_json::from_slice(&result.stdout).unwrap();
         assert!(report["diagnostics"].to_string().contains("has no hosted filesystem backend"),"{report}");
+        assert_eq!(fs::read(&out).unwrap(),before);
+    }
+    for (method,source) in SELECTED_UNAVAILABLE{
+        f.write("main.hue",source);
+        let result=build();assert!(!result.status.success(),"unexpected selected unavailable path");
+        let report:serde_json::Value=serde_json::from_slice(&result.stdout).unwrap();
+        let diagnostics=report["diagnostics"].to_string();
+        assert!(diagnostics.contains(&format!("FileSystem::{method}"))&&diagnostics.contains("explicitly unavailable"),"{report}");
         assert_eq!(fs::read(&out).unwrap(),before);
     }
     for file in ["main.hue","adapter.hue","mock.toml"]{fs::remove_file(f.0.join(file)).unwrap();}

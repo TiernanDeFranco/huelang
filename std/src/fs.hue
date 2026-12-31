@@ -198,6 +198,39 @@ pub provider FileSystem {
     @fn write_all_bytes(file: ^mut (), data: &[u8], status: &mut i32) -> usize
         ens: [result <= data.len()]
         effects: [BorrowHandle(file, FileSystem::close), Read(data), Write(status)];
+    @fn open_directory(path: &CStr, status: &mut i32) -> ^mut ()
+        effects: [Read(path), Write(status), Acquire(FileSystem::close_directory)];
+    @fn open_directory_path(path:&[u8],status:&mut i32)->^mut ()
+        effects:[Read(path),Write(status),Acquire(FileSystem::close_directory)];
+    @fn next_entry(directory: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+        ens: [result <= out.len()]
+        effects: [BorrowHandle(directory, FileSystem::close_directory), Write(out), Write(status)];
+    fn close_directory(directory: ^mut ())
+        effects: [Release(directory)];
+    @fn path_metadata(path:&CStr,out:&mut FileMetadata)->i32
+        effects:[Read(path),Write(out)];
+    @fn create_directory(path:&CStr)->i32
+        effects:[Read(path)];
+    @fn remove_empty_directory(path:&CStr)->i32
+        effects:[Read(path)];
+    @fn remove_file(path:&CStr)->i32
+        effects:[Read(path)];
+    @fn rename_no_replace(source:&CStr,destination:&CStr)->i32
+        effects:[Read(source),Read(destination)];
+    @fn rename_replace(source:&CStr,destination:&CStr)->i32
+        effects:[Read(source),Read(destination)];
+    @fn path_metadata_bytes(path:&[u8],out:&mut FileMetadata)->i32
+        effects:[Read(path),Write(out)];
+    @fn create_directory_path(path:&[u8])->i32
+        effects:[Read(path)];
+    @fn remove_empty_directory_path(path:&[u8])->i32
+        effects:[Read(path)];
+    @fn remove_file_path(path:&[u8])->i32
+        effects:[Read(path)];
+    @fn rename_no_replace_path(source:&[u8],destination:&[u8])->i32
+        effects:[Read(source),Read(destination)];
+    @fn rename_replace_path(source:&[u8],destination:&[u8])->i32
+        effects:[Read(source),Read(destination)];
 }
 
 #[target(Windows, Linux, MacOS)]
@@ -222,10 +255,51 @@ impl FileSystem {
     use self::hue_fs_read_exact as read_exact;
     use self::hue_fs_read_until as read_until;
     use self::hue_fs_write_all_bytes as write_all_bytes;
+    use self::hue_fs_open_directory as open_directory;
+    use self::hue_fs_open_directory_path as open_directory_path;
+    use self::hue_fs_next_entry as next_entry;
+    use self::hue_fs_close_directory as close_directory;
+    use self::hue_fs_path_metadata as path_metadata;
+    use self::hue_fs_create_directory as create_directory;
+    use self::hue_fs_remove_empty_directory as remove_empty_directory;
+    use self::hue_fs_remove_file as remove_file;
+    use self::hue_fs_rename_no_replace as rename_no_replace;
+    use self::hue_fs_rename_replace as rename_replace;
+    use self::hue_fs_path_metadata_bytes as path_metadata_bytes;
+    use self::hue_fs_create_directory_path as create_directory_path;
+    use self::hue_fs_remove_empty_directory_path as remove_empty_directory_path;
+    use self::hue_fs_remove_file_path as remove_file_path;
+    use self::hue_fs_rename_no_replace_path as rename_no_replace_path;
+    use self::hue_fs_rename_replace_path as rename_replace_path;
 }
 
 /// The legacy API is the same target-selected function, not a wrapper.
 pub use self::FileSystem::read_all as read_all;
+
+/// Query named path metadata without acquiring a handle; may observe a different state than a later open.
+pub use self::FileSystem::path_metadata as path_metadata;
+/// Create one directory; parent must exist. Never replace a path.
+pub use self::FileSystem::create_directory as create_directory;
+/// Remove only the named empty directory; never traverse recursively.
+pub use self::FileSystem::remove_empty_directory as remove_empty_directory;
+/// Remove only the named file/link; never traverse recursively.
+pub use self::FileSystem::remove_file as remove_file;
+/// Rename without replacing an existing destination or a racy check-then-rename fallback.
+pub use self::FileSystem::rename_no_replace as rename_no_replace;
+/// Explicitly permit native replacement; no cross-volume copy or durability promise.
+pub use self::FileSystem::rename_replace as rename_replace;
+/// Metadata for a bounded dynamic byte path.
+pub use self::FileSystem::path_metadata_bytes as path_metadata_bytes;
+/// Create one directory using a bounded dynamic byte path.
+pub use self::FileSystem::create_directory_path as create_directory_path;
+/// Remove one named empty directory using a bounded dynamic byte path.
+pub use self::FileSystem::remove_empty_directory_path as remove_empty_directory_path;
+/// Remove one named file/link using a bounded dynamic byte path.
+pub use self::FileSystem::remove_file_path as remove_file_path;
+/// No-replace rename of two validated bounded dynamic byte paths.
+pub use self::FileSystem::rename_no_replace_path as rename_no_replace_path;
+/// Explicit replacement rename of two validated bounded dynamic byte paths.
+pub use self::FileSystem::rename_replace_path as rename_replace_path;
 
 /// Create or truncate a file, write every byte or report the partial
 /// transfer. Check the buffered close for delayed writes and release the
@@ -255,20 +329,16 @@ pub fn directory_not_empty()->i32{9}
 
 /// Query path metadata without acquiring a file handle. Follows host stat
 /// semantics, and may observe a different state than a subsequent open.
-pub trusted ffi @fn path_metadata(path:&CStr,out:&mut FileMetadata)->i32
-    symbol:"hue_fs_path_metadata"
+trusted ffi @fn hue_fs_path_metadata(path:&CStr,out:&mut FileMetadata)->i32
     effects:[Read(path),Write(out)];
 /// Create one directory; parent must already exist. Never replace a path.
-pub trusted ffi @fn create_directory(path:&CStr)->i32
-    symbol:"hue_fs_create_directory"
+trusted ffi @fn hue_fs_create_directory(path:&CStr)->i32
     effects:[Read(path)];
 /// Remove the explicitly named empty directory only; no recursive traversal.
-pub trusted ffi @fn remove_empty_directory(path:&CStr)->i32
-    symbol:"hue_fs_remove_empty_directory"
+trusted ffi @fn hue_fs_remove_empty_directory(path:&CStr)->i32
     effects:[Read(path)];
 /// Remove the explicitly named file/link, never recursively.
-pub trusted ffi @fn remove_file(path:&CStr)->i32
-    symbol:"hue_fs_remove_file"
+trusted ffi @fn hue_fs_remove_file(path:&CStr)->i32
     effects:[Read(path)];
 
 /// The host/filesystem cannot provide the requested operation or policy.
@@ -278,13 +348,11 @@ pub fn cross_device()->i32{11}
 
 /// Rename without replacing an existing destination. No check-then-rename
 /// fallback: unsupported hosts return unsupported rather than racing.
-pub trusted ffi @fn rename_no_replace(source:&CStr,destination:&CStr)->i32
-    symbol:"hue_fs_rename_no_replace"
+trusted ffi @fn hue_fs_rename_no_replace(source:&CStr,destination:&CStr)->i32
     effects:[Read(source),Read(destination)];
 /// Explicitly permit replacement using the native host rename policy.
 /// Does not copy across volumes, recursively remove, or guarantee durability.
-pub trusted ffi @fn rename_replace(source:&CStr,destination:&CStr)->i32
-    symbol:"hue_fs_rename_replace"
+trusted ffi @fn hue_fs_rename_replace(source:&CStr,destination:&CStr)->i32
     effects:[Read(source),Read(destination)];
 
 /// Bounded complete-file read from a dynamic byte path.
@@ -318,21 +386,15 @@ pub trusted ffi @fn hue_fs_open_directory_path(path:&[u8],status:&mut i32)->^mut
     effects:[Read(path),Write(status),Acquire(hue_fs_close_directory)];
 /// Bounded dynamic equivalents of the CStr path operations. Both names of
 /// a rename are validated before a native operation. No recursive traversal.
-pub trusted ffi @fn path_metadata_bytes(path:&[u8],out:&mut FileMetadata)->i32
-    symbol:"hue_fs_path_metadata_bytes"
+trusted ffi @fn hue_fs_path_metadata_bytes(path:&[u8],out:&mut FileMetadata)->i32
     effects:[Read(path),Write(out)];
-pub trusted ffi @fn create_directory_path(path:&[u8])->i32
-    symbol:"hue_fs_create_directory_path"
+trusted ffi @fn hue_fs_create_directory_path(path:&[u8])->i32
     effects:[Read(path)];
-pub trusted ffi @fn remove_empty_directory_path(path:&[u8])->i32
-    symbol:"hue_fs_remove_empty_directory_path"
+trusted ffi @fn hue_fs_remove_empty_directory_path(path:&[u8])->i32
     effects:[Read(path)];
-pub trusted ffi @fn remove_file_path(path:&[u8])->i32
-    symbol:"hue_fs_remove_file_path"
+trusted ffi @fn hue_fs_remove_file_path(path:&[u8])->i32
     effects:[Read(path)];
-pub trusted ffi @fn rename_no_replace_path(source:&[u8],destination:&[u8])->i32
-    symbol:"hue_fs_rename_no_replace_path"
+trusted ffi @fn hue_fs_rename_no_replace_path(source:&[u8],destination:&[u8])->i32
     effects:[Read(source),Read(destination)];
-pub trusted ffi @fn rename_replace_path(source:&[u8],destination:&[u8])->i32
-    symbol:"hue_fs_rename_replace_path"
+trusted ffi @fn hue_fs_rename_replace_path(source:&[u8],destination:&[u8])->i32
     effects:[Read(source),Read(destination)];

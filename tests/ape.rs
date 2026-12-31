@@ -231,6 +231,10 @@ fn main(){let close=File::close;}"#,
 @fn main(){let mut data:[u8;1]=[0];let read=File::read_all;let result=read@(CStr::literal("input.bin"),&mut data);}"#,
         r#"use std::fs::{File,FileSystem};use std::ffi::CStr;
 @fn main(){let data:[u8;1]=[42];let mut status:i32=0;let f=File::create@(CStr::literal("output.bin"),0,&mut status);if !f.is_null(){let _n=FileSystem::write_all_bytes@(f,&data,&mut status);File::close(f);}}"#,
+        r#"use std::fs::Directory;use std::ffi::CStr;
+@fn main(){let mut status:i32=0;let d=Directory::open@(CStr::literal("."),&mut status);if !d.is_null(){Directory::close(d);}}"#,
+        r#"use std::fs::{FileMetadata,path_metadata};use std::ffi::CStr;
+@fn main(){let mut info=FileMetadata{bytes:0,modified_seconds:0,kind:0};let _status=path_metadata@(CStr::literal("input.bin"),&mut info);}"#,
     ] {
         fs::write(fixture.0.join("main.hue"),unsupported).unwrap();
         let result=fixture.without_tools(&["check"]);

@@ -91,6 +91,22 @@ use std::ffi::CStr;
     unavailable read_exact;
     unavailable read_until;
     unavailable write_all_bytes;
+    unavailable open_directory;
+    unavailable open_directory_path;
+    unavailable next_entry;
+    unavailable close_directory;
+    unavailable path_metadata;
+    unavailable create_directory;
+    unavailable remove_empty_directory;
+    unavailable remove_file;
+    unavailable rename_no_replace;
+    unavailable rename_replace;
+    unavailable path_metadata_bytes;
+    unavailable create_directory_path;
+    unavailable remove_empty_directory_path;
+    unavailable remove_file_path;
+    unavailable rename_no_replace_path;
+    unavailable rename_replace_path;
     @fn read_all(path:&CStr,out:&mut [u8])->Transfer {
         if out.len()==0{return Transfer{bytes:0,status:6};}
         out[0]=42;
@@ -170,6 +186,22 @@ impl FileSystem {
     unavailable read_exact;
     unavailable read_until;
     unavailable write_all_bytes;
+    unavailable open_directory;
+    unavailable open_directory_path;
+    unavailable next_entry;
+    unavailable close_directory;
+    unavailable path_metadata;
+    unavailable create_directory;
+    unavailable remove_empty_directory;
+    unavailable remove_file;
+    unavailable rename_no_replace;
+    unavailable rename_replace;
+    unavailable path_metadata_bytes;
+    unavailable create_directory_path;
+    unavailable remove_empty_directory_path;
+    unavailable remove_file_path;
+    unavailable rename_no_replace_path;
+    unavailable rename_replace_path;
     fn read_all(path:&CStr,out:&mut [u8])->Transfer {
         if out.len()==0 {return Transfer{bytes:0,status:6};}
         out[0]=42; Transfer{bytes:1,status:0}
@@ -251,7 +283,7 @@ fn macos_filesystem_provider_source_free_native_c(){
 }
 
 const HOST_HANDLES:&str=r#"
-use std::fs::{FileSystem,File,FileMetadata,hue_fs_open,hue_fs_read,hue_fs_close,buffered,ok,end_of_file,not_found,already_exists,from_start};
+use std::fs::{FileSystem,File,Directory,FileMetadata,hue_fs_open,hue_fs_read,hue_fs_close,buffered,ok,end_of_file,not_found,already_exists,from_start,capacity_exceeded,create_directory,remove_file,remove_empty_directory,path_metadata_bytes};
 use std::ffi::CStr;
 @fn main()->i32{
     let mut status:i32=0;
@@ -310,6 +342,32 @@ use std::ffi::CStr;
     let missing=File::open@(CStr::literal("absent.bin"),buffered(),&mut status);
     if !missing.is_null(){File::close(missing);return 7;}
     if status!=not_found(){return 8;}
+    // The fixture owns this directory and its sole file.
+    if create_directory@(CStr::literal("dir"))!=ok(){return 17;}
+    let directory_path:[u8;3]=[100,105,114];
+    let item_path:[u8;8]=[100,105,114,47,105,116,101,109];
+    let item=FileSystem::create_path@(&item_path,buffered(),&mut status);
+    if item.is_null(){return 18;}
+    File::close(item);
+    let mut info=FileMetadata{bytes:0,modified_seconds:0,kind:0};
+    if path_metadata_bytes@(&directory_path,&mut info)!=ok()||info.kind!=2{return 19;}
+    let directory=Directory::open@(CStr::literal("dir"),&mut status);
+    if directory.is_null(){return 20;}
+    let mut short:[u8;1]=[99];
+    let first_count=FileSystem::next_entry@(directory,&mut short,&mut status);
+    let retry_ok=first_count==0&&status==capacity_exceeded()&&short[0]==99;
+    let mut name:[u8;4]=[0,0,0,0];
+    let count=Directory::next@(directory,&mut name,&mut status);
+    let name_ok=count==4&&status==ok()&&name[0]==105&&name[3]==109;
+    let end=Directory::next@(directory,&mut name,&mut status);
+    let end_ok=end==0&&status==end_of_file();
+    FileSystem::close_directory(directory);
+    if !retry_ok||!name_ok||!end_ok{return 21;}
+    let directory=FileSystem::open_directory_path@(&directory_path,&mut status);
+    if directory.is_null(){return 22;}
+    Directory::close(directory);
+    if remove_file@(CStr::literal("dir/item"))!=ok(){return 23;}
+    if FileSystem::remove_empty_directory_path@(&directory_path)!=ok(){return 24;}
     42
 }
 "#;
@@ -338,6 +396,22 @@ fn filesystem_handle_aliases_keep_same_native_ids_and_legacy_family_on_all_hoste
             assert!(sig.foreign.is_some()&&sig.permission_frame.is_some());
             assert_eq!(sig.ffi.as_ref().unwrap().symbol,format!("hue_fs_{raw}"));
         }
+        for (method,alias,raw) in [("open_directory","open","open_directory"),("open_directory_path","open_path","open_directory_path"),("next_entry","next","next_entry"),("close_directory","close","close_directory")]{
+            let id=fs_id(&c,&format!("std::fs::FileSystem::{method}"));
+            assert_eq!(id,fs_id(&c,&format!("std::fs::Directory::{alias}")));
+            assert_eq!(id,fs_id(&c,&format!("std::fs::hue_fs_{raw}")));
+            assert_eq!(c.functions[id].signature.ffi.as_ref().unwrap().symbol,format!("hue_fs_{raw}"));
+            assert!(c.functions[id].signature.permission_frame.is_some());
+        }
+        assert_ne!(fs_id(&c,"std::fs::FileSystem::close"),fs_id(&c,"std::fs::FileSystem::close_directory"));
+        for method in ["path_metadata","create_directory","remove_empty_directory","remove_file","rename_no_replace","rename_replace",
+            "path_metadata_bytes","create_directory_path","remove_empty_directory_path","remove_file_path","rename_no_replace_path","rename_replace_path"]{
+            let id=fs_id(&c,&format!("std::fs::FileSystem::{method}"));
+            assert_eq!(id,fs_id(&c,&format!("std::fs::{method}")));
+            assert_eq!(c.functions[id].signature.ffi.as_ref().unwrap().symbol,format!("hue_fs_{method}"));
+            assert!(c.functions[id].signature.permission_frame.is_some());
+            assert!(c.project.lookup_function(0,&["std".into(),"fs".into(),format!("hue_fs_{method}")]).is_err(),"private raw path declaration exposed");
+        }
         assert!(c.assumes_foreign_contracts());
     }
 }
@@ -364,7 +438,7 @@ fn filesystem_handle_aliases_preserve_nullable_and_release_checks(){
 }
 
 const CUSTOM_ADAPTER:&str=r#"
-use std::fs::{FileSystem,Transfer};
+use std::fs::{FileSystem,Transfer,FileMetadata};
 use std::ffi::CStr;
 use C "mock.c";
 trusted ffi @fn mock_open(path:&CStr,mode:i32,status:&mut i32)->^mut ()
@@ -382,6 +456,16 @@ trusted ffi @fn mock_write_all_bytes(file:^mut (),data:&[u8],status:&mut i32)->u
     ens:[result<=data.len()]
     effects:[BorrowHandle(file,mock_close),Read(data),Write(status)];
 trusted ffi @fn mock_flush(file:^mut ())->i32 effects:[BorrowHandle(file,mock_close)];
+trusted ffi @fn mock_open_directory(path:&CStr,status:&mut i32)->^mut ()
+    effects:[Read(path),Write(status),Acquire(mock_close_directory)];
+trusted ffi @fn mock_open_directory_path(path:&[u8],status:&mut i32)->^mut ()
+    effects:[Read(path),Write(status),Acquire(mock_close_directory)];
+trusted ffi @fn mock_next_entry(directory:^mut (),out:&mut [u8],status:&mut i32)->usize
+    ens:[result<=out.len()]
+    effects:[BorrowHandle(directory,mock_close_directory),Write(out),Write(status)];
+trusted ffi fn mock_close_directory(directory:^mut ()) effects:[Release(directory)];
+trusted ffi @fn mock_path_metadata(path:&CStr,out:&mut FileMetadata)->i32
+    effects:[Read(path),Write(out)];
 #[target(MockDisk)]
 impl FileSystem {
     fn read_all(path:&CStr,out:&mut [u8])->Transfer {
@@ -395,6 +479,22 @@ impl FileSystem {
     use self::mock_write as write;
     use self::mock_write_all_bytes as write_all_bytes;
     use self::mock_flush as flush;
+    use self::mock_open_directory as open_directory;
+    use self::mock_open_directory_path as open_directory_path;
+    use self::mock_next_entry as next_entry;
+    use self::mock_close_directory as close_directory;
+    use self::mock_path_metadata as path_metadata;
+    unavailable create_directory;
+    unavailable remove_empty_directory;
+    unavailable remove_file;
+    unavailable rename_no_replace;
+    unavailable rename_replace;
+    unavailable path_metadata_bytes;
+    unavailable create_directory_path;
+    unavailable remove_empty_directory_path;
+    unavailable remove_file_path;
+    unavailable rename_no_replace_path;
+    unavailable rename_replace_path;
     unavailable create;
     unavailable create_new;
     unavailable open_path;
@@ -429,9 +529,33 @@ uint64_t mock_write_all_bytes(void *file,const uint8_t *data,uint64_t len,int32_
     return mock_write(file,data,len,status);
 }
 int32_t mock_flush(void *file){return *(const uint8_t*)file==17?0:5;}
+struct MockDirectory { uint32_t pending; };
+struct FileMetadata { int64_t bytes, modified_seconds; int32_t kind; };
+static void *mock_make_directory(int32_t *status){
+    struct MockDirectory *d=malloc(sizeof(*d));if(!d){*status=4;return NULL;}
+    d->pending=1;*status=0;return d;
+}
+void *mock_open_directory(const char *path,int32_t *status){
+    if(path[0]!='g'){*status=1;return NULL;}return mock_make_directory(status);
+}
+void *mock_open_directory_path(const uint8_t *path,uint64_t len,int32_t *status){
+    if(!len||path[0]!='g'){*status=1;return NULL;}return mock_make_directory(status);
+}
+uint64_t mock_next_entry(void *directory,uint8_t *out,uint64_t cap,int32_t *status){
+    struct MockDirectory *d=directory;
+    if(!d->pending){*status=7;return 0;}
+    if(cap<3){*status=6;return 0;}
+    out[0]='i';out[1]='t';out[2]='m';d->pending=0;*status=0;return 3;
+}
+void mock_close_directory(void *directory){free(directory);}
+int32_t mock_path_metadata(const char *path,struct FileMetadata *out){
+    out->bytes=0;out->modified_seconds=0;out->kind=0;
+    if(path[0]!='g')return 1;
+    out->bytes=42;out->kind=1;return 0;
+}
 "#;
 const CUSTOM_MAIN:&str=r#"
-use std::fs::{FileSystem,File,read_all,ok};
+use std::fs::{FileSystem,File,Directory,FileMetadata,read_all,ok,path_metadata,capacity_exceeded,end_of_file};
 use std::ffi::CStr;
 @fn main()->i32{
     let mut status:i32=0;
@@ -456,6 +580,23 @@ use std::ffi::CStr;
     let all_ok=all==2&&status==ok()&&File::flush@(w)==ok();
     File::close(w);
     if !write_ok||!all_ok{return 5;}
+    let mut meta=FileMetadata{bytes:0,modified_seconds:0,kind:0};
+    if path_metadata@(CStr::literal("good"),&mut meta)!=ok()||meta.bytes!=42||meta.kind!=1{return 6;}
+    let directory=Directory::open@(CStr::literal("good"),&mut status);
+    if directory.is_null(){return 7;}
+    let mut tiny:[u8;1]=[99];
+    let small=FileSystem::next_entry@(directory,&mut tiny,&mut status);
+    let retry_ok=small==0&&status==capacity_exceeded()&&tiny[0]==99;
+    let mut name:[u8;3]=[0,0,0];
+    let count=Directory::next@(directory,&mut name,&mut status);
+    let entry_ok=count==3&&status==ok()&&name[0]==105&&name[2]==109;
+    let end=FileSystem::next_entry@(directory,&mut name,&mut status);
+    let end_ok=end==0&&status==end_of_file();
+    FileSystem::close_directory(directory);
+    if !retry_ok||!entry_ok||!end_ok{return 8;}
+    let directory=Directory::open_path@(&path,&mut status);
+    if directory.is_null(){return 9;}
+    Directory::close(directory);
     42
 }
 "#;
@@ -478,6 +619,15 @@ fn selected_custom_fs_handle_family_cannot_mix_with_host_raw_or_remaining_host_m
         assert_eq!(selected,fs_id(&valid,&format!("std::fs::File::{method}")));
         assert_ne!(selected,fs_id(&valid,&format!("std::fs::hue_fs_{method}")));
     }
+    for (method,alias,raw) in [("open_directory","open","open_directory"),("open_directory_path","open_path","open_directory_path"),("next_entry","next","next_entry"),("close_directory","close","close_directory")]{
+        let selected=fs_id(&valid,&format!("std::fs::FileSystem::{method}"));
+        assert_eq!(selected,fs_id(&valid,&format!("std::fs::Directory::{alias}")));
+        assert_ne!(selected,fs_id(&valid,&format!("std::fs::hue_fs_{raw}")));
+    }
+    assert_ne!(fs_id(&valid,"std::fs::FileSystem::close"),fs_id(&valid,"std::fs::FileSystem::close_directory"));
+    let metadata=fs_id(&valid,"std::fs::FileSystem::path_metadata");
+    assert_eq!(metadata,fs_id(&valid,"std::fs::path_metadata"));
+    assert_eq!(valid.functions[metadata].signature.ffi.as_ref().unwrap().symbol,"mock_path_metadata");
     let source=native::emit(&valid).unwrap();
     assert!(source.c_sources.iter().any(|(p,_)|p.ends_with("mock.c")));
     assert!(!source.c_sources.iter().any(|(p,_)|p.ends_with("fs/native.c")));
@@ -489,9 +639,12 @@ fn selected_custom_fs_handle_family_cannot_mix_with_host_raw_or_remaining_host_m
         format!("{open}let data:[u8;1]=[0];hue_fs_write@(h,&data,&mut status);File::close(h);"),
         format!("{open}Directory::close(h);"),
         format!("{open}let mut out:[u8;1]=[0];Directory::next@(h,&mut out,&mut status);File::close(h);"),
+        r#"let mut status:i32=0;let d=Directory::open@(CStr::literal("good"),&mut status);if d.is_null(){return;}File::close(d);"#.into(),
+        r#"let mut status:i32=0;let d=Directory::open@(CStr::literal("good"),&mut status);if d.is_null(){return;}let mut out:[u8;1]=[0];File::read@(d,&mut out,&mut status);Directory::close(d);"#.into(),
+        r#"let mut status:i32=0;let d=Directory::open@(CStr::literal("good"),&mut status);if d.is_null(){return;}hue_fs_close_directory(d);"#.into(),
         wrong_close.into(),
     ]{
-        f.write("main.hue",format!("use std::fs::{{File,FileSystem,Directory,hue_fs_open,hue_fs_read,hue_fs_write,hue_fs_close}};use std::ffi::CStr;@fn main(){{{body}}}"));
+        f.write("main.hue",format!("use std::fs::{{File,FileSystem,Directory,hue_fs_open,hue_fs_read,hue_fs_write,hue_fs_close,hue_fs_close_directory}};use std::ffi::CStr;@fn main(){{{body}}}"));
         let c=f.check(&mut s);
         assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F014"),"{body}\n{:#?}",c.diagnostics);
         assert!(native::emit(&c).is_err());
@@ -519,6 +672,22 @@ fn partial_custom_filesystem_requires_explicit_missing_methods_and_rejects_reach
     unavailable read_exact;
     unavailable read_until;
     unavailable write_all_bytes;
+    unavailable open_directory;
+    unavailable open_directory_path;
+    unavailable next_entry;
+    unavailable close_directory;
+    unavailable path_metadata;
+    unavailable create_directory;
+    unavailable remove_empty_directory;
+    unavailable remove_file;
+    unavailable rename_no_replace;
+    unavailable rename_replace;
+    unavailable path_metadata_bytes;
+    unavailable create_directory_path;
+    unavailable remove_empty_directory_path;
+    unavailable remove_file_path;
+    unavailable rename_no_replace_path;
+    unavailable rename_replace_path;
 }"#;
     f.write("adapter.hue",partial);
     let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(custom_target(&f));
@@ -546,6 +715,10 @@ fn partial_custom_filesystem_requires_explicit_missing_methods_and_rejects_reach
     }
     f.write("adapter.hue",CUSTOM_ADAPTER.replace("use self::mock_close as close;","unavailable close;"));
     f.write("main.hue","fn main(){}");
+    let c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"&&d.message.contains("available concrete Release")),"{:#?}",c.diagnostics);
+    assert!(native::emit(&c).is_err());
+    f.write("adapter.hue",CUSTOM_ADAPTER.replace("use self::mock_close_directory as close_directory;","unavailable close_directory;"));
     let c=f.check(&mut s);
     assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"&&d.message.contains("available concrete Release")),"{:#?}",c.diagnostics);
     assert!(native::emit(&c).is_err());
