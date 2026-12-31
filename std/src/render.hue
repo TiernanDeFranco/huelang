@@ -1,5 +1,6 @@
-//! Handle-based rendering over an application-selected native backend.
-//! See `std::render::vulkan` for the Win32 Vulkan factory.
+//! Handle-based rendering over a compile-time selected native backend.
+//! Use the open macro for matched shader artifacts and native device;
+//! explicit backend-specific factories also remain available.
 
 use C "render/native/hue_bridge.c";
 use std::ffi::CStr;
@@ -380,3 +381,38 @@ pub trusted ffi @fn create_native_raster_pipeline(
     symbol: "hue_render_create_native_raster_pipeline"
     effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Read(vertex),
               Read(fragment), Read(bindings), Read(state), Write(out)];
+
+/// Open the window device that matches the compiled shader artifacts.
+/// The caller owns the returned handle and must shut it down before closing
+/// the window. Zero force requests automatic binding; D3D12 reports
+/// unsupported for a nonzero force (its native backend requires bindless).
+/// Unsupported OS/artifact pairs are rejected at compile time.
+pub macro open {
+    ($window: expr, $force: expr, $validation: expr, $status: expr) => {
+        #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
+            std::render::metal::open@($window,$force,$validation,$status)
+        } #else {
+            #if target_hosted() && target_os("windows") && target_shader_backend("vulkan") {
+                std::render::vulkan::open@($window,$force,$validation,$status)
+            } #else {
+                #if target_hosted() && target_os("windows") && target_shader_backend("d3d12") {
+                    std::render::d3d12::open_with_options@($window,$force,$validation,$status)
+                } #else {
+                    #[assert(false)];
+                }
+            }
+        }
+    }
+}
+
+/// Open an offscreen renderer on a supported OS/artifact pair. Currently
+/// only macOS Metal exposes this factory; a window is not created.
+pub macro open_offscreen {
+    ($force: expr, $validation: expr, $status: expr) => {
+        #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
+            std::render::metal::open_offscreen@($force,$validation,$status)
+        } #else {
+            #[assert(false)];
+        }
+    }
+}

@@ -195,6 +195,21 @@ with automatic and forced fallback selection, and checks an actual positive
 drawable presentation timestamp from the window path. Presentation diagnostics
 are opt-in; they do not enable Apple's Metal API validation layer.
 
+For a window renderer, `#render::open[window,force,validation,&mut status]`
+expands to the existing trusted native factory that matches the selected
+shader-artifact backend and hosted OS: Metal on macOS, Vulkan or D3D12 on
+Windows. It is a compile-time dispatch, not GPU probing or a new runtime
+function. Zero force requests the backend's automatic descriptor path;
+Vulkan and Metal permit forced fallback while D3D12 explicitly returns
+`unsupported()` if a nonzero force is requested. The caller owns the
+returned non-null device and must shut it down before closing the window.
+`#render::open_offscreen[force,validation,&mut status]` is currently available
+for Metal only. Mismatched and unavailable OS/artifact pairs are rejected
+during checking; explicit backend-specific factories remain available.
+This does not install SDKs or link the Windows D3D12 DLL automatically.
+Metal's native table capability and shared-memory choices remain determined
+by the actual device and per-pipeline artifact compatibility.
+
 Metal now supports generic indexed/instanced draws from persistent or GPU-retired
 transient u32 buffers, checked index ranges and generation handles, D32 depth
 attachments for color targets and Cocoa drawables, and independent depth test/write,

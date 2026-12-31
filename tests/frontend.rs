@@ -916,11 +916,11 @@ fn macro_import_hygiene_and_expansion_cache_follow_definitions() {
         r#"
         use definitions::add;
         use definitions::helper_value;
-        fn one() -> i32 { #add(2) }
+        fn one() -> i32 { #add[2] }
         #[ensures(result == 9)]
         fn two() -> i32 {
             let helper = 88;
-            #helper_value()
+            #helper_value[]
         }
     "#,
     );

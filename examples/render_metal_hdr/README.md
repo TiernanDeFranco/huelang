@@ -1,12 +1,13 @@
 # Native Metal HDR scene and tone mapping
 
 ```sh
-hue build examples/render_metal_hdr --shader-backend metal --backend c --out /tmp/hue-metal-hdr
+hue build examples/render_metal_hdr --backend c --out /tmp/hue-metal-hdr
 /tmp/hue-metal-hdr
 ```
 
 This ordinary Hue program uses the existing target/raster pipeline APIs and
-offline HueSL artifacts. It renders a linear RGBA16_FLOAT scene with depth,
+offline HueSL artifacts. The portable `#render::open_offscreen` factory
+selects Metal from the native Mac shader default. It renders a linear RGBA16_FLOAT scene with depth,
 then transparent straight-alpha blending that does not write depth. A
 post-process samples the HDR target and applies `c/(1+c)` before output to
 linear RGBA8 and sRGB RGBA8 targets. A third pass samples the preserved D32

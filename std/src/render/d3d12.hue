@@ -24,3 +24,12 @@ pub trusted ffi @fn open(
 ) -> Device
     symbol: "hue_render_d3d12_open"
     effects: [Alloc, Dealloc, BorrowHandle(window, close), Write(status), Acquire(shutdown)];
+
+/// Same window factory with a portable explicit force flag. D3D12 has no
+/// direct-binding implementation, so a nonzero force returns unsupported.
+#[target(Windows)]
+pub trusted ffi @fn open_with_options(
+    window: Window, force: u32, validation: u32, status: &mut i32
+) -> Device
+    symbol: "hue_render_d3d12_open_with_options"
+    effects: [Alloc, Dealloc, BorrowHandle(window, close), Write(status), Acquire(shutdown)];

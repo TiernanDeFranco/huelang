@@ -32,3 +32,14 @@ void *hue_render_d3d12_open(void *window, uint32_t validation, int32_t *status)
     *status = rhi_init(&desc, &device);
     return device;
 }
+
+void *hue_render_d3d12_open_with_options(void *window, uint32_t force,
+                                        uint32_t validation, int32_t *status)
+{
+    if (!status) return NULL;
+    if (force) {
+        *status = RHI_ERROR_UNSUPPORTED;
+        return NULL;
+    }
+    return hue_render_d3d12_open(window, validation, status);
+}

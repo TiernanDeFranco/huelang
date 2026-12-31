@@ -1,6 +1,6 @@
 //! Actual linear HDR, depth, straight alpha and tone mapping through generic Hue APIs.
 use std::render;
-use std::render::{metal,target};
+use std::render::target;
 use std::math::Vec4;
 use pkg::shaders::{scene,post};
 
@@ -25,7 +25,7 @@ fn pixels_ok(bytes:&[u8;64], red:u8, green:u8, blue:u8, alpha:u8) -> bool {
 
 @fn exercise(force:u32) -> i32 {
     let mut status:i32=0;
-    let d=metal::open_offscreen@(force,0,&mut status);
+    let d=#render::open_offscreen[force,0,&mut status];
     if d.is_null() { return 1; }
     let mut opaque:render::Pipeline=0;
     let mut alpha:render::Pipeline=0;

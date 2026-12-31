@@ -14,7 +14,7 @@ fn pixels_ok(pixels: &[u8;64]) -> bool {
 }
 @fn exercise(force: u32) -> i32 {
     let mut opened: i32 = 0;
-    let device = metal::open_offscreen@(force, 0, &mut opened);
+    let device = #render::open_offscreen[force, 0, &mut opened];
     if device.is_null() { return 1; }
     if force != 0 && render::is_bindless(device) != 0 { render::shutdown(device); return 3; }
     let mut texture: render::Texture = 0;
@@ -103,7 +103,7 @@ fn pixels_ok(pixels: &[u8;64]) -> bool {
 
     let win = window::create@(CStr::literal("Hue Metal triangle"), 160, 120, &mut status);
     if win.is_null() { return 4; }
-    let display = metal::open@(win, 0, 1, &mut status);
+    let display = #render::open[win, 0, 1, &mut status];
     if display.is_null() { window::close(win); return 5; }
     let _ = window::set_visible(win,1);
     let mut texture: render::Texture = 0;

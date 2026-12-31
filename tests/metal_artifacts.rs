@@ -284,12 +284,28 @@ fn hue_metal_hdr_tone_map_and_depth() {
     assert_eq!(json["ok"],true);
     let output=Command::new(exe).output().unwrap();
     assert!(output.status.success(),"exit {:?}\n{}\n{}",output.status.code(),String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
-    // An explicit portable shader override remains respected. It cannot
-    // silently pass SPIR-V to the actual native Metal renderer.
+    // The portable factory refuses a mismatched shader artifact at check
+    // time. Keep the direct low-level factory test as a separate witness
+    // that the native RHI also refuses incompatible artifact bytes.
+    let rejected=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .env("HUE_STD_PATH",root.join("std"))
+        .arg("verify").arg(root.join("examples/render_metal_hdr"))
+        .args(["--shader-backend","vulkan","--json"]).output().unwrap();
+    assert!(!rejected.status.success(),"portable factory must reject Mac/SPIR-V");
+    let explicit=scratch.join("explicit-metal");
+    fs::create_dir_all(explicit.join("src/shaders")).unwrap();
+    let example=root.join("examples/render_metal_hdr");
+    for file in ["hue.toml","src/shaders/scene.huesl","src/shaders/post.huesl"]{
+        fs::copy(example.join(file),explicit.join(file)).unwrap();
+    }
+    let source=fs::read_to_string(example.join("src/main.hue")).unwrap()
+        .replace("use std::render::target;","use std::render::{metal,target};")
+        .replace("#render::open_offscreen[force,0,&mut status]","metal::open_offscreen@(force,0,&mut status)");
+    fs::write(explicit.join("src/main.hue"),source).unwrap();
     let wrong=scratch.join("hdr-vulkan");
     let output=Command::new(env!("CARGO_BIN_EXE_hue"))
         .env("HUE_STD_PATH",root.join("std"))
-        .arg("build").arg(root.join("examples/render_metal_hdr"))
+        .arg("build").arg(&explicit)
         .args(["--shader-backend","vulkan","--backend","c","--jobs","2","--json","--out"])
         .arg(&wrong).arg("--shared-cache").arg(scratch.join("cache")).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));

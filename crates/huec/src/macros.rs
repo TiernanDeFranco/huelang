@@ -1038,6 +1038,18 @@ impl Output<'_> {
                     let next = emitted.get(index + 1).and_then(emitted_kind);
                     let leads_path = next == Some(K::PathSep);
                     let field_label = next == Some(K::Colon);
+                    // Preserve exactly the parser's reserved unqualified target-query
+                    // calls. Qualified names and ordinary uses remain hygienic.
+                    if *current == K::Ident && !follows_path
+                        && matches!(text.as_str(), "target_os" | "target_arch" | "target_abi"
+                            | "target_feature" | "target_hosted" | "target_shader_backend")
+                        && matches!(emitted.get(index + 1),
+                            Some(Emitted::Group(Delimiter::Parenthesis, _, _)))
+                    {
+                        self.token(text, *span, true)?;
+                        index += 1;
+                        continue;
+                    }
                     if *current == K::Ident && !follows_path && !field_label && !leads_path
                         && let Some(local) = self.locals.iter().rev().find_map(|scope| scope.get(text)).cloned()
                     {
