@@ -179,8 +179,9 @@ fn scalar_trust_has_a_reason_and_transitive_guarantees_stay_conditional() {
     fs::write(&baseline, audit.to_string()).unwrap();
     for changed in [
         LOCAL_TRUST.replace("two slot bits", "a newer format"),
-        LOCAL_TRUST.replace("#trust[i < 4", "#trust[i < 3"),
+        LOCAL_TRUST.replace("#[trust(i < 4", "#[trust(i < 3"),
     ] {
+        assert_ne!(changed, LOCAL_TRUST, "audit mutation must actually modify the fixture");
         fs::write(&fixture.entry, changed).unwrap();
         let (ok, denied) = fixture.run(&["--audit-baseline", baseline.to_str().unwrap(), "--json"]);
         assert!(!ok);
