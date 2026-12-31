@@ -236,6 +236,28 @@ fn external_import_cycle_points_to_the_adapter_layout() {
     );
 }
 
+fn assert_verified_with_unused_std_templates(check:&Check) {
+    assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+    let entry=check.functions.iter().find(|f|f.signature.name=="main").expect("fixture main").id;
+    let mut reachable=std::collections::BTreeSet::new();
+    let mut pending=vec![entry];
+    while let Some(id)=pending.pop(){
+        if reachable.insert(id){pending.extend(check.functions[id].callees.iter().copied());}
+    }
+    for (function,summary) in check.functions.iter().zip(&check.summaries){
+        if summary.status==VerificationStatus::Declared {
+            // The example imports std collections with generic templates
+            // that are intentionally not verified until selected. No
+            // application function or reachable body may use this exemption.
+            assert!(check.project.is_std_module(check.project.functions[function.id].module)
+                && function.signature.type_params>0 && !reachable.contains(&function.id)
+                && !summary.has_assumptions(),"{function:?} {summary:?}");
+        } else {
+            assert_eq!(summary.status,VerificationStatus::Verified,"{function:?}");
+        }
+    }
+}
+
 fn assert_verified(check: &Check) {
     assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
     assert!(
@@ -360,7 +382,7 @@ fn bound_witness_projects_from_a_nominal_record_parameter() {
 fn inherent_interface_bound_uses_static_witness_for_nominal_receiver(){
     let source=include_str!("../examples/bounded_inherent/main.hue");
     let f=Fixture::new(source);let mut session=Session::default();
-    let checked=session.check(&f.entry(),Settings::default());assert_verified(&checked);
+    let checked=session.check(&f.entry(),Settings::default());assert_verified_with_unused_std_templates(&checked);
     let actual=checked.functions.iter().filter(|func|func.signature.name.contains("::lookup::<")&&func.signature.name.contains("::Key")).collect::<Vec<_>>();
     assert_eq!(actual.len(),2,"{actual:?}");
     for method in actual {
@@ -376,7 +398,7 @@ fn inherent_interface_bound_uses_static_witness_for_nominal_receiver(){
         .replace("Entry::<Key,Payload>::key_supported()","Entry::<Missing,Payload>::key_supported()");
     f.write("main.hue",&missing_constructor);let bad=session.check(&f.entry(),Settings::default());
     assert!(bad.diagnostics.iter().any(|d|d.message.contains("associated function or visible trait witness")),"{:#?}",bad.diagnostics);
-    f.write("main.hue",source);assert_verified(&session.check(&f.entry(),Settings::default()));
+    f.write("main.hue",source);assert_verified_with_unused_std_templates(&session.check(&f.entry(),Settings::default()));
 }
 
 #[test]
