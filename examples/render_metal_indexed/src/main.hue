@@ -1,0 +1,138 @@
+//! Indexed geometry, real D32 depth and blend through ordinary Hue APIs.
+use std::render;
+use std::render::{metal,target};
+use std::math::Vec4;
+use pkg::shaders::{geometry,depth_sample};
+
+fn correct(pixels: &[u8;64], red:u8,green:u8,blue:u8) -> bool {
+    let expected:[u8;4]=[red,green,blue,255];
+    for i in 0..64 { if pixels[i]!=expected[i%4] { return false; } }
+    true
+}
+
+@fn exercise(force:u32) -> i32 {
+    let mut status:i32=0;
+    let d=metal::open_offscreen@(force,0,&mut status);
+    if d.is_null() { return 1; }
+    let mut opaque:render::Pipeline=0;
+    let mut culled:render::Pipeline=0;
+    let mut blend:render::Pipeline=0;
+    let mut premul:render::Pipeline=0;
+    let mut sample:render::Pipeline=0;
+    let mut index:render::Buffer=0;
+    let mut stale:render::Buffer=0;
+    let mut sampler:render::Sampler=0;
+    let mut scene:target::Target=0;
+    let mut post:target::Target=0;
+    let mut color:render::Texture=0;
+    let mut depth:render::Texture=0;
+    let mut unused:render::Texture=0;
+    let indices:[u32;4]=[99,0,1,2];
+    let g=geometry::program();
+    let state=render::RasterState { depth_compare:render::depth_less(),depth_write:1,blend_mode:render::blend_opaque(),cull_mode:render::cull_back(),front_face:render::front_cw() };
+    status=#render::raster_pipeline[d,g,&state,&mut opaque];
+    if status!=0 { render::shutdown(d);return status; }
+    let cull_state=render::RasterState { depth_compare:render::depth_less(),depth_write:1,blend_mode:render::blend_opaque(),cull_mode:render::cull_front(),front_face:render::front_cw() };
+    status=#render::raster_pipeline[d,g,&cull_state,&mut culled];
+    if status!=0 { render::shutdown(d);return status; }
+    let blend_state=render::RasterState { depth_compare:render::depth_less(),depth_write:0,blend_mode:render::blend_straight(),cull_mode:render::cull_none(),front_face:render::front_ccw() };
+    status=#render::target_raster_pipeline[d,g,&blend_state,target::format_rgba8_unorm(),&mut blend];
+    if status!=0 { render::shutdown(d);return status; }
+    let premul_state=render::RasterState { depth_compare:render::depth_less(),depth_write:0,blend_mode:render::blend_premultiplied(),cull_mode:render::cull_none(),front_face:render::front_ccw() };
+    status=#render::target_raster_pipeline[d,g,&premul_state,target::format_rgba8_unorm(),&mut premul];
+    if status!=0 { render::shutdown(d);return status; }
+    let sh=depth_sample::program();
+    status=#render::pipeline[d,sh,&mut sample];
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::create_index_buffer@(d,&indices,&mut index);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::create_index_buffer@(d,&indices,&mut stale);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::destroy_buffer(d,stale);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::create_sampler@(d,render::nearest(),render::clamp(),&mut sampler);
+    if status!=0 { render::shutdown(d);return status; }
+    status=target::create_with_depth@(d,4,4,1,target::format_rgba8_unorm(),&mut scene,&mut color,&mut depth);
+    if status!=0 { render::shutdown(d);return status; }
+    status=target::create@(d,4,4,0,target::format_rgba8_unorm(),&mut post,&mut unused);
+    if status!=0 { render::shutdown(d);return status; }
+
+    let near=geometry::pack(geometry::Draw { tint:Vec4{x:1.0,y:0.0,z:0.0,w:1.0},z:0.25 });
+    let far=geometry::pack(geometry::Draw { tint:Vec4{x:0.0,y:1.0,z:0.0,w:1.0},z:0.75 });
+    let over=geometry::pack(geometry::Draw { tint:Vec4{x:0.0,y:0.0,z:1.0,w:0.5},z:0.125 });
+    status=render::begin_frame@(d);
+    if status!=0 { render::shutdown(d);return status; }
+    status=target::begin(d,scene,0.0,0.0,0.0,1.0);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::set_pipeline(d,opaque);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::push_constants(d,&near);
+    if status!=0 { render::shutdown(d);return status; }
+    if render::draw_indexed(d,index,4,1,1,1,3)!=render::invalid_argument() { render::shutdown(d);return 31; }
+    if render::draw_indexed(d,stale,3,1,1,1,3)!=render::invalid_handle() { render::shutdown(d);return 32; }
+    status=render::draw_indexed(d,index,3,1,1,1,3);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::push_constants(d,&far);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::draw_indexed(d,index,3,1,1,1,3);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::set_pipeline(d,culled);
+    if status!=0 { render::shutdown(d);return status; }
+    let culled_payload=geometry::pack(geometry::Draw { tint:Vec4{x:0.0,y:1.0,z:0.0,w:1.0},z:0.0625 });
+    status=render::push_constants(d,&culled_payload);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::draw_indexed(d,index,3,1,1,1,3);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::set_pipeline(d,blend);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::push_constants(d,&over);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::draw_indexed(d,index,3,1,1,1,3);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::set_pipeline(d,premul);
+    if status!=0 { render::shutdown(d);return status; }
+    let premul_payload=geometry::pack(geometry::Draw { tint:Vec4{x:0.0,y:0.5,z:0.0,w:0.5},z:0.125 });
+    status=render::push_constants(d,&premul_payload);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::draw_indexed(d,index,3,1,1,1,3);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::set_pipeline(d,sample);
+    if status!=0 { render::shutdown(d);return status; }
+    let payload=depth_sample::pack(depth_sample::Draw{picture:depth_sample::texture(depth),filtering:depth_sample::sampler(sampler)});
+    status=render::push_constants(d,&payload);
+    if status!=0 { render::shutdown(d);return status; }
+    if render::draw(d,3,0)!=render::invalid_state() { render::shutdown(d);return 33; }
+    status=target::end(d);
+    if status!=0 { render::shutdown(d);return status; }
+
+    status=target::begin(d,post,0.0,0.0,0.0,1.0);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::set_pipeline(d,sample);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::push_constants(d,&payload);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::draw(d,3,0);
+    if status!=0 { render::shutdown(d);return status; }
+    status=target::end(d);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::end_frame(d);
+    if status!=0 { render::shutdown(d);return status; }
+    let mut pixels:[u8;64]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    status=target::readback@(d,scene,&mut pixels,16);
+    if status!=0 { render::shutdown(d);return status; }
+    if !correct(&pixels,64,128,64) { render::shutdown(d);return 41; }
+    status=target::readback@(d,post,&mut pixels,16);
+    if status!=0 { render::shutdown(d);return status; }
+    if !correct(&pixels,64,64,64) { render::shutdown(d);return 42; }
+    if render::destroy_texture(d,depth)!=render::invalid_handle() { render::shutdown(d);return 43; }
+    status=target::destroy(d,scene);
+    if status!=0 { render::shutdown(d);return status; }
+    render::shutdown(d);
+    0
+}
+
+@fn main() -> i32 {
+    let status=exercise@(0);
+    if status!=0 { return status; }
+    exercise@(1)
+}

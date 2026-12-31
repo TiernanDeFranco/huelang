@@ -203,6 +203,16 @@ static int32_t hue_render_raster_pipeline_common(
     if (binding_count && !bindings) return RHI_ERROR_INVALID_ARGUMENT;
     for (uint32_t i = 0; i < binding_count; ++i)
         rows[i] = (rhi_auto_bind_t){bindings[i].push_offset, bindings[i].slot, bindings[i].resource_type};
+    rhi_metal_shader_t vs,fs;
+    if(fallback_vertex_count&&fallback_vertex&&fallback_vertex[0]==HUE_METAL_DIRECT_MAGIC){
+        if(!hue_metal_parse_stage(fallback_vertex,(size_t)fallback_vertex_count,HUE_METAL_DIRECT_MAGIC,&vs)||
+           !hue_metal_parse_stage(fallback_fragment,(size_t)fallback_fragment_count,HUE_METAL_DIRECT_MAGIC,&fs)||
+           !hue_metal_attach_native(&vs,vertex,(size_t)vertex_count)||
+           !hue_metal_attach_native(&fs,fragment,(size_t)fragment_count)||
+           vs.draw_size!=push_size||fs.draw_size!=push_size)return RHI_ERROR_INVALID_ARGUMENT;
+        desc.vertex.backend_data=&vs;desc.vertex.backend_data_size=sizeof(vs);
+        desc.fragment.backend_data=&fs;desc.fragment.backend_data_size=sizeof(fs);
+    }else{
     desc.vertex.bindless_spirv = vertex_count ? vertex : NULL;
     desc.vertex.bindless_size = vertex_count * sizeof(*vertex);
     desc.fragment.bindless_spirv = fragment_count ? fragment : NULL;
@@ -211,6 +221,7 @@ static int32_t hue_render_raster_pipeline_common(
     desc.vertex.fallback_size = fallback_vertex_count * sizeof(*fallback_vertex);
     desc.fragment.fallback_spirv = fallback_fragment_count ? fallback_fragment : NULL;
     desc.fragment.fallback_size = fallback_fragment_count * sizeof(*fallback_fragment);
+    }
     desc.push_size = push_size;
     desc.auto_bind = rows;
     desc.auto_bind_count = (uint32_t)binding_count;

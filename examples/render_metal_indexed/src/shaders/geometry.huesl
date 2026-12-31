@@ -1,0 +1,8 @@
+@draw var tint: vec4f;
+@draw var z: f32;
+@vertex fn vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4f {
+    let positions = array<vec2f, 4>(vec2f(4,4),vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+    if instance != 3u { return vec4f(4,4,z,1); }
+    return vec4f(positions[i],z,1);
+}
+@fragment fn fragment() -> @location(0) vec4f { return tint; }

@@ -30,7 +30,12 @@ int main(int argc,const char **argv){@autoreleasepool{
     rhi_pipeline_desc_t p={.vertex={.backend_data=&vertex,.backend_data_size=sizeof(vertex)},.fragment={.backend_data=&fragment,.backend_data_size=sizeof(fragment)},.auto_bind=bindings,.auto_bind_count=textured?4:0,.push_size=vertex.draw_size};
     rhi_pipeline_t pipe=0;
     rhi_pipeline_desc_t invalid=p;invalid.depth_test=1;
-    CHECK(rhi_create_pipeline(r,&invalid,&pipe)==RHI_ERROR_UNSUPPORTED&&!pipe);
+    CHECK(rhi_create_pipeline(r,&invalid,&pipe)==RHI_OK&&pipe);
+    CHECK(rhi_destroy_pipeline(r,pipe)==RHI_OK);
+    rhi_raster_state_t bad={RHI_DEPTH_OFF,1,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};
+    CHECK(rhi_create_raster_pipeline(r,&p,&bad,&pipe)==RHI_ERROR_INVALID_ARGUMENT&&!pipe);
+    bad.depth_write=0;bad.blend_mode=RHI_BLEND_ADDITIVE;
+    CHECK(rhi_create_raster_pipeline(r,&p,&bad,&pipe)==RHI_ERROR_UNSUPPORTED&&!pipe);
     invalid=p;invalid.push_size=4;
     CHECK(rhi_create_pipeline(r,&invalid,&pipe)==RHI_ERROR_INVALID_ARGUMENT&&!pipe);
     if(native){

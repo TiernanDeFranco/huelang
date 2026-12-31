@@ -61,7 +61,15 @@ static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,Witness*w,size_t
     CHECK(rhi_begin_pass(r,&pass)==RHI_OK);
     CHECK(rhi_set_pipeline(r,pipe)==RHI_OK);
     CHECK(rhi_push_constants(r,ink,sizeof(ink))==RHI_OK);
-    CHECK(rhi_draw(r,3,0)==RHI_OK);
+    const uint32_t dummy[]={999,999,999},indices[]={99,0,1,2};
+    rhi_buffer_t pad=0,index=0;
+    CHECK(rhi_upload_buffer(r,dummy,sizeof(dummy),&pad)==RHI_OK);
+    CHECK(rhi_upload_buffer(r,indices,sizeof(indices),&index)==RHI_OK);
+    CHECK(rhi_draw_indexed(r,index,3,1,0,1,0)==RHI_OK);
+    /* Equal depth must fail LESS, leaving the first color intact. */
+    float occluded[]={0,1,0,1};
+    CHECK(rhi_push_constants(r,occluded,sizeof(occluded))==RHI_OK);
+    CHECK(rhi_draw_indexed(r,index,3,1,0,1,0)==RHI_OK);
     CHECK(rhi_end_pass(r)==RHI_OK);
     CHECK(rhi_end_frame(r)==RHI_OK);
     CHECK(w->submitted==submitted&&w->width==width&&w->height==height&&w->command);
@@ -99,7 +107,7 @@ int main(int argc,const char**argv){@autoreleasepool{
     for(int i=0;i<15;++i)pump(window);
     rhi_metal_shader_t vertex={.library=lib.bytes,.library_size=lib.length,.entry=argv[2],.draw_size=16};
     rhi_metal_shader_t fragment=vertex;fragment.entry=argv[3];
-    rhi_pipeline_desc_t p={.vertex={.backend_data=&vertex,.backend_data_size=sizeof(vertex)},.fragment={.backend_data=&fragment,.backend_data_size=sizeof(fragment)},.push_size=16};
+    rhi_pipeline_desc_t p={.vertex={.backend_data=&vertex,.backend_data_size=sizeof(vertex)},.fragment={.backend_data=&fragment,.backend_data_size=sizeof(fragment)},.push_size=16,.depth_test=1};
     rhi_pipeline_t pipe;CHECK(rhi_create_pipeline(r,&p,&pipe)==RHI_OK);
     rhi_target_desc_t offscreen={16,16,0,RHI_TARGET_FORMAT_RGBA8_UNORM};
     rhi_target_t target; rhi_texture_t texture;

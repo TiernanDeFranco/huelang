@@ -133,8 +133,7 @@ metadata boundary; it does not infer ABI from arbitrary metallib bytes.
 The native RHI test renders four 64×64 frames each for a plain and textured
 triangle (32,768 exact pixels total), including per-frame ring uploads,
 stale and undersized buffer rejection and dynamic out-of-range shader reads.
-It also rejects unsupported attachment formats, depth/blend and invalid
-lifetimes. RGBA8 offscreen target readback waits for its exact producing command
+It also rejects unsupported attachment formats and invalid lifetimes. RGBA8 offscreen target readback waits for its exact producing command
 buffer. A versioned `rhi_metal_surface_t` may supply the native Cocoa NSWindow
 from Hue's window API as backend user data. The provider owns a CAMetalLayer,
 uses native backing-pixel sizes, preserves the offscreen RGBA and window BGRA
@@ -169,7 +168,21 @@ with automatic and forced fallback selection, and checks an actual positive
 drawable presentation timestamp from the window path. Presentation diagnostics
 are opt-in; they do not enable Apple's Metal API validation layer.
 
-Compiler-generated storage bindless, indexed/raster/depth pipelines, other
-target formats, compute, mesh, GPU timing and discrete-memory support are not
+Metal now supports generic indexed/instanced draws from persistent or GPU-retired
+transient u32 buffers, checked index ranges and generation handles, D32 depth
+attachments for color targets and Cocoa drawables, and independent depth test/write,
+winding/cull and straight/premultiplied blending. Depth is cleared to 1.0; sampled
+depth is target-owned and preserved for later passes. The high-level
+`examples/render_metal_indexed` verifies exact composited RGBA and sampled depth
+pixels, including first-index/base-vertex/first-instance offsets, back/front
+culling, occlusion, disabled depth writes, and stale/invalid/feedback rejection
+in both automatic and forced-direct modes. The native Cocoa window regression
+also draws indexed from a transient offset and checks equal-depth rejection
+through resize/recreation. No cross-backend timing claim is made. Additive
+blending remains explicitly unsupported pending agreement on its source RGB
+factor (the existing Vulkan and D3D12 implementations disagree).
+
+Compiler-generated storage bindless, additive blending, other target formats,
+buffer updates, compute, mesh, GPU timing and discrete-memory support are not
 implemented by this provider. This is not yet a complete Perro renderer port.
 Console SDK backends remain unimplemented.
