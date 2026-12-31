@@ -53,6 +53,25 @@ fn registry_shape(sig:&Signature,frame:&PermissionFrame)->bool {
     }
 }
 
+fn dispatch_clause(clause:&crate::syntax::PermissionClause)->bool {
+    clause.entries.iter().any(|e|matches!(&e.kind,crate::syntax::ExprKind::Call(c,_,_)
+        if matches!(&c.kind,crate::syntax::ExprKind::Path(n) if n.as_slice()==["Dispatch"])))
+}
+
+fn scalar_dispatch_shape(sig:&Signature,params:&[crate::ir::Local],frame:&PermissionFrame)->bool {
+    !frame.allocates&&!frame.deallocates&&frame.handle.is_none()&&frame.handle_borrows.is_empty()
+        &&frame.registry.is_none()&&frame.reads.is_empty()&&frame.writes.is_empty()
+        &&frame.static_reads.is_empty()&&frame.static_writes.is_empty()&&frame.callbacks.is_empty()
+        &&frame.started_callbacks.is_empty()&&frame.spawned_callbacks.is_empty()
+        &&frame.spawned_partitions.is_empty()&&frame.lent_callbacks.is_empty()
+        &&frame.dispatched_callbacks.as_slice()==[1]&&sig.allocation==AllocationEffect::Free
+        &&unsigned(&sig.ret,8)&&sig.requires.is_empty()&&sig.ensures.is_empty()
+        &&matches!(params,[key,worker,input] if !key.mutable&&!worker.mutable&&!input.mutable
+            &&unsigned(&key.ty,64)&&unsigned(&input.ty,64)
+            &&matches!(&worker.ty,Type::Function{params,ret,allocation:AllocationEffect::Free}
+                if matches!(params.as_slice(),[payload] if unsigned(payload,64))&&unsigned(ret,64)))
+}
+
 fn registry_clause(clause:&crate::syntax::PermissionClause)->bool {
     clause.entries.iter().any(|e|matches!(&e.kind,crate::syntax::ExprKind::Call(c,_,_)
         if matches!(&c.kind,crate::syntax::ExprKind::Path(n) if n.as_slice()==["RegistryCreate"]||n.as_slice()==["RegistryStop"])))
@@ -101,9 +120,9 @@ fn validate_raw_registry(project:&Project,signatures:&[Signature],errors:&mut Ve
     }
 }
 
-pub(crate) fn validate_native_registry(check:&crate::Check)->Result<(),Diagnostic> {
+pub(crate) fn validate_native_provider_protocols(check:&crate::Check)->Result<(),Diagnostic> {
     if !check.project.functions.iter().any(|e|e.function.permissions.as_deref().is_some_and(registry_clause))
-        && !check.project.providers.iter().any(|p|p.declaration.methods.iter().any(|m|m.function.permissions.as_deref().is_some_and(registry_clause))) {
+        && !check.project.providers.iter().any(|p|p.declaration.methods.iter().any(|m|m.function.permissions.as_deref().is_some_and(|clause|registry_clause(clause)||dispatch_clause(clause)))) {
         return Ok(())
     }
     let signatures:Vec<_>=check.functions.iter().map(|f|f.signature.clone()).collect();
@@ -193,8 +212,12 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
             if (!frame.started_callbacks.is_empty()||explicit_dealloc)&&!start_shape&&!wait_shape&&!cleanup_shape {
                 errors.push(Diagnostic::error("HUE-F013","provider Dealloc requires one independent scalar Start callback, one concrete handle BorrowHandle/Dealloc wait, or a cleanup-on-acquire method with distinct whole scoped Read/Write regions and copied scalar arguments",clause.span));
             }
+            let dispatch_shape=scalar_dispatch_shape(sig,&params,&frame)&&clause.entries.len()==1;
+            if dispatch_clause(clause)&&!dispatch_shape {
+                errors.push(Diagnostic::error("HUE-F013","provider scalar Dispatch requires exact allocation-free fn(key:u64, callback:fn(u64)->u64, input:u64)->u8, with only Dispatch(callback) and copied scalar inputs",clause.span));
+            }
             let valid_types=params.iter().enumerate().all(|(i,p)|ffi::c_argument(&p.ty)
-                && (!ffi::c_callback_type(&p.ty)||(start_shape&&worker==Some(i))))
+                && (!ffi::c_callback_type(&p.ty)||(start_shape&&worker==Some(i))||(dispatch_shape&&i==1)))
                 && (sig.ret==Type::Unit || ffi::c_copy_value(&sig.ret) || ffi::c_owned_handle(&sig.ret));
             if !valid_types {
                 errors.push(Diagnostic::error("HUE-F013","provider ownership effect signatures require supported C argument and return types",clause.span));

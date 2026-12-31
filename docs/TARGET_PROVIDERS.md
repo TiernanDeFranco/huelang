@@ -486,3 +486,28 @@ available ownership pair is permitted. Raw hosted thread symbols remain
 guarded on named custom OS. Scalar Dispatch, main pump, and compiler-only
 typed copy dispatch are not selected yet and remain hosted-only; no extra
 callback authority is introduced.
+
+
+### Bounded scalar Dispatch contract
+
+A provider can directly bind the existing independently verified scalar
+callback queue effect, initially only the exact allocation-free shape:
+
+```hue
+provider Queue {
+    fn dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
+        effects: [Dispatch(block)];
+}
+```
+
+The selected native C declaration must have the exact same typed signature
+and frame. There is one immutable named callback, copied scalar key and
+payload, and no other effects or allocation permission. The verifier still
+requires a resolved, independently verified callback with no extra caller
+requirements, shared/foreign memory footprint, or allocation. The native
+adapter is responsible for the bounded queue, copied scalar data, and
+eventual accepted execution; the returned status conveys acceptance, not
+completion. Unavailable slots have no frame, and no runtime dispatch or
+additional callback authority is created by a provider. The compiler-only
+typed-copy bridge and std ThreadRegistry Dispatch/pump remain unchanged
+until their separately reviewed integration.

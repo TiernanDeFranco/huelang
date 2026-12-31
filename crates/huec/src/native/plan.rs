@@ -560,7 +560,7 @@ pub(super) fn prepare(
     optimizations: Optimizations,
     jobs: usize,
 ) -> Result<Program<'_>, Diagnostic> {
-    crate::sema::provider_effects::validate_native_registry(check)?;
+    crate::sema::provider_effects::validate_native_provider_protocols(check)?;
     let root_allocator = check
         .project
         .default_allocator_mode()

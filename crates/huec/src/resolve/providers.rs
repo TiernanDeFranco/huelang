@@ -42,6 +42,19 @@ fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
 fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
     for method in &declaration.methods {
         let Some(clause)=&method.function.permissions else{continue};
+        let dispatch_name=|e:&crate::syntax::Expr|matches!(&e.kind,ExprKind::Call(c,_,AllocationEffect::Free)
+            if matches!(&c.kind,ExprKind::Path(n) if n.as_slice()==["Dispatch"]));
+        if clause.entries.iter().any(dispatch_name) {
+            let fail=||Diagnostic::error("HUE-R017","provider scalar Dispatch requires exactly fn Dispatch(callback) with one named immutable callback parameter and no additional effects",clause.span);
+            let [action]=clause.entries.as_slice() else{return Err(fail())};
+            let ExprKind::Call(_,args,AllocationEffect::Free)=&action.kind else{return Err(fail())};
+            let [value]=args.as_slice() else{return Err(fail())};
+            let ExprKind::Path(path)=&value.kind else{return Err(fail())};
+            let [callback]=path.as_slice() else{return Err(fail())};
+            if method.function.allocation!=AllocationEffect::Free ||
+                !method.function.params.iter().any(|p|p.name==*callback&&!p.mutable) {return Err(fail())}
+            continue;
+        }
         let registry_name=|e:&crate::syntax::Expr|match &e.kind {
             ExprKind::Call(c,_,AllocationEffect::Free) if matches!(&c.kind,ExprKind::Path(n) if n.as_slice()==["RegistryCreate"]||n.as_slice()==["RegistryStop"])=>true,
             _=>false,
