@@ -42,6 +42,33 @@ Use `open_decoder@`, `decode_step@`, the progress counters and `close_decoder` f
 
 The verifier proves disjoint views, buffer extents, scoped handles and the ordinary Hue contracts. OS behavior, bounded writes inside the C wrappers, compression correctness and internal C allocation remain explicit foreign assumptions. Native builds compile the pinned C sources only for codecs they reach. [Dependency provenance and licenses](../std/src/compress/vendor/README.md) · [Trusted ABI](FFI.md#slice-buffers-and-c-strings)
 
+### Apple Silicon codec validation
+
+Run `cargo test --locked --test macos_native_compression -- --include-ignored --test-threads=1`
+with the Apple C SDK. The ordinary compression example and 512-byte
+independent raw DEFLATE stress fixture run as native C development and
+release executables after copied source and private cache removal; the
+compiler audits report no unchecked sites or missing contracts. The
+existing native foreign assumptions remain explicit.
+
+A separate native oracle constructs raw stored DEFLATE and uncompressed
+Zstandard frames directly (257 known payload bytes), plus empty frames.
+It checks every shorter destination and budget independently (514 cases
+per codec), every truncated prefix, all 256 one-byte suffixes, concatenated
+frames, malformed headers, zero-length views, and five chunk sizes for
+streaming encode/decode and budget truncation. It verifies consumed and
+written count bounds, sentinels outside caller capacity/budget, terminal
+step behavior, and exact recovered bytes. Zstandard rejects a frame with
+a 4 KiB declared window under a 1 KiB cap and succeeds at the 4 KiB cap.
+Raw DEFLATE also interoperates in both directions with the separate
+macOS system zlib rather than relying solely on the bundled round trip.
+The oracle is compiled with strict warnings and executed at -O0/-O2 and
+with address/undefined-behavior sanitizers (including the unmodified
+pinned vendor code; leak detection is not claimed). No dependency
+download, native ARM Cranelift, general LZ4 match support or proof of all
+possible compressed data is implied.
+
+
 ## Asset example and benchmark
 
 The animation example encodes quantized values in independent blocks with a width chosen per block. A small offset table gives direct access to a frame. The parser verifies the table, rejects unsupported widths and truncated blocks, and returns `Option<u32>` to the caller. Reusable helpers in `std::compress::predict` cover exact signed deltas between unsigned samples, checked reconstruction, and unsigned 12-bit quantization and width selection. [Animation example](../examples/packed_animation/main.hue) · [Track implementation](../examples/packed_animation/track.hue)
