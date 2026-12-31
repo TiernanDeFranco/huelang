@@ -205,6 +205,66 @@ struct Standard {
 }
 
 #[test]
+fn depth_macro_selects_only_depth_program_fields_without_a_runtime_branch(){
+    // These are type/schema-only stand-ins, never executable shader bytes.
+    // The native D3D12 and Vulkan offscreen fixtures execute real artifacts.
+    let f=Fixture::new(r#"
+use std::render;
+struct HDX {
+    depth_vertex_dxil:[u32;1],depth_fragment_dxil:[u32;1],
+    bindings:[render::AutoBind;0],draw_size:u32
+}
+struct Standard {
+    depth_vertex_bindless:[u32;1],depth_fragment_bindless:[u32;1],
+    depth_vertex_fallback:[u32;1],depth_fragment_fallback:[u32;1],
+    bindings:[render::AutoBind;0],draw_size:u32
+}
+@fn main()->i32{
+    let mut status:i32=0;
+    let device=#render::open_offscreen[0,0,&mut status];
+    if device.is_null(){return 1;}
+    let state=render::RasterState{depth_compare:render::depth_less(),depth_write:1,
+        blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    let mut pipeline:render::Pipeline=0;
+    #if target_shader_backend("d3d12"){
+        let program=HDX{depth_vertex_dxil:[1],depth_fragment_dxil:[2],bindings:[],draw_size:0};
+        status=#render::depth_pipeline[device,program,&state,&mut pipeline];
+    } #else{
+        let program=Standard{depth_vertex_bindless:[1],depth_fragment_bindless:[2],depth_vertex_fallback:[3],depth_fragment_fallback:[4],bindings:[],draw_size:0};
+        status=#render::depth_pipeline[device,program,&state,&mut pipeline];
+    }
+    render::shutdown(device);status
+}
+"#);
+    let good=fs::read_to_string(f.0.join("main.hue")).unwrap();
+    let mut s=Session::default();s.set_shared_proof_cache_path(f.0.join("cache/raster-proofs.json"));
+    for (os,backend,selected,other) in [
+        (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("not-used-dxc")},"create_native_raster_pipeline","create_target_raster_pipeline"),
+        (SourceOs::Windows,ShaderBackend::Vulkan,"create_target_raster_pipeline","create_native_raster_pipeline"),
+        (SourceOs::Macos,ShaderBackend::Metal,"create_target_raster_pipeline","create_native_raster_pipeline"),
+        (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("not-used-dxc")},"create_native_raster_pipeline","create_target_raster_pipeline"),
+    ]{
+        f.write(&good);
+        s.set_source_os(os);s.set_shader_backend(backend.clone());let c=f.check(&mut s);
+        assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
+        let entry=c.functions.iter().find(|f|f.signature.name=="main"||f.signature.name.ends_with("::main")).unwrap();
+        let callees=entry.callees.iter().map(|&i|c.functions[i].signature.name.as_str()).collect::<Vec<_>>();
+        assert!(callees.iter().any(|n|n.ends_with(selected)),"{callees:?}");
+        assert!(!callees.iter().any(|n|n.ends_with(other)),"{callees:?}");
+        let mut clean=Session::default();clean.set_source_os(os);clean.set_shader_backend(backend);
+        assert_eq!(native::emit(&c).unwrap().units,native::emit(&f.check(&mut clean)).unwrap().units);
+        // Ordinary Program fields cannot be used by depth_pipeline, and depth
+        // fields cannot be used by the ordinary color macro.
+        for bad in [good.replace("depth_vertex_", "vertex_").replace("depth_fragment_", "fragment_"),
+                    good.replace("#render::depth_pipeline[device,program,&state,&mut pipeline]", "#render::target_raster_pipeline[device,program,&state,0,&mut pipeline]")] {
+            f.write(&bad);let rejected=f.check(&mut s);
+            assert!(!rejected.diagnostics.is_empty(),"wrong program class accepted");
+            assert!(native::emit(&rejected).is_err());
+        }
+    }
+}
+
+#[test]
 fn optional_r8_target_capability_and_handle_contract() {
     let tail=r#"
     let features=target::capabilities(d);

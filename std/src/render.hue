@@ -336,6 +336,25 @@ pub macro target_raster_pipeline {
         }
     }
 }
+/// A typed depth-only shader program. The depth-only format is not a color format.
+pub macro depth_pipeline {
+    ($device: expr, $shader: ident, $state: expr, $out: expr) => {
+        #if target_shader_backend("d3d12") {
+            std::render::create_native_raster_pipeline@(
+                $device, &$shader.depth_vertex_dxil, &$shader.depth_fragment_dxil,
+                &$shader.bindings, $shader.draw_size, $state,
+                std::render::target::format_depth_only_d32(), $out,
+            )
+        } #else {
+            std::render::create_target_raster_pipeline@(
+                $device, &$shader.depth_vertex_bindless, &$shader.depth_fragment_bindless,
+                &$shader.depth_vertex_fallback, &$shader.depth_fragment_fallback,
+                &$shader.bindings, $shader.draw_size, $state,
+                std::render::target::format_depth_only_d32(), $out,
+            )
+        }
+    }
+}
 pub trusted ffi @fn create_target_raster_pipeline(
     device: Device, vertex: &[u32], fragment: &[u32],
     fallback_vertex: &[u32], fallback_fragment: &[u32],

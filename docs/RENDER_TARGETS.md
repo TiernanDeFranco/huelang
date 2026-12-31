@@ -122,8 +122,13 @@ The initial explicit pass contract is intentionally constrained:
   transitioned, or marked initialized by the pass.
 
 Depth-only pipeline format `format_depth_only_d32()` is a pipeline-only
-sentinel, not an allocatable color format. A real vertex and fragment stage,
-depth comparison enabled and opaque blend are required. Shader compilation
+sentinel, not an allocatable color format. With an imported HueSL depth-only
+`DepthProgram` (a real void fragment), use
+`#render::depth_pipeline[device, program, &state, &mut pipeline]`. It selects
+only the depth-specific shader fields for the compile-time backend; it does
+not accept the ordinary color `Program` or supply a runtime fallback. Check
+the returned status and capability before using the pipeline. A real vertex
+and fragment stage, depth comparison enabled and opaque blend are required. Shader compilation
 and native depth-only implementation are separate milestones: this ABI
 definition alone does **not** advertise support for either advanced capability
 on stock providers unless the selected native backend implements them. Nested

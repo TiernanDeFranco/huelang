@@ -37,7 +37,7 @@ fn verify(red:&[u8;28],hdr:&[u8;560])->bool {
     let test_depth=render::RasterState{depth_compare:render::depth_less(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
     let p=depth_only::program();let a=depth_pass_ao::program();let h=depth_pass_hdr::program();
     let mut dp:render::Pipeline=0;let mut ap:render::Pipeline=0;let mut hp:render::Pipeline=0;
-    if render::create_native_raster_pipeline@(d,&p.depth_vertex_dxil,&p.depth_fragment_dxil,&p.bindings,p.draw_size,&rs,target::format_depth_only_d32(),&mut dp)!=0||
+    if #render::depth_pipeline[d,p,&rs,&mut dp]!=0||
        #render::target_raster_pipeline[d,a,&no_depth,target::format_r8_unorm(),&mut ap]!=0||
        #render::target_raster_pipeline[d,h,&test_depth,target::format_rgba16_float(),&mut hp]!=0{render::shutdown(d);return 5;}
     let dc=target::AttachmentPass{color_op:0,depth_op:1,color_clear:[0.0,0.0,0.0,0.0],depth_clear:0.75};

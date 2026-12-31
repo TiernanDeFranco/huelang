@@ -1,0 +1,42 @@
+// The test runner prepends the selected native link (vulkan-1 or hue_d3d12).
+use std::render;
+use std::render::target;
+use pkg::depth_only;
+@fn exercise(force:u32)->i32 {
+    let mut status:i32=0;
+    let d=#render::open_offscreen[force,0,&mut status];
+    if d.is_null(){return 1;}
+    let cap=target::capabilities(d);
+    if cap.bit_and(target::capability_depth_only_d32().bit_or(target::capability_load_preserve()))!=0 {render::shutdown(d);return 2;}
+    let mut t:target::Target=0;
+    let mut color:render::Texture=0;
+    let mut depth:render::Texture=0;
+    if target::create_with_depth@(d,2,2,1,target::format_rgba8_srgb(),&mut t,&mut color,&mut depth)!=0 || depth==0 {render::shutdown(d);return 4;}
+    let state=render::RasterState{depth_compare:render::depth_less(),depth_write:1,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    let program=depth_only::program();
+    let mut p:render::Pipeline=99;
+    status=#render::depth_pipeline[d,program,&state,&mut p];
+    if status!=render::unsupported()||p!=0 {render::shutdown(d);return 5;}
+    let pass=target::AttachmentPass{color_op:target::attachment_omit(),depth_op:target::attachment_clear(),color_clear:[0.0,0.0,0.0,0.0],depth_clear:0.25};
+    if render::begin_frame@(d)!=0 || target::begin_pass(d,t,&pass)!=render::unsupported() ||
+       target::begin(d,t,1.0,0.0,0.0,1.0)!=0 || target::end(d)!=0 || render::end_frame(d)!=0 {render::shutdown(d);return 6;}
+    let mut pixels:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    if target::readback@(d,t,&mut pixels,8)!=0 {render::shutdown(d);return 7;}
+    for i in 0..4 {if pixels[i*4]!=255||pixels[i*4+1]!=0||pixels[i*4+2]!=0||pixels[i*4+3]!=255{render::shutdown(d);return 8;}}
+    if target::destroy(d,t)!=0{render::shutdown(d);return 9;}
+    if cap.bit_and(target::capability_r8_color_only())!=0 {
+        if target::create@(d,5,3,1,target::format_r8_unorm(),&mut t,&mut color)!=0 {render::shutdown(d);return 10;}
+        let load=target::AttachmentPass{color_op:target::attachment_load(),depth_op:target::attachment_omit(),color_clear:[0.0,0.0,0.0,0.0],depth_clear:0.0};
+        if render::begin_frame@(d)!=0 || target::begin_pass(d,t,&load)!=render::unsupported()||
+           target::begin(d,t,1.0,0.0,0.0,0.0)!=0||target::end(d)!=0||render::end_frame(d)!=0{render::shutdown(d);return 11;}
+        let mut red:[u8;21]=[165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165];
+        if target::readback@(d,t,&mut red,7)!=0{render::shutdown(d);return 12;}
+        for y in 0..3 {for x in 0..5 {if red[y*7+x]!=255{render::shutdown(d);return 13;}}for x in 5..7{if red[y*7+x]!=165{render::shutdown(d);return 14;}}}
+        if target::destroy(d,t)!=0{render::shutdown(d);return 15;}
+    }
+    render::shutdown(d);0
+}
+@fn main()->i32 {
+    let a=exercise@(0);if a!=0{return a;}
+    #if target_shader_backend("vulkan") {exercise@(1)} #else {0}
+}
