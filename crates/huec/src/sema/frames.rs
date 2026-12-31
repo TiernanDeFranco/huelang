@@ -29,6 +29,7 @@ pub(super) fn lower_permissions(
         dispatched_callbacks: Vec::new(),
         handle: None,
         handle_borrows: Vec::new(),
+        registry: None,
     };
     for entry in &clause.entries {
         let result = (|| {
@@ -48,6 +49,26 @@ pub(super) fn lower_permissions(
                     let [name] = path.as_slice() else {
                         return Err("A permission entry uses a built-in effect name.");
                     };
+                    if matches!(name.as_str(), "RegistryCreate" | "RegistryStop") {
+                        if !foreign { return Err("Registry lifecycle describes only a trusted C interface."); }
+                        let [Expr { kind: ExprKind::Path(path), .. }] = args.as_slice() else {
+                            return Err("Use RegistryCreate(stop) or RegistryStop(key).");
+                        };
+                        if frame.registry.is_some() { return Err("Declare one registry lifecycle action per function."); }
+                        let action = if name == "RegistryCreate" {
+                            let stop=project.lookup_function(module,path)
+                                .map_err(|_|"Resolve the trusted registry stop function.")?;
+                            crate::ir::RegistryEffect::Create { stop }
+                        } else {
+                            let [key]=path.as_slice() else { return Err("Name the u64 registry key parameter."); };
+                            let parameter=params.iter().position(|p|p.name==*key)
+                                .ok_or("Name the u64 registry key parameter.")?;
+                            crate::ir::RegistryEffect::Stop { parameter }
+                        };
+                        frame.deallocates=true;
+                        frame.registry=Some(action);
+                        return Ok(());
+                    }
                     if name == "Dispatch" {
                         if !foreign { return Err("Dispatch requires a trusted foreign interface."); }
                         let [Expr { kind: ExprKind::Path(path), .. }] = args.as_slice() else {

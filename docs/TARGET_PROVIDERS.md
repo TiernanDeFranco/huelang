@@ -429,3 +429,38 @@ same original native registry. Dormant unsupported imports require no
 native linkage and no missing provider grants authority. Raw legacy host
 symbols retain both frontend and native planner checks. There is no new
 key lifetime proof, general Dealloc permission or user callback bridge.
+
+
+### Paired keyed registry lifecycle
+
+A native adapter can own resources in a registry keyed by a copyable `u64`,
+rather than hand out a native pointer. The first supported lifecycle shape is:
+
+```hue
+provider Registry {
+    @fn create(name: &[u8], capacity: usize) -> u64
+        effects: [Read(name), RegistryCreate(Registry::stop)];
+    fn stop(key: u64) -> u8 effects: [RegistryStop(key)];
+}
+```
+
+Bind these methods directly to trusted C declarations with the same effects
+(the concrete create names its native stop). The pair is checked by exact typed
+selected function identity, including when slots are unavailable. The native
+create may allocate or free intermediate private resources and read one scoped
+shared C region; all remaining inputs are copied scalars. Stop receives only
+the copied key and may release registry resources, returning a status. Both
+effects conservatively count as deallocation, and create still requires `@`.
+An available native create requires a concrete available paired stop. There is
+no generic provider Dealloc admission, callback, raw pointer or borrowed-handle
+authority in this shape.
+
+These are explicit trusted native contracts, not verified native implementation
+behavior. The adapter must never retain the caller's borrowed data, must
+synchronize registry access as needed, and must reject stale or arbitrary keys
+without touching retired storage. Resource-owning registry cleanup and key
+uniqueness are obligations of native code. Hue does **not** infer a live key,
+convert it into an owned pointer, require every key to be stopped, or infer that
+stop succeeded; callers observe native status. Absent slots never provide a
+permission frame. Existing raw trusted Dealloc, opaque Acquire/Release, scalar
+Dispatch and std thread behavior are unchanged by this compiler capability.

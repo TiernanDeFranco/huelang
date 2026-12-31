@@ -2,7 +2,7 @@
 //! declarations. An expected frame is comparison data only; it never grants
 //! trust, reaches the verifier as a native frame, or changes an imported ID.
 use super::{Diagnostic, ForeignSignature, ForeignTrust, Project, Related, Signature, Type, ffi, frames};
-use crate::{ir::{HandleEffect,PermissionFrame},syntax::{AllocationEffect,FfiAbi}};
+use crate::{ir::{HandleEffect,PermissionFrame,RegistryEffect},syntax::{AllocationEffect,FfiAbi}};
 use std::collections::{BTreeMap,BTreeSet};
 
 /// The absent slot may describe the right *shape* of Release, not
@@ -29,7 +29,91 @@ pub(super) fn abstract_release_matches(project:&Project,signatures:&[Signature],
         && frame.handle_borrows.is_empty()
 }
 
+fn unsigned(ty:&Type,bits:u16)->bool {
+    matches!(ty,Type::Int(n) if !n.signed&&u16::from(n.bits)==bits)
+}
+
+fn registry_shape(sig:&Signature,frame:&PermissionFrame)->bool {
+    let no_authority=frame.deallocates&&frame.handle.is_none()&&frame.handle_borrows.is_empty()
+        &&frame.writes.is_empty()&&frame.static_reads.is_empty()&&frame.static_writes.is_empty()
+        &&frame.callbacks.is_empty()&&frame.started_callbacks.is_empty()&&frame.spawned_callbacks.is_empty()
+        &&frame.spawned_partitions.is_empty()&&frame.lent_callbacks.is_empty()&&frame.dispatched_callbacks.is_empty();
+    if !no_authority{return false}
+    match frame.registry {
+        Some(RegistryEffect::Create{..})=>frame.allocates&&sig.allocation==AllocationEffect::MayAllocate
+            &&unsigned(&sig.ret,64)&&sig.ensures.is_empty()
+            &&matches!(frame.reads.as_slice(),[read] if read.projections.is_empty()
+                &&sig.params.get(read.parameter).is_some_and(|p|!p.mutable
+                    &&matches!(p.ty,Type::Ptr{mutable:false,..})&&ffi::c_argument(&p.ty))
+                &&sig.params.iter().enumerate().all(|(i,p)|!p.mutable&&(i==read.parameter||ffi::c_scalar(&p.ty)))),
+        Some(RegistryEffect::Stop{parameter:0})=>!frame.allocates&&sig.allocation==AllocationEffect::Free
+            &&frame.reads.is_empty()&&unsigned(&sig.ret,8)&&sig.requires.is_empty()&&sig.ensures.is_empty()
+            &&matches!(sig.params.as_slice(),[p] if !p.mutable&&unsigned(&p.ty,64)),
+        _=>false,
+    }
+}
+
+fn registry_clause(clause:&crate::syntax::PermissionClause)->bool {
+    clause.entries.iter().any(|e|matches!(&e.kind,crate::syntax::ExprKind::Call(c,_,_)
+        if matches!(&c.kind,crate::syntax::ExprKind::Path(n) if n.as_slice()==["RegistryCreate"]||n.as_slice()==["RegistryStop"])))
+}
+
+fn exact_registry_entries(clause:&crate::syntax::PermissionClause,frame:&PermissionFrame)->bool {
+    match frame.registry {
+        Some(RegistryEffect::Create{..})=>clause.entries.len()==2,
+        Some(RegistryEffect::Stop{..})=>clause.entries.len()==1,
+        None=>false,
+    }
+}
+
+/// Raw native lifecycle pairs are validated separately from abstract provider
+/// matching. No ordinary body or isolated unpaired native stop gains authority.
+fn validate_raw_registry(project:&Project,signatures:&[Signature],errors:&mut Vec<Diagnostic>) {
+    let mut valid=BTreeMap::new();
+    for (id,entry) in project.functions.iter().enumerate() {
+        let Some(clause)=entry.function.permissions.as_deref() else{continue};
+        if !registry_clause(clause){continue}
+        let Some(sig)=signatures.get(id) else{continue};
+        let frame=sig.permission_frame.as_ref();
+        let exact=frame.is_some_and(|frame| {
+            registry_shape(sig,frame)&&exact_registry_entries(clause,frame)
+                &&sig.foreign.as_ref().is_some_and(|foreign|matches!(foreign,ForeignSignature{trust:Some(ForeignTrust::Declared{..}),..}))
+                &&sig.ffi.as_ref().is_some_and(|ffi|ffi.abi==FfiAbi::C&&!ffi.export&&ffi.library.is_none())
+                && sig.body_allocation==sig.allocation
+        });
+        if !exact {
+            errors.push(Diagnostic::error("HUE-F013","RegistryCreate/RegistryStop require a trusted C pair, exact u64 key/u8 status and scoped Read/copy-only arguments",clause.span));
+        } else if let Some(action)=frame.and_then(|f|f.registry) {valid.insert(id,action);}
+    }
+    let mut used=BTreeSet::new();
+    for (&id,action) in &valid {
+        if let RegistryEffect::Create{stop}=*action {
+            if id==stop||!matches!(valid.get(&stop),Some(RegistryEffect::Stop{parameter:0}))
+                ||project.functions.get(stop).is_none_or(|e|e.module!=project.functions[id].module) {
+                errors.push(Diagnostic::error("HUE-F013","RegistryCreate must name its exact typed trusted RegistryStop in the same native adapter module",signatures[id].declaration));
+            } else {used.insert(stop);}
+        }
+    }
+    for (&id,action) in &valid {
+        if matches!(action,RegistryEffect::Stop{..})&&!used.contains(&id) {
+            errors.push(Diagnostic::error("HUE-F013","RegistryStop requires a paired RegistryCreate in the same native adapter module",signatures[id].declaration));
+        }
+    }
+}
+
+pub(crate) fn validate_native_registry(check:&crate::Check)->Result<(),Diagnostic> {
+    if !check.project.functions.iter().any(|e|e.function.permissions.as_deref().is_some_and(registry_clause))
+        && !check.project.providers.iter().any(|p|p.declaration.methods.iter().any(|m|m.function.permissions.as_deref().is_some_and(registry_clause))) {
+        return Ok(())
+    }
+    let signatures:Vec<_>=check.functions.iter().map(|f|f.signature.clone()).collect();
+    let mut errors=Vec::new();
+    validate(&check.project,&signatures,&mut errors);
+    errors.into_iter().next().map_or(Ok(()),Err)
+}
+
 pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<Diagnostic>) {
+    validate_raw_registry(project,signatures,errors);
     for provider in &project.providers {
         let mut expected=BTreeMap::<usize,PermissionFrame>::new();
         let mut typed_starts=BTreeSet::new();
@@ -121,7 +205,15 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                 // typed selected/placeholder closer identity, not its name.
                 if let [borrow]=frame.handle_borrows.as_slice(){typed_waits.push((borrow.closer,frame.span));}
             }
+            if registry_clause(clause)&&(!registry_shape(sig,&frame)||!exact_registry_entries(clause,&frame)) {
+                errors.push(Diagnostic::error("HUE-F013","provider registry lifecycle requires exact u64 key/u8 status, scoped Read/copy-only create arguments and one paired stop",clause.span));
+            }
             if let Some(&span)=provider.native_bindings.get(&index) {
+                if let Some(RegistryEffect::Create{stop})=frame.registry {
+                    if project.unavailable_provider_slots.contains_key(&stop) {
+                        errors.push(Diagnostic::error("HUE-F013","bound RegistryCreate requires an available concrete RegistryStop",span));
+                    }
+                }
                 let acquired_closer=match frame.handle {Some(HandleEffect::Acquire{closer})=>Some(closer),_=>None};
                 let missing_closer=acquired_closer.into_iter().chain(frame.handle_borrows.iter().map(|borrow|borrow.closer))
                     .find(|closer|project.unavailable_provider_slots.contains_key(closer));
@@ -174,6 +266,22 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                 errors.push(Diagnostic::error("HUE-F013","invalid provider ownership protocol: Acquire, BorrowHandle and Release must share the provider's exact typed closing slot",frame.span));
             } else if typed_starts.contains(&id) {
                 if let Some(HandleEffect::Acquire{closer})=frame.handle {start_closers.insert(closer);}
+            }
+        }
+        // A registry pair never creates an opaque ownership frame. Both
+        // methods must still match the exact selected typed native IDs.
+        let mut registry_stops=BTreeSet::new();
+        for (&id,frame) in &expected {
+            if let Some(RegistryEffect::Create{stop})=frame.registry {
+                if stop==id||!expected.get(&stop).is_some_and(|f|matches!(f.registry,Some(RegistryEffect::Stop{parameter:0}))
+                    &&signatures.get(stop).is_some_and(|s|registry_shape(s,f))) {
+                    errors.push(Diagnostic::error("HUE-F013","RegistryCreate must name its exact typed RegistryStop slot in the same provider",frame.span));
+                } else {registry_stops.insert(stop);}
+            }
+        }
+        for (&id,frame) in &expected {
+            if matches!(frame.registry,Some(RegistryEffect::Stop{..}))&&!registry_stops.contains(&id) {
+                errors.push(Diagnostic::error("HUE-F013","RegistryStop requires a paired RegistryCreate slot in the same provider",frame.span));
             }
         }
         // BorrowHandle+Dealloc is reserved for a declared thread family.

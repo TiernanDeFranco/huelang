@@ -42,6 +42,31 @@ fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
 fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
     for method in &declaration.methods {
         let Some(clause)=&method.function.permissions else{continue};
+        let registry_name=|e:&crate::syntax::Expr|match &e.kind {
+            ExprKind::Call(c,_,AllocationEffect::Free) if matches!(&c.kind,ExprKind::Path(n) if n.as_slice()==["RegistryCreate"]||n.as_slice()==["RegistryStop"])=>true,
+            _=>false,
+        };
+        if clause.entries.iter().any(registry_name) {
+            let fail=||Diagnostic::error("HUE-R017","provider registry lifecycle requires exactly @fn Read(input), RegistryCreate(Provider::stop) or fn RegistryStop(key), paired in this provider",clause.span);
+            let actions:Vec<_>=clause.entries.iter().filter(|e|registry_name(e)).collect();
+            let [action]=actions.as_slice() else{return Err(fail())};
+            let ExprKind::Call(c,args,AllocationEffect::Free)=&action.kind else{return Err(fail())};
+            let ExprKind::Path(name)=&c.kind else{return Err(fail())};
+            let [value]=args.as_slice() else{return Err(fail())};
+            let ExprKind::Path(path)=&value.kind else{return Err(fail())};
+            if name.as_slice()==["RegistryCreate"] {
+                let [owner,member]=path.as_slice() else{return Err(fail())};
+                let stop=declaration.methods.iter().any(|m|m.function.name==*member
+                    && m.function.permissions.as_ref().is_some_and(|f|f.entries.iter().any(|e|
+                        matches!(&e.kind,ExprKind::Call(c,_,AllocationEffect::Free) if matches!(&c.kind,ExprKind::Path(n) if n.as_slice()==["RegistryStop"])))));
+                let read=clause.entries.iter().filter(|e|matches!(&e.kind,ExprKind::Call(c,a,AllocationEffect::Free) if a.len()==1&&matches!(&c.kind,ExprKind::Path(n) if n.as_slice()==["Read"]))).count();
+                if owner!=&declaration.name || !stop || read!=1 || clause.entries.len()!=2 || method.function.allocation!=AllocationEffect::MayAllocate{return Err(fail())}
+            } else {
+                if path.len()!=1 || !method.function.params.iter().any(|p|p.name==path[0]&&!p.mutable)
+                    || clause.entries.len()!=1 || method.function.allocation!=AllocationEffect::Free{return Err(fail())}
+            }
+            continue;
+        }
         let (mut starts,mut deallocs,mut acquisitions,mut borrows,mut reads,mut writes)=(0,0,0,0,0,0);
         for entry in &clause.entries {
             let fail=|message|Diagnostic::error("HUE-R017",message,entry.span);

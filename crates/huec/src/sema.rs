@@ -21,7 +21,7 @@ mod contracts;
 mod data_stack_capacity;
 mod existential;
 mod frames;
-mod provider_effects;
+pub(crate) mod provider_effects;
 mod hash_map;
 mod invariants;
 mod numeric_literal;

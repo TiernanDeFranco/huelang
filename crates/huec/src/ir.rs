@@ -1779,6 +1779,16 @@ pub struct PermissionFrame {
     pub dispatched_callbacks: Vec<usize>,
     pub(crate) handle: Option<HandleEffect>,
     pub(crate) handle_borrows: Vec<HandleBorrow>,
+    /// Paired trusted copyable-key registry lifecycle; never a Hue handle or
+    /// proof that a key is live. Both actions conservatively may deallocate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) registry: Option<RegistryEffect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
+pub(crate) enum RegistryEffect {
+    Create { stop: usize },
+    Stop { parameter: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
