@@ -495,3 +495,58 @@ fn metal_texture_chain_native_and_direct() {
     }
     fs::remove_dir_all(scratch).unwrap();
 }
+
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and native GPU (no desktop window)"]
+fn metal_handles_survive_old_global_lifetime_ceiling() {
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-lifetime-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let native=root.join("std/src/render/native");
+    let lib=scratch.join("triangle.metallib");
+    let report=hue::metal_artifact(&fixture.join("triangle.huesl"),&fixture,&lib).unwrap();
+    let entries=report["entries"].as_array().unwrap();
+    let vertex=entries.iter().find(|e|e["stage"]=="vertex").unwrap()["entry"].as_str().unwrap();
+    let fragment=entries.iter().find(|e|e["stage"]=="fragment").unwrap()["entry"].as_str().unwrap();
+    let exe=scratch.join("lifetime");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-O2","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("handle-lifetime-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    let output=Command::new(exe).arg(&lib).args([vertex,fragment]).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    let receipt=String::from_utf8_lossy(&output.stdout);
+    assert!(receipt.contains("1100000 unique native upload handles over 5500 frames"));
+    assert!(receipt.contains("4096 exact RGBA pixels; slots=253/253"),"{receipt}");
+    println!("{receipt}");
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires native Apple Metal GPU (no desktop window)"]
+fn metal_slot_generation_boundaries_and_reservation_rollback() {
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-genbound-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let native=root.join("std/src/render/native");
+    let exe=scratch.join("bounds");
+    // Fixture includes rhi_metal.m internally to inject only the generation
+    // counters and one native allocation failure, with no production hooks.
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-O2","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("handle-generation-bounds.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    let output=Command::new(exe).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    let receipt=String::from_utf8_lossy(&output.stdout);
+    assert!(receipt.contains("8000 concurrent native buffer handles, reservation, capacity and target OOM rollback"));
+    println!("{receipt}");
+    fs::remove_dir_all(scratch).unwrap();
+}

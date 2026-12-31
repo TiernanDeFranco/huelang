@@ -59,6 +59,7 @@ typedef struct {
     rhi_metal_surface_t surface;
     HueMetalPresentedCounter *present_counter;
     uint32_t window_pass, presented, tier2, heap_bound;
+    uint32_t next_upload_high, next_upload_low;
     uint64_t direct_update_bytes, ordered_update_bytes;
     HueMetalFrameSpan heap;
     NSMutableArray *indirect_resident;
@@ -68,33 +69,64 @@ typedef struct {
     uint32_t target, pushed;
     unsigned char payload[RHI_MAX_PUSH_CONSTANTS];
 } MetalState;
-/* Global sequence prevents a valid handle from another device matching.
- * Exhaust permanently rather than allowing generation aliasing. */
-static _Atomic uint32_t generation=1;
-static uint32_t issue(void) {
-    uint32_t n=atomic_load(&generation);
-    while(n<0xfffffu) {
-        if(atomic_compare_exchange_weak(&generation,&n,n+1)) return n;
-    }
-    return 0;
-}
+/* The shader-visible lower 12 bits remain the actual descriptor index.
+ * A global generation per physical slot prevents cross-device aliases
+ * without spending every other slot's generations on one hot transient.
+ * The high reservation bit is internal, never emitted in a handle. */
+#define METAL_GENERATION_MAX (UINT32_MAX >> 12)
+#define METAL_GENERATION_RESERVED UINT32_C(0x80000000)
+_Static_assert(METAL_SLOTS<=RHI_HANDLE_SLOT_MASK+1 &&
+    METAL_SLOTS<=METAL_BUFFER_HEAP && METAL_SLOTS<=METAL_TEXTURE_HEAP &&
+    METAL_SAMPLER_HEAP<METAL_SLOTS,"Metal descriptor handle range");
+static _Atomic uint32_t generations[METAL_SLOTS];
+typedef struct {
+    uint32_t slot, previous;
+    uint32_t *cursor;
+    uint32_t cursor_next;
+} MetalSlot;
 static MetalResource *lookup(MetalState *s,uint32_t handle,uint32_t kind) {
     uint32_t slot=handle&RHI_HANDLE_SLOT_MASK;
     if(!handle||slot>=METAL_SLOTS) return NULL;
     MetalResource *r=&s->rows[slot];
     return r->handle==handle&&r->kind==kind?r:NULL;
 }
+static BOOL reserve_range(MetalState*s,uint32_t begin,uint32_t count,uint32_t*cursor,MetalSlot*out){
+    uint32_t first=cursor?*cursor:0;
+    for(uint32_t n=0;n<count;++n){
+        uint32_t relative=(first+n)%count,i=begin+relative;
+        if(s->rows[i].handle)continue;
+        uint32_t previous=atomic_load_explicit(&generations[i],memory_order_relaxed);
+        if(previous>=METAL_GENERATION_MAX)continue; /* exhausted or reserved */
+        // A distinct device may claim the same index concurrently. Skip
+        // contested indices; never wait on another renderer's allocation.
+        if(!atomic_compare_exchange_strong_explicit(&generations[i],&previous,
+            previous|METAL_GENERATION_RESERVED,memory_order_relaxed,memory_order_relaxed))continue;
+        *out=(MetalSlot){i,previous,cursor,(relative+1)%count};return YES;
+    }
+    return NO;
+}
+static BOOL reserve_slot(MetalState*s,uint32_t kind,BOOL transient,MetalSlot*out){
+    if(!s->tier2)return reserve_range(s,0,METAL_SLOTS,transient?&s->next_upload_high:NULL,out);
+    // Native samplers require slots <128. Keep the upper half preferred
+    // for other resources, then use vacant lower slots if necessary.
+    if(kind!=METAL_SAMPLER&&reserve_range(s,METAL_SAMPLER_HEAP,METAL_SLOTS-METAL_SAMPLER_HEAP,
+        transient?&s->next_upload_high:NULL,out))return YES;
+    return reserve_range(s,0,METAL_SAMPLER_HEAP,transient?&s->next_upload_low:NULL,out);
+}
+static void cancel_slot(const MetalSlot*slot){
+    // Exclusive reservation: no issued handle or cursor change on failure.
+    atomic_store_explicit(&generations[slot->slot],slot->previous,memory_order_relaxed);
+}
+static MetalResource *publish_slot(MetalState*s,const MetalSlot*slot,uint32_t kind,id object,uint32_t*out){
+    uint32_t next=slot->previous+1;
+    MetalResource*r=&s->rows[slot->slot];
+    r->handle=(next<<12)|slot->slot;r->kind=kind;r->object=[object retain];*out=r->handle;
+    if(slot->cursor)*slot->cursor=slot->cursor_next;
+    atomic_store_explicit(&generations[slot->slot],next,memory_order_relaxed);return r;
+}
 static MetalResource *reserve(MetalState *s,uint32_t kind,id object,uint32_t *out) {
-    if(!object)return NULL;
-    uint32_t count=kind==METAL_SAMPLER&&s->tier2?METAL_SAMPLER_HEAP:METAL_SLOTS;
-    // Leave the smaller sampler index space available when possible.
-    uint32_t first=kind==METAL_SAMPLER||!s->tier2?0:METAL_SAMPLER_HEAP;
-    for(uint32_t n=0;n<count;++n){uint32_t i=(first+n)%count;if(!s->rows[i].handle) {
-        uint32_t g=issue(); if(!g)return NULL;
-        MetalResource *r=&s->rows[i];
-        r->handle=(g<<12)|i;r->kind=kind;r->object=[object retain];*out=r->handle;return r;
-    }}
-    return NULL;
+    MetalSlot slot;if(!object||!reserve_slot(s,kind,NO,&slot))return NULL;
+    return publish_slot(s,&slot,kind,object,out);
 }
 static void release_row(MetalResource *r) {
     [r->written release];[r->last_use release];[r->compute_input release];[r->compute_output release];[r->depth_state release];[r->depth release];[r->window_pipeline release];[r->object release];memset(r,0,sizeof(*r));
@@ -387,13 +419,15 @@ static rhi_result_t begin_frame(void *state){@autoreleasepool {
     s->presented=0;s->heap_bound=0;return RHI_OK;
 }}
 static rhi_result_t upload(void *state,const void *data,size_t size,rhi_buffer_t *out) {
-    MetalState*s=state;HueMetalFrameSpan span;
-    /* Capacity check before consuming ring bytes. */
-    uint32_t free_slot=0;for(uint32_t i=0;i<METAL_SLOTS;++i)if(!s->rows[i].handle){free_slot=1;break;}
-    if(!free_slot)return RHI_ERROR_LIMIT;
-    rhi_result_t res=hue_metal_frame_alloc_growing(s->ring,size,256,METAL_UPLOAD_MAX_BYTES,&span);if(res)return res;
-    MetalResource *r=reserve(s,METAL_BUFFER,span.buffer,out);if(!r)return RHI_ERROR_LIMIT;
-    memcpy(span.cpu,data,size);r->transient=1;r->offset=span.offset;r->bytes=size;heap_store(s,r);return RHI_OK;
+    MetalState*s=state;HueMetalFrameSpan span;MetalSlot slot;
+    // Reserve an actual unexhausted slot before consuming ring bytes.
+    // A failed ring allocation restores the generation and cursor exactly.
+    if(!reserve_slot(s,METAL_BUFFER,YES,&slot))return RHI_ERROR_LIMIT;
+    rhi_result_t res=hue_metal_frame_alloc_growing(s->ring,size,256,METAL_UPLOAD_MAX_BYTES,&span);
+    if(res){cancel_slot(&slot);return res;}
+    memcpy(span.cpu,data,size);
+    MetalResource *r=publish_slot(s,&slot,METAL_BUFFER,span.buffer,out);
+    r->transient=1;r->offset=span.offset;r->bytes=size;heap_store(s,r);return RHI_OK;
 }
 /* Commands share one queue. A completed latest use proves every older GPU
  * use finished as well. Track shader reads and index reads, not merely draws
@@ -584,21 +618,32 @@ static rhi_result_t end_frame(void*state) {@autoreleasepool {
 }}
 static rhi_result_t create_target_common(void*state,const rhi_target_desc_t*d,rhi_target_t*out,rhi_texture_t*texture,rhi_texture_t*depth_texture){
     MetalState*s=state;MTLPixelFormat format=target_format(d->color_format);if(format==MTLPixelFormatInvalid)return RHI_ERROR_UNSUPPORTED;
+    MetalSlot slots[3];uint32_t reserved=0;
+    const uint32_t count=1u+(d->sampled!=0)+(depth_texture!=NULL);
+    // Multi-handle targets publish only after all slots and attachments exist.
+    // On partial failure, neither an issued identity nor a row survives.
+    while(reserved<count){
+        if(!reserve_slot(s,reserved?METAL_TEXTURE:METAL_TARGET,NO,&slots[reserved])){
+            while(reserved)cancel_slot(&slots[--reserved]);
+            return RHI_ERROR_LIMIT;
+        }
+        ++reserved;
+    }
     id<MTLTexture>t=nil;rhi_result_t res=texture_new(s,d->width,d->height,format,MTLTextureUsageRenderTarget|(d->sampled?MTLTextureUsageShaderRead:0),&t);
-    if(res)return res;
-    MetalResource*r=reserve(s,METAL_TARGET,t,out);
-    if(!r){[t release];return RHI_ERROR_LIMIT;}
-    r->color_format=format;
-    r->depth=depth_new(s,d->width,d->height,depth_texture!=NULL);
-    if(!r->depth){release_row(r);*out=0;[t release];return RHI_ERROR_OUT_OF_MEMORY;}
+    id<MTLTexture>depth=res?nil:depth_new(s,d->width,d->height,depth_texture!=NULL);
+    if(res||!depth){
+        [t release];while(reserved)cancel_slot(&slots[--reserved]);
+        return res?res:RHI_ERROR_OUT_OF_MEMORY;
+    }
+    MetalResource*r=publish_slot(s,&slots[0],METAL_TARGET,t,out);
+    r->color_format=format;r->depth=depth;
+    uint32_t next=1;
     if(d->sampled){
-        MetalResource*tr=reserve(s,METAL_TEXTURE,t,texture);
-        if(!tr){release_row(r);*out=0;[t release];return RHI_ERROR_LIMIT;}
+        MetalResource*tr=publish_slot(s,&slots[next++],METAL_TEXTURE,t,texture);
         tr->target_texture=*out;r->target_texture=*texture;
     }
     if(depth_texture){
-        MetalResource*tr=reserve(s,METAL_TEXTURE,r->depth,depth_texture);
-        if(!tr){if(r->target_texture)release_row(lookup(s,r->target_texture,METAL_TEXTURE));release_row(r);*out=0;*texture=0;[t release];return RHI_ERROR_LIMIT;}
+        MetalResource*tr=publish_slot(s,&slots[next],METAL_TEXTURE,depth,depth_texture);
         tr->target_texture=*out;r->depth_texture=*depth_texture;
     }
     [t release];return RHI_OK;

@@ -34,6 +34,9 @@ int main(int argc,const char **argv){ @autoreleasepool {
             // Deterministically hold three submissions in flight. A fourth
             // frame must not recycle any CPU/GPU memory before completion.
             id<MTLCommandBuffer>blocked=nil; rhi_result_t result=hue_metal_frame_begin(ring,&blocked);
+            // All three GPU commands are still blocked on an unsignaled
+            // event. Querying timing here must not wait or report a sample.
+            CHECK(hue_metal_frame_gpu_ns(ring)==0);
             gate.signaledValue=1;
             CHECK(result==RHI_SKIP && !blocked);
             // Gate opens above; no asynchronous sample is required yet.

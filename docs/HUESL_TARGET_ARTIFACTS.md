@@ -287,6 +287,30 @@ the command buffer; it is not directly comparable to another backend's
 timestamp scope. No performance improvement is claimed without a matched
 comparison.
 
+Metal handle issuance retains the existing 32-bit layout (lower 12 bits
+are the shader-visible slot). Its 20-bit generation now advances globally
+*per physical slot*, not once for every resource in the process. The final
+generation is issued once and only that slot retires thereafter. Concurrent
+devices cannot issue the same slot/generation pair; neither a second device
+nor a stale handle can alias a newly created resource. Transient uploads
+rotate within the existing upper/lower descriptor ranges, keeping native
+sampler limits and persistent first-fit placement. An unpublished atomic
+reservation is rolled back on upload or multi-attachment target failure
+without consuming a generation or changing the cursor. No additional GPU
+wait, descriptor-table entries, or shader packet changes are required.
+
+On M1 the previous implementation refused allocation after exactly
+1,048,568 transient uploads plus six persistent resources. The native
+offscreen replacement issued 1,100,000 distinct handles across 5,500
+submitted frames on two devices (253 usable transient slots each), rejected
+stale and foreign indices, and rendered 4,096 exact indexed RGBA pixels
+after the old ceiling. An isolated boundary fixture also exercises the final
+representable generation, concurrent buffer creation, exhausted-slot skip,
+and rollback on real native target allocation failure and capacity refusal.
+The finite slot generation space remains intentional: exhaustion is refused
+rather than allowing ABA reuse. This is an availability/correctness fix, not
+a measured game frame-rate improvement.
+
 Offscreen color targets now implement all three existing generic attachment
 formats: linear RGBA8 UNORM, RGBA8 sRGB, and linear RGBA16 FLOAT. The latter
 uses native MTLTexture RGBA16Float, not an 8-bit emulation. Target-specific
