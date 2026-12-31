@@ -219,6 +219,7 @@ mod tests {
             firmware: None,
             ape: false,
             forbid_heap: false,
+            asset_limits: Default::default(),
             native_interfaces: Default::default(),
             package_dirs: [root.clone()].into(),
         };

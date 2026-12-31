@@ -621,6 +621,7 @@ fn interface_and_incremental_checks_follow_alias_and_visibility_edits() {
         firmware: None,
         ape: false,
         forbid_heap: false,
+        asset_limits: Default::default(),
         native_interfaces: Default::default(),
         package_dirs: BTreeSet::from([f.0.join("app"), f.0.join("data")]),
     };

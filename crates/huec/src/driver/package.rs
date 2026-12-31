@@ -1,6 +1,6 @@
 use hue::{
     resolve::{
-        PACKAGE_MANIFEST, PackageGraph, PackageKind, SourcePackage, TargetKind, conventional_entry,
+        PACKAGE_MANIFEST, PackageGraph, PackageKind, SourcePackage, TargetKind, AssetLimits, conventional_entry,
     },
     target::{FirmwareTarget, SourceOs},
 };
@@ -158,6 +158,8 @@ struct BuildSpec {
     backend: Option<String>,
     profile: Option<String>,
     jobs: Option<usize>,
+    asset_files: Option<usize>,
+    asset_bytes: Option<usize>,
     #[serde(default)]
     c_includes: Vec<PathBuf>,
     #[serde(default)]
@@ -176,6 +178,7 @@ pub(super) struct BuildConfig {
     pub(super) ape: bool,
     pub(super) environment: Option<TargetKind>,
     pub(super) forbid_heap: bool,
+    pub(super) asset_limits: AssetLimits,
     pub(super) backend: Option<String>,
     pub(super) release: Option<bool>,
     pub(super) jobs: Option<usize>,
@@ -232,6 +235,9 @@ impl BuildConfig {
                 }
             };
         }
+        self.asset_limits = AssetLimits::new(spec.asset_files.unwrap_or(self.asset_limits.files()),
+            spec.asset_bytes.unwrap_or(self.asset_limits.bytes()))
+            .map_err(|message| Error::manifest(manifest, message))?;
         if let Some(backend) = spec.backend {
             if !matches!(backend.as_str(), "c" | "cranelift") {
                 return Err(Error::manifest(
@@ -775,6 +781,7 @@ impl Project {
                 firmware: package.build.firmware,
                 ape: package.build.ape,
                 forbid_heap: package.build.forbid_heap,
+                asset_limits: package.build.asset_limits,
                 package_dirs: self.package_dirs.clone(),
             },
             build,

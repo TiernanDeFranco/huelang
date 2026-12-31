@@ -115,7 +115,9 @@ deps = ["engine", "physics"]
 profile = "release"
 ```
 
-The backend can be `"c"` or `"cranelift"`. If omitted, ordinary builds use Cranelift on x86-64 Windows and Linux, and C on other hosts. The profile can be `"dev"` or `"release"`. The C options are `c_includes`, `c_library_paths`, `c_defines`, `c_cache` and the `[build.c_contracts]` table of reviewed effects for automatically generated declarations. Relative project paths resolve from the root manifest, and package override paths resolve from the package directory. `--backend` and `--release` apply to the selected build. C imports in dependencies resolve beside the declaring Hue module and use the selected target's build settings. Hue verifies foreign interfaces and applies the ordinary build trust policy. [Native build options](NATIVE_BUILD.md) · [Mixed C project](../examples/package_c/) · [External toolchains and C++ bridges](EXTERNAL_TARGETS.md)
+The backend can be `"c"` or `"cranelift"`. If omitted, ordinary builds use Cranelift on x86-64 Windows and Linux, and C on other hosts. The profile can be `"dev"` or `"release"`. The C options are `c_includes`, `c_library_paths`, `c_defines`, `c_cache` and the `[build.c_contracts]` table of reviewed effects for automatically generated declarations. Relative project paths resolve from the root manifest, and package override paths resolve from the package directory. `--backend` and `--release` apply to the selected build. C imports in dependencies resolve beside the declaring Hue module and use the selected target's build settings. Hue verifies foreign interfaces and applies the ordinary build trust policy. [Native build options](NATIVE_BUILD.md) Â· [Mixed C project](../examples/package_c/) Â· [External toolchains and C++ bridges](EXTERNAL_TARGETS.md)
+
+Explicit compile-time byte assets also have entry-package limits: `asset_files` (default 64, maximum 4096) and `asset_bytes` (default 1048576, maximum 268435456) in `[build]` or `[packages.<name>.build]`. These limit distinct canonical file snapshots and their aggregate bytes, not CTFE evaluation; dependencies cannot authorize additional inputs. Direct standalone `.hue` checks and `hue lib build FILE.hue` retain the default limits; an embedded library check can supply an explicit `AssetLimits` in its selected `PackageGraph`. A prebuilt `.huelib` dependency does not expose or extend the consumer package’s source-input budget. See [static inclusion](METAPROGRAMMING.md#whole-file-static-inclusion).
 
 `hue build --all` shares a worker budget across package builds, C compilation, and Memory Checker work. The default is the number of logical CPUs available to Hue. Set `--jobs N` or project `[build].jobs` to use a different budget. The command-line count takes precedence. A package's configured count can limit its own share when the command line leaves the count to the manifest. Use `--jobs 1` to run one job at a time.
 
@@ -197,14 +199,14 @@ fn main() -> i32 {
 ~~~
 
 The compiler checks the file at build time: it must be a non-animated square
-PNG (at most 2048 × 2048 and 16 MiB), inside the entry file's directory.
-A transparent square 1024 × 1024 source is recommended. Resolution and alpha
+PNG (at most 2048 Ã— 2048 and 16 MiB), inside the entry file's directory.
+A transparent square 1024 Ã— 1024 source is recommended. Resolution and alpha
 are handled automatically; the developer does not create platform-specific
 resource files. The PNG's digest is reported in `--json` build and check
 reports. Changes are read on the next build even when code objects are cached.
 
 - Windows x64: the executable contains genuine PE icon resources in seven
-  common resolutions, including 256 × 256 PNG.
+  common resolutions, including 256 Ã— 256 PNG.
 - macOS: a sibling `<executable>.app` contains the executable, generated
   Info.plist, ICNS icon family, and a local ad-hoc signature. The original
   executable and `hue run` workflow stay available. Distribution signing

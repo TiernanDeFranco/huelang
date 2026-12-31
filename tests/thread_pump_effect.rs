@@ -34,7 +34,7 @@ fn ordinary_pump_has_a_real_deallocation_effect_but_no_allocation(){
         assert!(summary.effects.may_deallocate&&!summary.effects.may_allocate&&!summary.effects.may_resize);
     }
     assert!(native::emit(&c).is_ok());
-    let graph=PackageGraph{name:"pump".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:false,forbid_heap:true,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+    let graph=PackageGraph{name:"pump".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:false,forbid_heap:true, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
     let denied=Session::one_shot().check_package(&graph,Settings::default());
     assert!(denied.diagnostics.iter().any(|d|d.code=="HUE-PKG002"&&d.message.contains("reachable resize or deallocation")),"{:#?}",denied.diagnostics);
     assert!(native::emit(&denied).is_err());

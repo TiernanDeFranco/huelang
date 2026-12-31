@@ -278,6 +278,7 @@ pub(super) fn library_graph(path: &Path) -> Result<PackageGraph, String> {
         firmware: None,
         ape: false,
         forbid_heap: false,
+        asset_limits: Default::default(),
         native_interfaces: Default::default(),
         package_dirs: [source_root].into_iter().collect(),
     })

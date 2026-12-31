@@ -11,7 +11,7 @@ impl Fixture{
     fn check(&self,s:&mut Session)->hue::Check{s.check(&self.0.join("main.hue"),Settings::default())}
     fn graph(&self,kind:PackageKind,ape:bool)->PackageGraph {
         PackageGraph{name:"availability".into(),root:SourcePackage{entry:self.0.join("main.hue"),source_root:self.0.clone(),kind,dependencies:Default::default()},
-            dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[self.0.clone()].into()}
+            dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape,forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[self.0.clone()].into()}
     }
 }
 impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}

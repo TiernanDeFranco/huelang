@@ -70,7 +70,7 @@ fn real_firmware_dependency_may_contain_unavailable_std_fs_calls(){
  f.write("packet/lib.hue",r#"use std::fs::FileSystem;use std::ffi::CStr;
 pub @fn disk()->usize{let mut data:[u8;1]=[0];let r=FileSystem::read_all@(CStr::literal("asset.bin"),&mut data);r.bytes}
 pub fn ready()->i32{0}"#);
- let graph=PackageGraph{name:"root".into(), root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:["packet".into()].into()}, dependencies:[("packet".into(),SourcePackage{entry:f.0.join("packet/lib.hue"),source_root:f.0.join("packet"), kind:PackageKind::Lib, dependencies:Default::default()})].into(),target:Some(TargetKind::Freestanding),firmware:Some(FirmwareTarget::X86_64Qemu),ape:false,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[f.0.clone(),f.0.join("packet")].into()};
+ let graph=PackageGraph{name:"root".into(), root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:["packet".into()].into()}, dependencies:[("packet".into(),SourcePackage{entry:f.0.join("packet/lib.hue"),source_root:f.0.join("packet"), kind:PackageKind::Lib, dependencies:Default::default()})].into(),target:Some(TargetKind::Freestanding),firmware:Some(FirmwareTarget::X86_64Qemu),ape:false,forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone(),f.0.join("packet")].into()};
  let mut s=Session::default();
  let c=s.check_package(&graph,Settings::default());assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
  let source=native::emit_firmware_c(&c,native::Optimizations::default()).unwrap();assert!(source.c_sources.is_empty()&&source.links.is_empty()&&source.foreign_units.is_empty());
@@ -92,7 +92,7 @@ fn trait_witness_and_foreign_callback_are_real_executable_edges(){
 #[test]
 fn public_library_contract_cannot_export_unavailable_provider_body(){
  let f=Fixture::new("provider P{fn value()->i32;} pub fn get()->i32{P::value()}");
- let graph=PackageGraph{name:"lib".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Lib,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:false,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+ let graph=PackageGraph{name:"lib".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Lib,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:false,forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
  let mut s=Session::default();s.set_source_os(SourceOs::Linux);
  assert_missing(&s.check_package(&graph,Settings::default()));
 }

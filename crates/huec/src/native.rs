@@ -6056,6 +6056,7 @@ mod tests {
             ape: true,
             firmware: None,
             forbid_heap: false,
+            asset_limits: Default::default(),
             native_interfaces: Default::default(),
             package_dirs: [root].into(),
         };

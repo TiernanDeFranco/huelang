@@ -285,7 +285,7 @@ fn ape_rejects_reached_bound_native_provider_id_but_not_unused_bindings(){
             kind:hue::resolve::PackageKind::Exe,dependencies:Default::default(),
         },
         dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,
-        forbid_heap:false,native_interfaces:Default::default(),package_dirs:[root.to_path_buf()].into(),
+        forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[root.to_path_buf()].into(),
     };
     let mut s=Session::default();
     for os in [SourceOs::Windows,SourceOs::Linux] {

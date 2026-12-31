@@ -40,7 +40,7 @@ pub use modules::{
 };
 mod staging;
 
-pub use assets::Asset;
+pub use assets::{Asset, AssetInputs, AssetLimits};
 pub use app_icon::ApplicationIcon;
 pub use c_config::CBuildConfig;
 pub use headers::{HeaderBinding, HeaderFunction, HeaderRecord};
@@ -248,7 +248,7 @@ pub struct Project {
     c_generated_functions: std::collections::BTreeSet<usize>,
     pub allocator: Option<AllocatorSelection>,
     pub(crate) module_allocators: BTreeMap<usize, AllocatorSelection>,
-    pub assets: BTreeMap<String, Asset>,
+    pub assets: AssetInputs,
     pub application_icon: Option<ApplicationIcon>,
     pub std_root: Option<usize>,
     /// Source roots supplied by an external target, keyed by source-level name.
@@ -1509,6 +1509,7 @@ pub(crate) fn load_cached_with_externs(
                 firmware.map_or_else(CAbi::default, |target| target.c_abi())
             },
             external_target: options.external_target.cloned(),
+            assets: AssetInputs::new(packages.map_or_else(AssetLimits::default, |graph| graph.asset_limits)),
             ape,
             firmware,
             ..Project::default()
@@ -3363,10 +3364,8 @@ impl Loader<'_> {
             }
             "asset" => {
                 let entry = &self.project.modules[0].path;
-                match assets::load(entry, &self.project.assets, &argument, span) {
-                    Ok((name, asset)) => {
-                        self.project.assets.insert(name, asset);
-                    }
+                match assets::load(entry, &mut self.project.assets, &argument, span) {
+                    Ok(()) => {}
                     Err(diagnostic) => self.diagnostics.push(*diagnostic),
                 }
             }
@@ -4495,6 +4494,7 @@ mod tests {
                 firmware: None,
                 ape: false,
                 forbid_heap: false,
+                asset_limits: Default::default(),
                 native_interfaces: Default::default(),
                 package_dirs: [root.clone(), engine.clone()].into_iter().collect(),
             };

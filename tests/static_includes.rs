@@ -192,3 +192,132 @@ fn windows_directory_junction_alias_is_pooled_and_escape_rejected() {
     let rejected=fixture.check();assert!(rejected.diagnostics.iter().any(|d|d.code=="HUE-X016"),"{:#?}",rejected.diagnostics);
     fs::remove_dir(&alias).unwrap();
 }
+
+fn manifest_check(fixture: &Fixture, manifest: &str, expected: bool) -> serde_json::Value {
+    fs::write(fixture.0.join("hue.toml"), manifest).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_hue"))
+        .current_dir(&fixture.0).args(["check", ".", "--json"]).output().unwrap();
+    assert_eq!(output.status.success(), expected, "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+fn asset_diagnostic(value: &serde_json::Value, code: &str, part: &str) {
+    assert!(value["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == code && d["message"].as_str().is_some_and(|m|m.contains(part))), "{value:#}");
+}
+const MANIFEST: &str = "name=\"pack\"\nentry=\"main.hue\"\n";
+
+#[test]
+fn configured_asset_limits_count_unique_inputs_not_aliases_and_reject_one_over() {
+    let fixture=Fixture::new(r#"#[asset(a="data.bin")] #[asset(b="data.bin")] fn main(){let x=#include[a];let y=#include["data.bin"];let z=#include["more.bin"];#[assert(x.len()==3 && y.len()==3 && z.len()==2)];}"#, b"abc");
+    fs::write(fixture.0.join("more.bin"), b"de").unwrap();
+    let manifest=|files,bytes|format!("{MANIFEST}\n[build]\nasset_files={files}\nasset_bytes={bytes}\n");
+    let valid=manifest_check(&fixture,&manifest(2,5),true);
+    assert_eq!(valid["status"],"VERIFIED");
+    let too_many=manifest_check(&fixture,&manifest(1,5),false);
+    asset_diagnostic(&too_many,"HUE-X016","at most 1 distinct assets");
+    let too_large=manifest_check(&fixture,&manifest(2,4),false);
+    asset_diagnostic(&too_large,"HUE-X016","total 4-byte budget");
+    // Empty files still consume one distinct file, but zero input bytes.
+    fs::write(fixture.0.join("more.bin"),b"").unwrap();
+    fs::write(fixture.0.join("main.hue"),"fn main(){let x=#include[\"data.bin\"];let y=#include[\"more.bin\"];#[assert(x.len()==3 && y.len()==0)];}").unwrap();
+    manifest_check(&fixture,&manifest(2,3),true);
+    asset_diagnostic(&manifest_check(&fixture,&manifest(1,3),false),"HUE-X016","at most 1 distinct assets");
+    for (files,bytes,part) in [(0,1,"build.asset_files"),(4097,1,"build.asset_files"),(1,0,"build.asset_bytes"),(1,268435457,"build.asset_bytes")] {
+        asset_diagnostic(&manifest_check(&fixture,&manifest(files,bytes),false),"HUE-PKG001",part);
+    }
+    // The hard caps are configuration bounds, not preallocated memory.
+    manifest_check(&fixture,&manifest(4096,268435456),true);
+}
+
+#[test]
+fn selected_package_override_and_dependency_cannot_escalate_asset_authority() {
+    let fixture=Fixture::new("fn main(){let x=#include[\"data.bin\"];#[assert(x.len()==3)];}",b"abc");
+    let dep=fixture.0.join("dep");fs::create_dir(&dep).unwrap();
+    fs::write(dep.join("hue.toml"),"name=\"helper\"\nkind=\"lib\"\n[build]\nasset_bytes=268435456\nasset_files=4096\n").unwrap();
+    fs::write(dep.join("lib.hue"),"pub fn answer()->i32{42}").unwrap();
+    let root=format!("{MANIFEST}\n[build]\nasset_bytes=2\n[dependencies]\nhelper=\"dep\"\n");
+    fs::write(fixture.0.join("main.hue"),"use helper::lib::answer;fn main(){let _x=#include[\"data.bin\"];let _y=answer();}").unwrap();
+    asset_diagnostic(&manifest_check(&fixture,&root,false),"HUE-X016","total 2-byte budget");
+    fs::write(dep.join("lib.hue"),"pub fn answer()->i32{let x=#include[\"own.bin\"];if x.len()==1{42}else{1}}").unwrap();
+    fs::write(dep.join("own.bin"),b"x").unwrap();
+    asset_diagnostic(&manifest_check(&fixture,&root.replace("asset_bytes=2","asset_bytes=3"),false),"HUE-X016","entry package");
+    // A selected package's own build override may raise its root project default.
+    let nested=fixture.0.join("member");fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("main.hue"),"fn main(){let x=#include[\"data.bin\"];#[assert(x.len()==3)];}").unwrap();
+    fs::write(nested.join("data.bin"),b"abc").unwrap();
+    let members="name=\"workspace\"\ndefault=\"member\"\n[build]\nasset_bytes=2\n[packages.member]\npath=\"member\"\n[packages.member.build]\nasset_bytes=3\n";
+    manifest_check(&fixture,members,true);
+}
+
+#[test]
+fn default_file_count_and_explicit_higher_file_budget() {
+    let fixture=Fixture::new("fn main(){}",b"");
+    let mut source=String::from("fn main(){");
+    for n in 0..65 { let name=format!("asset-{n}.bin");fs::write(fixture.0.join(&name),b"x").unwrap();source.push_str(&format!("let a{n}=#include[\"{name}\"];")); }
+    source.push('}');fs::write(fixture.0.join("main.hue"),source).unwrap();
+    asset_diagnostic(&manifest_check(&fixture,MANIFEST,false),"HUE-X016","at most 64 distinct assets");
+    manifest_check(&fixture,&format!("{MANIFEST}\n[build]\nasset_files=65\nasset_bytes=65\n"),true);
+}
+
+#[test]
+#[ignore="native compiler/linker and bounded large asset fixture"]
+fn configured_large_asset_native_exact_payload_and_same_length_cache_edit() {
+    let n=1024*1024+17;
+    let mut x=0x716f1281u32;let mut bytes:Vec<u8>=(0..n).map(|_|{x^=x<<13;x^=x>>17;x^=x<<5;x as u8}).collect();
+    bytes[0]=17;bytes[n-1]=42;
+    // Literal indices alone allow the native optimizer to erase the blob.
+    // The independently verified export keeps all bytes dynamically observable.
+    let source=format!("#[asset(a=\"data.bin\")] #[asset(b=\"data.bin\")] ffi export fn asset_byte(i:usize)->u8{{let x=#include[a];#[assert(x.len()=={n})];if i<x.len(){{return x[i];}}0}} fn main()->i32{{let y=#include[b];#[assert(y.len()=={n})];if asset_byte(0)==17 && y[{}]==42{{0}}else{{1}}}}",n-1);
+    let fixture=Fixture::new(&source,&bytes);
+    let manifest=format!("{MANIFEST}\n[build]\nasset_files=1\nasset_bytes={n}\n");
+    manifest_check(&fixture,&manifest,true);
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    for backend in ["c","cranelift"] {
+        bytes[0]=17;fs::write(fixture.0.join("data.bin"),&bytes).unwrap();
+        let out=fixture.0.join(format!("large-{backend}.exe"));
+        let build=||std::process::Command::new(&cli).current_dir(&fixture.0).args(["build",".","--backend",backend,"--release","--out"]).arg(&out).output().unwrap();
+        let result=build();assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+        fs::remove_file(fixture.0.join("data.bin")).unwrap();
+        let image=fs::read(&out).unwrap();
+        assert_eq!(image.windows(n).filter(|w|*w==bytes.as_slice()).count(),1,"exactly one immutable native payload");
+        #[cfg(windows)] {
+            use object::{Object,ObjectSection,SectionFlags};
+            let file=object::File::parse(image.as_slice()).unwrap();
+            let count=file.sections().filter(|s|matches!(s.flags(),SectionFlags::Coff{characteristics} if characteristics.0&0x40000000!=0 && characteristics.0&0x80000000==0))
+                .map(|s|s.data().unwrap().windows(n).filter(|w|*w==bytes.as_slice()).count()).sum::<usize>();
+            assert_eq!(count,1,"the native blob resides in one readable nonwritable PE section");
+        }
+        assert!(image.len() < n+512*1024,"native image {} for {n} asset bytes",image.len());
+        assert_eq!(std::process::Command::new(&out).status().unwrap().code(),Some(0));
+        bytes[0]=18;fs::write(fixture.0.join("data.bin"),&bytes).unwrap();
+        let result=build();assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+        fs::remove_file(fixture.0.join("data.bin")).unwrap();
+        assert_eq!(std::process::Command::new(&out).status().unwrap().code(),Some(1));
+        assert_eq!(fs::read(&out).unwrap().windows(n).filter(|w|*w==bytes.as_slice()).count(),1);
+    }
+}
+
+#[test]
+fn explicit_quota_does_not_authorize_generated_literal_reads() {
+    let fixture=Fixture::new("macro read { ($e:expr) => { $e } } fn main(){let x=#read[#include[\"data.bin\"]];#[assert(x.len()==1)];}",b"x");
+    let manifest=format!("{MANIFEST}\n[build]\nasset_files=4096\nasset_bytes=268435456\n");
+    asset_diagnostic(&manifest_check(&fixture,&manifest,false),"HUE-X016","generated includes require an asset already declared");
+    let source=fs::read_to_string(fixture.0.join("main.hue")).unwrap();
+    fs::write(fixture.0.join("main.hue"),format!("#[asset(a=\"data.bin\")] {source}")).unwrap();
+    manifest_check(&fixture,&manifest,true);
+}
+
+#[test]
+fn native_library_source_check_uses_only_selected_graph_asset_budget() {
+    use hue::resolve::{AssetLimits,PackageGraph,PackageKind,SourcePackage,TargetKind};
+    let fixture=Fixture::new("ffi export fn read()->u8{let x=#include[\"data.bin\"];x[0]}",b"abc");
+    let mut graph=PackageGraph{name:"library".into(),root:SourcePackage{entry:fixture.0.join("main.hue"),source_root:fixture.0.clone(),kind:PackageKind::Lib,dependencies:Default::default()},
+        dependencies:Default::default(),native_interfaces:Default::default(), target:Some(TargetKind::Hosted),firmware:None,ape:false,forbid_heap:false,
+        asset_limits:AssetLimits::new(1,2).unwrap(),package_dirs:[fixture.0.clone()].into()};
+    let rejected=Session::check_native_library(&graph);
+    assert!(rejected.diagnostics.iter().any(|d|d.code=="HUE-X016" && d.message.contains("total 2-byte budget")),"{:#?}",rejected.diagnostics);
+    graph.asset_limits=AssetLimits::new(1,3).unwrap();
+    let checked=Session::check_native_library(&graph);
+    assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+    assert_eq!(checked.project.assets.len(),1);
+    assert_eq!(checked.project.assets.values().next().unwrap().bytes.as_ref(),b"abc");
+}

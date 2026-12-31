@@ -245,7 +245,7 @@ struct LendInterface {
 
 struct Expander<'a> {
     project: &'a Project,
-    assets: &'a mut std::collections::BTreeMap<String, super::Asset>,
+    assets: &'a mut super::AssetInputs,
     sources: &'a mut Sources,
     diagnostics: &'a mut Vec<Diagnostic>,
     cache: &'a mut ExpansionCache,
@@ -1109,7 +1109,7 @@ impl Expander<'_> {
                 }
             };
             if let E::Text(path) = &input.kind {
-                if !self.assets.values().any(|asset| asset.path.as_os_str() == std::ffi::OsStr::new(path)) {
+                if self.assets.by_path(path).is_none() {
                     // Only a literal directly authored in the user's entry package
                     // can introduce a file read. Generated macro code must use an
                     // already explicitly declared input; a dependency macro cannot
@@ -1119,15 +1119,15 @@ impl Expander<'_> {
                         return error;
                     }
                     let entry = &self.project.modules[0].path;
-                    match super::assets::load_path(entry, self.assets, path, input.span) {
-                        Ok(asset) => { self.assets.insert(format!("<include:{path}>"), asset); }
+                    match self.assets.include(entry, path, input.span) {
+                        Ok(()) => {}
                         Err(diagnostic) => { self.diagnostics.push(*diagnostic); return error; }
                     }
                 }
             }
             let asset = match &input.kind {
                 E::Path(path) if path.len() == 1 => self.assets.get(&path[0]),
-                E::Text(path) => self.assets.values().find(|asset| asset.path.as_os_str() == std::ffi::OsStr::new(path)),
+                E::Text(path) => self.assets.by_path(path),
                 _ => None,
             };
             let Some(asset) = asset else {

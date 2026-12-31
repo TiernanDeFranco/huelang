@@ -70,7 +70,7 @@ impl Fixture{
     fn write(&self,name:&str,source:&str){fs::write(self.0.join(name),source).unwrap();}
     fn check(&self,s:&mut Session)->hue::Check{s.check(&self.0.join("main.hue"),Settings::default())}
     fn lib(&self)->PackageGraph{
-        PackageGraph{name:"wrapper".into(),root:SourcePackage{entry:self.0.join("main.hue"),source_root:self.0.clone(),kind:PackageKind::Lib,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:false,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[self.0.clone()].into()}
+        PackageGraph{name:"wrapper".into(),root:SourcePackage{entry:self.0.join("main.hue"),source_root:self.0.clone(),kind:PackageKind::Lib,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:false,forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[self.0.clone()].into()}
     }
 }
 impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}

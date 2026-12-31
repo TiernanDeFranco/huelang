@@ -309,7 +309,7 @@ fn native_slots_gate_rechecks_strict_and_opaque_or_unsupported_paths() {
     let graph=PackageGraph{name:"strict_slots".into(),root:SourcePackage{
         entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},
         dependencies:Default::default(),target:Some(TargetKind::Freestanding),firmware:None,ape:false,
-        forbid_heap:true,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+        forbid_heap:true, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
     let mut strict=s.check_package(&graph,Settings::default());
     assert!(strict.diagnostics.iter().any(|d|d.code=="HUE-PKG002"),"{:#?}",strict.diagnostics);
     strict.diagnostics.clear();

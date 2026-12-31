@@ -480,7 +480,7 @@ fn snapshot_registry_does_not_extend_ape_or_freestanding_native_authority(){
     use hue::resolve::{PackageGraph,SourcePackage,PackageKind,TargetKind};
     let f=Fixture::new("use std::thread::ThreadRegistry;fn main()->i32{42}");
     let graph=PackageGraph{name:"ape_registry".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},
-        dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+        dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
     let mut s=Session::default();s.set_source_os(SourceOs::Windows);valid(&s.check_package(&graph,Settings::default()));
     f.write("main.hue","use std::thread::{launch,shutdown};fn worker(n:u64)->u64{n}@fn main(){let h=launch@(worker,1);if !h.is_null(){shutdown(h);}}");
     let c=s.check_package(&graph,Settings::default());assert!(c.diagnostics.iter().any(|d|d.code=="HUE-PKG004"&&d.message.contains("explicit native provider method bindings")),"{:#?}",c.diagnostics);assert!(native::emit(&c).is_err());

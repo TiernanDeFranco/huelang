@@ -28,6 +28,7 @@ fn hosted_clock_is_conditional_and_freestanding_clock_is_rejected() {
         firmware: Some(hue::target::FirmwareTarget::X86_64Qemu),
         ape: false,
         forbid_heap: true,
+        asset_limits: Default::default(),
         native_interfaces: Default::default(),
         package_dirs: [core].into(),
     };

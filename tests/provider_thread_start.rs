@@ -242,7 +242,7 @@ linker=[{q},"--target=x86_64-w64-windows-gnu"]
 fn selected_thread_callback_does_not_expand_ape_or_pure_external_native_authority(){
  use hue::resolve::{PackageGraph,SourcePackage,PackageKind,TargetKind};
  let f=Fixture::new(&format!("{DECL}{WIN}{APP}"));
- let graph=PackageGraph{name:"ape_jobs".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+ let graph=PackageGraph{name:"ape_jobs".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
  let mut s=Session::default();s.set_source_os(SourceOs::Windows);
  let c=s.check_package(&graph,Settings::default());rejected(&c,&["HUE-PKG004"]);
  f.write("main.hue",&format!("use interface::Jobs;{APP}"));f.write("interface.hue",DECL);

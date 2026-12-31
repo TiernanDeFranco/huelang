@@ -237,7 +237,7 @@ fn paired_drain_does_not_extend_strict_heap_or_ape(){
  use hue::resolve::{PackageGraph,PackageKind,SourcePackage,TargetKind};
  let f=Fixture::new(&format!("{DECL}{WIN}{CALL}"));
  for (ape,forbid_heap) in [(false,true),(true,false)]{
-    let graph=PackageGraph{name:"queue".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape,forbid_heap,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+    let graph=PackageGraph{name:"queue".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape,forbid_heap, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
     let mut session=Session::default();session.set_source_os(SourceOs::Windows);
     let c=session.check_package(&graph,Settings::default());
     if ape{denied(&c,&["HUE-PKG004","HUE-R017"]);}else{

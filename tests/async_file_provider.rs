@@ -309,7 +309,7 @@ fn async_provider_does_not_expand_ape_or_pure_external_native_authority(){
     use hue::resolve::{PackageGraph,SourcePackage,PackageKind,TargetKind};
     let f=Fixture::new("use std::fs::async_io::start_read;fn main()->i32{42}");
     let graph=PackageGraph{name:"ape_async_read".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},
-        dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+        dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
     let mut s=Session::default();s.set_source_os(SourceOs::Windows);
     valid(&s.check_package(&graph,Settings::default()));
     f.write("main.hue",HOST);

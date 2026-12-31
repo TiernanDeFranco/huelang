@@ -252,6 +252,7 @@ fn interface_virtual_source_is_an_export_visible_to_the_analyzer() {
         firmware: None,
         ape: false,
         forbid_heap: false,
+        asset_limits: Default::default(),
         package_dirs: [p.0.clone()].into(),
     };
     let mut session = hue::Session::default();

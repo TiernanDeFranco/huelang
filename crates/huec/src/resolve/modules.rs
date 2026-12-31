@@ -45,6 +45,8 @@ pub struct PackageGraph {
     pub ape: bool,
     /// Whether this target rejects reachable allocator-backed operations.
     pub forbid_heap: bool,
+    /// Explicit input limits of the selected entry package only.
+    pub asset_limits: super::AssetLimits,
     /// Canonical package boundaries, including ones outside this target's dependency closure.
     pub package_dirs: BTreeSet<PathBuf>,
 }

@@ -185,7 +185,7 @@ fn selected_clock_handles_absence_failure_and_legacy_sentinel_without_host_fallb
 fn ape_clock_native_boundary_is_unchanged_for_both_os_projections(){
  let f=Fixture::new("use std::time::clock::Clock;fn main()->i32{42}");
  use hue::resolve::{PackageGraph,SourcePackage,PackageKind,TargetKind};
- let graph=PackageGraph{name:"ape_clock".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+ let graph=PackageGraph{name:"ape_clock".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false, asset_limits: Default::default(),native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
  let mut s=Session::default();
  for os in [SourceOs::Windows,SourceOs::Linux]{
   s.set_source_os(os);f.write("main.hue","use std::time::clock::Clock;fn main()->i32{42}");

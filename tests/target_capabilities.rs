@@ -62,6 +62,7 @@ impl Fixture {
                 .then_some(hue::target::FirmwareTarget::X86_64Qemu),
             ape: false,
             forbid_heap: false,
+            asset_limits: Default::default(),
             native_interfaces: Default::default(),
             package_dirs: [self.0.join("deps/packet"), self.0.clone()].into(),
         }

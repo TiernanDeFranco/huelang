@@ -97,6 +97,7 @@ impl Scratch {
             firmware: None,
             ape: false,
             forbid_heap: false,
+            asset_limits: Default::default(),
             package_dirs: [self.0.clone()].into(),
         }
     }
