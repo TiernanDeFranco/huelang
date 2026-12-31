@@ -1318,7 +1318,9 @@ Concurrent environment mutation through foreign APIs is unsupported.
 Temporary host allocations are reflected by the allocating call syntax.
 No setters, global directory changes, shell evaluation or environmental
 enumeration are introduced. Windows native fixture tests both backends
-in debug/release; POSIX implementation is present but unexecuted here.
+in debug/release. Native Apple Silicon C development/release tests also run
+the environment and Unicode current-directory fixture source-free; Linux
+native runtime is not yet claimed. See [PROCESS.md](PROCESS.md).
 
 For testing build examples/process_environment/main.hue then run
 `python examples/process_environment/run.py <exe>`; the harness creates

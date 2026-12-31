@@ -31,7 +31,11 @@ reports host errors. Invalid input and OS failure don't acquire a resource.
 No unchecked code or local trust directives are needed to use this API.
 The OS provider is enabled on hosted Windows, Linux and macOS, and requires
 the `process` capability in external targets. Freestanding/APE native calls
-are rejected, while pure constants can still be imported. Native Windows execution passed on both C and Cranelift development and release builds, checking exact argument bytes/Unicode, repeated waits, missing executable, invalid arguments and nonzero exit. POSIX source is provided, but Linux/macOS runtime behavior is not yet claimed.
+are rejected, while pure constants can still be imported. Native Windows execution passed on both C and Cranelift development and release builds, checking exact argument bytes/Unicode, repeated waits, missing executable, invalid arguments and nonzero exit. Native Apple Silicon C development/release tests also pass exact argv delivery,
+repeated wait, missing/malformed executable and normal/signaled exit. A separate
+strict C PID oracle checks 40 actual child processes are reaped (including
+close without prior wait), verifying waitpid returns ECHILD after close. Linux
+runtime behavior is not claimed.
 
 See [the child process fixture](../examples/process_child/) and
 `tests/std_process.rs` for argument delivery, Unicode, repeated wait, error
@@ -65,7 +69,12 @@ Native tests on Windows preserve bytes 0 and 255, merged stream order when
 explicitly flushed, distinct exit code 37, untouched buffer tails, missing and
 malformed executable calls, and draining 1 MiB into three- and zero-byte
 buffers without deadlock, in all four backend/profile configurations.
-POSIX runtime parity has not been exercised here.
+Native Apple Silicon C development/release runs preserve merged binary bytes,
+untouched tails and child exit status, and drain 1 MiB into three- and zero-byte
+buffers. A strict C oracle additionally closes its own standard descriptors
+0/1/2 before capture to exercise safe descriptor relocation, then verifies the
+truncated bytes and reaps the child. Linux runtime is not claimed; the POSIX
+non-atomic close-on-exec limitation above still applies on macOS.
 
 ## Command-line arguments
 
@@ -93,4 +102,11 @@ on freestanding and unsupported targets, while preserving pure constants.
 Windows native tests cover empty, quoted, space-containing and Unicode
 arguments, exact byte lengths and capacity refusal, both C and Cranelift
 development/release; unused imports produce the same executable length
-and no argument initialization in the link map. POSIX is unexecuted here.
+and no argument initialization in the link map. Native Apple Silicon C
+development/release tests verify actual empty, Unicode, quoted and space-containing
+arguments, capacity refusal and untouched output, and the process environment
+fixture verifies missing/empty/Unicode values and current directory in a
+private Unicode-named directory. All six native executables run after deleting
+their own source and build cache. Reproduce with
+`cargo test --locked --test macos_native_process -- --ignored --test-threads=1`.
+This does not claim Apple ARM Cranelift or Linux native runtime verification.
