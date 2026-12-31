@@ -1606,6 +1606,10 @@ pub(crate) enum ProviderAllocation {
 pub struct Signature {
     pub(crate) generated_thread_copy: bool,
     pub(crate) provider_allocation: ProviderAllocation,
+    /// A typed signature-only reachability dependency. When a selected
+    /// BorrowHandle closer is unavailable, no permission frame is installed
+    /// and this function cannot supply a proof or executable definition.
+    pub(crate) unavailable_effect_closers: Vec<usize>,
     pub name: String,
     pub type_params: usize,
     pub foreign: Option<crate::ffi::ForeignSignature>,

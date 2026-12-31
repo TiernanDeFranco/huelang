@@ -1038,10 +1038,12 @@ pub(crate) fn capability_operands(
 }
 
 pub(crate) fn provider_dependencies(function:&Function)->Vec<usize> {
-    if function.blocks.is_empty(){return Vec::new();}
+    // A declaration-level ownership dependency is required even when the
+    // function has an empty body or no executable call to its closer.
+    let mut selectors=function.signature.unavailable_effect_closers.clone();
+    if function.blocks.is_empty(){return selectors;}
     let live=plan::reach(&function.blocks);
     let mut f=function.clone();
-    let mut selectors=Vec::new();
     for (b,live) in f.blocks.iter_mut().zip(live) {
         if !live {
             b.instructions.clear();

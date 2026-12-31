@@ -643,6 +643,7 @@ mod requirement_tests {
             signature: Signature {
                 generated_thread_copy: false,
                 provider_allocation:crate::ir::ProviderAllocation::None,
+                unavailable_effect_closers: Vec::new(),
                 type_params: 0,
                 foreign: None,
                 ffi: None,

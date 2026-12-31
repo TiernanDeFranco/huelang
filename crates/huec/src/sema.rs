@@ -354,6 +354,7 @@ pub(crate) fn lower_cached(
             let mut signature = Signature {
                 generated_thread_copy: matches!(f.origin, ast::FunctionOrigin::ThreadCopyBridge(_)),
                 provider_allocation: if provider_candidates.contains(&id) {ir::ProviderAllocation::Candidate} else {ir::ProviderAllocation::None},
+                unavailable_effect_closers: Vec::new(),
                 name: f.name.clone(),
                 foreign: None,
                 ffi: None,
@@ -650,7 +651,7 @@ pub(crate) fn lower_cached(
         signature.ensures = ensures;
         signature.permission_frame = permission_frame;
     }
-    validate_c_handles(&signatures, &mut errors);
+    validate_c_handles(project, &mut signatures, &mut errors);
     provider_effects::validate(project,&signatures,&mut errors);
     let specializations = RefCell::new(staged_generics::Instances::new(project, &signatures));
     let staged_templates = specializations.borrow().templates.clone();
@@ -2099,10 +2100,10 @@ fn check_c_frame(params: &[Local], frame: &ir::PermissionFrame, errors: &mut Vec
     }
 }
 
-fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
+fn validate_c_handles(project:&Project, signatures: &mut [Signature], errors: &mut Vec<Diagnostic>) {
     use ir::HandleEffect::*;
     let closing_interface = |id: usize| {
-        let signature = &signatures[id];
+        let Some(signature) = signatures.get(id) else{return false};
         matches!(
             signature.foreign,
             Some(ForeignSignature {
@@ -2120,8 +2121,8 @@ fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
     };
     let closes = |closer: usize, handle: &Type| {
         closing_interface(closer)
-            && ffi::c_handle_pointee(handle)
-                == ffi::c_handle_pointee(&signatures[closer].params[0].ty)
+            && signatures.get(closer).and_then(|s|s.params.first()).is_some_and(|parameter|
+                ffi::c_handle_pointee(handle)==ffi::c_handle_pointee(&parameter.ty))
     };
     let loan_only = |frame: &ir::PermissionFrame| {
         !frame.allocates && !frame.deallocates && frame.reads.is_empty() && frame.writes.is_empty()
@@ -2136,6 +2137,7 @@ fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
             && matches!(s.params.as_slice(), [parameter] if ffi::c_scoped_loan(&parameter.ty).is_some())
             && s.permission_frame.as_ref().is_some_and(|f| f.handle == Some(EndLoan { parameter: 0 }) && loan_only(f))
     };
+    let mut unavailable_wrappers=Vec::new();
     for (id, signature) in signatures.iter().enumerate() {
         let Some(frame) = &signature.permission_frame else {
             continue;
@@ -2148,6 +2150,7 @@ fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
             if frame.handle_borrows.is_empty() {
                 continue;
             }
+            let mut missing=Vec::new();
             let valid = signature.ffi.is_none()
                 && signature.declared_ensures.is_none_or(|count|count==0)
                 && frame.handle.is_none()
@@ -2161,13 +2164,35 @@ fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
                 && !signature.params.iter().any(|p| p.mutable && ffi::c_handle_type(&p.ty))
                 && signature.params.iter().filter(|p| matches!(p.ty, Type::RawPtr { .. })).count() == frame.handle_borrows.len()
                 && frame.handle_borrows.iter().all(|borrow| {
-                    borrow.closer != id && closes(borrow.closer, &signature.params[borrow.parameter].ty)
+                    let Some(parameter)=signature.params.get(borrow.parameter) else{return false};
+                    if borrow.closer==id {return false}
+                    if project.unavailable_provider_slots.contains_key(&borrow.closer) {
+                        // Only an ordinary, concrete authored wrapper may have
+                        // a signature dependency on a typed missing Release.
+                        // Foreign, trait and generated contracts keep their
+                        // existing hard requirements.
+                        let Some(entry)=project.functions.get(id) else{return false};
+                        if entry.function.kind!=ast::FunctionKind::Runtime
+                            || entry.function.origin!=ast::FunctionOrigin::Authored
+                            || entry.trait_contract.is_some() || entry.bound_instance.is_some()
+                            || signature.type_params!=0
+                            || !provider_effects::abstract_release_matches(project,signatures,borrow.closer,&parameter.ty) {
+                            return false;
+                        }
+                        missing.push(borrow.closer);
+                        true
+                    } else {
+                        closes(borrow.closer,&parameter.ty)
+                    }
                 })
                 && !ffi::c_handle_type(&signature.ret);
             if !valid {
                 errors.push(Diagnostic::error("HUE-F013",
                     "Hue BorrowHandle requires one to eight immutable handle bindings, each with its matching trusted C closer, in a synchronous ordinary function",
                     frame.span));
+            } else if !missing.is_empty() {
+                missing.sort_unstable();missing.dedup();
+                unavailable_wrappers.push((id,missing));
             }
             continue;
         }
@@ -2229,6 +2254,13 @@ fn validate_c_handles(signatures: &[Signature], errors: &mut Vec<Diagnostic>) {
             }
             errors.push(diagnostic);
         }
+    }
+    // Strip the complete frame before body lowering (not just the handle
+    // clause): no read/write/borrow permission or other proof premise can
+    // survive an unavailable signature. Retain only target reachability.
+    for (id,missing) in unavailable_wrappers {
+        signatures[id].permission_frame=None;
+        signatures[id].unavailable_effect_closers=missing;
     }
 }
 
@@ -5534,6 +5566,7 @@ impl<'a> Lower<'a> {
         let contract = Signature {
             generated_thread_copy: false,
             provider_allocation:ir::ProviderAllocation::None,
+            unavailable_effect_closers: Vec::new(),
             name: "trusted C".into(),
             type_params: 0,
             foreign: None,
@@ -9854,6 +9887,7 @@ impl Lower<'_> {
             signature: Signature {
                 generated_thread_copy: false,
                 provider_allocation:ir::ProviderAllocation::None,
+                unavailable_effect_closers: Vec::new(),
                 name: "<compile-time block>".into(),
                 type_params: 0,
                 foreign: None,

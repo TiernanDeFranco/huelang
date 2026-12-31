@@ -135,7 +135,9 @@ fn trusted_scalar_and_its_callers_do_not_round_trip_as_independent_proofs() {
     let edited = project.verify(&["--audit"]);
     assert_eq!(edited["audit"]["sites"][0]["reason"], "edited input");
     assert_eq!(decision(&edited, "pkg::main::unrelated"), "persistent_hit");
-    project.write("main.hue", &source.replace("#trust[i < 4", "#trust[i < 5"));
+    let weakened = source.replace("#[trust(i < 4", "#[trust(i < 5");
+    assert_ne!(weakened, source, "fixture must mutate the actual trust directive");
+    project.write("main.hue", &weakened);
     let bad = project.verify(&["--audit"]);
     assert_eq!(bad["ok"], false, "{bad:#}");
     equivalent(&bad, &project.verify(&["--clean"]));

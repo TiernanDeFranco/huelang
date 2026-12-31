@@ -119,20 +119,20 @@ pub trusted ffi @fn hue_fs_next_entry(directory: ^mut (), out: &mut [u8], status
 /// The caller retains the close obligation, including on EOF or failure.
 pub @fn read_into(file:^mut (), out:&mut [u8])->Transfer
     ens:[result.bytes<=out.len()]
-    effects:[BorrowHandle(file,hue_fs_close),Write(out)]
+    effects:[BorrowHandle(file,FileSystem::close),Write(out)]
 {
     let mut status:i32=0;
-    let bytes=hue_fs_read@(file,out,&mut status);
+    let bytes=FileSystem::read@(file,out,&mut status);
     Transfer{bytes:bytes,status:status}
 }
 
 /// Write caller bytes into an already-open file; report exact partial progress.
 pub @fn write_from(file:^mut (), data:&[u8])->Transfer
     ens:[result.bytes<=data.len()]
-    effects:[BorrowHandle(file,hue_fs_close),Read(data)]
+    effects:[BorrowHandle(file,FileSystem::close),Read(data)]
 {
     let mut status:i32=0;
-    let bytes=hue_fs_write_all_bytes@(file,data,&mut status);
+    let bytes=FileSystem::write_all_bytes@(file,data,&mut status);
     Transfer{bytes:bytes,status:status}
 }
 

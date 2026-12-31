@@ -119,6 +119,12 @@ use std::ffi::CStr;
     target.modules.insert("virtual_disk".into(),f.0.join("virtual_fs.hue"));
     let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(target);
     let checked=f.check(&mut s);assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+    for method in ["read_into","write_from"]{
+        let id=fs_id(&checked,&format!("std::fs::{method}"));
+        assert_eq!(checked.summaries[id].status,hue::VerificationStatus::Unavailable);
+        assert!(checked.functions[id].signature.permission_frame.is_none());
+        assert!(!checked.summaries[id].independently_verified());
+    }
     let source=native::emit(&checked).unwrap();assert!(!source.c_sources.iter().any(|(p,_)|p.ends_with("fs/native.c")));
 }
 const FILE_SOURCE:&str=r#"
@@ -555,7 +561,7 @@ int32_t mock_path_metadata(const char *path,struct FileMetadata *out){
 }
 "#;
 const CUSTOM_MAIN:&str=r#"
-use std::fs::{FileSystem,File,Directory,FileMetadata,read_all,ok,path_metadata,capacity_exceeded,end_of_file};
+use std::fs::{FileSystem,File,Directory,FileMetadata,read_all,read_into,write_from,ok,path_metadata,capacity_exceeded,end_of_file};
 use std::ffi::CStr;
 @fn main()->i32{
     let mut status:i32=0;
@@ -565,8 +571,11 @@ use std::ffi::CStr;
     let n=FileSystem::read@(h,&mut out,&mut status);
     #[assert(n<=out.len())];
     let correct=n==1 && status==ok() && out[0]==42;
+    let wrapped=read_into@(h,&mut out);
+    #[assert(wrapped.bytes<=out.len())];
+    let wrapped_ok=wrapped.bytes==1&&wrapped.status==ok()&&out[0]==42;
     File::close(h);
-    if !correct{return 2;}
+    if !correct||!wrapped_ok{return 2;}
     let result=read_all@(CStr::literal("good"),&mut out);
     if result.bytes!=1||result.status!=ok(){return 3;}
     let path:[u8;4]=[103,111,111,100];
@@ -578,8 +587,11 @@ use std::ffi::CStr;
     let write_ok=written==2&&status==ok()&&FileSystem::flush@(w)==ok();
     let all=FileSystem::write_all_bytes@(w,&data,&mut status);
     let all_ok=all==2&&status==ok()&&File::flush@(w)==ok();
+    let wrapped=write_from@(w,&data);
+    #[assert(wrapped.bytes<=data.len())];
+    let wrapped_ok=wrapped.bytes==2&&wrapped.status==ok()&&FileSystem::flush@(w)==ok();
     File::close(w);
-    if !write_ok||!all_ok{return 5;}
+    if !write_ok||!all_ok||!wrapped_ok{return 5;}
     let mut meta=FileMetadata{bytes:0,modified_seconds:0,kind:0};
     if path_metadata@(CStr::literal("good"),&mut meta)!=ok()||meta.bytes!=42||meta.kind!=1{return 6;}
     let directory=Directory::open@(CStr::literal("good"),&mut status);
@@ -625,6 +637,13 @@ fn selected_custom_fs_handle_family_cannot_mix_with_host_raw_or_remaining_host_m
         assert_ne!(selected,fs_id(&valid,&format!("std::fs::hue_fs_{raw}")));
     }
     assert_ne!(fs_id(&valid,"std::fs::FileSystem::close"),fs_id(&valid,"std::fs::FileSystem::close_directory"));
+    let close=fs_id(&valid,"std::fs::FileSystem::close");
+    for method in ["read_into","write_from"]{
+        let id=fs_id(&valid,&format!("std::fs::{method}"));
+        let frame=valid.functions[id].signature.permission_frame.as_ref().unwrap();
+        assert_eq!(serde_json::to_value(frame).unwrap()["handle_borrows"][0]["closer"].as_u64(),Some(close as u64));
+        assert_eq!(valid.summaries[id].status,hue::VerificationStatus::Verified);
+    }
     let metadata=fs_id(&valid,"std::fs::FileSystem::path_metadata");
     assert_eq!(metadata,fs_id(&valid,"std::fs::path_metadata"));
     assert_eq!(valid.functions[metadata].signature.ffi.as_ref().unwrap().symbol,"mock_path_metadata");
@@ -642,9 +661,11 @@ fn selected_custom_fs_handle_family_cannot_mix_with_host_raw_or_remaining_host_m
         r#"let mut status:i32=0;let d=Directory::open@(CStr::literal("good"),&mut status);if d.is_null(){return;}File::close(d);"#.into(),
         r#"let mut status:i32=0;let d=Directory::open@(CStr::literal("good"),&mut status);if d.is_null(){return;}let mut out:[u8;1]=[0];File::read@(d,&mut out,&mut status);Directory::close(d);"#.into(),
         r#"let mut status:i32=0;let d=Directory::open@(CStr::literal("good"),&mut status);if d.is_null(){return;}hue_fs_close_directory(d);"#.into(),
+        r#"let mut status:i32=0;let d=Directory::open@(CStr::literal("good"),&mut status);if d.is_null(){return;}let mut out:[u8;1]=[0];let _r=read_into@(d,&mut out);Directory::close(d);"#.into(),
+        format!("{open}File::close(h);let data:[u8;1]=[0];let _r=write_from@(h,&data);"),
         wrong_close.into(),
     ]{
-        f.write("main.hue",format!("use std::fs::{{File,FileSystem,Directory,hue_fs_open,hue_fs_read,hue_fs_write,hue_fs_close,hue_fs_close_directory}};use std::ffi::CStr;@fn main(){{{body}}}"));
+        f.write("main.hue",format!("use std::fs::{{File,FileSystem,Directory,read_into,write_from,hue_fs_open,hue_fs_read,hue_fs_write,hue_fs_close,hue_fs_close_directory}};use std::ffi::CStr;@fn main(){{{body}}}"));
         let c=f.check(&mut s);
         assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F014"),"{body}\n{:#?}",c.diagnostics);
         assert!(native::emit(&c).is_err());

@@ -5,6 +5,30 @@ use super::{Diagnostic, ForeignSignature, ForeignTrust, Project, Related, Signat
 use crate::{ir::{HandleEffect,PermissionFrame},syntax::{AllocationEffect,FfiAbi}};
 use std::collections::BTreeMap;
 
+/// The absent slot may describe the right *shape* of Release, not
+/// an actual closer or foreign capability. Check it without installing
+/// any frame. The complete abstract provider protocol is also checked
+/// by validate below, including all of its other methods.
+pub(super) fn abstract_release_matches(project:&Project,signatures:&[Signature],id:usize,handle:&Type)->bool {
+    let Some(&(provider,method))=project.unavailable_provider_slots.get(&id) else{return false};
+    let Some(declaration)=project.providers.get(provider).and_then(|p|p.declaration.methods.get(method)) else{return false};
+    let Some(s)=signatures.get(id) else{return false};
+    let f=&declaration.function;
+    let Some(clause)=&f.permissions else{return false};
+    let [parameter]=s.params.as_slice() else{return false};
+    if clause.entries.len()!=1 || s.foreign.is_some() || s.ffi.is_some() || s.permission_frame.is_some()
+        || s.allocation!=AllocationEffect::Free || s.body_allocation!=AllocationEffect::Free
+        || s.type_params!=0 || s.ret!=Type::Unit || !s.requires.is_empty() || !s.ensures.is_empty()
+        || !ffi::c_owned_handle(&parameter.ty)
+        || ffi::c_handle_pointee(&parameter.ty)!=ffi::c_handle_pointee(handle) {
+        return false;
+    }
+    let mut errors=Vec::new();
+    let frame=frames::lower_permissions(project,project.providers[provider].module,&s.params,clause,true,&mut errors);
+    errors.is_empty() && !frame.allocates && frame.handle==Some(HandleEffect::Release{parameter:0})
+        && frame.handle_borrows.is_empty()
+}
+
 pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<Diagnostic>) {
     for provider in &project.providers {
         let mut expected=BTreeMap::<usize,PermissionFrame>::new();

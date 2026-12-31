@@ -31,6 +31,7 @@ impl Relative {
             || signature.inferred_requirement
             || !signature.inferred_origins.is_empty()
             || signature.permission_frame.is_some()
+            || !signature.unavailable_effect_closers.is_empty()
             || signature.call_permissions.is_some()
             || signature.call_memory.is_some()
             || signature.static_effects.is_some()
@@ -149,6 +150,7 @@ impl Relative {
         let Signature {
             generated_thread_copy,
             provider_allocation,
+            unavailable_effect_closers,
             name,
             type_params,
             foreign,
@@ -173,7 +175,7 @@ impl Relative {
             ensures,
             declared_ensures,
         } = s;
-        (generated_thread_copy, provider_allocation, name, type_params, foreign, ffi, allocation, body_allocation).hash(h);
+        (generated_thread_copy, provider_allocation, unavailable_effect_closers, name, type_params, foreign, ffi, allocation, body_allocation).hash(h);
         self.span(*declaration, h)?;
         self.locals(params, h)?;
         ret.hash(h);

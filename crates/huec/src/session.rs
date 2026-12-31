@@ -1832,6 +1832,7 @@ fn same_call_contract(cached: &Signature, current: &Signature) -> bool {
     cached.name == current.name
         && cached.generated_thread_copy == current.generated_thread_copy
         && cached.provider_allocation == current.provider_allocation
+        && cached.unavailable_effect_closers == current.unavailable_effect_closers
         && cached.body_allocation == current.body_allocation
         && cached.type_params == current.type_params
         && cached.foreign == current.foreign

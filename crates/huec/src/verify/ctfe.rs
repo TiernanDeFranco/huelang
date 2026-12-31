@@ -359,8 +359,23 @@ impl<'a> Checker<'a> {
         Err(())
     }
 
+    fn check_staged_effect_closer(&mut self,id:usize,span:Span)->Checked<()> {
+        let Some(&closer)=self.signatures.get(id).and_then(|s|s.unavailable_effect_closers.first()) else{return Ok(())};
+        let run=self.stage.as_ref().expect("evaluation requires a stage context");
+        let message=run.project.unavailable_provider_message(closer)
+            .unwrap_or_else(||"BorrowHandle closing provider is unavailable during compile-time evaluation".into());
+        let mut diagnostic=Diagnostic::error("HUE-C003",message,span);
+        diagnostic.related.push(Related{span:self.signatures[id].declaration,message:"wrapper names an unavailable BorrowHandle closer".into()});
+        if let Some(declaration)=run.project.unavailable_provider_explicit_span(closer) {
+            diagnostic.related.push(Related{span:declaration,message:"selected provider explicitly marks this method unavailable".into()});
+        }
+        self.report.diagnostics.push(diagnostic);
+        Err(())
+    }
+
     pub(super) fn check_staged_expression(&mut self, state: &State, expr: &Expr) -> Checked<()> {
         self.stage_tick(expr.span)?;
+        if let E::Call(id,..)=&expr.kind {self.check_staged_effect_closer(*id,expr.span)?;}
         let foreign = match &expr.kind {
             E::Call(id, ..) => self.signatures[*id].foreign.is_some(),
             E::InlineC(_) => true,
@@ -454,6 +469,7 @@ impl<'a> Checker<'a> {
         types: &[Type],
         span: Span,
     ) -> Checked<Value> {
+        self.check_staged_effect_closer(id,span)?;
         let arguments = args
             .iter()
             .map(|arg| self.eval(state, arg))
