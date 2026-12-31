@@ -655,6 +655,9 @@ pub(super) fn prepare(
         require_assumptions(check, original)?;
         let export = ffi_export(&original.signature);
         let import = explicit_extern(&original.signature);
+        if import && check.project.host_fs_adapter_unavailable(check.project.functions[instance.template].module) {
+            return Err(unsupported(original.signature.declaration,"the selected external target has no hosted filesystem backend; use its selected FileSystem or AsyncFileReads provider"));
+        }
         if import && check.project.host_thread_adapter_unavailable(check.project.functions[instance.template].module,original.signature.generated_thread_copy) {
             return Err(unsupported(original.signature.declaration,"the selected external target has no hosted thread backend; use its selected ThreadJobs adapter"));
         }

@@ -526,6 +526,15 @@ impl Project {
         name == "std::fs" || name.starts_with("std::fs::")
     }
 
+    /// Only reached raw hosted FS adapter imports are denied on a named
+    /// external OS without a Windows, Linux or macOS implementation.
+    /// Freestanding native boundaries retain their own stricter rules.
+    pub(crate) fn host_fs_adapter_unavailable(&self,module:usize)->bool {
+        self.external_target.is_some() && self.target!=TargetKind::Freestanding
+            && self.source_os==SourceOs::Other && self.is_std_module(module)
+            && matches!(self.qualified_module(module).as_str(),"std::fs" | "std::fs::async_io")
+    }
+
     /// The built-in scalar job/channel adapters and compiler-only typed
     /// dispatch bridge use native Windows/POSIX implementations. A named
     /// custom OS must supply its own selected jobs adapter instead. Only

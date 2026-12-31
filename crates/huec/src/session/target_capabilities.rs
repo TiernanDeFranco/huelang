@@ -115,18 +115,13 @@ pub(crate) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Op
         // Check the reached native definition, not every std::fs function:
         // portable status helpers, unused imports and custom provider methods
         // remain legal. Freestanding retains its separately stricter gate.
-        if external_target.is_some()
-            && !freestanding
-            && result.project.source_os == SourceOs::Other
-            && result.project.is_std_module(entry.module)
-            && matches!(result.project.qualified_module(entry.module).as_str(),
-                "std::fs" | "std::fs::async_io")
+        if result.project.host_fs_adapter_unavailable(entry.module)
             && (function.signature.foreign.is_some() || function.signature.ffi.is_some())
         {
             let mut diagnostic = diagnose(result, &parents, id, function.signature.declaration,
                 format!("'{}' requires a hosted Windows, Linux or macOS filesystem adapter; the selected external target has no hosted filesystem backend",
                     qualified_name(result, id)));
-            diagnostic.help = vec!["Use the target-selected FileSystem provider for supported operations. Other hosted file operations need an explicit native adapter for this target.".into()];
+            diagnostic.help = vec!["Use the target-selected FileSystem or AsyncFileReads provider for supported operations. Other hosted file operations need an explicit native adapter for this target.".into()];
             return Some(diagnostic);
         }
         // Legacy OS clocks now consume the selected Clock. The remaining

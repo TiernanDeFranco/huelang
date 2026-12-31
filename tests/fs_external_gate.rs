@@ -103,7 +103,7 @@ const HOST_CALLS:&[&str]=&[
     r#"use std::fs::{hue_fs_write,hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if h.is_null(){return;}let data:[u8;1]=[1];let _n=hue_fs_write@(h,&data,&mut status);hue_fs_close(h);}"#,
     r#"use std::fs::{hue_fs_create,hue_fs_write_all_bytes,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if h.is_null(){return;}let data:[u8;1]=[1];let _n=hue_fs_write_all_bytes@(h,&data,&mut status);hue_fs_close(h);}"#,
     r#"use std::fs::{hue_fs_open_directory,hue_fs_close_directory};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_open_directory@(CStr::literal("."),&mut status);if !h.is_null(){hue_fs_close_directory(h);}}"#,
-    r#"use std::fs::async_io;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=async_io::start_read@(CStr::literal("unused.bin"),1,&mut status);if !h.is_null(){async_io::close_read(h);}}"#,
+    r#"use std::fs::async_io;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=async_io::hue_fs_async_start_read@(CStr::literal("unused.bin"),1,&mut status);if !h.is_null(){async_io::hue_fs_async_close_read(h);}}"#,
     r#"use std::fs::{hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn hidden(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if !h.is_null(){hue_fs_close(h);}} trusted ffi export @fn expose(){hidden@();} fn main(){}"#,
     r#"use std::fs::{hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn hidden(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if !h.is_null(){hue_fs_close(h);}} @fn main(){let cb=hidden;cb@();}"#,
 ];
@@ -145,8 +145,14 @@ fn external_custom_fs_capability_does_not_select_host_native_fallback(){
     let c=f.check(&mut s);valid(&c);assert!(native::emit(&c).unwrap().c_sources.is_empty());
     for source in HOST_CALLS{
         f.write("main.hue",source);
-        host_denied(&f.check(&mut s));
+        let mut checked=f.check(&mut s);host_denied(&checked);
+        checked.diagnostics.clear();assert!(native::emit(&checked).is_err());
     }
+    // The modern async aliases select their own capability, not the raw host adapter.
+    f.write("main.hue",r#"use std::fs::async_io;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=async_io::start_read@(CStr::literal("unused.bin"),1,&mut status);if !h.is_null(){async_io::close_read(h);}}"#);
+    let c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("AsyncFileReads")&&d.message.contains("has no implementation")),"{:#?}",c.diagnostics);
+    assert!(native::emit(&c).is_err());
     // A public path operation or Directory alias now selects a typed
     // explicitly unavailable slot instead of reaching the private host C.
     for (method,source) in SELECTED_UNAVAILABLE{
