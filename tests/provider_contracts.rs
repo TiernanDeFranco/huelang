@@ -77,6 +77,20 @@ use std::ffi::CStr;
     unavailable open;
     unavailable read;
     unavailable close;
+    unavailable create;
+    unavailable create_new;
+    unavailable open_path;
+    unavailable create_path;
+    unavailable create_new_path;
+    unavailable write;
+    unavailable seek;
+    unavailable position;
+    unavailable flush;
+    unavailable size;
+    unavailable metadata;
+    unavailable read_exact;
+    unavailable read_until;
+    unavailable write_all_bytes;
     @fn read_all(path:&CStr,out:&mut [u8])->Transfer {
         if out.len()==0{return Transfer{bytes:0,status:6};}
         out[0]=42;
@@ -142,6 +156,20 @@ impl FileSystem {
     unavailable open;
     unavailable read;
     unavailable close;
+    unavailable create;
+    unavailable create_new;
+    unavailable open_path;
+    unavailable create_path;
+    unavailable create_new_path;
+    unavailable write;
+    unavailable seek;
+    unavailable position;
+    unavailable flush;
+    unavailable size;
+    unavailable metadata;
+    unavailable read_exact;
+    unavailable read_until;
+    unavailable write_all_bytes;
     fn read_all(path:&CStr,out:&mut [u8])->Transfer {
         if out.len()==0 {return Transfer{bytes:0,status:6};}
         out[0]=42; Transfer{bytes:1,status:0}
@@ -223,17 +251,46 @@ fn macos_filesystem_provider_source_free_native_c(){
 }
 
 const HOST_HANDLES:&str=r#"
-use std::fs::{FileSystem,File,hue_fs_open,hue_fs_read,hue_fs_close,buffered,ok,end_of_file,not_found};
+use std::fs::{FileSystem,File,FileMetadata,hue_fs_open,hue_fs_read,hue_fs_close,buffered,ok,end_of_file,not_found,already_exists,from_start};
 use std::ffi::CStr;
 @fn main()->i32{
     let mut status:i32=0;
     let data:[u8;3]=[42,17,9];
     let w=File::create@(CStr::literal("fixture.bin"),buffered(),&mut status);
     if w.is_null(){return 1;}
-    let written=File::write_all_bytes@(w,&data,&mut status);
-    let write_ok=status==ok() && written==3;
+    let written=FileSystem::write@(w,&data,&mut status);
+    let write_ok=status==ok() && written==3 && File::flush@(w)==ok();
+    let position=FileSystem::position(w,&mut status);
+    let pos_ok=position==3 && status==ok();
     FileSystem::close(w);
-    if !write_ok{return 2;}
+    if !write_ok||!pos_ok{return 2;}
+    let path:[u8;11]=[102,105,120,116,117,114,101,46,98,105,110];
+    let exclusive=FileSystem::create_new@(CStr::literal("fixture.bin"),buffered(),&mut status);
+    if !exclusive.is_null(){File::close(exclusive);return 9;}
+    if status!=already_exists(){return 10;}
+    let exclusive_path=File::create_new_path@(&path,buffered(),&mut status);
+    if !exclusive_path.is_null(){FileSystem::close(exclusive_path);return 11;}
+    if status!=already_exists(){return 12;}
+    let by_path=FileSystem::create_path@(&path,buffered(),&mut status);
+    if by_path.is_null(){return 13;}
+    let whole=File::write_all_bytes@(by_path,&data,&mut status);
+    let whole_ok=whole==3 && status==ok() && FileSystem::flush@(by_path)==ok();
+    File::close(by_path);
+    if !whole_ok{return 14;}
+    let opened_path=File::open_path@(&path,buffered(),&mut status);
+    if opened_path.is_null(){return 15;}
+    let mut metadata=FileMetadata{bytes:0,modified_seconds:0,kind:0};
+    let meta_ok=FileSystem::metadata(opened_path,&mut metadata)==ok() && metadata.bytes==3 && metadata.kind==1;
+    let size=File::size(opened_path,&mut status);
+    let size_ok=size==3 && status==ok();
+    let mut prefix:[u8;2]=[0,0];
+    let until=File::read_until@(opened_path,17,&mut prefix,&mut status);
+    let until_ok=until==2 && status==ok() && prefix[0]==42 && prefix[1]==17;
+    let seek_ok=FileSystem::seek@(opened_path,0,from_start())==ok();
+    let exact=FileSystem::read_exact@(opened_path,&mut prefix,&mut status);
+    let exact_ok=exact==2 && status==ok() && prefix[0]==42 && prefix[1]==17;
+    File::close(opened_path);
+    if !meta_ok||!size_ok||!until_ok||!seek_ok||!exact_ok{return 16;}
     let h=FileSystem::open@(CStr::literal("fixture.bin"),buffered(),&mut status);
     if h.is_null(){return 3;}
     let mut out:[u8;2]=[0,0];
@@ -268,13 +325,18 @@ fn filesystem_handle_aliases_keep_same_native_ids_and_legacy_family_on_all_hoste
     for os in [SourceOs::Windows,SourceOs::Linux,SourceOs::Macos,SourceOs::Windows]{
         s.set_source_os(os);
         let c=f.check(&mut s);assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
-        for method in ["open","read","close"]{
+        for (method,raw) in [("open","open"),("read","read"),("close","close"),
+            ("create","create"),("create_new","create_new"),("open_path","open_path"),
+            ("create_path","create_path"),("create_new_path","create_new_path"),
+            ("write","write"),("seek","seek"),("position","tell"),("flush","flush"),
+            ("size","size"),("metadata","metadata"),("read_exact","read_exact"),
+            ("read_until","read_until"),("write_all_bytes","write_all_bytes")]{
             let id=fs_id(&c,&format!("std::fs::FileSystem::{method}"));
             assert_eq!(id,fs_id(&c,&format!("std::fs::File::{method}")));
-            assert_eq!(id,fs_id(&c,&format!("std::fs::hue_fs_{method}")));
+            assert_eq!(id,fs_id(&c,&format!("std::fs::hue_fs_{raw}")));
             let sig=&c.functions[id].signature;
             assert!(sig.foreign.is_some()&&sig.permission_frame.is_some());
-            assert_eq!(sig.ffi.as_ref().unwrap().symbol,format!("hue_fs_{method}"));
+            assert_eq!(sig.ffi.as_ref().unwrap().symbol,format!("hue_fs_{raw}"));
         }
         assert!(c.assumes_foreign_contracts());
     }
@@ -311,6 +373,15 @@ trusted ffi @fn mock_read(file:^mut (),out:&mut [u8],status:&mut i32)->usize
     ens:[result<=out.len()]
     effects:[BorrowHandle(file,mock_close),Write(out),Write(status)];
 trusted ffi fn mock_close(file:^mut ()) effects:[Release(file)];
+trusted ffi @fn mock_create_path(path:&[u8],mode:i32,status:&mut i32)->^mut ()
+    effects:[Read(path),Write(status),Acquire(mock_close)];
+trusted ffi @fn mock_write(file:^mut (),data:&[u8],status:&mut i32)->usize
+    ens:[result<=data.len()]
+    effects:[BorrowHandle(file,mock_close),Read(data),Write(status)];
+trusted ffi @fn mock_write_all_bytes(file:^mut (),data:&[u8],status:&mut i32)->usize
+    ens:[result<=data.len()]
+    effects:[BorrowHandle(file,mock_close),Read(data),Write(status)];
+trusted ffi @fn mock_flush(file:^mut ())->i32 effects:[BorrowHandle(file,mock_close)];
 #[target(MockDisk)]
 impl FileSystem {
     fn read_all(path:&CStr,out:&mut [u8])->Transfer {
@@ -320,6 +391,20 @@ impl FileSystem {
     use self::mock_open as open;
     use self::mock_read as read;
     use self::mock_close as close;
+    use self::mock_create_path as create_path;
+    use self::mock_write as write;
+    use self::mock_write_all_bytes as write_all_bytes;
+    use self::mock_flush as flush;
+    unavailable create;
+    unavailable create_new;
+    unavailable open_path;
+    unavailable create_new_path;
+    unavailable seek;
+    unavailable position;
+    unavailable size;
+    unavailable metadata;
+    unavailable read_exact;
+    unavailable read_until;
 }
 "#;
 const CUSTOM_C:&str=r#"
@@ -333,6 +418,17 @@ uint64_t mock_read(void *file,uint8_t *out,uint64_t cap,int32_t *status){
     *status=0;if(!cap)return 0;out[0]=*(const uint8_t*)file;return 1;
 }
 void mock_close(void *file){free(file);}
+void *mock_create_path(const uint8_t *path,uint64_t len,int32_t mode,int32_t *status){
+    if(!len||path[0]!='g'||mode<0){*status=1;return NULL;}
+    uint8_t *h=malloc(1);if(!h){*status=4;return NULL;}*h=0;*status=0;return h;
+}
+uint64_t mock_write(void *file,const uint8_t *data,uint64_t len,int32_t *status){
+    *status=0;if(!len)return 0;*(uint8_t*)file=data[len-1];return len;
+}
+uint64_t mock_write_all_bytes(void *file,const uint8_t *data,uint64_t len,int32_t *status){
+    return mock_write(file,data,len,status);
+}
+int32_t mock_flush(void *file){return *(const uint8_t*)file==17?0:5;}
 "#;
 const CUSTOM_MAIN:&str=r#"
 use std::fs::{FileSystem,File,read_all,ok};
@@ -349,6 +445,17 @@ use std::ffi::CStr;
     if !correct{return 2;}
     let result=read_all@(CStr::literal("good"),&mut out);
     if result.bytes!=1||result.status!=ok(){return 3;}
+    let path:[u8;4]=[103,111,111,100];
+    let w=FileSystem::create_path@(&path,0,&mut status);
+    if w.is_null(){return 4;}
+    let data:[u8;2]=[9,17];
+    let written=File::write@(w,&data,&mut status);
+    #[assert(written<=data.len())];
+    let write_ok=written==2&&status==ok()&&FileSystem::flush@(w)==ok();
+    let all=FileSystem::write_all_bytes@(w,&data,&mut status);
+    let all_ok=all==2&&status==ok()&&File::flush@(w)==ok();
+    File::close(w);
+    if !write_ok||!all_ok{return 5;}
     42
 }
 "#;
@@ -366,7 +473,7 @@ fn selected_custom_fs_handle_family_cannot_mix_with_host_raw_or_remaining_host_m
     f.write("adapter.hue",CUSTOM_ADAPTER);f.write("mock.c",CUSTOM_C);
     let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(custom_target(&f));
     let valid=f.check(&mut s);assert!(valid.diagnostics.is_empty(),"{:#?}",valid.diagnostics);
-    for method in ["open","read","close"]{
+    for method in ["open","read","close","create_path","write","write_all_bytes","flush"]{
         let selected=fs_id(&valid,&format!("std::fs::FileSystem::{method}"));
         assert_eq!(selected,fs_id(&valid,&format!("std::fs::File::{method}")));
         assert_ne!(selected,fs_id(&valid,&format!("std::fs::hue_fs_{method}")));
@@ -379,10 +486,12 @@ fn selected_custom_fs_handle_family_cannot_mix_with_host_raw_or_remaining_host_m
     for body in [
         format!("{open}hue_fs_close(h);"),
         format!("{open}let mut out:[u8;1]=[0];hue_fs_read@(h,&mut out,&mut status);File::close(h);"),
-        format!("{open}let data:[u8;1]=[0];File::write@(h,&data,&mut status);File::close(h);"),
+        format!("{open}let data:[u8;1]=[0];hue_fs_write@(h,&data,&mut status);File::close(h);"),
+        format!("{open}Directory::close(h);"),
+        format!("{open}let mut out:[u8;1]=[0];Directory::next@(h,&mut out,&mut status);File::close(h);"),
         wrong_close.into(),
     ]{
-        f.write("main.hue",format!("use std::fs::{{File,FileSystem,hue_fs_open,hue_fs_read,hue_fs_close}};use std::ffi::CStr;@fn main(){{{body}}}"));
+        f.write("main.hue",format!("use std::fs::{{File,FileSystem,Directory,hue_fs_open,hue_fs_read,hue_fs_write,hue_fs_close}};use std::ffi::CStr;@fn main(){{{body}}}"));
         let c=f.check(&mut s);
         assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F014"),"{body}\n{:#?}",c.diagnostics);
         assert!(native::emit(&c).is_err());
@@ -396,6 +505,20 @@ fn partial_custom_filesystem_requires_explicit_missing_methods_and_rejects_reach
 #[target(MockDisk)] impl FileSystem {
     fn read_all(path:&CStr,out:&mut [u8])->Transfer {Transfer{bytes:0,status:0}}
     unavailable open;unavailable read;unavailable close;
+    unavailable create;
+    unavailable create_new;
+    unavailable open_path;
+    unavailable create_path;
+    unavailable create_new_path;
+    unavailable write;
+    unavailable seek;
+    unavailable position;
+    unavailable flush;
+    unavailable size;
+    unavailable metadata;
+    unavailable read_exact;
+    unavailable read_until;
+    unavailable write_all_bytes;
 }"#;
     f.write("adapter.hue",partial);
     let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(custom_target(&f));
@@ -408,6 +531,23 @@ fn partial_custom_filesystem_requires_explicit_missing_methods_and_rejects_reach
     f.write("main.hue",r#"use std::fs::File;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=File::open@(CStr::literal("good"),0,&mut status);if !h.is_null(){File::close(h);}}"#);
     let c=f.check(&mut s);
     assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("FileSystem::open")&&d.message.contains("explicitly unavailable")),"{:#?}",c.diagnostics);
+    assert!(native::emit(&c).is_err());
+    f.write("adapter.hue",CUSTOM_ADAPTER);
+    f.write("mock.c",CUSTOM_C);
+    for (body,method) in [
+        (r#"let mut status:i32=0;let h=File::create@(CStr::literal("good"),0,&mut status);if !h.is_null(){File::close(h);}"#,"create"),
+        (r#"let mut status:i32=0;let h=File::open@(CStr::literal("good"),0,&mut status);if h.is_null(){return;}let _p=File::position(h,&mut status);File::close(h);"#,"position"),
+        (r#"let mut status:i32=0;let h=File::open@(CStr::literal("good"),0,&mut status);if h.is_null(){return;}let _p=FileSystem::seek@(h,0,0);File::close(h);"#,"seek"),
+    ]{
+        f.write("main.hue",format!("use std::fs::{{File,FileSystem}};use std::ffi::CStr;@fn main(){{{body}}}"));
+        let c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains(&format!("FileSystem::{method}"))&&d.message.contains("explicitly unavailable")),"{:#?}",c.diagnostics);
+        assert!(native::emit(&c).is_err());
+    }
+    f.write("adapter.hue",CUSTOM_ADAPTER.replace("use self::mock_close as close;","unavailable close;"));
+    f.write("main.hue","fn main(){}");
+    let c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"&&d.message.contains("available concrete Release")),"{:#?}",c.diagnostics);
     assert!(native::emit(&c).is_err());
 }
 

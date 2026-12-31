@@ -164,6 +164,40 @@ pub provider FileSystem {
         ens: [result <= out.len()]
         effects: [BorrowHandle(file, FileSystem::close), Write(out), Write(status)];
     fn close(file: ^mut ()) effects: [Release(file)];
+    @fn create(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
+        effects: [Read(path), Write(status), Acquire(FileSystem::close)];
+    @fn create_new(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
+        effects: [Read(path), Write(status), Acquire(FileSystem::close)];
+    @fn open_path(path:&[u8],mode:i32,status:&mut i32)->^mut ()
+        effects:[Read(path),Write(status),Acquire(FileSystem::close)];
+    @fn create_path(path:&[u8],mode:i32,status:&mut i32)->^mut ()
+        effects:[Read(path),Write(status),Acquire(FileSystem::close)];
+    @fn create_new_path(path:&[u8],mode:i32,status:&mut i32)->^mut ()
+        effects:[Read(path),Write(status),Acquire(FileSystem::close)];
+    @fn write(file: ^mut (), data: &[u8], status: &mut i32) -> usize
+        ens: [result <= data.len()]
+        effects: [BorrowHandle(file, FileSystem::close), Read(data), Write(status)];
+    @fn seek(file: ^mut (), offset: i64, origin: i32) -> i32
+        effects: [BorrowHandle(file, FileSystem::close)];
+    fn position(file: ^mut (), status: &mut i32) -> i64
+        ens: [result >= 0]
+        effects: [BorrowHandle(file, FileSystem::close), Write(status)];
+    @fn flush(file: ^mut ()) -> i32
+        effects: [BorrowHandle(file, FileSystem::close)];
+    fn size(file: ^mut (), status: &mut i32) -> i64
+        ens: [result >= 0]
+        effects: [BorrowHandle(file, FileSystem::close), Write(status)];
+    fn metadata(file: ^mut (), out: &mut FileMetadata) -> i32
+        effects: [BorrowHandle(file, FileSystem::close), Write(out)];
+    @fn read_exact(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
+        ens: [result <= out.len()]
+        effects: [BorrowHandle(file, FileSystem::close), Write(out), Write(status)];
+    @fn read_until(file: ^mut (), delimiter:u8, out: &mut [u8], status: &mut i32) -> usize
+        ens: [result <= out.len()]
+        effects: [BorrowHandle(file, FileSystem::close), Write(out), Write(status)];
+    @fn write_all_bytes(file: ^mut (), data: &[u8], status: &mut i32) -> usize
+        ens: [result <= data.len()]
+        effects: [BorrowHandle(file, FileSystem::close), Read(data), Write(status)];
 }
 
 #[target(Windows, Linux, MacOS)]
@@ -174,6 +208,20 @@ impl FileSystem {
     use self::hue_fs_open as open;
     use self::hue_fs_read as read;
     use self::hue_fs_close as close;
+    use self::hue_fs_create as create;
+    use self::hue_fs_create_new as create_new;
+    use self::hue_fs_open_path as open_path;
+    use self::hue_fs_create_path as create_path;
+    use self::hue_fs_create_new_path as create_new_path;
+    use self::hue_fs_write as write;
+    use self::hue_fs_seek as seek;
+    use self::hue_fs_tell as position;
+    use self::hue_fs_flush as flush;
+    use self::hue_fs_size as size;
+    use self::hue_fs_metadata as metadata;
+    use self::hue_fs_read_exact as read_exact;
+    use self::hue_fs_read_until as read_until;
+    use self::hue_fs_write_all_bytes as write_all_bytes;
 }
 
 /// The legacy API is the same target-selected function, not a wrapper.

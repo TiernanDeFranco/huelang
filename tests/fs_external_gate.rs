@@ -9,6 +9,20 @@ use std::fs::{FileSystem,Transfer};use std::ffi::CStr;
         out[0]=42;Transfer{bytes:1,status:0}
     }
     unavailable open;unavailable read;unavailable close;
+    unavailable create;
+    unavailable create_new;
+    unavailable open_path;
+    unavailable create_path;
+    unavailable create_new_path;
+    unavailable write;
+    unavailable seek;
+    unavailable position;
+    unavailable flush;
+    unavailable size;
+    unavailable metadata;
+    unavailable read_exact;
+    unavailable read_until;
+    unavailable write_all_bytes;
 }
 "#;
 const PURE:&str=r#"
@@ -24,8 +38,8 @@ use std::ffi::CStr;
 }
 "#;
 const HOST_CALLS:&[&str]=&[
-    r#"use std::fs::{File,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=File::create@(CStr::literal("unused.bin"),0,&mut status);if !h.is_null(){hue_fs_close(h);}}"#,
-    r#"use std::fs::{File,hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if h.is_null(){return;}let data:[u8;1]=[1];let _n=File::write@(h,&data,&mut status);hue_fs_close(h);}"#,
+    r#"use std::fs::{hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if !h.is_null(){hue_fs_close(h);}}"#,
+    r#"use std::fs::{hue_fs_write,hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if h.is_null(){return;}let data:[u8;1]=[1];let _n=hue_fs_write@(h,&data,&mut status);hue_fs_close(h);}"#,
     r#"use std::fs::File;use std::ffi::CStr;@fn main(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);}"#,
     r#"use std::fs::{FileMetadata,path_metadata};use std::ffi::CStr;@fn main(){let mut data=FileMetadata{bytes:0,modified_seconds:0,kind:0};let _status=path_metadata@(CStr::literal("unused.bin"),&mut data);}"#,
     r#"use std::fs::Directory;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=Directory::open@(CStr::literal("."),&mut status);if !h.is_null(){Directory::close(h);}}"#,

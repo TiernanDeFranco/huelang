@@ -229,6 +229,8 @@ fn main(){let close=File::close;}"#,
 @fn main(){let mut status:i32=0;let f=hue_fs_open@(CStr::literal("input.bin"),0,&mut status);if !f.is_null(){hue_fs_close(f);}}"#,
         r#"use std::fs::File; use std::ffi::CStr;
 @fn main(){let mut data:[u8;1]=[0];let read=File::read_all;let result=read@(CStr::literal("input.bin"),&mut data);}"#,
+        r#"use std::fs::{File,FileSystem};use std::ffi::CStr;
+@fn main(){let data:[u8;1]=[42];let mut status:i32=0;let f=File::create@(CStr::literal("output.bin"),0,&mut status);if !f.is_null(){let _n=FileSystem::write_all_bytes@(f,&data,&mut status);File::close(f);}}"#,
     ] {
         fs::write(fixture.0.join("main.hue"),unsupported).unwrap();
         let result=fixture.without_tools(&["check"]);

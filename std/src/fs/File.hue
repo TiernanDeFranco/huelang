@@ -1,23 +1,23 @@
 pub use super::FileSystem::open as open;
-pub use super::hue_fs_create as create;
-pub use super::hue_fs_create_new as create_new;
+pub use super::FileSystem::create as create;
+pub use super::FileSystem::create_new as create_new;
 pub use super::FileSystem::read as read;
-pub use super::hue_fs_write as write;
-pub use super::hue_fs_seek as seek;
-pub use super::hue_fs_tell as position;
-pub use super::hue_fs_flush as flush;
-pub use super::hue_fs_size as size;
-pub use super::hue_fs_metadata as metadata;
+pub use super::FileSystem::write as write;
+pub use super::FileSystem::seek as seek;
+pub use super::FileSystem::position as position;
+pub use super::FileSystem::flush as flush;
+pub use super::FileSystem::size as size;
+pub use super::FileSystem::metadata as metadata;
 pub use super::FileSystem::close as close;
 pub use super::read_all;
 pub use super::write_all;
 
-pub use super::hue_fs_read_exact as read_exact;
-pub use super::hue_fs_read_until as read_until;
-pub use super::hue_fs_write_all_bytes as write_all_bytes;
+pub use super::FileSystem::read_exact as read_exact;
+pub use super::FileSystem::read_until as read_until;
+pub use super::FileSystem::write_all_bytes as write_all_bytes;
 
-pub use super::hue_fs_open_path as open_path;
-pub use super::hue_fs_create_path as create_path;
-pub use super::hue_fs_create_new_path as create_new_path;
+pub use super::FileSystem::open_path as open_path;
+pub use super::FileSystem::create_path as create_path;
+pub use super::FileSystem::create_new_path as create_new_path;
 pub use super::read_all_path;
 pub use super::write_all_path;
