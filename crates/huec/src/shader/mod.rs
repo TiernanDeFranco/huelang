@@ -185,11 +185,11 @@ fn graphics(specialized: Source) -> Result<Graphics, ShaderError> {
 fn graphics_with_reachable_draw(specialized: Source, reachable: bool) -> Result<Graphics, ShaderError> {
     let source=if reachable { reachable_draw::project(specialized)? } else {specialized};
     let (lowered, values) = push::lower(source)?;
-    let native = compile_stages(&lowered.bindless)?;
+    let native = compile_stages(&lowered.bindless, &lowered.native_storage_aliases)?;
     let fallback = if lowered.bindings.is_empty() {
         None
     } else {
-        Some(compile_stages(&lowered.fallback)?)
+        Some(compile_stages(&lowered.fallback, &[])?)
     };
     let layout_id = export::layout_id(
         &lowered.bindings,
@@ -349,17 +349,17 @@ fn parse_module(source: &Source) -> Result<Module, ShaderError> {
     Ok(module)
 }
 
-fn compile_stages(source: &Source) -> Result<Stages, ShaderError> {
+fn compile_stages(source: &Source, aliases: &[draw::NativeStorageAlias]) -> Result<Stages, ShaderError> {
     let mut module = parse_module(source)?;
     optimize::specialize(&mut module);
     // WGSL has stricter rules for constant operands, e.g. a runtime shift by
     // 32 is legal but the same literal shift is rejected. If the specialized
     // stage fails validation or emission, retry the already checked source.
     // Reparse on this rare path to avoid cloning a third module on every build.
-    emit_stages(module, source).or_else(|_| emit_stages(parse_module(source)?, source))
+    emit_stages(module, source, aliases).or_else(|_| emit_stages(parse_module(source)?, source, aliases))
 }
 
-fn emit_stages(mut module: Module, source: &Source) -> Result<Stages, ShaderError> {
+fn emit_stages(mut module: Module, source: &Source, aliases: &[draw::NativeStorageAlias]) -> Result<Stages, ShaderError> {
     // Retain type checking for unused exports, but remove unused helpers and
     // constant names before compacting the separate per-stage artifacts.
     for (_, constant) in module.constants.iter_mut() {
@@ -372,12 +372,12 @@ fn emit_stages(mut module: Module, source: &Source) -> Result<Stages, ShaderErro
             .iter()
             .any(|ep| ep.stage == ShaderStage::Mesh)
         {
-            Some(write_stage(module.clone(), source, ShaderStage::Mesh)?)
+            Some(write_stage_with_aliases(module.clone(), source, ShaderStage::Mesh, aliases)?)
         } else {
             None
         },
-        vertex: write_stage(module.clone(), source, ShaderStage::Vertex)?,
-        fragment: write_stage(module, source, ShaderStage::Fragment)?,
+        vertex: write_stage_with_aliases(module.clone(), source, ShaderStage::Vertex, aliases)?,
+        fragment: write_stage_with_aliases(module, source, ShaderStage::Fragment, aliases)?,
     })
 }
 
@@ -496,10 +496,20 @@ fn check_interface(module: &Module, source: &Source) -> Result<(), ShaderError> 
     Ok(())
 }
 
+// Compute and all existing internal users retain the original no-alias path.
 fn write_stage(
+    module: Module,
+    source: &Source,
+    stage: ShaderStage,
+) -> Result<Vec<u32>, ShaderError> {
+    write_stage_with_aliases(module, source, stage, &[])
+}
+
+fn write_stage_with_aliases(
     mut module: Module,
     source: &Source,
     stage: ShaderStage,
+    aliases: &[draw::NativeStorageAlias],
 ) -> Result<Vec<u32>, ShaderError> {
     module.entry_points.retain(|entry| entry.stage == stage);
     module.entry_points[0].name = "main".into();
@@ -542,11 +552,41 @@ fn write_stage(
     let mut storage_array = false;
     for (_, global) in module.global_variables.iter() {
         if let Some(binding) = global.binding {
+            // Naga validates every typed logical binding normally. Only the
+            // compiler-owned native @draw aliases may map to the same physical
+            // Vulkan storage descriptor array. The Vulkan descriptor itself
+            // is a byte range; read-only SPIR-V views keep their distinct
+            // element types, strides and arrayLength operations.
+            let physical_binding = if let Some(alias) = aliases.iter().find(|a|
+                binding.group == 0 && binding.binding == a.binding)
+            {
+                let typed_heap = match module.types[global.ty].inner {
+                    TypeInner::BindingArray { base, size: naga::ArraySize::Constant(count) }
+                        if count.get() == 512 =>
+                    {
+                        matches!(&module.types[base].inner, TypeInner::Struct { members, .. }
+                            if members.len()==1 && members[0].name.as_deref()==Some("items") &&
+                               members[0].offset==0 &&
+                               matches!(module.types[members[0].ty].inner,
+                                   TypeInner::Array { size: naga::ArraySize::Dynamic, .. }))
+                    }
+                    _ => false,
+                };
+                if global.name.as_deref() != Some(alias.name.as_str()) ||
+                   global.space != (naga::AddressSpace::Storage { access: naga::StorageAccess::LOAD }) ||
+                   !typed_heap
+                {
+                    return Err(source.error(0, "invalid compiler-generated typed storage alias"));
+                }
+                0
+            } else {
+                binding.binding
+            };
             options.binding_map.insert(
                 binding,
                 spv::BindingInfo {
                     descriptor_set: binding.group,
-                    binding: binding.binding,
+                    binding: physical_binding,
                     binding_array_size: None,
                 },
             );
@@ -554,7 +594,7 @@ fn write_stage(
                 module.types[global.ty].inner,
                 TypeInner::BindingArray { .. }
             ) {
-                storage_array |= binding.binding == 0;
+                storage_array |= physical_binding == 0;
                 sampled_array |= matches!(binding.binding, 1 | 2);
             }
         }

@@ -1,0 +1,39 @@
+struct Rec { tag:u32, value:vec3f, }
+@draw var<storage,read> positions:array<f32>;
+@draw var image: texture_2d<f32>;
+@draw var<storage,read> bits:array<u32>;
+@draw var filtering: sampler;
+@draw var<storage,read> records:array<Rec>;
+@draw var<storage,read> same_bits:array<u32>;
+
+fn srgb_to_linear(x:f32)->f32 {
+    if x<=0.04045 {return x/12.92;}
+    return pow((x+0.055)/1.055,2.4);
+}
+
+struct Out {
+    @builtin(position) position:vec4f,
+    @location(0) @interpolate(flat) rank:u32,
+}
+@vertex fn vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) rank:u32)->Out {
+    let corners=array<vec2f,4>(vec2f(0,0),vec2f(1,0),vec2f(0,1),vec2f(1,1));
+    let pixel=vec2f(positions[rank],0.0)+corners[vi];
+    // First and second typed heaps used in the very same vertex stage.
+    let valid=arrayLength(&positions)==8u && bits[rank]!=0x12345678u;
+    let pos=vec4f(pixel*vec2f(0.25,2.0)-vec2f(1.0),0.0,1.0);
+    return Out(select(vec4f(3.0,3.0,0.0,1.0),pos,valid),rank);
+}
+@fragment fn fragment(input:Out)->@location(0) vec4f {
+    // Primary f32 heap absent in this stage. Secondary u32 and differently
+    // strided record heaps must each use physical storage binding 0.
+    let i=input.rank;
+    let tint=textureSample(image,filtering,vec2f(0.5));
+    let r=records[i];
+    let value=bits[i];
+    let good=arrayLength(&bits)==8u && arrayLength(&same_bits)==8u &&
+        arrayLength(&records)==8u && r.tag==same_bits[i] &&
+        r.value.x==f32(i)*0.125 && r.value.y==(-0.5) && r.value.z==0.25 && tint.x>0.99;
+    let normalized=vec4f(f32(value&255u),f32((value>>8u)&255u),f32((value>>16u)&255u),f32(value>>24u))/255.0;
+    let rgba=vec4f(srgb_to_linear(normalized.r),srgb_to_linear(normalized.g),srgb_to_linear(normalized.b),normalized.a);
+    return select(vec4f(1.0,0.0,1.0,1.0),rgba,good);
+}

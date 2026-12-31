@@ -44,6 +44,9 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool, 
         return compute_artifact(&kernel,&graph_hash,out);
     }
     let g = graphics_with_reachable_draw(source,reachable).map_err(|e|e.to_string())?;
+    if bindless && !g.lowered.native_storage_aliases.is_empty() {
+        return Err("Metal mixed typed storage bindless unsupported; use direct storage".into());
+    }
     if g.native.mesh.is_some() {
         return Err("Metal graphics currently supports vertex/fragment, not mesh stages".into());
     }
@@ -314,7 +317,11 @@ pub(super) fn imported_module(path:&Path,root:&Path,source:&str,identity:&str)->
     let direct=metal_artifact(path,root,&path_direct)?;
     if direct["source_graph_blake3"]!=graph||direct["layout_id"]!=g.layout_id{return Err("Metal shader source changed during import".into());}
     let data=fs::read(path_direct).map_err(|e|e.to_string())?;
-    let storage_supported=if g.lowered.bindings.iter().any(|b|b.kind==0){
+    let storage_supported=if !g.lowered.native_storage_aliases.is_empty() {
+        // The one typed storage argument-table lowering cannot alias
+        // different element types. Keep the checked direct import only.
+        false
+    } else if g.lowered.bindings.iter().any(|b|b.kind==0){
         // Unsupported pointer/array shapes retain the portable direct variant.
         super::metal_storage::lower(&g.lowered.bindless,&g.lowered.bindings).ok().is_some_and(|source|
             parse_module(&source).ok().is_some_and(|module|

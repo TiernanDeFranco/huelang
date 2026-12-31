@@ -27,6 +27,10 @@ fn close_bracket(tokens:&[Token<'_>],open:usize)->Result<usize,String>{
 /// are independent token edits, so an index expression is evaluated once.
 pub(super) fn lower(source:&Source,bindings:&[Binding])->Result<Source,String>{
     let tokens=lex(source).map_err(|e|e.to_string())?;
+    if tokens.iter().any(|token| token.text.starts_with("_huesl_buffers_") ||
+        token.text.starts_with("_huesl_buffer_")) {
+        return Err(unsupported("mixed typed storage views"));
+    }
     if tokens.windows(2).any(|w|w[0].text=="fn"&&
         (w[1].text.starts_with("_huesl_metal_read_")||w[1].text.starts_with("_huesl_metal_length_"))){
         return Err(unsupported("reserved helper name"));

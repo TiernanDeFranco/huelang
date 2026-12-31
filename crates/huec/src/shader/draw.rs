@@ -26,10 +26,21 @@ pub(super) struct Binding {
     pub kind: u8,
 }
 
+/// Logical typed read-only views share the existing physical storage heap.
+/// These temporary Naga coordinates exist only during checked native lowering;
+/// the Vulkan writer maps them to set 0 binding 0, never to additional
+/// descriptors. Exact generated names protect against accidental aliasing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct NativeStorageAlias {
+    pub name: String,
+    pub binding: u32,
+}
+
 pub(super) struct Lowered {
     pub bindless: Source,
     pub fallback: Source,
     pub bindings: Vec<Binding>,
+    pub native_storage_aliases: Vec<NativeStorageAlias>,
 }
 
 struct Resource<'source> {
@@ -61,6 +72,7 @@ pub(super) fn lower_fields(source: Source, fields: &str) -> Result<Lowered, Shad
             fallback: source.edit(Vec::new()),
             bindless: source,
             bindings: Vec::new(),
+            native_storage_aliases: Vec::new(),
         });
     }
 
@@ -68,25 +80,26 @@ pub(super) fn lower_fields(source: Source, fields: &str) -> Result<Lowered, Shad
     let mut bindless_edits = Vec::with_capacity(resources.len());
     let mut bindings = Vec::with_capacity(resources.len());
     let mut native_references = Vec::with_capacity(resources.len());
-    let mut buffer_element = None;
+    let mut buffer_elements: Vec<&str> = Vec::new();
     let mut has_texture = false;
     let mut has_sampler = false;
 
     for (slot, resource) in resources.iter().enumerate() {
-        match resource.kind {
+        let heap = match resource.kind {
             Kind::Buffer => {
-                let element = resource.buffer_element.as_deref();
-                if buffer_element.is_some() && buffer_element != element {
-                    return Err(source.error(
-                        resource.attribute.start,
-                        "all @draw storage buffers must use the same array element type",
-                    ));
+                let element = resource.buffer_element.as_deref().ok_or_else(||
+                    source.error(resource.attribute.start, "missing @draw storage element type"))?;
+                if let Some(heap) = buffer_elements.iter().position(|e| *e == element) {
+                    heap
+                } else {
+                    let heap = buffer_elements.len();
+                    buffer_elements.push(element);
+                    heap
                 }
-                buffer_element = element;
             }
-            Kind::Texture => has_texture = true,
-            Kind::Sampler => has_sampler = true,
-        }
+            Kind::Texture => { has_texture = true; 0 }
+            Kind::Sampler => { has_sampler = true; 0 }
+        };
 
         fallback_edits.push(Edit {
             range: resource.attribute.clone(),
@@ -102,7 +115,7 @@ pub(super) fn lower_fields(source: Source, fields: &str) -> Result<Lowered, Shad
             slot: slot as u8,
             kind: resource.kind as u8,
         });
-        native_references.push(native_reference(resource.kind, slot));
+        native_references.push(native_reference(resource.kind, slot, heap));
     }
 
     let mut declaration = 0;
@@ -152,10 +165,14 @@ pub(super) fn lower_fields(source: Source, fields: &str) -> Result<Lowered, Shad
         });
     }
     declarations.push_str(&native_declarations(
-        buffer_element,
+        &buffer_elements,
         has_texture,
         has_sampler,
     ));
+    let native_storage_aliases = (1..buffer_elements.len()).map(|heap| NativeStorageAlias {
+        name: native_buffer_name(heap),
+        binding: native_buffer_binding(heap),
+    }).collect();
     bindless_edits.push(Edit {
         range: source.text.len()..source.text.len(),
         text: declarations,
@@ -166,6 +183,7 @@ pub(super) fn lower_fields(source: Source, fields: &str) -> Result<Lowered, Shad
         bindless,
         fallback,
         bindings,
+        native_storage_aliases,
     })
 }
 
@@ -358,10 +376,23 @@ fn storage_element(source: &Source, resource_type: &[Token<'_>]) -> Result<Strin
     Ok(element.iter().map(|token| token.text).collect())
 }
 
-fn native_reference(kind: Kind, slot: usize) -> String {
+fn native_buffer_name(heap: usize) -> String {
+    if heap == 0 { "_huesl_buffers".into() } else { format!("_huesl_buffers_{heap}") }
+}
+fn native_buffer_type_name(heap: usize) -> String {
+    if heap == 0 { "_huesl_buffer".into() } else { format!("_huesl_buffer_{heap}") }
+}
+fn native_buffer_binding(heap: usize) -> u32 {
+    // Logical bindings 1/2 remain the exact texture/sampler heaps. Bound by
+    // MAX_DRAW_HANDLES before lowering. The writer aliases only generated
+    // logical storage bindings >=3 onto physical binding 0.
+    if heap == 0 { 0 } else { heap as u32 + 2 }
+}
+
+fn native_reference(kind: Kind, slot: usize, heap: usize) -> String {
     let index = format!("_huesl_push.field_{slot} & {HANDLE_SLOT_MASK:#x}u");
     match kind {
-        Kind::Buffer => format!("_huesl_buffers[{index}].items"),
+        Kind::Buffer => format!("{}[{index}].items", native_buffer_name(heap)),
         Kind::Texture => format!("_huesl_textures[{index}]"),
         Kind::Sampler => format!("_huesl_samplers[{index}]"),
     }
@@ -378,16 +409,19 @@ fn push_declaration(handle_count: usize, fields: &str) -> String {
 }
 
 fn native_declarations(
-    buffer_element: Option<&str>,
+    buffer_elements: &[&str],
     has_texture: bool,
     has_sampler: bool,
 ) -> String {
     let mut text = String::new();
-    if let Some(element) = buffer_element {
-        writeln!(text, "struct _huesl_buffer {{ items: array<{element}>, }}").unwrap();
+    for (heap, element) in buffer_elements.iter().enumerate() {
+        let ty = native_buffer_type_name(heap);
+        let name = native_buffer_name(heap);
+        let binding = native_buffer_binding(heap);
+        writeln!(text, "struct {ty} {{ items: array<{element}>, }}").unwrap();
         writeln!(
             text,
-            "@group(0) @binding(0) var<storage, read> _huesl_buffers: binding_array<_huesl_buffer, {BUFFER_CAPACITY}>;"
+            "@group(0) @binding({binding}) var<storage, read> {name}: binding_array<{ty}, {BUFFER_CAPACITY}>;"
         ).unwrap();
     }
     if has_texture {
@@ -475,6 +509,35 @@ mod tests {
                 .contains("_huesl_push.field_2 & 0xfffu].items[index]")
         );
         assert!(!result.bindless.text.contains("@draw"));
+    }
+
+    #[test]
+    fn mixed_storage_keeps_logical_types_and_reflected_slots() {
+        let result = lower(test_source(
+            "struct Rec { value: vec4u, }
+
+             @draw var<storage, read> positions: array<f32>;
+             @draw var image: texture_2d<f32>;
+             @draw var<storage, read> ids: array<u32>;
+             @draw var<storage, read> copy: array<u32>;
+             @draw var<storage, read> records: array<Rec>;
+             @draw var filtering: sampler;
+             fn read(i:u32)->u32 { return bitcast<u32>(positions[i])+ids[i]+copy[i]+records[i].value.x; }",
+        )).unwrap();
+        assert_eq!(result.native_storage_aliases, [
+            NativeStorageAlias { name: "_huesl_buffers_1".into(), binding: 3 },
+            NativeStorageAlias { name: "_huesl_buffers_2".into(), binding: 4 },
+        ]);
+        assert!(result.bindless.text.contains("struct _huesl_buffer { items: array<f32>, }"));
+        assert!(result.bindless.text.contains("struct _huesl_buffer_1 { items: array<u32>, }"));
+        assert!(result.bindless.text.contains("struct _huesl_buffer_2 { items: array<Rec>, }"));
+        assert!(result.bindless.text.contains("@binding(3) var<storage, read> _huesl_buffers_1"));
+        assert!(result.bindless.text.contains("_huesl_buffers_1[_huesl_push.field_2 & 0xfffu].items[i]"));
+        assert!(result.bindless.text.contains("_huesl_buffers_1[_huesl_push.field_3 & 0xfffu].items[i]"));
+        assert!(result.bindless.text.contains("_huesl_buffers_2[_huesl_push.field_4 & 0xfffu].items[i]"));
+        assert!(result.fallback.text.contains("@binding(2)  var<storage, read> ids: array<u32>;"));
+        assert_eq!(result.bindings.iter().map(|b|(b.slot,b.offset,b.kind)).collect::<Vec<_>>(),
+            vec![(0,0,0),(1,4,1),(2,8,0),(3,12,0),(4,16,0),(5,20,2)]);
     }
 
     #[test]
