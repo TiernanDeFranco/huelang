@@ -1,7 +1,14 @@
 //! Platform clock capability. The core time types require no operating system.
 use std::time::{Duration,Instant,UnixTime,instant_from_ticks,unix_from_millis};
-#[target(Windows,Linux,MacOS)]
-use std::os::{monotonic_nanos,unix_millis,sleep_millis};
+#[target(Windows,Linux,MacOS)] {
+    use C "../os/native.c";
+    trusted ffi fn hue_os_monotonic_nanos(out: &mut u64) -> u8
+        effects: [Write(out)];
+    trusted ffi fn hue_os_unix_millis(out: &mut u64) -> u8
+        effects: [Write(out)];
+    trusted ffi fn hue_os_sleep_millis(duration: u32) -> u8
+        effects: [];
+}
 
 /// Each selected target supplies a monotonic clock, an optional UTC clock
 /// and a blocking sleep. Monotonic readings share one clock domain; UTC
@@ -15,14 +22,14 @@ pub provider Clock {
 #[target(Windows,Linux,MacOS)]
 impl Clock {
     fn now()->Option<Instant> {
-        let value=monotonic_nanos();
-        if value==None{return None;}
-        instant_from_ticks(value.inner())
+        let mut value:u64=0;
+        if hue_os_monotonic_nanos(&mut value)==0{return None;}
+        instant_from_ticks(value)
     }
     fn utc_now()->Option<UnixTime> {
-        let value=unix_millis();
-        if value==None{return None;}
-        unix_from_millis(value.inner())
+        let mut value:u64=0;
+        if hue_os_unix_millis(&mut value)==0{return None;}
+        unix_from_millis(value)
     }
     /// Round nonzero fractional milliseconds up, and refuse durations outside
     /// the portable host sleep range. Actual scheduling is host-dependent.
@@ -33,12 +40,12 @@ impl Clock {
             millis=millis+1;
         }
         if millis>4294967294{return false;}
-        sleep_millis(u32(millis))
+        hue_os_sleep_millis(u32(millis))!=0
     }
 }
 
 /// Existing source-compatible convenience functions resolve the same
 /// selected capability. No independent OS fallback is hidden here.
-pub fn now()->Option<Instant>{Clock::now()}
-pub fn utc_now()->Option<UnixTime>{Clock::utc_now()}
-pub fn sleep(delay:Duration)->bool{Clock::sleep(delay)}
+pub use self::Clock::now as now;
+pub use self::Clock::utc_now as utc_now;
+pub use self::Clock::sleep as sleep;

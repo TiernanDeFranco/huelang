@@ -174,7 +174,7 @@ establish arbitrary C memory safety.
 | `std::random` | Seeded allocation-free SplitMix64, explicit full-width integer samples and bounded rejection sampling. [Example](../examples/random/) |
 | `std::time` | Freestanding nanosecond durations and distinct monotonic/UTC time values; checked arithmetic and conversions. [Example](../examples/time_values/) |
 | `std::time::clock` | Hosted monotonic and UTC samples, rounded-up portable blocking sleep. [Example](../examples/time_clock/) |
-| `std::os` | Fallible, allocation-free monotonic nanosecond samples, Unix wall-clock milliseconds and blocking thread sleep. [Example](../examples/os_clock/) |
+| `std::os` | Fallible, allocation-free selected Clock adapters for monotonic nanoseconds, Unix wall-clock milliseconds and blocking thread sleep; legacy elapsed-seconds C conversion requires a supported host. [Example](../examples/os_clock/) |
 | `std::fs::async_io` | Bounded worker-backed reads with nonblocking polling and join-before-release cancellation. [Hosted file reads](ASYNC.md#hosted-file-reads) |
 | `std::fs` | Hosted files, bounded bulk transfers, metadata and directory iteration. [Asset I/O](ASSET_IO.md) |
 | `std::window` | [Windows, X11 and Cocoa window providers](WINDOWS_WINDOW.md), explicit lifecycle, keyboard/pointer/focus events and window-scoped state |

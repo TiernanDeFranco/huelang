@@ -129,6 +129,18 @@ pub(super) fn check(result: &Check, approved_provider_leaf: Option<usize>) -> Op
             diagnostic.help = vec!["Use the target-selected FileSystem provider for supported operations. Other hosted file operations need an explicit native adapter for this target.".into()];
             return Some(diagnostic);
         }
+        // Legacy OS clocks now consume the selected Clock. The remaining
+        // native numeric shim still imports the hosted OS source unit, so a
+        // custom OS must not reach it merely by enabling the old os capability.
+        if external_target.is_some()
+            && result.project.source_os == SourceOs::Other
+            && result.project.is_std_module(entry.module)
+            && result.project.qualified_module(entry.module) == "std::os"
+            && (function.signature.foreign.is_some() || function.signature.ffi.is_some())
+        {
+            return Some(diagnose(result, &parents, id, function.signature.declaration,
+                "std::os native helpers require a hosted Windows, Linux or macOS adapter; use the target-selected Clock for portable clock operations".into()));
+        }
         if Some(entry.module) == window && function.signature.foreign.is_some() {
             let mut diagnostic = diagnose(
                 result,
