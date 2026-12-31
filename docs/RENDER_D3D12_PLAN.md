@@ -125,3 +125,25 @@ GPU verification passed nine cases (2,304 pixels each) on D3D12, Vulkan
 bindless and Vulkan forced fallback. D3D12 debug validation reported zero
 errors; Vulkan Khronos validation layer was unavailable, so no Vulkan
 validation-layer claim. All four SPIR-V modules passed spirv-val Vulkan 1.3.
+
+## Graphics queue completion and retirement
+
+Ordinary accepted frames remain asynchronous. Frame and swap-image fences
+are published only after Queue::Signal succeeds; failed attempts are never
+used as completion values. A failed submission is terminal for that device.
+A fresh accepted signal on the same queue can establish completion without
+turning the failed operation into success. Shutdown makes one bounded
+recovery attempt if required, and waits only for an accepted serial. An
+unknown live-queue completion retains the affected Device and its GPU
+resources until process teardown; confirmed device removal permits normal
+release. The wait rechecks the actual fence and never interprets the
+UINT64_MAX device-removal sentinel as completion. No runtime fallback to
+another device is implied.
+
+Frame-owned transfer references keep synchronous buffer creation staging
+and destination, and target readback destination, alive through a failed
+submission or wait. Texture chains already retain their staging/destination
+in frame-owned storage. Allocator reset, upload-page and descriptor reuse,
+resize, and delayed destruction require an accepted completed fence; a
+terminal failed device refuses new work and retirement against stale
+serials. Healthy frames incur no extra queue submission, wait, or allocation.
