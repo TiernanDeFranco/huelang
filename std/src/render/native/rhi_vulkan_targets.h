@@ -94,6 +94,7 @@ static void rv_target_barrier(rv_t *ctx, rv_target_t *target, VkImageLayout next
  * intentionally ordinary, so bindless and auto-bind shaders need no
  * target-specific resource binding. */
 static rhi_result_t rv_target_create_image(rv_t *ctx, const rhi_target_desc_t *desc,
+                                           VkFormat format, rv_target_t *target,
                                            rhi_texture_t *out_texture)
 {
     rv_resources_t *resources = &ctx->resources;
@@ -103,8 +104,6 @@ static rhi_result_t rv_target_create_image(rv_t *ctx, const rhi_target_desc_t *d
     VkImageFormatProperties limits;
     VkMemoryRequirements requirements;
     VkDescriptorImageInfo descriptor = {0};
-    VkFormat format=rv_target_color_format(ctx,desc->color_format);
-    if(format==VK_FORMAT_UNDEFINED)return RHI_ERROR_UNSUPPORTED;
     uint32_t index;
     rhi_result_t result;
     if(resources->retired_textures||resources->retired_targets){
@@ -162,6 +161,7 @@ static rhi_result_t rv_target_create_image(rv_t *ctx, const rhi_target_desc_t *d
     descriptor.imageView = slot->view;
     descriptor.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     rv_write_heap(ctx, RHI_RESOURCE_TEXTURE, index, NULL, &descriptor);
+    slot->r8_owner = format == VK_FORMAT_R8_UNORM ? target : NULL;
     *out_texture = rv_make_handle(++slot->generation, RHI_RESOURCE_TEXTURE, index);
     return RHI_OK;
 fail:
@@ -246,10 +246,11 @@ static rhi_result_t rv_target_create_common(void *state, const rhi_target_desc_t
     uint32_t index;
     rhi_result_t result;
     if (!desc || !out_target || !out_texture || !desc->width || !desc->height ||
-        desc->color_format > RHI_TARGET_FORMAT_RGBA16_FLOAT)
+        desc->color_format > RHI_TARGET_FORMAT_R8_UNORM ||
+        (desc->color_format == RHI_TARGET_FORMAT_R8_UNORM && out_depth))
         return RHI_ERROR_INVALID_ARGUMENT;
-    if (rv_target_color_format(ctx,desc->color_format)==VK_FORMAT_UNDEFINED)
-        return RHI_ERROR_UNSUPPORTED;
+    const VkFormat format = rv_target_color_format(ctx,desc->color_format);
+    if (format==VK_FORMAT_UNDEFINED) return RHI_ERROR_UNSUPPORTED;
     if(ctx->resources.retired_targets){
         uint32_t pending;
         result=rv_poll_resource_frames(ctx,&pending);
@@ -261,17 +262,21 @@ static rhi_result_t rv_target_create_common(void *state, const rhi_target_desc_t
     }
     if (index == RV_TARGET_CAPACITY) return RHI_ERROR_LIMIT;
     target = &ctx->targets[index];
-    result = rv_target_create_image(ctx, desc, &target->texture);
+    result = rv_target_create_image(ctx, desc, format, target, &target->texture);
     if (result != RHI_OK) return result;
     target->width = desc->width;
     target->height = desc->height;
-    target->color_format=rv_target_color_format(ctx,desc->color_format);
-    result = rv_target_create_depth(ctx, target, out_depth != NULL);
-    if (result != RHI_OK) {
-        rv_texture_t *texture = rv_find_texture(ctx, target->texture);
-        if (texture) rv_drop_texture(ctx, texture);
-        target->texture = 0;
-        return result;
+    target->color_format = format;
+    /* R8 has no private depth allocation. The texture's owner layout guard
+     * rejects sampling until target_end stores/transitions the attachment. */
+    if (format != VK_FORMAT_R8_UNORM) {
+        result = rv_target_create_depth(ctx, target, out_depth != NULL);
+        if (result != RHI_OK) {
+            rv_texture_t *texture = rv_find_texture(ctx, target->texture);
+            if (texture) rv_drop_texture(ctx, texture);
+            target->texture = 0;
+            return result;
+        }
     }
     target->sampled = desc->sampled != 0;
     target->layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -398,7 +403,8 @@ static rhi_result_t rv_target_begin(void *state, rhi_target_t handle, const floa
     if (!texture) return RHI_ERROR_INVALID_HANDLE;
     rv_profile_pass_begin(ctx, handle);
     rv_target_barrier(ctx, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    rv_target_depth_barrier(ctx, target, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    if (target->depth_image)
+        rv_target_depth_barrier(ctx, target, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
     color.imageView = texture->view;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -418,7 +424,7 @@ static rhi_result_t rv_target_begin(void *state, rhi_target_t handle, const floa
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachments = &color;
-    rendering.pDepthAttachment = &depth;
+    rendering.pDepthAttachment = target->depth_view ? &depth : NULL;
     vkCmdBeginRendering(ctx->frames[ctx->frame_index].cmd, &rendering);
     viewport.width = (float)target->width;
     viewport.height = (float)target->height;
@@ -468,7 +474,8 @@ static rhi_result_t rv_target_copy_to_host(rv_t *ctx, rv_target_t *target,
     if (!texture) return RHI_ERROR_INVALID_HANDLE;
     if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     if (target->layout == VK_IMAGE_LAYOUT_UNDEFINED) return RHI_ERROR_INVALID_STATE;
-    const uint32_t bpp=target->color_format==VK_FORMAT_R16G16B16A16_SFLOAT?8u:4u;
+    const uint32_t bpp=target->color_format==VK_FORMAT_R8_UNORM?1u:
+        target->color_format==VK_FORMAT_R16G16B16A16_SFLOAT?8u:4u;
     if (!desc->row_pitch || target->width > UINT32_MAX / bpp ||
         (desc->row_pitch % bpp) != 0u || desc->row_pitch < target->width * bpp ||
         (size_t)desc->row_pitch > SIZE_MAX / target->height)
@@ -621,8 +628,27 @@ static rhi_texture_t rv_target_texture(const void *state, rhi_target_t handle)
     return target ? target->texture : 0;
 }
 
+static uint32_t rv_target_capabilities(const void *state)
+{
+    const rv_t *ctx = state;
+    return ctx && rv_supports_r8_target(ctx) ? RHI_TARGET_CAP_R8_COLOR_ONLY : 0u;
+}
+
+static uint32_t rv_target_format_query(const void *state, rhi_target_t handle)
+{
+    const rv_target_t *target = rv_target_find_const(state,handle);
+    if (!target) return UINT32_MAX;
+    switch(target->color_format) {
+    case VK_FORMAT_R8_UNORM: return RHI_TARGET_FORMAT_R8_UNORM;
+    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_B8G8R8A8_UNORM: return RHI_TARGET_FORMAT_RGBA8_UNORM;
+    case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_SRGB: return RHI_TARGET_FORMAT_RGBA8_SRGB;
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return RHI_TARGET_FORMAT_RGBA16_FLOAT;
+    default: return UINT32_MAX;
+    }
+}
+
 static const rhi_target_backend_t rv_targets = {
-    RHI_TARGET_BACKEND_ABI_VERSION,
+    RHI_TARGET_BACKEND_COLOR_ONLY_ABI_VERSION,
     rv_target_create,
     rv_target_destroy,
     rv_target_begin,
@@ -630,7 +656,7 @@ static const rhi_target_backend_t rv_targets = {
     rv_target_readback,
     rv_target_texture,
     rv_target_create_with_depth,
-    NULL, NULL
+    rv_target_capabilities, rv_target_format_query
 };
 
 #endif

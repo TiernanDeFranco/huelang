@@ -83,9 +83,14 @@ existing vec4 interface; the attachment stores only R. Readback accepts pitches
 of at least width bytes, including odd pitches, and preserves padding. The
 RGBA-only BMP exporter rejects R8; use the raw one-byte readback. The
 provider validates actual format, extent and destination size. Legacy RGBA
-pitch, depth and clear behavior remains unchanged. The capability is not enabled
-by this ABI definition alone: native providers must separately implement and
-advertise the complete render/sample/transfer path.
+pitch, depth and clear behavior remains unchanged. Vulkan advertises this capability only when the selected physical device
+supports optimal R8 color attachment, sampled+linear-filtered reads and
+transfer-source use, including single-sample combined image usage. R8 is
+a color-only native image; no private depth image or depth barrier is created.
+Sampling before the first stored pass or while the image is actively attached
+is rejected. The same native image is sampled through ordinary reflected
+texture binding in both descriptor modes. Other stock providers still return
+zero until their native R8 path is implemented and tested.
 
 ## Vulkan backend hook
 

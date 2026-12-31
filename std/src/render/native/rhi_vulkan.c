@@ -84,6 +84,7 @@ typedef struct rv_texture {
     VkDeviceMemory memory;
     VkImageView view;
     rv_target_t *depth_owner; /* non-null for sampled target depth */
+    rv_target_t *r8_owner; /* color-only target: reject sampling before first store */
 } rv_texture_t;
 
 typedef struct rv_sampler {
@@ -820,6 +821,7 @@ static void rv_drop_texture(rv_t *vk, rv_texture_t *slot)
     slot->image = VK_NULL_HANDLE;
     slot->memory = VK_NULL_HANDLE;
     slot->depth_owner = NULL;
+    slot->r8_owner = NULL;
     slot->retire_mask = 0;
 }
 
@@ -1458,8 +1460,26 @@ static rhi_result_t rv_make_shader(rv_t *vk, const rhi_shader_desc_t *desc, VkSh
     return rv_vk_result(vk, result, "vkCreateShaderModule");
 }
 
+static uint32_t rv_supports_r8_target(const rv_t *vk)
+{
+    VkFormatProperties features;
+    VkImageFormatProperties limits;
+    const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    vkGetPhysicalDeviceFormatProperties(vk->physical, VK_FORMAT_R8_UNORM, &features);
+    if ((features.optimalTilingFeatures & required) != required) return 0;
+    return vkGetPhysicalDeviceImageFormatProperties(vk->physical, VK_FORMAT_R8_UNORM,
+        VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0, &limits) == VK_SUCCESS &&
+        (limits.sampleCounts & VK_SAMPLE_COUNT_1_BIT) && limits.maxExtent.width &&
+        limits.maxExtent.height && limits.maxArrayLayers && limits.maxMipLevels;
+}
+
 static VkFormat rv_target_color_format(const rv_t*vk,uint32_t format)
 {
+    if(format==RHI_TARGET_FORMAT_R8_UNORM)
+        return rv_supports_r8_target(vk)?VK_FORMAT_R8_UNORM:VK_FORMAT_UNDEFINED;
     if(format==RHI_TARGET_FORMAT_RGBA16_FLOAT)return VK_FORMAT_R16G16B16A16_SFLOAT;
     if(format==UINT32_MAX)return vk->surface_format;
     if(format==RHI_TARGET_FORMAT_RGBA8_SRGB&&
@@ -1491,7 +1511,8 @@ static rhi_result_t rv_make_graphics_pipeline(rv_t *vk, VkShaderModule vertex,
     rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachmentFormats = &slot->color_format;
-    rendering.depthAttachmentFormat = vk->depth_format;
+    rendering.depthAttachmentFormat = slot->color_format == VK_FORMAT_R8_UNORM ?
+        VK_FORMAT_UNDEFINED : vk->depth_format;
     shaders[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     shaders[0].stage = slot->mesh ? VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_VERTEX_BIT;
     shaders[0].module = vertex;
@@ -1526,8 +1547,8 @@ static rhi_result_t rv_make_graphics_pipeline(rv_t *vk, VkShaderModule vertex,
     depth.depthTestEnable = state ? state->depth_compare != RHI_DEPTH_OFF : desc->depth_test != 0;
     depth.depthWriteEnable = state ? state->depth_write != 0 : depth.depthTestEnable;
     depth.depthCompareOp = state ? comparisons[state->depth_compare] : VK_COMPARE_OP_LESS;
-    attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    attachment.colorWriteMask = slot->color_format == VK_FORMAT_R8_UNORM ? VK_COLOR_COMPONENT_R_BIT :
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     if (blend_mode != RHI_BLEND_OPAQUE) {
         VkFormatProperties properties;
         vkGetPhysicalDeviceFormatProperties(vk->physical, slot->color_format, &properties);
@@ -1573,6 +1594,9 @@ static rhi_result_t rv_build_pipeline(void *state, const rhi_pipeline_desc_t *de
 {
     rv_t *vk = state;
     if(vk->failed||vk->resources.transfer_pending)return RHI_ERROR_BACKEND;
+    if(target_format==RHI_TARGET_FORMAT_R8_UNORM &&
+       (mesh||!raster||raster->depth_compare!=RHI_DEPTH_OFF||raster->depth_write))
+        return RHI_ERROR_INVALID_ARGUMENT;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPushConstantRange range = {0};
     VkPipelineLayoutCreateInfo layout = {0};
@@ -3121,6 +3145,9 @@ static rhi_result_t rv_resolve_descriptor(rv_t *v, const rhi_auto_bind_t *entry,
         if (!texture) return RHI_ERROR_INVALID_HANDLE;
         if (texture->depth_owner &&
             texture->depth_owner->depth_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            return RHI_ERROR_INVALID_STATE;
+        if (texture->r8_owner &&
+            texture->r8_owner->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
             return RHI_ERROR_INVALID_STATE;
         *image_info = (VkDescriptorImageInfo){
             .imageView = texture->view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL

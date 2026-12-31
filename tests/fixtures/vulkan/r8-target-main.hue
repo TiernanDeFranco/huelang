@@ -1,0 +1,53 @@
+#[link(dynamic("vulkan-1"))]
+use std::render;
+use std::render::target;
+use pkg::{r8_write,r8_sample};
+
+fn verify_pixels(red:&[u8;21],rgba:&[u8;72],mode:u32)->bool req:[mode<=6] {
+    for y in 0..3 {
+        for x in 0..5 {
+            let expected=u8((u32(x)*31+u32(y)*47+mode*17)%256);
+            if red[y*7+x]!=expected || rgba[y*24+x*4]!=expected ||
+               rgba[y*24+x*4+1]!=0 || rgba[y*24+x*4+2]!=0 || rgba[y*24+x*4+3]!=255{return false;}
+        }
+        for x in 5..7 {if red[y*7+x]!=165{return false;}}
+        for x in 20..24 {if rgba[y*24+x]!=133{return false;}}
+    }
+    true
+}
+@fn exercise(force:u32)->i32 {
+    let mut status:i32=0;
+    let d=#render::open_offscreen[force,0,&mut status];
+    if d.is_null(){return 1;}
+    if target::capabilities(d).bit_and(target::capability_r8_color_only())==0 {render::shutdown(d);return 2;}
+    let mut small:target::Target=0;let mut rgba:target::Target=0;
+    let mut red:render::Texture=0;let mut color:render::Texture=0;
+    if target::create@(d,5,3,1,target::format_r8_unorm(),&mut small,&mut red)!=0 ||
+       target::create@(d,5,3,1,target::format_rgba8_srgb(),&mut rgba,&mut color)!=0 {render::shutdown(d);return 3;}
+    let mut filter:render::Sampler=0;
+    if render::create_sampler@(d,render::linear(),render::clamp(),&mut filter)!=0{render::shutdown(d);return 4;}
+    let state=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    let mut write:render::Pipeline=0;let mut sample:render::Pipeline=0;
+    let wp=r8_write::program();let sp=r8_sample::program();
+    if #render::target_raster_pipeline[d,wp,&state,target::format_r8_unorm(),&mut write]!=0 ||
+       #render::target_raster_pipeline[d,sp,&state,target::format_rgba8_srgb(),&mut sample]!=0 {
+        render::shutdown(d);return 5;
+    }
+    let sampled=r8_sample::pack(r8_sample::Draw{source_image:r8_sample::texture(red),filtering:r8_sample::sampler(filter)});
+    for i in 0..7 {
+        let mode=u32(i);
+        if render::begin_frame@(d)!=0 || target::begin(d,small,0.0,1.0,1.0,0.0)!=0 || render::set_pipeline(d,write)!=0 {render::shutdown(d);return 6;}
+        let draw=r8_write::pack(r8_write::Draw{mode:mode});
+        if render::push_constants(d,&draw)!=0 || render::draw(d,3,0)!=0 || target::end(d)!=0 ||
+           target::begin(d,rgba,0.0,1.0,1.0,0.0)!=0 || render::set_pipeline(d,sample)!=0 ||
+           render::push_constants(d,&sampled)!=0 || render::draw(d,3,0)!=0 || target::end(d)!=0 || render::end_frame(d)!=0 {render::shutdown(d);return 7;}
+    }
+    let mut out_red:[u8;21]=[165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165];
+    let mut out_rgba:[u8;72]=[133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133,133];
+    if target::readback@(d,small,&mut out_red,7)!=0 || target::readback@(d,rgba,&mut out_rgba,24)!=0 ||
+        !verify_pixels(&out_red,&out_rgba,6){render::shutdown(d);return 8;}
+    if target::destroy(d,small)!=0||target::destroy(d,rgba)!=0||render::destroy_pipeline(d,write)!=0||
+       render::destroy_pipeline(d,sample)!=0||render::destroy_sampler(d,filter)!=0{render::shutdown(d);return 9;}
+    render::shutdown(d);0
+}
+@fn main()->i32 {let n=exercise@(0);if n!=0{return n;}exercise@(1)}
