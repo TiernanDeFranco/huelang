@@ -226,3 +226,26 @@ fn hue_metal_indexed_depth_and_blend() {
     assert!(output.status.success(),"exit {:?}\n{}\n{}",output.status.code(),String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and native GPU"]
+fn hue_metal_hdr_tone_map_and_depth() {
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-hdr-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let exe=scratch.join("hdr");
+    let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .env("HUE_STD_PATH",root.join("std"))
+        .arg("build").arg(root.join("examples/render_metal_hdr"))
+        .args(["--shader-backend","metal","--backend","c","--jobs","2","--json","--out"])
+        .arg(&exe).arg("--shared-cache").arg(scratch.join("cache")).output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    let json:serde_json::Value=serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"],true);
+    let output=Command::new(exe).output().unwrap();
+    assert!(output.status.success(),"exit {:?}\n{}\n{}",output.status.code(),String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    fs::remove_dir_all(scratch).unwrap();
+}

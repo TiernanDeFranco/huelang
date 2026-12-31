@@ -142,8 +142,10 @@ int main(int argc,const char **argv){@autoreleasepool{
     CHECK(rhi_create_pipeline(r,&p,&pipe)==RHI_OK&&pipe);
     rhi_target_desc_t target_desc={64,64,1,RHI_TARGET_FORMAT_RGBA8_UNORM};
     rhi_target_t target; rhi_texture_t target_image;
-    rhi_target_desc_t unsupported=target_desc;unsupported.color_format=RHI_TARGET_FORMAT_RGBA8_SRGB;
-    CHECK(rhi_create_target(r,&unsupported,&target,&target_image)==RHI_ERROR_UNSUPPORTED&&!target&&!target_image);
+    rhi_target_desc_t unsupported=target_desc;unsupported.color_format=UINT32_MAX;
+    CHECK(rhi_create_target(r,&unsupported,&target,&target_image)==RHI_ERROR_INVALID_ARGUMENT&&!target&&!target_image);
+    rhi_target_desc_t too_large={8192,8192,1,RHI_TARGET_FORMAT_RGBA16_FLOAT};
+    CHECK(rhi_create_target(r,&too_large,&target,&target_image)==RHI_ERROR_LIMIT&&!target&&!target_image);
     CHECK(rhi_create_target(r,&target_desc,&target,&target_image)==RHI_OK);
     CHECK(rhi_target_texture(r,target)==target_image);
     CHECK(rhi_destroy_texture(r,target_image)==RHI_ERROR_INVALID_HANDLE);

@@ -133,7 +133,7 @@ metadata boundary; it does not infer ABI from arbitrary metallib bytes.
 The native RHI test renders four 64×64 frames each for a plain and textured
 triangle (32,768 exact pixels total), including per-frame ring uploads,
 stale and undersized buffer rejection and dynamic out-of-range shader reads.
-It also rejects unsupported attachment formats and invalid lifetimes. RGBA8 offscreen target readback waits for its exact producing command
+It also rejects invalid attachment format IDs and lifetimes. RGBA8 offscreen target readback waits for its exact producing command
 buffer. A versioned `rhi_metal_surface_t` may supply the native Cocoa NSWindow
 from Hue's window API as backend user data. The provider owns a CAMetalLayer,
 uses native backing-pixel sizes, preserves the offscreen RGBA and window BGRA
@@ -209,6 +209,28 @@ the command buffer; it is not directly comparable to another backend's
 timestamp scope. No performance improvement is claimed without a matched
 comparison.
 
-Compiler-generated storage bindless, additive blending, other target formats,
-compute, mesh and discrete-memory support are not implemented by this provider. This is not yet a complete Perro renderer port.
+Offscreen color targets now implement all three existing generic attachment
+formats: linear RGBA8 UNORM, RGBA8 sRGB, and linear RGBA16 FLOAT. The latter
+uses native MTLTexture RGBA16Float, not an 8-bit emulation. Target-specific
+pipelines compile against the exact attachment format, and a mismatched bind
+returns invalid state without replacing an earlier correct binding. The
+ordinary legacy RGBA8 pipeline and BGRA8 UNORM Cocoa swap layer remain unchanged;
+HDR and sRGB offscreen pipeline objects cannot be bound to that swap layer.
+Readback uses four bytes/pixel for 8-bit targets and eight bytes/pixel for
+native-endian binary16, validates pitch and size, and preserves row padding.
+
+The high-level `examples/render_metal_hdr` uses the ordinary target/raster API
+to draw a depth-occluded HDR scene, blend transparently without modifying stored
+depth, then tone-map the sampled HDR texture into both linear and sRGB 8-bit
+targets in one GPU submission. Both automatic Tier 2 and forced-direct modes
+produce exact binary16 (2.0,1.25,0.625,0.75) across 16 pixels each, linear
+tone-map RGBA (170,142,98,191) and sRGB (213,197,167,191) within one byte, with
+depth still 0.25. Invalid format binds, invalid pitches and target-owned texture
+destruction are rejected. A window device also renders a separate offscreen
+HDR target with 256 exact binary16 pixels and refuses an HDR bind in a
+BGRA8 drawable pass. These checks cover linear HDR render and post-processing;
+they do not claim macOS EDR/HDR display output or color-management support.
+
+Compiler-generated storage bindless, additive blending, compute, mesh and
+discrete-memory support are not implemented by this provider. This is not yet a complete Perro renderer port.
 Console SDK backends remain unimplemented.

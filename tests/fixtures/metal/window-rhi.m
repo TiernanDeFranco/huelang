@@ -49,7 +49,7 @@ static void pump(void *window){
     struct HueInputEvent e;while(hue_window_poll_input(window,&e)){}
     [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
 }
-static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,Witness*w,size_t width,size_t height,unsigned frame){
+static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,rhi_pipeline_t hdr_pipe,Witness*w,size_t width,size_t height,unsigned frame){
     // Core Animation can drop a valid early drawable while a newly shown
     // window becomes composited. Never count a zero timestamp as presentation;
     // retry a bounded number of fully pixel-checked submissions instead.
@@ -61,6 +61,7 @@ static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,Witness*w,size_t
     for(int i=0;i<100&&result==RHI_SKIP;++i){pump(window);result=rhi_begin_frame(r);}
     CHECK(result==RHI_OK);
     CHECK(rhi_begin_pass(r,&pass)==RHI_OK);
+    CHECK(rhi_set_pipeline(r,hdr_pipe)==RHI_ERROR_INVALID_STATE);
     CHECK(rhi_set_pipeline(r,pipe)==RHI_OK);
     CHECK(rhi_push_constants(r,ink,sizeof(ink))==RHI_OK);
     const uint32_t dummy[]={999,999,999},indices[]={99,0,1,2};
@@ -151,6 +152,8 @@ int main(int argc,const char**argv){@autoreleasepool{
     rhi_metal_shader_t fragment=vertex;fragment.entry=argv[3];
     rhi_pipeline_desc_t p={.vertex={.backend_data=&vertex,.backend_data_size=sizeof(vertex)},.fragment={.backend_data=&fragment,.backend_data_size=sizeof(fragment)},.push_size=16,.depth_test=1};
     rhi_pipeline_t pipe;CHECK(rhi_create_pipeline(r,&p,&pipe)==RHI_OK);
+    const rhi_raster_state_t hdr_state={RHI_DEPTH_LESS,1,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};
+    rhi_pipeline_t hdr_pipe=0;CHECK(rhi_create_target_raster_pipeline(r,&p,&hdr_state,RHI_TARGET_FORMAT_RGBA16_FLOAT,&hdr_pipe)==RHI_OK);
     rhi_target_desc_t offscreen={16,16,0,RHI_TARGET_FORMAT_RGBA8_UNORM};
     rhi_target_t target; rhi_texture_t texture;
     CHECK(rhi_create_target(r,&offscreen,&target,&texture)==RHI_OK);
@@ -165,17 +168,34 @@ int main(int argc,const char**argv){@autoreleasepool{
     CHECK(rhi_target_readback(r,target,&read)==RHI_OK);
     for(size_t i=0;i<16*16;i++){unsigned char*c=pixels+i*4;CHECK(c[0]==255&&c[1]==64&&c[2]==128&&c[3]==255);}
     CHECK(witness.submitted==0&&rhi_destroy_target(r,target)==RHI_OK);
+    rhi_target_desc_t hdr_desc={16,16,0,RHI_TARGET_FORMAT_RGBA16_FLOAT};
+    CHECK(rhi_create_target(r,&hdr_desc,&target,&texture)==RHI_OK);
+    CHECK(rhi_begin_frame(r)==RHI_OK&&rhi_begin_target(r,target,clear)==RHI_OK);
+    CHECK(rhi_set_pipeline(r,pipe)==RHI_ERROR_INVALID_STATE);
+    CHECK(rhi_set_pipeline(r,hdr_pipe)==RHI_OK);
+    float hdr_ink[]={4,0.5,0.25,0.5};
+    CHECK(rhi_push_constants(r,hdr_ink,sizeof(hdr_ink))==RHI_OK);
+    CHECK(rhi_draw(r,3,0)==RHI_OK&&rhi_end_target(r)==RHI_OK&&rhi_end_frame(r)==RHI_OK);
+    uint16_t hdr_pixels[16*16*4];rhi_target_readback_desc_t hdr_read={hdr_pixels,sizeof(hdr_pixels),16*8};
+    memset(hdr_pixels,0xa5,sizeof(hdr_pixels));
+    rhi_target_readback_desc_t short_hdr=hdr_read;short_hdr.size--;
+    CHECK(rhi_target_readback(r,target,&short_hdr)==RHI_ERROR_INVALID_ARGUMENT&&hdr_pixels[0]==0xa5a5);
+    CHECK(rhi_target_readback(r,target,&hdr_read)==RHI_OK);
+    for(unsigned i=0;i<16*16;++i){uint16_t*c=&hdr_pixels[4*i];CHECK(c[0]==0x4400&&c[1]==0x3800&&c[2]==0x3400&&c[3]==0x3800);}
+    CHECK(rhi_destroy_target(r,target)==RHI_OK);
+    puts("PASS window device offscreen HDR 256 exact binary16 pixels");
     CHECK(prove_pending_update(r,pipe,&witness)==0);
-    CHECK(prove_frame(window,r,pipe,&witness,128,96,1)==0);
+    CHECK(prove_frame(window,r,pipe,hdr_pipe,&witness,128,96,1)==0);
     CHECK(hue_window_set_size(window,176,104));
-    CHECK(prove_frame(window,r,pipe,&witness,176,104,2)==0);
+    CHECK(prove_frame(window,r,pipe,hdr_pipe,&witness,176,104,2)==0);
     CHECK(hue_window_set_visible(window,0));pump(window);
     CHECK(rhi_begin_frame(r)==RHI_SKIP);
     CHECK(hue_window_set_visible(window,1));
-    CHECK(prove_frame(window,r,pipe,&witness,176,104,3)==0);
+    CHECK(prove_frame(window,r,pipe,hdr_pipe,&witness,176,104,3)==0);
     CHECK(hue_window_request_close(window));pump(window);
     CHECK(rhi_begin_frame(r)==RHI_SKIP);
     CHECK(rhi_destroy_pipeline(r,pipe)==RHI_OK);
+    CHECK(rhi_destroy_pipeline(r,hdr_pipe)==RHI_OK);
     rhi_shutdown(r);CHECK(native.contentView.wantsLayer==original);
     hue_window_close(window);
     // Recreate from a new real Hue NSWindow using the normal framebuffer-only
@@ -186,7 +206,8 @@ int main(int argc,const char**argv){@autoreleasepool{
     CHECK(rhi_init(&desc,&r)==RHI_OK);
     [native orderFrontRegardless];for(int i=0;i<15;++i)pump(window);
     CHECK(rhi_create_pipeline(r,&p,&pipe)==RHI_OK);
-    CHECK(prove_frame(window,r,pipe,&witness,96,80,4)==0&&witness.framebuffer_only);
+    CHECK(rhi_create_target_raster_pipeline(r,&p,&hdr_state,RHI_TARGET_FORMAT_RGBA16_FLOAT,&hdr_pipe)==RHI_OK);
+    CHECK(prove_frame(window,r,pipe,hdr_pipe,&witness,96,80,4)==0&&witness.framebuffer_only);
     rhi_shutdown(r);hue_window_close(window);
     puts("PASS native Cocoa Metal RHI: 4 presented frames, resize, hide/show, close, teardown, recreate");return 0;
 }}

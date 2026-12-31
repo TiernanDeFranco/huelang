@@ -1,0 +1,159 @@
+//! Actual linear HDR, depth, straight alpha and tone mapping through generic Hue APIs.
+use std::render;
+use std::render::{metal,target};
+use std::math::Vec4;
+use pkg::shaders::{scene,post};
+
+fn hdr_ok(bytes:&[u8;160]) -> bool {
+    // Native little-endian IEEE binary16: (2.0,1.25,0.625,0.75).
+    let expected:[u8;8]=[0,64,0,61,0,57,0,58];
+    for y in 0..4 {
+        for x in 0..32 { if bytes[y*40+x]!=expected[x%8] { return false; } }
+        for x in 32..40 { if bytes[y*40+x]!=165 { return false; } }
+    }
+    true
+}
+fn pixels_ok(bytes:&[u8;64], red:u8, green:u8, blue:u8, alpha:u8) -> bool {
+    let expected:[u8;4]=[red,green,blue,alpha];
+    for i in 0..64 {
+        let v:i32=i32(bytes[i]);
+        let e:i32=i32(expected[i%4]);
+        if v<e-1 || v>e+1 { return false; }
+    }
+    true
+}
+
+@fn exercise(force:u32) -> i32 {
+    let mut status:i32=0;
+    let d=metal::open_offscreen@(force,0,&mut status);
+    if d.is_null() { return 1; }
+    let mut opaque:render::Pipeline=0;
+    let mut alpha:render::Pipeline=0;
+    let mut linear:render::Pipeline=0;
+    let mut srgb:render::Pipeline=0;
+    let mut sampler:render::Sampler=0;
+    let mut hdr:target::Target=0;
+    let mut sdr:target::Target=0;
+    let mut encoded:target::Target=0;
+    let mut depth_target:target::Target=0;
+    let mut color:render::Texture=0;
+    let mut depth:render::Texture=0;
+    let mut unused:render::Texture=0;
+
+    let g=scene::program();
+    let base=render::RasterState{depth_compare:render::depth_less(),depth_write:1,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    status=#render::target_raster_pipeline[d,g,&base,target::format_rgba16_float(),&mut opaque];
+    if status!=0 {render::shutdown(d);return status;}
+    let overlay=render::RasterState{depth_compare:render::depth_less(),depth_write:0,blend_mode:render::blend_straight(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    status=#render::target_raster_pipeline[d,g,&overlay,target::format_rgba16_float(),&mut alpha];
+    if status!=0 {render::shutdown(d);return status;}
+    let pp=post::program();
+    let screen=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    status=#render::target_raster_pipeline[d,pp,&screen,target::format_rgba8_unorm(),&mut linear];
+    if status!=0 {render::shutdown(d);return status;}
+    status=#render::target_raster_pipeline[d,pp,&screen,target::format_rgba8_srgb(),&mut srgb];
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::create_sampler@(d,render::nearest(),render::clamp(),&mut sampler);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::create_with_depth@(d,4,4,1,target::format_rgba16_float(),&mut hdr,&mut color,&mut depth);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::create@(d,4,4,0,target::format_rgba8_unorm(),&mut sdr,&mut unused);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::create@(d,4,4,0,target::format_rgba8_srgb(),&mut encoded,&mut unused);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::create@(d,4,4,0,target::format_rgba8_unorm(),&mut depth_target,&mut unused);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::begin_frame@(d);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::begin(d,hdr,0.0,0.0,0.0,0.0);
+    if status!=0 {render::shutdown(d);return status;}
+    if render::set_pipeline(d,linear)!=render::invalid_state() {render::shutdown(d);return 31;}
+    status=render::set_pipeline(d,opaque);
+    if status!=0 {render::shutdown(d);return status;}
+    // A failed format bind must leave the prior valid pipeline usable.
+    if render::set_pipeline(d,srgb)!=render::invalid_state() {render::shutdown(d);return 32;}
+    let near=scene::pack(scene::Draw{tint:Vec4{x:4.0,y:0.5,z:0.25,w:0.5},z:0.25});
+    status=render::push_constants(d,&near);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::draw(d,3,0);
+    if status!=0 {render::shutdown(d);return status;}
+    let far=scene::pack(scene::Draw{tint:Vec4{x:9.0,y:9.0,z:9.0,w:1.0},z:0.75});
+    status=render::push_constants(d,&far);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::draw(d,3,0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::set_pipeline(d,alpha);
+    if status!=0 {render::shutdown(d);return status;}
+    let blended=scene::pack(scene::Draw{tint:Vec4{x:0.0,y:2.0,z:1.0,w:0.5},z:0.125});
+    status=render::push_constants(d,&blended);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::draw(d,3,0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::end(d);
+    if status!=0 {render::shutdown(d);return status;}
+
+    let payload=post::pack(post::Draw{picture:post::texture(color),filtering:post::sampler(sampler),mode:0});
+    status=target::begin(d,sdr,0.0,0.0,0.0,0.0);
+    if status!=0 {render::shutdown(d);return status;}
+    if render::set_pipeline(d,opaque)!=render::invalid_state() {render::shutdown(d);return 33;}
+    status=render::set_pipeline(d,linear);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::push_constants(d,&payload);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::draw(d,3,0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::end(d);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::begin(d,encoded,0.0,0.0,0.0,0.0);
+    if status!=0 {render::shutdown(d);return status;}
+    if render::set_pipeline(d,linear)!=render::invalid_state() {render::shutdown(d);return 34;}
+    status=render::set_pipeline(d,srgb);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::push_constants(d,&payload);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::draw(d,3,0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::end(d);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::begin(d,depth_target,0.0,0.0,0.0,0.0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::set_pipeline(d,linear);
+    if status!=0 {render::shutdown(d);return status;}
+    let depth_payload=post::pack(post::Draw{picture:post::texture(depth),filtering:post::sampler(sampler),mode:1});
+    status=render::push_constants(d,&depth_payload);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::draw(d,3,0);
+    if status!=0 {render::shutdown(d);return status;}
+    status=target::end(d);
+    if status!=0 {render::shutdown(d);return status;}
+    status=render::end_frame(d);
+    if status!=0 {render::shutdown(d);return status;}
+
+    let mut bytes:[u8;160]=[165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165];
+    if target::readback@(d,hdr,&mut bytes,16)!=render::invalid_argument() {render::shutdown(d);return 35;}
+    if target::readback@(d,hdr,&mut bytes,36)!=render::invalid_argument() {render::shutdown(d);return 36;}
+    status=target::readback@(d,hdr,&mut bytes,40);
+    if status!=0 {render::shutdown(d);return status;}
+    if !hdr_ok(&bytes) {render::shutdown(d);return 41;}
+    let mut pixels:[u8;64]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    status=target::readback@(d,sdr,&mut pixels,16);
+    if status!=0 {render::shutdown(d);return status;}
+    if !pixels_ok(&pixels,170,142,98,191) {render::shutdown(d);return 42;}
+    status=target::readback@(d,encoded,&mut pixels,16);
+    if status!=0 {render::shutdown(d);return status;}
+    if !pixels_ok(&pixels,213,197,167,191) {render::shutdown(d);return 43;}
+    status=target::readback@(d,depth_target,&mut pixels,16);
+    if status!=0 {render::shutdown(d);return status;}
+    if !pixels_ok(&pixels,64,64,64,255) {render::shutdown(d);return 44;}
+    if render::destroy_texture(d,color)!=render::invalid_handle() || render::destroy_texture(d,depth)!=render::invalid_handle() {render::shutdown(d);return 45;}
+    status=target::destroy(d,hdr);
+    if status!=0 {render::shutdown(d);return status;}
+    if target::texture(d,hdr)!=0 {render::shutdown(d);return 46;}
+    render::shutdown(d);
+    0
+}
+@fn main() -> i32 {
+    let status=exercise@(0);
+    if status!=0 {return status;}
+    exercise@(1)
+}

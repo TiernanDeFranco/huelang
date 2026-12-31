@@ -21,6 +21,7 @@ typedef struct {
     id<MTLDepthStencilState> depth_state;
     id<MTLTexture> depth;
     uint32_t depth_texture, cull, winding;
+    MTLPixelFormat color_format;
     id<MTLCommandBuffer> written; /* exact latest target producer */
     id<MTLCommandBuffer> last_use; /* latest encoded buffer read/write */
     uint32_t handle, kind, transient, target_texture;
@@ -159,8 +160,17 @@ static rhi_result_t create_buffer(void *state,const rhi_buffer_desc_t *d,rhi_buf
     if(!r)return RHI_ERROR_LIMIT;
     r->bytes=d->size;return RHI_OK;
 }
+static MTLPixelFormat target_format(uint32_t format){
+    switch(format){
+    case RHI_TARGET_FORMAT_RGBA8_UNORM:return MTLPixelFormatRGBA8Unorm;
+    case RHI_TARGET_FORMAT_RGBA8_SRGB:return MTLPixelFormatRGBA8Unorm_sRGB;
+    case RHI_TARGET_FORMAT_RGBA16_FLOAT:return MTLPixelFormatRGBA16Float;
+    default:return MTLPixelFormatInvalid;
+    }
+}
+static size_t color_bytes(MTLPixelFormat format){return format==MTLPixelFormatRGBA16Float?8u:4u;}
 static rhi_result_t texture_new(MetalState *s,uint32_t w,uint32_t h,MTLPixelFormat format,MTLTextureUsage usage,id<MTLTexture> *out) {
-    if(w>16384||h>16384||(uint64_t)w*h>RHI_TARGET_MAX_READBACK_BYTES/4u)return RHI_ERROR_LIMIT;
+    if(w>16384||h>16384||(uint64_t)w*h>RHI_TARGET_MAX_READBACK_BYTES/color_bytes(format))return RHI_ERROR_LIMIT;
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
     d.usage=usage;d.storageMode=MTLStorageModeShared;
     *out=[s->device newTextureWithDescriptor:d];return *out?RHI_OK:RHI_ERROR_OUT_OF_MEMORY;
@@ -199,7 +209,7 @@ static id<MTLFunction> load_function(MetalState *s,const rhi_metal_shader_t *a,B
     if(!lib)return nil;
     id<MTLFunction> fn=[lib newFunctionWithName:[NSString stringWithUTF8String:entry]];[lib release];return fn;
 }
-static rhi_result_t create_raster(void *state,const rhi_pipeline_desc_t *d,const rhi_raster_state_t *raster,rhi_pipeline_t *out) {
+static rhi_result_t create_raster_format(void *state,const rhi_pipeline_desc_t *d,const rhi_raster_state_t *raster,MTLPixelFormat format,rhi_pipeline_t *out) {
     MetalState *s=state;
     /* Vulkan and D3D12 currently disagree on additive source factors.
        Do not invent a third semantic until that shared contract is resolved. */
@@ -224,7 +234,7 @@ static rhi_result_t create_raster(void *state,const rhi_pipeline_desc_t *d,const
     id<MTLFunction> vf=load_function(s,v,native),ff=load_function(s,f,native);
     if(!vf||!ff||vf.functionType!=MTLFunctionTypeVertex||ff.functionType!=MTLFunctionTypeFragment){[vf release];[ff release];return RHI_ERROR_INVALID_ARGUMENT;}
     MTLRenderPipelineDescriptor *p=[MTLRenderPipelineDescriptor new];
-    p.vertexFunction=vf;p.fragmentFunction=ff;p.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA8Unorm;
+    p.vertexFunction=vf;p.fragmentFunction=ff;p.colorAttachments[0].pixelFormat=format;
     p.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
     MTLRenderPipelineColorAttachmentDescriptor *color=p.colorAttachments[0];
     if(raster->blend_mode!=RHI_BLEND_OPAQUE){
@@ -237,12 +247,15 @@ static rhi_result_t create_raster(void *state,const rhi_pipeline_desc_t *d,const
     }
     NSError *err=nil;id<MTLRenderPipelineState> ps=[s->device newRenderPipelineStateWithDescriptor:p error:&err];
     id<MTLRenderPipelineState> window_ps=nil;
-    if(ps&&s->layer){
+    // The existing native swap layer is BGRA8 UNORM. Other offscreen
+    // formats never match that attachment.
+    BOOL window_variant=s->layer&&format==MTLPixelFormatRGBA8Unorm;
+    if(ps&&window_variant){
         p.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
         window_ps=[s->device newRenderPipelineStateWithDescriptor:p error:&err];
     }
     [p release];[vf release];[ff release];
-    if(!ps||(s->layer&&!window_ps)){[ps release];[window_ps release];return RHI_ERROR_BACKEND;}
+    if(!ps||(window_variant&&!window_ps)){[ps release];[window_ps release];return RHI_ERROR_BACKEND;}
     static const MTLCompareFunction compare[]={MTLCompareFunctionAlways,MTLCompareFunctionLess,MTLCompareFunctionLessEqual,
         MTLCompareFunctionEqual,MTLCompareFunctionGreater,MTLCompareFunctionGreaterEqual,MTLCompareFunctionNotEqual,MTLCompareFunctionAlways};
     MTLDepthStencilDescriptor *ds=[MTLDepthStencilDescriptor new];
@@ -250,12 +263,15 @@ static rhi_result_t create_raster(void *state,const rhi_pipeline_desc_t *d,const
     id<MTLDepthStencilState> depth=[s->device newDepthStencilStateWithDescriptor:ds];[ds release];
     if(!depth){[ps release];[window_ps release];return RHI_ERROR_BACKEND;}
     MetalResource *r=reserve(s,METAL_PIPELINE,ps,out);[ps release];if(!r){[window_ps release];[depth release];return RHI_ERROR_LIMIT;}
-    r->window_pipeline=window_ps;r->bindless=native;r->depth_state=depth;
+    r->window_pipeline=window_ps;r->bindless=native;r->depth_state=depth;r->color_format=format;
     r->cull=raster->cull_mode;r->winding=raster->front_face;
     r->push_size=d->push_size;r->count=d->auto_bind_count;r->sizes_count=v->sizes_count;
     if(r->count)memcpy(r->bindings,d->auto_bind,r->count*sizeof(rhi_auto_bind_t));
     memcpy(r->minima,v->min_bytes,sizeof(r->minima));memcpy(r->sizes_slots,v->sizes_slots,v->sizes_count);
     return RHI_OK;
+}
+static rhi_result_t create_raster(void *state,const rhi_pipeline_desc_t *d,const rhi_raster_state_t *raster,rhi_pipeline_t *out){
+    return create_raster_format(state,d,raster,MTLPixelFormatRGBA8Unorm,out);
 }
 static rhi_result_t create_pipeline(void *state,const rhi_pipeline_desc_t *d,rhi_pipeline_t *out){
     rhi_raster_state_t raster={d->depth_test?RHI_DEPTH_LESS:RHI_DEPTH_OFF,d->depth_test!=0,
@@ -263,8 +279,8 @@ static rhi_result_t create_pipeline(void *state,const rhi_pipeline_desc_t *d,rhi
     return create_raster(state,d,&raster,out);
 }
 static rhi_result_t create_target_raster(void *state,const rhi_pipeline_desc_t *d,const rhi_raster_state_t *raster,uint32_t format,rhi_pipeline_t *out){
-    if(format!=RHI_TARGET_FORMAT_RGBA8_UNORM)return RHI_ERROR_UNSUPPORTED;
-    return create_raster(state,d,raster,out);
+    MTLPixelFormat native=target_format(format);if(native==MTLPixelFormatInvalid)return RHI_ERROR_UNSUPPORTED;
+    return create_raster_format(state,d,raster,native,out);
 }
 static rhi_result_t destroy_buffer(void*s,rhi_buffer_t h){return remove_kind(s,h,METAL_BUFFER);}
 static rhi_result_t destroy_texture(void*s,rhi_texture_t h){return remove_kind(s,h,METAL_TEXTURE);}
@@ -423,6 +439,11 @@ static rhi_result_t end_pass(void*state){
 }
 static rhi_result_t set_pipeline(void*state,rhi_pipeline_t h) {
     MetalState*s=state;MetalResource*r=lookup(s,h,METAL_PIPELINE);if(!r)return RHI_ERROR_INVALID_HANDLE;
+    // Refuse a mismatched attachment before mutating encoder/bound state.
+    // A caller can recover by binding the correct pipeline in the same pass.
+    MetalResource*t=s->target?lookup(s,s->target,METAL_TARGET):NULL;
+    if(s->window_pass?!r->window_pipeline:(!t||t->color_format!=r->color_format))
+        return RHI_ERROR_INVALID_STATE;
     [s->encoder setRenderPipelineState:s->window_pass?r->window_pipeline:r->object];
     [s->encoder setDepthStencilState:r->depth_state];
     [s->encoder setCullMode:r->cull==RHI_CULL_BACK?MTLCullModeBack:r->cull==RHI_CULL_FRONT?MTLCullModeFront:MTLCullModeNone];
@@ -532,11 +553,12 @@ static rhi_result_t end_frame(void*state) {@autoreleasepool {
     s->command=nil;for(uint32_t i=0;i<METAL_SLOTS;++i)if(s->rows[i].transient)release_row(&s->rows[i]);return res;
 }}
 static rhi_result_t create_target_common(void*state,const rhi_target_desc_t*d,rhi_target_t*out,rhi_texture_t*texture,rhi_texture_t*depth_texture){
-    MetalState*s=state;if(d->color_format!=RHI_TARGET_FORMAT_RGBA8_UNORM)return RHI_ERROR_UNSUPPORTED;
-    id<MTLTexture>t=nil;rhi_result_t res=texture_new(s,d->width,d->height,MTLPixelFormatRGBA8Unorm,MTLTextureUsageRenderTarget|(d->sampled?MTLTextureUsageShaderRead:0),&t);
+    MetalState*s=state;MTLPixelFormat format=target_format(d->color_format);if(format==MTLPixelFormatInvalid)return RHI_ERROR_UNSUPPORTED;
+    id<MTLTexture>t=nil;rhi_result_t res=texture_new(s,d->width,d->height,format,MTLTextureUsageRenderTarget|(d->sampled?MTLTextureUsageShaderRead:0),&t);
     if(res)return res;
     MetalResource*r=reserve(s,METAL_TARGET,t,out);
     if(!r){[t release];return RHI_ERROR_LIMIT;}
+    r->color_format=format;
     r->depth=depth_new(s,d->width,d->height,depth_texture!=NULL);
     if(!r->depth){release_row(r);*out=0;[t release];return RHI_ERROR_OUT_OF_MEMORY;}
     if(d->sampled){
@@ -584,7 +606,8 @@ static rhi_result_t end_target(void*state){
 static rhi_result_t readback(void*state,rhi_target_t h,rhi_target_readback_desc_t*d){
     MetalState*s=state;MetalResource*r=lookup(s,h,METAL_TARGET);if(!r)return RHI_ERROR_INVALID_HANDLE;
     id<MTLTexture>t=r->object;
-    if(d->row_pitch<t.width*4||t.height>d->size/d->row_pitch)return RHI_ERROR_INVALID_ARGUMENT;
+    size_t bpp=color_bytes(r->color_format);
+    if(d->row_pitch<t.width*bpp||d->row_pitch%bpp||t.height>d->size/d->row_pitch)return RHI_ERROR_INVALID_ARGUMENT;
     if(!r->written)return RHI_ERROR_INVALID_STATE;
     [r->written waitUntilCompleted];if(r->written.status!=MTLCommandBufferStatusCompleted)return RHI_ERROR_BACKEND;
     [t getBytes:d->pixels bytesPerRow:d->row_pitch fromRegion:MTLRegionMake2D(0,0,t.width,t.height) mipmapLevel:0];return RHI_OK;
