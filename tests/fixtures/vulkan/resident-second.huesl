@@ -1,0 +1,10 @@
+
+struct Row { pos:vec2f, color:vec4f, age:u32, }
+@group(0) @binding(0) var<storage,read> moved:array<Row,35>;
+@group(0) @binding(1) var<storage,read_write> final_rows:array<Row,35>;
+@compute @workgroup_size(8) fn shade(@builtin(global_invocation_id) id:vec3u) {
+    if id.x >= 35u { return; }
+    let input=moved[id.x];
+    final_rows[id.x]=Row(input.pos,input.color*vec4f(0.5,1.0,0.25,1.0),input.age);
+    if input.age > 1u { final_rows[id.x].age=input.age+2u; }
+}

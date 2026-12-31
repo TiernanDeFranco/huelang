@@ -1,0 +1,40 @@
+#[link(dynamic("vulkan-1"))]
+use std::render;
+use std::render::{compute,target};
+use pkg::{resident_first,resident_second,resident_draw};
+fn green_row(bytes:&[u8;160],base:usize)->bool req:[base<=128] {
+    let expected:[u8;4]=[0,255,0,255];
+    for x in 0..28 {if bytes[base+x]!=expected[x%4]{return false;}}
+    true
+}
+@fn exercise(force:u32)->i32 {
+    let mut status:i32=0;
+    let d=#render::open_offscreen[force,0,&mut status];
+    if d.is_null(){return 1;}
+    let mut limits=compute::ResidentLimits{max_bindings:0,max_storage_bytes:0,max_workgroup_size:0,max_workgroups:0,max_pipelines:0,max_dispatches_per_frame:0};
+    if compute::resident_limits(d,&mut limits)!=0 || limits.max_bindings<2{render::shutdown(d);return 2;}
+    let empty:[u8]=[];
+    let mut seed:render::Buffer=0;let mut moved:render::Buffer=0;let mut final_rows:render::Buffer=0;
+    if compute::create_storage@(d,compute::storage_read(),1680,empty[0..empty.len()],&mut seed)!=0 || compute::create_storage@(d,compute::storage_read_write(),1680,empty[0..empty.len()],&mut moved)!=0 || compute::create_storage@(d,compute::storage_read_write(),1680,empty[0..empty.len()],&mut final_rows)!=0 {render::shutdown(d);return 3;}
+    let a=resident_first::compute_artifact();let b=resident_second::compute_artifact();
+    let mut first:render::Pipeline=0;let mut second:render::Pipeline=0;
+    if compute::create_pipeline@(d,&a,&mut first)!=0 || compute::create_pipeline@(d,&b,&mut second)!=0 {render::shutdown(d);return 4;}
+    let mut t:target::Target=0;let mut tex:render::Texture=0;
+    if target::create@(d,7,5,0,target::format_rgba8_srgb(),&mut t,&mut tex)!=0 {render::shutdown(d);return 5;}
+    let mut raster:render::Pipeline=0;let program=resident_draw::program();
+    let state=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    status=#render::target_raster_pipeline[d,program,&state,target::format_rgba8_srgb(),&mut raster];
+    if status!=0{render::shutdown(d);return 6;}
+    let ab:[render::Buffer;2]=[seed,moved];let bc:[render::Buffer;2]=[moved,final_rows];
+    for frame in 0..5 {
+        if render::begin_frame@(d)!=0 || compute::dispatch_buffers(d,first,&ab,5)!=0 || compute::dispatch_buffers(d,second,&bc,5)!=0 {render::shutdown(d);return 7;}
+        if target::begin(d,t,0.0,0.0,0.0,0.0)!=0 || render::set_pipeline(d,raster)!=0 {render::shutdown(d);return 8;}
+        let draw=resident_draw::pack(resident_draw::Draw{rows:resident_draw::buffer(final_rows)});
+        if render::push_constants(d,&draw)!=0 || render::draw(d,3,0)!=0 || target::end(d)!=0 || render::end_frame(d)!=0 {render::shutdown(d);return 9;}
+    }
+    let mut bytes:[u8;160]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    if target::readback@(d,t,&mut bytes,32)!=0 || !green_row(&bytes,0) || !green_row(&bytes,32) || !green_row(&bytes,64) || !green_row(&bytes,96) || !green_row(&bytes,128) {render::shutdown(d);return 10;}
+    if compute::destroy_pipeline(d,first)!=0 || compute::destroy_pipeline(d,second)!=0 || render::destroy_buffer(d,seed)!=0 || render::destroy_buffer(d,moved)!=0 || render::destroy_buffer(d,final_rows)!=0 || render::destroy_pipeline(d,raster)!=0 || target::destroy(d,t)!=0 {render::shutdown(d);return 11;}
+    render::shutdown(d);0
+}
+@fn main()->i32 {let a=exercise@(0);if a!=0{return a;}exercise@(1)}

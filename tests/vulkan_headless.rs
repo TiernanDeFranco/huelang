@@ -70,3 +70,44 @@ fn terminal_vulkan_resource_lifetime(){
     assert!(!String::from_utf8_lossy(&out.stderr).contains("Vulkan validation error"));
     println!("{text}");
 }
+
+#[test]
+#[ignore="requires native Vulkan GPU and bundled Clang with Vulkan headers/import library"]
+fn real_vulkan_resident_compute_to_raster(){
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=Scratch(env::temp_dir().join(format!("hue-vulkan-resident-{}-{stamp}",std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let native=root.join("std/src/render/native");let fixtures=root.join("tests/fixtures/vulkan");
+    let mut artifacts=Vec::new();
+    for name in ["resident-first","resident-second","resident-draw"]{
+        let source=fixtures.join(format!("{name}.huesl"));let (report,bytes)=hue::shader_artifact(&source,&fixtures).unwrap();
+        if name=="resident-draw"{assert_eq!(report["draw_bytes"],4);assert_eq!(&bytes[..4],b"HSP1");}
+        else{assert_eq!(report["artifact"],"HCR1");assert_eq!(report["bindings"][0]["stride"],48);assert_eq!(report["dispatch_extent"],35);}
+        let path=scratch.0.join(format!("{name}.artifact"));fs::write(&path,bytes).unwrap();artifacts.push(path);
+    }
+    let sdk=PathBuf::from(env::var_os("HUE_TEST_VULKAN_MINGW").expect("set HUE_TEST_VULKAN_MINGW"));
+    let clang=PathBuf::from(env::var_os("HUE_TEST_CUSTOM_CC").expect("set HUE_TEST_CUSTOM_CC"));let exe=scratch.0.join("resident.exe");
+    ok(Command::new(clang).current_dir(&scratch.0).args(["-std=c11","-O2","-I"]).arg(native).arg("-I").arg(sdk.join("include"))
+        .arg(fixtures.join("resident-gpu.c")).arg("-L").arg(sdk.join("lib")).args(["-lvulkan-1","-luser32","-o"]).arg(&exe).output().unwrap(),"native resident fixture");
+    let out=ok(Command::new(exe).args(artifacts).output().unwrap(),"real GPU-resident dispatch and raster");
+    let text=String::from_utf8_lossy(&out.stdout);assert_eq!(text.matches("PASS resident two compute stages -> raster: 35 GPU-only pixels, five frames").count(),2,"{text}");
+    assert_eq!(text.matches("PASS cap 64/65, frame-ring reuse, stale generation, actual GPU zero initialization").count(),2,"{text}");
+    assert!(text.contains("PASS accepted creation transfer failure retains staging and destination until verified shutdown"),"{text}");
+    let stderr=String::from_utf8_lossy(&out.stderr);assert!(!stderr.contains("Vulkan validation error"),"{stderr}");println!("{text}\n{stderr}");
+    let cli=PathBuf::from(env::var_os("HUE_TEST_PORTABLE_CLI").expect("set HUE_TEST_PORTABLE_CLI"));
+    for backend in ["c","cranelift"]{
+        for profile in ["dev","release"]{
+            let project=scratch.0.join(format!("{backend}-{profile}-source"));fs::create_dir(&project).unwrap();
+            for tag in ["first","second","draw"]{fs::copy(fixtures.join(format!("resident-{tag}.huesl")),project.join(format!("resident_{tag}.huesl"))).unwrap();}
+            fs::copy(fixtures.join("resident-main.hue"),project.join("main.hue")).unwrap();
+            let output=scratch.0.join(format!("{backend}-{profile}.exe"));let cache=scratch.0.join("public-cache");
+            let mut build=Command::new(&cli);build.current_dir(&project).env("HUE_STD_PATH",root.join("std"))
+                .args(["build","main.hue","--shader-backend","vulkan","--backend",backend,"--c-include"]).arg(sdk.join("include"))
+                .arg("--c-library-path").arg(sdk.join("lib")).args(["--jobs","1","--shared-cache"]).arg(cache).arg("--out").arg(&output);
+            if profile=="release"{build.arg("--release");}
+            ok(build.output().unwrap(),"public resident build");fs::remove_dir_all(&project).unwrap();
+            let out=ok(Command::new(output).current_dir(&scratch.0).env("PATH","").env_remove("HUE_STD_PATH").output().unwrap(),"source-free resident compute/raster");
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("Vulkan validation error"));
+        }
+    }
+}

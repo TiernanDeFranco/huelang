@@ -5,6 +5,7 @@
 #endif
 #include "rhi.h"
 #include "rhi_texture_chain.h"
+#include "rhi_resident_packet.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -71,6 +72,7 @@ typedef struct rv_buffer {
     VkDeviceMemory memory;
     VkDeviceSize offset;
     VkDeviceSize size;
+    uint32_t access,ordinary_generation; /* only opt-in resident storage */
 } rv_buffer_t;
 
 typedef struct rv_texture {
@@ -109,6 +111,19 @@ typedef struct rv_mapped_buffer {
 } rv_mapped_buffer_t;
 
 #define RV_KERNEL_CAPACITY 16u
+#define RV_RESIDENT_PIPELINES 16u
+#define RV_RESIDENT_DISPATCHES 64u
+#define RV_RESIDENT_GENERATION_BASE 0x20000u
+#define RV_RESIDENT_GENERATIONS 0x10000u
+#define RV_ORDINARY_GENERATION_MAX (RV_RESIDENT_GENERATION_BASE-1u)
+static _Atomic uint32_t rv_resident_buffer_ids[RV_PERSISTENT_BUFFER_CAPACITY];
+static _Atomic uint32_t rv_resident_pipeline_ids[RV_RESIDENT_PIPELINES];
+typedef struct rv_resident {
+    uint32_t generation,retire_mask,binding_count,groups;
+    VkPipeline pipeline;VkPipelineLayout layout;VkDescriptorSetLayout bindings;VkDescriptorPool pool;
+    VkDescriptorSet sets[RV_FRAME_COUNT*RV_RESIDENT_DISPATCHES];
+    rhi_resident_binding_t binding[RHI_RESIDENT_MAX_BINDINGS];
+} rv_resident_t;
 typedef struct rv_kernel {
     uint32_t generation, width, capacity;
     VkPipeline pipeline;
@@ -137,6 +152,7 @@ typedef struct rv_resources {
     VkBool32 transfer_pending;
     rv_mapped_buffer_t transfer_staging;
     rv_texture_t transfer_texture;
+    rv_buffer_t transfer_buffer;
 } rv_resources_t;
 
 /* Additional mapped pages belong to one frame slot, and may be reused
@@ -222,6 +238,8 @@ typedef struct rv {
     uint32_t profile_passes;
     uint32_t last_frame;
     rv_kernel_t kernels[RV_KERNEL_CAPACITY];
+    rv_resident_t resident[RV_RESIDENT_PIPELINES];
+    uint32_t retired_resident,resident_cursor,swap_pass_active;
     VkDevice device;
     VkQueue graphics_queue;
     uint32_t graphics_family;
@@ -733,6 +751,16 @@ static void rv_drop_buffer(rv_t *vk, rv_buffer_t *slot)
     slot->buffer = VK_NULL_HANDLE;
     slot->memory = VK_NULL_HANDLE;
     slot->retire_mask = 0;
+    if(slot->access){slot->generation=slot->ordinary_generation;slot->access=0;slot->ordinary_generation=0;}
+}
+
+static void rv_drop_resident(rv_t *vk,rv_resident_t *slot)
+{
+    if(slot->pipeline)vkDestroyPipeline(vk->device,slot->pipeline,NULL);
+    if(slot->layout)vkDestroyPipelineLayout(vk->device,slot->layout,NULL);
+    if(slot->pool)vkDestroyDescriptorPool(vk->device,slot->pool,NULL);
+    if(slot->bindings)vkDestroyDescriptorSetLayout(vk->device,slot->bindings,NULL);
+    memset(slot,0,sizeof *slot);
 }
 
 static void rv_drop_texture(rv_t *vk, rv_texture_t *slot)
@@ -816,6 +844,10 @@ static void rv_reap_resource_frame(rv_t *vk,uint32_t frame_index)
         }
     }
     if(resources->retired_targets)rv_reap_target_frame(vk,frame_index);
+    if(vk->retired_resident)for(uint32_t i=0;i<RV_RESIDENT_PIPELINES;++i){
+        rv_resident_t *slot=&vk->resident[i];if(!(slot->retire_mask&completed))continue;
+        slot->retire_mask&=~completed;if(!slot->retire_mask){rv_drop_resident(vk,slot);if(!--vk->retired_resident)break;}
+    }
 }
 
 static rhi_result_t rv_poll_resource_frames(rv_t *vk,uint32_t *pending)
@@ -857,6 +889,8 @@ static void rv_destroy_resources(rv_t *vk)
         rv_drop_texture(vk, &resources->textures[i]);
     for (i = 0; i < RV_PERSISTENT_BUFFER_CAPACITY; ++i)
         rv_drop_buffer(vk, &resources->buffers[i]);
+    for(i=0;i<RV_RESIDENT_PIPELINES;++i)rv_drop_resident(vk,&vk->resident[i]);
+    rv_drop_buffer(vk,&resources->transfer_buffer);
     rv_free_mapped_buffer(vk, &resources->transfer_staging);
     rv_drop_texture(vk, &resources->transfer_texture);
     rv_free_mapped_buffer(vk, &resources->upload_ring);
@@ -881,7 +915,7 @@ static rhi_result_t rv_create_buffer(void *state, const rhi_buffer_desc_t *desc,
         return RHI_ERROR_LIMIT;
     for (index = 0; index < RV_PERSISTENT_BUFFER_CAPACITY; ++index) {
         slot = &vk->resources.buffers[index];
-        if (!slot->buffer && slot->generation < RV_MAX_GENERATION)
+        if (!slot->buffer && slot->generation < RV_ORDINARY_GENERATION_MAX)
             break;
     }
     if (index == RV_PERSISTENT_BUFFER_CAPACITY)
@@ -1595,6 +1629,7 @@ static rhi_result_t rv_destroy_buffer(void *state, rhi_buffer_t buffer)
     uint32_t pending=0;
     if (!slot || (buffer & RHI_HANDLE_SLOT_MASK) >= RV_PERSISTENT_BUFFER_CAPACITY)
         return RHI_ERROR_INVALID_HANDLE;
+    if(slot->access&&vk->frame_recording)return RHI_ERROR_INVALID_STATE;
     result=rv_poll_resource_frames(vk,&pending);
     if(result!=RHI_OK)return result;
     if(pending){
@@ -2720,6 +2755,7 @@ static rhi_result_t rv_begin_frame(void *backend)
         return rv_vk_result(ctx, result, "vkWaitForFences (frame)");
     }
     rv_reap_resource_frame(ctx,ctx->frame_index);
+    ctx->resident_cursor=0;ctx->swap_pass_active=0;
     result = vkResetCommandPool(ctx->device, frame->pool, 0);
     if (result != VK_SUCCESS)
         return rv_vk_result(ctx, result, "vkResetCommandPool (frame)");
@@ -2845,7 +2881,7 @@ static rhi_result_t rv_begin_pass(void *backend, const rhi_pass_desc_t *desc)
     vkCmdSetScissor(cmd, 0, 1, &rendering.renderArea);
     ctx->active_pipeline = NULL;
     ctx->push_size = 0;
-    ctx->rendered = 1;
+    ctx->rendered = 1;ctx->swap_pass_active=1;
     return RHI_OK;
 }
 
@@ -2854,6 +2890,7 @@ static rhi_result_t rv_end_pass(void *backend)
     rv_t *ctx = backend;
     if(ctx->failed||ctx->resources.transfer_pending)return RHI_ERROR_BACKEND;
     vkCmdEndRendering(ctx->frames[ctx->frame_index].cmd);
+    ctx->swap_pass_active=0;
     rv_profile_pass_end(ctx);
     ctx->active_pipeline = NULL;
     ctx->push_size = 0;
@@ -3185,6 +3222,7 @@ static rhi_result_t rv_draw_mesh(void *state, uint32_t groups, uint32_t vertices
 }
 
 #include "rhi_vulkan_targets.h"
+#include "rhi_vulkan_resident.h"
 
 static uint32_t rv_pipeline_live(void *state, uint32_t handle)
 {
@@ -3207,13 +3245,14 @@ const rhi_backend_t *rhi_vulkan_backend(void)
         .pipeline_live = rv_pipeline_live,
         .spirv_file_reload = 1,
         .cache_identity = rv_cache_identity,
+        .resident_compute = &rv_resident_backend,
         .texture_chain = rv_create_texture_chain,
         .draw_indexed = rv_draw_indexed,
         .create_raster_pipeline = rv_create_raster_pipeline,
         .update_buffer = rv_update_buffer,
         .create_target_raster_pipeline = rv_create_target_raster_pipeline,
         .core = {
-        .abi_version = RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION,
+        .abi_version = RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION,
         .init = rv_init,
         .shutdown = rv_shutdown,
         .is_bindless = rv_is_bindless,
