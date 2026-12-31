@@ -226,6 +226,19 @@ fn metal_rhi_tier2_artifacts_and_direct_fallback() {
         assert!(log.contains("1792 exact RGBA pixels, dedicated over-budget, injected spill OOM fallback and double OOM refusal/recovery"));
         println!("{log}");
     }
+    let mixed=scratch.join("mixed-capacity");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-O2","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("mixed-capacity-gpu.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&mixed).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    for force in ["0","1"] {
+        let output=Command::new(&mixed).arg(&full_direct).args(&fe).arg(&generated).args(&ne).arg(force).output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        let log=String::from_utf8_lossy(&output.stdout);
+        let sampler_count=if force=="0"{128}else{256};
+        assert!(log.contains(&format!("buffers=256 textures=256 samplers={sampler_count} transient=256")));
+        assert!(log.contains("1280 exact RGBA pixels, highest slots and same-index kind retirement"));
+        println!("{log}");
+    }
     fs::remove_dir_all(scratch).unwrap();
 }
 
@@ -537,7 +550,7 @@ fn metal_handles_survive_old_global_lifetime_ceiling() {
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     let receipt=String::from_utf8_lossy(&output.stdout);
     assert!(receipt.contains("1100000 unique native upload handles over 5500 frames"));
-    assert!(receipt.contains("4096 exact RGBA pixels; slots=253/253"),"{receipt}");
+    assert!(receipt.contains("4096 exact RGBA pixels; slots=256/256"),"{receipt}");
     println!("{receipt}");
     fs::remove_dir_all(scratch).unwrap();
 }

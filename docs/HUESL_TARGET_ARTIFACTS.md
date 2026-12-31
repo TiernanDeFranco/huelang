@@ -304,21 +304,47 @@ timestamp scope. No performance improvement is claimed without a matched
 comparison.
 
 Metal handle issuance retains the existing 32-bit layout (lower 12 bits
-are the shader-visible slot). Its 20-bit generation now advances globally
-*per physical slot*, not once for every resource in the process. The final
-generation is issued once and only that slot retires thereafter. Concurrent
-devices cannot issue the same slot/generation pair; neither a second device
-nor a stale handle can alias a newly created resource. Transient uploads
-rotate within the existing upper/lower descriptor ranges, keeping native
-sampler limits and persistent first-fit placement. An unpublished atomic
+are the shader-visible slot for buffers, textures and samplers). Its 20-bit
+generation advances globally *per numeric index*, not once for every resource
+in the process. Overlapping per-kind shader indices share the same generation
+counter. The final generation is issued once and only that index retires
+thereafter. Neither another device, another kind, nor a stale handle can alias
+a newly created resource. Transient uploads rotate through their independent
+buffer range, keeping persistent first-fit placement. An unpublished atomic
 reservation is rolled back on upload or multi-attachment target failure
 without consuming a generation or changing the cursor. No additional GPU
 wait, descriptor-table entries, or shader packet changes are required.
 
+The existing offline Metal artifact already defines independent tables of
+512 buffers, 256 textures and 128 native samplers. The former native backend
+incorrectly made all resources compete for one 256-row pool; an interleaved
+mixed load stopped after 84 buffers, 84 textures, 83 samplers and five
+opaque pipeline/target handles. Now the full existing tables are independent:
+256 persistent buffers, 256 transient uploads per frame, 256 sampled textures
+(including target-owned textures), 128 native samplers or 256 direct samplers,
+and 256 each of pipelines, targets and prepared compute kernels. Opaque kinds
+use disjoint handle indices outside the shader descriptor tables. Residency
+and retained GPU objects are keyed by their validated typed row, not the
+overlapping numerical shader index. A live bitmap visits only occupied shader
+rows when constructing a frame's immutable tables and reports persistent
+resource counts without a GPU wait. The host state is bounded at 633,440
+bytes per device on Apple arm64 (1,792 fixed 352-byte rows and small masks/
+state), versus 91,008 bytes previously. This does not enlarge GPU tables.
+
+Native and forced-direct mixed-capacity fixtures fill each shader pool,
+submit maximum transient slots, still create opaque targets, and exercise
+the highest legal shader indices and forged one-past-end indices. They
+render 1,280 exact RGBA pixels each, including overlapped low indices,
+cross-device/wrong-kind/stale refusal, GPU-gated destruction and same-slot
+recreation, ordered updates and destroyed target-child texture rejection.
+Capability limits are maxima subject to real allocation and generation
+availability; they do not guarantee physical memory.
+
 On M1 the previous implementation refused allocation after exactly
 1,048,568 transient uploads plus six persistent resources. The native
 offscreen replacement issued 1,100,000 distinct handles across 5,500
-submitted frames on two devices (253 usable transient slots each), rejected
+submitted frames on two devices (initial shared-pool test: 253 usable
+transient slots each; independent pools: 256 each), rejected
 stale and foreign indices, and rendered 4,096 exact indexed RGBA pixels
 after the old ceiling. An isolated boundary fixture also exercises the final
 representable generation, concurrent buffer creation, exhausted-slot skip,

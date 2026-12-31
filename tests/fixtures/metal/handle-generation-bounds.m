@@ -27,11 +27,11 @@ int main(void){@autoreleasepool{
     // Deterministically contend for a single global reservation. Another
     // device must not see the old counter as available or wait for the owner.
     MetalSlot claim,contested;
-    CHECK(reserve_range(as,0,1,NULL,&claim)&&claim.previous==0);
-    CHECK(!reserve_range(bs,0,1,NULL,&contested));
+    CHECK(reserve_range(as,METAL_BUFFER,0,1,NULL,&claim)&&claim.previous==0);
+    CHECK(!reserve_range(bs,METAL_TEXTURE,0,1,NULL,&contested));
     CHECK(counter(0)==METAL_GENERATION_RESERVED);
     cancel_slot(&claim);
-    CHECK(counter(0)==0&&reserve_range(bs,0,1,NULL,&contested));
+    CHECK(counter(0)==0&&reserve_range(bs,METAL_TEXTURE,0,1,NULL,&contested));
     cancel_slot(&contested);CHECK(counter(0)==0);
     // Concurrent independent devices create and retire actual native buffers.
     // Even if both use the same physical index, no full handle can alias.
@@ -67,8 +67,9 @@ int main(void){@autoreleasepool{
     CHECK(rhi_destroy_buffer(b,successor)==RHI_OK);
     // A failed native upload must roll back both the generation and the
     // transient round-robin cursor and leave the primary span untouched.
-    as->next_upload_high=2;
-    uint32_t before=counter(2);
+    as->next_upload=2;
+    uint32_t upload_slot=METAL_PERSISTENT_BUFFERS+2;
+    uint32_t before=counter(upload_slot);
     CHECK(rhi_begin_frame(a)==RHI_OK);
     size_t available=hue_metal_frame_available(as->ring);
     const size_t oversized=(size_t)METAL_UPLOAD_MAX_BYTES+1;
@@ -76,14 +77,14 @@ int main(void){@autoreleasepool{
     rhi_buffer_t upload=123;
     CHECK(rhi_upload_buffer(a,bytes,oversized,&upload)==RHI_ERROR_LIMIT&&!upload);
     free(bytes);
-    CHECK(counter(2)==before&&as->next_upload_high==2&&hue_metal_frame_available(as->ring)==available);
+    CHECK(counter(upload_slot)==before&&as->next_upload==2&&hue_metal_frame_available(as->ring)==available);
     CHECK(rhi_upload_buffer(a,&value,sizeof(value),&upload)==RHI_OK);
-    CHECK((upload&RHI_HANDLE_SLOT_MASK)==2&&upload>>12==before+1&&as->next_upload_high==3);
+    CHECK((upload&RHI_HANDLE_SLOT_MASK)==upload_slot&&upload>>12==before+1&&as->next_upload==3);
     CHECK(rhi_end_frame(a)==RHI_OK);
     CHECK(rhi_destroy_buffer(a,upload)==RHI_ERROR_INVALID_HANDLE);
     // Inject failure during actual target creation after the native color
     // allocation succeeded but before depth is available.
-    const uint32_t old2=counter(2),old3=counter(3),old4=counter(4);
+    const uint32_t old_target=counter(METAL_TARGET_HANDLE_BASE),old2=counter(2),old3=counter(3);
     rhi_target_desc_t fault_desc={4,4,1,RHI_TARGET_FORMAT_RGBA8_UNORM};
     rhi_target_t fault_target=123;rhi_texture_t fault_color=123,fault_depth=123;
     Method allocate=class_getInstanceMethod([bs->device class],@selector(newTextureWithDescriptor:));CHECK(allocate);
@@ -91,24 +92,30 @@ int main(void){@autoreleasepool{
     rhi_result_t fault=rhi_create_target_with_depth(b,&fault_desc,&fault_target,&fault_color,&fault_depth);
     method_setImplementation(allocate,real_texture);
     CHECK(fault==RHI_ERROR_OUT_OF_MEMORY&&refused_depth==1&&!fault_target&&!fault_color&&!fault_depth);
-    CHECK(counter(2)==old2&&counter(3)==old3&&counter(4)==old4);
-    for(unsigned i=2;i<5;++i)CHECK(!bs->rows[i].handle);
-    // Only two unretired slots remain in this fixture. Three-handle target
-    // acquisition must not consume either, even after reserving both.
-    for(unsigned i=4;i<METAL_SLOTS;++i)advance(i,METAL_GENERATION_MAX);
-    const uint32_t before2=counter(2),before3=counter(3);
+    CHECK(counter(METAL_TARGET_HANDLE_BASE)==old_target&&counter(2)==old2&&counter(3)==old3);
+    CHECK(!bs->rows[METAL_TARGET_ROW_BASE].handle&&!bs->rows[METAL_TEXTURE_ROW_BASE+2].handle&&!bs->rows[METAL_TEXTURE_ROW_BASE+3].handle);
+    // Only one unretired texture slot remains. Target plus color/depth
+    // must fail without consuming the separate target or texture identity.
+    for(unsigned i=3;i<METAL_TEXTURE_HEAP;++i)advance(i,METAL_GENERATION_MAX);
+    const uint32_t before2=counter(2),before_target=counter(METAL_TARGET_HANDLE_BASE);
     rhi_target_desc_t td={4,4,1,RHI_TARGET_FORMAT_RGBA8_UNORM};
     rhi_target_t target=123;rhi_texture_t color=123,depth=123;
     CHECK(rhi_create_target_with_depth(b,&td,&target,&color,&depth)==RHI_ERROR_LIMIT);
-    CHECK(!target&&!color&&!depth&&counter(2)==before2&&counter(3)==before3);
+    CHECK(!target&&!color&&!depth&&counter(2)==before2&&counter(METAL_TARGET_HANDLE_BASE)==before_target);
     CHECK(rhi_create_target(b,&td,&target,&color)==RHI_OK&&target&&color);
-    CHECK((target&RHI_HANDLE_SLOT_MASK)==2&&(color&RHI_HANDLE_SLOT_MASK)==3);
-    CHECK(target>>12==before2+1&&color>>12==before3+1);
-    rhi_buffer_t refused=123;CHECK(rhi_create_buffer(b,&bd,&refused)==RHI_ERROR_LIMIT&&!refused);
-    CHECK(rhi_destroy_target(b,target)==RHI_OK);
+    CHECK((target&RHI_HANDLE_SLOT_MASK)==METAL_TARGET_HANDLE_BASE&&(color&RHI_HANDLE_SLOT_MASK)==2);
+    CHECK(target>>12==before_target+1&&color>>12==before2+1);
+    // The one remaining numeric shader index is still independently
+    // available for a buffer. Its generation must differ from the texture.
+    rhi_buffer_t buffer=0;CHECK(rhi_create_buffer(b,&bd,&buffer)==RHI_OK);
+    CHECK((buffer&RHI_HANDLE_SLOT_MASK)==2&&buffer!=color);
+    CHECK(rhi_destroy_texture(b,buffer)==RHI_ERROR_INVALID_HANDLE);
+    CHECK(rhi_destroy_buffer(b,color)==RHI_ERROR_INVALID_HANDLE);
+    CHECK(rhi_destroy_target(b,target)==RHI_OK&&rhi_destroy_buffer(b,buffer)==RHI_OK);
     // All slots can exhaust cleanly without changing counters or issuing a
     // zero handle. Retiring an already exhausted slot cannot yield reuse.
-    advance(2,METAL_GENERATION_MAX);advance(3,METAL_GENERATION_MAX);
+    rhi_buffer_t refused=123;
+    for(unsigned i=0;i<METAL_GENERATION_SLOTS;++i)advance(i,METAL_GENERATION_MAX);
     CHECK(rhi_create_buffer(a,&bd,&refused)==RHI_ERROR_LIMIT&&!refused);
     CHECK(rhi_create_target(b,&td,&target,&color)==RHI_ERROR_LIMIT&&!target&&!color);
     CHECK(rhi_begin_frame(b)==RHI_OK);
@@ -116,7 +123,7 @@ int main(void){@autoreleasepool{
     CHECK(rhi_upload_buffer(b,&value,sizeof(value),&refused)==RHI_ERROR_LIMIT&&!refused);
     CHECK(hue_metal_frame_available(bs->ring)==available);
     CHECK(rhi_end_frame(b)==RHI_OK);
-    for(unsigned i=0;i<METAL_SLOTS;++i)CHECK(counter(i)==METAL_GENERATION_MAX);
+    for(unsigned i=0;i<METAL_GENERATION_SLOTS;++i)CHECK(counter(i)==METAL_GENERATION_MAX);
     rhi_shutdown(a);rhi_shutdown(b);
     printf("PASS final generation, globally retired slots, 8000 concurrent native buffer handles, reservation, capacity and target OOM rollback\n");
     return 0;

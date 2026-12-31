@@ -49,7 +49,7 @@ int main(int argc,const char**argv){@autoreleasepool{
     unsigned frames=argc==5?(unsigned)strtoul(argv[4],NULL,10):DEFAULT_FRAMES;
     CHECK(frames>=2&&frames<=10000);
     const unsigned total=frames*UPLOADS;
-    uint8_t used_slots[2][256]={0};
+    uint8_t used_slots[2][512]={0};
     NSData*lib=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];CHECK(lib);
     rhi_metal_shader_t v={.library=lib.bytes,.library_size=lib.length,.entry=argv[2],.draw_size=16},f=v;f.entry=argv[3];
     rhi_pipeline_desc_t pipeline={.vertex={.backend_data=&v,.backend_data_size=sizeof(v)},.fragment={.backend_data=&f,.backend_data_size=sizeof(f)},.push_size=16};
@@ -80,7 +80,7 @@ int main(int argc,const char**argv){@autoreleasepool{
                 free(issued);rhi_shutdown(device[0]);rhi_shutdown(device[1]);return 2;
             }
             CHECK(h&&h!=fixed[0]&&h!=fixed[1]);
-            issued[count++]=h;CHECK((h&RHI_HANDLE_SLOT_MASK)<256);
+            issued[count++]=h;CHECK((h&RHI_HANDLE_SLOT_MASK)<512);
             used_slots[d][h&RHI_HANDLE_SLOT_MASK]=1;
             if(!first[d])first[d]=h;
             last[d]=h;
@@ -100,7 +100,7 @@ int main(int argc,const char**argv){@autoreleasepool{
     }
     rhi_shutdown(device[0]);rhi_shutdown(device[1]);
     unsigned used[2]={0};
-    for(unsigned d=0;d<2;++d)for(unsigned i=0;i<256;++i)used[d]+=used_slots[d][i];
+    for(unsigned d=0;d<2;++d)for(unsigned i=0;i<512;++i)used[d]+=used_slots[d][i];
     printf("PASS %u unique native upload handles over %u frames, two devices, stale/foreign rejection, 4096 exact RGBA pixels; slots=%u/%u\n",count,frames,used[0],used[1]);
     return 0;
 }}

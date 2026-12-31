@@ -26,8 +26,17 @@ int main(int argc,const char**argv){@autoreleasepool{
     name[0]='x';CHECK(rhi_create_compute(r,words,bytes,7,57,&other)==RHI_ERROR_INVALID_ARGUMENT&&!other);name[0]=first;
     CHECK(rhi_create_compute(r,words,bytes,7,65535*7+1,&other)==RHI_ERROR_UNSUPPORTED&&!other);
     CHECK(rhi_create_compute(r,words,bytes,7,57,&kernel)==RHI_OK&&kernel);
+    rhi_t*foreign=NULL;uint32_t foreign_kernel=0;
+    CHECK(rhi_init(&desc,&foreign)==RHI_OK);
+    CHECK(rhi_create_compute(foreign,words,bytes,7,57,&foreign_kernel)==RHI_OK&&foreign_kernel!=kernel);
+    CHECK((foreign_kernel&RHI_HANDLE_SLOT_MASK)==(kernel&RHI_HANDLE_SLOT_MASK));
+    CHECK(rhi_destroy_compute(r,foreign_kernel)==RHI_ERROR_INVALID_HANDLE);
     uint32_t input[58],output[58];
     for(uint32_t i=0;i<58;++i){input[i]=i*UINT32_C(2654435761)+UINT32_MAX;output[i]=0xdeadbeef;}
+    CHECK(rhi_run_compute(r,foreign_kernel,input,output,1)==RHI_ERROR_INVALID_HANDLE);
+    CHECK(rhi_run_compute(foreign,kernel,input,output,1)==RHI_ERROR_INVALID_HANDLE);
+    CHECK(rhi_destroy_compute(foreign,foreign_kernel)==RHI_OK);
+    rhi_shutdown(foreign);
     CHECK(rhi_run_compute(r,kernel,input,output,58)==RHI_ERROR_LIMIT);
     for(uint32_t i=0;i<58;++i)CHECK(output[i]==0xdeadbeef);
     CHECK(rhi_run_compute(r,kernel,NULL,NULL,0)==RHI_OK);

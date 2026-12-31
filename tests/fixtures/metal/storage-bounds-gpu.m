@@ -41,14 +41,13 @@ int main(int argc,const char**argv){@autoreleasepool{
     const float right_data[]={1,0,1,1, 0,1,1,1, 0,0,0,0, 99};
     rhi_buffer_desc_t bd={sizeof(left_data),left_data};rhi_buffer_t left=0,right=0,short_buffer=0;
     CHECK(rhi_create_buffer(r,&bd,&left)==RHI_OK);
-    // Fill the high heap range first. A native Tier 2 device will then
-    // allocate a real low-index record alongside the high-index record.
-    rhi_buffer_t pad[126];uint32_t pad_word=0;bd=(rhi_buffer_desc_t){sizeof(pad_word),&pad_word};
-    for(unsigned i=0;i<126;++i)CHECK(rhi_create_buffer(r,&bd,&pad[i])==RHI_OK);
+    // Exercise the first and last persistent descriptor slots in both
+    // native and direct modes. Texture/sampler slots do not consume them.
+    rhi_buffer_t pad[254];uint32_t pad_word=0;bd=(rhi_buffer_desc_t){sizeof(pad_word),&pad_word};
+    for(unsigned i=0;i<254;++i)CHECK(rhi_create_buffer(r,&bd,&pad[i])==RHI_OK);
     bd=(rhi_buffer_desc_t){sizeof(right_data),right_data};CHECK(rhi_create_buffer(r,&bd,&right)==RHI_OK);
-    if(tier)CHECK((left&RHI_HANDLE_SLOT_MASK)>=128&&(right&RHI_HANDLE_SLOT_MASK)<128);
-    else CHECK((left&RHI_HANDLE_SLOT_MASK)<128&&(right&RHI_HANDLE_SLOT_MASK)>=128);
-    for(unsigned i=0;i<126;++i)CHECK(rhi_destroy_buffer(r,pad[i])==RHI_OK);
+    CHECK((left&RHI_HANDLE_SLOT_MASK)==0&&(right&RHI_HANDLE_SLOT_MASK)==255);
+    for(unsigned i=0;i<254;++i)CHECK(rhi_destroy_buffer(r,pad[i])==RHI_OK);
     bd=(rhi_buffer_desc_t){16,left_data};CHECK(rhi_create_buffer(r,&bd,&short_buffer)==RHI_OK);
     const uint8_t white[]={255,255,255,255};rhi_texture_desc_t td={1,1,white};rhi_texture_t picture=0;
     CHECK(rhi_create_texture(r,&td,&picture)==RHI_OK);
