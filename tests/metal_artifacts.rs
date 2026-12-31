@@ -148,12 +148,14 @@ fn metal_rhi_tier2_artifacts_and_direct_fallback() {
         assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("28672 exact RGBA pixels"));
     }
-    // Naga30 currently emits the wrong storage-array bounds predicate. A
-    // storage-containing native variant must fail without replacing artifact.
+    // Pointer escapes remain outside the guarded native subset. Failure must
+    // preserve a valid artifact, and the direct shader remains available.
     let before=fs::read(&indirect).unwrap();
-    let err=hue::metal_bindless_artifact(&fixture.join("textured.huesl"),&fixture,&indirect).unwrap_err();
-    assert!(err.contains("runtime-array bounds lowering is unsafe"));
+    let pointer=fixture.join("storage_pointer.huesl");
+    let err=hue::metal_bindless_artifact(&pointer,&fixture,&indirect).unwrap_err();
+    assert!(err.contains("storage element pointer escape"));
     assert_eq!(fs::read(&indirect).unwrap(),before);
+    hue::metal_artifact(&pointer,&fixture,&scratch.join("pointer-direct.metallib")).unwrap();
     // A separately reviewed native MSL witness exercises real storage GPU
     // addresses + texture/sampler IDs and runtime element/descriptor guards.
     let air=scratch.join("manual.air");
@@ -177,6 +179,22 @@ fn metal_rhi_tier2_artifacts_and_direct_fallback() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("16384 exact RGBA pixels"));
         assert!(String::from_utf8_lossy(&output.stdout).contains("PASS ordered updates 20480 exact RGBA pixels"));
         println!("{}",String::from_utf8_lossy(&output.stdout));
+    }
+    // Actual compiler-produced storage/texture/sampler artifact, not the
+    // separately handwritten witness. Both use the identical direct layout.
+    let generated=scratch.join("full-native.metallib");
+    let gn=hue::metal_bindless_artifact(&fixture.join("textured.huesl"),&fixture,&generated).unwrap();
+    for key in ["layout_id","bindings","draw_size","buffer_size_slots"]{assert_eq!(gn[key],fd[key]);}
+    let ne=entries(&gn);
+    for force in [false,true]{
+        let mut cmd=Command::new(&full_exe);
+        cmd.arg(&full_direct).args(&fe).arg("textured").arg(&generated).args(&ne);
+        if force{cmd.arg("force");}
+        let output=cmd.output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("PASS ordered updates 20480 exact RGBA pixels"));
+        assert!(String::from_utf8_lossy(&output.stdout).contains(if force{"mode=direct"}else{"mode=native argument tables"}));
+        println!("compiler storage: {}",String::from_utf8_lossy(&output.stdout));
     }
     fs::remove_dir_all(scratch).unwrap();
 }
@@ -312,6 +330,70 @@ fn hue_metal_compute_map() {
         assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("243 exact u32 outputs, width 7"));
         println!("{}",String::from_utf8_lossy(&output.stdout));
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and native GPU"]
+fn metal_checked_storage_bounds_and_cache() {
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-storage-bounds-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let native=root.join("std/src/render/native");
+    let direct=scratch.join("direct.metallib");
+    let indirect=scratch.join("native.metallib");
+    let input=fixture.join("storage_bounds.huesl");
+    let d=hue::metal_artifact(&input,&fixture,&direct).unwrap();
+    let n=hue::metal_bindless_artifact(&input,&fixture,&indirect).unwrap();
+    assert_eq!(d["bindings"][0]["min_bytes"],48);
+    assert_eq!(n["binding_model"],"tier2_argument_tables");
+    for key in ["layout_id","bindings","draw_size","buffer_size_slots"]{assert_eq!(d[key],n[key]);}
+    let entries=|report:&serde_json::Value|{
+        [report["entries"][0]["entry"].as_str().unwrap().to_owned(),
+         report["entries"][1]["entry"].as_str().unwrap().to_owned()]
+    };
+    let de=entries(&d);let ne=entries(&n);
+    let exe=scratch.join("bounds");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("storage-bounds-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    for force in [false,true]{
+        let mut cmd=Command::new(&exe);cmd.arg(&direct).args(&de).arg(&indirect).args(&ne);
+        if force{cmd.arg("force");}
+        let out=cmd.output().unwrap();
+        assert!(out.status.success(),"{}\\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("5376 exact RGBA pixels"));
+        println!("{}",String::from_utf8_lossy(&out.stdout));
+    }
+
+    // Automatic imports must cache the guarded native source, not reuse
+    // an old direct-only packet. Editing the same module to an unsupported
+    // pointer shape must remove the native words even with a warm cache;
+    // editing it back must restore them.
+    let project=scratch.join("project");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join("hue.toml"),"name = \"metal_storage_cache\"\nversion = \"0.1.0\"\n").unwrap();
+    let shader=project.join("src/check.huesl");
+    let source=fs::read_to_string(fixture.join("storage_pointer.huesl")).unwrap();
+    let supported=source.replace("let pointer = &records[0];\n    return *pointer;","return records[0];");
+    let program=project.join("src/main.hue");
+    let cache=scratch.join("cache");
+    let app=scratch.join("app");
+    for (source,expect_native) in [(&supported,true),(&supported,true),(&source,false),(&supported,true)]{
+        fs::write(&shader,source).unwrap();
+        let test=if expect_native{"p.vertex_bindless.len()>0 && p.fragment_bindless.len()>0"}
+                    else{"p.vertex_bindless.len()==0 && p.fragment_bindless.len()==0"};
+        fs::write(&program,format!("use pkg::check;\nfn main()->i32 {{ let p=check::program(); if {test} {{0}} else {{1}} }}\n")).unwrap();
+        let built=Command::new(env!("CARGO_BIN_EXE_hue")).env("HUE_STD_PATH",root.join("std"))
+            .arg("build").arg(&project).args(["--shader-backend","metal","--backend","c","--jobs","2","--json","--out"])
+            .arg(&app).arg("--shared-cache").arg(&cache).output().unwrap();
+        assert!(built.status.success(),"{}\\n{}",String::from_utf8_lossy(&built.stdout),String::from_utf8_lossy(&built.stderr));
+        assert!(Command::new(&app).status().unwrap().success());
     }
     fs::remove_dir_all(scratch).unwrap();
 }

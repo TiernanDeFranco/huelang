@@ -68,8 +68,8 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   and the runtime-sized buffer byte-length table in slot 30, in reflected
   order. Native binding must reject a range smaller than its minimum size;
   valid nonempty ranges return zero for an out-of-range shader index.
-  `--backend metal-bindless` emits a separate Tier 2 texture/sampler-only
-  native artifact with the same draw layout and reflection as direct. Supply
+  `--backend metal-bindless` emits a separate Tier 2 texture/sampler and
+  guarded read-only storage native artifact with the same draw layout and reflection as direct. Supply
   both artifacts to the Metal RHI; the runtime chooses the native variant only
   on macOS 13+ devices reporting Tier 2 and when not forced to fallback. The
   native tables use the canonical 512/256/128 buffer/texture/sampler slots and
@@ -79,21 +79,32 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   fresh upload slots before submission, validates all referenced generation
   handles and resource types, and retains indirect resources through command
   completion. This is resource-table indexing, not a claim of lower CPU time.
-  **Storage-containing HueSL bindless compilation is explicitly refused.**
-  Naga 30.0.2's MSL runtime array guard generated, for the textured fixture,
+  Naga 30.0.2's MSL ReadZeroSkipWrite runtime-array guard originally emitted
   `uint(i) < 512 && _buffer_sizes.size0[unsigned(i)] != 0u ... _huesl_buffers[_e6].inner->items[i]`
-  where `i` indexes the element while `_e6` is the descriptor handle. This
-  reads the wrong length slot and fails to bound the element by its buffer's
-  byte length. A native repro returned only the clear color instead of the
-  expected triangle. Fixing this belongs in Naga's MSL access-chain lowering,
-  not in weakened safety checks or generated text substitution. Direct
-  storage artifacts retain their guarded reads; a separately reviewed
-  native MSL witness tests the GPU-address ABI for explicit storage-table
-  shaders. Mesh remains a separate gate. Graphics and portable compute imports
-  are supported through the Metal build target described below.
+  where `i` is the element index while `_e6` is the descriptor handle.
+  The result can select the wrong length and miss the element boundary.
+  Hue now recognizes only the canonical generated storage chain and lowers
+  each indexed read to a typed value-returning WGSL helper. The helper checks
+  descriptor <512, then element <arrayLength for that exact descriptor,
+  returning the element type's zero value before any load on refusal.
+  Array length queries use the same descriptor guard. Generated helper calls
+  evaluate an index once, including nested buffer reads; signed negatives
+  convert to a large unsigned index and return zero. Naga validates the new
+  module, and an independent typed IR gate verifies the sole storage global
+  is the canonical read-only heap and no storage references exist outside
+  generated helpers or escape through a storage pointer parameter. Only then
+  does the MSL backend use its correct Restrict bounds path as a redundant
+  clamp for storage; there is no unchecked writer policy and no generated
+  MSL search/replace. The runtime still checks every reflected generation,
+  type and minimum binding size before encoding any draw. Noncanonical
+  accesses and pointer escapes are explicitly rejected in native artifact
+  mode and remain direct in automatic imports. The shader cache key includes
+  the guarded-storage ABI so older direct-only results are not reused.
+  Mesh remains a separate gate. Graphics and portable compute imports are
+  supported through the Metal build target described below.
   The Apple Silicon GPU tests
-  compare 12,288 exact output pixels, including a texture+buffer draw and an
-  out-of-bounds read, and assert a failed compile preserves the valid library.
+  compare exact direct and actual native texture+buffer draws and out-of-range
+  reads, and assert a failed compile preserves the valid library.
   On unified-memory Metal devices, the native renderer's frame allocator uses
   reusable mapped `MTLStorageModeShared` buffers. A producer writes directly
   into aligned spans of the actual GPU buffer; no staging allocation or copy.
@@ -151,16 +162,22 @@ configurations and live minimize transitions were not separately exercised.
 On the M1, the actual device reports Tier 2. Native compiler-generated
 texture/sampler variants render 28,672 exact pixels in each native and forced
 direct mode, including three submissions before readback and resource
-destruction before collecting results. A reviewed native storage/texture/
-sampler table witness renders 16,384 pixels per mode, including invalid and
-stale handle and undersized buffer rejection plus an out-of-range element
-read returning zero. No measured performance advantage is claimed.
+destruction before collecting results. Both the reviewed handwritten ABI witness and the actual compiler-generated
+storage/texture/sampler artifact render 16,384 base pixels and 20,480 ordered-
+update pixels per mode, including stale/short/wrong-kind handles, same-frame
+storage writes and GPU retirement. A separate structured-record native witness
+renders 5,376 exact pixels per mode with actual high/low descriptor slots,
+distinct buffer lengths, signed and unsigned out-of-range indices, nested
+member/record reads, descriptor swaps, and a same-slot resource generation
+change before collecting previous GPU work. Invalid indices return zero,
+not another buffer or element. No measured performance advantage is claimed.
 High-level Hue graphics imports are available through
 `hue build examples/render_metal_triangle --shader-backend metal --backend c`.
 The same generated Program/Draw/pack API carries versioned native stage packets
 with entry names, buffer minima and size-slot reflection. Direct MTLB libraries
-are always compiled offline; texture/sampler-only native Tier 2 variants are
-selected when supported, and storage-containing programs use direct bindings.
+are always compiled offline; texture/sampler and guarded storage native Tier 2
+variants are selected when supported, with direct fallback for unsupported storage
+shapes, unsupported devices or forced direct selection.
 The build cache includes the Apple tool binaries and SDK identity. The native
 Metal factory in `std::render::metal` links statically and uses the same
 `std::render`, `std::render::target` and `std::window` operations as the other
@@ -267,6 +284,6 @@ verifies synchronous compute completes only after the earlier queued graphics
 and update. The GPU does not invoke a source compiler; only offline-produced
 library data is loaded. Graphics GPU timing remains separate from compute.
 
-Compiler-generated storage bindless, additive blending, general compute,
-mesh and discrete-memory support are not implemented by this provider. This is not yet a complete Perro renderer port.
+Storage pointer escapes, additive blending, general compute, mesh and
+discrete-memory support are not implemented by this provider. This is not yet a complete Perro renderer port.
 Console SDK backends remain unimplemented.

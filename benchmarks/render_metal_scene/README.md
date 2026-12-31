@@ -29,10 +29,13 @@ target API, reports samples and captures raw pixel witnesses.
   texture/sampler-only Tier 2 compiler artifact when the device supports it.
   Force-direct runs the matching offline direct artifact.
 
-For storage shaders both automatic and forced-device cases are **direct
-pipelines**, because compiler-generated storage argument arrays are not yet
-safe. The harness queries actual pipeline binding mode; it never equates device
-Tier 2 capability with a native storage shader.
+The historical reference below used direct storage pipelines in both automatic
+and forced-device cases. The compiler now emits guarded native storage read
+variants for this canonical shader, so current automatic runs can use actual
+Tier 2 storage tables. The harness queries actual pipeline binding mode; it
+never equates device Tier 2 capability with a native shader. The original
+reference receipt preserves its source hashes and actual binding mode at
+commit `95d475c`; do not relabel those old measurements.
 
 ## Timing and proof
 

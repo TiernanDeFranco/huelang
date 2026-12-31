@@ -79,8 +79,10 @@ def run_case(exe, directory, mode, force, want, changed):
     mode_num, tier2, native_words, actual_native = map(int, [meta[1], meta[3], meta[4], meta[6]])
     assert mode_num == {"static": 0, "dynamic": 1, "texture": 2}[mode]
     assert not force or tier2 == 0
-    assert actual_native == (1 if mode == "texture" and tier2 else 0)
-    assert bool(native_words) == (mode == "texture")
+    # All three canonical shaders now compile guarded native storage or
+    # texture tables. Confirm the actual selected pipeline, not device alone.
+    assert native_words>0
+    assert actual_native == (1 if tier2 else 0)
     updates = lines[-1].split(",")
     assert updates[0] == "updates"
     direct_bytes, ordered_bytes = map(int, updates[1:])
@@ -166,7 +168,7 @@ def main():
                      "warmup": WARMUP, "runs": arguments.runs},
         "method": "serialized: CPU submit excludes exact frame readback; GPUStartTime to GPUEndTime "
                   "cross-checked for exact last submission; full readback wait separately measured; "
-                  "nearest-rank p95/p99; storage shaders are direct on both devices",
+                  "nearest-rank p95/p99; report actual native/direct pipeline selection",
         "expected_capture_sha256": {"static": hashlib.sha256(want).hexdigest(),
                                     "changed": hashlib.sha256(changed).hexdigest()},
         "summary": grouped, "runs": records,

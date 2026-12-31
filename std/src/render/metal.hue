@@ -12,8 +12,9 @@ use std::render::{Device, shutdown};
 use std::window::{Window, close};
 
 /// Create a window device on the Cocoa main thread. Shutdown before closing.
-/// Tier 2 native tables are automatic where the artifact supports them; a
-/// storage-containing artifact uses direct slots. Force disables native tables.
+/// Tier 2 native tables are automatic where the artifact supports them,
+/// including guarded read-only storage. Unsupported storage shapes use direct
+/// slots. Force disables native tables.
 #[target(MacOS)]
 pub trusted ffi @fn open(window: Window, force: u32, validation: u32, status: &mut i32) -> Device
     symbol: "hue_render_metal_open"

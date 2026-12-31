@@ -89,20 +89,23 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) 
         reflected.push(json!({"name":b.name,"slot":b.slot,"push_offset":b.offset,"resource_type":b.kind,"min_bytes":min_bytes}));
         resources.insert(rb, target);
     }
+    let storage_native=bindless&&g.lowered.bindings.iter().any(|b|b.kind==0);
+    let metal_storage_source=if storage_native{
+        // The explicit guard helpers preserve read-zero, and Naga's Restrict
+        // path keeps its own descriptor and dynamic-array clamps as defense
+        // in depth. No unchecked writer policy is used.
+        opts.bounds_check_policies.buffer=naga::proc::BoundsCheckPolicy::Restrict;
+        Some(super::metal_storage::lower(&g.lowered.bindless,&g.lowered.bindings)?)
+    }else{None};
     if bindless {
         if g.lowered.bindings.is_empty() {
             return Err("Metal bindless variant requires reflected draw resources".into());
         }
-        // Naga 30's MSL ReadZeroSkipWrite lowering for runtime storage
-        // binding arrays currently references the size table by *element*
-        // index instead of descriptor index and does not check element count.
-        // Refuse that ABI, never silently remove bounds checks. The direct
-        // artifact remains valid, and the native RHI supports explicitly
-        // authored, reviewed buffer-table shaders independently.
-        if g.lowered.bindings.iter().any(|b| b.kind == 0) {
-            return Err("Metal bindless storage buffers are unavailable: Naga MSL runtime-array bounds lowering is unsafe; use --backend metal".into());
-        }
-        module = parse_module(&g.lowered.bindless).map_err(|e|e.to_string())?;
+        let native_source=metal_storage_source.as_ref().unwrap_or(&g.lowered.bindless);
+        module = parse_module(native_source).map_err(|e|if storage_native{
+            format!("Metal storage bindless unsupported: {e}; use direct storage")
+        }else{e.to_string()})?;
+        if storage_native{super::metal_storage::validate(&module,&g.lowered.bindings)?;}
         dxil::normalize_vertex_y(&mut module)?;
         resources.clear();
         for (_, var) in module.global_variables.iter() {
@@ -111,6 +114,8 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) 
                 return Err("Metal bindless variant requires canonical fixed binding arrays".into());
             };
             let supported = match (&var.space, &module.types[base].inner, rb.binding, size.get()) {
+                (naga::AddressSpace::Storage { access }, naga::TypeInner::Struct{..}, 0, 512)
+                    if storage_native && *access==naga::StorageAccess::LOAD => true,
                 (naga::AddressSpace::Handle, naga::TypeInner::Image {
                     dim: naga::ImageDimension::D2, arrayed: false,
                     class: naga::ImageClass::Sampled { kind: naga::ScalarKind::Float, multi: false }
@@ -126,7 +131,7 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) 
             resources.insert(rb, msl::BindTarget { buffer: Some(rb.binding as u8), ..Default::default() });
         }
     }
-    let info = checked(&module,if bindless {&g.lowered.bindless} else {&g.lowered.fallback}).map_err(|e|e.to_string())?;
+    let info = checked(&module,if bindless {metal_storage_source.as_ref().unwrap_or(&g.lowered.bindless)} else {&g.lowered.fallback}).map_err(|e|e.to_string())?;
     let mut entries = Vec::new();
     for ep in &module.entry_points {
         if !matches!(ep.stage, ShaderStage::Vertex | ShaderStage::Fragment) {
@@ -297,7 +302,13 @@ pub(super) fn imported_module(path:&Path,root:&Path,source:&str,identity:&str)->
     let direct=metal_artifact(path,root,&path_direct)?;
     if direct["source_graph_blake3"]!=graph||direct["layout_id"]!=g.layout_id{return Err("Metal shader source changed during import".into());}
     let data=fs::read(path_direct).map_err(|e|e.to_string())?;
-    let native=if !g.lowered.bindings.is_empty()&&!g.lowered.bindings.iter().any(|b|b.kind==0){
+    let storage_supported=if g.lowered.bindings.iter().any(|b|b.kind==0){
+        // Unsupported pointer/array shapes retain the portable direct variant.
+        super::metal_storage::lower(&g.lowered.bindless,&g.lowered.bindings).ok().is_some_and(|source|
+            parse_module(&source).ok().is_some_and(|module|
+                checked(&module,&source).is_ok()&&super::metal_storage::validate(&module,&g.lowered.bindings).is_ok()))
+    }else{true};
+    let native=if !g.lowered.bindings.is_empty()&&storage_supported{
         let native_path=work.0.join("native.metallib");
         let report=metal_bindless_artifact(path,root,&native_path)?;
         for key in ["source_graph_blake3","layout_id","draw_size","bindings","buffer_size_slots"]{

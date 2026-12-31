@@ -32,7 +32,9 @@ fn pixels_ok(pixels: &[u8;64]) -> bool {
     if status != 0 { render::shutdown(device); return status; }
     let tri_shader = triangle::program(); status = #render::pipeline[device, tri_shader, &mut pipeline];
     if status != 0 { render::shutdown(device); return status; }
-    let storage_shader = storage::program(); status = #render::pipeline[device, storage_shader, &mut storage_pipeline];
+    let storage_shader = storage::program();
+    if storage_shader.vertex_bindless.len()==0||storage_shader.fragment_bindless.len()==0 {render::shutdown(device);return 74;}
+    status = #render::pipeline[device, storage_shader, &mut storage_pipeline];
     if status != 0 { render::shutdown(device); return status; }
     status = render::create_float_buffer@(device, &coords, &mut positions);
     if status != 0 { render::shutdown(device); return status; }

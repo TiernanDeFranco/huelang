@@ -1,0 +1,23 @@
+struct Record {
+    data: array<vec4f,2>,
+    tag: vec4f,
+}
+@draw var<storage,read> left: array<Record>;
+@draw var<storage,read> right: array<Record>;
+@draw var picture: texture_2d<f32>;
+@draw var filtering: sampler;
+@draw var selection: u32;
+@draw var nested: u32;
+@draw var mode: u32;
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+    return vec4f(p[i],0,1);
+}
+@fragment fn fragment() -> @location(0) vec4f {
+    let tex=textureSample(picture,filtering,vec2f(0.5));
+    if mode==0u {return tex*left[selection].data[nested];}
+    if mode==1u {return tex*right[selection].data[nested];}
+    if mode==2u {return vec4f(f32(arrayLength(&left))/4.0,f32(arrayLength(&right))/4.0,0,1);}
+    if mode==3u {return tex*right[u32(left[selection].tag.x)].data[0];}
+    return tex*right[i32(selection)].data[0];
+}
