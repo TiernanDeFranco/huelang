@@ -267,8 +267,11 @@ staging allocation, a GPU blit, or an explicit CPU wait. A shader read or
 index read marks the actual consuming command buffer. If an earlier draw or
 copy still depends on those bytes, the new data instead goes into a mapped
 retired frame-ring span and a GPU blit is encoded in command order. Larger
-ordered writes that cannot fit the ring allocate an exact-size shared source
-buffer retained by the command. The test verifies old/new colors in four
+ordered writes that cannot fit the primary span reuse the same bounded
+16 MiB GPU-retired spill pool as transient uploads. Over-budget requests
+or spill allocation OOM retain the exact-size dedicated shared source
+fallback. The GPU copy is still necessary to preserve earlier consumers;
+only the source allocation is reused. The test verifies old/new colors in four
 ordered draws, input mutation after return, a large overflow upload, index
 writes that would otherwise retroactively alter earlier geometry, and resource
 retirement and direct writes after completed readback. A Cocoa native test
@@ -277,6 +280,19 @@ and confirms the next frame orders its index update rather than writing the
 live shared bytes directly (512 exact before/after pixels). Both the ordinary Hue
 program and native table witness exercise the generic update API. Invalid
 ranges, transient/stale handles and updates outside a frame are rejected.
+
+For a matched M1 workload of 12 frames (three event-gated concurrent slots)
+and four draws per frame, both actual native argument tables and forced
+direct mode rendered 12,288 exact RGBA pixels each, including two distinct
+small writes into nonzero reusable spill offsets and caller-input mutation.
+The previous path requested 44 dedicated source allocations per mode; the
+new path requested six retained spill pages and no dedicated source
+allocations, with no new pages after the first batch. Direct CPU writes and
+ordered GPU copy byte totals were unchanged (64 and 12,583,616 bytes
+respectively). Another 1,792 pixels per mode exercise the over-budget
+fallback, a fault-injected spill OOM, and failure of both allocation routes
+without altering earlier bytes or counters, followed by successful recovery.
+This allocation-count result is not an end-to-end frame-rate claim.
 
 Metal `render::stats().gpu_ns` now reports the latest successfully completed
 command buffer's actual GPUStartTime-to-GPUEndTime interval in nanoseconds.

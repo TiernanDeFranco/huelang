@@ -210,6 +210,22 @@ fn metal_rhi_tier2_artifacts_and_direct_fallback() {
         assert!(log.contains("24576 exact RGBA pixels"));
         println!("{log}");
     }
+    // The fixture uses actual compiler artifacts and the RHI, with private
+    // backend state only for a shared-event gate and allocation observation.
+    // Include rhi_metal.m inside the fixture; no production test hooks.
+    let ordered=scratch.join("ordered-update-spill");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-O2","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("ordered-update-spill-gpu.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&ordered).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    for force in ["0","1"] {
+        let output=Command::new(&ordered).arg(&full_direct).args(&fe).arg(&generated).args(&ne).args([force,"1"]).output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        let log=String::from_utf8_lossy(&output.stdout);
+        assert!(log.contains("12288 exact RGBA pixels, 12 frames (three gated slots)"));
+        assert!(log.contains("staging length=6 bytes=0, warm length=6 bytes=0"));
+        assert!(log.contains("1792 exact RGBA pixels, dedicated over-budget, injected spill OOM fallback and double OOM refusal/recovery"));
+        println!("{log}");
+    }
     fs::remove_dir_all(scratch).unwrap();
 }
 

@@ -453,8 +453,13 @@ static rhi_result_t update_buffer(void*state,rhi_buffer_t handle,size_t offset,c
     // Earlier encoder(s) may still observe the old value. The write must be
     // ordered on the GPU, even on unified memory. Reuse a retired mapped page.
     HueMetalFrameSpan span;id<MTLBuffer> dedicated=nil;
-    rhi_result_t result=hue_metal_frame_alloc(s->ring,size,4,&span);
-    if(result==RHI_ERROR_LIMIT){
+    // Reuse the same bounded GPU-retired spill pool as transient uploads.
+    // A shared destination still needs an ordered GPU copy while an earlier
+    // consumer is live; only the source allocation is reused.
+    rhi_result_t result=hue_metal_frame_alloc_growing(s->ring,size,4,METAL_UPLOAD_MAX_BYTES,&span);
+    if(result==RHI_ERROR_LIMIT||result==RHI_ERROR_OUT_OF_MEMORY){
+        // Preserve the exact-size dedicated fallback for over-budget updates
+        // or when allocating a larger reusable page fails.
         dedicated=[s->device newBufferWithBytes:data length:size options:MTLResourceStorageModeShared|MTLResourceCPUCacheModeWriteCombined];
         if(!dedicated)return RHI_ERROR_OUT_OF_MEMORY;
         span.buffer=dedicated;span.offset=0;
