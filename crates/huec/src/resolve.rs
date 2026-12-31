@@ -1198,7 +1198,6 @@ impl Project {
                         | "std::compress::deflate"
                         | "std::parallel"
                         | "std::thread"
-                        | "std::time::clock"
                         | "std::crypto"
                         | "std::crypto::random"
                         | "std::crypto::hash"

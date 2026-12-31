@@ -581,7 +581,7 @@ fn freestanding_full_std_discovery_keeps_generic_indices_and_core_time() {
     for (relative, expected) in [
         ("pass/std_generic_indices.hue", None),
         ("pass/std_generic_try_get.hue", None),
-        ("fail/std_freestanding_clock.hue", Some("HUE-R004")),
+        ("fail/std_freestanding_clock.hue", Some("HUE-R017")),
         ("fail/std_hosted_capability.hue", Some("HUE-R004")),
         ("fail/std_freestanding_last_index.hue", Some("HUE-M009")),
     ] {
@@ -596,6 +596,11 @@ fn freestanding_full_std_discovery_keeps_generic_indices_and_core_time() {
             Some(code) => {
                 assert!(!output.status.success(), "{relative}: accepted invalid program");
                 assert!(result["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == code), "{relative}: {result}");
+                if relative=="fail/std_freestanding_clock.hue" {
+                    assert!(result["diagnostics"].as_array().unwrap().iter().any(|d|
+                        d["code"]=="HUE-R017" && d["message"].as_str().is_some_and(|text|text.contains("provider 'Clock' has no implementation"))
+                    ),"{relative}: {result}");
+                }
             }
         }
     }

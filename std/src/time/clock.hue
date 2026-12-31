@@ -1,25 +1,44 @@
-//! Hosted clocks; the core time types require no operating system.
+//! Platform clock capability. The core time types require no operating system.
 use std::time::{Duration,Instant,UnixTime,instant_from_ticks,unix_from_millis};
+#[target(Windows,Linux,MacOS)]
 use std::os::{monotonic_nanos,unix_millis,sleep_millis};
 
-pub fn now()->Option<Instant> {
-    let value=monotonic_nanos();
-    if value==None{return None;}
-    instant_from_ticks(value.inner())
+/// Each selected target supplies a monotonic clock, an optional UTC clock
+/// and a blocking sleep. Monotonic readings share one clock domain; UTC
+/// may move backwards. A provider may return None or false on host failure.
+pub provider Clock {
+    fn now()->Option<Instant>;
+    fn utc_now()->Option<UnixTime>;
+    fn sleep(delay:Duration)->bool;
 }
-pub fn utc_now()->Option<UnixTime> {
-    let value=unix_millis();
-    if value==None{return None;}
-    unix_from_millis(value.inner())
-}
-/// Round nonzero fractional milliseconds up, and refuse durations outside
-/// the portable host sleep range. Actual scheduling is host-dependent.
-pub fn sleep(delay:Duration)->bool {
-    let mut millis=delay.as_millis();
-    if delay.as_nanos()%1000000!=0 {
-        if millis>=4294967294{return false;}
-        millis=millis+1;
+
+#[target(Windows,Linux,MacOS)]
+impl Clock {
+    fn now()->Option<Instant> {
+        let value=monotonic_nanos();
+        if value==None{return None;}
+        instant_from_ticks(value.inner())
     }
-    if millis>4294967294{return false;}
-    sleep_millis(u32(millis))
+    fn utc_now()->Option<UnixTime> {
+        let value=unix_millis();
+        if value==None{return None;}
+        unix_from_millis(value.inner())
+    }
+    /// Round nonzero fractional milliseconds up, and refuse durations outside
+    /// the portable host sleep range. Actual scheduling is host-dependent.
+    fn sleep(delay:Duration)->bool {
+        let mut millis=delay.as_millis();
+        if delay.as_nanos()%1000000!=0 {
+            if millis>=4294967294{return false;}
+            millis=millis+1;
+        }
+        if millis>4294967294{return false;}
+        sleep_millis(u32(millis))
+    }
 }
+
+/// Existing source-compatible convenience functions resolve the same
+/// selected capability. No independent OS fallback is hidden here.
+pub fn now()->Option<Instant>{Clock::now()}
+pub fn utc_now()->Option<UnixTime>{Clock::utc_now()}
+pub fn sleep(delay:Duration)->bool{Clock::sleep(delay)}
