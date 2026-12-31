@@ -98,3 +98,76 @@ fn metal_rhi_presents_native_cocoa_windows() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("4 presented frames, resize, hide/show, close, teardown, recreate"));
     fs::remove_dir_all(scratch).unwrap();
 }
+
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and native GPU"]
+fn metal_rhi_tier2_artifacts_and_direct_fallback() {
+    use std::{fs, path::Path, process::Command, time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-bindless-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let native=root.join("std/src/render/native");
+    let direct=scratch.join("texture-direct.metallib");
+    let indirect=scratch.join("texture-bindless.metallib");
+    let input=fixture.join("bindless_texture.huesl");
+    let d=hue::metal_artifact(&input,&fixture,&direct).unwrap();
+    let b=hue::metal_bindless_artifact(&input,&fixture,&indirect).unwrap();
+    assert_eq!(b["binding_model"],"tier2_argument_tables");
+    assert_eq!(b["heap_capacities"],serde_json::json!([512,256,128]));
+    for key in ["layout_id","bindings","draw_size","immediates_buffer"] { assert_eq!(b[key],d[key]); }
+    assert_eq!(b["draw_size"],32);
+    let entries=|report: &serde_json::Value| {
+        let e=report["entries"].as_array().unwrap();
+        [e.iter().find(|e|e["stage"]=="vertex").unwrap()["entry"].as_str().unwrap().to_owned(),
+         e.iter().find(|e|e["stage"]=="fragment").unwrap()["entry"].as_str().unwrap().to_owned()]
+    };
+    let de=entries(&d);let be=entries(&b);
+    let executable=scratch.join("texture-bindless-rhi");
+    let build=|source:&str,executable:&Path| {
+        let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+            .arg(&native).arg(fixture.join(source)).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(executable).output().unwrap();
+        assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    };
+    build("texture-bindless-rhi.m",&executable);
+    for force in [false,true] {
+        let mut cmd=Command::new(&executable);
+        cmd.arg(&direct).args(&de).arg(&indirect).args(&be);
+        if force {cmd.arg("force");}
+        let output=cmd.output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("28672 exact RGBA pixels"));
+    }
+    // Naga30 currently emits the wrong storage-array bounds predicate. A
+    // storage-containing native variant must fail without replacing artifact.
+    let before=fs::read(&indirect).unwrap();
+    let err=hue::metal_bindless_artifact(&fixture.join("textured.huesl"),&fixture,&indirect).unwrap_err();
+    assert!(err.contains("runtime-array bounds lowering is unsafe"));
+    assert_eq!(fs::read(&indirect).unwrap(),before);
+    // A separately reviewed native MSL witness exercises real storage GPU
+    // addresses + texture/sampler IDs and runtime element/descriptor guards.
+    let air=scratch.join("manual.air");
+    let manual=scratch.join("manual.metallib");
+    let output=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","metal","-Werror","-std=macos-metal2.4","-c"])
+        .arg(fixture.join("bindless.metal")).arg("-o").arg(&air).output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let output=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","metallib"]).arg(&air).arg("-o").arg(&manual).output().unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let full_direct=scratch.join("full-direct.metallib");
+    let fd=hue::metal_artifact(&fixture.join("textured.huesl"),&fixture,&full_direct).unwrap();
+    let fe=entries(&fd);
+    let full_exe=scratch.join("rhi-gpu");
+    build("rhi-gpu.m",&full_exe);
+    for force in [false,true] {
+        let mut cmd=Command::new(&full_exe);
+        cmd.arg(&full_direct).args(&fe).arg("textured").arg(&manual);
+        if force {cmd.arg("force");}
+        let output=cmd.output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("16384 exact RGBA pixels"));
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}

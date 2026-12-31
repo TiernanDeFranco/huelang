@@ -13,7 +13,7 @@ mod text;
 
 pub use export::shader_artifact;
 pub use dxil::{dxil_artifact, dxil_module};
-pub use metal::metal_artifact;
+pub use metal::{metal_artifact, metal_bindless_artifact};
 use naga::{
     Binding, Handle, Module, ShaderStage, Type, TypeInner,
     back::spv,

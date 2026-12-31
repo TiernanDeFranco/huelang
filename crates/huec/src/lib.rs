@@ -21,7 +21,7 @@ pub mod resolve;
 pub mod sema;
 mod session;
 mod shader;
-pub use shader::{shader_artifact, dxil_artifact, dxil_module, metal_artifact, ShaderBackend};
+pub use shader::{shader_artifact, dxil_artifact, dxil_module, metal_artifact, metal_bindless_artifact, ShaderBackend};
 mod summaries;
 pub mod syntax;
 pub mod target;

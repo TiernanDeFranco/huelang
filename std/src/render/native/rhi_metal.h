@@ -14,6 +14,14 @@ typedef struct rhi_metal_shader {
     uint32_t min_bytes[RHI_MAX_AUTO_BIND]; /* indexed by binding slot */
     uint32_t sizes_count;
     uint8_t sizes_slots[RHI_MAX_AUTO_BIND];
+    /* Optional native Tier 2 variant with the canonical heap ABI: buffer(0)
+     * 512 GPU addresses, buffer(1) 256 texture IDs, buffer(2) 128 sampler
+     * IDs, buffer(29) same Draw payload, buffer(30) 512 byte lengths.
+     * Same reflection as the direct artifact; these bytes must have been
+     * built for this ABI. Always supply the direct artifact as fallback. */
+    const void *bindless_library;
+    size_t bindless_library_size;
+    const char *bindless_entry;
 } rhi_metal_shader_t;
 /* Optional backend_user adapter for Cocoa presentation. window is the NSWindow
  * pointer returned by hue_window_native_window, on its owning main thread.

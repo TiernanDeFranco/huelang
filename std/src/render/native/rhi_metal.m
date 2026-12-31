@@ -10,6 +10,10 @@
 
 #define METAL_SLOTS 256u
 #define METAL_UPLOAD_CAPACITY (1024u*1024u)
+#define METAL_BUFFER_HEAP 512u
+#define METAL_TEXTURE_HEAP 256u
+#define METAL_SAMPLER_HEAP 128u
+#define METAL_HEAP_BYTES (METAL_BUFFER_HEAP*8+METAL_TEXTURE_HEAP*8+METAL_SAMPLER_HEAP*8+METAL_BUFFER_HEAP*4)
 enum { METAL_BUFFER=1, METAL_TEXTURE, METAL_SAMPLER, METAL_PIPELINE, METAL_TARGET };
 typedef struct {
     id object;
@@ -17,7 +21,7 @@ typedef struct {
     id<MTLCommandBuffer> written; /* exact latest target producer */
     uint32_t handle, kind, transient, target_texture;
     size_t bytes, offset;
-    uint32_t push_size, count, sizes_count;
+    uint32_t push_size, count, sizes_count, bindless;
     rhi_auto_bind_t bindings[RHI_MAX_AUTO_BIND];
     uint32_t minima[RHI_MAX_AUTO_BIND];
     uint8_t sizes_slots[RHI_MAX_AUTO_BIND];
@@ -35,7 +39,10 @@ typedef struct {
     BOOL original_wants_layer;
     id<CAMetalDrawable> drawable;
     rhi_metal_surface_t surface;
-    uint32_t window_pass, presented;
+    uint32_t window_pass, presented, tier2, heap_bound;
+    HueMetalFrameSpan heap;
+    NSMutableArray *indirect_resident;
+    uint8_t retained[METAL_SLOTS],resident_pass[METAL_SLOTS];
     MetalResource rows[METAL_SLOTS];
     MetalResource *pipeline;
     uint32_t target, pushed;
@@ -59,11 +66,14 @@ static MetalResource *lookup(MetalState *s,uint32_t handle,uint32_t kind) {
 }
 static MetalResource *reserve(MetalState *s,uint32_t kind,id object,uint32_t *out) {
     if(!object)return NULL;
-    for(uint32_t i=0;i<METAL_SLOTS;++i) if(!s->rows[i].handle) {
+    uint32_t count=kind==METAL_SAMPLER&&s->tier2?METAL_SAMPLER_HEAP:METAL_SLOTS;
+    // Leave the smaller sampler index space available when possible.
+    uint32_t first=kind==METAL_SAMPLER||!s->tier2?0:METAL_SAMPLER_HEAP;
+    for(uint32_t n=0;n<count;++n){uint32_t i=(first+n)%count;if(!s->rows[i].handle) {
         uint32_t g=issue(); if(!g)return NULL;
         MetalResource *r=&s->rows[i];
         r->handle=(g<<12)|i;r->kind=kind;r->object=[object retain];*out=r->handle;return r;
-    }
+    }}
     return NULL;
 }
 static void release_row(MetalResource *r) {
@@ -86,7 +96,7 @@ static void metal_shutdown(void *state) {
     if(s->command)hue_metal_frame_cancel(s->ring);
     wait_last(s);hue_metal_frame_ring_destroy(s->ring);
     for(uint32_t i=0;i<METAL_SLOTS;++i)release_row(&s->rows[i]);
-    [s->drawable release];
+    [s->drawable release];[s->indirect_resident release];
     [s->layer removeFromSuperlayer];
     // Only undo our own layer-backed transition. If another owner changed
     // the view layer, do not replace or disable it.
@@ -103,6 +113,8 @@ static rhi_result_t init(const rhi_device_desc_t *d,void **out) {
     MetalState *s=calloc(1,sizeof(*s));if(!s)return RHI_ERROR_OUT_OF_MEMORY;
     s->device=MTLCreateSystemDefaultDevice();
     if(!s->device||!s->device.hasUnifiedMemory){metal_shutdown(s);return RHI_ERROR_UNSUPPORTED;}
+    if(@available(macOS 13.0,*))
+        s->tier2=!d->force_bindful_fallback&&s->device.argumentBuffersSupport==MTLArgumentBuffersTier2;
     s->queue=[s->device newCommandQueue];
     s->ring=hue_metal_frame_ring_create(s->device,s->queue,METAL_UPLOAD_CAPACITY,3);
     if(!s->ring){metal_shutdown(s);return RHI_ERROR_OUT_OF_MEMORY;}
@@ -124,7 +136,7 @@ static rhi_result_t init(const rhi_device_desc_t *d,void **out) {
     }
     *out=s;return RHI_OK;
 }
-static uint32_t bindless(const void *s){(void)s;return 0;}
+static uint32_t bindless(const void *s){return ((const MetalState*)s)->tier2;}
 static rhi_result_t create_buffer(void *state,const rhi_buffer_desc_t *d,rhi_buffer_t *out) {
     MetalState *s=state;if(d->size>s->device.maxBufferLength||d->size>UINT32_MAX)return RHI_ERROR_LIMIT;
     id<MTLBuffer> b=[s->device newBufferWithLength:d->size options:MTLResourceStorageModeShared];
@@ -149,6 +161,7 @@ static rhi_result_t create_texture(void *state,const rhi_texture_desc_t *d,rhi_t
 }
 static rhi_result_t create_sampler(void *state,const rhi_sampler_desc_t *d,rhi_sampler_t *out) {
     MetalState *s=state;MTLSamplerDescriptor *desc=[MTLSamplerDescriptor new];
+    desc.supportArgumentBuffers=s->tier2;
     desc.minFilter=desc.magFilter=d->filter==RHI_FILTER_LINEAR?MTLSamplerMinMagFilterLinear:MTLSamplerMinMagFilterNearest;
     desc.sAddressMode=desc.tAddressMode=d->address==RHI_ADDRESS_REPEAT?MTLSamplerAddressModeRepeat:MTLSamplerAddressModeClampToEdge;
     id<MTLSamplerState> sampler=[s->device newSamplerStateWithDescriptor:desc];[desc release];
@@ -161,13 +174,17 @@ static const rhi_metal_shader_t *artifact(const rhi_shader_desc_t *d) {
     if(!a->library||a->library_size<4||a->library_size>16*1024*1024||memcmp(a->library,"MTLB",4)||!a->entry||a->sizes_count>RHI_MAX_AUTO_BIND)return NULL;
     return a;
 }
-static id<MTLFunction> load_function(MetalState *s,const rhi_metal_shader_t *a) {
-    dispatch_data_t data=dispatch_data_create(a->library,a->library_size,dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+static id<MTLFunction> load_function(MetalState *s,const rhi_metal_shader_t *a,BOOL native) {
+    const void*bytes=native?a->bindless_library:a->library;
+    size_t len=native?a->bindless_library_size:a->library_size;
+    const char*entry=native?a->bindless_entry:a->entry;
+    if(!bytes||len<4||len>16*1024*1024||memcmp(bytes,"MTLB",4)||!entry)return nil;
+    dispatch_data_t data=dispatch_data_create(bytes,len,dispatch_get_global_queue(QOS_CLASS_DEFAULT,0),DISPATCH_DATA_DESTRUCTOR_DEFAULT);
     if(!data)return nil;
     NSError *err=nil;id<MTLLibrary> lib=[s->device newLibraryWithData:data error:&err];
     dispatch_release(data);
     if(!lib)return nil;
-    id<MTLFunction> fn=[lib newFunctionWithName:[NSString stringWithUTF8String:a->entry]];[lib release];return fn;
+    id<MTLFunction> fn=[lib newFunctionWithName:[NSString stringWithUTF8String:entry]];[lib release];return fn;
 }
 static rhi_result_t create_pipeline(void *state,const rhi_pipeline_desc_t *d,rhi_pipeline_t *out) {
     MetalState *s=state;
@@ -187,7 +204,9 @@ static rhi_result_t create_pipeline(void *state,const rhi_pipeline_desc_t *d,rhi
         uint32_t slot=v->sizes_slots[i];if(slot>=RHI_MAX_AUTO_BIND||!(buffer_mask&(1u<<slot))||(size_mask&(1u<<slot)))return RHI_ERROR_INVALID_ARGUMENT;
         size_mask|=1u<<slot;
     }
-    id<MTLFunction> vf=load_function(s,v),ff=load_function(s,f);
+    BOOL native=s->tier2&&v->bindless_library&&f->bindless_library;
+    if((v->bindless_library!=NULL)!=(f->bindless_library!=NULL))return RHI_ERROR_INVALID_ARGUMENT;
+    id<MTLFunction> vf=load_function(s,v,native),ff=load_function(s,f,native);
     if(!vf||!ff||vf.functionType!=MTLFunctionTypeVertex||ff.functionType!=MTLFunctionTypeFragment){[vf release];[ff release];return RHI_ERROR_INVALID_ARGUMENT;}
     MTLRenderPipelineDescriptor *p=[MTLRenderPipelineDescriptor new];
     p.vertexFunction=vf;p.fragmentFunction=ff;p.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA8Unorm;
@@ -200,7 +219,7 @@ static rhi_result_t create_pipeline(void *state,const rhi_pipeline_desc_t *d,rhi
     [p release];[vf release];[ff release];
     if(!ps||(s->layer&&!window_ps)){[ps release];[window_ps release];return RHI_ERROR_BACKEND;}
     MetalResource *r=reserve(s,METAL_PIPELINE,ps,out);[ps release];if(!r){[window_ps release];return RHI_ERROR_LIMIT;}
-    r->window_pipeline=window_ps;
+    r->window_pipeline=window_ps;r->bindless=native;
     r->push_size=d->push_size;r->count=d->auto_bind_count;r->sizes_count=v->sizes_count;
     if(r->count)memcpy(r->bindings,d->auto_bind,r->count*sizeof(rhi_auto_bind_t));
     memcpy(r->minima,v->min_bytes,sizeof(r->minima));memcpy(r->sizes_slots,v->sizes_slots,v->sizes_count);
@@ -210,6 +229,47 @@ static rhi_result_t destroy_buffer(void*s,rhi_buffer_t h){return remove_kind(s,h
 static rhi_result_t destroy_texture(void*s,rhi_texture_t h){return remove_kind(s,h,METAL_TEXTURE);}
 static rhi_result_t destroy_sampler(void*s,rhi_sampler_t h){return remove_kind(s,h,METAL_SAMPLER);}
 static rhi_result_t destroy_pipeline(void*s,rhi_pipeline_t h){return remove_kind(s,h,METAL_PIPELINE);}
+/* Exact per-frame heap, allocated from GPU-retired mapped storage. Every
+ * entry is immutable while submitted. New uploads update only fresh slots
+ * before submission. The command records each referenced resource for
+ * residency, and a completion block retains indirect objects through GPU use. */
+static void heap_store(MetalState*s,const MetalResource*r) {
+    if(!s->heap.cpu)return;
+    if(@available(macOS 13.0,*)){
+        uint32_t i=r->handle&RHI_HANDLE_SLOT_MASK;
+        uint64_t*buffers=s->heap.cpu,*textures=buffers+METAL_BUFFER_HEAP,*samplers=textures+METAL_TEXTURE_HEAP;
+        uint32_t*sizes=(uint32_t*)(samplers+METAL_SAMPLER_HEAP);
+        if(r->kind==METAL_BUFFER){
+            id<MTLBuffer>b=r->object;buffers[i]=b.gpuAddress+r->offset;sizes[i]=(uint32_t)r->bytes;
+        }else if(r->kind==METAL_TEXTURE){
+            id<MTLTexture>t=r->object;MTLResourceID rid=t.gpuResourceID;memcpy(&textures[i],&rid,8);
+        }else if(r->kind==METAL_SAMPLER&&i<METAL_SAMPLER_HEAP){
+            id<MTLSamplerState>sampler=r->object;MTLResourceID rid=sampler.gpuResourceID;memcpy(&samplers[i],&rid,8);
+        }
+    }
+}
+static rhi_result_t ensure_heap(MetalState*s){
+    if(!s->heap.cpu){
+        rhi_result_t result=hue_metal_frame_alloc(s->ring,METAL_HEAP_BYTES,256,&s->heap);
+        if(result)return result;
+        memset(s->heap.cpu,0,METAL_HEAP_BYTES);
+        for(uint32_t i=0;i<METAL_SLOTS;++i)if(s->rows[i].handle)heap_store(s,&s->rows[i]);
+        s->indirect_resident=[[NSMutableArray alloc] init];
+        memset(s->retained,0,sizeof(s->retained));
+    }
+    if(!s->heap_bound){
+        size_t base=s->heap.offset;
+        const size_t offsets[]={base,base+METAL_BUFFER_HEAP*8,base+(METAL_BUFFER_HEAP+METAL_TEXTURE_HEAP)*8,
+            base+(METAL_BUFFER_HEAP+METAL_TEXTURE_HEAP+METAL_SAMPLER_HEAP)*8};
+        const uint32_t slots[]={0,1,2,30};
+        for(uint32_t i=0;i<4;++i){
+            [s->encoder setVertexBuffer:s->heap.buffer offset:offsets[i] atIndex:slots[i]];
+            [s->encoder setFragmentBuffer:s->heap.buffer offset:offsets[i] atIndex:slots[i]];
+        }
+        s->heap_bound=1;
+    }
+    return RHI_OK;
+}
 static rhi_result_t begin_frame(void *state){@autoreleasepool {
     MetalState*s=state;
     if(s->layer){
@@ -237,7 +297,7 @@ static rhi_result_t begin_frame(void *state){@autoreleasepool {
         s->drawable=[[s->layer nextDrawable] retain];
         if(!s->drawable){hue_metal_frame_cancel(s->ring);s->command=nil;return RHI_SKIP;}
     }
-    s->presented=0;return RHI_OK;
+    s->presented=0;s->heap_bound=0;return RHI_OK;
 }}
 static rhi_result_t upload(void *state,const void *data,size_t size,rhi_buffer_t *out) {
     MetalState*s=state;HueMetalFrameSpan span;
@@ -246,7 +306,7 @@ static rhi_result_t upload(void *state,const void *data,size_t size,rhi_buffer_t
     if(!free_slot)return RHI_ERROR_LIMIT;
     rhi_result_t res=hue_metal_frame_alloc(s->ring,size,256,&span);if(res)return res;
     MetalResource *r=reserve(s,METAL_BUFFER,span.buffer,out);if(!r)return RHI_ERROR_LIMIT;
-    memcpy(span.cpu,data,size);r->transient=1;r->offset=span.offset;r->bytes=size;return RHI_OK;
+    memcpy(span.cpu,data,size);r->transient=1;r->offset=span.offset;r->bytes=size;heap_store(s,r);return RHI_OK;
 }
 static rhi_result_t begin_pass(void*state,const rhi_pass_desc_t*d){@autoreleasepool {
     MetalState*s=state;if(!s->layer)return RHI_ERROR_UNSUPPORTED;
@@ -258,7 +318,7 @@ static rhi_result_t begin_pass(void*state,const rhi_pass_desc_t*d){@autoreleasep
     p.colorAttachments[0].clearColor=MTLClearColorMake(d->clear_color[0],d->clear_color[1],d->clear_color[2],d->clear_color[3]);
     s->encoder=[[s->command renderCommandEncoderWithDescriptor:p] retain];
     if(!s->encoder)return RHI_ERROR_BACKEND;
-    s->window_pass=1;s->pipeline=NULL;return RHI_OK;
+    s->window_pass=1;s->pipeline=NULL;memset(s->resident_pass,0,sizeof(s->resident_pass));return RHI_OK;
 }}
 static rhi_result_t end_pass(void*state){
     MetalState*s=state;if(!s->window_pass)return RHI_ERROR_INVALID_STATE;
@@ -267,7 +327,9 @@ static rhi_result_t end_pass(void*state){
 }
 static rhi_result_t set_pipeline(void*state,rhi_pipeline_t h) {
     MetalState*s=state;MetalResource*r=lookup(s,h,METAL_PIPELINE);if(!r)return RHI_ERROR_INVALID_HANDLE;
-    [s->encoder setRenderPipelineState:s->window_pass?r->window_pipeline:r->object];s->pipeline=r;s->pushed=r->push_size==0;return RHI_OK;
+    [s->encoder setRenderPipelineState:s->window_pass?r->window_pipeline:r->object];
+    if(!s->pipeline||!s->pipeline->bindless||!r->bindless)s->heap_bound=0;
+    s->pipeline=r;s->pushed=r->push_size==0;return RHI_OK;
 }
 static rhi_result_t push(void*state,const void*data,uint32_t size) {
     MetalState*s=state;MetalResource*p=s->pipeline;
@@ -291,6 +353,20 @@ static rhi_result_t draw(void*state,uint32_t count,uint32_t first) {
         }
         resources[a.slot]=r;
     }
+    if(p->bindless){
+        rhi_result_t res=ensure_heap(s);if(res)return res;
+        for(uint32_t i=0;i<p->count;++i){
+            rhi_auto_bind_t a=p->bindings[i];MetalResource*r=resources[a.slot];
+            uint32_t slot=r->handle&RHI_HANDLE_SLOT_MASK;
+            if(!s->retained[slot]){
+                [s->indirect_resident addObject:r->object];s->retained[slot]=1;
+            }
+            if(a.resource_type!=RHI_RESOURCE_SAMPLER&&!s->resident_pass[slot]){
+                [s->encoder useResource:r->object usage:MTLResourceUsageRead stages:MTLRenderStageVertex|MTLRenderStageFragment];
+                s->resident_pass[slot]=1;
+            }
+        }
+    }else{
     for(uint32_t i=0;i<p->sizes_count;++i)sizes[i]=(uint32_t)resources[p->sizes_slots[i]]->bytes;
     for(uint32_t i=0;i<p->count;++i){
         rhi_auto_bind_t a=p->bindings[i];MetalResource*r=resources[a.slot];
@@ -304,8 +380,9 @@ static rhi_result_t draw(void*state,uint32_t count,uint32_t first) {
             [s->encoder setVertexSamplerState:r->object atIndex:a.slot];[s->encoder setFragmentSamplerState:r->object atIndex:a.slot];break;
         }
     }
-    if(p->push_size){[s->encoder setVertexBytes:s->payload length:p->push_size atIndex:29];[s->encoder setFragmentBytes:s->payload length:p->push_size atIndex:29];}
     if(p->sizes_count){[s->encoder setVertexBytes:sizes length:p->sizes_count*4 atIndex:30];[s->encoder setFragmentBytes:sizes length:p->sizes_count*4 atIndex:30];}
+    }
+    if(p->push_size){[s->encoder setVertexBytes:s->payload length:p->push_size atIndex:29];[s->encoder setFragmentBytes:s->payload length:p->push_size atIndex:29];}
     [s->encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first vertexCount:count];return RHI_OK;
 }
 static rhi_result_t end_frame(void*state) {@autoreleasepool {
@@ -314,7 +391,13 @@ static rhi_result_t end_frame(void*state) {@autoreleasepool {
         if(s->surface.will_present)s->surface.will_present(s->surface.user,s->drawable,s->command);
         [s->command presentDrawable:s->drawable];
     }
+    if(s->indirect_resident){
+        NSArray *retired=s->indirect_resident;
+        [s->command addCompletedHandler:^(id<MTLCommandBuffer> cb){(void)cb;(void)retired.count;}];
+        [s->indirect_resident release];s->indirect_resident=nil;
+    }
     rhi_result_t res=hue_metal_frame_submit(s->ring);
+    memset(&s->heap,0,sizeof(s->heap));s->heap_bound=0;
     [s->drawable release];s->drawable=nil;s->presented=0;
     if(res){hue_metal_frame_cancel(s->ring);[command release];}
     else{[s->last release];s->last=command;}
@@ -348,7 +431,7 @@ static rhi_result_t begin_target(void*state,rhi_target_t h,const float c[4]){@au
     p.colorAttachments[0].clearColor=MTLClearColorMake(c[0],c[1],c[2],c[3]);
     s->encoder=[[s->command renderCommandEncoderWithDescriptor:p] retain];
     if(!s->encoder)return RHI_ERROR_BACKEND;
-    s->target=h;s->pipeline=NULL;return RHI_OK;
+    s->target=h;s->pipeline=NULL;memset(s->resident_pass,0,sizeof(s->resident_pass));return RHI_OK;
 }}
 static rhi_result_t end_target(void*state){
     MetalState*s=state;[s->encoder endEncoding];[s->encoder release];s->encoder=nil;

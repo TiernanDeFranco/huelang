@@ -66,8 +66,29 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   and the runtime-sized buffer byte-length table in slot 30, in reflected
   order. Native binding must reject a range smaller than its minimum size;
   valid nonempty ranges return zero for an out-of-range shader index.
-  Argument buffers (bindless), mesh/compute, automatic build imports and
-  native RHI submission remain separate gates. The Apple Silicon GPU tests
+  `--backend metal-bindless` emits a separate Tier 2 texture/sampler-only
+  native artifact with the same draw layout and reflection as direct. Supply
+  both artifacts to the Metal RHI; the runtime chooses the native variant only
+  on macOS 13+ devices reporting Tier 2 and when not forced to fallback. The
+  native tables use the canonical 512/256/128 buffer/texture/sampler slots and
+  512 byte lengths, but the backend currently shares a bounded 256-entry
+  handle table. The smaller sampler index range is reserved where possible.
+  The backend fills its per-frame heap in GPU-retired mapped storage, updates
+  fresh upload slots before submission, validates all referenced generation
+  handles and resource types, and retains indirect resources through command
+  completion. This is resource-table indexing, not a claim of lower CPU time.
+  **Storage-containing HueSL bindless compilation is explicitly refused.**
+  Naga 30.0.2's MSL runtime array guard generated, for the textured fixture,
+  `uint(i) < 512 && _buffer_sizes.size0[unsigned(i)] != 0u ... _huesl_buffers[_e6].inner->items[i]`
+  where `i` indexes the element while `_e6` is the descriptor handle. This
+  reads the wrong length slot and fails to bound the element by its buffer's
+  byte length. A native repro returned only the clear color instead of the
+  expected triangle. Fixing this belongs in Naga's MSL access-chain lowering,
+  not in weakened safety checks or generated text substitution. Direct
+  storage artifacts retain their guarded reads; a separately reviewed
+  native MSL witness tests the GPU-address ABI for explicit storage-table
+  shaders. Mesh/compute and automatic build imports remain separate gates.
+  The Apple Silicon GPU tests
   compare 12,288 exact output pixels, including a texture+buffer draw and an
   out-of-bounds read, and assert a failed compile preserves the valid library.
   On unified-memory Metal devices, the native renderer's frame allocator uses
@@ -125,6 +146,13 @@ does not copy the drawable. Offscreen passes use the same generic API and
 remain RGBA8 even on a window device. Window devices have main-thread
 ownership; an unavailable drawable skips the whole frame. Other Cocoa DPI
 configurations and live minimize transitions were not separately exercised.
-High-level Hue render device integration, indexed/raster/depth pipelines, other target
-formats, compute, mesh, GPU timing, bindless and discrete-memory support are
-not implemented by this provider. Console SDK backends remain unimplemented.
+On the M1, the actual device reports Tier 2. Native compiler-generated
+texture/sampler variants render 28,672 exact pixels in each native and forced
+direct mode, including three submissions before readback and resource
+destruction before collecting results. A reviewed native storage/texture/
+sampler table witness renders 16,384 pixels per mode, including invalid and
+stale handle and undersized buffer rejection plus an out-of-range element
+read returning zero. No measured performance advantage is claimed.
+High-level Hue render device integration, compiler-generated storage bindless,
+indexed/raster/depth pipelines, other target formats, compute, mesh, GPU
+timing and discrete-memory support are not implemented by this provider. Console SDK backends remain unimplemented.

@@ -1,6 +1,7 @@
 //! Offline Metal graphics artifacts. The first supported ABI is a pulled
-//! vertex/fragment pair with canonical draw data and direct resource slots.
-//! Argument buffers, mesh and compute remain explicit unsupported cases.
+//! vertex/fragment pair with canonical draw data. Direct slots are the
+//! portable fallback; optional Tier 2 tables use native binding-array lowering.
+//! Mesh and compute remain explicit unsupported cases.
 use super::{constants, dxil, graphics, modules, parse_module, checked};
 use naga::{back::msl, ShaderStage};
 use serde_json::{Value, json};
@@ -20,6 +21,12 @@ fn tool(args: &[&str]) -> Result<String, String> {
 }
 
 pub fn metal_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, String> {
+    metal_artifact_variant(path, root, out, false)
+}
+pub fn metal_bindless_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, String> {
+    metal_artifact_variant(path, root, out, true)
+}
+fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) -> Result<Value, String> {
     if !cfg!(target_os = "macos") { return Err("Metal offline compilation requires the Apple macOS SDK".into()); }
     if out.extension().is_none_or(|x| x != "metallib") { return Err("Metal output must be .metallib".into()); }
     let source = constants::specialize(modules::compose(path,root).map_err(|e|e.to_string())?)
@@ -33,7 +40,7 @@ pub fn metal_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, Str
     // Metal and D3D12 use top-origin viewports. Preserve HueSL's canonical
     // positive-height Vulkan viewport by applying the same typed Y transform.
     dxil::normalize_vertex_y(&mut module)?;
-    let info = checked(&module,&g.lowered.fallback).map_err(|e|e.to_string())?;
+    checked(&module,&g.lowered.fallback).map_err(|e|e.to_string())?;
     use naga::proc::{BoundsCheckPolicies, BoundsCheckPolicy::ReadZeroSkipWrite};
     let mut opts = msl::Options {
         lang_version: (2, 4), fake_missing_bindings: false,
@@ -78,6 +85,44 @@ pub fn metal_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, Str
         reflected.push(json!({"name":b.name,"slot":b.slot,"push_offset":b.offset,"resource_type":b.kind,"min_bytes":min_bytes}));
         resources.insert(rb, target);
     }
+    if bindless {
+        if g.lowered.bindings.is_empty() {
+            return Err("Metal bindless variant requires reflected draw resources".into());
+        }
+        // Naga 30's MSL ReadZeroSkipWrite lowering for runtime storage
+        // binding arrays currently references the size table by *element*
+        // index instead of descriptor index and does not check element count.
+        // Refuse that ABI, never silently remove bounds checks. The direct
+        // artifact remains valid, and the native RHI supports explicitly
+        // authored, reviewed buffer-table shaders independently.
+        if g.lowered.bindings.iter().any(|b| b.kind == 0) {
+            return Err("Metal bindless storage buffers are unavailable: Naga MSL runtime-array bounds lowering is unsafe; use --backend metal".into());
+        }
+        module = parse_module(&g.lowered.bindless).map_err(|e|e.to_string())?;
+        dxil::normalize_vertex_y(&mut module)?;
+        resources.clear();
+        for (_, var) in module.global_variables.iter() {
+            let Some(rb) = var.binding else { continue };
+            let naga::TypeInner::BindingArray { base, size: naga::ArraySize::Constant(size) } = module.types[var.ty].inner else {
+                return Err("Metal bindless variant requires canonical fixed binding arrays".into());
+            };
+            let supported = match (&var.space, &module.types[base].inner, rb.binding, size.get()) {
+                (naga::AddressSpace::Handle, naga::TypeInner::Image {
+                    dim: naga::ImageDimension::D2, arrayed: false,
+                    class: naga::ImageClass::Sampled { kind: naga::ScalarKind::Float, multi: false }
+                }, 1, 256) => true,
+                (naga::AddressSpace::Handle, naga::TypeInner::Sampler { comparison: false }, 2, 128) => true,
+                _ => false,
+            };
+            if rb.group != 0 || !supported {
+                return Err("unsupported Metal bindless heap shape".into());
+            }
+            // Naga emits its single-field argument-buffer wrapper for each
+            // array. All three arrays are native Metal buffer arguments.
+            resources.insert(rb, msl::BindTarget { buffer: Some(rb.binding as u8), ..Default::default() });
+        }
+    }
+    let info = checked(&module,if bindless {&g.lowered.bindless} else {&g.lowered.fallback}).map_err(|e|e.to_string())?;
     let mut entries = Vec::new();
     for ep in &module.entry_points {
         if !matches!(ep.stage, ShaderStage::Vertex | ShaderStage::Fragment) {
@@ -114,7 +159,8 @@ pub fn metal_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, Str
         return Err("invalid or oversized Metal library".into());
     }
     fs::rename(&lib,out).map_err(|e|e.to_string())?;
-    Ok(json!({"kind":"graphics","backend":"metal","binding_model":"direct",
+    Ok(json!({"kind":"graphics","backend":"metal","binding_model":if bindless {"tier2_argument_tables"} else {"direct"},
+        "heap_capacities":if bindless {json!([512,256,128])} else {Value::Null},
         "draw_size":(g.lowered.bindings.len()+g.values.words.len())*4,
         "immediates_buffer":29,"sizes_buffer":30,"buffer_size_slots":buffer_size_slots,
         "bindings":reflected,"entries":entries,
