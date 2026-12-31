@@ -164,12 +164,14 @@ fn loader_is_hosted_only_but_unused_code_is_not_a_requirement() {
     dir.write("main.hue", VALID);
     let out = dir.call(Path::new(env!("CARGO_BIN_EXE_hue")), &["check"]);
     let errors = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success()
-            && errors.contains("HUE-PKG004")
-            && errors.contains("std::dylib::open"),
-        "{out:?}"
-    );
+    // Apple Silicon cannot select the APE build host at all. On hosts
+    // supporting APE, still require the specific reachable-provider denial.
+    assert!(!out.status.success(), "{out:?}");
+    if cfg!(target_os = "macos") {
+        assert!(errors.contains("APE requires a Windows or Linux build host"), "{out:?}");
+    } else {
+        assert!(errors.contains("HUE-PKG004") && errors.contains("std::dylib::open"), "{out:?}");
+    }
 }
 
 #[test]

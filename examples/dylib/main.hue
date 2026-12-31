@@ -26,3 +26,6 @@ trusted ffi @fn plugin_transform(handle: ^mut (), value: i32, out: &mut i32) -> 
 
 #[target(Linux)]
 @fn main() -> i32 { run_plugin@(CStr::literal("./plugin.so")) }
+
+#[target(MacOS)]
+@fn main() -> i32 { run_plugin@(CStr::literal("./plugin.dylib")) }

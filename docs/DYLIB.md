@@ -33,6 +33,10 @@ hue lib build plugin.hue --kind dynamic --out plugin.dll
 
 # Linux x64
 hue lib build plugin.hue --kind dynamic --out plugin.so
+
+# macOS Apple Silicon (C host backend)
+hue build main.hue --backend c --out host.exe
+hue lib build plugin.hue --kind dynamic --out plugin.dylib
 ```
 
 Run `./host.exe` from that same directory. The host resolves `transform`,
@@ -80,10 +84,14 @@ use std::ffi::CStr;
   Each successful open has a fresh wrapper, even for a repeated load of the
   same module. The OS may keep the module resident. The wrapper is consumed
   even when an OS unload fails; this API does not report that OS status.
-- Windows x64 and Linux x64 are the tested native hosts. Linux tests used
+- Windows x64, Linux x64 and Apple Silicon are tested native hosts. Linux tests used
   Ubuntu 24.04 with glibc's integrated loader functions; other hosts may need
   an explicit `#[link(dynamic("dl"))]` in the project root. The POSIX source
-  includes an Apple branch, but macOS builds and execution are not verified.
+  includes an Apple branch. Native Apple Silicon C development and release
+  hosts have now been verified with actual Hue-built arm64 Mach-O dylibs,
+  including relative/absolute paths in a Unicode directory, missing/empty
+  symbols, independent repeated opens and the known typed C ABI call. This
+  does not claim ARM Cranelift.
   Freestanding builds and [APE](APE.md) reject reachable calls to this hosted
   API. APE's bundled native libraries use a different adapter.
 
@@ -95,3 +103,11 @@ local CLI by default) and run
 `cargo test --test dylib -- --include-ignored`. The test builds real shared
 libraries, checks missing files and symbols, handles two loads independently,
 and executes C and Cranelift hosts in development and release profiles.
+On Apple Silicon use `cargo test --locked --test macos_native_dylib -- --ignored`.
+That native C matrix builds both host profiles before the plugin exists,
+checks `otool -L` has no plugin load dependency, builds the trusted local
+Hue dylibs, and executes with the private source/cache and generated headers
+removed. Replacing the plugin with a different fixture lacking `transform`
+is detected at runtime; removing it is also detected. The source-free typed
+call returns 42 from 17 and the independent second reference survives closing
+the first. No external plugin or untrusted native code is loaded.
