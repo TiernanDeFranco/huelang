@@ -10,13 +10,13 @@ Hue uses the same staging marker for compile-time values and macro invocations. 
 | `#name[...]` | Resolve the name. Expand a declarative macro or evaluate an ordinary function call |
 | `macro name { ... }` | Define a token-tree pattern macro that expands to one expression |
 | `macro fn`, `quote { ... }` | Execute the bounded record attribute subset. Other procedural forms parse |
-| `#Name[name]` | Run a supported record attribute and add one function |
-| `#Name[]` | Run a supported parameterless record attribute returning a list of checked declarations |
+| `#[Name(name)]` | Run a supported record attribute and add one function |
+| `#[Name]` | Run a supported parameterless record attribute returning a list of checked declarations |
 | `#[derive(Serialize)]` | Generate a normal `std::serialize::Serialize` implementation for a compatible record |
 
 The phases are module discovery, declaration generation against resolved record shapes, final import resolution, declarative expression expansion, trait resolution and semantic lowering, typed value evaluation, then project verification. An earlier import lookup is used by record attributes. Generated names participate in the final import pass. A typed compile-time value can replace its staged site. All generated syntax goes through ordinary semantic and memory checking.
 
-Built-in proof, target and allocator directives retain their compiler semantics. Names of built-in directives including `derive` are reserved in macro declarations.
+Directives and declaration attributes use `#[name]` or `#[name(arguments)]`. Expression and declaration-block macro calls use `#name[...]`. The previous declaration-attribute spelling `#Name[]` is rejected with a diagnostic pointing to `#[Name]`; it is not an alternative spelling for attributes. Built-in proof, target and allocator directives retain their compiler semantics. Names of built-in directives including `derive` are reserved in macro declarations.
 
 ## Compile-time values
 
@@ -38,7 +38,7 @@ fn example() -> i32 {
 
 Use-site `#` requests staging without a special declaration on the callee. A call to an `@fn` interface still spells its postfix marker, such as `#helper@(false)`. The evaluator supports exact scalar and bounded aggregate paths and rejects reached heap operations. The folded site contributes no runtime allocation effect. The evaluator executes the typed control-flow graph with exact signed and unsigned integers, booleans, characters, unit, supported optional values, bounded nested fixed arrays, plain records, and Copy enums. It supports local mutation, branches, loops, ordinary helper calls, resolved concrete trait methods, and ordinary Copy-generic functions specialized with concrete scalar, eligible optional, bounded fixed-array, plain record, or Copy enum types. A generic call evaluates the specialized contracts and CFG, including nested generic calls and value specialization, without emitting a runtime call. It checks arithmetic, initialization and contracts with the compiler's existing verification rules. A normal `None` is a value. Runtime locals cannot be captured. Create a binding inside the compile-time block or pass a literal or another staged value.
 
-Use `#assert` for symbolic reasoning about runtime data. A `contract` or `spec fn` can depend on a runtime parameter inside a proof. A staged computation needs an available concrete value and cannot directly call a specification declaration. Staged code can check inlined predicate clauses. A reached named proof application requires a completed symbolic proof and is rejected during concrete evaluation. See [proof contracts](CONTRACTS.md).
+Use `#[assert(condition)];` for symbolic reasoning about runtime data. A `contract` or `spec fn` can depend on a runtime parameter inside a proof. A staged computation needs an available concrete value and cannot directly call a specification declaration. Staged code can check inlined predicate clauses. A reached named proof application requires a completed symbolic proof and is rejected during concrete evaluation. See [proof contracts](CONTRACTS.md).
 
 Scalar `f32` and `f64` are also supported in staged calls, local values,
 fixed arrays, and plain records. Arithmetic `+`, `-`, `*`, `/` evaluates
@@ -189,7 +189,7 @@ Ordinary code can query `#std::syntax::field_count[Packet]` and `#std::syntax::f
 
 ## Attributes and derivation
 
-`#Name[identifier]` executes the named single-function form, while `#Name[]` can execute a parameterless local record generator returning `DeclListSyntax`. Each sees the same declared record shape; the original record is preserved and generated functions are inserted in declaration order. The list may add up to 32 ordinary function, struct, trait, inherent implementation or trait implementation declarations, including verified ABI exports, with the regular source/output budgets. It cannot introduce foreign declarations, imports, statements at module scope or recursively applied attributes.
+`#[Name(identifier)]` executes the named single-function form, while `#[Name]` can execute a parameterless local record generator returning `DeclListSyntax`. Each sees the same declared record shape; the original record is preserved and generated functions are inserted in declaration order. The list may add up to 32 ordinary function, struct, trait, inherent implementation or trait implementation declarations, including verified ABI exports, with the regular source/output budgets. It cannot introduce foreign declarations, imports, statements at module scope or recursively applied attributes.
 
 ```hue
 use std::syntax::*;
@@ -223,7 +223,7 @@ pub macro fn Lifecycle(item: FunctionSyntax) -> DeclListSyntax { quote {} }
 pub macro fn Method(item: FunctionSyntax) -> DeclListSyntax { quote {} }
 ```
 
-The exact empty quotation (or `return quote {};`) deliberately produces no declarations, while the compiler retains the resolved annotation on its target. Users can import these macros and write `#[State]` on a concrete record or `#Lifecycle[]` / `#Method[]` on an ordinary function. No runtime work or code-generation trust is introduced. Wrong declaration kind, arguments, duplicate annotations and unsupported nonempty function quotation are diagnostics. Both `hue query` and `hue symbols --json` report each marker's qualified name and definition/invocation locations in the declaration's `markers` array, enabling external build generators to consume compiler-validated metadata. An empty quotation is a marker, not an arbitrary ignored macro body.
+The exact empty quotation (or `return quote {};`) deliberately produces no declarations, while the compiler retains the resolved annotation on its target. Users can import these macros and write `#[State]` on a concrete record or `#[Lifecycle]` / `#[Method]` on an ordinary function. No runtime work or code-generation trust is introduced. Wrong declaration kind, arguments, duplicate annotations and unsupported nonempty function quotation are diagnostics. Both `hue query` and `hue symbols --json` report each marker's qualified name and definition/invocation locations in the declaration's `markers` array, enabling external build generators to consume compiler-validated metadata. An empty quotation is a marker, not an arbitrary ignored macro body.
 
 ### Generated record defaults
 
@@ -301,7 +301,7 @@ fn example() -> i32 {
 }
 ```
 
-An external API may instead publish `pub macro fn State(item: StructSyntax) -> DeclListSyntax { std::syntax::default_constructor(item) }`. The generated function and the resolved State marker are both visible to the compiler's tooling. Field-level `#default` and `#serialize` can coexist; `hue query` exposes each explicit default expression's source text as metadata. This does not change normal explicit record literals or impose a runtime initialization policy. See the [field defaults example](../examples/field_defaults/main.hue).
+An external API may instead publish `pub macro fn State(item: StructSyntax) -> DeclListSyntax { std::syntax::default_constructor(item) }`. The generated function and the resolved State marker are both visible to the compiler's tooling. Field-level `#[default(...)]` and `#[serialize(...)]` can coexist; `hue query` exposes each explicit default expression's source text as metadata. This does not change normal explicit record literals or impose a runtime initialization policy. See the [field defaults example](../examples/field_defaults/main.hue).
 
 ### Verified scalar C representation
 
