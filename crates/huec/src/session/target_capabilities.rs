@@ -348,7 +348,7 @@ fn ape_file_edge(result: &Check, caller: usize, target: usize) -> bool {
     // real standard module. Resolve that exact function identity rather than
     // trusting the name of an arbitrary provider method or a native alias.
     let native_read = project.lookup_function(module, &["self".into(), "read_all_native".into()]);
-    let native_write = project.lookup_function(module, &["self".into(), "write_all".into()]);
+    let native_write = project.lookup_function(module, &["self".into(), "write_all_native".into()]);
     let valid_call = (native_read == Ok(caller)
         && matches!(signature.name.as_str(), "hue_fs_open" | "hue_fs_read_all_into" | "hue_fs_close"))
         || (native_write == Ok(caller)

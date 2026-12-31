@@ -61,7 +61,15 @@ fn fs_provider_absent_on_freestanding_import_is_fine_call_is_not(){
         assert!(missing.diagnostics.iter().any(|d|d.message.contains("provider 'FileSystem' has no implementation")),"{:#?}",missing.diagnostics);
         assert!(native::emit(&missing).is_err());
     }
-
+    for (method,source) in [
+        ("write_all",r#"#[target(freestanding)] use std::fs::File;use std::ffi::CStr;@fn main(){let data:[u8;1]=[0];let _r=File::write_all@(CStr::literal("x"),&data);}"#),
+        ("read_all_path",r#"#[target(freestanding)] use std::fs::FileSystem;@fn main(){let name:[u8;1]=[42];let mut out:[u8;1]=[0];let _r=FileSystem::read_all_path@(&name,&mut out);}"#),
+        ("write_all_path",r#"#[target(freestanding)] use std::fs::write_all_path;@fn main(){let name:[u8;1]=[42];let data:[u8;1]=[0];let _r=write_all_path@(&name,&data);}"#),
+    ]{
+        f.write("main.hue",source);let c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("provider 'FileSystem' has no implementation")),"{method}: {:#?}",c.diagnostics);
+        assert!(native::emit(&c).is_err());
+    }
 }
 #[test]
 fn custom_filesystem_provider_keeps_same_interface_and_needs_no_host_native_fs(){
@@ -78,6 +86,9 @@ use std::ffi::CStr;
     unavailable read;
     unavailable close;
     unavailable create;
+    unavailable write_all;
+    unavailable read_all_path;
+    unavailable write_all_path;
     unavailable create_new;
     unavailable open_path;
     unavailable create_path;
@@ -128,7 +139,7 @@ use std::ffi::CStr;
     let source=native::emit(&checked).unwrap();assert!(!source.c_sources.iter().any(|(p,_)|p.ends_with("fs/native.c")));
 }
 const FILE_SOURCE:&str=r#"
-use std::fs::{FileSystem,File,read_all,ok,not_found,capacity_exceeded};
+use std::fs::{FileSystem,File,read_all,write_all,read_all_path,write_all_path,ok,not_found,capacity_exceeded};
 use std::ffi::CStr;
 @fn main()->i32{
     let mut bytes:[u8;4]=[0,0,0,0];
@@ -146,6 +157,25 @@ use std::ffi::CStr;
     if legacy.status!=complete.status||legacy.bytes!=complete.bytes{return 5;}
     let alias=read_all@(CStr::literal("test.bin"),&mut bytes);
     if alias.status!=complete.status||alias.bytes!=complete.bytes{return 7;}
+    let payload:[u8;2]=[42,17];
+    let w=FileSystem::write_all@(CStr::literal("result.bin"),&payload);
+    if w.status!=ok()||w.bytes!=2{return 8;}
+    let w=File::write_all@(CStr::literal("result.bin"),&payload);
+    if w.status!=ok()||w.bytes!=2{return 9;}
+    let w=write_all@(CStr::literal("result.bin"),&payload);
+    if w.status!=ok()||w.bytes!=2{return 10;}
+    let name:[u8;10]=[114,101,115,117,108,116,46,98,105,110];
+    let r=FileSystem::read_all_path@(&name,&mut short);
+    if r.status!=ok()||r.bytes!=2||short[0]!=42||short[1]!=17{return 11;}
+    let r=read_all_path@(&name,&mut short);let old=File::read_all_path@(&name,&mut short);
+    if r.status!=ok()||r.bytes!=2||old.status!=ok()||old.bytes!=2{return 12;}
+    let smaller:[u8;1]=[9];
+    let w=FileSystem::write_all_path@(&name,&smaller);
+    let w2=File::write_all_path@(&name,&smaller);
+    let w3=write_all_path@(&name,&smaller);
+    if w.status!=ok()||w.bytes!=1||w2.status!=ok()||w2.bytes!=1||w3.status!=ok()||w3.bytes!=1{return 13;}
+    let r=FileSystem::read_all@(CStr::literal("result.bin"),&mut short);
+    if r.status!=ok()||r.bytes!=1||short[0]!=9{return 14;}
     0
 }
 "#;
@@ -165,6 +195,12 @@ fn filesystem_legacy_aliases_have_selected_provider_identity_on_all_hosted_proje
         let [provider,file,legacy]=filesystem_ids(&checked);
         assert_eq!([file,legacy],[provider,provider]);
         assert!(checked.functions[provider].signature.name.starts_with("provider("));
+        for name in ["write_all","read_all_path","write_all_path"]{
+            let selected=fs_id(&checked,&format!("std::fs::FileSystem::{name}"));
+            assert_eq!(selected,fs_id(&checked,&format!("std::fs::{name}")));
+            assert_eq!(selected,fs_id(&checked,&format!("std::fs::File::{name}")));
+            assert!(checked.functions[selected].signature.name.starts_with("provider("));
+        }
     }
 }
 #[test]
@@ -179,6 +215,9 @@ impl FileSystem {
     unavailable read;
     unavailable close;
     unavailable create;
+    unavailable write_all;
+    unavailable read_all_path;
+    unavailable write_all_path;
     unavailable create_new;
     unavailable open_path;
     unavailable create_path;
@@ -502,6 +541,9 @@ impl FileSystem {
     unavailable rename_no_replace_path;
     unavailable rename_replace_path;
     unavailable create;
+    unavailable write_all;
+    unavailable read_all_path;
+    unavailable write_all_path;
     unavailable create_new;
     unavailable open_path;
     unavailable create_new_path;
@@ -680,6 +722,9 @@ fn partial_custom_filesystem_requires_explicit_missing_methods_and_rejects_reach
     fn read_all(path:&CStr,out:&mut [u8])->Transfer {Transfer{bytes:0,status:0}}
     unavailable open;unavailable read;unavailable close;
     unavailable create;
+    unavailable write_all;
+    unavailable read_all_path;
+    unavailable write_all_path;
     unavailable create_new;
     unavailable open_path;
     unavailable create_path;
@@ -812,7 +857,7 @@ linker=[{quoted},"--target=x86_64-w64-windows-gnu"]
 fn linux_whole_file_write_reports_delayed_buffered_close_failure(){
     assert!(std::path::Path::new("/dev/full").exists());
     let f=Fixture::new(r#"
-use std::fs::{File,ok};
+use std::fs::{File,FileSystem,write_all,write_all_path,ok};
 use std::ffi::CStr;
 @fn main()->i32{
     let data:[u8;1]=[42];
@@ -821,6 +866,11 @@ use std::ffi::CStr;
     let name:[u8;9]=[47,100,101,118,47,102,117,108,108];
     let dynamic=File::write_all_path@(&name,&data);
     if dynamic.bytes!=1 || dynamic.status==ok(){return 2;}
+    let p=FileSystem::write_all@(CStr::literal("/dev/full"),&data);
+    let a=write_all@(CStr::literal("/dev/full"),&data);
+    let d=FileSystem::write_all_path@(&name,&data);
+    let b=write_all_path@(&name,&data);
+    if p.bytes!=1||p.status==ok()||a.bytes!=1||a.status==ok()||d.bytes!=1||d.status==ok()||b.bytes!=1||b.status==ok(){return 3;}
     42
 }
 "#);

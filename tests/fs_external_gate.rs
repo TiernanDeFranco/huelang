@@ -10,6 +10,9 @@ use std::fs::{FileSystem,Transfer};use std::ffi::CStr;
     }
     unavailable open;unavailable read;unavailable close;
     unavailable create;
+    unavailable write_all;
+    unavailable read_all_path;
+    unavailable write_all_path;
     unavailable create_new;
     unavailable open_path;
     unavailable create_path;
@@ -41,6 +44,48 @@ use std::fs::{FileSystem,Transfer};use std::ffi::CStr;
     unavailable rename_replace_path;
 }
 "#;
+
+fn complete_adapter()->String{
+    ADAPTER.replace("unavailable write_all;",r#"fn write_all(path:&CStr,data:&[u8])->Transfer{Transfer{bytes:data.len(),status:0}}"#)
+        .replace("unavailable read_all_path;",r#"fn read_all_path(path:&[u8],out:&mut [u8])->Transfer{if out.len()==0{return Transfer{bytes:0,status:6};}out[0]=17;Transfer{bytes:1,status:0}}"#)
+        .replace("unavailable write_all_path;",r#"fn write_all_path(path:&[u8],data:&[u8])->Transfer{Transfer{bytes:data.len(),status:0}}"#)
+}
+const COMPLETE:&str=r#"
+use std::fs::{FileSystem,File,read_all,read_all_path,write_all,write_all_path};use std::ffi::CStr;
+@fn main()->i32{
+    let name:[u8;2]=[97,98];let data:[u8;2]=[9,17];let mut out:[u8;1]=[0];
+    let read_c=FileSystem::read_all@(CStr::literal("virtual"),&mut out);
+    let read_c_alias=read_all@(CStr::literal("virtual"),&mut out);
+    let read_c_old=File::read_all@(CStr::literal("virtual"),&mut out);
+    if read_c.bytes!=1||read_c_alias.bytes!=1||read_c_old.bytes!=1||out[0]!=42{return 1;}
+    let written=FileSystem::write_all@(CStr::literal("virtual"),&data);
+    let alias=write_all@(CStr::literal("virtual"),&data);
+    let old=File::write_all@(CStr::literal("virtual"),&data);
+    let read=FileSystem::read_all_path@(&name,&mut out);
+    let alias_read=read_all_path@(&name,&mut out);
+    let legacy_read=File::read_all_path@(&name,&mut out);
+    let dynamic=FileSystem::write_all_path@(&name,&data);
+    let alias_dynamic=write_all_path@(&name,&data);
+    let old_dynamic=File::write_all_path@(&name,&data);
+    #[assert(read.bytes<=out.len())];
+    if written.status==0&&written.bytes==2&&alias.bytes==2&&old.bytes==2&&read.bytes==1&&alias_read.bytes==1&&legacy_read.bytes==1&&out[0]==17&&dynamic.bytes==2&&alias_dynamic.bytes==2&&old_dynamic.bytes==2{42}else{2}
+}
+"#;
+#[test]
+fn external_complete_file_aliases_use_only_selected_pure_provider(){
+    let f=Fixture::new();f.write("adapter.hue",&complete_adapter());f.write("main.hue",COMPLETE);
+    let mut s=Session::default();s.set_source_os(SourceOs::Other);s.set_external_target(f.custom());
+    let c=f.check(&mut s);valid(&c);assert!(native::emit(&c).unwrap().c_sources.is_empty());
+    for name in ["read_all","write_all","read_all_path","write_all_path"]{
+        let id=|path:String|c.project.lookup_function(0,&path.split("::").map(str::to_owned).collect::<Vec<_>>()).unwrap();
+        let i=id(format!("std::fs::FileSystem::{name}"));assert_eq!(id(format!("std::fs::{name}")),i);assert_eq!(id(format!("std::fs::File::{name}")),i);
+        assert!(c.summaries[i].independently_verified());
+    }
+    f.write("adapter.hue",ADAPTER);let c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("explicitly unavailable")),"{:#?}",c.diagnostics);
+    assert!(native::emit(&c).is_err());
+}
+
 const PURE:&str=r#"
 use std::fs::{File,ok};
 use std::fs::File::{create,write,write_all};
@@ -56,13 +101,18 @@ use std::ffi::CStr;
 const HOST_CALLS:&[&str]=&[
     r#"use std::fs::{hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if !h.is_null(){hue_fs_close(h);}}"#,
     r#"use std::fs::{hue_fs_write,hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if h.is_null(){return;}let data:[u8;1]=[1];let _n=hue_fs_write@(h,&data,&mut status);hue_fs_close(h);}"#,
-    r#"use std::fs::File;use std::ffi::CStr;@fn main(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);}"#,
+    r#"use std::fs::{hue_fs_create,hue_fs_write_all_bytes,hue_fs_close};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if h.is_null(){return;}let data:[u8;1]=[1];let _n=hue_fs_write_all_bytes@(h,&data,&mut status);hue_fs_close(h);}"#,
     r#"use std::fs::{hue_fs_open_directory,hue_fs_close_directory};use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=hue_fs_open_directory@(CStr::literal("."),&mut status);if !h.is_null(){hue_fs_close_directory(h);}}"#,
     r#"use std::fs::async_io;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=async_io::start_read@(CStr::literal("unused.bin"),1,&mut status);if !h.is_null(){async_io::close_read(h);}}"#,
-    r#"use std::fs::File;use std::ffi::CStr;@fn hidden(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);} trusted ffi export @fn expose(){hidden@();} fn main(){}"#,
-    r#"use std::fs::File;use std::ffi::CStr;@fn hidden(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);} @fn main(){let cb=hidden;cb@();}"#,
+    r#"use std::fs::{hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn hidden(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if !h.is_null(){hue_fs_close(h);}} trusted ffi export @fn expose(){hidden@();} fn main(){}"#,
+    r#"use std::fs::{hue_fs_create,hue_fs_close};use std::ffi::CStr;@fn hidden(){let mut status:i32=0;let h=hue_fs_create@(CStr::literal("unused.bin"),0,&mut status);if !h.is_null(){hue_fs_close(h);}} @fn main(){let cb=hidden;cb@();}"#,
 ];
 const SELECTED_UNAVAILABLE:&[(&str,&str)]=&[
+        ("write_all",r#"use std::fs::File;use std::ffi::CStr;@fn main(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);}"#),
+        ("read_all_path",r#"use std::fs::File;@fn main(){let name:[u8;1]=[42];let mut out:[u8;1]=[0];let _r=File::read_all_path@(&name,&mut out);}"#),
+        ("write_all_path",r#"use std::fs::write_all_path;@fn main(){let name:[u8;1]=[42];let data:[u8;1]=[0];let _r=write_all_path@(&name,&data);}"#),
+        ("write_all",r#"use std::fs::File;use std::ffi::CStr;@fn hidden(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);} trusted ffi export @fn expose(){hidden@();} fn main(){}"#),
+        ("write_all",r#"use std::fs::File;use std::ffi::CStr;@fn hidden(){let data:[u8;1]=[1];let _t=File::write_all@(CStr::literal("unused.bin"),&data);} @fn main(){let cb=hidden;cb@();}"#),
         ("path_metadata",r#"use std::fs::{FileMetadata,path_metadata};use std::ffi::CStr;@fn main(){let mut data=FileMetadata{bytes:0,modified_seconds:0,kind:0};let _status=path_metadata@(CStr::literal("unused.bin"),&mut data);}"#),
         ("open_directory",r#"use std::fs::Directory;use std::ffi::CStr;@fn main(){let mut status:i32=0;let h=Directory::open@(CStr::literal("."),&mut status);if !h.is_null(){Directory::close(h);}}"#),
 ];
@@ -178,11 +228,13 @@ linker=[{quoted},"--target=x86_64-w64-windows-gnu"]
     let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
     let out=f.0.join("custom.exe");
     let build=||std::process::Command::new(&cli).current_dir(&f.0).args(["build","main.hue","--target","mock.toml","--release","--json","--out"]).arg(&out).output().unwrap();
+    f.write("adapter.hue",&complete_adapter());f.write("main.hue",COMPLETE);
     let result=build();assert!(result.status.success(),"{} {}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
     let report:serde_json::Value=serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["native"]["c_units"],0);
     let before=fs::read(&out).unwrap();
     assert_eq!(std::process::Command::new(&out).status().unwrap().code(),Some(42));
+    f.write("adapter.hue",ADAPTER);
     for source in HOST_CALLS{
         f.write("main.hue",source);
         let result=build();assert!(!result.status.success(),"unexpected host fallback");

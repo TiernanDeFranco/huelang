@@ -152,12 +152,19 @@ pub @fn write_from(file:^mut (), data:&[u8])->Transfer
     Transfer { bytes: count, status: status }
 }
 
-/// Target-selected filesystem capability. The complete-file read retains no
+/// Target-selected filesystem capability. Complete-file transfers retain no
 /// open resource. The native open/read/close methods use the selected
 /// implementation's concrete handle protocol, not an interchangeable pointer.
 pub provider FileSystem {
     @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer
         ens: [result.bytes <= out.len()];
+    @fn write_all(path: &CStr, data: &[u8]) -> Transfer
+        ens: [result.bytes <= data.len()];
+    @fn read_all_path(path:&[u8],out:&mut [u8])->Transfer
+        req:[Disjoint(path,path.len(),out,out.len())]
+        ens:[result.bytes<=out.len()];
+    @fn write_all_path(path:&[u8],data:&[u8])->Transfer
+        ens:[result.bytes<=data.len()];
     @fn open(path: &CStr, mode: i32, status: &mut i32) -> ^mut ()
         effects: [Read(path), Write(status), Acquire(FileSystem::close)];
     @fn read(file: ^mut (), out: &mut [u8], status: &mut i32) -> usize
@@ -238,6 +245,15 @@ impl FileSystem {
     @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer {
         read_all_native@(path, out)
     }
+    @fn write_all(path: &CStr, data: &[u8]) -> Transfer {
+        write_all_native@(path, data)
+    }
+    @fn read_all_path(path:&[u8],out:&mut [u8])->Transfer {
+        read_all_path_native@(path,out)
+    }
+    @fn write_all_path(path:&[u8],data:&[u8])->Transfer {
+        write_all_path_native@(path,data)
+    }
     use self::hue_fs_open as open;
     use self::hue_fs_read as read;
     use self::hue_fs_close as close;
@@ -275,6 +291,12 @@ impl FileSystem {
 
 /// The legacy API is the same target-selected function, not a wrapper.
 pub use self::FileSystem::read_all as read_all;
+/// Create/truncate a file, report partial progress and delayed buffered close errors.
+pub use self::FileSystem::write_all as write_all;
+/// Complete-file read into caller storage from a bounded dynamic byte path.
+pub use self::FileSystem::read_all_path as read_all_path;
+/// Create/truncate a bounded dynamic byte path and finish the transfer.
+pub use self::FileSystem::write_all_path as write_all_path;
 
 /// Query named path metadata without acquiring a handle; may observe a different state than a later open.
 pub use self::FileSystem::path_metadata as path_metadata;
@@ -304,7 +326,7 @@ pub use self::FileSystem::rename_replace_path as rename_replace_path;
 /// Create or truncate a file, write every byte or report the partial
 /// transfer. Check the buffered close for delayed writes and release the
 /// handle. The OS can still buffer data after a successful return.
-pub @fn write_all(path: &CStr, data: &[u8]) -> Transfer
+@fn write_all_native(path: &CStr, data: &[u8]) -> Transfer
     ens: [result.bytes <= data.len()]
 {
     let mut status: i32 = 0;
@@ -356,7 +378,7 @@ trusted ffi @fn hue_fs_rename_replace(source:&CStr,destination:&CStr)->i32
     effects:[Read(source),Read(destination)];
 
 /// Bounded complete-file read from a dynamic byte path.
-pub @fn read_all_path(path:&[u8],out:&mut [u8])->Transfer
+@fn read_all_path_native(path:&[u8],out:&mut [u8])->Transfer
     req:[Disjoint(path,path.len(),out,out.len())]
     ens:[result.bytes<=out.len()]
 {
@@ -368,7 +390,7 @@ pub @fn read_all_path(path:&[u8],out:&mut [u8])->Transfer
     Transfer{bytes:count,status:status}
 }
 /// Create/truncate the dynamic byte path and write every byte or report partial.
-pub @fn write_all_path(path:&[u8],data:&[u8])->Transfer
+@fn write_all_path_native(path:&[u8],data:&[u8])->Transfer
     ens:[result.bytes<=data.len()]
 {
     let mut status:i32=0;

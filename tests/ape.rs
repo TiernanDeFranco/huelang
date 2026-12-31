@@ -195,7 +195,7 @@ fn ape_build_publishes_a_single_com_when_cosmocc_is_configured() {
 
 const FILE_IO: &str = r#"
 use std::ffi::CStr;
-use std::fs::{File,FileSystem,read_all,ok};
+use std::fs::{File,FileSystem,read_all,write_all,ok};
 
 @fn main() -> i32 {
     let mut data: [u8; 1] = [0];
@@ -208,6 +208,9 @@ use std::fs::{File,FileSystem,read_all,ok};
 
     let written = File::write_all@(CStr::literal("output.bin"), &data);
     if written.status != ok() || written.bytes != 1 { return 3; }
+    let direct=FileSystem::write_all@(CStr::literal("output.bin"),&data);
+    let alias=write_all@(CStr::literal("output.bin"),&data);
+    if direct.status!=ok()||direct.bytes!=1||alias.status!=ok()||alias.bytes!=1{return 5;}
     0
 }
 "#;
@@ -218,6 +221,14 @@ fn ape_whole_file_provider_aliases_check_without_cosmocc() {
     // SysV64 ABI before locating the external Cosmopolitan toolchain.
     let fixture = Fixture::new(FILE_IO);
     report(fixture.without_tools(&["check", "--json"]));
+    for unsupported in [
+        r#"use std::fs::FileSystem;@fn main(){let path:[u8;1]=[42];let mut data:[u8;1]=[0];let _r=FileSystem::read_all_path@(&path,&mut data);}"#,
+        r#"use std::fs::File;@fn main(){let path:[u8;1]=[42];let data:[u8;1]=[0];let _r=File::write_all_path@(&path,&data);}"#,
+        r#"use std::fs::write_all;use std::ffi::CStr;@fn main(){let data:[u8;1]=[0];let cb=write_all;let _r=cb@(CStr::literal("out.bin"),&data);}"#,
+    ] {
+        fs::write(fixture.0.join("main.hue"),unsupported).unwrap();
+        fixture.rejects(&["check"], &["HUE-PKG004", "ape"]);
+    }
     for unsupported in [
         r#"use std::fs::File; use std::ffi::CStr;
 @fn main(){let mut status:i32=0;let f=File::open@(CStr::literal("input.bin"),0,&mut status);if !f.is_null(){File::close(f);}}"#,
