@@ -87,6 +87,11 @@ fn shader_artifact_mode(path: &Path, root: &Path, reachable: bool) -> Result<(Va
         let source = constants::specialize(modules::compose(path, root)?)?;
         if let Some(kernel) = compute::compile(&source)? {
             if reachable {return Err(source.error(0,"reachable draw reflection requires graphics"));}
+            if let Some(reflection)=kernel.resident{
+                let mut value=reflection.report();
+                value["stages"]=json!([report("compute",&kernel.words)]);
+                return Ok((value,bytes(&reflection.packet(&kernel.words))));
+            }
             return Ok((
                 json!({"kind":"compute", "workgroup_size":kernel.width,
                 "stages":[report("compute", &kernel.words)]}),

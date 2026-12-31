@@ -12,6 +12,7 @@ pub(super) struct Kernel {
     pub hue: String,
     pub words: Vec<u32>,
     pub width: u32,
+    pub resident: Option<super::resident::Reflection>,
 }
 
 pub(super) struct LoweredKernel {
@@ -21,14 +22,23 @@ pub(super) struct LoweredKernel {
     pub width: u32,
 }
 
+pub(super) enum LoweredCompute {
+    Map(LoweredKernel),
+    Resident(super::resident::Resident),
+}
 pub(super) fn compile(source: &Source) -> Result<Option<Kernel>, ShaderError> {
     let Some(kernel) = lower(source)? else { return Ok(None); };
-    let words = write_stage(kernel.module, &kernel.source, ShaderStage::Compute)?;
-    let hue = generated(kernel.cpu, kernel.width, &words);
-    Ok(Some(Kernel { hue, words, width: kernel.width }))
+    match kernel {
+        LoweredCompute::Map(kernel)=>{
+            let words=write_stage(kernel.module,&kernel.source,ShaderStage::Compute)?;
+            let hue=generated(kernel.cpu,kernel.width,&words);
+            Ok(Some(Kernel{hue,words,width:kernel.width,resident:None}))
+        }
+        LoweredCompute::Resident(kernel)=>kernel.compile(source).map(Some),
+    }
 }
 
-pub(super) fn lower(source: &Source) -> Result<Option<LoweredKernel>, ShaderError> {
+pub(super) fn lower(source: &Source) -> Result<Option<LoweredCompute>, ShaderError> {
     let tokens = text::lex(source)?;
     let Some(i) = tokens
         .windows(2)
@@ -36,6 +46,15 @@ pub(super) fn lower(source: &Source) -> Result<Option<LoweredKernel>, ShaderErro
     else {
         return Ok(None);
     };
+    // An actual WGSL compute entry has a builtin argument attribute. The
+    // old scalar map path keeps its exact syntax and typed CPU generation.
+    if let Some(j)=tokens[i..].iter().position(|t|t.text=="fn") {
+        let j=i+j;
+        if tokens.get(j+2).is_some_and(|t|t.text=="(")&&
+           tokens.get(j+3).is_some_and(|t|t.text=="@") {
+            return super::resident::lower(source).map(|kernel|Some(LoweredCompute::Resident(kernel)));
+        }
+    }
     let at = tokens[i].start;
     let invalid = || {
         source.error(
@@ -94,7 +113,7 @@ fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
     let cpu = host(&module, name.text).ok_or_else(||source.error(at,
         "portable compute requires a straight-line u32 map with immutable locals, arithmetic (+, -, *), bitwise operations, shifts, min or max"))?;
     optimize::specialize(&mut module);
-    Ok(Some(LoweredKernel { module, source: lowered, cpu, width }))
+    Ok(Some(LoweredCompute::Map(LoweredKernel { module, source: lowered, cpu, width })))
 }
 
 // compute_spirv is the original generated entry name. Its words carry

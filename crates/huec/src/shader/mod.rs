@@ -11,6 +11,7 @@ mod metal_storage;
 mod optimize;
 mod push;
 mod reachable_draw;
+mod resident;
 mod text;
 
 pub use export::{shader_artifact, shader_artifact_reachable_draw};

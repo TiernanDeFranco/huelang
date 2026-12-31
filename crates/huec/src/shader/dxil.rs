@@ -392,7 +392,12 @@ fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool,re
     let specialized=constants::specialize(composed).map_err(|e|e.to_string())?;
     if let Some(kernel)=super::compute::lower(&specialized).map_err(|e|e.to_string())?{
         if reachable{return Err("reachable draw reflection requires graphics".into());}
-        return compute_native::publish(kernel,path,root,out,dxc,module,graph,identity,companions);
+        return match kernel {
+            super::compute::LoweredCompute::Map(kernel)=>
+                compute_native::publish(kernel,path,root,out,dxc,module,graph,identity,companions),
+            super::compute::LoweredCompute::Resident(_)=>
+                Err("GPU-resident compute DXIL emission is not yet supported".into()),
+        };
     }
     let g=graphics_with_reachable_draw(specialized,reachable).map_err(|e|e.to_string())?;
     if g.native.mesh.is_some(){return Err("D3D12 mesh shaders are not yet supported; use a vertex entry".into());}

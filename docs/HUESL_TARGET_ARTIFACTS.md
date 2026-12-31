@@ -182,7 +182,7 @@ bounded native offscreen and Cocoa-window RHI provider on Apple unified-memory h
 artifacts, exact entry points, merged direct bindings and required buffer
 minimum sizes/size slots. The host adapter in `rhi_metal.h` is a trusted
 metadata boundary; it does not infer ABI from arbitrary metallib bytes.
-The native RHI test renders four 64×64 frames each for a plain and textured
+The native RHI test renders four 64Ã—64 frames each for a plain and textured
 triangle (32,768 exact pixels total), including per-frame ring uploads,
 stale and undersized buffer rejection and dynamic out-of-range shader reads.
 It also rejects invalid attachment format IDs and lifetimes. RGBA8 offscreen target readback waits for its exact producing command
@@ -191,9 +191,9 @@ from Hue's window API as backend user data. The provider owns a CAMetalLayer,
 uses native backing-pixel sizes, preserves the offscreen RGBA and window BGRA
 pipeline variants, submits/presents the acquired drawable, and skips hidden,
 minimized or unavailable surfaces. The native window test confirms actual
-positive presentation timestamps and exact BGRA pixels at 128×96 and 176×104
+positive presentation timestamps and exact BGRA pixels at 128Ã—96 and 176Ã—104
 (48,896 pixels across three presented captures), plus a framebuffer-only
-96×80 recreation, hide/show, close and layer teardown. Optional native
+96Ã—80 recreation, hide/show, close and layer teardown. Optional native
 pre-present hooks permit an explicit diagnostic blit; default presentation
 does not copy the drawable. Offscreen passes use the same generic API and
 remain RGBA8 even on a window device. Window devices have main-thread
@@ -221,7 +221,7 @@ standalone `hue shader` command keeps its original default. No GPU is probed
 at compile time. The native Metal renderer still rejects incompatible SPIR-V
 packets rather than compiling source at runtime. The offscreen HDR/depth
 example verifies a no-GPU-flag native build and explicit Vulkan rejection;
-separate backend packet and projection cache tests cover default→Vulkan→default.
+separate backend packet and projection cache tests cover defaultâ†’Vulkanâ†’default.
 The same generated Program/Draw/pack API carries versioned native stage packets
 with entry names, buffer minima and size-slot reflection. Direct MTLB libraries
 are always compiled offline; texture/sampler and guarded storage native Tier 2
@@ -481,13 +481,13 @@ refused. The old logical handle becomes invalid immediately on success.
 SPIR-V `.hsp` file reload remains explicitly unsupported on Metal (including
 before attempting file access), rather than confusing a native artifact with
 a Vulkan packet. RHI extension ABI v8 separates SPIR-V file-reload capability
-from prewarmed pipeline liveness. Version 2–7 tables retain their original
+from prewarmed pipeline liveness. Version 2â€“7 tables retain their original
 behavior and are never read beyond their declared layout; v1 has no extension.
 
 Native M1 oracle gates an actual in-flight frame, replaces the pipeline before
 the GPU can finish, and checks 8,192 exact old/new RGBA8 pixels in each of
 native argument-buffer and direct modes. A guard-page fixture checks legacy
-ABI 1–7 and v8 capability behavior, including unknown-version refusal. An
+ABI 1â€“7 and v8 capability behavior, including unknown-version refusal. An
 ordinary Hue source-free C application exercises the same public replacement
 API with compiler-generated Metal artifacts. This is a Metal implementation,
 not a Windows-native or file-reload parity claim.
@@ -527,3 +527,52 @@ alternative stage pairs or compute. The opt-in report contains
 without the option, reflection and compiler cache semantics remain
 unchanged. Layout IDs still hash the actual reflected ABI; callers must
 use the selected artifact's own bindings and draw size.
+
+## First typed GPU-resident compute artifact (compiler-only)
+
+An explicit compute entry with the global invocation builtin is distinct
+from the prepared scalar map (which still has a CPU implementation):
+
+```wgsl
+struct Row { pos:vec2f, color:vec4f, age:u32, }
+@group(0) @binding(0) var<storage,read> seed:array<Row,35>;
+@group(0) @binding(1) var<storage,read_write> result:array<Row,35>;
+@compute @workgroup_size(7)
+fn advance(@builtin(global_invocation_id) id:vec3u) {
+    if id.x >= 35u { return; }
+    let input=seed[id.x];
+    result[id.x]=Row(input.pos+vec2f(0.25,0.5),input.color,input.age+1u);
+}
+```
+
+The initial profile accepts a single one-dimensional entry, at most eight
+dense group-zero fixed storage bindings, 32-bit scalar/vector values and
+flat records with checked member layout, stride, count and byte extent.
+The typed guard must precede storage access. Writes and reads of writable
+storage use the invocation's own array element (and optional static
+field/component). Read-only storage may also use an in-range constant
+element. All invocation-indexed arrays must cover the guard. Independent
+arithmetic and structured conditional statements are allowed; local mutable
+storage, helper calls, loops, dynamic value/pointer indexing, atomics, shared
+workgroup state, images and indirect dispatch are not part of this profile.
+Full Naga validation and typed expression scopes are required. The guard
+must dominate every storage address and load (the implicit global address
+is not a load); whole-array access and pointer composition/selection are
+not permitted. The runtime must still validate actual backend reflection,
+buffer role/extent/alignment and conflicting writable aliases between
+binding slots. The structural layout ID is informational metadata, not a
+substitute for those checks or trusted bytecode verification. No guarantee
+that the shader writes every output element is implied.
+
+Vulkan export is a distinct little-endian `HCR1` packet (.hcr), not raw
+SPIR-V, HSP1 or the fixed map. Its eight-word header encodes magic, schema=1,
+backend=1, workgroup width, guarded invocation extent, binding count, stage
+word count and reserved zero. Each dense binding adds seven words: slot,
+access (1=read,3=read/write), stride, array count, required byte count and
+two words of structural element/stride/count layout ID. Actual validated
+SPIR-V follows. An imported shader generates `compute_artifact()`,
+`workgroup_size()` and `dispatch_extent()`; no CPU fallback is generated.
+
+This milestone is compile-time reflection/artifact only. There is no native
+resident-dispatch API yet, and D3D12/Metal resident shader emission reports
+unsupported. Existing graphics artifacts and prepared map APIs are unchanged.

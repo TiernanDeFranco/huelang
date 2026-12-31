@@ -37,6 +37,9 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool, 
     let source=constants::specialize(composed).map_err(|e|e.to_string())?;
     if let Some(kernel)=compute::lower(&source).map_err(|e|e.to_string())?{
         if reachable{return Err("reachable draw reflection requires graphics".into());}
+        let compute::LoweredCompute::Map(kernel)=kernel else{
+            return Err("GPU-resident compute Metal emission is not yet supported".into());
+        };
         if bindless{return Err("Metal portable compute uses direct storage buffers; bindless is unsupported".into());}
         return compute_artifact(&kernel,&graph_hash,out);
     }
@@ -294,6 +297,9 @@ pub(super) fn imported_module(path:&Path,root:&Path,source:&str,identity:&str)->
     let work=Scratch(work);
     let path_direct=work.0.join("direct.metallib");
     if let Some(kernel)=compute::lower(&specialized).map_err(|e|e.to_string())?{
+        let compute::LoweredCompute::Map(kernel)=kernel else{
+            return Err("GPU-resident compute Metal emission is not yet supported".into());
+        };
         let report=compute_artifact(&kernel,&graph,&path_direct)?;
         let data=fs::read(path_direct).map_err(|e|e.to_string())?;
         if tool_identity()?!=identity||modules::compose(path,root).map_err(|e|e.to_string())?.text!=source{

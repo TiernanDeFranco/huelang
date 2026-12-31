@@ -73,6 +73,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<bool, String> {
     if let Some(output) = output {
         let ext = if report["kind"] == "compute" {
             "spv"
+        } else if report["kind"] == "resident_compute" {
+            "hcr"
         } else {
             "hsp"
         };
