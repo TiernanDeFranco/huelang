@@ -152,6 +152,22 @@ pub @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer
     Transfer { bytes: count, status: status }
 }
 
+/// Target-selected filesystem capability. This first operation transfers into
+/// caller storage and retains no open resource at the interface. Raw owning
+/// handle operations continue using their verified native protocol until the
+/// provider interface can express acquisition and release.
+pub provider FileSystem {
+    @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer
+        ens: [result.bytes <= out.len()];
+}
+
+#[target(Windows, Linux, MacOS)]
+impl FileSystem {
+    @fn read_all(path: &CStr, out: &mut [u8]) -> Transfer {
+        read_all@(path, out)
+    }
+}
+
 /// Create or truncate a file, write every byte or report the partial
 /// transfer. Check the buffered close for delayed writes and release the
 /// handle. The OS can still buffer data after a successful return.

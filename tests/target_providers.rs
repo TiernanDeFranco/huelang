@@ -49,7 +49,7 @@ fn duplicate_missing_extra_or_wrong_signature_and_self_rejected(){
         ("provider A{fn f(self)->i32;} fn main()->i32{0}","no receiver"),
         ("provider A{fn f()->i32;} trait T{fn value(self)->i32;} impl T for A{fn value(self)->i32{0}} fn main()->i32{0}","not a trait receiver"),
         ("provider A{fn f()->i32{0}} fn main()->i32{0}","signatures ending"),
-        ("provider A{fn f(x:i32)->i32 req:[x>0];} fn main()->i32{0}","provider contracts"),
+        ("provider A{fn f(x:i32)->i32 req:[unknown>0];} fn main()->i32{0}","provider contract"),
     ] {
         let f=Fixture::new(source);let mut s=Session::one_shot();s.set_source_os(SourceOs::Windows);let checked=f.check(&mut s);
         assert!(checked.diagnostics.iter().any(|d|d.message.contains(needle)),"{source}: {:#?}",checked.diagnostics);

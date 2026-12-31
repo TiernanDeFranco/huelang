@@ -21,8 +21,8 @@ fn unsupported(method: &Method, declaration: bool) -> Option<&'static str> {
         || method.visibility.is_some() {
         return Some("provider functions are synchronous concrete functions with no receiver or individual visibility modifier");
     }
-    if !f.requires.is_empty() || !f.ensures.is_empty() || f.permissions.is_some() || f.cost.is_some() || f.runtime_requirement.is_some() {
-        return Some("provider contracts require verified interface-contract substitution; this version does not accept req/ens, permissions or cost clauses");
+    if f.permissions.is_some() || f.cost.is_some() || f.runtime_requirement.is_some() {
+        return Some("provider permission, cost and runtime requirements need verified interface effects; only req/ens are currently supported");
     }
     if method.has_body == declaration {
         return Some(if declaration { "provider declarations contain signatures ending in semicolons, not bodies" } else { "provider implementations require function bodies" });
@@ -39,6 +39,9 @@ impl Loader<'_> {
         for method in &declaration.methods {
             if let Some(message)=unsupported(method,true) {
                 self.diagnostics.push(Diagnostic::error("HUE-R017",message,method.span));return;
+            }
+            if let Err(error)=crate::traits::validate_provider_contract(&method.function) {
+                self.diagnostics.push(error);return;
             }
             if !names.insert(method.function.name.clone()) {
                 self.diagnostics.push(Diagnostic::error("HUE-R017","duplicate provider function",method.span));return;
@@ -83,13 +86,16 @@ impl Loader<'_> {
             }
             let mut methods=BTreeMap::new();
             let mut valid=true;
-            for method in implementation.methods {
+            for mut method in implementation.methods {
                 if let Some(message)=unsupported(&method,false) {
                     self.diagnostics.push(Diagnostic::error("HUE-R017",message,method.span));valid=false;continue;
                 }
                 let Some(index)=provider.declaration.methods.iter().position(|decl| decl.function.name==method.function.name) else {
                     self.diagnostics.push(Diagnostic::error("HUE-R017",format!("'{}' is not declared by provider '{}'",method.function.name,provider.declaration.name),method.span));valid=false;continue;
                 };
+                if let Err(error)=crate::traits::inherit_provider_contract(&provider.declaration.methods[index].function,&mut method.function,method.span) {
+                    self.diagnostics.push(error);valid=false;continue;
+                }
                 if methods.insert(index,method).is_some() {
                     self.diagnostics.push(Diagnostic::error("HUE-R017","duplicate provider function implementation",span));valid=false;
                 }
@@ -106,7 +112,9 @@ impl Loader<'_> {
                 // Unique code symbol even with equal method names on different providers.
                 function.name=format!("provider({})::{}",id,function.name);
                 let function_id=self.project.functions.len();
-                self.project.functions.push(FunctionEntry { module,function,span:method.span,visibility:Visibility::Private,trait_contract:None,trait_allocation:None,trait_ensures:None,bound_instance:None });
+                let declared_ensures=provider.declaration.methods[index].function.ensures.len();
+                let visible_contract=(!function.ensures.is_empty()).then_some(declared_ensures);
+                self.project.functions.push(FunctionEntry { module,function,span:method.span,visibility:Visibility::Private,trait_contract:None,trait_allocation:None,trait_ensures:visible_contract,bound_instance:None });
                 provider.implementations.insert(index,function_id);
             }
         }

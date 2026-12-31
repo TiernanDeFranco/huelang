@@ -1015,6 +1015,56 @@ fn normalize_clauses(
         .collect()
 }
 
+/// Provider contracts use the same bounded predicate canonicalizer as
+/// statically dispatched trait interfaces, without a nominal receiver or
+/// model functions. A declaration cannot resolve arbitrary names in the
+/// implementation's module: all normalized bindings are formal parameters
+/// or result, and supported compiler observations.
+pub(crate) fn validate_provider_contract(function: &Function) -> Result<(), Diagnostic> {
+    let mut names = BTreeMap::new();
+    for param in &function.params {
+        if param.name == "result" || names.insert(param.name.as_str(), param.name.as_str()).is_some() {
+            return Err(Diagnostic::error("HUE-R017","provider function parameters must be distinct and reserve result",param.span));
+        }
+    }
+    let models=Models::new();
+    for (clauses,postcondition) in [(&function.requires,false),(&function.ensures,true)] {
+        if postcondition {names.insert("result","result");}
+        for expression in clauses {
+            if !predicate_may_be_boolean(expression,function,postcondition,&models)
+                || normalize_contract(expression,&names,true,&models).is_none()
+            {
+                return Err(Diagnostic::error("HUE-R018","provider contract must be a supported Boolean predicate over declared parameters and result",expression.span));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn inherit_provider_contract(contract:&Function,implementation:&mut Function,span:Span)->Result<(), Diagnostic> {
+    if implementation.params.len()!=contract.params.len() {
+        return Err(Diagnostic::error("HUE-R017","provider implementation does not match its typed signature",span));
+    }
+    validate_provider_contract(implementation)?;
+    let mut renamed=contract.params.iter().zip(&implementation.params)
+        .map(|(a,b)|(a.name.as_str(),b.name.as_str())).collect::<BTreeMap<_,_>>();
+    let mut parameters=implementation.params.iter().map(|p|(p.name.as_str(),p.name.as_str())).collect::<BTreeMap<_,_>>();
+    let models=Models::new();
+    let requires=inherit_requirements(&contract.requires,&implementation.requires,&renamed,&parameters,implementation,&models);
+    renamed.insert("result","result");parameters.insert("result","result");
+    let ensures=inherit_guarantees(&contract.ensures,&implementation.ensures,&renamed,&parameters,implementation,&models);
+    let (Some(requires),Some(ensures))=(requires,ensures) else {
+        let mut error=Diagnostic::error("HUE-R018",format!("cannot verify altered contract for provider function '{}'",contract.name),span);
+        error.status=Some("UNPROVEN".into());
+        error.required.push("Implementation requirements must follow from the provider requirements; implementation guarantees must imply the provider guarantees.".into());
+        error.related.push(Related{span:contract.header,message:"provider contract declared here".into()});
+        error.help.push("Omit implementation req/ens to inherit and prove the interface contract.".into());
+        return Err(error);
+    };
+    implementation.requires=requires;implementation.ensures=ensures;
+    Ok(())
+}
+
 fn inherit_requirements(
     original: &[Expr],
     supplied: &[Expr],
