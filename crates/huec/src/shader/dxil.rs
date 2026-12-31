@@ -298,7 +298,7 @@ fn emit_hlsl(program:&Graphics)->Result<Vec<(&'static str,String)>,String>{
     Ok(result)
 }
 
-fn checked_container(bytes:&[u8])->bool{
+pub(super) fn checked_container(bytes:&[u8])->bool{
     let word=|at:usize|bytes.get(at..at.checked_add(4)?).map(|v|u32::from_le_bytes(v.try_into().unwrap()) as usize);
     if bytes.len()<32||bytes.len()>8*1024*1024||bytes.get(..4)!=Some(b"DXBC")
        ||word(24)!=Some(bytes.len()){return false;}

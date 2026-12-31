@@ -45,6 +45,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue shader FILE.huesl --backend d3d12 --dxc FILE [--reachable-draw] --out FILE.hdx|FILE.hue|FILE.hcr
        hue shader FILE.huesl --backend metal [--reachable-draw] --out FILE.metallib
        hue shader FILE.huesl --backend metal-bindless [--reachable-draw] --out FILE.metallib
+       hue shader --builtin indexed-compaction [--backend vulkan|d3d12] [--dxc FILE] --out FILE.hcp
        hue test FILE.hue [--json]
        hue lint <file-or-project> [--fix] [options]
        hue query <file-or-project> <name> [options]

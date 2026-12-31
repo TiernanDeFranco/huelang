@@ -21,7 +21,7 @@ pub mod resolve;
 pub mod sema;
 mod session;
 mod shader;
-pub use shader::{shader_artifact, shader_artifact_reachable_draw, dxil_artifact, dxil_module, dxil_artifact_reachable_draw, dxil_module_reachable_draw, metal_artifact, metal_bindless_artifact, metal_artifact_reachable_draw, ShaderBackend};
+pub use shader::{indexed_compaction_artifact, shader_artifact, shader_artifact_reachable_draw, dxil_artifact, dxil_module, dxil_artifact_reachable_draw, dxil_module_reachable_draw, metal_artifact, metal_bindless_artifact, metal_artifact_reachable_draw, ShaderBackend};
 mod summaries;
 pub mod syntax;
 pub mod target;

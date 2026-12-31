@@ -1,6 +1,7 @@
 //! Compile an imported .huesl module into typed Hue data at module discovery.
 //! Recheck the import graph on every load. Cache only validated shader programs.
 mod compute;
+mod compact_builtin;
 mod constants;
 mod draw;
 mod dxil;
@@ -15,6 +16,7 @@ mod resident;
 mod text;
 
 pub use export::{shader_artifact, shader_artifact_reachable_draw};
+pub use compact_builtin::indexed_compaction_artifact;
 pub use dxil::{dxil_artifact, dxil_module, dxil_artifact_reachable_draw, dxil_module_reachable_draw};
 pub use metal::{metal_artifact, metal_bindless_artifact, metal_artifact_reachable_draw};
 use naga::{
