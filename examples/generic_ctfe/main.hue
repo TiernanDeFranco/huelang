@@ -2,7 +2,7 @@ use ops::{choose, forward, maybe, repeated, checked};
 fn main()->i32 {
     let number = #choose[17, 25, false];
     let flag = #choose[true, false, true];
-    let optional = #[forward(11, 42, false)];
+    let optional = #forward[11, 42, false];
     let none = #maybe[false, 8];
     let value = #repeated::<3>(1, 7);
     let proof = #checked[9,true];
