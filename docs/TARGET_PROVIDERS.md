@@ -389,3 +389,43 @@ registry, Thread record, generated typed dispatch/copy bridge, private
 stateful native channels and other worker APIs are not migrated by this
 change. Their callback and lifetime protocols remain distinct; no raw
 typed payload authority or extra callback effects are introduced.
+
+
+## Snapshot thread registry
+
+`std::thread::ThreadRegistry` (also `std::thread::channel::ThreadRegistry`)
+selects thirteen existing native operations: launch, shutdown, register_key,
+find_key, try_find_key, peek, submit, run_to, busy, sync, publish, push and
+pull. Hosted Windows/Linux/macOS bind the original reviewed native
+declarations and exact effects. Launch owns a snapshot worker with a
+concrete Shutdown release slot and the existing independently verified
+Start callback and positive capacity precondition. `Thread::register`
+borrows only that selected owner and calls its selected register_key;
+it is not allowed to borrow a ThreadChannels, ThreadJobs or callback
+binding handle. The existing public launch/shutdown names are direct
+re-exports, and the ordinary Thread methods and destination use the same
+selected key registry. `Thread::main()` and `id()` remain pure.
+
+A Thread record remains a copyable key, not a native resource or owning
+reference. The native registry must reserve 0 as invalid, 1 as Main and
+never reuse a successful named key. Successful shutdown removes the
+registration before releasing its resources. A stale key must not resolve
+to its replacement or touch retired storage. Registration copies the
+name during the call, lookup/submit never expose a pointer, and ownership
+is still checked against the precise selected Shutdown method. A named
+custom target may implement this snapshot protocol in a registered native
+module. The pure Hue interfaces prove memory and handle use; no claim is
+made that arbitrary native code actually enforces its semantic registry
+requirements.
+
+This increment does not select managed-key creation/stopping
+(`Thread::new`, `Thread::stop`), attach/detach (`bind`, `unbind`),
+main job pump, scalar Dispatch or compiler-reserved typed dispatch/copy.
+These remain hosted-only through the existing native gate on a named OS
+without a hosted adapter. On the existing host registry run_to accepts
+managed workers only; launching a plain snapshot worker does not grant
+that authority. Existing managed hosted methods continue to consume the
+same original native registry. Dormant unsupported imports require no
+native linkage and no missing provider grants authority. Raw legacy host
+symbols retain both frontend and native planner checks. There is no new
+key lifetime proof, general Dealloc permission or user callback bridge.

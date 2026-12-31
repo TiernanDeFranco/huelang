@@ -97,12 +97,12 @@ impl ThreadChannels {
 }
 
 /// Launch a snapshot worker. Only the launch owner can shut it down.
-pub use hue_std_thread_launch as launch;
+pub use self::ThreadRegistry::launch as launch;
 pub trusted ffi @fn hue_std_thread_launch(worker: fn(u64) -> u64, capacity: usize) -> ^mut ()
     req: [capacity > 0]
     effects: [Start(worker), Acquire(hue_std_thread_shutdown), Dealloc];
 
-pub use hue_std_thread_shutdown as shutdown;
+pub use self::ThreadRegistry::shutdown as shutdown;
 pub trusted ffi fn hue_std_thread_shutdown(owner: ^mut ())
     effects: [Release(owner)];
 
@@ -133,11 +133,51 @@ trusted ffi fn hue_std_thread_publish(key: u64, value: u64) -> u8 effects: [];
 trusted ffi fn hue_std_thread_push(key: u64, value: u64) -> u8 effects: [];
 trusted ffi fn hue_std_thread_pull(key: u64, output: &mut u64) -> u8 effects: [Write(output)];
 
+/// Selected snapshot worker and key registry. The launch owner is an opaque
+/// resource; a registered Thread is a copyable lookup key, not ownership.
+/// Key 0 is invalid, 1 is Main, and successful named keys are never reused.
+/// Registry operations must reject stale keys without touching retired storage.
+pub provider ThreadRegistry {
+    @fn launch(worker: fn(u64) -> u64, capacity: usize) -> ^mut ()
+        req: [capacity > 0]
+        effects: [Start(worker), Acquire(ThreadRegistry::shutdown), Dealloc];
+    fn shutdown(owner: ^mut ()) effects: [Release(owner)];
+    fn register_key(owner: ^mut (), name: &[u8]) -> u64
+        effects: [BorrowHandle(owner, ThreadRegistry::shutdown), Read(name)];
+    fn find_key(name: &[u8]) -> u64 effects: [Read(name)];
+    fn try_find_key(name: &[u8]) -> u64 effects: [Read(name)];
+    fn peek(key: u64, output: &mut u64) -> u8 effects: [Write(output)];
+    fn submit(key: u64, input: u64) -> u8 effects: [];
+    fn run_to(key: u64, destination: u64, input: u64) -> u8 effects: [];
+    fn busy(key: u64) -> u8 effects: [];
+    fn sync(first: u64, second: u64) -> u8 effects: [];
+    fn publish(key: u64, value: u64) -> u8 effects: [];
+    fn push(key: u64, value: u64) -> u8 effects: [];
+    fn pull(key: u64, output: &mut u64) -> u8 effects: [Write(output)];
+}
+
+#[target(Windows,Linux,MacOS)]
+impl ThreadRegistry {
+    use self::hue_std_thread_launch as launch;
+    use self::hue_std_thread_shutdown as shutdown;
+    use self::hue_std_thread_bind as register_key;
+    use self::hue_std_thread_find as find_key;
+    use self::hue_std_thread_try_find as try_find_key;
+    use self::hue_std_thread_peek as peek;
+    use self::hue_std_thread_submit as submit;
+    use self::hue_std_thread_run_to as run_to;
+    use self::hue_std_thread_busy as busy;
+    use self::hue_std_thread_sync as sync;
+    use self::hue_std_thread_publish as publish;
+    use self::hue_std_thread_push as push;
+    use self::hue_std_thread_pull as pull;
+}
+
 /// Copyable address for a live worker. No pointer escapes a registry lookup.
 pub struct Thread { key: u64 }
 
 trusted ffi fn hue_std_thread_try_find(name: &[u8]) -> u64 effects: [Read(name)];
-pub fn destination(name: string) -> u64 { hue_std_thread_try_find(name.bytes()) }
+pub fn destination(name: string) -> u64 { ThreadRegistry::try_find_key(name.bytes()) }
 pub use hue_std_thread_dispatch as dispatch;
 pub trusted ffi fn hue_std_thread_dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
     effects: [Dispatch(block)];
@@ -155,42 +195,42 @@ impl Thread {
     pub fn main() -> Thread { Thread { key: 1 } }
     pub fn get(name: string) -> Option<Thread> { Thread::find(name) }
 
-    pub fn run(&self, input: u64) -> bool { hue_std_thread_submit(self.key, input) != 0 }
+    pub fn run(&self, input: u64) -> bool { ThreadRegistry::submit(self.key, input) != 0 }
     pub fn run_to(&self, destination: &Thread, input: u64) -> bool {
-        hue_std_thread_run_to(self.key, destination.key, input) != 0
+        ThreadRegistry::run_to(self.key, destination.key, input) != 0
     }
-    pub fn busy(&self) -> bool { hue_std_thread_busy(self.key) != 0 }
-    pub fn wait(&self) -> bool { hue_std_thread_sync(self.key, self.key) != 0 }
-    pub fn sync(&self, other: &Thread) -> bool { hue_std_thread_sync(self.key, other.key) != 0 }
+    pub fn busy(&self) -> bool { ThreadRegistry::busy(self.key) != 0 }
+    pub fn wait(&self) -> bool { ThreadRegistry::sync(self.key, self.key) != 0 }
+    pub fn sync(&self, other: &Thread) -> bool { ThreadRegistry::sync(self.key, other.key) != 0 }
     pub fn stop(&self) -> bool { hue_std_thread_stop(self.key) != 0 }
 
-    pub fn push(&self, value: u64) -> bool { hue_std_thread_push(self.key, value) != 0 }
+    pub fn push(&self, value: u64) -> bool { ThreadRegistry::push(self.key, value) != 0 }
     pub fn pull(&self) -> Option<u64> {
         let mut output: u64 = 0;
-        if hue_std_thread_pull(self.key, &mut output) == 0 { return None; }
+        if ThreadRegistry::pull(self.key, &mut output) == 0 { return None; }
         output
     }
-    pub fn publish(&self, value: u64) -> bool { hue_std_thread_publish(self.key, value) != 0 }
+    pub fn publish(&self, value: u64) -> bool { ThreadRegistry::publish(self.key, value) != 0 }
 
     pub fn register(name: &[u8], owner: ^mut ()) -> Option<Thread>
-        effects: [BorrowHandle(owner, hue_std_thread_shutdown), Read(name)]
+        effects: [BorrowHandle(owner, ThreadRegistry::shutdown), Read(name)]
     {
-        let key = hue_std_thread_bind(owner, name);
+        let key = ThreadRegistry::register_key(owner, name);
         if key == 0 { return None; }
         Thread { key: key }
     }
 
     pub fn find(name: string) -> Option<Thread> {
-        let key = hue_std_thread_find(name.bytes());
+        let key = ThreadRegistry::find_key(name.bytes());
         if key == 0 { return None; }
         Thread { key: key }
     }
 
     pub fn id(&self) -> u64 { self.key }
-    pub fn try_submit(&self, input: u64) -> bool { hue_std_thread_submit(self.key, input) != 0 }
+    pub fn try_submit(&self, input: u64) -> bool { ThreadRegistry::submit(self.key, input) != 0 }
     pub fn latest(&self) -> Option<u64> {
         let mut output: u64 = 0;
-        if hue_std_thread_peek(self.key, &mut output) == 0 { return None; }
+        if ThreadRegistry::peek(self.key, &mut output) == 0 { return None; }
         output
     }
 }

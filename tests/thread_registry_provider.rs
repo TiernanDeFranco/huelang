@@ -1,0 +1,296 @@
+use hue::{Session,Settings,native,VerificationStatus,ffi::CAbi,target::{SourceOs,ExternalTarget}};
+use std::{fs,path::PathBuf,sync::atomic::{AtomicUsize,Ordering}};
+
+const METHODS:&[(&str,&str)]=&[
+    ("launch","launch"),("shutdown","shutdown"),("register_key","bind"),
+    ("find_key","find"),("try_find_key","try_find"),("peek","peek"),("submit","submit"),
+    ("run_to","run_to"),("busy","busy"),("sync","sync"),("publish","publish"),("push","push"),("pull","pull"),
+];
+struct Fixture(PathBuf);
+impl Fixture{
+    fn new(source:&str)->Self{
+        static NEXT:AtomicUsize=AtomicUsize::new(0);
+        let f=Self(std::env::temp_dir().join(format!("hue-thread-registry-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed))));
+        fs::create_dir(&f.0).unwrap();f.write("main.hue",source);f.write("pause.c","#include <windows.h>
+void test_pause(void){Sleep(50);}
+");f
+    }
+    fn write(&self,name:&str,source:&str){fs::write(self.0.join(name),source).unwrap();}
+    fn check(&self,s:&mut Session)->hue::Check{s.check(&self.0.join("main.hue"),Settings::default())}
+    fn target(&self)->ExternalTarget{
+        let mut t=ExternalTarget::new(CAbi::Win64);t.name=Some("MockRegistry".into());
+        t.capabilities.insert("heap".into());t.capabilities.insert("thread".into());
+        t.modules.insert("adapter".into(),self.0.join("adapter.hue"));t
+    }
+}
+impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+fn id(c:&hue::Check,path:&str)->usize{c.project.lookup_function(0,&path.split("::").map(str::to_owned).collect::<Vec<_>>()).unwrap()}
+fn valid(c:&hue::Check){assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);}
+const HOST_PAUSE:&str=r#"use C "pause.c";trusted ffi fn test_pause() effects:[];"#;
+const APP:&str=r#"
+use std::thread::{Thread,ThreadRegistry,launch,shutdown,destination};
+use C "pause.c";trusted ffi fn test_pause() effects:[];
+fn worker(n:u64)->u64{n%1000}
+fn snapshot(physics:&Thread)->i32{
+    let mut accepted=physics.try_submit(42);let mut tries:usize=0;
+    while !accepted&&tries<10{test_pause();accepted=physics.run(42);tries+=1;}
+    if !accepted||!physics.wait(){return 1;}
+    let mut latest=physics.latest()??0;let mut waited:usize=0;
+    while latest!=42&&waited<10{test_pause();latest=physics.latest()??0;waited+=1;}
+    if latest!=42{return 2;}
+    let main=Thread::main();
+    if !main.sync(physics)||main.id()!=1{return 3;}
+    // Launched snapshot workers (unlike managed attach workers) do not
+    // accept run_to, but their main mailbox and snapshot operations work.
+    if physics.run_to(&main,21){return 4;}
+    if !main.push(99)||!main.publish(7){return 5;}
+    if (main.pull()??0)!=99||(main.latest()??0)!=7||main.pull()!=None{return 6;}
+    42
+}
+fn stale(t:&Thread)->bool{
+    let mut guard:u64=91;
+    let read=ThreadRegistry::peek(t.id(),&mut guard);
+    let pull=ThreadRegistry::pull(t.id(),&mut guard);
+    read==0&&pull==0&&guard==91&&t.latest()==None&&!t.run(1)&&!t.wait()&&!t.push(1)&&!t.publish(1)&&!t.busy()
+}
+@fn main()->i32{
+    let owner=ThreadRegistry::launch@(worker,3);if owner.is_null(){return 10;}
+    let named=Thread::register("Physics".bytes(),owner);
+    if named==None{shutdown(owner);return 11;}
+    let physics=named.inner();let key=physics.id();
+    let found=Thread::find("Physics");
+    if found==None||key<=1||destination("Main")!=1{
+        shutdown(owner);return 12;
+    }
+    let found_thread=found.inner();if found_thread.id()!=key{shutdown(owner);return 12;}
+    let selected=Thread::get("Physics");
+    if selected==None{shutdown(owner);return 13;}
+    let selected_thread=selected.inner();if selected_thread.id()!=key{shutdown(owner);return 13;}
+    let other=launch@(worker,1);
+    if other.is_null(){shutdown(owner);return 14;}
+    let duplicate=Thread::register("Physics".bytes(),other);
+    shutdown(other);
+    if duplicate!=None{shutdown(owner);return 15;}
+    let observed=snapshot(&physics);
+    ThreadRegistry::shutdown(owner);
+    if observed!=42{return observed;}
+    if Thread::find("Physics")!=None||destination("Physics")!=0||!stale(&physics){return 16;}
+    let next=launch@(worker,1);if next.is_null(){return 17;}
+    let again=Thread::register("Physics".bytes(),next);
+    if again==None{shutdown(next);return 18;}
+    let replacement=again.inner();let replacement_key=replacement.id();
+    let looked_up=ThreadRegistry::find_key("Physics".bytes());
+    let old_rejected=stale(&physics);
+    shutdown(next);
+    if replacement_key==key||replacement_key<=1||looked_up!=replacement_key||!old_rejected{return 19;}
+    if !stale(&replacement)||Thread::find("Physics")!=None{return 20;}
+    42
+}
+"#;
+const ADAPTER:&str=r#"
+use std::thread::ThreadRegistry;
+use C "mock.c";
+pub trusted ffi @fn mock_launch(worker:fn(u64)->u64,capacity:usize)->^mut ()
+    req:[capacity>0] effects:[Start(worker),Acquire(mock_shutdown),Dealloc];
+pub trusted ffi fn mock_shutdown(owner:^mut ()) effects:[Release(owner)];
+pub trusted ffi fn mock_register_key(owner:^mut (),name:&[u8])->u64 effects:[BorrowHandle(owner,mock_shutdown),Read(name)];
+pub trusted ffi fn mock_find_key(name:&[u8])->u64 effects:[Read(name)];
+pub trusted ffi fn mock_try_find_key(name:&[u8])->u64 effects:[Read(name)];
+pub trusted ffi fn mock_peek(key:u64,output:&mut u64)->u8 effects:[Write(output)];
+pub trusted ffi fn mock_submit(key:u64,input:u64)->u8 effects:[];
+pub trusted ffi fn mock_run_to(key:u64,destination:u64,input:u64)->u8 effects:[];
+pub trusted ffi fn mock_busy(key:u64)->u8 effects:[];
+pub trusted ffi fn mock_sync(first:u64,second:u64)->u8 effects:[];
+pub trusted ffi fn mock_publish(key:u64,value:u64)->u8 effects:[];
+pub trusted ffi fn mock_push(key:u64,value:u64)->u8 effects:[];
+pub trusted ffi fn mock_pull(key:u64,output:&mut u64)->u8 effects:[Write(output)];
+pub trusted ffi fn test_pause() effects:[];
+#[target(MockRegistry)] impl ThreadRegistry{
+    use self::mock_launch as launch;
+    use self::mock_shutdown as shutdown;
+    use self::mock_register_key as register_key;
+    use self::mock_find_key as find_key;
+    use self::mock_try_find_key as try_find_key;
+    use self::mock_peek as peek;
+    use self::mock_submit as submit;
+    use self::mock_run_to as run_to;
+    use self::mock_busy as busy;
+    use self::mock_sync as sync;
+    use self::mock_publish as publish;
+    use self::mock_push as push;
+    use self::mock_pull as pull;
+}
+"#;
+const MISSING:&str=r#"
+use std::thread::ThreadRegistry;
+#[target(MockRegistry)] impl ThreadRegistry{
+    unavailable launch;unavailable shutdown;unavailable register_key;
+    unavailable find_key;unavailable try_find_key;unavailable peek;unavailable submit;
+    unavailable run_to;unavailable busy;unavailable sync;unavailable publish;unavailable push;unavailable pull;
+}
+"#;
+fn mock_c()->String{
+    let mut text=String::new();
+    for (method,raw) in METHODS{text.push_str(&format!("#define hue_std_thread_{raw} mock_{method}
+"));}
+    // Test-only explicit local registry implementation under its own names.
+    // The reviewed worker and registry run on actual Win32, not a fake queue.
+    text.push_str(include_str!("../std/src/thread/channel.c"));
+    text.push_str("
+void test_pause(void){Sleep(50);}
+");
+    text
+}
+fn custom_fixture(f:&Fixture){
+    f.write("adapter.hue",ADAPTER);f.write("mock.c",&mock_c());
+    for (name,text) in [("host.h",include_str!("../std/src/thread/host.h")),("identity.h",include_str!("../std/src/thread/identity.h")),("channel.h",include_str!("../std/src/thread/channel.h"))]{f.write(name,text);}
+}
+fn custom_app()->String{APP.replace(HOST_PAUSE,"use adapter::test_pause;")}
+#[test]
+fn hosted_registry_selects_exact_native_ids_and_ordinary_register_closer(){
+    let f=Fixture::new(APP);let mut s=Session::default();s.set_proof_cache_path(f.0.join("proof.cache"));
+    for os in [SourceOs::Windows,SourceOs::Linux,SourceOs::Macos,SourceOs::Windows]{
+        s.set_source_os(os);let c=f.check(&mut s);valid(&c);
+        for (method,raw) in METHODS{
+            let i=id(&c,&format!("std::thread::ThreadRegistry::{method}"));
+            assert_eq!(i,id(&c,&format!("std::thread::channel::ThreadRegistry::{method}")));
+            let symbol=format!("hue_std_thread_{raw}");
+            assert_eq!(c.functions[i].signature.ffi.as_ref().unwrap().symbol,symbol);
+            assert!(c.functions[i].signature.foreign.is_some());
+        }
+        for method in ["launch","shutdown"]{
+            assert_eq!(id(&c,&format!("std::thread::{method}")),id(&c,&format!("std::thread::ThreadRegistry::{method}")));
+        }
+        let close=id(&c,"std::thread::ThreadRegistry::shutdown");
+        let r=id(&c,"std::thread::Thread::register");
+        let frame=serde_json::to_value(c.functions[r].signature.permission_frame.as_ref().unwrap()).unwrap();
+        assert_eq!(frame["handle_borrows"][0]["closer"].as_u64(),Some(close as u64));
+        let native=native::emit(&c).unwrap();assert!(native.c_sources.iter().any(|(p,_)|p.ends_with("thread/channel.c")));
+    }
+}
+
+#[test]
+fn custom_registry_is_lazy_and_does_not_enable_managed_keys_or_dispatch(){
+    let f=Fixture::new(&custom_app());custom_fixture(&f);let mut s=Session::default();
+    s.set_source_os(SourceOs::Other);s.set_external_target(f.target());let c=f.check(&mut s);valid(&c);
+    for (method,_) in METHODS{
+        let i=id(&c,&format!("std::thread::ThreadRegistry::{method}"));assert_eq!(i,id(&c,&format!("adapter::mock_{method}")));
+    }
+    let close=id(&c,"std::thread::ThreadRegistry::shutdown");let r=id(&c,"std::thread::Thread::register");
+    let frame=serde_json::to_value(c.functions[r].signature.permission_frame.as_ref().unwrap()).unwrap();
+    assert_eq!(frame["handle_borrows"][0]["closer"].as_u64(),Some(close as u64));
+    let native=native::emit(&c).unwrap();assert_eq!(native.c_sources.len(),1);assert!(native.c_sources[0].0.ends_with("mock.c"));
+    let raw=r#"use std::thread::channel::{hue_std_thread_launch,hue_std_thread_shutdown};
+fn worker(n:u64)->u64{n}
+@fn hidden(){let h=hue_std_thread_launch@(worker,1);if !h.is_null(){hue_std_thread_shutdown(h);}}"#;
+    for source in [
+        format!("{raw}@fn main(){{hidden@();}}"),
+        format!("{raw}@fn main(){{let cb=hidden;cb@();}}"),
+        format!("{raw}trusted ffi export @fn expose(){{hidden@();}}fn main(){{}}"),
+        r#"use std::thread::Thread;@fn main(){let t=Thread::new@("managed");}"#.into(),
+        "use std::thread::Thread;fn main(){let t=Thread::main();let x=t.stop();}".into(),
+        "use std::thread::{Thread,bind,unbind};fn worker(n:u64)->u64{n}@fn main(){let t=Thread::main();let h=bind@(t.id(),worker);if !h.is_null(){unbind(h);}}".into(),
+        "use std::thread::{Thread,dispatch};fn worker(n:u64)->u64{n}fn main(){let t=Thread::main();let x=dispatch(t.id(),worker,1);}".into(),
+        "use std::thread::Thread;fn main(){let x=Thread::pump(1);}".into(),
+        "use std::thread::Thread;struct Payload{n:u64}fn main(){let t=Thread::main();let p=Payload{n:42};let queued=#threaded[t,p]{p.n};}".into(),
+    ]{
+        f.write("main.hue",&source);let mut c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-PKG004"&&d.message.contains("no hosted thread backend")),"{source}: {:#?}",c.diagnostics);
+        c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    }
+    f.write("main.hue",&format!("{raw}use std::thread::ThreadRegistry;fn main()->i32{{42}}"));
+    let c=f.check(&mut s);valid(&c);assert!(native::emit(&c).unwrap().c_sources.is_empty());
+    f.write("adapter.hue",MISSING);
+    let c=f.check(&mut s);valid(&c);
+    let i=id(&c,"std::thread::ThreadRegistry::launch");assert_eq!(c.summaries[i].status,VerificationStatus::Unavailable);
+    let register=id(&c,"std::thread::Thread::register");
+    assert_eq!(c.summaries[register].status,VerificationStatus::Unavailable);
+    assert!(c.functions[i].signature.permission_frame.is_none()&&c.functions[register].signature.permission_frame.is_none());
+    assert!(native::emit(&c).unwrap().c_sources.is_empty());
+    f.write("main.hue",r#"use std::thread::{Thread,launch,shutdown};fn worker(n:u64)->u64{n}@fn main(){let h=launch@(worker,1);if !h.is_null(){shutdown(h);}}"#);
+    let mut c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("ThreadRegistry::launch")&&d.message.contains("unavailable")),"{:#?}",c.diagnostics);
+    c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    f.write("adapter.hue","fn unused(){}");let c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("provider 'ThreadRegistry' has no implementation")),"{:#?}",c.diagnostics);
+    f.write("adapter.hue",&ADAPTER.replace("use self::mock_shutdown as shutdown;","unavailable shutdown;"));f.write("main.hue","fn main(){}");
+    let c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"&&d.message.contains("concrete Release")),"{:#?}",c.diagnostics);
+}
+
+#[test]
+fn snapshot_launch_and_register_reject_wrong_owner_and_worker_bindings(){
+    let f=Fixture::new("");let mut s=Session::default();s.set_source_os(SourceOs::Windows);
+    let imports="use std::thread::{Thread,ThreadJobs,launch,shutdown,bind,unbind};use std::thread::channel::ThreadChannels;fn worker(n:u64)->u64{n}";
+    let launch="let h=launch@(worker,1);if h.is_null(){return;}";
+    for body in [
+        format!("{launch}ThreadJobs::close(h);"),
+        format!("{launch}ThreadChannels::close(h);"),
+        format!("{launch}unbind(h);"),
+        format!(r#"{launch}shutdown(h);let t=Thread::register("X".bytes(),h);"#),
+        r#"let h=ThreadJobs::start_u64@(worker,42);if !h.is_null(){let t=Thread::register("X".bytes(),h);ThreadJobs::close(h);}"#.into(),
+        r#"let h=ThreadChannels::open_u64@(worker,1);if !h.is_null(){let t=Thread::register("X".bytes(),h);ThreadChannels::close(h);}"#.into(),
+        "let h=ThreadChannels::open_u64@(worker,1);if !h.is_null(){shutdown(h);}".into(),
+        "let t=Thread::main();let h=bind@(t.id(),worker);if !h.is_null(){shutdown(h);}".into(),
+    ]{
+        f.write("main.hue",&format!("{imports}@fn main(){{{body}}}"));let c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F014"),"{body}: {:#?}",c.diagnostics);assert!(native::emit(&c).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore="requires packaged Hue native tools"]
+fn hosted_snapshot_registry_runs_source_free_both_backends(){
+    let f=Fixture::new(APP);
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    for backend in ["c","cranelift"]{for release in [false,true]{
+        let out=f.0.join(format!("{backend}-{release}.exe"));let mut cmd=std::process::Command::new(&cli);
+        cmd.current_dir(&f.0).args(["build","main.hue","--backend",backend,"--out"]).arg(&out);if release{cmd.arg("--release");}
+        let b=cmd.output().unwrap();assert!(b.status.success(),"{} {}",String::from_utf8_lossy(&b.stdout),String::from_utf8_lossy(&b.stderr));
+    }}
+    for name in ["main.hue","pause.c"]{fs::remove_file(f.0.join(name)).unwrap();}
+    for backend in ["c","cranelift"]{for release in [false,true]{assert_eq!(std::process::Command::new(f.0.join(format!("{backend}-{release}.exe"))).status().unwrap().code(),Some(42));}}
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore="requires explicit local Win32 mock C compiler"]
+fn custom_selected_registry_keeps_names_and_stale_keys_in_same_native_namespace(){
+    let f=Fixture::new(&custom_app());custom_fixture(&f);
+    let cc=std::env::var("HUE_TEST_CUSTOM_CC").expect("local mock C compiler").replace('\\',"/");
+    let q=serde_json::to_string(&cc).unwrap();
+    let profile=format!(r#"format=1
+name="MockRegistry"
+arch="x86_64"
+abi="win64"
+data_layout="llp64-le"
+os="none"
+environment="hosted"
+backend="c"
+capabilities=["heap","thread"]
+entry="hue"
+[modules]
+adapter="adapter.hue"
+[toolchain]
+cc=[{q},"--target=x86_64-w64-windows-gnu"]
+linker=[{q},"--target=x86_64-w64-windows-gnu"]
+"#);f.write("target.toml",&profile);
+    let cli=std::env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let out=f.0.join("custom.exe");
+    let b=std::process::Command::new(&cli).current_dir(&f.0).args(["build","main.hue","--target","target.toml","--release","--json","--out"]).arg(&out).output().unwrap();
+    assert!(b.status.success(),"{} {}",String::from_utf8_lossy(&b.stdout),String::from_utf8_lossy(&b.stderr));let report:serde_json::Value=serde_json::from_slice(&b.stdout).unwrap();assert_eq!(report["native"]["c_units"],1);
+    for name in ["main.hue","adapter.hue","mock.c","pause.c","host.h","identity.h","channel.h","target.toml"]{fs::remove_file(f.0.join(name)).unwrap();}
+    assert_eq!(std::process::Command::new(out).status().unwrap().code(),Some(42));
+}
+
+#[test]
+fn snapshot_registry_does_not_extend_ape_or_freestanding_native_authority(){
+    use hue::resolve::{PackageGraph,SourcePackage,PackageKind,TargetKind};
+    let f=Fixture::new("use std::thread::ThreadRegistry;fn main()->i32{42}");
+    let graph=PackageGraph{name:"ape_registry".into(),root:SourcePackage{entry:f.0.join("main.hue"),source_root:f.0.clone(),kind:PackageKind::Exe,dependencies:Default::default()},
+        dependencies:Default::default(),target:Some(TargetKind::Hosted),firmware:None,ape:true,forbid_heap:false,native_interfaces:Default::default(),package_dirs:[f.0.clone()].into()};
+    let mut s=Session::default();s.set_source_os(SourceOs::Windows);valid(&s.check_package(&graph,Settings::default()));
+    f.write("main.hue","use std::thread::{launch,shutdown};fn worker(n:u64)->u64{n}@fn main(){let h=launch@(worker,1);if !h.is_null(){shutdown(h);}}");
+    let c=s.check_package(&graph,Settings::default());assert!(c.diagnostics.iter().any(|d|d.code=="HUE-PKG004"&&d.message.contains("explicit native provider method bindings")),"{:#?}",c.diagnostics);assert!(native::emit(&c).is_err());
+    f.write("main.hue","#[target(freestanding)] use std::thread::ThreadRegistry;fn main()->i32{42}");
+    let c=f.check(&mut Session::default());assert!(c.diagnostics.iter().any(|d|d.message.contains("requires a hosted target")),"{:#?}",c.diagnostics);
+}

@@ -67,4 +67,4 @@ impl ThreadJobs {
     use self::hue_std_thread_try_result_u64 as try_result_u64;
 }
 
-pub use self::channel::{Thread, bind, unbind, launch, shutdown, destination, dispatch};
+pub use self::channel::{Thread, ThreadRegistry, bind, unbind, launch, shutdown, destination, dispatch};
