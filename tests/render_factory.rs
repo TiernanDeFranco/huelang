@@ -74,6 +74,8 @@ fn offscreen_factory_selects_matching_backend_and_no_window_borrow() {
     for (os,backend,selected,symbol) in [
         (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("not-used-dxc")},"hue_d3d12.c","hue_render_d3d12_open_offscreen"),
         (SourceOs::Macos,ShaderBackend::Metal,"hue_metal.m","hue_render_metal_open_offscreen"),
+        (SourceOs::Windows,ShaderBackend::Vulkan,"hue_vulkan.c","hue_render_vulkan_open_offscreen"),
+        (SourceOs::Linux,ShaderBackend::Vulkan,"hue_vulkan.c","hue_render_vulkan_open_offscreen"),
         (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("not-used-dxc")},"hue_d3d12.c","hue_render_d3d12_open_offscreen"),
     ] {
         s.set_source_os(os);s.set_shader_backend(backend.clone());
@@ -83,11 +85,14 @@ fn offscreen_factory_selects_matching_backend_and_no_window_borrow() {
             assert_eq!(source.c_sources.iter().any(|(p,_)|p.ends_with(name)),name==selected,"{selected} vs {name}");
         }
         assert!(source.units.join("\n").contains(symbol));
+        if os==SourceOs::Linux {
+            assert!(!source.c_sources.iter().any(|(p,_)|p.ends_with("window/native.c")||p.ends_with("window/x11.c")));
+        }
         let mut fresh=Session::default();fresh.set_source_os(os);fresh.set_shader_backend(backend);
         let clean=native::emit(&f.check(&mut fresh)).unwrap();
         assert_eq!(source.c_sources.iter().map(|(p,_)|p).collect::<Vec<_>>(),clean.c_sources.iter().map(|(p,_)|p).collect::<Vec<_>>());
     }
-    for (os,backend) in [(SourceOs::Windows,ShaderBackend::Vulkan),(SourceOs::Linux,ShaderBackend::Vulkan),(SourceOs::Macos,ShaderBackend::Vulkan),(SourceOs::Windows,ShaderBackend::Metal)] {
+    for (os,backend) in [(SourceOs::Linux,ShaderBackend::Metal),(SourceOs::Macos,ShaderBackend::Vulkan),(SourceOs::Windows,ShaderBackend::Metal)] {
         s.set_source_os(os);s.set_shader_backend(backend);
         let checked=f.check(&mut s);assert!(!checked.diagnostics.is_empty());assert!(native::emit(&checked).is_err());
     }

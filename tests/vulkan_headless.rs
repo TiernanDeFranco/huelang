@@ -1,0 +1,49 @@
+#![cfg(windows)]
+use std::{env,fs,path::{Path,PathBuf},process::{Command,Output},time::SystemTime};
+fn ok(out:Output,stage:&str)->Output{
+    assert!(out.status.success(),"{stage}: {:?}\n{}\n{}",out.status.code(),String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));out
+}
+struct Scratch(PathBuf);
+impl Drop for Scratch{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+#[test]
+#[ignore="requires Vulkan GPU, Vulkan headers/MinGW import library, bundled Clang and portable CLI"]
+fn real_surface_free_vulkan_raster_and_public_factory(){
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=Scratch(env::temp_dir().join(format!("hue-vulkan-headless-{}-{stamp}",std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let native=root.join("std/src/render/native");
+    let fixture=root.join("tests/fixtures/vulkan");
+    let shader=root.join("tests/fixtures/d3d12/offscreen_factory.huesl");
+    let (report,bytes)=hue::shader_artifact(&shader,shader.parent().unwrap()).unwrap();
+    assert_eq!(&bytes[..4],b"HSP1");assert_eq!(report["draw_bytes"],4);
+    let artifact=scratch.0.join("offscreen.hsp");fs::write(&artifact,bytes).unwrap();
+    let sdk=PathBuf::from(env::var_os("HUE_TEST_VULKAN_MINGW").expect("set HUE_TEST_VULKAN_MINGW to Vulkan MinGW headers/import library root"));
+    let clang=PathBuf::from(env::var_os("HUE_TEST_CUSTOM_CC").expect("set HUE_TEST_CUSTOM_CC to bundled Windows Clang"));
+    let exe=scratch.0.join("native.exe");
+    ok(Command::new(clang).current_dir(&scratch.0).args(["-std=c11","-O2","-I"])
+        .arg(&native).arg("-I").arg(sdk.join("include")).arg(fixture.join("offscreen-factory-gpu.c"))
+        .arg("-L").arg(sdk.join("lib")).args(["-lvulkan-1","-luser32","-o"]).arg(&exe).output().unwrap(),"native Vulkan WSI spy oracle");
+    let out=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"actual Vulkan windowless/hidden-window control");
+    let text=String::from_utf8_lossy(&out.stdout);assert_eq!(text.matches("175 RGBA8_SRGB pixels, ten frames, no WSI/sem/window, swap pass rejected safely").count(),2,"{text}");
+    assert!(text.contains("PASS existing hidden-window factory and actual WSI control"),"{text}");
+    let stderr=String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("Vulkan validation error"),"{stderr}");println!("{text}\n{stderr}");
+    let cli=PathBuf::from(env::var_os("HUE_TEST_PORTABLE_CLI").expect("set HUE_TEST_PORTABLE_CLI"));
+    for backend in ["c","cranelift"]{
+        for profile in ["dev","release"]{
+            let project=scratch.0.join(format!("{backend}-{profile}-source"));fs::create_dir(&project).unwrap();
+            fs::copy(&shader,project.join("offscreen_factory.huesl")).unwrap();
+            fs::copy(fixture.join("offscreen-factory-main.hue"),project.join("main.hue")).unwrap();
+            let output=scratch.0.join(format!("{backend}-{profile}.exe"));
+            let cache=scratch.0.join(format!("{backend}-{profile}-cache"));
+            let mut build=Command::new(&cli);build.current_dir(&project).env("HUE_STD_PATH",root.join("std"))
+                .args(["build","main.hue","--shader-backend","vulkan","--backend",backend,"--c-include"]).arg(sdk.join("include"))
+                .arg("--c-library-path").arg(sdk.join("lib")).args(["--jobs","2","--shared-cache"]).arg(&cache).arg("--out").arg(&output);
+            if profile=="release"{build.arg("--release");}
+            ok(build.output().unwrap(),"public Vulkan headless factory build");
+            fs::remove_dir_all(&project).unwrap();if cache.exists(){fs::remove_dir_all(&cache).unwrap();}
+            let out=ok(Command::new(output).current_dir(&scratch.0).env("PATH","").env_remove("HUE_STD_PATH").output().unwrap(),"source-free Vulkan headless render");
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("Vulkan validation error"));
+        }
+    }
+}

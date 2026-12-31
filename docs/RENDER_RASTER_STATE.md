@@ -92,3 +92,22 @@ program fields). The generic factory does not alter the existing pipeline APIs.
 consuming the current frame. Nonzero force remains unsupported; no bindful
 or compute capability is added by the factory. Ordinary window creation and
 presentation remain unchanged.
+
+### Surface-free Vulkan
+
+On hosted Windows and Linux, `#render::open_offscreen[force, validation, &mut status]`
+selects the Vulkan backend for Vulkan shader artifacts. Supply the Vulkan
+headers and loader library as usual (Windows `vulkan-1`, Linux `vulkan`).
+The returned device has no surface, swapchain, acquisition/presentation
+semaphores or hidden window. Use explicit targets (RGBA8 sRGB is the offscreen
+default), `#render::target_raster_pipeline`, and target readback. The default
+swapchain pass is unsupported; rejecting it does not end the open frame.
+Force bindful fallback remains available, while zero chooses the existing
+capability-based binding mode. GPU resource lifetime, command submission,
+frame retirement and readback use the same Vulkan implementation. The native
+windowed factory and its WSI behavior are unchanged. Linux does not acquire
+new window-system support from this factory. The opt-in native regression
+`vulkan_headless` checks actual SPIR-V raster pixels, multiple in-flight
+frame slots, stale handles, zero WSI/semaphore/window calls, and the existing
+hidden-window presentation path. It does not establish Linux GPU or compute
+behavior without a separate execution on that platform.

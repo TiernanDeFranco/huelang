@@ -406,7 +406,8 @@ pub macro open {
 }
 
 /// Open an offscreen renderer on a supported OS/artifact pair (macOS Metal
-/// or Windows D3D12). No window or swapchain is created. Use explicit targets.
+/// or Windows D3D12, or Windows/Linux Vulkan). No surface or swapchain is created.
+/// Use explicit color targets.
 pub macro open_offscreen {
     ($force: expr, $validation: expr, $status: expr) => {
         #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
@@ -415,7 +416,11 @@ pub macro open_offscreen {
             #if target_hosted() && target_os("windows") && target_shader_backend("d3d12") {
                 std::render::d3d12::open_offscreen@($force,$validation,$status)
             } #else {
-                #[assert(false)];
+                #if target_hosted() && (target_os("windows") || target_os("linux")) && target_shader_backend("vulkan") {
+                    std::render::vulkan::open_offscreen@($force,$validation,$status)
+                } #else {
+                    #[assert(false)];
+                }
             }
         }
     }

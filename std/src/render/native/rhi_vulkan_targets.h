@@ -390,7 +390,7 @@ static rhi_result_t rv_target_begin(void *state, rhi_target_t handle, const floa
     VkRect2D area = {0};
     if (!target) return RHI_ERROR_INVALID_HANDLE;
     if (!clear_color) return RHI_ERROR_INVALID_ARGUMENT;
-    if (ctx->target_active || !ctx->image_acquired || ctx->rendered)
+    if (ctx->target_active || !ctx->frame_recording || ctx->rendered)
         return RHI_ERROR_INVALID_STATE;
     texture = rv_find_texture(ctx, target->texture);
     if (!texture) return RHI_ERROR_INVALID_HANDLE;

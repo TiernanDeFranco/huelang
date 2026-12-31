@@ -232,6 +232,8 @@ typedef struct rv {
     rv_swapchain_t swapchain;
     uint32_t image_index;
     uint32_t image_acquired;
+    uint32_t headless;
+    uint32_t frame_recording;
     uint32_t swapchain_stale;
     uint32_t rendered;
     uint32_t failed;
@@ -1759,7 +1761,8 @@ static rhi_result_t rv_create_instance(rv_t *ctx, const rhi_device_desc_t *desc)
     extensions = calloc((size_t)desc->surface.extension_count + 8u, sizeof(*extensions));
     if (!extensions)
         return RHI_ERROR_OUT_OF_MEMORY;
-    rv_append_extension(extensions, &extension_count, VK_KHR_SURFACE_EXTENSION_NAME);
+    if (!ctx->headless)
+        rv_append_extension(extensions, &extension_count, VK_KHR_SURFACE_EXTENSION_NAME);
     for (i = 0; i < desc->surface.extension_count; ++i) {
         if (!desc->surface.extensions[i]) {
             free(extensions);
@@ -1768,7 +1771,7 @@ static rhi_result_t rv_create_instance(rv_t *ctx, const rhi_device_desc_t *desc)
         rv_append_extension(extensions, &extension_count, desc->surface.extensions[i]);
     }
 #ifdef _WIN32
-    if (!desc->surface.create)
+    if (!ctx->headless && !desc->surface.create)
         rv_append_extension(extensions, &extension_count, VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #endif
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -1777,7 +1780,7 @@ static rhi_result_t rv_create_instance(rv_t *ctx, const rhi_device_desc_t *desc)
         info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
 #ifdef VK_EXT_swapchain_maintenance1
-    if (rv_has_instance_extension(NULL, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+    if (!ctx->headless && rv_has_instance_extension(NULL, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
         if (rv_has_instance_extension(NULL, "VK_KHR_surface_maintenance1")) {
             rv_append_extension(extensions, &extension_count, "VK_KHR_surface_maintenance1");
             ctx->surface_maintenance |= RV_SURFACE_MAINTENANCE_KHR;
@@ -1900,8 +1903,8 @@ static int rv_queue_family(VkPhysicalDevice device, VkSurfaceKHR surface, uint32
     for (i = 0; i < count; ++i) {
         VkBool32 present = VK_FALSE;
         if (properties[i].queueCount && (properties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
-            vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &present) == VK_SUCCESS &&
-            present) {
+            (!surface || (vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &present) == VK_SUCCESS &&
+            present))) {
             *family = i;
             *queue_info = properties[i];
             found = 1;
@@ -1912,19 +1915,22 @@ static int rv_queue_family(VkPhysicalDevice device, VkSurfaceKHR surface, uint32
     return found;
 }
 
-static int rv_find_device_extensions(VkPhysicalDevice device, uint32_t surface_maintenance,
+static int rv_find_device_extensions(VkPhysicalDevice device, uint32_t headless, uint32_t surface_maintenance,
                                      int *portability, const char **maintenance, int *mesh, int *budget)
 {
     VkExtensionProperties *properties;
     uint32_t count = 0;
     int found = 0;
-    if (vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL) != VK_SUCCESS || !count)
+    *portability = *mesh = *budget = 0;
+    *maintenance = NULL;
+    if (vkEnumerateDeviceExtensionProperties(device, NULL, &count, NULL) != VK_SUCCESS)
         return 0;
+    if (!count) return headless != 0;
     properties = calloc(count, sizeof(*properties));
     if (!properties)
         return 0;
     if (vkEnumerateDeviceExtensionProperties(device, NULL, &count, properties) == VK_SUCCESS) {
-        found = rv_has_extension(properties, count, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+        found = headless || rv_has_extension(properties, count, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         *portability = rv_has_extension(properties, count, "VK_KHR_portability_subset");
         *mesh = rv_has_extension(properties, count, VK_EXT_MESH_SHADER_EXTENSION_NAME);
         *budget = rv_has_extension(properties, count, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
@@ -1965,6 +1971,19 @@ static int rv_find_surface_format(VkPhysicalDevice device, VkSurfaceKHR surface,
         }
     }
     return 0;
+}
+
+static int rv_find_offscreen_format(VkPhysicalDevice device, VkSurfaceFormatKHR *selected)
+{
+    VkImageFormatProperties limits;
+    VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
+    if (vkGetPhysicalDeviceImageFormatProperties(device, format, VK_IMAGE_TYPE_2D,
+        VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0, &limits) != VK_SUCCESS)
+        return 0;
+    selected->format = format;
+    selected->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    return 1;
 }
 
 static rhi_result_t rv_check_surface_format(rv_t *ctx)
@@ -2036,7 +2055,7 @@ static rhi_result_t rv_create_device(rv_t *ctx, uint32_t force_fallback)
     int portability = 0;
     const char *extensions[5] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     VkPhysicalDeviceMeshShaderFeaturesEXT mesh = {0};
-    uint32_t extension_count = 1;
+    uint32_t extension_count = ctx->headless ? 0u : 1u;
     const char *maintenance_extension = NULL;
 #ifdef VK_EXT_swapchain_maintenance1
     VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance = {0};
@@ -2078,10 +2097,11 @@ static rhi_result_t rv_create_device(rv_t *ctx, uint32_t force_fallback)
         properties.pNext = &limits;
         vkGetPhysicalDeviceProperties2(devices[i], &properties);
         if (properties.properties.apiVersion < VK_API_VERSION_1_3 ||
-            !rv_find_device_extensions(devices[i], ctx->surface_maintenance,
+            !rv_find_device_extensions(devices[i], ctx->headless, ctx->surface_maintenance,
                                        &device_portability, &device_maintenance, &device_mesh, &device_budget) ||
             !rv_queue_family(devices[i], ctx->surface, &family, &queue_info) ||
-            !rv_find_surface_format(devices[i], ctx->surface, &format))
+            !(ctx->headless ? rv_find_offscreen_format(devices[i], &format) :
+                               rv_find_surface_format(devices[i], ctx->surface, &format)))
             continue;
         depth_format = rv_find_depth_format(devices[i]);
         if (depth_format == VK_FORMAT_UNDEFINED)
@@ -2131,7 +2151,9 @@ static rhi_result_t rv_create_device(rv_t *ctx, uint32_t force_fallback)
     }
     free(devices);
     if (!ctx->physical) {
-        rv_log(ctx, "No Vulkan 1.3 device with dynamic rendering, depth, synchronization2 and a graphics/present queue");
+        rv_log(ctx, ctx->headless ?
+            "No Vulkan 1.3 device with dynamic rendering, depth, synchronization2 and a graphics queue with RGBA8 sRGB targets" :
+            "No Vulkan 1.3 device with dynamic rendering, depth, synchronization2 and a graphics/present queue");
         return RHI_ERROR_UNSUPPORTED;
     }
     vkGetPhysicalDeviceMemoryProperties(ctx->physical, &ctx->memory_properties);
@@ -2498,10 +2520,12 @@ static rhi_result_t rv_init_frames(rv_t *ctx)
             frame->cmd = VK_NULL_HANDLE;
             return rv_vk_result(ctx, result, "vkAllocateCommandBuffers (frame)");
         }
-        result = vkCreateSemaphore(ctx->device, &semaphore, NULL, &frame->acquired);
-        if (result != VK_SUCCESS) {
-            frame->acquired = VK_NULL_HANDLE;
-            return rv_vk_result(ctx, result, "vkCreateSemaphore (acquire)");
+        if (!ctx->headless) {
+            result = vkCreateSemaphore(ctx->device, &semaphore, NULL, &frame->acquired);
+            if (result != VK_SUCCESS) {
+                frame->acquired = VK_NULL_HANDLE;
+                return rv_vk_result(ctx, result, "vkCreateSemaphore (acquire)");
+            }
         }
         result = vkCreateFence(ctx->device, &fence, NULL, &frame->fence);
         if (result != VK_SUCCESS) {
@@ -2580,9 +2604,13 @@ static rhi_result_t rv_init(const rhi_device_desc_t *desc, void **out_backend)
 {
     rv_t *ctx;
     rhi_result_t result;
-    if (!desc->surface.create) {
+    const rhi_surface_desc_t *surface = &desc->surface;
+    int headless = !surface->create && !surface->extent && !surface->user &&
+        !surface->extensions && !surface->extension_count &&
+        !surface->win32_hwnd && !surface->win32_hinstance;
+    if (!headless && !surface->create) {
 #ifdef _WIN32
-        if (!desc->surface.win32_hwnd)
+        if (!surface->win32_hwnd)
             return RHI_ERROR_INVALID_ARGUMENT;
 #else
         return RHI_ERROR_INVALID_ARGUMENT;
@@ -2594,8 +2622,9 @@ static rhi_result_t rv_init(const rhi_device_desc_t *desc, void **out_backend)
     ctx->log = desc->log;
     ctx->log_user = desc->log_user;
     ctx->surface_desc = desc->surface;
+    ctx->headless = (uint32_t)headless;
     result = rv_create_instance(ctx, desc);
-    if (result == RHI_OK)
+    if (result == RHI_OK && !ctx->headless)
         result = rv_create_surface(ctx);
     if (result == RHI_OK)
         result = rv_create_device(ctx, desc->force_bindful_fallback);
@@ -2624,15 +2653,18 @@ static rhi_result_t rv_begin_frame(void *backend)
     int have_extent;
     if (ctx->failed)
         return RHI_ERROR_BACKEND;
-    have_extent = rv_read_extent(ctx, &requested);
-    if (have_extent && (!requested.width || !requested.height))
-        return RHI_SKIP;
-    if (!ctx->swapchain.handle || ctx->swapchain_stale ||
-        requested.width != ctx->swapchain.requested_extent.width ||
-        requested.height != ctx->swapchain.requested_extent.height) {
-        status = rv_resize_swapchain(ctx, requested, have_extent);
-        if (status != RHI_OK)
-            return status;
+    if (ctx->frame_recording) return RHI_ERROR_INVALID_STATE;
+    if (!ctx->headless) {
+        have_extent = rv_read_extent(ctx, &requested);
+        if (have_extent && (!requested.width || !requested.height))
+            return RHI_SKIP;
+        if (!ctx->swapchain.handle || ctx->swapchain_stale ||
+            requested.width != ctx->swapchain.requested_extent.width ||
+            requested.height != ctx->swapchain.requested_extent.height) {
+            status = rv_resize_swapchain(ctx, requested, have_extent);
+            if (status != RHI_OK)
+                return status;
+        }
     }
 
     result = vkWaitForFences(ctx->device, 1, &frame->fence, VK_TRUE, UINT64_MAX);
@@ -2651,21 +2683,23 @@ static rhi_result_t rv_begin_frame(void *backend)
     result = vkBeginCommandBuffer(frame->cmd, &begin);
     if (result != VK_SUCCESS)
         return rv_vk_result(ctx, result, "vkBeginCommandBuffer (frame)");
-    /* A finite wait also handles surfaces whose acquire cannot guarantee forward progress. */
-    result = vkAcquireNextImageKHR(ctx->device, ctx->swapchain.handle, UINT64_C(100000000),
-                                   frame->acquired, VK_NULL_HANDLE, &ctx->image_index);
-    if (result == VK_TIMEOUT || result == VK_NOT_READY)
-        return RHI_SKIP;
-    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-        ctx->swapchain_stale = 1;
-        return RHI_SKIP;
+    if (!ctx->headless) {
+        /* A finite wait also handles surfaces whose acquire cannot guarantee forward progress. */
+        result = vkAcquireNextImageKHR(ctx->device, ctx->swapchain.handle, UINT64_C(100000000),
+                                       frame->acquired, VK_NULL_HANDLE, &ctx->image_index);
+        if (result == VK_TIMEOUT || result == VK_NOT_READY)
+            return RHI_SKIP;
+        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+            ctx->swapchain_stale = 1;
+            return RHI_SKIP;
+        }
+        if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+            return rv_vk_result(ctx, result, "vkAcquireNextImageKHR");
+        if (result == VK_SUBOPTIMAL_KHR)
+            ctx->swapchain_stale = 1;
+        ctx->image_acquired = 1;
     }
-    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
-        return rv_vk_result(ctx, result, "vkAcquireNextImageKHR");
-    if (result == VK_SUBOPTIMAL_KHR)
-        ctx->swapchain_stale = 1;
-
-    ctx->image_acquired = 1;
+    ctx->frame_recording = 1;
     rv_start_timing(ctx, frame);
     ctx->rendered = 0;
     ctx->active_pipeline = NULL;
@@ -2726,6 +2760,7 @@ static rhi_result_t rv_begin_pass(void *backend, const rhi_pass_desc_t *desc)
     VkRenderingAttachmentInfo depth = {0};
     VkRenderingInfo rendering = {0};
     VkViewport viewport = {0};
+    if (ctx->headless) return RHI_ERROR_UNSUPPORTED;
     rv_profile_pass_begin(ctx, 0);
     rv_swap_image_barrier(ctx, ctx->rendered ?
                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
@@ -2783,13 +2818,14 @@ static rhi_result_t rv_end_frame(void *backend)
     VkCommandBufferSubmitInfo command = {0};
     VkSubmitInfo2 submit = {0};
     VkPresentInfoKHR present = {0};
-    rv_swap_image_t *image = &ctx->swapchain.images[ctx->image_index];
+    rv_swap_image_t *image = ctx->headless ? NULL : &ctx->swapchain.images[ctx->image_index];
     VkResult result;
 #ifdef VK_EXT_swapchain_maintenance1
     VkSwapchainPresentFenceInfoEXT present_fence = {0};
 #endif
 
-    rv_swap_image_barrier(ctx, ctx->rendered ?
+    ctx->frame_recording = 0;
+    if (image) rv_swap_image_barrier(ctx, ctx->rendered ?
                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
                           VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                           ctx->rendered ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0, 0);
@@ -2800,7 +2836,7 @@ static rhi_result_t rv_end_frame(void *backend)
         ctx->failed = 1;
         return rv_vk_result(ctx, result, "vkEndCommandBuffer (frame)");
     }
-    if (image->present_pending) {
+    if (image && image->present_pending) {
         result = vkWaitForFences(ctx->device, 1, &image->present_fence, VK_TRUE, UINT64_MAX);
         if (result == VK_SUCCESS)
             result = vkResetFences(ctx->device, 1, &image->present_fence);
@@ -2815,21 +2851,25 @@ static rhi_result_t rv_end_frame(void *backend)
         ctx->failed = 1;
         return rv_vk_result(ctx, result, "vkResetFences (frame)");
     }
-    wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    wait.semaphore = frame->acquired;
-    wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-    signal.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    signal.semaphore = image->rendered;
-    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    if (image) {
+        wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        wait.semaphore = frame->acquired;
+        wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        signal.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        signal.semaphore = image->rendered;
+        signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    }
     command.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
     command.commandBuffer = frame->cmd;
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-    submit.waitSemaphoreInfoCount = 1;
-    submit.pWaitSemaphoreInfos = &wait;
+    if (image) {
+        submit.waitSemaphoreInfoCount = 1;
+        submit.pWaitSemaphoreInfos = &wait;
+        submit.signalSemaphoreInfoCount = 1;
+        submit.pSignalSemaphoreInfos = &signal;
+    }
     submit.commandBufferInfoCount = 1;
     submit.pCommandBufferInfos = &command;
-    submit.signalSemaphoreInfoCount = 1;
-    submit.pSignalSemaphoreInfos = &signal;
     result = vkQueueSubmit2(ctx->graphics_queue, 1, &submit, frame->fence);
     if (result != VK_SUCCESS) {
         ctx->failed = 1;
@@ -2838,6 +2878,10 @@ static rhi_result_t rv_end_frame(void *backend)
 
     frame->submitted = 1;
     ctx->image_acquired = 0;
+    if (!image) {
+        ctx->frame_index = (ctx->frame_index + 1u) % RV_FRAME_COUNT;
+        return RHI_OK;
+    }
     present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
 #ifdef VK_EXT_swapchain_maintenance1
     if (image->present_fence) {

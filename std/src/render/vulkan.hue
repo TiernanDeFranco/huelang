@@ -1,13 +1,14 @@
-//! The built-in Vulkan renderer for a live `std::window` Win32 window.
+//! Windowed Vulkan on Win32, or surface-free Vulkan on Windows/Linux.
 //! Compile with Vulkan headers and link the Vulkan 1.x loader.
 
-#[target(Windows)]
+#[target(Windows, Linux)]
 use C "native/hue_vulkan.c";
 
 #[target(Windows)]
 use C "../window/native.c";
 
 use std::render::{Device, shutdown};
+#[target(Windows)]
 use std::window::{Window, close};
 
 /// Choose bindless automatically unless force_bindful_fallback is nonzero.
@@ -18,3 +19,9 @@ pub trusted ffi @fn open(
 ) -> Device
     symbol: "hue_render_vulkan_open"
     effects: [Alloc, Dealloc, BorrowHandle(window, close), Write(status), Acquire(shutdown)];
+
+/// Open a real Vulkan device without a surface or swapchain. Use explicit targets.
+#[target(Windows, Linux)]
+pub trusted ffi @fn open_offscreen(force: u32, validation: u32, status: &mut i32) -> Device
+    symbol: "hue_render_vulkan_open_offscreen"
+    effects: [Alloc, Dealloc, Write(status), Acquire(shutdown)];

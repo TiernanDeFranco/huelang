@@ -1,0 +1,56 @@
+#[link(dynamic("vulkan-1"))]
+use std::render;
+use std::render::target;
+use pkg::offscreen_factory;
+
+fn row_ok(bytes:&[u8;160],base:usize,mode:u32)->bool req:[base<=128] {
+    let expected:[i32;4]=if mode==0 {[137,188,225,64]} else {[225,137,188,128]};
+    for x in 0..28 {
+        let v=i32(bytes[base+x]);let e=expected[x%4];
+        if v<e-1 || v>e+1{return false;}
+    }
+    for x in 28..32 {if bytes[base+x]!=165{return false;}}
+    true
+}
+fn pixels_ok(bytes:&[u8;160],mode:u32)->bool {
+    row_ok(bytes,0,mode) && row_ok(bytes,32,mode) && row_ok(bytes,64,mode) && row_ok(bytes,96,mode) && row_ok(bytes,128,mode)
+}
+
+@fn exercise(force:u32)->i32 {
+    let mut status:i32=123;
+    let d=#render::open_offscreen[force,1,&mut status];
+    if d.is_null(){return 3;}
+    if status!=0{render::shutdown(d);return 4;}
+    let caps=render::capabilities(d);
+    if (force!=0 && caps.bindless!=0) || caps.rgba8_srgb!=1 {render::shutdown(d);return 5;}
+    let mut target_handle:target::Target=0;
+    let mut texture:render::Texture=0;
+    status=target::create@(d,7,5,1,target::format_rgba8_srgb(),&mut target_handle,&mut texture);
+    if status!=0 || texture==0 {render::shutdown(d);return 6;}
+    let mut pipeline:render::Pipeline=0;
+    let shader=offscreen_factory::program();
+    let state=render::RasterState{depth_compare:render::depth_off(),depth_write:0,blend_mode:render::blend_opaque(),cull_mode:render::cull_none(),front_face:render::front_ccw()};
+    status=#render::target_raster_pipeline[d,shader,&state,target::format_rgba8_srgb(),&mut pipeline];
+    if status!=0{render::shutdown(d);return 7;}
+    for frame in 0..4 {
+        let mode=u32(frame%2);
+        status=render::begin_frame@(d);
+        if status!=0{render::shutdown(d);return 8;}
+        if render::begin_pass(d,0.0,0.0,0.0,0.0)!=render::unsupported(){render::shutdown(d);return 9;}
+        // The rejected swapchain pass does not consume the open frame.
+        if target::begin(d,target_handle,0.0,0.0,0.0,0.0)!=0{render::shutdown(d);return 10;}
+        if render::set_pipeline(d,pipeline)!=0{render::shutdown(d);return 11;}
+        let draw=offscreen_factory::pack(offscreen_factory::Draw{mode:mode});
+        if render::push_constants(d,&draw)!=0{render::shutdown(d);return 12;}
+        if render::draw(d,3,0)!=0 || target::end(d)!=0 || render::end_frame(d)!=0{render::shutdown(d);return 13;}
+        let mut bytes:[u8;160]=[165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165];
+        if target::readback@(d,target_handle,&mut bytes,32)!=0 || !pixels_ok(&bytes,mode){render::shutdown(d);return 14;}
+    }
+    if render::destroy_pipeline(d,pipeline)!=0 || target::destroy(d,target_handle)!=0 {render::shutdown(d);return 15;}
+    let mut bytes:[u8;160]=[165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165,165];
+    if target::readback@(d,target_handle,&mut bytes,32)!=render::invalid_handle(){render::shutdown(d);return 16;}
+    render::shutdown(d);
+    0
+}
+
+@fn main()->i32 {let a=exercise@(0);if a!=0{return a;} exercise@(1)}
