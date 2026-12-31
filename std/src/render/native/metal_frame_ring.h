@@ -23,4 +23,6 @@ rhi_result_t hue_metal_frame_alloc(HueMetalFrameRing *, size_t size, size_t alig
 rhi_result_t hue_metal_frame_submit(HueMetalFrameRing *);
 rhi_result_t hue_metal_frame_cancel(HueMetalFrameRing *);
 size_t hue_metal_frame_available(const HueMetalFrameRing *);
+/* Most recent completed GPU command-buffer interval; never waits. */
+uint64_t hue_metal_frame_gpu_ns(const HueMetalFrameRing *);
 #endif

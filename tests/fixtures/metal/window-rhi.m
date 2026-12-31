@@ -25,9 +25,11 @@ typedef struct {
     _Atomic uint32_t timestamp_ok;
     uint32_t submitted;
     BOOL framebuffer_only;
+    id<MTLSharedEvent> pending_gate;
 } Witness;
 static void observe(void*user,void*drawable,void*command){
     Witness*w=user;id<CAMetalDrawable>d=drawable;id<MTLCommandBuffer>cmd=command;
+    if(w->pending_gate){[cmd encodeWaitForEvent:w->pending_gate value:1];return;}
     id<MTLTexture>t=d.texture;
     w->width=t.width;w->height=t.height;w->pitch=(t.width*4+255)&~(size_t)255;
     w->framebuffer_only=t.framebufferOnly;
@@ -91,6 +93,46 @@ static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,Witness*w,size_t
     CHECK(0 && "no positively presented drawable after eight attempts");
     return 1;
 }
+/* A pending prior command is held with a real Metal shared event between
+ * frames. The second frame must encode an ordered index write even though
+ * the storage is shared. Never leave the gate blocked on a failing assertion. */
+static int prove_pending_update(rhi_t*r,rhi_pipeline_t pipe,Witness*w){
+    uint32_t indices[]={0,1,2},degenerate[]={0,0,0};
+    const float ink[]={1,0,0,1},clear[]={0,0,0,1};
+    rhi_buffer_desc_t bd={sizeof(indices),indices};rhi_buffer_t index=0;
+    rhi_target_desc_t td={16,16,0,RHI_TARGET_FORMAT_RGBA8_UNORM};
+    rhi_target_t before=0,after=0;rhi_texture_t unused=0;
+    CHECK(rhi_create_buffer(r,&bd,&index)==RHI_OK);
+    CHECK(rhi_create_target(r,&td,&before,&unused)==RHI_OK&&rhi_create_target(r,&td,&after,&unused)==RHI_OK);
+    id<MTLDevice>device=MTLCreateSystemDefaultDevice();CHECK(device);
+    id<MTLSharedEvent>gate=[device newSharedEvent];[device release];CHECK(gate);
+    w->pending_gate=gate;
+#define GATE_CHECK(x) do{if(!(x)){gate.signaledValue=1;w->pending_gate=nil;[gate release];fprintf(stderr,"gate line %d: %s\n",__LINE__,#x);return 1;}}while(0)
+    GATE_CHECK(rhi_begin_frame(r)==RHI_OK);
+    GATE_CHECK(rhi_begin_target(r,before,clear)==RHI_OK&&rhi_set_pipeline(r,pipe)==RHI_OK);
+    GATE_CHECK(rhi_push_constants(r,ink,sizeof(ink))==RHI_OK);
+    GATE_CHECK(rhi_draw_indexed(r,index,3,0,0,1,0)==RHI_OK&&rhi_end_target(r)==RHI_OK);
+    rhi_pass_desc_t pass={{0,0,0,1}};
+    GATE_CHECK(rhi_begin_pass(r,&pass)==RHI_OK&&rhi_end_pass(r)==RHI_OK&&rhi_end_frame(r)==RHI_OK);
+    GATE_CHECK(rhi_begin_frame(r)==RHI_OK);
+    uint64_t d0=0,o0=0,d1=0,o1=0;rhi_metal_update_bytes(r,&d0,&o0);
+    GATE_CHECK(rhi_update_buffer(r,index,0,degenerate,sizeof(degenerate))==RHI_OK);
+    rhi_metal_update_bytes(r,&d1,&o1);
+    GATE_CHECK(d1==d0&&o1==o0+sizeof(degenerate));
+    GATE_CHECK(rhi_begin_target(r,after,clear)==RHI_OK&&rhi_set_pipeline(r,pipe)==RHI_OK);
+    GATE_CHECK(rhi_push_constants(r,ink,sizeof(ink))==RHI_OK);
+    GATE_CHECK(rhi_draw_indexed(r,index,3,0,0,1,0)==RHI_OK&&rhi_end_target(r)==RHI_OK&&rhi_end_frame(r)==RHI_OK);
+    gate.signaledValue=1;w->pending_gate=nil;[gate release];
+#undef GATE_CHECK
+    uint8_t pixels[16*16*4];rhi_target_readback_desc_t rd={pixels,sizeof(pixels),16*4};
+    CHECK(rhi_target_readback(r,before,&rd)==RHI_OK);
+    for(unsigned i=0;i<16*16;++i)CHECK(pixels[4*i]==255&&pixels[4*i+1]==0&&pixels[4*i+2]==0&&pixels[4*i+3]==255);
+    CHECK(rhi_target_readback(r,after,&rd)==RHI_OK);
+    for(unsigned i=0;i<16*16;++i)CHECK(pixels[4*i]==0&&pixels[4*i+1]==0&&pixels[4*i+2]==0&&pixels[4*i+3]==255);
+    CHECK(rhi_destroy_target(r,before)==RHI_OK&&rhi_destroy_target(r,after)==RHI_OK&&rhi_destroy_buffer(r,index)==RHI_OK);
+    puts("PASS pending GPU frame ordered index write, 512 exact RGBA pixels");
+    return 0;
+}
 int main(int argc,const char**argv){@autoreleasepool{
     CHECK(argc==4);NSData*lib=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];CHECK(lib);
     int32_t status=-1;void*window=hue_window_create("Hue Metal presentation test",128,96,&status);CHECK(window&&status==0);
@@ -123,6 +165,7 @@ int main(int argc,const char**argv){@autoreleasepool{
     CHECK(rhi_target_readback(r,target,&read)==RHI_OK);
     for(size_t i=0;i<16*16;i++){unsigned char*c=pixels+i*4;CHECK(c[0]==255&&c[1]==64&&c[2]==128&&c[3]==255);}
     CHECK(witness.submitted==0&&rhi_destroy_target(r,target)==RHI_OK);
+    CHECK(prove_pending_update(r,pipe,&witness)==0);
     CHECK(prove_frame(window,r,pipe,&witness,128,96,1)==0);
     CHECK(hue_window_set_size(window,176,104));
     CHECK(prove_frame(window,r,pipe,&witness,176,104,2)==0);

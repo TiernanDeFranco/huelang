@@ -27,7 +27,10 @@ int main(int argc,const char **argv){ @autoreleasepool {
             id<MTLCommandBuffer>blocked=nil; rhi_result_t result=hue_metal_frame_begin(ring,&blocked);
             gate.signaledValue=1;
             CHECK(result==RHI_SKIP && !blocked);
+            // Gate opens above; no asynchronous sample is required yet.
             for(int j=0;j<3;j++){[commands[j] waitUntilCompleted];CHECK(commands[j].status==MTLCommandBufferStatusCompleted);}
+            uint64_t latest=(uint64_t)((commands[2].GPUEndTime-commands[2].GPUStartTime)*1e9);
+            CHECK(latest>0&&hue_metal_frame_gpu_ns(ring)==latest);
         }
         CHECK(hue_metal_frame_begin(ring,&commands[i])==RHI_OK);
         [commands[i] retain];
@@ -57,6 +60,8 @@ int main(int argc,const char **argv){ @autoreleasepool {
         CHECK(hue_metal_frame_alloc(ring,16,16,&invalid)==RHI_ERROR_INVALID_STATE);
     }
     [commands[3] waitUntilCompleted];CHECK(commands[3].status==MTLCommandBufferStatusCompleted);
+    uint64_t latest=(uint64_t)((commands[3].GPUEndTime-commands[3].GPUStartTime)*1e9);
+    CHECK(latest>0&&hue_metal_frame_gpu_ns(ring)==latest);
     unsigned char pixels[64*64*4];
     const unsigned char expected[4]={64,128,191,255};
     for(int i=0;i<4;i++){
@@ -68,6 +73,7 @@ int main(int argc,const char **argv){ @autoreleasepool {
         [commands[i] release];[targets[i] release];
     }
     id<MTLCommandBuffer>cancelled=nil;CHECK(hue_metal_frame_begin(ring,&cancelled)==RHI_OK);CHECK(hue_metal_frame_cancel(ring)==RHI_OK);
+    CHECK(hue_metal_frame_gpu_ns(ring)==latest);
     hue_metal_frame_ring_destroy(ring);
     printf("PASS 16384 pixels, 3 in-flight slots protected, same mapped address reused, no staging copies\n");return 0;
 } }

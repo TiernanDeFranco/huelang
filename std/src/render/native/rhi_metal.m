@@ -22,6 +22,7 @@ typedef struct {
     id<MTLTexture> depth;
     uint32_t depth_texture, cull, winding;
     id<MTLCommandBuffer> written; /* exact latest target producer */
+    id<MTLCommandBuffer> last_use; /* latest encoded buffer read/write */
     uint32_t handle, kind, transient, target_texture;
     size_t bytes, offset;
     uint32_t push_size, count, sizes_count, bindless;
@@ -49,6 +50,7 @@ typedef struct {
     rhi_metal_surface_t surface;
     HueMetalPresentedCounter *present_counter;
     uint32_t window_pass, presented, tier2, heap_bound;
+    uint64_t direct_update_bytes, ordered_update_bytes;
     HueMetalFrameSpan heap;
     NSMutableArray *indirect_resident;
     uint8_t retained[METAL_SLOTS],resident_pass[METAL_SLOTS];
@@ -86,7 +88,7 @@ static MetalResource *reserve(MetalState *s,uint32_t kind,id object,uint32_t *ou
     return NULL;
 }
 static void release_row(MetalResource *r) {
-    [r->written release];[r->depth_state release];[r->depth release];[r->window_pipeline release];[r->object release];memset(r,0,sizeof(*r));
+    [r->written release];[r->last_use release];[r->depth_state release];[r->depth release];[r->window_pipeline release];[r->object release];memset(r,0,sizeof(*r));
 }
 static rhi_result_t remove_kind(void *state,uint32_t h,uint32_t kind) {
     MetalResource *r=lookup(state,h,kind);
@@ -347,6 +349,43 @@ static rhi_result_t upload(void *state,const void *data,size_t size,rhi_buffer_t
     MetalResource *r=reserve(s,METAL_BUFFER,span.buffer,out);if(!r)return RHI_ERROR_LIMIT;
     memcpy(span.cpu,data,size);r->transient=1;r->offset=span.offset;r->bytes=size;heap_store(s,r);return RHI_OK;
 }
+/* Commands share one queue. A completed latest use proves every older GPU
+ * use finished as well. Track shader reads and index reads, not merely draws
+ * which happen to change resources. No per-draw retain on repeated use. */
+static void mark_buffer_used(MetalState*s,MetalResource*r){
+    if(r->transient||r->last_use==s->command)return;
+    [r->last_use release];r->last_use=[s->command retain];
+}
+static rhi_result_t update_buffer(void*state,rhi_buffer_t handle,size_t offset,const void*data,size_t size){
+    MetalState*s=state;MetalResource*r=lookup(s,handle,METAL_BUFFER);
+    if(!r)return RHI_ERROR_INVALID_HANDLE;
+    if(r->transient)return RHI_ERROR_INVALID_STATE;
+    if(offset>r->bytes||size>r->bytes-offset)return RHI_ERROR_INVALID_ARGUMENT;
+    id<MTLBuffer> dest=r->object;
+    // Shared unified-memory storage: if no encoded/in-flight consumer exists,
+    // memcpy is the entire upload. No staging resource, GPU copy or CPU wait.
+    if(!r->last_use||r->last_use.status==MTLCommandBufferStatusCompleted){
+        [r->last_use release];r->last_use=nil;
+        memcpy((unsigned char*)dest.contents+offset,data,size);
+        s->direct_update_bytes+=size;return RHI_OK;
+    }
+    if(r->last_use.status==MTLCommandBufferStatusError)return RHI_ERROR_BACKEND;
+    // Earlier encoder(s) may still observe the old value. The write must be
+    // ordered on the GPU, even on unified memory. Reuse a retired mapped page.
+    HueMetalFrameSpan span;id<MTLBuffer> dedicated=nil;
+    rhi_result_t result=hue_metal_frame_alloc(s->ring,size,4,&span);
+    if(result==RHI_ERROR_LIMIT){
+        dedicated=[s->device newBufferWithBytes:data length:size options:MTLResourceStorageModeShared|MTLResourceCPUCacheModeWriteCombined];
+        if(!dedicated)return RHI_ERROR_OUT_OF_MEMORY;
+        span.buffer=dedicated;span.offset=0;
+    }else if(result)return result;
+    else memcpy(span.cpu,data,size);
+    id<MTLBlitCommandEncoder> blit=[s->command blitCommandEncoder];
+    if(!blit){[dedicated release];return RHI_ERROR_BACKEND;}
+    [blit copyFromBuffer:span.buffer sourceOffset:span.offset toBuffer:dest destinationOffset:offset size:size];
+    [blit endEncoding];[dedicated release];mark_buffer_used(s,r);
+    s->ordered_update_bytes+=size;return RHI_OK;
+}
 static id<MTLTexture> depth_new(MetalState*s,NSUInteger w,NSUInteger h,BOOL sampled){
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:w height:h mipmapped:NO];
     d.usage=MTLTextureUsageRenderTarget|(sampled?MTLTextureUsageShaderRead:0);
@@ -443,6 +482,8 @@ static rhi_result_t prepare_draw(MetalState*s) {
     if(p->sizes_count){[s->encoder setVertexBytes:sizes length:p->sizes_count*4 atIndex:30];[s->encoder setFragmentBytes:sizes length:p->sizes_count*4 atIndex:30];}
     }
     if(p->push_size){[s->encoder setVertexBytes:s->payload length:p->push_size atIndex:29];[s->encoder setFragmentBytes:s->payload length:p->push_size atIndex:29];}
+    for(uint32_t i=0;i<p->count;++i)if(p->bindings[i].resource_type==RHI_RESOURCE_BUFFER)
+        mark_buffer_used(s,resources[p->bindings[i].slot]);
     return RHI_OK;
 }
 static rhi_result_t draw(void*state,uint32_t count,uint32_t first){
@@ -454,6 +495,7 @@ static rhi_result_t draw_indexed(void*state,rhi_buffer_t handle,uint32_t count,u
     if(!r)return RHI_ERROR_INVALID_HANDLE;
     if(first>r->bytes/4||count>r->bytes/4-first)return RHI_ERROR_INVALID_ARGUMENT;
     rhi_result_t result=prepare_draw(s);if(result)return result;
+    mark_buffer_used(s,r);
     [s->encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
         indexBuffer:r->object indexBufferOffset:r->offset+(size_t)first*4 instanceCount:instances baseVertex:base baseInstance:first_instance];
     return RHI_OK;
@@ -480,7 +522,13 @@ static rhi_result_t end_frame(void*state) {@autoreleasepool {
     [s->drawable release];s->drawable=nil;s->presented=0;
     if(res){hue_metal_frame_cancel(s->ring);[command release];}
     else{[s->last release];s->last=command;}
-    if(res)for(uint32_t i=0;i<METAL_SLOTS;++i)if(s->rows[i].written==s->command){[s->rows[i].written release];s->rows[i].written=nil;}
+    if(res)for(uint32_t i=0;i<METAL_SLOTS;++i){
+        MetalResource*r=&s->rows[i];
+        if(r->written==s->command){[r->written release];r->written=nil;}
+        // Cancelled recording must not permit a direct CPU write over an
+        // older still-pending frame; conservatively fence on last submission.
+        if(r->last_use==s->command){[r->last_use release];r->last_use=[s->last retain];}
+    }
     s->command=nil;for(uint32_t i=0;i<METAL_SLOTS;++i)if(s->rows[i].transient)release_row(&s->rows[i]);return res;
 }}
 static rhi_result_t create_target_common(void*state,const rhi_target_desc_t*d,rhi_target_t*out,rhi_texture_t*texture,rhi_texture_t*depth_texture){
@@ -542,16 +590,25 @@ static rhi_result_t readback(void*state,rhi_target_t h,rhi_target_readback_desc_
     [t getBytes:d->pixels bytesPerRow:d->row_pitch fromRegion:MTLRegionMake2D(0,0,t.width,t.height) mipmapLevel:0];return RHI_OK;
 }
 static void caps(const void*state,rhi_capabilities_t*out){
-    (void)state;out->max_texture_size=16384;out->max_buffers=out->max_textures=out->max_samplers=out->max_pipelines=METAL_SLOTS;out->upload_capacity=METAL_UPLOAD_CAPACITY;out->max_frame_uploads=METAL_SLOTS;out->rgba8_srgb=1;
+    (void)state;out->timestamps=1;out->max_texture_size=16384;out->max_buffers=out->max_textures=out->max_samplers=out->max_pipelines=METAL_SLOTS;out->upload_capacity=METAL_UPLOAD_CAPACITY;out->max_frame_uploads=METAL_SLOTS;out->rgba8_srgb=1;
+}
+static void stats(const void*state,rhi_stats_t*out){
+    const MetalState*s=state;out->gpu_ns=hue_metal_frame_gpu_ns(s->ring);
 }
 static const rhi_target_backend_t targets={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_with_depth};
 static const rhi_backend_ext_t backend={
     .core={RHI_BACKEND_TARGET_FORMAT_ABI_VERSION,init,metal_shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload,begin_frame,begin_pass,set_pipeline,push,draw,end_pass,end_frame},
-    .targets=&targets,.capabilities=caps,.draw_indexed=draw_indexed,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster
+    .targets=&targets,.capabilities=caps,.stats=stats,.draw_indexed=draw_indexed,.update_buffer=update_buffer,.create_raster_pipeline=create_raster,.create_target_raster_pipeline=create_target_raster
 };
 const rhi_backend_t *rhi_metal_backend(void){return &backend.core;}
 
 uint64_t rhi_metal_presented_frames(const rhi_t *device){
     const MetalState*s=rhi_backend_state_if(device,rhi_metal_backend());
     return s&&s->present_counter?atomic_load(&s->present_counter->count):0;
+}
+
+void rhi_metal_update_bytes(const rhi_t*device,uint64_t*direct,uint64_t*ordered){
+    const MetalState*s=rhi_backend_state_if(device,rhi_metal_backend());
+    if(direct)*direct=s?s->direct_update_bytes:0;
+    if(ordered)*ordered=s?s->ordered_update_bytes:0;
 }

@@ -27,7 +27,8 @@ fn correct(pixels: &[u8;64], red:u8,green:u8,blue:u8) -> bool {
     let mut color:render::Texture=0;
     let mut depth:render::Texture=0;
     let mut unused:render::Texture=0;
-    let indices:[u32;4]=[99,0,1,2];
+    let indices:[u32;4]=[99,0,0,0];
+    let index_data:[u8;12]=[0,0,0,0,1,0,0,0,2,0,0,0];
     let g=geometry::program();
     let state=render::RasterState { depth_compare:render::depth_less(),depth_write:1,blend_mode:render::blend_opaque(),cull_mode:render::cull_back(),front_face:render::front_cw() };
     status=#render::raster_pipeline[d,g,&state,&mut opaque];
@@ -61,6 +62,8 @@ fn correct(pixels: &[u8;64], red:u8,green:u8,blue:u8) -> bool {
     let far=geometry::pack(geometry::Draw { tint:Vec4{x:0.0,y:1.0,z:0.0,w:1.0},z:0.75 });
     let over=geometry::pack(geometry::Draw { tint:Vec4{x:0.0,y:0.0,z:1.0,w:0.5},z:0.125 });
     status=render::begin_frame@(d);
+    if status!=0 { render::shutdown(d);return status; }
+    status=render::update_buffer@(d,index,4,&index_data);
     if status!=0 { render::shutdown(d);return status; }
     status=target::begin(d,scene,0.0,0.0,0.0,1.0);
     if status!=0 { render::shutdown(d);return status; }
@@ -124,6 +127,9 @@ fn correct(pixels: &[u8;64], red:u8,green:u8,blue:u8) -> bool {
     status=target::readback@(d,post,&mut pixels,16);
     if status!=0 { render::shutdown(d);return status; }
     if !correct(&pixels,64,64,64) { render::shutdown(d);return 42; }
+    let caps=render::capabilities(d);
+    let stats=render::stats(d);
+    if caps.timestamps!=1 || stats.gpu_ns==0 { render::shutdown(d);return 44; }
     if render::destroy_texture(d,depth)!=render::invalid_handle() { render::shutdown(d);return 43; }
     status=target::destroy(d,scene);
     if status!=0 { render::shutdown(d);return status; }

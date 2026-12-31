@@ -68,6 +68,8 @@ fn metal_artifact_runs_on_native_gpu() {
     let output=Command::new(&rhi_exe).arg(&lib).args([vertex,fragment,"textured"]).output().unwrap();
     assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stdout).contains("16384 exact RGBA pixels"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("PASS ordered updates 20480 exact RGBA pixels"));
+    println!("{}",String::from_utf8_lossy(&output.stdout));
     fs::remove_dir_all(scratch).unwrap();
 }
 
@@ -168,6 +170,8 @@ fn metal_rhi_tier2_artifacts_and_direct_fallback() {
         let output=cmd.output().unwrap();
         assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("16384 exact RGBA pixels"));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("PASS ordered updates 20480 exact RGBA pixels"));
+        println!("{}",String::from_utf8_lossy(&output.stdout));
     }
     fs::remove_dir_all(scratch).unwrap();
 }

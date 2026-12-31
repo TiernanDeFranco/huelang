@@ -182,7 +182,33 @@ through resize/recreation. No cross-backend timing claim is made. Additive
 blending remains explicitly unsupported pending agreement on its source RGB
 factor (the existing Vulkan and D3D12 implementations disagree).
 
+Persistent buffer writes use the existing ordered `render::update_buffer`
+contract. On the unified-memory provider, a shared MTLBuffer whose last
+encoded use is absent or complete is written directly by one memcpy, without
+staging allocation, a GPU blit, or an explicit CPU wait. A shader read or
+index read marks the actual consuming command buffer. If an earlier draw or
+copy still depends on those bytes, the new data instead goes into a mapped
+retired frame-ring span and a GPU blit is encoded in command order. Larger
+ordered writes that cannot fit the ring allocate an exact-size shared source
+buffer retained by the command. The test verifies old/new colors in four
+ordered draws, input mutation after return, a large overflow upload, index
+writes that would otherwise retroactively alter earlier geometry, and resource
+retirement and direct writes after completed readback. A Cocoa native test
+uses a real Metal shared-event gate to hold an earlier submission in flight
+and confirms the next frame orders its index update rather than writing the
+live shared bytes directly (512 exact before/after pixels). Both the ordinary Hue
+program and native table witness exercise the generic update API. Invalid
+ranges, transient/stale handles and updates outside a frame are rejected.
+
+Metal `render::stats().gpu_ns` now reports the latest successfully completed
+command buffer's actual GPUStartTime-to-GPUEndTime interval in nanoseconds.
+The ring samples without waiting, caches the most recent valid completed
+interval when recycling a slot, and excludes canceled, unsubmitted or
+errored work. Its GPU interval can include ordered copies and other work in
+the command buffer; it is not directly comparable to another backend's
+timestamp scope. No performance improvement is claimed without a matched
+comparison.
+
 Compiler-generated storage bindless, additive blending, other target formats,
-buffer updates, compute, mesh, GPU timing and discrete-memory support are not
-implemented by this provider. This is not yet a complete Perro renderer port.
+compute, mesh and discrete-memory support are not implemented by this provider. This is not yet a complete Perro renderer port.
 Console SDK backends remain unimplemented.

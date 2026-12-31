@@ -43,4 +43,6 @@ typedef struct rhi_metal_surface {
 } rhi_metal_surface_t;
 const rhi_backend_t *rhi_metal_backend(void);
 uint64_t rhi_metal_presented_frames(const rhi_t *device);
+/* Diagnostic counters for unified-memory direct vs ordered GPU-copy writes. */
+void rhi_metal_update_bytes(const rhi_t *,uint64_t *direct,uint64_t *ordered);
 #endif
