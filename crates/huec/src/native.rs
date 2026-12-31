@@ -1567,7 +1567,11 @@ fn explicit_extern(signature: &Signature) -> bool {
 
 fn require_assumptions(check: &Check, function: &Function) -> Result<(), Diagnostic> {
     if let Some(message)=check.project.unavailable_provider_message(function.id) {
-        return Err(Diagnostic::error("HUE-R017",message,function.signature.declaration));
+        let mut error=Diagnostic::error("HUE-R017",message,function.signature.declaration);
+        if let Some(span)=check.project.unavailable_provider_explicit_span(function.id) {
+            error.related.push(crate::diag::Related{span,message:"selected provider explicitly marks this method unavailable".into()});
+        }
+        return Err(error);
     }
     let signature = &function.signature;
     let summary = check.summaries.get(function.id);

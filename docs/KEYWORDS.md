@@ -15,6 +15,7 @@ Reserved words have a meaning throughout Hue. Contextual words such as `pub`, `r
 | `type` | Declares a transparent type alias. Write `type Index = usize;`. |
 | `trait` | Declares shared behavior and its contracts. Write `trait Score { fn score(&self) -> i32; }`. |
 | `provider` | Declares a target-independent capability namespace. Write `provider Clock { fn now() -> u64; }`. No receiver or object; the selected implementation is called directly. |
+| `unavailable` | Inside a selected provider implementation, explicitly declines a method: `unavailable open;`. A reachable call fails; no executable stub is created. Elsewhere this is an ordinary identifier. |
 | `impl` | Adds inherent methods with `impl Type { ... }` or implements a trait with `impl Score for Player { ... }`. An inherent block can target a generic variant with `impl<T> Event<T>::Quit { ... }`. `use impl` selects a scoped trait implementation. |
 | `contract` | Declares a Boolean predicate or a named proof. Write `contract Positive(n: i32) { n > 0 }`. |
 | `spec` | Declares a pure specification value or helper. Write `spec fn Capacity() -> usize = 8;`. |

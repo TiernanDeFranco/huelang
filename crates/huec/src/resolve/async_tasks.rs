@@ -695,6 +695,7 @@ impl Generated {
                     })
                     .collect(),
                 native_bindings: Vec::new(),
+                unavailable_methods: Vec::new(),
             }),
             Visibility::Private,
         )

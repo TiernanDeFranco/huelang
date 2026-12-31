@@ -43,6 +43,9 @@ pub(super) fn classify(project:&Project,functions:&[Arc<Function>])->(BTreeSet<u
             cursor=next;
             chain.push(Related{span:functions[cursor].signature.declaration,message:format!("calls or references '{}'",project.functions[cursor].function.name)});
         }
+        if let Some(span)=project.unavailable_provider_explicit_span(cursor) {
+            chain.push(Related{span,message:"selected provider explicitly marks this method unavailable".into()});
+        }
         let mut diagnostic=Diagnostic::error("HUE-R017",project.unavailable_provider_message(cursor).expect("chain terminates at missing provider"),functions[id].signature.declaration);
         diagnostic.related=chain;
         diagnostics.push(diagnostic);

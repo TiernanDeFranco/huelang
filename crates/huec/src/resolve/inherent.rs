@@ -308,6 +308,10 @@ impl Loader<'_> {
                     self.diagnostics.push(Diagnostic::error("HUE-R017","use ... as ... inside an implementation binds a native method only for a target provider",binding.span));
                     continue;
                 }
+                if let Some(method)=implementation.unavailable_methods.first() {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017","unavailable members are allowed only in selected provider implementations",method.span));
+                    continue;
+                }
                 if implementation.capacity.is_some() {
                     self.resolve_capacity_impl(module,block_visibility,&implementation,requests);
                     self.inherent_impls.push((module,block_visibility,implementation));
@@ -434,9 +438,14 @@ impl Loader<'_> {
             target,
             methods,
             native_bindings,
+            unavailable_methods,
         } = implementation;
         if let Some(binding)=native_bindings.first() {
             self.diagnostics.push(Diagnostic::error("HUE-R017","use ... as ... inside an implementation binds a native method only for a target provider",binding.span));
+            return;
+        }
+        if let Some(method)=unavailable_methods.first() {
+            self.diagnostics.push(Diagnostic::error("HUE-R017","unavailable members are allowed only in selected provider implementations",method.span));
             return;
         }
         let head = match resolve_head(&self.project, module, &target, &generics) {

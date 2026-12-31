@@ -105,6 +105,7 @@ contextual_words! {
     Pkg => "pkg",
     Pub => "pub",
     Provider => "provider",
+    Unavailable => "unavailable",
     Req => "req",
     Serialize => "serialize",
     Default => "default",
@@ -1029,12 +1030,21 @@ pub struct InherentImplDecl {
     pub methods: Vec<Method>,
     #[serde(default)]
     pub native_bindings: Vec<ProviderMethodBinding>,
+    #[serde(default)]
+    pub unavailable_methods: Vec<ProviderUnavailableMethod>,
 }
 
 /// A provider-only direct binding to an existing function, not a scoped import.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderMethodBinding {
     pub path: Vec<String>,
+    pub name: String,
+    pub span: Span,
+}
+
+/// A selected target explicitly declines a single provider method.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderUnavailableMethod {
     pub name: String,
     pub span: Span,
 }
@@ -3803,7 +3813,7 @@ impl<'a> Parser<'a> {
             }));
         }
         self.expect(LBrace, "`{` before implementation methods")?;
-        let (methods, native_bindings) = self.inherent_members()?;
+        let (methods, native_bindings, unavailable_methods) = self.inherent_members()?;
         Ok(ItemKind::InherentImpl(InherentImplDecl {
             target_selected: self.target_gate_depth != 0,
             generics,
@@ -3812,6 +3822,7 @@ impl<'a> Parser<'a> {
             target: leading_type,
             methods,
             native_bindings,
+            unavailable_methods,
         }))
     }
 
@@ -3852,12 +3863,19 @@ impl<'a> Parser<'a> {
         Ok(method)
     }
 
-    fn inherent_members(&mut self) -> Parse<(Vec<Method>, Vec<ProviderMethodBinding>)> {
+    fn inherent_members(&mut self) -> Parse<(Vec<Method>, Vec<ProviderMethodBinding>, Vec<ProviderUnavailableMethod>)> {
         use TokenKind::*;
-        enum Member { Method(Method), Binding(ProviderMethodBinding) }
+        enum Member { Method(Method), Binding(ProviderMethodBinding), Unavailable(ProviderUnavailableMethod) }
         let mut members = Vec::new();
         while !(self.at(RBrace) || self.at(Eof)) {
             self.targeted(&mut members, |p| {
+                if p.next_name_is(0,Word::Unavailable) {
+                    let start=p.peek().span;
+                    p.bump_as(HighlightKind::Keyword);
+                    let name=p.name()?;
+                    p.expect(Semi,"`;` after unavailable provider method")?;
+                    return Ok(Member::Unavailable(ProviderUnavailableMethod{name,span:p.finish(start)}));
+                }
                 if !p.at(Use) { return p.method(FunctionContext::Impl).map(Member::Method); }
                 let start=p.bump().span;
                 let path=p.path()?;
@@ -3873,13 +3891,15 @@ impl<'a> Parser<'a> {
         self.expect(RBrace, "`}` after methods")?;
         let mut methods=Vec::new();
         let mut native_bindings=Vec::new();
+        let mut unavailable_methods=Vec::new();
         for member in members {
             match member {
                 Member::Method(method)=>methods.push(method),
                 Member::Binding(binding)=>native_bindings.push(binding),
+                Member::Unavailable(method)=>unavailable_methods.push(method),
             }
         }
-        Ok((methods,native_bindings))
+        Ok((methods,native_bindings,unavailable_methods))
     }
 
     fn generic_names(&mut self) -> Parse<Vec<String>> {

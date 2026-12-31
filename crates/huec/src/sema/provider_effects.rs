@@ -35,6 +35,9 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                 errors.push(Diagnostic::error("HUE-F013","provider ownership effect signatures require supported C argument and return types",clause.span));
             }
             if let Some(&span)=provider.native_bindings.get(&index) {
+                let acquired_closer=match frame.handle {Some(HandleEffect::Acquire{closer})=>Some(closer),_=>None};
+                let missing_closer=acquired_closer.into_iter().chain(frame.handle_borrows.iter().map(|borrow|borrow.closer))
+                    .find(|closer|project.unavailable_provider_slots.contains_key(closer));
                 let actual_matches=sig.foreign.as_ref().is_some_and(|foreign| matches!(foreign,ForeignSignature{trust:Some(ForeignTrust::Declared{..}),..}))
                     && sig.ffi.as_ref().is_some_and(|ffi|ffi.abi==FfiAbi::C&&!ffi.export&&ffi.library.is_none())
                     && sig.params.iter().zip(&params).all(|(a,b)|a.mutable==b.mutable)
@@ -44,7 +47,13 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                         expected.span=actual.span;
                         expected==**actual
                     });
-                if !actual_matches {
+                if let Some(closer)=missing_closer {
+                    let mut error=Diagnostic::error("HUE-F013","bound native provider Acquire or BorrowHandle requires an available concrete Release method; its closing method is explicitly unavailable",span);
+                    if let Some(declaration)=project.unavailable_provider_explicit_span(closer) {
+                        error.related.push(Related{span:declaration,message:"closing method explicitly unavailable on selected target".into()});
+                    }
+                    errors.push(error);
+                } else if !actual_matches {
                     let mut error=Diagnostic::error("HUE-F013","native provider binding must exactly match its declared typed ownership and memory effects",span);
                     error.related.extend([
                         Related{span:clause.span,message:"abstract provider effects declared here".into()},

@@ -383,7 +383,7 @@
         },
         {
           "name": "storage.type.hue",
-          "match": "\\b(?:let|fn|const|static|struct|enum|type|trait|provider|impl|contract|spec|macro|quote|ffi|syscall)\\b"
+          "match": "\\b(?:let|fn|const|static|struct|enum|type|trait|provider|unavailable|impl|contract|spec|macro|quote|ffi|syscall)\\b"
         },
         {
           "name": "keyword.other.hue",

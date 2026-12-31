@@ -463,7 +463,11 @@ impl<'a> Checker<'a> {
             .as_mut()
             .expect("evaluation requires a stage context");
         if let Some(message)=run.project.unavailable_provider_message(id) {
-            self.stage_error("HUE-C003",message,span);
+            let mut diagnostic=Diagnostic::error("HUE-C003",message,span);
+            if let Some(declaration)=run.project.unavailable_provider_explicit_span(id) {
+                diagnostic.related.push(Related{span:declaration,message:"selected provider explicitly marks this method unavailable".into()});
+            }
+            self.report.diagnostics.push(diagnostic);
             return Err(());
         }
         run.dependencies.insert(id);

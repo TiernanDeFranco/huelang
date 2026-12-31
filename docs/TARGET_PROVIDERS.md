@@ -22,9 +22,40 @@ fn main() -> i32 {
 }
 ```
 
-These are illustrative, pure mock implementations, not Steam/Nintendo SDK calls. A provider function is selected by the compiler and lowers to an ordinary verified function call: no `self`, nominal implementation struct, allocation, cast, function pointer table or dynamic target test. `#[target(Windows, Linux, MacOS)]` selects any of the listed targets; nested target blocks intersect. Explicit target selection is required for provider implementations. Two active implementations of the same capability are rejected even if unused. The selected implementation must define exactly the declared functions, with identical canonical parameter and return types. The declared allocation marker is an upper bound: a provider declared fn must have a fn implementation, while a declared @fn may select a plain fn body.
+These are illustrative, pure mock implementations, not Steam/Nintendo SDK calls. A provider function is selected by the compiler and lowers to an ordinary verified function call: no `self`, nominal implementation struct, allocation, cast, function pointer table or dynamic target test. `#[target(Windows, Linux, MacOS)]` selects any of the listed targets; nested target blocks intersect. Explicit target selection is required for provider implementations. Two active implementations of the same capability are rejected even if unused. A selected implementation must cover each declared function exactly once: checked Hue body, explicit native binding, or an explicit `unavailable method;` member. Implemented methods have identical canonical parameter and return types; omissions and duplicate members are hard errors. The declared allocation marker is an upper bound: a provider declared fn must have a fn implementation, while a declared @fn may select a plain fn body.
 
-A provider name, function alias, or ordinary authored dependency function may mention an unavailable target capability. The interface still receives ordinary type checking, but no selected implementation means no code or proof authority. A function depending on an absent provider is marked **UNAVAILABLE PROVIDER**, not verified, and its proofs, inferred contracts and body-derived memory summaries are not published or cached. An entry, native export, or compiled library that can reach such a definition is rejected with a target/provider call-chain diagnostic. References used as callbacks, trait witness tables and allocator-slot selectors participate in this gate; a missing method actually evaluated at compile time is also rejected. The compiler excludes literal-unreachable control-flow blocks, not arbitrary speculative dead code. Native output independently refuses a missing provider or unavailable definition: no runtime stub, trap, fallback or dummy trusted foreign declaration is generated. Unreachable selected methods need not be emitted as native code.
+A provider name, function alias, or ordinary authored dependency function may mention an unavailable target capability. The interface still receives ordinary type checking, but an absent provider or explicitly unavailable method carries no code or proof authority. A function depending on an unavailable method is marked **UNAVAILABLE PROVIDER**, not verified, and its proofs, inferred contracts and body-derived memory summaries are not published or cached. An entry, native export, or compiled library that can reach such a definition is rejected with a target/provider call-chain diagnostic. References used as callbacks, trait witness tables and allocator-slot selectors participate in this gate; a missing method actually evaluated at compile time is also rejected. The compiler excludes literal-unreachable control-flow blocks, not arbitrary speculative dead code. Native output independently refuses a missing provider or unavailable definition: no runtime stub, trap, fallback or dummy trusted foreign declaration is generated. Unreachable selected methods need not be emitted as native code.
+
+## Explicitly unavailable methods
+
+A provider still has one selected implementation block. A target can
+explicitly decline a method of that capability while preserving the
+portable interface's other methods:
+
+```hue
+provider Storage {
+    fn ready() -> bool;
+    @fn open(path: &CStr) -> i32;
+}
+
+#[target(Freestanding)]
+impl Storage {
+    fn ready() -> bool { true }
+    unavailable open;
+}
+```
+
+There is no implicit partial implementation or runtime fallback.
+`unavailable open;` retains the typed declaration but creates no callable
+definition, native effect frame, assumed guarantee or allocator authority.
+An unused import, alias or dependency path may mention it, but an actual
+reachable call, compile-time execution, address reference used through a
+callback, trait witness or exported entry gets a target-specific diagnostic
+pointing to the selected unavailable member. A native Acquire or BorrowHandle
+binding requires its concrete Release method to be available even if the
+binding is never called. The declared ownership protocol is still checked
+on targets where every resource method is explicitly unavailable.
+
 
 ## Target registration
 
@@ -32,7 +63,7 @@ Named custom targets use the exact manifest name, a PascalCase source identifier
 
 Existing external target `[modules]` registration makes explicitly selected adapter roots available to the resolver. The provider implementation can live in the declaring source package, entry project, or a registered target module, not in an arbitrary unrelated dependency. If using a provider declared in another source module, just import its capability symbol. The implementation does not need a nominal target or receiver type. A target-specific implementation source may use trusted FFI with reviewed memory and effect contracts; the normal Hue function and verification pipeline still applies.
 
-Dedicated registered native adapter roots that contain selected providers use the same lazy C import behavior as the std library: C units imported using `use C` are included for reachable reviewed foreign calls, not just because a provider capability was declared or imported. Regular project module C imports are unchanged, and globally listed target `toolchain.sources`/libraries retain existing explicit build behavior. Registered source module paths and actively projected C import paths must exist at resolution time, even if no function ultimately needs linkage; guard unavailable SDK files at source/module selection. No SDK compilation occurs merely because the unused provider has a present native source import. Cross-module SDK adapter dependencies should be represented by explicit FFI references.
+Dedicated registered native adapter roots that contain selected providers, including implementations with every member explicitly unavailable, use the same lazy C import behavior as the std library: C units imported using `use C` are included for reachable reviewed foreign calls, not just because a provider capability was declared or imported. Regular project module C imports are unchanged, and globally listed target `toolchain.sources`/libraries retain existing explicit build behavior. Registered source module paths and actively projected C import paths must exist at resolution time, even if no function ultimately needs linkage; guard unavailable SDK files at source/module selection. No SDK compilation occurs merely because the unused provider has a present native source import. Cross-module SDK adapter dependencies should be represented by explicit FFI references.
 
 ## Supported contracts and first standard capability
 

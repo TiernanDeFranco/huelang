@@ -10,8 +10,11 @@ pub(crate) struct ProviderEntry {
     pub declaration: ProviderDecl,
     pub span: Span,
     pub(crate) implementation: Option<Span>,
+    pub(crate) implementation_module: Option<usize>,
     pub(crate) implementations: BTreeMap<usize,usize>,
     pub(crate) unavailable: BTreeMap<usize,usize>,
+    /// Selected impl explicitly declines this method. Values record provenance.
+    pub(crate) explicit_unavailable: BTreeMap<usize,Span>,
     /// Explicit direct bindings, never generated or trusted wrappers.
     pub(crate) native_bindings: BTreeMap<usize,Span>,
 }
@@ -86,7 +89,7 @@ impl Loader<'_> {
         }
         let id=self.project.providers.len();
         if self.insert_name(module,&declaration.name,span,Symbol::Definition(Target::Provider(id)),visibility) {
-            self.project.providers.push(ProviderEntry{module,declaration,span,implementation:None,implementations:BTreeMap::new(),unavailable:BTreeMap::new(),native_bindings:BTreeMap::new()});
+            self.project.providers.push(ProviderEntry{module,declaration,span,implementation:None,implementation_module:None,implementations:BTreeMap::new(),unavailable:BTreeMap::new(),explicit_unavailable:BTreeMap::new(),native_bindings:BTreeMap::new()});
         }
     }
 
@@ -124,6 +127,7 @@ impl Loader<'_> {
             }
             let mut methods=BTreeMap::new();
             let mut bindings=BTreeMap::new();
+            let mut unavailable=BTreeMap::new();
             let mut binding_ids=BTreeSet::new();
             let mut valid=true;
             for mut method in implementation.methods {
@@ -178,13 +182,23 @@ impl Loader<'_> {
                 }
                 bindings.insert(index,(function_id,binding.span));
             }
-            if methods.len()+bindings.len()!=provider.declaration.methods.len() {
-                let missing=provider.declaration.methods.iter().enumerate().filter(|(index,_)|!methods.contains_key(index)&&!bindings.contains_key(index)).map(|(_,m)|m.function.name.as_str()).collect::<Vec<_>>().join(", ");
+            for method in implementation.unavailable_methods {
+                let Some(index)=provider.declaration.methods.iter().position(|decl|decl.function.name==method.name) else {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017",format!("'{}' is not declared by provider '{}'",method.name,provider.declaration.name),method.span));valid=false;continue;
+                };
+                if methods.contains_key(&index)||bindings.contains_key(&index)||unavailable.insert(index,method.span).is_some() {
+                    self.diagnostics.push(Diagnostic::error("HUE-R017",format!("provider method '{}' must have exactly one implementation or explicit unavailable member",method.name),method.span));valid=false;
+                }
+            }
+            if methods.len()+bindings.len()+unavailable.len()!=provider.declaration.methods.len() {
+                let missing=provider.declaration.methods.iter().enumerate().filter(|(index,_)|!methods.contains_key(index)&&!bindings.contains_key(index)&&!unavailable.contains_key(index)).map(|(_,m)|m.function.name.as_str()).collect::<Vec<_>>().join(", ");
                 self.diagnostics.push(Diagnostic::error("HUE-R017",format!("provider '{}' implementation is missing: {missing}",provider.declaration.name),span));valid=false;
             }
             if !valid {continue;}
             let provider=&mut self.project.providers[id];
             provider.implementation=Some(span);
+            provider.implementation_module=Some(module);
+            provider.explicit_unavailable=unavailable;
             selected_native.extend(binding_ids);
             for (index,(id,span)) in bindings {
                 provider.implementations.insert(index,id);
@@ -204,11 +218,12 @@ impl Loader<'_> {
                 provider.implementations.insert(index,function_id);
             }
         }
-        // Only a genuinely absent selected implementation creates a typed
-        // slot. An invalid selected implementation remains a hard error.
+        // Entirely absent providers and explicit unavailable members get
+        // typed slots. A selected impl with an implicit omission remains a
+        // hard error, never silently turned into an unavailable method.
         for (id, provider) in self.project.providers.iter_mut().enumerate() {
-            if provider.implementation.is_some() { continue; }
             for (index, method) in provider.declaration.methods.iter().enumerate() {
+                if provider.implementation.is_some() && !provider.explicit_unavailable.contains_key(&index) {continue;}
                 let mut function=method.function.clone();
                 // Abstract ownership effects must never confer foreign authority
                 // on a missing target slot. Validate the declaration separately.
@@ -230,7 +245,15 @@ impl super::Project {
     pub(crate) fn unavailable_provider_message(&self,id:usize)->Option<String> {
         let &(provider,method)=self.unavailable_provider_slots.get(&id)?;
         let capability=&self.providers[provider];
+        if capability.explicit_unavailable.contains_key(&method) {
+            return Some(format!("provider method '{}::{}' is explicitly unavailable on selected target '{}'",capability.declaration.name,capability.declaration.methods[method].function.name,self.provider_target_label()));
+        }
         Some(format!("provider '{}' has no implementation for selected target '{}'; implement '{}' or register its target module", capability.declaration.name, self.provider_target_label(), capability.declaration.methods[method].function.name))
+    }
+
+    pub(crate) fn unavailable_provider_explicit_span(&self,id:usize)->Option<Span> {
+        let &(provider,method)=self.unavailable_provider_slots.get(&id)?;
+        self.providers[provider].explicit_unavailable.get(&method).copied()
     }
 
     pub(crate) fn is_bound_native_provider_method(&self,id:usize)->bool {
@@ -240,7 +263,7 @@ impl super::Project {
     pub(crate) fn lazy_provider_native_module(&self,module:usize)->bool {
         let root=self.modules[module].root;
         self.custom_roots.values().any(|r|*r==root)
-            && self.providers.iter().flat_map(|provider|provider.implementations.values())
-                .any(|id|self.modules[self.functions[*id].module].root==root)
+            && self.providers.iter().filter_map(|provider|provider.implementation_module)
+                .any(|module|self.modules[module].root==root)
     }
 }
