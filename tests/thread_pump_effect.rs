@@ -24,6 +24,10 @@ fn ordinary_pump_has_a_real_deallocation_effect_but_no_allocation(){
     let frame=serde_json::to_value(raw.signature.permission_frame.as_ref().unwrap()).unwrap();
     assert_eq!(frame["deallocates"],true);
     assert_eq!(frame["allocates"],false);
+    let dispatch=c.project.lookup_function(0,&["std".into(),"thread".into(),"ThreadRegistry".into(),"dispatch".into()]).unwrap();
+    let pump=c.project.lookup_function(0,&["std".into(),"thread".into(),"ThreadRegistry".into(),"pump".into()]).unwrap();
+    assert_eq!(raw.id,pump);
+    assert_eq!(frame["queue_drain"].as_u64(),Some(dispatch as u64));
     let wrapper=c.functions.iter().find(|f|f.signature.name.ends_with("::pump")).unwrap();
     for summary in [&c.summaries[wrapper.id],&c.summaries[c.functions.iter().find(|f|f.signature.name=="main").unwrap().id]]{
         assert_eq!(summary.allocation,AllocationEffect::Free);

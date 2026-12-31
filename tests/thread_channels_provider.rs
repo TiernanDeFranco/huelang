@@ -177,12 +177,14 @@ fn worker(n:u64)->u64{n}
         format!("{raw}@fn main(){{hidden@();}}"),
         format!("{raw}@fn main(){{let cb=hidden;cb@();}}"),
         format!("{raw}trusted ffi export @fn expose(){{hidden@();}}fn main(){{}}"),
-        "use std::thread::Thread;fn main(){let x=Thread::pump(1);}".into(),
     ] {
         f.write("main.hue",&source);let mut c=f.check(&mut s);
         assert!(c.diagnostics.iter().any(|d|d.code=="HUE-PKG004"&&d.message.contains("no hosted thread backend")),"{:#?}",c.diagnostics);
         c.diagnostics.clear();assert!(native::emit(&c).is_err());
     }
+    f.write("main.hue","use std::thread::Thread;fn main(){let x=Thread::pump(1);}");
+    let mut c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("ThreadRegistry")&&d.message.contains("pump")),"{:#?}",c.diagnostics);
+    c.diagnostics.clear();assert!(native::emit(&c).is_err());
     f.write("main.hue",&format!("{raw}use std::thread::channel::open_u64;fn main()->i32{{42}}"));
     let c=f.check(&mut s);valid(&c);assert!(native::emit(&c).unwrap().c_sources.is_empty());
     f.write("adapter.hue",MISSING);let c=f.check(&mut s);valid(&c);

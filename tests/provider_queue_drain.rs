@@ -225,7 +225,7 @@ fn custom_pair_keeps_dispatch_independence_and_host_raw_guard(){
     "use interface::Queue;fn work(n:u64)->u64{Queue::drain(1);n}fn main(){Queue::dispatch(1,work,42);}",
     "use interface::Queue;static mut shared:u64=0;fn work(n:u64)->u64{shared=n;n}fn main(){Queue::dispatch(1,work,42);}",
  ]{f.write("main.hue",src);denied(&f.check(&mut s),&["HUE-F018"]);}
- f.write("main.hue","use std::thread::Thread;fn main(){Thread::pump(1);}");let mut c=f.check(&mut s);denied(&c,&["HUE-PKG004"]);c.diagnostics.clear();assert!(native::emit(&c).is_err());
+ f.write("main.hue","use std::thread::Thread;fn main(){Thread::pump(1);}");let mut c=f.check(&mut s);denied(&c,&["HUE-R017"]);assert!(c.diagnostics.iter().any(|d|d.message.contains("ThreadRegistry")&&d.message.contains("pump")));c.diagnostics.clear();assert!(native::emit(&c).is_err());
  // Existing protected timer/strict resource rules see the same deallocation bit.
  f.write("main.hue","use interface::Queue;use std::task::sleep;fn delay()->u64{Queue::drain(1);1}async fn run(){await sleep(delay());}fn main(){let mut task=run().schedule();task.poll(0);}");
  let c=f.check(&mut s);denied(&c,&["HUE-M097"]);

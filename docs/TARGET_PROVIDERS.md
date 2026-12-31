@@ -394,9 +394,9 @@ typed payload authority or extra callback effects are introduced.
 ## Named thread registry
 
 `std::thread::ThreadRegistry` (also `std::thread::channel::ThreadRegistry`)
-selects eighteen existing native operations: launch, shutdown, register_key,
+selects nineteen existing native operations: launch, shutdown, register_key,
 find_key, try_find_key, peek, submit, run_to, busy, sync, publish, push, pull,
-create, stop, attach, detach and dispatch. Hosted Windows/Linux/macOS bind the original reviewed native
+create, stop, attach, detach, dispatch and pump. Hosted Windows/Linux/macOS bind the original reviewed native
 declarations and exact effects. Launch owns a snapshot worker with a
 concrete Shutdown release slot and the existing independently verified
 Start callback and positive capacity precondition. `Thread::register`
@@ -418,9 +418,9 @@ module. The pure Hue interfaces prove memory and handle use; no claim is
 made that arbitrary native code actually enforces its semantic registry
 requirements.
 
-Main job pump and compiler-reserved typed dispatch/copy
-remain hosted-only through the existing native gate on a named OS without
-a hosted adapter. On the existing host registry run_to accepts
+Main scalar job pumping follows the selected registry, whereas the compiler-reserved
+typed dispatch/copy bridge remains hosted-only through the existing native gate
+on a named OS without a hosted adapter. On the existing host registry run_to accepts
 managed workers only; launching a plain snapshot worker does not grant
 that authority. Selected managed methods consume the same native registry. Dormant unsupported imports require no
 native linkage and no missing provider grants authority. Raw legacy host
@@ -483,9 +483,9 @@ New custom implementations must explicitly bind or mark unavailable all
 four managed slots. A selected concrete create requires its exact paired
 stop, and attach requires its exact concrete detach; no incomplete
 available ownership pair is permitted. Raw hosted thread symbols remain
-guarded on named custom OS. Main pump and compiler-only typed copy dispatch
-are not selected yet and remain hosted-only; no extra
-callback authority is introduced.
+guarded on named custom OS. Main scalar pump shares the selected registry.
+Compiler-only typed copy dispatch is not selected yet and remains hosted-only;
+no extra callback authority is introduced.
 
 
 ### Bounded scalar Dispatch contract
@@ -513,13 +513,13 @@ original independently verified scalar native declaration. The legacy
 `std::thread::dispatch` alias and scalar `#threaded` lowering select that same
 function, using the selected managed key namespace. Custom implementations
 must explicitly supply or mark unavailable this method. Raw canonical hosted
-Dispatch remains guarded. The compiler-only typed-copy bridge and main pump
-remain hosted-only; this migration does not make custom Main-queue pumping
-portable. No additional callback authority or runtime enforcement of main
-thread identity is introduced.
+Dispatch remains guarded. The compiler-only typed-copy bridge remains
+hosted-only; selected scalar Main dispatch and pump use the same registry.
+No additional callback authority or runtime enforcement of main thread
+identity is introduced.
 
 The compiler also supports an explicit paired queue drain in an independent
-provider (the standard pump has not yet migrated):
+provider, now used by the standard ThreadRegistry pump:
 
 ```hue
 provider Queue {
@@ -550,3 +550,16 @@ rules still apply. It does not prove caller thread identity, initial
 queue contents, synchronization or actual native code correctness.
 No runtime provider registry or new generic Dealloc permission is added.
 Inline trusted C and ordinary Hue bodies cannot declare QueueDrain.
+
+`ThreadRegistry::pump(limit)` selects the original native hosted pump or
+the named custom adapter paired to its exact selected scalar Dispatch.
+The ordinary `Thread::pump(limit)` convenience method calls that same
+selected function; it does not allocate. Both direct and scalar macro
+dispatch can enqueue Main jobs into this same namespace, with the
+existing limit and count semantics. A custom adapter must explicitly
+bind or mark unavailable pump; a selected concrete pump requires its
+selected concrete dispatch. Missing pump never falls back to the host.
+Hosted generated typed copies still use the original native queue and
+this same pump; they retain their existing 128-byte inline/large
+allocation boundary. Custom typed-copy remains unsupported until its
+compiler-owned bridge is selected safely.

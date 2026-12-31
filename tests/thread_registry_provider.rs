@@ -4,7 +4,7 @@ use std::{fs,path::PathBuf,sync::atomic::{AtomicUsize,Ordering}};
 const METHODS:&[(&str,&str)]=&[
     ("launch","launch"),("shutdown","shutdown"),("register_key","bind"),
     ("create","create"),("stop","stop"),("attach","attach"),("detach","detach"),
-    ("find_key","find"),("try_find_key","try_find"),("peek","peek"),("submit","submit"),("dispatch","dispatch"),
+    ("find_key","find"),("try_find_key","try_find"),("peek","peek"),("submit","submit"),("dispatch","dispatch"),("pump","pump"),
     ("run_to","run_to"),("busy","busy"),("sync","sync"),("publish","publish"),("push","push"),("pull","pull"),
 ];
 struct Fixture(PathBuf);
@@ -67,6 +67,20 @@ fn direct_dispatch(t:&Thread)->bool{
     sent!=0
 }
 fn macro_dispatch(t:&Thread)->u8{let queued=#threaded[t]{45};queued}
+// Main scalar jobs must be queued and drained in the same selected registry,
+// regardless of the public legacy dispatch alias, macro, or provider spelling.
+fn pump_main()->bool{
+    let main=Thread::main();
+    if main.id()!=1||destination("Main")!=1||Thread::pump(0)!=0{return false;}
+    if ThreadRegistry::dispatch(main.id(),worker,44)!=1{return false;}
+    if macro_dispatch(&main)!=1{return false;}
+    if dispatch(main.id(),worker,46)!=1{return false;}
+    if ThreadRegistry::pump(0)!=0{return false;}
+    if Thread::pump(1)!=1||(main.latest()??0)!=44{return false;}
+    if ThreadRegistry::pump(1)!=1||(main.latest()??0)!=45{return false;}
+    if Thread::pump(9)!=1||(main.latest()??0)!=46{return false;}
+    ThreadRegistry::pump(1)==0
+}
 fn accept_macro(t:&Thread)->bool{
     let mut sent=macro_dispatch(t);let mut tries:usize=0;
     while sent==0&&tries<10{test_pause();sent=macro_dispatch(t);tries+=1;}
@@ -122,6 +136,7 @@ fn stale(t:&Thread)->bool{
     42
 }
 @fn main()->i32{
+    if !pump_main(){return 36;}
     let owner=ThreadRegistry::launch@(worker,3);if owner.is_null(){return 10;}
     let named=Thread::register("Physics".bytes(),owner);
     if named==None{shutdown(owner);return 11;}
@@ -175,6 +190,7 @@ pub trusted ffi fn mock_try_find_key(name:&[u8])->u64 effects:[Read(name)];
 pub trusted ffi fn mock_peek(key:u64,output:&mut u64)->u8 effects:[Write(output)];
 pub trusted ffi fn mock_submit(key:u64,input:u64)->u8 effects:[];
 pub trusted ffi fn mock_dispatch(key:u64,block:fn(u64)->u64,input:u64)->u8 effects:[Dispatch(block)];
+pub trusted ffi fn mock_pump(limit:usize)->usize effects:[QueueDrain(mock_dispatch)];
 pub trusted ffi fn mock_run_to(key:u64,destination:u64,input:u64)->u8 effects:[];
 pub trusted ffi fn mock_busy(key:u64)->u8 effects:[];
 pub trusted ffi fn mock_sync(first:u64,second:u64)->u8 effects:[];
@@ -195,6 +211,7 @@ pub trusted ffi fn test_pause() effects:[];
     use self::mock_peek as peek;
     use self::mock_submit as submit;
     use self::mock_dispatch as dispatch;
+    use self::mock_pump as pump;
     use self::mock_run_to as run_to;
     use self::mock_busy as busy;
     use self::mock_sync as sync;
@@ -208,7 +225,7 @@ use std::thread::ThreadRegistry;
 #[target(MockRegistry)] impl ThreadRegistry{
     unavailable launch;unavailable shutdown;unavailable register_key;
     unavailable create;unavailable stop;unavailable attach;unavailable detach;
-    unavailable find_key;unavailable try_find_key;unavailable peek;unavailable submit;unavailable dispatch;
+    unavailable find_key;unavailable try_find_key;unavailable peek;unavailable submit;unavailable dispatch;unavailable pump;
     unavailable run_to;unavailable busy;unavailable sync;unavailable publish;unavailable push;unavailable pull;
 }
 "#;
@@ -232,9 +249,14 @@ fn custom_app()->String{APP.replace(HOST_PAUSE,"use adapter::test_pause;")}
 fn registry_pair(c:&hue::Check){
     let create=id(c,"std::thread::ThreadRegistry::create");let stop=id(c,"std::thread::ThreadRegistry::stop");
     let queued=id(c,"std::thread::ThreadRegistry::dispatch");assert_eq!(queued,id(c,"std::thread::dispatch"));
+    let pump=id(c,"std::thread::ThreadRegistry::pump");
     let attach=id(c,"std::thread::ThreadRegistry::attach");let detach=id(c,"std::thread::ThreadRegistry::detach");
     let frame=|i:usize|serde_json::to_value(c.functions[i].signature.permission_frame.as_ref().unwrap()).unwrap();
-    let open=frame(create);let close=frame(stop);let lease=frame(attach);let dispatch=frame(queued);
+    let open=frame(create);let close=frame(stop);let lease=frame(attach);let dispatch=frame(queued);let drain=frame(pump);
+    assert_eq!(drain["queue_drain"].as_u64(),Some(queued as u64));assert_eq!(drain["allocates"],false);assert_eq!(drain["deallocates"],true);
+    assert!(drain["dispatched_callbacks"].is_null()&&drain["handle"].is_null()&&drain["registry"].is_null());
+    let wrapper=id(c,"std::thread::Thread::pump");
+    assert!(c.summaries[wrapper].effects.may_deallocate&&!c.summaries[wrapper].effects.may_allocate);
     assert_eq!(dispatch["dispatched_callbacks"],serde_json::json!([1]));assert_eq!(dispatch["allocates"],false);assert_eq!(dispatch["deallocates"],false);
     assert!(dispatch["handle"].is_null()&&dispatch["registry"].is_null());
     assert_eq!(open["registry"]["Create"]["stop"].as_u64(),Some(stop as u64));assert_eq!(close["registry"]["Stop"]["parameter"].as_u64(),Some(0));
@@ -289,7 +311,6 @@ fn worker(n:u64)->u64{n}
         format!("{raw}trusted ffi export @fn expose(){{hidden@();}}fn main(){{}}"),
         "use std::thread::channel::{hue_std_thread_attach,hue_std_thread_detach};fn worker(n:u64)->u64{n}@fn main(){let h=hue_std_thread_attach@(1,worker);if !h.is_null(){hue_std_thread_detach(h);}}".into(),
         "use std::thread::channel::hue_std_thread_dispatch;fn worker(n:u64)->u64{n}fn main(){let x=hue_std_thread_dispatch(1,worker,1);}".into(),
-        "use std::thread::Thread;fn main(){let x=Thread::pump(1);}".into(),
         "use std::thread::Thread;struct Payload{n:u64}fn main(){let t=Thread::main();let p=Payload{n:42};let queued=#threaded[t,p]{p.n};}".into(),
     ]{
         f.write("main.hue",&source);let mut c=f.check(&mut s);
@@ -321,7 +342,15 @@ fn worker(n:u64)->u64{n}
     }
     f.write("adapter.hue",&ADAPTER.replace("use self::mock_dispatch as dispatch;","unavailable dispatch;"));
     f.write("main.hue","use std::thread::ThreadRegistry;fn main(){}");
+    // The concrete drain cannot obtain authority against an absent scalar
+    // dispatch. This remains invalid even if neither slot is reached.
+    let mut c=f.check(&mut s);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"&&d.message.contains("available concrete scalar Dispatch")),"{:#?}",c.diagnostics);
+    c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    f.write("adapter.hue",&ADAPTER.replace("use self::mock_dispatch as dispatch;","unavailable dispatch;").replace("use self::mock_pump as pump;","unavailable pump;"));
     let c=f.check(&mut s);valid(&c);let queued=id(&c,"std::thread::ThreadRegistry::dispatch");
+    let pump=id(&c,"std::thread::ThreadRegistry::pump");
+    assert_eq!(c.summaries[pump].status,VerificationStatus::Unavailable);assert!(c.functions[pump].signature.permission_frame.is_none());
     assert_eq!(c.summaries[queued].status,VerificationStatus::Unavailable);assert!(c.functions[queued].signature.permission_frame.is_none());
     assert!(native::emit(&c).unwrap().c_sources.is_empty());
     for source in [
@@ -332,10 +361,27 @@ fn worker(n:u64)->u64{n}
         assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("ThreadRegistry::dispatch")&&d.message.contains("unavailable")),"{source}: {:#?}",c.diagnostics);
         c.diagnostics.clear();assert!(native::emit(&c).is_err());
     }
+    // Scalar dispatch alone may be supplied without a drain. No host fallback
+    // for either Thread::pump or its selected provider method.
+    f.write("adapter.hue",&ADAPTER.replace("use self::mock_pump as pump;","unavailable pump;"));
+    f.write("main.hue","use std::thread::ThreadRegistry;fn main(){}");
+    let c=f.check(&mut s);valid(&c);assert!(native::emit(&c).unwrap().c_sources.is_empty());
+    let d=id(&c,"std::thread::ThreadRegistry::pump");assert_eq!(c.summaries[d].status,VerificationStatus::Unavailable);assert!(c.functions[d].signature.permission_frame.is_none());
+    f.write("main.hue","use std::thread::ThreadRegistry;fn worker(n:u64)->u64{n}fn main(){ThreadRegistry::dispatch(1,worker,42);}");
+    let c=f.check(&mut s);valid(&c);let native=native::emit(&c).unwrap();assert_eq!(native.c_sources.len(),1);assert!(native.c_sources[0].0.ends_with("mock.c"));
+    for source in [
+        "use std::thread::Thread;fn main(){Thread::pump(1);}",
+        "use std::thread::ThreadRegistry;fn main(){ThreadRegistry::pump(1);}",
+    ]{
+        f.write("main.hue",source);let mut c=f.check(&mut s);
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("ThreadRegistry::pump")&&d.message.contains("unavailable")),"{:#?}",c.diagnostics);
+        c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    }
     f.write("adapter.hue",MISSING);
     for source in [
         r#"use std::thread::Thread;@fn main(){let t=Thread::new@("managed");}"#,
         "use std::thread::Thread;fn main(){let t=Thread::main();let x=t.stop();}",
+        "use std::thread::Thread;fn main(){Thread::pump(1);}",
         "use std::thread::{Thread,bind,unbind};fn worker(n:u64)->u64{n}@fn main(){let t=Thread::main();let h=bind@(t.id(),worker);if !h.is_null(){unbind(h);}}",
     ]{
         f.write("main.hue",source);let mut c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("ThreadRegistry")&&d.message.contains("unavailable")),"{source}: {:#?}",c.diagnostics);
@@ -351,6 +397,7 @@ fn selected_registry_dispatch_retains_independent_callback_proof(){
         for worker in [
             "fn worker(n:u64)->u64 req:[n>0]{n}",
             "static mut shared:u64=42;fn worker(n:u64)->u64{shared}",
+            "fn worker(n:u64)->u64{std::thread::Thread::pump(1);n}",
             "fn worker(n:u64)->u64{trusted C(n)->u64 effects:[]{return n;}}",
         ]{
             f.write("main.hue",&format!("use std::thread::dispatch;{worker}fn main(){{dispatch(1,worker,42);}}"));

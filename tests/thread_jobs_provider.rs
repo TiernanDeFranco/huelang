@@ -132,7 +132,6 @@ fn custom_external_target_does_not_fallback_to_raw_thread_channel_or_generated_b
   r#"use std::thread::{hue_std_thread_start_u64,hue_std_thread_close};fn worker(n:u64)->u64{n}@fn main(){let h=hue_std_thread_start_u64@(worker,42);if !h.is_null(){hue_std_thread_close(h);}}"#,
   r#"use std::thread::hue_std_thread_current_id;fn main()->i32{if hue_std_thread_current_id()==0{1}else{0}}"#,
   r#"use std::thread::channel;fn worker(n:u64)->u64{n}@fn main(){let h=channel::hue_std_channel_open_u64@(worker,1);if !h.is_null(){channel::hue_std_channel_close(h);}}"#,
-  r#"use std::thread::Thread;fn main(){let _n=Thread::pump(1);}"#,
   r#"use std::thread::Thread;struct Payload{n:u64}fn main(){let p=Payload{n:42};let _n=#threaded[Thread::Main,p]{p.n};}"#,
   // Pure Thread::main/id before the generated bridge ensures that the
   // typed bridge itself, not only a native destination lookup, is gated.
@@ -147,6 +146,8 @@ fn custom_external_target_does_not_fallback_to_raw_thread_channel_or_generated_b
  // dispatch. An unrelated ThreadJobs adapter cannot provide that capability.
  f.write("main.hue","use std::thread::Thread;fn main(){let t=Thread::main();let _n=#threaded[t]{42};}");
  let mut c=f.check(&mut s);denied(&c,"HUE-R017");assert!(c.diagnostics.iter().any(|d|d.message.contains("ThreadRegistry")));c.diagnostics.clear();assert!(native::emit(&c).is_err());
+ f.write("main.hue","use std::thread::Thread;fn main(){Thread::pump(1);}");
+ let mut c=f.check(&mut s);denied(&c,"HUE-R017");assert!(c.diagnostics.iter().any(|d|d.message.contains("ThreadRegistry")&&d.message.contains("pump")));c.diagnostics.clear();assert!(native::emit(&c).is_err());
  // Unused raw and generated paths remain legal; no host sources emitted.
  f.write("main.hue",r#"use std::thread::{Thread,hue_std_thread_current_id};struct Payload{n:u64}fn hidden()->u8{let t=Thread::main();let p=Payload{n:42};let queued=#threaded[t,p]{p.n};queued}fn unused()->u64{hue_std_thread_current_id()}fn main()->i32{42}"#);
  let c=f.check(&mut s);valid(&c);assert!(native::emit(&c).unwrap().c_sources.is_empty());

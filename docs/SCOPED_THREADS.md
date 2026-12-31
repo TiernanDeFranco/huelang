@@ -78,7 +78,10 @@ other locals, borrow scene memory or call foreign code. Its final `u64`
 expression becomes the latest
 result (zero if omitted). Read via `physics.latest()`. Later completions may
 overwrite earlier values. The main loop must call `Thread::pump(limit)` to run
-up to that many Main blocks on the calling thread. Only pump from main;
+up to that many Main blocks on the calling thread. Scalar jobs use the
+selected `ThreadRegistry::dispatch` and `ThreadRegistry::pump` pair, including
+on a named custom adapter; the compiler-only typed-copy bridge is still
+limited to hosted targets. Only pump from main;
 the API does not check the calling thread's identity. Pumping does not
 allocate, but it may release private queue storage for large copied inputs.
 It is therefore an ordinary allocation-free function with a deallocation

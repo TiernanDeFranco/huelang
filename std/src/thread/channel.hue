@@ -156,6 +156,7 @@ pub provider ThreadRegistry {
     fn submit(key: u64, input: u64) -> u8 effects: [];
     fn dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
         effects: [Dispatch(block)];
+    fn pump(limit: usize) -> usize effects: [QueueDrain(ThreadRegistry::dispatch)];
     fn run_to(key: u64, destination: u64, input: u64) -> u8 effects: [];
     fn busy(key: u64) -> u8 effects: [];
     fn sync(first: u64, second: u64) -> u8 effects: [];
@@ -178,6 +179,7 @@ impl ThreadRegistry {
     use self::hue_std_thread_peek as peek;
     use self::hue_std_thread_submit as submit;
     use self::hue_std_thread_dispatch as dispatch;
+    use self::hue_std_thread_pump as pump;
     use self::hue_std_thread_run_to as run_to;
     use self::hue_std_thread_busy as busy;
     use self::hue_std_thread_sync as sync;
@@ -194,10 +196,10 @@ pub fn destination(name: string) -> u64 { ThreadRegistry::try_find_key(name.byte
 pub use self::ThreadRegistry::dispatch as dispatch;
 pub trusted ffi fn hue_std_thread_dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
     effects: [Dispatch(block)];
-trusted ffi fn hue_std_thread_pump(limit: usize) -> usize effects: [Dealloc];
+trusted ffi fn hue_std_thread_pump(limit: usize) -> usize effects: [QueueDrain(hue_std_thread_dispatch)];
 
 impl Thread {
-    pub fn pump(limit: usize) -> usize { hue_std_thread_pump(limit) }
+    pub fn pump(limit: usize) -> usize { ThreadRegistry::pump(limit) }
 
     pub @fn new(name: string) -> Option<Thread> {
         let key = ThreadRegistry::create@(name.bytes(), 32);
