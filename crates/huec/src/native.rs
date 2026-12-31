@@ -974,6 +974,17 @@ fn prepare_target(
         .modules
         .first()
         .map_or(Span::default(), |module| Span::new(module.file, 0, 0));
+    // A Check may have stopped before verification (for example, after
+    // rejecting an inline native queue effect). Clearing diagnostics cannot
+    // manufacture the typed functions and per-function proof tables required
+    // by either native backend, including archives and vendor entry points.
+    let count=check.functions.len();
+    if count!=check.project.functions.len() || count!=check.reports.len() || count!=check.summaries.len()
+        || check.functions.iter().enumerate().any(|(id,f)|f.id!=id)
+        || check.project.slot_provider().is_some_and(|id|id>=count)
+    {
+        return Err(unsupported(root,"native emission requires complete typed function and verification reports"));
+    }
     if external_freestanding && (archive || firmware.is_some() || check.project.ape
         || check.project.external_target.as_ref().is_none_or(|target|
             target.environment!=TargetKind::Freestanding || target.capabilities.contains("heap")

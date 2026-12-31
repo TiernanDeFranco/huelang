@@ -123,7 +123,7 @@ impl LibraryLayout {
             || signature.ffi.is_some()
             // Native handle protocols carry resolved function IDs, not
             // package-relative ordinals. Do not serialize them unchanged.
-            || signature.permission_frame.as_ref().is_some_and(|frame| !frame.handle_borrows.is_empty())
+            || signature.permission_frame.as_ref().is_some_and(|frame| !frame.handle_borrows.is_empty() || frame.queue_drain.is_some())
             || !signature.unavailable_effect_closers.is_empty()
             || signature.inferred_requirement
             || !signature.inferred_origins.is_empty()

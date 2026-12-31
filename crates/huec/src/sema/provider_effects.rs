@@ -34,7 +34,7 @@ fn unsigned(ty:&Type,bits:u16)->bool {
 }
 
 fn registry_shape(sig:&Signature,frame:&PermissionFrame)->bool {
-    let no_authority=frame.deallocates&&frame.handle.is_none()&&frame.handle_borrows.is_empty()
+    let no_authority=frame.deallocates&&frame.queue_drain.is_none()&&frame.handle.is_none()&&frame.handle_borrows.is_empty()
         &&frame.writes.is_empty()&&frame.static_reads.is_empty()&&frame.static_writes.is_empty()
         &&frame.callbacks.is_empty()&&frame.started_callbacks.is_empty()&&frame.spawned_callbacks.is_empty()
         &&frame.spawned_partitions.is_empty()&&frame.lent_callbacks.is_empty()&&frame.dispatched_callbacks.is_empty();
@@ -60,7 +60,7 @@ fn dispatch_clause(clause:&crate::syntax::PermissionClause)->bool {
 
 fn scalar_dispatch_shape(sig:&Signature,params:&[crate::ir::Local],frame:&PermissionFrame)->bool {
     !frame.allocates&&!frame.deallocates&&frame.handle.is_none()&&frame.handle_borrows.is_empty()
-        &&frame.registry.is_none()&&frame.reads.is_empty()&&frame.writes.is_empty()
+        &&frame.registry.is_none()&&frame.queue_drain.is_none()&&frame.reads.is_empty()&&frame.writes.is_empty()
         &&frame.static_reads.is_empty()&&frame.static_writes.is_empty()&&frame.callbacks.is_empty()
         &&frame.started_callbacks.is_empty()&&frame.spawned_callbacks.is_empty()
         &&frame.spawned_partitions.is_empty()&&frame.lent_callbacks.is_empty()
@@ -70,6 +70,83 @@ fn scalar_dispatch_shape(sig:&Signature,params:&[crate::ir::Local],frame:&Permis
             &&unsigned(&key.ty,64)&&unsigned(&input.ty,64)
             &&matches!(&worker.ty,Type::Function{params,ret,allocation:AllocationEffect::Free}
                 if matches!(params.as_slice(),[payload] if unsigned(payload,64))&&unsigned(ret,64)))
+}
+
+pub(super) fn drain_clause(clause:&crate::syntax::PermissionClause)->bool {
+    clause.entries.iter().any(|e|matches!(&e.kind,crate::syntax::ExprKind::Call(c,_,_)
+        if matches!(&c.kind,crate::syntax::ExprKind::Path(n) if n.as_slice()==["QueueDrain"])))
+}
+
+fn drain_shape(sig:&Signature,params:&[crate::ir::Local],frame:&PermissionFrame)->bool {
+    !frame.allocates&&frame.deallocates&&frame.queue_drain.is_some()&&frame.registry.is_none()
+        &&frame.handle.is_none()&&frame.handle_borrows.is_empty()&&frame.reads.is_empty()&&frame.writes.is_empty()
+        &&frame.static_reads.is_empty()&&frame.static_writes.is_empty()&&frame.callbacks.is_empty()
+        &&frame.started_callbacks.is_empty()&&frame.spawned_callbacks.is_empty()&&frame.spawned_partitions.is_empty()
+        &&frame.lent_callbacks.is_empty()&&frame.dispatched_callbacks.is_empty()
+        &&sig.allocation==AllocationEffect::Free&&sig.body_allocation==AllocationEffect::Free
+        &&sig.ret==Type::USIZE&&sig.requires.is_empty()&&sig.ensures.is_empty()
+        &&matches!(params,[limit] if !limit.mutable&&limit.ty==Type::USIZE)
+}
+
+fn trusted_direct_c(sig:&Signature)->bool {
+    sig.type_params==0
+        &&sig.foreign.as_ref().is_some_and(|foreign|matches!(foreign,ForeignSignature{trust:Some(ForeignTrust::Declared{..}),..}))
+        &&sig.ffi.as_ref().is_some_and(|ffi|ffi.abi==FfiAbi::C&&!ffi.export&&!ffi.trusted_caller&&ffi.library.is_none())
+        &&sig.body_allocation==sig.allocation
+}
+
+// This pair accepts only scalar/function types, so independently resolve
+// the declaration's types without asking for record layouts. This prevents
+// a diagnostics-cleared native plan from treating a mismatched abstract
+// signature as if it were the selected concrete signature. Type aliases
+// to the required scalar/callback shape still work.
+fn exact_queue_signature(project:&Project,module:usize,f:&crate::syntax::Function,sig:&Signature)->bool {
+    if f.params.len()!=sig.params.len() || f.allocation!=sig.allocation || sig.type_params!=0
+        || !f.generics.is_empty() || !f.value_params.is_empty() || !f.requires.is_empty() || !f.ensures.is_empty() {return false}
+    let mut errors=Vec::new();
+    let mut ty=|t:&crate::syntax::Type|super::type_of(t,&mut errors,false,project.c_abi,&mut |path,errors|
+        super::lookup_type(project,module,path,0,&mut |_,_|Type::Error,errors));
+    let equal=f.params.iter().zip(&sig.params).all(|(a,b)|a.mutable==b.mutable&&ty(&a.ty)==b.ty)
+        &&f.ret.as_ref().map_or(Type::Unit,&mut ty)==sig.ret;
+    equal&&errors.is_empty()
+}
+
+// Re-lower exact raw source permission data to guard standalone native
+// planning as well as initial semantic verification. The resolved pair is a
+// function ID, not a name, and the declared source must establish that ID.
+fn exact_raw_frame(project:&Project,id:usize,sig:&Signature)->bool {
+    let Some(entry)=project.functions.get(id) else{return false};
+    let Some(clause)=entry.function.permissions.as_deref() else{return false};
+    let Some(actual)=sig.permission_frame.as_ref() else{return false};
+    if !trusted_direct_c(sig)||clause.entries.len()!=1||!exact_queue_signature(project,entry.module,&entry.function,sig){return false}
+    let mut errors=Vec::new();
+    let mut frame=frames::lower_permissions(project,entry.module,&sig.params,clause,true,&mut errors);
+    if frame.allocates && sig.allocation==AllocationEffect::Free {return false}
+    frame.allocates=sig.allocation==AllocationEffect::MayAllocate;
+    frame.span=actual.span;
+    errors.is_empty()&&frame==**actual
+}
+
+fn validate_raw_drains(project:&Project,signatures:&[Signature],errors:&mut Vec<Diagnostic>) {
+    for (id,entry) in project.functions.iter().enumerate() {
+        let clause=entry.function.permissions.as_deref();
+        let Some(sig)=signatures.get(id) else{continue};
+        if !clause.is_some_and(drain_clause)&&!sig.permission_frame.as_ref().is_some_and(|f|f.queue_drain.is_some()){continue}
+        let valid=sig.permission_frame.as_ref().is_some_and(|frame|{
+            clause.is_some_and(drain_clause)&&drain_shape(sig,&sig.params,frame)&&exact_raw_frame(project,id,sig)
+                &&frame.queue_drain.is_some_and(|dispatch|{
+                    dispatch!=id&&project.functions.get(dispatch).is_some_and(|d|d.module==entry.module)
+                        &&signatures.get(dispatch).is_some_and(|d|{
+                            exact_raw_frame(project,dispatch,d)
+                                &&d.permission_frame.as_ref().is_some_and(|f|scalar_dispatch_shape(d,&d.params,f))
+                                &&project.functions[dispatch].function.permissions.as_deref().is_some_and(dispatch_clause)
+                        })
+                })
+        });
+        if !valid {
+            errors.push(Diagnostic::error("HUE-F013","QueueDrain requires exactly trusted allocation-free C fn(usize)->usize, paired to the exact scalar Dispatch declaration in the same native adapter module",clause.map_or(entry.span,|c|c.span)));
+        }
+    }
 }
 
 fn registry_clause(clause:&crate::syntax::PermissionClause)->bool {
@@ -121,8 +198,9 @@ fn validate_raw_registry(project:&Project,signatures:&[Signature],errors:&mut Ve
 }
 
 pub(crate) fn validate_native_provider_protocols(check:&crate::Check)->Result<(),Diagnostic> {
-    if !check.project.functions.iter().any(|e|e.function.permissions.as_deref().is_some_and(registry_clause))
-        && !check.project.providers.iter().any(|p|p.declaration.methods.iter().any(|m|m.function.permissions.as_deref().is_some_and(|clause|registry_clause(clause)||dispatch_clause(clause)))) {
+    if !check.project.functions.iter().any(|e|e.function.permissions.as_deref().is_some_and(|c|registry_clause(c)||drain_clause(c)))
+        && !check.project.providers.iter().any(|p|p.declaration.methods.iter().any(|m|m.function.permissions.as_deref().is_some_and(|clause|registry_clause(clause)||dispatch_clause(clause)||drain_clause(clause))))
+        && !check.functions.iter().any(|f|f.signature.permission_frame.as_ref().is_some_and(|frame|frame.queue_drain.is_some())) {
         return Ok(())
     }
     let signatures:Vec<_>=check.functions.iter().map(|f|f.signature.clone()).collect();
@@ -133,10 +211,12 @@ pub(crate) fn validate_native_provider_protocols(check:&crate::Check)->Result<()
 
 pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<Diagnostic>) {
     validate_raw_registry(project,signatures,errors);
+    validate_raw_drains(project,signatures,errors);
     for provider in &project.providers {
         let mut expected=BTreeMap::<usize,PermissionFrame>::new();
         let mut typed_starts=BTreeSet::new();
         let mut typed_waits=Vec::new();
+        let has_drain=provider.declaration.methods.iter().any(|m|m.function.permissions.as_deref().is_some_and(drain_clause));
         for (index,method) in provider.declaration.methods.iter().enumerate() {
             let f=&method.function;
             let Some(clause)=&f.permissions else{continue};
@@ -145,6 +225,9 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                 errors.push(Diagnostic::error("HUE-F013","provider ownership slot lacks a typed signature",method.span));
                 continue;
             };
+            if has_drain&&(drain_clause(clause)||dispatch_clause(clause))&&!exact_queue_signature(project,provider.module,f,sig) {
+                errors.push(Diagnostic::error("HUE-F013","selected QueueDrain/Dispatch must match the exact declared typed signature",clause.span));
+            }
             if sig.params.len()!=f.params.len(){continue}
             let mut params=sig.params.clone();
             for (actual,formal) in params.iter_mut().zip(&f.params) {
@@ -216,6 +299,9 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
             if dispatch_clause(clause)&&!dispatch_shape {
                 errors.push(Diagnostic::error("HUE-F013","provider scalar Dispatch requires exact allocation-free fn(key:u64, callback:fn(u64)->u64, input:u64)->u8, with only Dispatch(callback) and copied scalar inputs",clause.span));
             }
+            if drain_clause(clause)&&(!drain_shape(sig,&params,&frame)||clause.entries.len()!=1) {
+                errors.push(Diagnostic::error("HUE-F013","provider QueueDrain requires exact allocation-free fn(usize)->usize with only its paired scalar Dispatch slot",clause.span));
+            }
             let valid_types=params.iter().enumerate().all(|(i,p)|ffi::c_argument(&p.ty)
                 && (!ffi::c_callback_type(&p.ty)||(start_shape&&worker==Some(i))||(dispatch_shape&&i==1)))
                 && (sig.ret==Type::Unit || ffi::c_copy_value(&sig.ret) || ffi::c_owned_handle(&sig.ret));
@@ -232,6 +318,11 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                 errors.push(Diagnostic::error("HUE-F013","provider registry lifecycle requires exact u64 key/u8 status, scoped Read/copy-only create arguments and one paired stop",clause.span));
             }
             if let Some(&span)=provider.native_bindings.get(&index) {
+                if let Some(dispatch)=frame.queue_drain {
+                    if project.unavailable_provider_slots.contains_key(&dispatch) {
+                        errors.push(Diagnostic::error("HUE-F013","bound QueueDrain requires an available concrete scalar Dispatch method",span));
+                    }
+                }
                 if let Some(RegistryEffect::Create{stop})=frame.registry {
                     if project.unavailable_provider_slots.contains_key(&stop) {
                         errors.push(Diagnostic::error("HUE-F013","bound RegistryCreate requires an available concrete RegistryStop",span));
@@ -289,6 +380,20 @@ pub(super) fn validate(project:&Project,signatures:&[Signature],errors:&mut Vec<
                 errors.push(Diagnostic::error("HUE-F013","invalid provider ownership protocol: Acquire, BorrowHandle and Release must share the provider's exact typed closing slot",frame.span));
             } else if typed_starts.contains(&id) {
                 if let Some(HandleEffect::Acquire{closer})=frame.handle {start_closers.insert(closer);}
+            }
+        }
+        // An unavailable slot can describe a paired shape, but supplies no
+        // frame and no authority. Concrete drains require the selected
+        // Dispatch binding from this same provider, validated raw above.
+        for (&id,frame) in &expected {
+            if let Some(dispatch)=frame.queue_drain {
+                let paired=dispatch!=id&&expected.get(&dispatch).is_some_and(|f|
+                    signatures.get(dispatch).is_some_and(|s|scalar_dispatch_shape(s,&s.params,f)));
+                let selected_drain=provider.implementations.iter().any(|(index,actual)|*actual==id&&provider.native_bindings.contains_key(index));
+                let selected_dispatch=provider.implementations.iter().any(|(index,actual)|*actual==dispatch&&provider.native_bindings.contains_key(index));
+                if !paired||(selected_drain&&!selected_dispatch) {
+                    errors.push(Diagnostic::error("HUE-F013","QueueDrain must name the exact typed scalar Dispatch slot or available selected native binding in this provider",frame.span));
+                }
             }
         }
         // A registry pair never creates an opaque ownership frame. Both

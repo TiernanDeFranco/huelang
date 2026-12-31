@@ -517,3 +517,36 @@ Dispatch remains guarded. The compiler-only typed-copy bridge and main pump
 remain hosted-only; this migration does not make custom Main-queue pumping
 portable. No additional callback authority or runtime enforcement of main
 thread identity is introduced.
+
+The compiler also supports an explicit paired queue drain in an independent
+provider (the standard pump has not yet migrated):
+
+```hue
+provider Queue {
+    fn dispatch(key: u64, block: fn(u64) -> u64, input: u64) -> u8
+        effects: [Dispatch(block)];
+    fn drain(limit: usize) -> usize effects: [QueueDrain(Queue::dispatch)];
+}
+```
+
+Bind both to trusted C declarations with the same concrete effects.
+The native drain uses `QueueDrain(native_dispatch)`, resolving to the
+exact allocation-free scalar Dispatch in the **same native adapter
+module**. It accepts one immutable copied size and returns a size
+(`usize` is the unsigned 64-bit size type on all four currently supported
+C ABIs: Win64, SysV64, AAPCS64 and AppleArm64; no 32-bit target ABI is
+supported). The selected pair
+must be the two actual native bindings of the same provider, and a
+bound drain cannot reference an unavailable dispatch slot. Unavailable
+slots describe signatures but carry no native authority or callback frame.
+
+The native contract is limited to running up to that many previously
+accepted independently verified queue callbacks and releasing only private
+queue storage, returning the number processed. No allocation, caller
+pointer storage, arbitrary additional effects or callback admission is
+authorized by the drain. It is an ordinary fn with a conservative
+deallocation effect, so the existing heap-forbid and protected timer
+rules still apply. It does not prove caller thread identity, initial
+queue contents, synchronization or actual native code correctness.
+No runtime provider registry or new generic Dealloc permission is added.
+Inline trusted C and ordinary Hue bodies cannot declare QueueDrain.

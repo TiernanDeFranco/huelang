@@ -30,6 +30,7 @@ pub(super) fn lower_permissions(
         handle: None,
         handle_borrows: Vec::new(),
         registry: None,
+        queue_drain: None,
     };
     for entry in &clause.entries {
         let result = (|| {
@@ -67,6 +68,18 @@ pub(super) fn lower_permissions(
                         };
                         frame.deallocates=true;
                         frame.registry=Some(action);
+                        return Ok(());
+                    }
+                    if name == "QueueDrain" {
+                        if !foreign { return Err("QueueDrain describes only a trusted C interface."); }
+                        let [Expr { kind: ExprKind::Path(path), .. }] = args.as_slice() else {
+                            return Err("Use QueueDrain(dispatch) with one exact scalar Dispatch function.");
+                        };
+                        if frame.queue_drain.is_some() { return Err("Declare one queue drain action per function."); }
+                        let dispatch=project.lookup_function(module,path)
+                            .map_err(|_|"Resolve the trusted scalar Dispatch function.")?;
+                        frame.deallocates=true;
+                        frame.queue_drain=Some(dispatch);
                         return Ok(());
                     }
                     if name == "Dispatch" {

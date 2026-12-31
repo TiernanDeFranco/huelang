@@ -1783,6 +1783,10 @@ pub struct PermissionFrame {
     /// proof that a key is live. Both actions conservatively may deallocate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) registry: Option<RegistryEffect>,
+    /// Exact trusted scalar Dispatch function owning the private queue that
+    /// this drain may execute and release. This grants no callback/handle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) queue_drain: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]

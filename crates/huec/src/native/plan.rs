@@ -957,6 +957,9 @@ pub(super) fn prepare(
                             return Ok(());
                         }
                         E::InlineC(block) => {
+                            if block.contract.permission_frame.as_ref().is_some_and(|frame|frame.queue_drain.is_some()) {
+                                return Err(unsupported(expr.span,"QueueDrain cannot be lowered as inline trusted C; use the exact paired native function"));
+                            }
                             inline.push((**block).clone());
                             return Ok(());
                         }

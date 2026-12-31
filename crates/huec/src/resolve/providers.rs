@@ -55,6 +55,22 @@ fn validate_effect_slots(declaration:&ProviderDecl) -> Result<(),Diagnostic> {
                 !method.function.params.iter().any(|p|p.name==*callback&&!p.mutable) {return Err(fail())}
             continue;
         }
+        let drain_name=|e:&crate::syntax::Expr|matches!(&e.kind,ExprKind::Call(c,_,AllocationEffect::Free)
+            if matches!(&c.kind,ExprKind::Path(n) if n.as_slice()==["QueueDrain"]));
+        if clause.entries.iter().any(drain_name) {
+            let fail=||Diagnostic::error("HUE-R017","provider QueueDrain requires exactly fn QueueDrain(Provider::dispatch), naming a scalar Dispatch slot in this provider",clause.span);
+            let [action]=clause.entries.as_slice() else{return Err(fail())};
+            let ExprKind::Call(_,args,AllocationEffect::Free)=&action.kind else{return Err(fail())};
+            let [value]=args.as_slice() else{return Err(fail())};
+            let ExprKind::Path(path)=&value.kind else{return Err(fail())};
+            let [owner,member]=path.as_slice() else{return Err(fail())};
+            if method.function.allocation!=AllocationEffect::Free || owner!=&declaration.name
+                || !declaration.methods.iter().any(|m|m.function.name==*member
+                    && m.function.permissions.as_ref().is_some_and(|f|f.entries.len()==1&&f.entries.iter().any(dispatch_name))) {
+                return Err(fail());
+            }
+            continue;
+        }
         let registry_name=|e:&crate::syntax::Expr|match &e.kind {
             ExprKind::Call(c,_,AllocationEffect::Free) if matches!(&c.kind,ExprKind::Path(n) if n.as_slice()==["RegistryCreate"]||n.as_slice()==["RegistryStop"])=>true,
             _=>false,

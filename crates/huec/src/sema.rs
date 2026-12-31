@@ -5533,6 +5533,12 @@ impl<'a> Lower<'a> {
             self.errors.push(missing_foreign_effects(span));
             return error_expr(span);
         };
+        // QueueDrain is a paired native function protocol, never authority
+        // for arbitrary inline C or a permission frame without a function ID.
+        if provider_effects::drain_clause(effects) {
+            self.error("HUE-F013","QueueDrain requires a paired trusted C function declaration, not inline trusted C",span);
+            return error_expr(span);
+        }
         let frame =
             frames::lower_permissions(self.project, module, &params, effects, true, self.errors);
         if frame.handle.is_some() || !frame.handle_borrows.is_empty() {
