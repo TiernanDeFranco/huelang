@@ -43,7 +43,7 @@ use std::crypto::{fill,sha256,hmac_sha256,verify_hmac_sha256};
 |---|---|---|---|
 | Windows | BCryptGenRandom, system-preferred RNG | CNG BCrypt algorithm/hash handles, qualified SHA256/HMAC provider | Native Windows C and Cranelift debug/release passed |
 | Linux | getrandom, blocking until seeded, exact chunk loop incl. EINTR | link system OpenSSL libcrypto EVP_Digest/HMAC | Source implementation, native execution not verified here |
-| macOS | Security.framework SecRandomCopyBytes | CommonCrypto | Source implementation, native execution not verified here |
+| macOS (Apple Silicon) | Security.framework SecRandomCopyBytes | CommonCrypto | Native C development/release passed; Cranelift ARM unsupported |
 | Other | no provider; explicit failure | no provider; explicit failure | Unsupported |
 | Freestanding | import rejected | import rejected | Verified compile-time capability refusal |
 
@@ -107,7 +107,8 @@ false and leaves output untouched. The temporary derived bytes are wiped.
 Windows uses the CNG HKDF algorithm and handles directly, with documented
 HKDF property identifiers available even if the minimum-target header hides
 them. Linux uses OpenSSL EVP_PKEY HKDF expand-only; macOS source composes
-CommonCrypto HMAC per RFC 5869. The latter two branches have not been run.
+CommonCrypto HMAC per RFC 5869. Native Apple C tests now verify both
+normal vectors and the 8,160-byte maximum; Linux remains unverified.
 
 15 independent positive extract/expand cases (including RFC 5869 cases
 1–3 and 0,1,31,32,33,64,65,256,4093,4094 byte outputs) plus four refusals
@@ -147,6 +148,14 @@ with GCM chaining, uses full 16-byte tags and does not enable padding.
 Linux uses OpenSSL EVP GCM; its final authentication result is checked
 before any copy. macOS and other platforms currently fail to acquire the
 AES-GCM key; no fake or insecure fallback. Linux source still unexecuted.
+The actual Apple C runtime test verifies null acquisition and both native
+seal/open refusal paths leave all output and adjacent sentinels unchanged.
+The public CommonCrypto C headers in the tested SDK do not expose AES-GCM.
+Apple CryptoKit has a separate public Swift AES-GCM API; a standalone public
+SDK witness verified two NIST vectors and 32 tag mutations, but this is not
+a Hue provider. A future explicit SDK adapter or reviewed portable C
+dependency would need its own build, packaging, and trusted-boundary review.
+No private CommonCrypto SPI or algorithm substitution is used.
 
 Security review:
 - NIST standard AES-256-GCM zero-key zero-IV empty and 16-byte public
@@ -183,7 +192,8 @@ Four native Windows debug/release C/Cranelift runs verify exact zeroed
 sub-slice, preserved adjacent sentinels and empty-slice behavior. Optimized
 Windows x64 assembly retains the SDK secure-zero `rep stosb` instruction,
 rather than a removable normal memset. No extra bcrypt dependency is
-necessary. Native Linux/macOS execution not yet done.
+necessary. Native Apple C development/release passed the same wipe checks;
+Linux execution remains unverified.
 
 ## Streaming SHA-2 and SHA-512 (Dec 29)
 
@@ -197,7 +207,8 @@ after failure. `sha512@` is a fixed-width one-shot convenience.
 
 Windows uses CNG BCryptCreateHash/HashData/FinishHash; Linux uses OpenSSL
 EVP_DigestInit_ex/Update/Final_ex; macOS uses CommonCrypto SHA-2 contexts
-(source implementations only on Linux/macOS). Provider bytes never return
+(native Apple C development/release now passed; Linux source unverified).
+Provider bytes never return
 as secret-dependent partial results. The independently generated oracle
 covers empty messages, split chunks, SHA-2 block and padding boundaries,
 wrong-sized output preservation, and repeated finalization. Handle
@@ -228,7 +239,8 @@ MAC verification. Close in all successful acquisition paths.
 
 Windows uses CNG HMAC algorithm handles; Linux uses the OpenSSL 3 EVP_MAC
 HMAC interface, with HMAC_CTX for OpenSSL 1.1; macOS uses CommonCrypto
-CCHmac. The latter two are source implementations, not native tests here.
+CCHmac. Native Apple C development/release passed the same 24 known-answer
+and all 96 altered tag positions; Linux source remains unverified.
 No local HMAC primitive. SHA-512 also has one-shot HMAC and full-tag verify.
 All scratch tag bytes are wiped; caller buffers and provider-internal
 storage are not claimed to be universally erasable.
@@ -395,3 +407,50 @@ certification, or resistance to hardware faults.
 
 References: https://monocypher.org/manual/ed25519 and
 https://www.rfc-editor.org/rfc/rfc8032.html .
+
+
+## Native Apple Silicon verification (Dec 30)
+
+On M1, the existing independent SHA-256/HMAC/RNG, HKDF, streaming SHA-2,
+streaming MAC, wipe, portable BLAKE2b/X25519, XChaCha20-Poly1305, Argon2id
+and Ed25519 oracle examples all executed successfully with the native Hue
+C backend in development and release. Each private project source is
+removed before executing the relocated binary. The system Security framework
+is linked only by the reached randomness provider; the other tested examples
+link libSystem, not an external OpenSSL/crypto dylib. Cranelift on Apple
+arm64 is not yet a native backend.
+
+Reproduce using the checkout compiler:
+
+```sh
+cargo test --locked --test std_crypto -- --test-threads=1
+cargo test --locked --test std_crypto macos_ -- --include-ignored --test-threads=1
+```
+
+The native C fixture additionally calls actual SecRandom across the 1 MiB
+chunk boundary, verifies SHA-512 terminal/invalid-capacity guards, compares
+an existing independent XChaCha public vector with all 33 ciphertext/tag
+bytes altered separately and checks unchanged output for key, nonce, AAD
+and size errors, and checks the RFC 8032 empty-message vector with all 64
+signature-byte mutations. AES-GCM refusal leaves the output untouched.
+Existing strict C fixtures exercise first/middle/last RNG failure clearing,
+8,159/8,160-byte HKDF exact digests and 8,161-byte refusal, plus Argon2id
+allocation failure and all 33,792 work bytes wiped before free. All are
+functional boundary tests, not a proof of system entropy or cryptographic
+certification. Apple Clang C11 strict warnings passed for the actual
+provider units. Linux native execution remains a separate verification gap.
+
+An optional Python-stdlib-only native check reuses the committed independent
+PyNaCl ciphertext arrays and RFC/libsodium signature vectors (it is not a
+fresh libsodium point-classifier comparison). On this Mac it verified all 11
+XChaCha vectors with 176 altered tag bytes and 1,521 altered ciphertext bytes,
+and all 10 Ed25519 signatures with 640 altered signature bytes. All refused
+output-writing operations preserved their sentinels. Reproduce without
+installing a Python crypto package:
+
+```sh
+d=$(mktemp -d)
+xcrun -sdk macosx clang -std=c11 -O2 -Wall -Wextra -Werror -dynamiclib \
+  std/src/crypto/portable.c std/src/crypto/ed25519_provider.c -o "$d/portable.dylib"
+python3 tests/fixtures/crypto/macos_vector_tamper.py "$d/portable.dylib"
+```

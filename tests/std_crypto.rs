@@ -237,3 +237,83 @@ fn ed25519_provider_audit(){
 fn ed25519_native_all_profiles(){
     native_oracle(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/crypto_ed25519_oracle/main.hue"));
 }
+
+#[cfg(target_os="macos")]
+#[test]
+#[ignore="requires native Apple C compiler and system crypto providers"]
+fn macos_native_crypto_oracles_execute_without_project_sources(){
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cli=Path::new(env!("CARGO_BIN_EXE_hue"));
+    let scratch=Scratch::new();
+    let cases=[
+        "crypto_oracle","crypto_hkdf_oracle","crypto_stream_oracle","crypto_stream_mac",
+        "crypto_memory","crypto_portable_oracle","crypto_xchacha_oracle",
+        "crypto_argon2id_oracle","crypto_ed25519_oracle","unsupported_aes",
+    ];
+    for name in cases {
+        let source=if name=="unsupported_aes"{
+            // The Mac C provider must fail closed; never call seal/open
+            // with a null or unowned handle to bypass checked lifetimes.
+            b"use std::crypto::aead::{aes256_gcm_key,aes256_gcm_close}; @fn main()->i32{let z:u8=0;let bytes:[u8;32]=[z;32];let key=aes256_gcm_key@(&bytes);if key.is_null(){return 0;}aes256_gcm_close(key);1}".to_vec()
+        }else{fs::read(root.join("examples").join(name).join("main.hue")).unwrap()};
+        for release in [false,true]{
+            let key=format!("{name}-{release}");
+            let project=scratch.0.join(format!("{key}-source"));
+            let run=scratch.0.join(format!("{key}-run"));
+            fs::create_dir(&project).unwrap();fs::create_dir(&run).unwrap();
+            let main=project.join("main.hue");fs::write(&main,&source).unwrap();
+            let exe=run.join("crypto");
+            let mut build=Command::new(cli);
+            build.current_dir(&project).env("HUE_STD_PATH",root.join("std"))
+                .arg("build").arg(&main).args(["--backend","c","--jobs","2","--out"]).arg(&exe);
+            if release{build.arg("--release");}
+            let result=build.output().unwrap();
+            assert!(result.status.success(),"{key}: {}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+            fs::remove_dir_all(&project).unwrap();
+            // Verify actual reached platform dependencies, not merely the
+            // source projection. Hash-only/portable binaries need no Security.
+            let linked=Command::new("/usr/bin/otool").arg("-L").arg(&exe).output().unwrap();
+            assert!(linked.status.success());
+            let libraries=String::from_utf8_lossy(&linked.stdout);
+            assert_eq!(libraries.contains("Security.framework"),name=="crypto_oracle","{key}: {libraries}");
+            assert!(!libraries.contains("libcrypto"),"{key}: {libraries}");
+            assert_eq!(Command::new(&exe).current_dir(&run).env_remove("HUE_STD_PATH").status().unwrap().code(),Some(0),"{key}");
+        }
+    }
+}
+
+#[cfg(target_os="macos")]
+#[test]
+#[ignore="requires native Apple C compiler and system crypto providers"]
+fn macos_native_crypto_failures_and_output_boundaries(){
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch=Scratch::new();
+    let native=root.join("std/src/crypto");
+    let exe=scratch.0.join("native-contracts");
+    let mut build=Command::new("/usr/bin/xcrun");
+    build.args(["-sdk","macosx","clang","-std=c11","-O2","-Wall","-Wextra","-Werror","-framework","Security"])
+        .arg(root.join("tests/fixtures/crypto/macos_native_contracts.c"));
+    for source in ["hash.c","random.c","aead.c","portable.c","ed25519_provider.c"]{
+        build.arg(native.join(source));
+    }
+    let result=build.arg("-o").arg(&exe).output().unwrap();
+    assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+    let result=Command::new(exe).output().unwrap();
+    assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("AES-GCM unavailable output unchanged"));
+    // Existing native fixtures exercise the real production wrappers with
+    // deterministic injection, not a substitute system RNG or crypto primitive.
+    for source in [
+        "examples/crypto_oracle/native_failure.c",
+        "examples/crypto_hkdf_oracle/native_limit.c",
+        "examples/crypto_argon2id_oracle/native_fault.c",
+    ]{
+        let input=root.join(source);
+        let exe=scratch.0.join(input.file_stem().unwrap());
+        let result=Command::new("/usr/bin/xcrun")
+            .args(["-sdk","macosx","clang","-std=c11","-O2","-Wall","-Wextra","-Werror"])
+            .arg(input).arg("-o").arg(&exe).output().unwrap();
+        assert!(result.status.success(),"{source}: {}",String::from_utf8_lossy(&result.stderr));
+        assert!(Command::new(exe).status().unwrap().success(),"{source}");
+    }
+}
