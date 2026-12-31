@@ -3,6 +3,7 @@ use std::{fs,path::PathBuf,sync::atomic::{AtomicUsize,Ordering}};
 
 const METHODS:&[(&str,&str)]=&[
     ("launch","launch"),("shutdown","shutdown"),("register_key","bind"),
+    ("create","create"),("stop","stop"),("attach","attach"),("detach","detach"),
     ("find_key","find"),("try_find_key","try_find"),("peek","peek"),("submit","submit"),
     ("run_to","run_to"),("busy","busy"),("sync","sync"),("publish","publish"),("push","push"),("pull","pull"),
 ];
@@ -28,7 +29,7 @@ fn id(c:&hue::Check,path:&str)->usize{c.project.lookup_function(0,&path.split(":
 fn valid(c:&hue::Check){assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);}
 const HOST_PAUSE:&str=r#"use C "pause.c";trusted ffi fn test_pause() effects:[];"#;
 const APP:&str=r#"
-use std::thread::{Thread,ThreadRegistry,launch,shutdown,destination};
+use std::thread::{Thread,ThreadRegistry,launch,shutdown,destination,bind,unbind};
 use C "pause.c";trusted ffi fn test_pause() effects:[];
 fn worker(n:u64)->u64{n%1000}
 fn snapshot(physics:&Thread)->i32{
@@ -47,11 +48,53 @@ fn snapshot(physics:&Thread)->i32{
     if (main.pull()??0)!=99||(main.latest()??0)!=7||main.pull()!=None{return 6;}
     42
 }
+// Native managed keys share the snapshot namespace but do not own pointer
+// storage. The selected attach lease owns the independent scalar worker.
+fn accept_managed(t:&Thread,main:&Thread)->bool{
+    let mut ok=t.run_to(main,42);let mut tries:usize=0;
+    while !ok&&tries<10{test_pause();ok=t.run_to(main,42);tries+=1;}
+    ok
+}
+fn managed_result(main:&Thread)->bool{
+    let mut received=main.pull()??0;let mut tries:usize=0;
+    while received!=42&&tries<10{test_pause();received=main.pull()??0;tries+=1;}
+    received==42
+}
 fn stale(t:&Thread)->bool{
     let mut guard:u64=91;
     let read=ThreadRegistry::peek(t.id(),&mut guard);
     let pull=ThreadRegistry::pull(t.id(),&mut guard);
     read==0&&pull==0&&guard==91&&t.latest()==None&&!t.run(1)&&!t.wait()&&!t.push(1)&&!t.publish(1)&&!t.busy()
+}
+@fn managed(prior:u64)->i32{
+    let candidate=Thread::new@("Physics");
+    if candidate==None{return 21;}
+    let physics=candidate.inner();
+    let key=physics.id();let duplicate=Thread::new@("Physics");
+    if duplicate!=None{let other=duplicate.inner();other.stop();physics.stop();return 22;}
+    if key<=1||key==prior||destination("Physics")!=key||physics.run(1){
+        physics.stop();return 23;
+    }
+    let lease=bind@(key,worker);if lease.is_null(){physics.stop();return 24;}
+    let duplicate_lease=ThreadRegistry::attach@(key,worker);
+    if !duplicate_lease.is_null(){ThreadRegistry::detach(duplicate_lease);unbind(lease);physics.stop();return 25;}
+    if physics.stop(){unbind(lease);return 26;}
+    let main=Thread::main();
+    let accepted=accept_managed(&physics,&main);
+    // Accepted commands must be drained by detach even without an explicit
+    // wait. Stop may not invalidate the live lease, including queued work.
+    let stop_while_leased=physics.stop();
+    unbind(lease);
+    if !accepted||stop_while_leased||!managed_result(&main){physics.stop();return 27;}
+    let second=ThreadRegistry::attach@(key,worker);
+    if second.is_null(){physics.stop();return 28;}
+    ThreadRegistry::detach(second);
+    if !physics.stop()||physics.stop()||!stale(&physics)||Thread::find("Physics")!=None{return 29;}
+    let next=Thread::new@("Physics");if next==None{return 30;}
+    let replacement=next.inner();let replacement_key=replacement.id();
+    let old_rejected=stale(&physics)&&!physics.stop();
+    if !replacement.stop()||replacement_key==key||replacement_key==prior||!old_rejected{return 31;}
+    42
 }
 @fn main()->i32{
     let owner=ThreadRegistry::launch@(worker,3);if owner.is_null(){return 10;}
@@ -71,6 +114,10 @@ fn stale(t:&Thread)->bool{
     let duplicate=Thread::register("Physics".bytes(),other);
     shutdown(other);
     if duplicate!=None{shutdown(owner);return 15;}
+    // A managed create cannot reuse a name registered by a snapshot owner.
+    let managed_duplicate=Thread::new@("Physics");
+    if managed_duplicate!=None{let wrong=managed_duplicate.inner();wrong.stop();shutdown(owner);return 32;}
+    if physics.stop(){shutdown(owner);return 33;}
     let observed=snapshot(&physics);
     ThreadRegistry::shutdown(owner);
     if observed!=42{return observed;}
@@ -84,7 +131,7 @@ fn stale(t:&Thread)->bool{
     shutdown(next);
     if replacement_key==key||replacement_key<=1||looked_up!=replacement_key||!old_rejected{return 19;}
     if !stale(&replacement)||Thread::find("Physics")!=None{return 20;}
-    42
+    managed@(replacement_key)
 }
 "#;
 const ADAPTER:&str=r#"
@@ -93,6 +140,10 @@ use C "mock.c";
 pub trusted ffi @fn mock_launch(worker:fn(u64)->u64,capacity:usize)->^mut ()
     req:[capacity>0] effects:[Start(worker),Acquire(mock_shutdown),Dealloc];
 pub trusted ffi fn mock_shutdown(owner:^mut ()) effects:[Release(owner)];
+pub trusted ffi @fn mock_create(name:&[u8],capacity:usize)->u64 effects:[Read(name),RegistryCreate(mock_stop)];
+pub trusted ffi fn mock_stop(key:u64)->u8 effects:[RegistryStop(key)];
+pub trusted ffi @fn mock_attach(key:u64,worker:fn(u64)->u64)->^mut () effects:[Start(worker),Acquire(mock_detach),Dealloc];
+pub trusted ffi fn mock_detach(binding:^mut ()) effects:[Release(binding)];
 pub trusted ffi fn mock_register_key(owner:^mut (),name:&[u8])->u64 effects:[BorrowHandle(owner,mock_shutdown),Read(name)];
 pub trusted ffi fn mock_find_key(name:&[u8])->u64 effects:[Read(name)];
 pub trusted ffi fn mock_try_find_key(name:&[u8])->u64 effects:[Read(name)];
@@ -108,6 +159,10 @@ pub trusted ffi fn test_pause() effects:[];
 #[target(MockRegistry)] impl ThreadRegistry{
     use self::mock_launch as launch;
     use self::mock_shutdown as shutdown;
+    use self::mock_create as create;
+    use self::mock_stop as stop;
+    use self::mock_attach as attach;
+    use self::mock_detach as detach;
     use self::mock_register_key as register_key;
     use self::mock_find_key as find_key;
     use self::mock_try_find_key as try_find_key;
@@ -125,6 +180,7 @@ const MISSING:&str=r#"
 use std::thread::ThreadRegistry;
 #[target(MockRegistry)] impl ThreadRegistry{
     unavailable launch;unavailable shutdown;unavailable register_key;
+    unavailable create;unavailable stop;unavailable attach;unavailable detach;
     unavailable find_key;unavailable try_find_key;unavailable peek;unavailable submit;
     unavailable run_to;unavailable busy;unavailable sync;unavailable publish;unavailable push;unavailable pull;
 }
@@ -146,6 +202,15 @@ fn custom_fixture(f:&Fixture){
     for (name,text) in [("host.h",include_str!("../std/src/thread/host.h")),("identity.h",include_str!("../std/src/thread/identity.h")),("channel.h",include_str!("../std/src/thread/channel.h"))]{f.write(name,text);}
 }
 fn custom_app()->String{APP.replace(HOST_PAUSE,"use adapter::test_pause;")}
+fn registry_pair(c:&hue::Check){
+    let create=id(c,"std::thread::ThreadRegistry::create");let stop=id(c,"std::thread::ThreadRegistry::stop");
+    let attach=id(c,"std::thread::ThreadRegistry::attach");let detach=id(c,"std::thread::ThreadRegistry::detach");
+    let frame=|i:usize|serde_json::to_value(c.functions[i].signature.permission_frame.as_ref().unwrap()).unwrap();
+    let open=frame(create);let close=frame(stop);let lease=frame(attach);
+    assert_eq!(open["registry"]["Create"]["stop"].as_u64(),Some(stop as u64));assert_eq!(close["registry"]["Stop"]["parameter"].as_u64(),Some(0));
+    assert_eq!(open["deallocates"],true);assert_eq!(close["deallocates"],true);assert!(open["handle"].is_null()&&close["handle"].is_null());
+    assert_eq!(lease["handle"]["Acquire"]["closer"].as_u64(),Some(detach as u64));assert_eq!(lease["started_callbacks"][0].as_u64(),Some(1));
+}
 #[test]
 fn hosted_registry_selects_exact_native_ids_and_ordinary_register_closer(){
     let f=Fixture::new(APP);let mut s=Session::default();s.set_proof_cache_path(f.0.join("proof.cache"));
@@ -161,6 +226,10 @@ fn hosted_registry_selects_exact_native_ids_and_ordinary_register_closer(){
         for method in ["launch","shutdown"]{
             assert_eq!(id(&c,&format!("std::thread::{method}")),id(&c,&format!("std::thread::ThreadRegistry::{method}")));
         }
+        for (alias,method) in [("bind","attach"),("unbind","detach")]{
+            assert_eq!(id(&c,&format!("std::thread::{alias}")),id(&c,&format!("std::thread::ThreadRegistry::{method}")));
+        }
+        registry_pair(&c);
         let close=id(&c,"std::thread::ThreadRegistry::shutdown");
         let r=id(&c,"std::thread::Thread::register");
         let frame=serde_json::to_value(c.functions[r].signature.permission_frame.as_ref().unwrap()).unwrap();
@@ -170,12 +239,13 @@ fn hosted_registry_selects_exact_native_ids_and_ordinary_register_closer(){
 }
 
 #[test]
-fn custom_registry_is_lazy_and_does_not_enable_managed_keys_or_dispatch(){
+fn custom_registry_selects_managed_keys_but_does_not_enable_raw_or_dispatch(){
     let f=Fixture::new(&custom_app());custom_fixture(&f);let mut s=Session::default();
     s.set_source_os(SourceOs::Other);s.set_external_target(f.target());let c=f.check(&mut s);valid(&c);
     for (method,_) in METHODS{
         let i=id(&c,&format!("std::thread::ThreadRegistry::{method}"));assert_eq!(i,id(&c,&format!("adapter::mock_{method}")));
     }
+    registry_pair(&c);
     let close=id(&c,"std::thread::ThreadRegistry::shutdown");let r=id(&c,"std::thread::Thread::register");
     let frame=serde_json::to_value(c.functions[r].signature.permission_frame.as_ref().unwrap()).unwrap();
     assert_eq!(frame["handle_borrows"][0]["closer"].as_u64(),Some(close as u64));
@@ -187,9 +257,7 @@ fn worker(n:u64)->u64{n}
         format!("{raw}@fn main(){{hidden@();}}"),
         format!("{raw}@fn main(){{let cb=hidden;cb@();}}"),
         format!("{raw}trusted ffi export @fn expose(){{hidden@();}}fn main(){{}}"),
-        r#"use std::thread::Thread;@fn main(){let t=Thread::new@("managed");}"#.into(),
-        "use std::thread::Thread;fn main(){let t=Thread::main();let x=t.stop();}".into(),
-        "use std::thread::{Thread,bind,unbind};fn worker(n:u64)->u64{n}@fn main(){let t=Thread::main();let h=bind@(t.id(),worker);if !h.is_null(){unbind(h);}}".into(),
+        "use std::thread::channel::{hue_std_thread_attach,hue_std_thread_detach};fn worker(n:u64)->u64{n}@fn main(){let h=hue_std_thread_attach@(1,worker);if !h.is_null(){hue_std_thread_detach(h);}}".into(),
         "use std::thread::{Thread,dispatch};fn worker(n:u64)->u64{n}fn main(){let t=Thread::main();let x=dispatch(t.id(),worker,1);}".into(),
         "use std::thread::Thread;fn main(){let x=Thread::pump(1);}".into(),
         "use std::thread::Thread;struct Payload{n:u64}fn main(){let t=Thread::main();let p=Payload{n:42};let queued=#threaded[t,p]{p.n};}".into(),
@@ -215,6 +283,21 @@ fn worker(n:u64)->u64{n}
     assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("provider 'ThreadRegistry' has no implementation")),"{:#?}",c.diagnostics);
     f.write("adapter.hue",&ADAPTER.replace("use self::mock_shutdown as shutdown;","unavailable shutdown;"));f.write("main.hue","fn main(){}");
     let c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"&&d.message.contains("concrete Release")),"{:#?}",c.diagnostics);
+    for (binding,msg) in [("use self::mock_stop as stop;","concrete RegistryStop"),("use self::mock_detach as detach;","concrete Release")]{
+        let member=if binding.contains("stop"){"stop"}else{"detach"};
+        f.write("adapter.hue",&ADAPTER.replace(binding,&format!("unavailable {member};")));
+        let mut c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F013"&&d.message.contains(msg)),"{:#?}",c.diagnostics);
+        c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    }
+    f.write("adapter.hue",MISSING);
+    for source in [
+        r#"use std::thread::Thread;@fn main(){let t=Thread::new@("managed");}"#,
+        "use std::thread::Thread;fn main(){let t=Thread::main();let x=t.stop();}",
+        "use std::thread::{Thread,bind,unbind};fn worker(n:u64)->u64{n}@fn main(){let t=Thread::main();let h=bind@(t.id(),worker);if !h.is_null(){unbind(h);}}",
+    ]{
+        f.write("main.hue",source);let mut c=f.check(&mut s);assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R017"&&d.message.contains("ThreadRegistry")&&d.message.contains("unavailable")),"{source}: {:#?}",c.diagnostics);
+        c.diagnostics.clear();assert!(native::emit(&c).is_err());
+    }
 }
 
 #[test]
@@ -231,6 +314,8 @@ fn snapshot_launch_and_register_reject_wrong_owner_and_worker_bindings(){
         r#"let h=ThreadChannels::open_u64@(worker,1);if !h.is_null(){let t=Thread::register("X".bytes(),h);ThreadChannels::close(h);}"#.into(),
         "let h=ThreadChannels::open_u64@(worker,1);if !h.is_null(){shutdown(h);}".into(),
         "let t=Thread::main();let h=bind@(t.id(),worker);if !h.is_null(){shutdown(h);}".into(),
+        "let t=Thread::main();let h=bind@(t.id(),worker);if !h.is_null(){unbind(h);unbind(h);}".into(),
+        "let t=Thread::main();let h=bind@(t.id(),worker);if !h.is_null(){ThreadJobs::close(h);}".into(),
     ]{
         f.write("main.hue",&format!("{imports}@fn main(){{{body}}}"));let c=f.check(&mut s);
         assert!(c.diagnostics.iter().any(|d|d.code=="HUE-F014"),"{body}: {:#?}",c.diagnostics);assert!(native::emit(&c).is_err());

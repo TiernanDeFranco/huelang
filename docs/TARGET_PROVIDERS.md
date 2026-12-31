@@ -391,12 +391,12 @@ change. Their callback and lifetime protocols remain distinct; no raw
 typed payload authority or extra callback effects are introduced.
 
 
-## Snapshot thread registry
+## Named thread registry
 
 `std::thread::ThreadRegistry` (also `std::thread::channel::ThreadRegistry`)
-selects thirteen existing native operations: launch, shutdown, register_key,
-find_key, try_find_key, peek, submit, run_to, busy, sync, publish, push and
-pull. Hosted Windows/Linux/macOS bind the original reviewed native
+selects seventeen existing native operations: launch, shutdown, register_key,
+find_key, try_find_key, peek, submit, run_to, busy, sync, publish, push, pull,
+create, stop, attach and detach. Hosted Windows/Linux/macOS bind the original reviewed native
 declarations and exact effects. Launch owns a snapshot worker with a
 concrete Shutdown release slot and the existing independently verified
 Start callback and positive capacity precondition. `Thread::register`
@@ -418,14 +418,11 @@ module. The pure Hue interfaces prove memory and handle use; no claim is
 made that arbitrary native code actually enforces its semantic registry
 requirements.
 
-This increment does not select managed-key creation/stopping
-(`Thread::new`, `Thread::stop`), attach/detach (`bind`, `unbind`),
-main job pump, scalar Dispatch or compiler-reserved typed dispatch/copy.
-These remain hosted-only through the existing native gate on a named OS
-without a hosted adapter. On the existing host registry run_to accepts
+Main job pump, scalar Dispatch and compiler-reserved typed dispatch/copy
+remain hosted-only through the existing native gate on a named OS without
+a hosted adapter. On the existing host registry run_to accepts
 managed workers only; launching a plain snapshot worker does not grant
-that authority. Existing managed hosted methods continue to consume the
-same original native registry. Dormant unsupported imports require no
+that authority. Selected managed methods consume the same native registry. Dormant unsupported imports require no
 native linkage and no missing provider grants authority. Raw legacy host
 symbols retain both frontend and native planner checks. There is no new
 key lifetime proof, general Dealloc permission or user callback bridge.
@@ -462,5 +459,30 @@ without touching retired storage. Resource-owning registry cleanup and key
 uniqueness are obligations of native code. Hue does **not** infer a live key,
 convert it into an owned pointer, require every key to be stopped, or infer that
 stop succeeded; callers observe native status. Absent slots never provide a
-permission frame. Existing raw trusted Dealloc, opaque Acquire/Release, scalar
-Dispatch and std thread behavior are unchanged by this compiler capability.
+permission frame. Existing unrelated raw trusted Dealloc, opaque Acquire/Release
+and scalar Dispatch are unchanged by this compiler capability.
+
+
+### Managed keys and worker leases
+
+The same `ThreadRegistry` now also selects four managed operations:
+`create`, `stop`, `attach`, and `detach`. `Thread::new@` and
+`Thread::stop` call the selected keyed pair with the existing copied name
+and capacity semantics; `bind`/`unbind` re-export the exact selected
+Start/Acquire and Release lease functions. The original native C
+symbols are unchanged. A managed key and a snapshot key share one name
+and monotonically non-reused identity namespace, while the registry-owned
+managed resource is distinct from a snapshot launch owner. Stop does not
+consume an opaque Hue handle or infer successful release; it returns
+status. The existing hosted stop refuses snapshot keys, stale keys,
+live callback leases and outstanding work. Detach drains accepted jobs
+and releases only the callback lease, not the managed registry resource.
+A selected custom adapter must preserve these native semantics.
+
+New custom implementations must explicitly bind or mark unavailable all
+four managed slots. A selected concrete create requires its exact paired
+stop, and attach requires its exact concrete detach; no incomplete
+available ownership pair is permitted. Raw hosted thread symbols remain
+guarded on named custom OS. Scalar Dispatch, main pump, and compiler-only
+typed copy dispatch are not selected yet and remain hosted-only; no extra
+callback authority is introduced.

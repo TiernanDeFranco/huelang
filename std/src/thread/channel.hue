@@ -116,16 +116,16 @@ trusted ffi fn hue_std_thread_submit(key: u64, input: u64) -> u8
     effects: [];
 
 /// Bind an independently verified function until unbind drains the accepted jobs.
-pub use hue_std_thread_attach as bind;
+pub use self::ThreadRegistry::attach as bind;
 pub trusted ffi @fn hue_std_thread_attach(key: u64, worker: fn(u64) -> u64) -> ^mut ()
     effects: [Start(worker), Acquire(hue_std_thread_detach), Dealloc];
-pub use hue_std_thread_detach as unbind;
+pub use self::ThreadRegistry::detach as unbind;
 pub trusted ffi fn hue_std_thread_detach(binding: ^mut ())
     effects: [Release(binding)];
 
 trusted ffi @fn hue_std_thread_create(name: &[u8], capacity: usize) -> u64
-    effects: [Read(name), Dealloc];
-trusted ffi fn hue_std_thread_stop(key: u64) -> u8 effects: [Dealloc];
+    effects: [Read(name), RegistryCreate(hue_std_thread_stop)];
+trusted ffi fn hue_std_thread_stop(key: u64) -> u8 effects: [RegistryStop(key)];
 trusted ffi fn hue_std_thread_run_to(key: u64, destination: u64, input: u64) -> u8 effects: [];
 trusted ffi fn hue_std_thread_busy(key: u64) -> u8 effects: [];
 trusted ffi fn hue_std_thread_sync(first: u64, second: u64) -> u8 effects: [];
@@ -133,7 +133,7 @@ trusted ffi fn hue_std_thread_publish(key: u64, value: u64) -> u8 effects: [];
 trusted ffi fn hue_std_thread_push(key: u64, value: u64) -> u8 effects: [];
 trusted ffi fn hue_std_thread_pull(key: u64, output: &mut u64) -> u8 effects: [Write(output)];
 
-/// Selected snapshot worker and key registry. The launch owner is an opaque
+/// Selected managed and snapshot worker key registry. The launch owner is an opaque
 /// resource; a registered Thread is a copyable lookup key, not ownership.
 /// Key 0 is invalid, 1 is Main, and successful named keys are never reused.
 /// Registry operations must reject stale keys without touching retired storage.
@@ -142,6 +142,12 @@ pub provider ThreadRegistry {
         req: [capacity > 0]
         effects: [Start(worker), Acquire(ThreadRegistry::shutdown), Dealloc];
     fn shutdown(owner: ^mut ()) effects: [Release(owner)];
+    @fn create(name: &[u8], capacity: usize) -> u64
+        effects: [Read(name), RegistryCreate(ThreadRegistry::stop)];
+    fn stop(key: u64) -> u8 effects: [RegistryStop(key)];
+    @fn attach(key: u64, worker: fn(u64) -> u64) -> ^mut ()
+        effects: [Start(worker), Acquire(ThreadRegistry::detach), Dealloc];
+    fn detach(binding: ^mut ()) effects: [Release(binding)];
     fn register_key(owner: ^mut (), name: &[u8]) -> u64
         effects: [BorrowHandle(owner, ThreadRegistry::shutdown), Read(name)];
     fn find_key(name: &[u8]) -> u64 effects: [Read(name)];
@@ -160,6 +166,10 @@ pub provider ThreadRegistry {
 impl ThreadRegistry {
     use self::hue_std_thread_launch as launch;
     use self::hue_std_thread_shutdown as shutdown;
+    use self::hue_std_thread_create as create;
+    use self::hue_std_thread_stop as stop;
+    use self::hue_std_thread_attach as attach;
+    use self::hue_std_thread_detach as detach;
     use self::hue_std_thread_bind as register_key;
     use self::hue_std_thread_find as find_key;
     use self::hue_std_thread_try_find as try_find_key;
@@ -187,7 +197,7 @@ impl Thread {
     pub fn pump(limit: usize) -> usize { hue_std_thread_pump(limit) }
 
     pub @fn new(name: string) -> Option<Thread> {
-        let key = hue_std_thread_create@(name.bytes(), 32);
+        let key = ThreadRegistry::create@(name.bytes(), 32);
         if key == 0 { return None; }
         Thread { key: key }
     }
@@ -202,7 +212,7 @@ impl Thread {
     pub fn busy(&self) -> bool { ThreadRegistry::busy(self.key) != 0 }
     pub fn wait(&self) -> bool { ThreadRegistry::sync(self.key, self.key) != 0 }
     pub fn sync(&self, other: &Thread) -> bool { ThreadRegistry::sync(self.key, other.key) != 0 }
-    pub fn stop(&self) -> bool { hue_std_thread_stop(self.key) != 0 }
+    pub fn stop(&self) -> bool { ThreadRegistry::stop(self.key) != 0 }
 
     pub fn push(&self, value: u64) -> bool { ThreadRegistry::push(self.key, value) != 0 }
     pub fn pull(&self) -> Option<u64> {

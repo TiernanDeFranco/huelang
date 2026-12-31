@@ -103,6 +103,7 @@ int main(void) {
     while (!hue_std_thread_run_to(first, 1, 10)) {}
     while (!atomic_load(&started)) {}
     assert(hue_std_thread_busy(first));
+    assert(!hue_std_thread_stop(first)); /* live lease with actual in-flight callback */
     assert(hue_std_thread_run_to(first, 1, 20));
     assert(!hue_std_thread_run_to(first, 1, 30));
     for (unsigned i = 0; i < 30; ++i) assert(hue_std_thread_push(1, i));
