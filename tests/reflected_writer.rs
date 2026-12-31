@@ -236,6 +236,19 @@ fn persistent_proofs_do_not_survive_a_changed_generated_index() {
     );
 }
 
+// Included example files may have CRLF on Windows even when their Git
+// blobs and this Rust source use LF. A negative test must actually mutate
+// its intended syntax, rather than silently rechecking the valid fixture.
+fn replace_once(source:&str, needle:&str, replacement:&str)->String {
+    let source=source.replace("\r\n","\n");
+    let needle=needle.replace("\r\n","\n");
+    let replacement=replacement.replace("\r\n","\n");
+    assert_eq!(source.matches(needle.as_str()).count(),1,"fixture mutation must match exactly once: {needle}");
+    let changed=source.replacen(needle.as_str(),replacement.as_str(),1);
+    assert_ne!(changed,source,"fixture mutation must change its source");
+    changed
+}
+
 const DECL_LIST: &str = include_str!("../examples/attribute_functions/main.hue");
 
 #[test]
@@ -263,9 +276,9 @@ fn argumentless_record_attribute_generates_verified_function_list() {
 #[test]
 fn argumentless_record_attribute_rejects_bad_args_and_generated_invalid_code() {
     for (source, expected) in [
-        (DECL_LIST.replace("#[Bind]", "#[Bind(unexpected)]"), "takes no arguments"),
-        (DECL_LIST.replace("state.$(first)", "let values = [1]; values[2]"), "HUE-M001"),
-        (DECL_LIST.replace("pub fn script_value(state: $(state)) -> i32 {\n            state.$(first)\n        }", "trusted ffi fn foreign() -> i32 effects: [];"), "expected declaration"),
+        (replace_once(DECL_LIST,"#[Bind]","#[Bind(unexpected)]"), "takes no arguments"),
+        (replace_once(DECL_LIST,"state.$(first)","let values = [1]; values[2]"), "HUE-M001"),
+        (replace_once(DECL_LIST,"pub fn script_value(state: $(state)) -> i32 {\n            state.$(first)\n        }","trusted ffi fn foreign() -> i32 effects: [];"), "expected declaration"),
     ] {
         let fixture = Fixture::new();
         fixture.write("main.hue", &source);
@@ -344,9 +357,12 @@ fn imported_typed_markers_are_visible_to_tools_without_runtime_glue() {
     }
     let json = query("main");
     assert_eq!(json["item"]["markers"], serde_json::json!([]));
-    p.write("main.hue", &MARKER_SCRIPT.replace("#Method[]", ""));
+    p.write("main.hue", &replace_once(MARKER_SCRIPT,"#[Method]",""));
     let json = query("score");
     assert_eq!(json["item"]["markers"], serde_json::json!([]));
+    let remaining=query("start");
+    assert_eq!(remaining["item"]["markers"].as_array().unwrap().len(),1);
+    assert_eq!(remaining["item"]["markers"][0]["name"],"api::lib::Lifecycle");
 }
 
 #[test]
@@ -354,12 +370,12 @@ fn typed_markers_reject_wrong_target_arguments_duplicates_and_invalid_bodies() {
     let p = Fixture::new();
     fs::create_dir(p.0.join("bindings")).unwrap();
     let external = format!("api={}", p.0.join("bindings/lib.hue").display());
-    for (script, api, expected) in [
-        (MARKER_SCRIPT.replace("#[State]", "#Lifecycle[]"), MARKER_MODULE.to_owned(), "wrong declaration kind"),
-        (MARKER_SCRIPT.replace("#Lifecycle[]", "#[State]"), MARKER_MODULE.to_owned(), "wrong declaration kind"),
-        (MARKER_SCRIPT.replace("#[State]", "#[State(bad)]"), MARKER_MODULE.to_owned(), "takes no arguments"),
-        (MARKER_SCRIPT.replace("#Method[]", "#[Method]\n#Method[]"), MARKER_MODULE.to_owned(), "duplicate declaration marker"),
-        (MARKER_SCRIPT.to_owned(), MARKER_MODULE.replace("return quote {};", "return quote { fn bogus() -> i32 { 1 } };"), "requires the staged syntax evaluator"),
+    for (script, api, code, expected) in [
+        (replace_once(MARKER_SCRIPT,"#[State]","#[Lifecycle]"), MARKER_MODULE.to_owned(), "HUE-X014","wrong declaration kind"),
+        (replace_once(MARKER_SCRIPT,"#[Lifecycle]","#[State]"), MARKER_MODULE.to_owned(), "HUE-X014","wrong declaration kind"),
+        (replace_once(MARKER_SCRIPT,"#[State]","#[State(bad)]"), MARKER_MODULE.to_owned(), "HUE-X014","takes no arguments"),
+        (replace_once(MARKER_SCRIPT,"#[Method]","#[Method]\n#[Method]"), MARKER_MODULE.to_owned(), "HUE-X014","duplicate declaration marker"),
+        (MARKER_SCRIPT.to_owned(), replace_once(MARKER_MODULE,"return quote {};","return quote { fn bogus() -> i32 { 1 } };"), "HUE-X007","requires the staged syntax evaluator"),
     ] {
         fs::write(p.0.join("bindings/lib.hue"), api).unwrap();
         p.write("main.hue", &script);
@@ -368,8 +384,21 @@ fn typed_markers_reject_wrong_target_arguments_duplicates_and_invalid_bodies() {
             .current_dir(&p.0).output().unwrap();
         assert!(!result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
         let json: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert!(json["diagnostics"].to_string().contains(expected), "{json}");
+        assert!(json["diagnostics"].as_array().unwrap().iter().any(|d|
+            d["code"].as_str()==Some(code)&&d["message"].as_str().is_some_and(|m|m.contains(expected))),"{json}");
     }
+
+    // Old macro-like declaration marker spelling is intentionally rejected,
+    // with the modern directive form in the diagnostic, not silently applied.
+    fs::write(p.0.join("bindings/lib.hue"),MARKER_MODULE).unwrap();
+    p.write("main.hue",&replace_once(MARKER_SCRIPT,"#[Lifecycle]","#Lifecycle[]"));
+    let result=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .args(["verify","main.hue","--json","--extern",&external]).current_dir(&p.0).output().unwrap();
+    assert!(!result.status.success());
+    let json:Value=serde_json::from_slice(&result.stdout).unwrap();
+    assert!(json["diagnostics"].as_array().unwrap().iter().any(|d|
+        d["code"]=="HUE-P001"&&d["message"].as_str().is_some_and(|m|m.contains("not a macro invocation"))
+        &&d["help"].as_array().is_some_and(|lines|lines.iter().any(|h|h.as_str().is_some_and(|s|s.contains("Write #[Lifecycle] instead"))))),"{json}");
 }
 
 #[test]
@@ -516,17 +545,17 @@ fn typed_field_defaults_generate_verified_constructor_with_source_metadata() {
 
 #[test]
 fn invalid_or_unconsumed_defaults_cannot_be_silently_ignored() {
-    for (source, expected) in [
-        (FIELD_DEFAULTS.replace("#[Defaults]", ""), "requires a verified default_constructor"),
-        (FIELD_DEFAULTS.replace("#[default(5)]", "#[default(5)]\n#[default(6)]"), "only one #default"),
-        (FIELD_DEFAULTS.replace("#[default([1, 2])]", ""), "needs an explicit #default"),
-        (FIELD_DEFAULTS.replace("#[default(5)]", "#[default(false)]"), "i32"),
+    for (source, code, expected) in [
+        (replace_once(FIELD_DEFAULTS,"#[Defaults]",""),"HUE-X014","requires a verified default_constructor"),
+        (replace_once(FIELD_DEFAULTS,"#[default(5)]","#[default(5)]\n#[default(6)]"),"HUE-P001","only one #[default(...)] setting"),
+        (replace_once(FIELD_DEFAULTS,"#[default([1, 2])]",""),"HUE-X014","field needs an explicit #[default(...)] expression"),
+        (replace_once(FIELD_DEFAULTS,"#[default(5)]","#[default(false)]"),"HUE-T004","expected i32, found bool"),
     ] {
         let p = Fixture::new();
         p.write("main.hue", &source);
         let checked = Session::one_shot().check(&p.0.join("main.hue"), Settings::default());
         assert!(!checked.diagnostics.is_empty(), "{source}");
-        assert!(checked.diagnostics.iter().any(|d| d.message.contains(expected)), "{:#?}", checked.diagnostics);
+        assert!(checked.diagnostics.iter().any(|d| d.code==code&&d.message.contains(expected)), "{:#?}", checked.diagnostics);
     }
 }
 
@@ -596,14 +625,14 @@ fn generated_scalar_c_representation_uses_distinct_verified_mirror() {
 #[test]
 fn scalar_c_repr_generator_refuses_non_scalar_or_invariant_records() {
     for (source, expected) in [
-        (RECORD_CREPR.replace("#[default(7)]\n    points: i32", "#[default([7])]\n    points: [i32; 1]"), "fields only"),
-        (RECORD_CREPR.replace("#[NativeState]", "#[NativeState]\n#[invariant(points >= 0)]"), "invariants"),
+        (replace_once(RECORD_CREPR,"#[default(7)]\n    points: i32","#[default([7])]\n    points: [i32; 1]"),"c_repr_record currently supports integer, float and bool fields only"),
+        (replace_once(RECORD_CREPR,"#[NativeState]","#[NativeState]\n#[invariant(points >= 0)]"),"c_repr_record requires a record without invariants"),
     ] {
         let p = Fixture::new();
         p.write("main.hue", &source);
         let checked = Session::one_shot().check(&p.0.join("main.hue"), Settings::default());
         assert!(!checked.diagnostics.is_empty(), "{source}");
-        assert!(checked.diagnostics.iter().any(|d| d.message.contains(expected)), "{:#?}", checked.diagnostics);
+        assert!(checked.diagnostics.iter().any(|d|d.code=="HUE-X014"&&d.message.contains(expected)), "{:#?}", checked.diagnostics);
     }
 }
 
@@ -618,7 +647,7 @@ fn external_macro_can_compose_defaults_and_native_representation() {
               std::syntax::default_constructor(item), std::syntax::c_repr_record(item))
         }
     "#).unwrap();
-    let source = RECORD_CREPR.replace(r#"use std::syntax::*;
+    let source = replace_once(RECORD_CREPR,r#"use std::syntax::*;
 use std::ffi::CRepr;
 
 macro fn NativeState(item: StructSyntax) -> DeclListSyntax {
@@ -634,8 +663,18 @@ macro fn NativeState(item: StructSyntax) -> DeclListSyntax {
         .current_dir(&p.0).output().unwrap();
     let json: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert!(result.status.success(), "{json}");
-    assert_eq!(json["item"]["markers"][0]["name"], "api::lib::NativeState");
+    let markers=json["item"]["markers"].as_array().unwrap();
+    assert_eq!(markers.len(),1);
+    assert_eq!(markers[0]["name"], "api::lib::NativeState");
+    assert!(markers[0]["definition"]["path"].as_str().is_some_and(|path|std::path::Path::new(path).ends_with("bindings/lib.hue")));
+    assert!(markers[0]["location"]["path"].as_str().is_some_and(|path|std::path::Path::new(path).ends_with("main.hue")));
     assert_eq!(json["item"]["c_layout"], Value::Null);
+    let mirror=Command::new(env!("CARGO_BIN_EXE_hue"))
+        .args(["query","main.hue","Native_Counter","--extern",&external])
+        .current_dir(&p.0).output().unwrap();
+    assert!(mirror.status.success(),"{}",String::from_utf8_lossy(&mirror.stderr));
+    let mirror:Value=serde_json::from_slice(&mirror.stdout).unwrap();
+    assert_eq!(mirror["item"]["c_layout"],serde_json::json!({"size":24,"align":8,"offsets":[0,8,16,20]}));
 }
 
 #[test]
