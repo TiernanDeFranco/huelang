@@ -89,8 +89,15 @@ transfer-source use, including single-sample combined image usage. R8 is
 a color-only native image; no private depth image or depth barrier is created.
 Sampling before the first stored pass or while the image is actively attached
 is rejected. The same native image is sampled through ordinary reflected
-texture binding in both descriptor modes. Other stock providers still return
-zero until their native R8 path is implemented and tested.
+texture binding in both descriptor modes. D3D12 separately requires the selected adapter's typed R8 Texture2D,
+render-target, shader-load and filtered shader-sample feature support. It
+allocates one native R8 texture, binds no DSV and uses a depth-disabled
+R-only PSO. Nonopaque blending additionally requires the format's explicit
+blendable capability, not implied by color attachment support. Ordinary
+texture owner/state checks reject pre-store and active
+sampling; readback uses native copyable footprints and copies only the one-byte
+color rows. Metal still returns zero until its native R8 path is implemented
+and tested.
 
 ## Vulkan backend hook
 
