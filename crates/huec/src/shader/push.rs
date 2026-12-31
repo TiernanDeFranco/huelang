@@ -10,6 +10,8 @@ use std::fmt::Write;
 pub(super) struct Layout {
     pub fields: String,
     pub words: Vec<String>,
+    // Exact composed identifiers in generated value_N member order. Not part of the ABI hash.
+    pub value_names: Vec<String>,
 }
 
 pub(super) fn lower(source: Source) -> Result<(draw::Lowered, Layout), ShaderError> {
@@ -72,6 +74,7 @@ pub(super) fn lower(source: Source) -> Result<(draw::Lowered, Layout), ShaderErr
     let lowered = draw::lower_fields(source.edit(edits), &declarations)?;
     let count = lowered.bindings.len();
     let mut result = Layout::default();
+    result.value_names = values.iter().map(|(name, ..)| (*name).to_owned()).collect();
     let mut cursor = count;
     let mut align = 1;
     for (id, hue, _, cols, rows, offset) in values {

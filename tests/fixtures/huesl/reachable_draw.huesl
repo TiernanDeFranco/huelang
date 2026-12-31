@@ -1,0 +1,36 @@
+// Actual 17-vec4 layout transported as a single runtime read-only array.
+@draw var<storage,read> runtime_vertices:array<f32>;
+@draw var<storage,read> runtime_lights:array<f32>;
+@draw var runtime_image:texture_2d<f32>;
+@draw var runtime_sampler:sampler;
+@draw var runtime_base:u32;
+@draw var runtime_tint:vec4f;
+@draw var<storage,read> bake_data:array<f32>;
+
+struct BakeInput {uv:vec2f,pixel:vec2f,resolution:vec2f,params:array<vec4f,16>}
+struct BakeVertex { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
+fn runtime_geometry()->f32 {
+    return runtime_vertices[runtime_base]+runtime_lights[0u]+runtime_tint.x;
+}
+fn runtime_shade(uv:vec2f)->vec4f {
+    return textureSampleLevel(runtime_image,runtime_sampler,uv,0.0)+vec4f(runtime_geometry());
+}
+fn baked_input(uv:vec2f)->BakeInput {
+    let resolution=vec2f(bake_data[0u],bake_data[1u]);
+    var params:array<vec4f,16>;
+    for(var i=0u;i<16u;i++){
+        let base=4u+i*4u;
+        params[i]=vec4f(bake_data[base],bake_data[base+1u],bake_data[base+2u],bake_data[base+3u]);
+    }
+    return BakeInput(uv,uv*resolution,resolution,params);
+}
+fn bake_texture(in:BakeInput)->vec4f {
+    return vec4f(in.params[0].x,in.params[15].z,in.pixel.x/in.resolution.x,in.pixel.y/in.resolution.y);
+}
+@vertex fn bake_vertex(@builtin(vertex_index) index:u32)->BakeVertex {
+    let pos=array<vec2f,3>(vec2f(-1.0,-1.0),vec2f(3.0,-1.0),vec2f(-1.0,3.0))[index];
+    return BakeVertex(vec4f(pos.x,-pos.y,0.0,1.0),pos*vec2f(0.5,-0.5)+vec2f(0.5));
+}
+@fragment fn bake_fragment(in:BakeVertex)->@location(0) vec4f {
+    return bake_texture(baked_input(in.uv));
+}

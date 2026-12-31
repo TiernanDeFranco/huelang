@@ -49,6 +49,9 @@ struct ImportName<'a> {
 struct Declaration {
     name: usize,
     public: bool,
+    range: Range<usize>,
+    function: bool,
+    draw: bool,
 }
 
 #[derive(Default)]
@@ -410,7 +413,7 @@ fn parse_items<'a>(
                     cursor + 1
                 };
                 require_name(source, tokens, name)?;
-                items.declarations.push(Declaration { name, public });
+                let draw = tokens[start..cursor].windows(2).any(|p| p[0].text == "@" && p[1].text == "draw");
                 match kind {
                     "fn" => {
                         require(source, tokens, name + 1, "(")?;
@@ -436,6 +439,8 @@ fn parse_items<'a>(
                     }
                     _ => cursor = after_statement(source, tokens, name + 1)?,
                 }
+                items.declarations.push(Declaration { name, public, function: kind == "fn", draw,
+                    range: tokens[start].start..tokens[cursor-1].end });
             }
             _ => {
                 return Err(source.error(
@@ -449,6 +454,38 @@ fn parse_items<'a>(
         }
     }
     Ok(items)
+}
+
+/// The caller supplies identities from a fully checked typed module. The
+/// structural module parser supplies only declaration extents, not reachability.
+pub(super) fn project_draw_items(
+    source: Source, all_functions: &HashSet<String>, live_functions: &HashSet<String>,
+    all_draw: &HashSet<String>, live_draw: &HashSet<String>,
+) -> Result<Source, ShaderError> {
+    let tokens=lex(&source)?;
+    let items=parse_items(&source,&tokens,true)?;
+    let mut functions=HashSet::new();
+    let mut draw=HashSet::new();
+    let mut edits=Vec::new();
+    for declaration in items.declarations {
+        let name=tokens[declaration.name].text;
+        let remove=if declaration.function {
+            if !functions.insert(name.to_owned()) || !all_functions.contains(name) {
+                return Err(source.error(declaration.range.start,"selected draw function identity mismatch"));
+            }
+            !live_functions.contains(name)
+        } else if declaration.draw {
+            if !draw.insert(name.to_owned()) || !all_draw.contains(name) {
+                return Err(source.error(declaration.range.start,"selected draw variable identity mismatch"));
+            }
+            !live_draw.contains(name)
+        } else { false };
+        if remove { edits.push(Edit{range:declaration.range,text:" ".into()}); }
+    }
+    if &functions!=all_functions || &draw!=all_draw || !live_functions.is_subset(all_functions) || !live_draw.is_subset(all_draw) {
+        return Err(source.error(0,"selected draw declaration inventory mismatch"));
+    }
+    Ok(source.edit(edits))
 }
 
 fn standard_shader(name: &str) -> Option<&'static str> {

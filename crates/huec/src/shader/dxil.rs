@@ -1,5 +1,5 @@
 use std::fmt::Write as _;
-use super::{draw::Binding, Graphics, ShaderStage, Module, constants, modules, graphics, parse_module, optimize, checked};
+use super::{draw::Binding, Graphics, ShaderStage, Module, constants, modules, graphics_with_reachable_draw, parse_module, optimize, checked};
 use naga::compact::{KeepUnused, compact};
 use std::{fs, path::Path, process::Command};
 use serde_json::{Value,json};
@@ -321,13 +321,20 @@ fn checked_container(bytes:&[u8])->bool{
 /// The caller chooses an explicit installed DXC; never load or compile HLSL
 /// at game runtime. Outputs are published only after all stages validate.
 pub fn dxil_artifact(path:&Path,root:&Path,out:&Path,dxc:&Path)->Result<Value,String>{
-    publish_dxil(path,root,Some(out),dxc,false).map(|(report,_)|report)
+    publish_dxil(path,root,Some(out),dxc,false,false).map(|(report,_)|report)
 }
 
 /// Emit an ordinary typed Hue module containing native shader bytecode and the
 /// same reflection/Draw interface as the Vulkan import. No runtime compiler.
 pub fn dxil_module(path:&Path,root:&Path,out:&Path,dxc:&Path)->Result<Value,String>{
-    publish_dxil(path,root,Some(out),dxc,true).map(|(report,_)|report)
+    publish_dxil(path,root,Some(out),dxc,true,false).map(|(report,_)|report)
+}
+
+pub fn dxil_artifact_reachable_draw(path:&Path,root:&Path,out:&Path,dxc:&Path)->Result<Value,String>{
+    publish_dxil(path,root,Some(out),dxc,false,true).map(|(report,_)|report)
+}
+pub fn dxil_module_reachable_draw(path:&Path,root:&Path,out:&Path,dxc:&Path)->Result<Value,String>{
+    publish_dxil(path,root,Some(out),dxc,true,true).map(|(report,_)|report)
 }
 
 fn module_source(g:&Graphics,stages:&[Vec<u8>])->Result<String,String>{
@@ -352,7 +359,7 @@ fn module_source(g:&Graphics,stages:&[Vec<u8>])->Result<String,String>{
 
 /// Compiled in-memory import. DXC writes only its transient stage files.
 pub(super) fn imported_module(path:&Path,root:&Path,dxc:&Path,source:&str,identity:&str,companions:&std::collections::BTreeMap<&'static str,String>)->Result<String,String>{
-    let (report,generated)=publish_dxil(path,root,None,dxc,true)?;
+    let (report,generated)=publish_dxil(path,root,None,dxc,true,false)?;
     if report["source_graph_blake3"]!=blake3::hash(source.as_bytes()).to_hex().as_str()
         || report["dxc_blake3"]!=identity || report["dxc_companions_blake3"]!=json!(companions){
         return Err("shader graph or DXC toolchain changed during module discovery".into());
@@ -373,7 +380,7 @@ pub(super) fn tool_identity(dxc:&Path)->Result<(String,std::collections::BTreeMa
     Ok((identity,companions))
 }
 
-fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool)->Result<(Value,Option<String>),String>{
+fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool,reachable:bool)->Result<(Value,Option<String>),String>{
     use std::io::Write as _;
     let fail=|e:std::io::Error|e.to_string();
     let ext=if module{"hue"}else{"hdx"};
@@ -385,7 +392,7 @@ fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool)->
     if super::compute::compile(&specialized).map_err(|e|e.to_string())?.is_some(){
         return Err("D3D12 compute artifacts are not yet supported".into());
     }
-    let g=graphics(specialized).map_err(|e|e.to_string())?;
+    let g=graphics_with_reachable_draw(specialized,reachable).map_err(|e|e.to_string())?;
     if g.native.mesh.is_some(){return Err("D3D12 mesh shaders are not yet supported; use a vertex entry".into());}
     let hlsl=emit_hlsl(&g)?;
     let temp=std::env::temp_dir();
@@ -422,6 +429,7 @@ fn publish_dxil(path:&Path,root:&Path,out:Option<&Path>,dxc:&Path,module:bool)->
         if bytes.len()>16*1024*1024{return Err("D3D12 shader output exceeds 16 MiB".into());}
         let report=json!({"kind":"graphics","backend":"d3d12","artifact":"HDX1","layout_id":format!("{:016x}",g.layout_id),"draw_bytes":words[3],"source_graph_blake3":graph,"dxc_blake3":identity,"dxc_companions_blake3":companions,"flags":["-O3"],"clip_space":"huesl-vulkan-positive-viewport","resource_abi":"sm60_table_4096_4096_2048_v1","resources":g.lowered.bindings.iter().map(|b|json!({"name":b.name,"offset":b.offset,"slot":b.slot,"kind":b.kind})).collect::<Vec<_>>(),"stages":reports});
         let mut report=report;
+        if reachable {report["draw_reflection"]=json!("entry_reachable_v1");}
         // The SDK executable and companion libraries are part of the artifact identity.
         if tool_identity(dxc)?!=(identity,companions){return Err("DXC toolchain changed during compilation".into());}
         let generated=if module{report["artifact"]=json!("Hue module");Some(module_source(&g,&stages)?)}else{None};
@@ -543,7 +551,7 @@ float4 use_values() { return tex_0_1.Sample(samp_0_, float2(0.5,0.5)) + asfloat(
     #[test]
     fn real_naga_hlsl_uses_emitted_names_for_numeric_underscore_and_colliding_resources() {
         let source=super::super::Source::file("binding_names.huesl".into(),include_str!("../../../../tests/fixtures/d3d12/binding_names.huesl").into());
-        let g=super::graphics(source).unwrap();
+        let g=super::super::graphics(source).unwrap();
         assert_eq!(g.lowered.bindings.iter().map(|b|(b.name.as_str(),b.slot,b.kind)).collect::<Vec<_>>(),[("tex_0",0,1),("tex_0_",1,2),("custom__data_",2,0),("Texture2D",3,1)]);
         let code=super::emit_hlsl(&g).unwrap();let ps=&code.iter().find(|(stage,_)|*stage=="ps").unwrap().1;
         assert!(ps.contains("#define tex_0_ _hue_textures[")||ps.contains("#define tex_0_1 _hue_textures["),"{ps}");

@@ -1,5 +1,5 @@
 //! Offline shader reports and compatible graphics pipeline reloads.
-use super::{Stages, compute, constants, draw, graphics, modules, push};
+use super::{Stages, compute, constants, draw, graphics_with_reachable_draw, modules, push};
 use naga::{AddressSpace, Module, TypeInner};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -77,16 +77,23 @@ fn bytes(words: &[u32]) -> Vec<u8> {
 /// Compile with the same import, validation and specialization path as a Hue
 /// build. Graphics produce an HSP1 development bundle. Compute produces SPIR-V.
 pub fn shader_artifact(path: &Path, root: &Path) -> Result<(Value, Vec<u8>), String> {
+    shader_artifact_mode(path,root,false)
+}
+pub fn shader_artifact_reachable_draw(path: &Path, root: &Path) -> Result<(Value, Vec<u8>), String> {
+    shader_artifact_mode(path,root,true)
+}
+fn shader_artifact_mode(path: &Path, root: &Path, reachable: bool) -> Result<(Value, Vec<u8>), String> {
     let compile = || -> Result<_, super::ShaderError> {
         let source = constants::specialize(modules::compose(path, root)?)?;
         if let Some(kernel) = compute::compile(&source)? {
+            if reachable {return Err(source.error(0,"reachable draw reflection requires graphics"));}
             return Ok((
                 json!({"kind":"compute", "workgroup_size":kernel.width,
                 "stages":[report("compute", &kernel.words)]}),
                 bytes(&kernel.words),
             ));
         }
-        let program = graphics(source)?;
+        let program = graphics_with_reachable_draw(source,reachable)?;
         let native = &program.native;
         let fallback = program.fallback.as_ref().unwrap_or(native);
         let bindings = &program.lowered.bindings;
@@ -125,11 +132,10 @@ pub fn shader_artifact(path: &Path, root: &Path) -> Result<(Value, Vec<u8>), Str
                 words.extend_from_slice(code);
             }
         }
-        Ok((
-            json!({"kind":"graphics", "layout_id":format!("{layout:016x}"),
-            "draw_bytes":push_size, "resources":resources, "stages":stats}),
-            bytes(&words),
-        ))
+        let mut report=json!({"kind":"graphics", "layout_id":format!("{layout:016x}"),
+                "draw_bytes":push_size, "resources":resources, "stages":stats});
+        if reachable {report["draw_reflection"]=json!("entry_reachable_v1");}
+        Ok((report,bytes(&words)))
     };
     compile().map_err(|error| modules::diagnostic_names(&error.to_string()))
 }

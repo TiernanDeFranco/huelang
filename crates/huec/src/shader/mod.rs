@@ -10,11 +10,12 @@ mod metal;
 mod metal_storage;
 mod optimize;
 mod push;
+mod reachable_draw;
 mod text;
 
-pub use export::shader_artifact;
-pub use dxil::{dxil_artifact, dxil_module};
-pub use metal::{metal_artifact, metal_bindless_artifact};
+pub use export::{shader_artifact, shader_artifact_reachable_draw};
+pub use dxil::{dxil_artifact, dxil_module, dxil_artifact_reachable_draw, dxil_module_reachable_draw};
+pub use metal::{metal_artifact, metal_bindless_artifact, metal_artifact_reachable_draw};
 use naga::{
     Binding, Handle, Module, ShaderStage, Type, TypeInner,
     back::spv,
@@ -176,7 +177,11 @@ struct Graphics {
 }
 
 fn graphics(specialized: Source) -> Result<Graphics, ShaderError> {
-    let (lowered, values) = push::lower(specialized)?;
+    graphics_with_reachable_draw(specialized, false)
+}
+fn graphics_with_reachable_draw(specialized: Source, reachable: bool) -> Result<Graphics, ShaderError> {
+    let source=if reachable { reachable_draw::project(specialized)? } else {specialized};
+    let (lowered, values) = push::lower(source)?;
     let native = compile_stages(&lowered.bindless)?;
     let fallback = if lowered.bindings.is_empty() {
         None

@@ -14,8 +14,10 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<bool, String> {
     let mut output = None;
     let mut backend = None;
     let mut dxc = None;
+    let mut reachable_draw=false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--reachable-draw") if !reachable_draw => {reachable_draw=true;}
             Some("--root") if root.is_none() => {
                 root = Some(PathBuf::from(
                     args.next().ok_or("--root needs a directory")?,
@@ -47,7 +49,12 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<bool, String> {
         "d3d12" => {
             let dxc=dxc.ok_or("--backend d3d12 requires --dxc <absolute executable path>")?;
             let output=output.ok_or("--backend d3d12 requires --out <file.hdx>")?;
-            let report=if output.extension().is_some_and(|x| x=="hue"){hue::dxil_module(&input,root,&output,&dxc)?}else{hue::dxil_artifact(&input,root,&output,&dxc)?};
+            let report=match (reachable_draw,output.extension().is_some_and(|x| x=="hue")){
+                (true,true)=>hue::dxil_module_reachable_draw(&input,root,&output,&dxc)?,
+                (true,false)=>hue::dxil_artifact_reachable_draw(&input,root,&output,&dxc)?,
+                (false,true)=>hue::dxil_module(&input,root,&output,&dxc)?,
+                (false,false)=>hue::dxil_artifact(&input,root,&output,&dxc)?,
+            };
             println!("{report:#}");
             return Ok(true);
         }
@@ -55,14 +62,14 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<bool, String> {
             if dxc.is_some() { return Err("--dxc is only valid for d3d12".into()); }
             let output = output.ok_or("--backend metal requires --out <file.metallib>")?;
             let native=backend.as_ref().is_some_and(|v|v=="metal-bindless");
-            let report=if native { hue::metal_bindless_artifact(&input, root, &output)? } else { hue::metal_artifact(&input, root, &output)? };
+            let report=if reachable_draw {hue::metal_artifact_reachable_draw(&input,root,&output,native)?} else if native { hue::metal_bindless_artifact(&input, root, &output)? } else { hue::metal_artifact(&input, root, &output)? };
             println!("{report:#}");
             return Ok(true);
         }
         "vulkan" => if dxc.is_some(){return Err("--dxc is only valid for d3d12".into());},
         _=>return Err("--backend requires vulkan, d3d12, metal or metal-bindless".into()),
     }
-    let (report, data) = hue::shader_artifact(&input, root)?;
+    let (report, data) = if reachable_draw {hue::shader_artifact_reachable_draw(&input,root)?} else {hue::shader_artifact(&input, root)?};
     if let Some(output) = output {
         let ext = if report["kind"] == "compute" {
             "spv"

@@ -473,3 +473,28 @@ kind/group/slot, then uses the backend's emitted identifier. A missing,
 duplicate, malformed, or conflicting binding is rejected rather than guessed.
 The reflected layout/slot ABI is unchanged; Vulkan and Metal lowering are
 unaffected.
+
+### Opt-in entry-reachable draw reflection (offline artifacts)
+
+`hue shader shader.huesl --reachable-draw --out bake.hsp` compiles the
+existing vertex/fragment entry pair and reflects only its reachable draw
+resources and value members. The same option applies to offline D3D12
+(HDX or generated Hue module) and Metal artifacts. This is useful for a
+separately generated build-time raster entry pair that shares authored
+functions with ordinary runtime shaders. Upload real data for retained
+resources; dormant runtime handles need no fake placeholder bindings.
+
+The entire original module (including dormant functions, imports and both
+resource variants) is validated under the existing draw limits before
+projection. Reachability follows typed entry points and transitive helper
+calls, with conservative retention of syntactically referenced resources
+and values. The compiler removes only structurally identified dead
+function/draw declarations and validates both variants again after
+repacking the dense binding/constant layout. Unknown immediate accesses
+retain all original value fields. It is not dead-branch optimization or
+a way to bypass validation, and does not support selecting multiple
+alternative stage pairs or compute. The opt-in report contains
+`draw_reflection: entry_reachable_v1`; ordinary imports, offline invocation
+without the option, reflection and compiler cache semantics remain
+unchanged. Layout IDs still hash the actual reflected ABI; callers must
+use the selected artifact's own bindings and draw size.

@@ -2,7 +2,7 @@
 //! vertex/fragment pair with canonical draw data. Direct slots are the
 //! portable fallback; optional Tier 2 tables use native binding-array lowering.
 //! Portable u32 compute maps use their own fixed direct-buffer ABI; mesh is unsupported.
-use super::{compute, constants, dxil, graphics, modules, parse_module, checked};
+use super::{compute, constants, dxil, graphics, graphics_with_reachable_draw, modules, parse_module, checked};
 use naga::{back::msl, ShaderStage};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}, process::Command};
@@ -21,22 +21,26 @@ fn tool(args: &[&str]) -> Result<String, String> {
 }
 
 pub fn metal_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, String> {
-    metal_artifact_variant(path, root, out, false)
+    metal_artifact_variant(path, root, out, false,false)
 }
 pub fn metal_bindless_artifact(path: &Path, root: &Path, out: &Path) -> Result<Value, String> {
-    metal_artifact_variant(path, root, out, true)
+    metal_artifact_variant(path, root, out, true,false)
 }
-fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) -> Result<Value, String> {
+pub fn metal_artifact_reachable_draw(path:&Path,root:&Path,out:&Path,bindless:bool)->Result<Value,String>{
+    metal_artifact_variant(path,root,out,bindless,true)
+}
+fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool, reachable:bool) -> Result<Value, String> {
     if !cfg!(target_os = "macos") { return Err("Metal offline compilation requires the Apple macOS SDK".into()); }
     if out.extension().is_none_or(|x| x != "metallib") { return Err("Metal output must be .metallib".into()); }
     let composed=modules::compose(path,root).map_err(|e|e.to_string())?;
     let graph_hash=blake3::hash(composed.text.as_bytes()).to_hex().to_string();
     let source=constants::specialize(composed).map_err(|e|e.to_string())?;
     if let Some(kernel)=compute::lower(&source).map_err(|e|e.to_string())?{
+        if reachable{return Err("reachable draw reflection requires graphics".into());}
         if bindless{return Err("Metal portable compute uses direct storage buffers; bindless is unsupported".into());}
         return compute_artifact(&kernel,&graph_hash,out);
     }
-    let g = graphics(source).map_err(|e|e.to_string())?;
+    let g = graphics_with_reachable_draw(source,reachable).map_err(|e|e.to_string())?;
     if g.native.mesh.is_some() {
         return Err("Metal graphics currently supports vertex/fragment, not mesh stages".into());
     }
@@ -150,13 +154,15 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool) 
             "entry": entry.map_err(|e| format!("{e:?}"))?}));
     }
     let (bytes,version)=write_library(&msl_text,out)?;
-    Ok(json!({"kind":"graphics","backend":"metal","binding_model":if bindless {"tier2_argument_tables"} else {"direct"},
+    let mut report=json!({"kind":"graphics","backend":"metal","binding_model":if bindless {"tier2_argument_tables"} else {"direct"},
         "heap_capacities":if bindless {json!([512,256,128])} else {Value::Null},
         "draw_size":(g.lowered.bindings.len()+g.values.words.len())*4,
         "immediates_buffer":29,"sizes_buffer":30,"buffer_size_slots":buffer_size_slots,
         "bindings":reflected,"entries":entries,
         "layout_id":g.layout_id,"bytes":bytes.len(),"source_graph_blake3":graph_hash,
-        "metal_tool_version":version.trim(),"artifact_blake3":blake3::hash(&bytes).to_hex().to_string()}))
+        "metal_tool_version":version.trim(),"artifact_blake3":blake3::hash(&bytes).to_hex().to_string()});
+    if reachable {report["draw_reflection"]=json!("entry_reachable_v1");}
+    Ok(report)
 }
 
 
