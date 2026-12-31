@@ -26,6 +26,7 @@ fn real_surface_free_vulkan_raster_and_public_factory(){
     let out=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"actual Vulkan windowless/hidden-window control");
     let text=String::from_utf8_lossy(&out.stdout);assert_eq!(text.matches("175 RGBA8_SRGB pixels, ten frames, no WSI/sem/window, swap pass rejected safely").count(),2,"{text}");
     assert!(text.contains("PASS existing hidden-window factory and actual WSI control"),"{text}");
+    assert!(text.contains("PASS Vulkan selected physical identity, independent opens, actual modes and unchanged draw"),"{text}");
     let stderr=String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("Vulkan validation error"),"{stderr}");println!("{text}\n{stderr}");
     let cli=PathBuf::from(env::var_os("HUE_TEST_PORTABLE_CLI").expect("set HUE_TEST_PORTABLE_CLI"));

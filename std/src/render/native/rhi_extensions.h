@@ -10,7 +10,8 @@ const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi)
             rhi->backend->abi_version == RHI_BACKEND_EXT_ABI_VERSION ||
             rhi->backend->abi_version == RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION ||
             rhi->backend->abi_version == RHI_BACKEND_TARGET_FORMAT_ABI_VERSION ||
-            rhi->backend->abi_version == RHI_BACKEND_FILE_RELOAD_ABI_VERSION)
+            rhi->backend->abi_version == RHI_BACKEND_FILE_RELOAD_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION)
         ? (const rhi_backend_ext_t *)rhi->backend : NULL;
 }
 
@@ -44,6 +45,40 @@ rhi_result_t rhi_capabilities(const rhi_t *rhi, rhi_capabilities_t *out)
     *out = (rhi_capabilities_t){0};
     out->bindless = rhi_is_bindless(rhi);
     if (ext && ext->capabilities) ext->capabilities(rhi->state, out);
+    return RHI_OK;
+}
+
+rhi_result_t rhi_cache_identity(const rhi_t *rhi, rhi_cache_identity_t *out)
+{
+    rhi_cache_identity_t value = {0};
+    const rhi_backend_ext_t *ext;
+    rhi_result_t result;
+    uint32_t uuid_nonzero = 0, i;
+    if (!out) return RHI_ERROR_INVALID_ARGUMENT;
+    *out = (rhi_cache_identity_t){0};
+    if (!rhi) return RHI_ERROR_INVALID_ARGUMENT;
+    ext = rhi_extensions(rhi);
+    if (!ext || rhi->backend->abi_version < RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION ||
+        !ext->cache_identity) return RHI_ERROR_UNSUPPORTED;
+    result = ext->cache_identity(rhi->state, &value);
+    if (result != RHI_OK) return result;
+    for (i = 0; i < sizeof value.pipeline_cache_uuid; ++i)
+        uuid_nonzero |= value.pipeline_cache_uuid[i];
+    if (value.schema != RHI_CACHE_IDENTITY_SCHEMA || !value.vendor_id || !value.device_id ||
+        !value.api_version || !value.driver_version || !value.driver_implementation ||
+        value.reserved || value.bindless > 1u || value.bindless != rhi_is_bindless(rhi) ||
+        (value.feature_flags & ~(RHI_CACHE_FEATURE_COMPUTE | RHI_CACHE_FEATURE_MESH | RHI_CACHE_FEATURE_BC)))
+        return RHI_ERROR_UNSUPPORTED;
+    if (value.backend == RHI_CACHE_IDENTITY_VULKAN) {
+        if (!uuid_nonzero || !value.driver_conformance || value.subsystem_id ||
+            value.revision || value.feature_level || value.shader_model ||
+            value.binding_tier || value.node_count) return RHI_ERROR_UNSUPPORTED;
+    } else if (value.backend == RHI_CACHE_IDENTITY_D3D12) {
+        if (uuid_nonzero || value.driver_conformance || !value.feature_level ||
+            !value.shader_model || !value.binding_tier || !value.node_count ||
+            !value.bindless || value.feature_flags) return RHI_ERROR_UNSUPPORTED;
+    } else return RHI_ERROR_UNSUPPORTED;
+    *out = value;
     return RHI_OK;
 }
 

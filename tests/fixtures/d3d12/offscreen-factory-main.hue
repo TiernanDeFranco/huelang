@@ -26,6 +26,10 @@ fn pixels_ok(bytes:&[u8;160],mode:u32)->bool {
     if status!=0{render::shutdown(d);return 4;}
     let caps=render::capabilities(d);
     if caps.bindless!=1 || caps.rgba8_srgb!=1 || caps.compute!=0 {render::shutdown(d);return 5;}
+    let mut identity=render::CacheIdentity{schema:0,backend:0,vendor_id:0,device_id:0,subsystem_id:0,revision:0,api_version:0,driver_implementation:0,driver_conformance:0,feature_level:0,shader_model:0,binding_tier:0,node_count:0,bindless:0,feature_flags:0,reserved:0,driver_version:0,pipeline_cache_uuid:[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]};
+    if render::cache_identity@(d,&mut identity)!=0 || identity.schema!=render::cache_identity_schema() ||
+        identity.backend!=render::cache_identity_d3d12() || identity.driver_version==0 ||
+        identity.bindless!=caps.bindless {render::shutdown(d);return 17;}
     let mut target_handle:target::Target=0;
     let mut texture:render::Texture=0;
     status=target::create@(d,7,5,1,target::format_rgba8_srgb(),&mut target_handle,&mut texture);

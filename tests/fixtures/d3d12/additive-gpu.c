@@ -1,3 +1,5 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #define RHI_IMPLEMENTATION
 #include "rhi.h"
 #include "rhi_targets.h"
@@ -125,37 +127,72 @@ static rhi_result_t mock_init(const rhi_device_desc_t *desc,void **state){
     (void)desc;*state=NULL;return RHI_OK;
 }
 static void mock_shutdown(void *state){(void)state;}
+static rhi_result_t mock_identity(const void *state,rhi_cache_identity_t *out){
+    *out=*(const rhi_cache_identity_t*)state;return RHI_OK;
+}
+static rhi_result_t mock_identity_error(const void *state,rhi_cache_identity_t *out){
+    *out=*(const rhi_cache_identity_t*)state;return RHI_ERROR_BACKEND;
+}
+static uint32_t mock_bindless(const void*state){(void)state;return 1;}
 static int abi_compatibility(void){
     const size_t sizes[]={
         0,sizeof(rhi_backend_t),offsetof(rhi_backend_ext_t,texture_chain),
         offsetof(rhi_backend_ext_t,draw_indexed),offsetof(rhi_backend_ext_t,create_raster_pipeline),
         offsetof(rhi_backend_ext_t,update_buffer),offsetof(rhi_backend_ext_t,create_target_raster_pipeline),
-        offsetof(rhi_backend_ext_t,spirv_file_reload),sizeof(rhi_backend_ext_t)
+        offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),sizeof(rhi_backend_ext_t)
     };
     rhi_backend_ext_t full={0};full.core=*rhi_d3d12_backend();
     full.core.init=mock_init;full.core.shutdown=mock_shutdown;
     const rhi_pipeline_desc_t shader={0};
     const rhi_raster_state_t state={RHI_DEPTH_OFF,0,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};
-    for(uint32_t v=1;v<=RHI_BACKEND_FILE_RELOAD_ABI_VERSION;++v){
+    SYSTEM_INFO sys;GetSystemInfo(&sys);
+    const size_t page=sys.dwPageSize;
+    char *memory=VirtualAlloc(NULL,page*2,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+    DWORD old;CHECK(memory&&VirtualProtect(memory+page,page,PAGE_NOACCESS,&old));
+    for(uint32_t v=1;v<=RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION;++v){
         full.core.abi_version=v;
-        void *table=malloc(sizes[v]);CHECK(table);memcpy(table,&full,sizes[v]);
+        void *table=memory+page-sizes[v];memcpy(table,&full,sizes[v]);
         rhi_device_desc_t desc={0};desc.backend=(const rhi_backend_t *)table;
         rhi_t *r=NULL;CHECK(rhi_init(&desc,&r)==RHI_OK&&r);
         CHECK((v==1&&rhi_extensions(r)==NULL)||(v>1&&rhi_extensions(r)==table));
         rhi_pipeline_t handle=0;
         CHECK(rhi_create_target_raster_pipeline(r,&shader,&state,RHI_TARGET_FORMAT_RGBA8_UNORM,&handle)==RHI_ERROR_UNSUPPORTED&&!handle);
-        rhi_shutdown(r);free(table);
+        rhi_cache_identity_t identity,zero={0};
+        memset(&identity,0xa5,sizeof identity);
+        CHECK(rhi_cache_identity(r,&identity)==RHI_ERROR_UNSUPPORTED&&!memcmp(&identity,&zero,sizeof identity));
+        rhi_shutdown(r);
     }
-    full.core.abi_version=RHI_BACKEND_FILE_RELOAD_ABI_VERSION+1;
+    CHECK(VirtualFree(memory,0,MEM_RELEASE));
+    full.core.abi_version=RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION;
+    full.core.is_bindless=mock_bindless;
+    full.cache_identity=mock_identity;
+    rhi_cache_identity_t valid={0},result,zero={0};
+    valid.schema=1;valid.backend=RHI_CACHE_IDENTITY_VULKAN;
+    valid.vendor_id=1;valid.device_id=2;valid.api_version=3;valid.driver_implementation=4;
+    valid.driver_version=5;valid.driver_conformance=6;valid.bindless=1;valid.pipeline_cache_uuid[0]=7;
+    rhi_t fake={0};fake.backend=&full.core;fake.state=&valid;
+    CHECK(rhi_cache_identity(&fake,&result)==RHI_OK&&!memcmp(&result,&valid,sizeof result));
+    valid.schema=2;memset(&result,0xa5,sizeof result);
+    CHECK(rhi_cache_identity(&fake,&result)==RHI_ERROR_UNSUPPORTED&&!memcmp(&result,&zero,sizeof result));
+    valid.schema=1;valid.pipeline_cache_uuid[0]=0;
+    CHECK(rhi_cache_identity(&fake,&result)==RHI_ERROR_UNSUPPORTED&&!memcmp(&result,&zero,sizeof result));
+    valid.pipeline_cache_uuid[0]=7;valid.bindless=0;
+    CHECK(rhi_cache_identity(&fake,&result)==RHI_ERROR_UNSUPPORTED&&!memcmp(&result,&zero,sizeof result));
+    full.cache_identity=mock_identity_error;memset(&result,0xa5,sizeof result);
+    CHECK(rhi_cache_identity(&fake,&result)==RHI_ERROR_BACKEND&&!memcmp(&result,&zero,sizeof result));
+    memset(&result,0xa5,sizeof result);
+    CHECK(rhi_cache_identity(NULL,&result)==RHI_ERROR_INVALID_ARGUMENT&&!memcmp(&result,&zero,sizeof result));
+    CHECK(rhi_cache_identity(&fake,NULL)==RHI_ERROR_INVALID_ARGUMENT);
+    full.core.abi_version=RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION+1;
     rhi_device_desc_t desc={0};desc.backend=&full.core;
     rhi_t*r=NULL;CHECK(rhi_init(&desc,&r)==RHI_ERROR_UNSUPPORTED&&!r);
-    puts("PASS dispatcher accepts exact-size ABI 1-8 tables and rejects unknown ABI");
+    puts("PASS dispatcher accepts exact-size ABI 1-9 tables and rejects unknown ABI");
     return 0;
 }
 
 int main(int argc,char **argv){
     CHECK(argc==2);CHECK(abi_compatibility()==0);
-    CHECK(rhi_d3d12_backend()->abi_version==RHI_BACKEND_TARGET_FORMAT_ABI_VERSION);
+    CHECK(rhi_d3d12_backend()->abi_version==RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION);
     size_t len=0;uint8_t *blob=load_file(argv[1],&len);CHECK(blob);
     CHECK(le32(blob)==0x31584448u&&le32(blob+12)==sizeof(Draw)&&le32(blob+16)==2&&le32(blob+28)==1);
     const size_t head=32+2*12;CHECK(len>=head);

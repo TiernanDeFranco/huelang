@@ -19,6 +19,15 @@ struct Capabilities hue_render_capabilities(void *device)
     return out;
 }
 
+_Static_assert(sizeof(rhi_cache_identity_t)==88 &&
+               offsetof(rhi_cache_identity_t,driver_version)==64 &&
+               offsetof(rhi_cache_identity_t,pipeline_cache_uuid)==72,
+               "GPU cache identity C ABI");
+int32_t hue_render_cache_identity(void *device, rhi_cache_identity_t *out)
+{
+    return rhi_cache_identity(device, out);
+}
+
 struct Stats {
     uint64_t draws, triangles, uploaded_bytes, pipeline_switches, gpu_ns;
     uint32_t uploads, upload_available, descriptor_sets, limit_hits, buffers, textures, samplers, pipelines;

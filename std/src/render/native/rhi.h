@@ -12,6 +12,7 @@
 #define RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION 6u
 #define RHI_BACKEND_TARGET_FORMAT_ABI_VERSION 7u
 #define RHI_BACKEND_FILE_RELOAD_ABI_VERSION 8u
+#define RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION 9u
 #define RHI_MAX_PUSH_CONSTANTS 128u
 #define RHI_MAX_AUTO_BIND 16u
 #define RHI_HANDLE_SLOT_MASK 0xfffu
@@ -181,6 +182,23 @@ typedef struct rhi_capabilities {
     uint32_t bc_compression;
 } rhi_capabilities_t;
 
+/* Local cache compatibility facts, never a serial number or per-device UUID.
+ * Serialize fields, not native struct padding. Zero on unsuccessful query. */
+#define RHI_CACHE_IDENTITY_SCHEMA 1u
+#define RHI_CACHE_IDENTITY_VULKAN 1u
+#define RHI_CACHE_IDENTITY_D3D12 2u
+#define RHI_CACHE_FEATURE_COMPUTE 1u
+#define RHI_CACHE_FEATURE_MESH 2u
+#define RHI_CACHE_FEATURE_BC 4u
+typedef struct rhi_cache_identity {
+    uint32_t schema, backend, vendor_id, device_id, subsystem_id, revision;
+    uint32_t api_version, driver_implementation, driver_conformance;
+    uint32_t feature_level, shader_model, binding_tier, node_count;
+    uint32_t bindless, feature_flags, reserved;
+    uint64_t driver_version;
+    uint8_t pipeline_cache_uuid[16];
+} rhi_cache_identity_t;
+
 typedef struct rhi_stats {
     uint64_t draws, triangles, uploaded_bytes, pipeline_switches, gpu_ns;
     uint32_t uploads, upload_available, descriptor_sets, limit_hits;
@@ -191,7 +209,8 @@ typedef struct rhi_stats {
  * Version 3 appends texture_chain; version 4 appends indexed draws.
  * Version 5 adds explicit raster pipelines. Version 6 appends buffer updates.
  * Version 7 adds target format pipelines. Version 8 separates SPIR-V file
- * reload from prewarmed pipeline liveness. All callbacks are optional. */
+ * reload from prewarmed pipeline liveness. Version 9 appends cache identity.
+ * All callbacks are optional. */
 typedef struct rhi_backend_ext {
     rhi_backend_t core;
     const struct rhi_target_backend *targets;
@@ -214,10 +233,13 @@ typedef struct rhi_backend_ext {
     rhi_result_t (*create_target_raster_pipeline)(void *, const rhi_pipeline_desc_t *, const rhi_raster_state_t *, uint32_t, rhi_pipeline_t *);
     /* Read only for v8+. Older pipeline_live callbacks implied SPIR-V reload. */
     uint32_t spirv_file_reload;
+    /* Read only for v9+. */
+    rhi_result_t (*cache_identity)(const void *, rhi_cache_identity_t *);
 } rhi_backend_ext_t;
 
 const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi);
 rhi_result_t rhi_capabilities(const rhi_t *rhi, rhi_capabilities_t *out);
+rhi_result_t rhi_cache_identity(const rhi_t *rhi, rhi_cache_identity_t *out);
 rhi_result_t rhi_stats(const rhi_t *rhi, rhi_stats_t *out);
 /* Ordered persistent buffer update between passes, 4-byte-aligned range.
  * Input copied before return, GPU copy ordered with earlier/later draws. */
@@ -345,7 +367,8 @@ rhi_result_t rhi_init(const rhi_device_desc_t *desc, rhi_t **out)
         backend->abi_version != RHI_BACKEND_EXT_ABI_VERSION &&
         backend->abi_version != RHI_BACKEND_BUFFER_UPDATE_ABI_VERSION &&
         backend->abi_version != RHI_BACKEND_TARGET_FORMAT_ABI_VERSION &&
-        backend->abi_version != RHI_BACKEND_FILE_RELOAD_ABI_VERSION) return RHI_ERROR_UNSUPPORTED;
+        backend->abi_version != RHI_BACKEND_FILE_RELOAD_ABI_VERSION &&
+        backend->abi_version != RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION) return RHI_ERROR_UNSUPPORTED;
     if (!backend->init || !backend->shutdown || !backend->is_bindless ||
         !backend->create_buffer || !backend->create_texture ||
         !backend->create_sampler || !backend->create_pipeline ||

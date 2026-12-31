@@ -17,8 +17,8 @@ static int abi_probe(void){
     const size_t sizes[]={sizeof(rhi_backend_t),offsetof(rhi_backend_ext_t,texture_chain),
       offsetof(rhi_backend_ext_t,draw_indexed),offsetof(rhi_backend_ext_t,create_raster_pipeline),
       offsetof(rhi_backend_ext_t,update_buffer),offsetof(rhi_backend_ext_t,create_target_raster_pipeline),
-      offsetof(rhi_backend_ext_t,spirv_file_reload),sizeof(rhi_backend_ext_t)};
-    for(uint32_t version=1;version<=8;++version){
+      offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),sizeof(rhi_backend_ext_t)};
+    for(uint32_t version=1;version<=9;++version){
         rhi_backend_ext_t*backend=(void*)(memory+page-sizes[version-1]);
         memset(backend,0,sizes[version-1]);backend->core.abi_version=version;
         if(version>1)backend->pipeline_live=legacy_live;
@@ -26,9 +26,14 @@ static int abi_probe(void){
         CHECK(hue_render_reload_ready(&fake)==(version>1&&version<8?RHI_OK:RHI_ERROR_UNSUPPORTED));
         CHECK(hue_render_replace_pipeline(&fake,&current,1)==(version>1?RHI_OK:RHI_ERROR_UNSUPPORTED));
         CHECK(current==(version>1?1u:0u));
-        if(version==8){backend->spirv_file_reload=1;CHECK(hue_render_reload_ready(&fake)==RHI_OK);}
+        rhi_cache_identity_t value;
+        memset(&value,0xa5,sizeof value);
+        CHECK(rhi_cache_identity(&fake,&value)==RHI_ERROR_UNSUPPORTED);
+        const rhi_cache_identity_t zero={0};
+        CHECK(!memcmp(&value,&zero,sizeof value));
+        if(version>=8){backend->spirv_file_reload=1;CHECK(hue_render_reload_ready(&fake)==RHI_OK);}
     }
-    rhi_backend_t bad={.abi_version=9};rhi_device_desc_t desc={.backend=&bad};rhi_t*unknown=NULL;
+    rhi_backend_t bad={.abi_version=RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION+1};rhi_device_desc_t desc={.backend=&bad};rhi_t*unknown=NULL;
     CHECK(rhi_init(&desc,&unknown)==RHI_ERROR_UNSUPPORTED&&!unknown);
     CHECK(!munmap(memory,page*2));return 0;
 }
@@ -58,6 +63,9 @@ int main(int argc,const char**argv){@autoreleasepool{
     NSData*native=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[4]]];CHECK(direct&&native);
     rhi_device_desc_t desc={.backend=rhi_metal_backend(),.force_bindful_fallback=force};
     rhi_t*r=NULL,*other=NULL;CHECK(rhi_init(&desc,&r)==RHI_OK&&rhi_init(&desc,&other)==RHI_OK);
+    rhi_cache_identity_t unsupported,zero_identity={0};
+    memset(&unsupported,0xa5,sizeof unsupported);
+    CHECK(rhi_cache_identity(r,&unsupported)==RHI_ERROR_UNSUPPORTED&&!memcmp(&unsupported,&zero_identity,sizeof unsupported));
     id<MTLDevice>device=MTLCreateSystemDefaultDevice();CHECK(device&&device.argumentBuffersSupport==MTLArgumentBuffersTier2);
     rhi_metal_shader_t v={.library=direct.bytes,.library_size=direct.length,.entry=argv[2],.draw_size=sizeof(Draw),.bindless_library=native.bytes,.bindless_library_size=native.length,.bindless_entry=argv[5]};
     rhi_metal_shader_t f=v;f.entry=argv[3];f.bindless_entry=argv[6];

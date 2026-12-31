@@ -1,3 +1,34 @@
+/* This provider admits a Vulkan 1.3 instance and physical device, so driver
+ * properties are core (1.2). Query only the selected actual physical device. */
+static rhi_result_t rv_cache_identity(const void *state, rhi_cache_identity_t *out)
+{
+    const rv_t *v = state;
+    if (v->failed) return RHI_ERROR_BACKEND;
+    VkPhysicalDeviceDriverProperties driver = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+    VkPhysicalDeviceProperties2 props = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver };
+    rhi_cache_identity_t value = {0};
+    vkGetPhysicalDeviceProperties2(v->physical, &props);
+    if (props.properties.apiVersion < VK_API_VERSION_1_3) return RHI_ERROR_UNSUPPORTED;
+    value.schema = RHI_CACHE_IDENTITY_SCHEMA;
+    value.backend = RHI_CACHE_IDENTITY_VULKAN;
+    value.vendor_id = props.properties.vendorID;
+    value.device_id = props.properties.deviceID;
+    value.api_version = props.properties.apiVersion;
+    value.driver_version = props.properties.driverVersion;
+    value.driver_implementation = (uint32_t)driver.driverID;
+    value.driver_conformance = ((uint32_t)driver.conformanceVersion.major << 24) |
+        ((uint32_t)driver.conformanceVersion.minor << 16) |
+        ((uint32_t)driver.conformanceVersion.subminor << 8) | driver.conformanceVersion.patch;
+    value.bindless = v->bindless;
+    value.feature_flags = ((v->queue_info.queueFlags & VK_QUEUE_COMPUTE_BIT) ? RHI_CACHE_FEATURE_COMPUTE : 0) |
+        (v->mesh_enabled ? RHI_CACHE_FEATURE_MESH : 0) | (v->bc_compression ? RHI_CACHE_FEATURE_BC : 0);
+    memcpy(value.pipeline_cache_uuid, props.properties.pipelineCacheUUID, sizeof value.pipeline_cache_uuid);
+    *out = value;
+    return RHI_OK;
+}
+
 /* Queried on demand. Budget values are the driver's current device-local
  * estimates. Zero means no budget extension, not an allocation guarantee. */
 static void rv_capabilities(const void *state, rhi_capabilities_t *out)

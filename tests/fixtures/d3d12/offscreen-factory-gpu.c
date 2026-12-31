@@ -9,10 +9,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern int check_d3d12_identity(const rhi_cache_identity_t*);
 extern void *hue_render_d3d12_open_offscreen(uint32_t,uint32_t,int32_t*);
 extern void *hue_render_d3d12_open(void*,uint32_t,int32_t*);
 extern void *hue_render_d3d12_open_with_options(void*,uint32_t,uint32_t,int32_t*);
-static unsigned window_calls;
+static unsigned window_calls,identity_loads;
+HMODULE WINAPI hue_test_LoadLibraryExW(LPCWSTR name,HANDLE file,DWORD flags){
+    ++identity_loads;
+    if(wcscmp(name,L"dxcore.dll")||file||flags!=LOAD_LIBRARY_SEARCH_SYSTEM32)return NULL;
+    return LoadLibraryExW(name,file,flags);
+}
 void *hue_window_native_hwnd(void *window){++window_calls;return window;}
 static BOOL CALLBACK count_window(HWND hwnd,LPARAM data){(void)hwnd; ++*(unsigned*)data;return TRUE;}
 static unsigned thread_windows(void){unsigned n=0;EnumThreadWindows(GetCurrentThreadId(),count_window,(LPARAM)&n);return n;}
@@ -37,8 +43,13 @@ int main(int argc,char**argv){
     CHECK(!hue_render_d3d12_open_offscreen(1,1,&status)&&status==RHI_ERROR_UNSUPPORTED);
     CHECK(!window_calls&&thread_windows()==before);
     rhi_t*r=hue_render_d3d12_open_offscreen(0,1,&status);CHECK(r&&status==RHI_OK);
-    CHECK(!window_calls&&thread_windows()==before);
+    CHECK(!window_calls&&thread_windows()==before&&identity_loads==0);
     rhi_capabilities_t cap={0};CHECK(rhi_capabilities(r,&cap)==RHI_OK&&cap.bindless&&cap.rgba8_srgb&&!cap.compute);
+    rhi_cache_identity_t identity={0},again={0};
+    CHECK(rhi_cache_identity(r,&identity)==RHI_OK&&identity_loads==1);
+    CHECK(identity.schema==1&&identity.backend==RHI_CACHE_IDENTITY_D3D12&&identity.bindless==1);
+    CHECK(check_d3d12_identity(&identity)==0);
+    CHECK(rhi_cache_identity(r,&again)==RHI_OK&&!memcmp(&identity,&again,sizeof identity));
     rhi_target_desc_t td={7,5,1,RHI_TARGET_FORMAT_RGBA8_SRGB};rhi_target_t t=0;rhi_texture_t tex=0;
     CHECK(rhi_create_target(r,&td,&t,&tex)==RHI_OK&&t&&tex);
     rhi_raster_state_t rs={RHI_DEPTH_OFF,0,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};rhi_pipeline_t p=0;
@@ -58,7 +69,13 @@ int main(int argc,char**argv){
     }
     CHECK(rhi_destroy_pipeline(r,p)==RHI_OK&&rhi_destroy_target(r,t)==RHI_OK);
     uint8_t pixels[160];rhi_target_readback_desc_t rb={pixels,sizeof pixels,32};CHECK(rhi_target_readback(r,t,&rb)==RHI_ERROR_INVALID_HANDLE);
+    CHECK(rhi_cache_identity(r,&again)==RHI_OK&&!memcmp(&identity,&again,sizeof identity));
     rhi_shutdown(r);CHECK(!window_calls&&thread_windows()==before);
+    const unsigned after_loads=identity_loads;
+    r=hue_render_d3d12_open_offscreen(0,0,&status);CHECK(r&&status==RHI_OK&&identity_loads==after_loads);
+    CHECK(rhi_cache_identity(r,&again)==RHI_OK&&!memcmp(&identity,&again,sizeof identity));
+    rhi_shutdown(r);CHECK(!window_calls&&thread_windows()==before);
+    puts("PASS D3D12 selected identity, independent opens and unchanged draw");
     puts("PASS headless factory: 140 RGBA8_SRGB pixels, no window accessor calls or windows, swap pass rejected safely");
     // Separate hidden-window regression: verify existing factory still uses its HWND.
     HWND window=CreateWindowExW(0,L"STATIC",L"Hue RHI window control",WS_OVERLAPPEDWINDOW,0,0,64,64,NULL,NULL,GetModuleHandleW(NULL),NULL);CHECK(window&&!IsWindowVisible(window));

@@ -8,7 +8,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static unsigned wsi_calls, wsi_extensions, semaphore_creates, wsi_submits;
+static unsigned wsi_calls, wsi_extensions, semaphore_creates, wsi_submits,identity_queries;
+static void spy_properties(VkPhysicalDevice d,VkPhysicalDeviceProperties2*p){
+    for(const VkBaseOutStructure*next=(const VkBaseOutStructure*)p->pNext;next;next=next->pNext)
+        if(next->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES)++identity_queries;
+    vkGetPhysicalDeviceProperties2(d,p);
+}
+#define vkGetPhysicalDeviceProperties2 spy_properties
 static void extensions(uint32_t count,const char*const* names){
     for(uint32_t i=0;i<count;++i)
         if(strstr(names[i],"surface")||strstr(names[i],"swapchain"))++wsi_extensions;
@@ -91,12 +97,27 @@ int main(int argc,char**argv){
     rhi_device_desc_t invalid={0};rhi_t*denied=NULL;invalid.backend=rhi_vulkan_backend();invalid.surface.user=&status;
     CHECK(rhi_init(&invalid,&denied)==RHI_ERROR_INVALID_ARGUMENT&&!denied);
     CHECK(no_wsi(before));
+    rhi_cache_identity_t identities[2];memset(identities,0,sizeof identities);
     for(unsigned force=0;force<2;++force){
+        const unsigned before_identity=identity_queries;
         rhi_t*r=hue_render_vulkan_open_offscreen(force,1,&status);CHECK(r&&status==RHI_OK&&no_wsi(before));
+        CHECK(identity_queries==before_identity);
         const rv_t*ctx=(const rv_t*)r->state;
         CHECK(ctx->headless&&!ctx->surface&&!ctx->swapchain.handle&&!ctx->image_acquired);
         for(unsigned i=0;i<RV_FRAME_COUNT;++i)CHECK(ctx->frames[i].pool&&ctx->frames[i].fence&&!ctx->frames[i].acquired);
         rhi_capabilities_t cap={0};CHECK(rhi_capabilities(r,&cap)==RHI_OK&&cap.rgba8_srgb&&(!force||!cap.bindless));
+        rhi_cache_identity_t identity={0},again={0};
+        CHECK(rhi_cache_identity(r,&identity)==RHI_OK&&identity_queries==before_identity+1);
+        VkPhysicalDeviceDriverProperties driver={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&driver};
+        vkGetPhysicalDeviceProperties2(ctx->physical,&props);
+        CHECK(identity.schema==1&&identity.backend==RHI_CACHE_IDENTITY_VULKAN&&identity.bindless==cap.bindless);
+        CHECK(identity.vendor_id==props.properties.vendorID&&identity.device_id==props.properties.deviceID&&
+              identity.api_version==props.properties.apiVersion&&identity.driver_version==props.properties.driverVersion&&
+              identity.driver_implementation==(uint32_t)driver.driverID&&memcmp(identity.pipeline_cache_uuid,props.properties.pipelineCacheUUID,16)==0);
+        CHECK(identity.feature_flags==((cap.compute?RHI_CACHE_FEATURE_COMPUTE:0)|(cap.mesh_shaders?RHI_CACHE_FEATURE_MESH:0)|(cap.bc_compression?RHI_CACHE_FEATURE_BC:0)));
+        CHECK(rhi_cache_identity(r,&again)==RHI_OK&&!memcmp(&identity,&again,sizeof identity));
+        identities[force]=identity;
         rhi_target_desc_t td={7,5,1,RHI_TARGET_FORMAT_RGBA8_SRGB};rhi_target_t t=0;rhi_texture_t tex=0;
         CHECK(rhi_create_target(r,&td,&t,&tex)==RHI_OK&&t&&tex);
         rhi_raster_state_t rs={RHI_DEPTH_OFF,0,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};rhi_pipeline_t p=0;
@@ -107,9 +128,17 @@ int main(int argc,char**argv){
         CHECK(!pixels_ok(r,t,1)&&!ctx->frame_recording&&!ctx->image_acquired);
         CHECK(rhi_destroy_pipeline(r,p)==RHI_OK&&rhi_destroy_target(r,t)==RHI_OK);
         uint8_t pixels[160];rhi_target_readback_desc_t rb={pixels,sizeof pixels,32};CHECK(rhi_target_readback(r,t,&rb)==RHI_ERROR_INVALID_HANDLE);
+        CHECK(rhi_cache_identity(r,&again)==RHI_OK&&!memcmp(&identity,&again,sizeof identity));
+        rhi_shutdown(r);CHECK(no_wsi(before));
+        const unsigned after_queries=identity_queries;
+        r=hue_render_vulkan_open_offscreen(force,0,&status);CHECK(r&&status==RHI_OK);
+        CHECK(identity_queries==after_queries);
+        CHECK(rhi_cache_identity(r,&again)==RHI_OK&&!memcmp(&identity,&again,sizeof identity));
         rhi_shutdown(r);CHECK(no_wsi(before));
         printf("PASS headless %s: 175 RGBA8_SRGB pixels, ten frames, no WSI/sem/window, swap pass rejected safely\n",cap.bindless?"bindless":"fallback");
     }
+    if(identities[0].bindless!=identities[1].bindless)CHECK(memcmp(&identities[0],&identities[1],sizeof identities[0]));
+    puts("PASS Vulkan selected physical identity, independent opens, actual modes and unchanged draw");
     HWND window=CreateWindowExW(0,L"STATIC",L"Hue Vulkan window control",WS_OVERLAPPEDWINDOW,0,0,64,64,NULL,NULL,GetModuleHandleW(NULL),NULL);CHECK(window&&!IsWindowVisible(window));
     rhi_t*r=hue_render_vulkan_open(window,0,1,&status);CHECK(r&&status==RHI_OK&&window_calls==1);
     rhi_pass_desc_t pass={0};CHECK(rhi_begin_frame(r)==RHI_OK&&rhi_begin_pass(r,&pass)==RHI_OK&&rhi_end_pass(r)==RHI_OK&&rhi_end_frame(r)==RHI_OK);

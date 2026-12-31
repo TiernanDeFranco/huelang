@@ -105,6 +105,41 @@ pub trusted ffi fn capabilities(device: Device) -> Capabilities
     symbol: "hue_render_capabilities"
     effects: [BorrowHandle(device, shutdown)];
 
+/// Local GPU-cache compatibility facts (schema 1). Backend-specific numeric
+/// values are opaque; a successful query supplies only non-unique facts.
+/// No driver strings, hardware serials, device UUIDs or locally unique LUIDs.
+#[abi(C)]
+pub struct CacheIdentity {
+    pub schema: u32,
+    pub backend: u32,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub subsystem_id: u32,
+    pub revision: u32,
+    pub api_version: u32,
+    pub driver_implementation: u32,
+    pub driver_conformance: u32,
+    pub feature_level: u32,
+    pub shader_model: u32,
+    pub binding_tier: u32,
+    pub node_count: u32,
+    pub bindless: u32,
+    pub feature_flags: u32,
+    pub reserved: u32,
+    pub driver_version: u64,
+    pub pipeline_cache_uuid: [u8;16],
+}
+pub fn cache_identity_schema() -> u32 { 1 }
+pub fn cache_identity_vulkan() -> u32 { 1 }
+pub fn cache_identity_d3d12() -> u32 { 2 }
+/// Returns unsupported when reliable identity is unavailable and clears out.
+/// Include shader/compiler/platform and bake format in the complete cache key.
+/// On demand only; backend metadata/module queries may allocate and release
+/// private native resources, so the explicit allocation marker is required.
+pub trusted ffi @fn cache_identity(device: Device, out: &mut CacheIdentity) -> i32
+    symbol: "hue_render_cache_identity"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Write(out)];
+
 #[abi(C)]
 pub struct Stats {
     pub draws: u64,

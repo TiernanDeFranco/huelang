@@ -6,6 +6,10 @@
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <dxgi1_6.h>
+#if __has_include(<dxcore_interface.h>)
+#include <dxcore_interface.h>
+#define HUE_DXCORE_IDENTITY 1
+#endif
 #include <wrl/client.h>
 #include <array>
 #include <new>
@@ -142,6 +146,70 @@ static void cleanup(Device*d){
         }
     }}
     if(d->event)CloseHandle(d->event);delete d;
+}
+/* Resolve the exact already-selected adapter, not an unrelated enumeration.
+ * The locally unique LUID is used only for this lookup and never returned. */
+static rhi_result_t cache_identity(const void*s,rhi_cache_identity_t*out){
+    const auto*d=static_cast<const Device*>(s);
+    if(d->failed||FAILED(d->device->GetDeviceRemovedReason()))return RHI_ERROR_BACKEND;
+#ifdef HUE_DXCORE_IDENTITY
+    DXGI_ADAPTER_DESC1 desc{};
+    if(FAILED(d->adapter->GetDesc1(&desc)))return RHI_ERROR_UNSUPPORTED;
+    const LUID actual=d->device->GetAdapterLuid();
+    if(actual.LowPart!=desc.AdapterLuid.LowPart||actual.HighPart!=desc.AdapterLuid.HighPart)return RHI_ERROR_UNSUPPORTED;
+    HMODULE module=LoadLibraryExW(L"dxcore.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if(!module)return RHI_ERROR_UNSUPPORTED;
+    uint64_t driver_version=0;
+    uint32_t driver_model=0;
+    size_t version_size=0,model_size=0;
+    bool valid=false;
+    {
+        using CreateFactory=HRESULT(WINAPI*)(REFIID,void**);
+        const auto create=reinterpret_cast<CreateFactory>(GetProcAddress(module,"DXCoreCreateAdapterFactory"));
+        ComPtr<IDXCoreAdapterFactory> factory;
+        ComPtr<IDXCoreAdapter> adapter;
+        valid=create&&SUCCEEDED(create(IID_PPV_ARGS(&factory)))&&factory&&
+            SUCCEEDED(factory->GetAdapterByLuid(actual,IID_PPV_ARGS(&adapter)))&&adapter&&adapter->IsValid()&&
+            adapter->IsPropertySupported(DXCoreAdapterProperty::DriverVersion)&&
+            adapter->IsPropertySupported(DXCoreAdapterProperty::KmdModelVersion)&&
+            SUCCEEDED(adapter->GetPropertySize(DXCoreAdapterProperty::DriverVersion,&version_size))&&version_size==sizeof driver_version&&
+            SUCCEEDED(adapter->GetPropertySize(DXCoreAdapterProperty::KmdModelVersion,&model_size))&&model_size==sizeof driver_model&&
+            SUCCEEDED(adapter->GetProperty(DXCoreAdapterProperty::DriverVersion,sizeof driver_version,&driver_version))&&
+            SUCCEEDED(adapter->GetProperty(DXCoreAdapterProperty::KmdModelVersion,sizeof driver_model,&driver_model))&&
+            driver_version&&driver_model&&adapter->IsValid();
+    } // Release all COM interfaces before unloading DXCore.
+    FreeLibrary(module);
+    if(!valid)return RHI_ERROR_UNSUPPORTED;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS opts{};
+    if(FAILED(d->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS,&opts,sizeof opts)))return RHI_ERROR_UNSUPPORTED;
+    const D3D_FEATURE_LEVEL levels[]={D3D_FEATURE_LEVEL_12_2,D3D_FEATURE_LEVEL_12_1,D3D_FEATURE_LEVEL_12_0};
+    D3D12_FEATURE_DATA_FEATURE_LEVELS fl{3,levels,D3D_FEATURE_LEVEL_12_0};
+    if(FAILED(d->device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS,&fl,sizeof fl)))return RHI_ERROR_UNSUPPORTED;
+    // Current Hue DXIL artifact ceiling is SM6.5; query the highest supported
+    // version at or below that ceiling, without changing the existing gate.
+    D3D12_FEATURE_DATA_SHADER_MODEL sm{};
+    bool shader_known=false;
+    for(UINT version=UINT(D3D_SHADER_MODEL_6_5);version>=UINT(D3D_SHADER_MODEL_6_0);--version){
+        sm.HighestShaderModel=D3D_SHADER_MODEL(version);
+        if(SUCCEEDED(d->device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL,&sm,sizeof sm))&&
+            sm.HighestShaderModel>=D3D_SHADER_MODEL_6_0){shader_known=true;break;}
+    }
+    if(!shader_known)return RHI_ERROR_UNSUPPORTED;
+    rhi_cache_identity_t value{};
+    value.schema=RHI_CACHE_IDENTITY_SCHEMA;value.backend=RHI_CACHE_IDENTITY_D3D12;
+    value.vendor_id=desc.VendorId;value.device_id=desc.DeviceId;
+    value.subsystem_id=desc.SubSysId;value.revision=desc.Revision;
+    value.api_version=12;value.driver_version=driver_version;value.driver_implementation=driver_model;
+    value.feature_level=UINT(fl.MaxSupportedFeatureLevel);value.shader_model=UINT(sm.HighestShaderModel);
+    value.binding_tier=UINT(opts.ResourceBindingTier);value.node_count=d->device->GetNodeCount();
+    value.bindless=1;
+    if(FAILED(d->device->GetDeviceRemovedReason()))return RHI_ERROR_BACKEND;
+    *out=value;
+    return RHI_OK;
+#else
+    (void)out;
+    return RHI_ERROR_UNSUPPORTED;
+#endif
 }
 static rhi_result_t init(const rhi_device_desc_t*desc,void**out){
     *out=nullptr;if(desc->force_bindful_fallback||desc->surface.create)return RHI_ERROR_UNSUPPORTED;
@@ -481,6 +549,6 @@ static rhi_result_t readback(void*s,rhi_target_t h,rhi_target_readback_desc_t*r)
 static void caps(const void*s,rhi_capabilities_t*out){out->bindless=1;out->timestamps=static_cast<const Device*>(s)->timestamp_hz!=0;out->max_texture_size=16384;out->max_buffers=persistent_buffers;out->max_textures=textures;out->max_samplers=samplers;out->max_pipelines=pipelines;out->max_frame_uploads=transient_buffers;out->rgba8_srgb=1;}
 static void stats(const void*s,rhi_stats_t*out){out->gpu_ns=static_cast<const Device*>(s)->gpu_ns;}
 static const rhi_target_backend_t target_ops={RHI_TARGET_BACKEND_ABI_VERSION,create_target,destroy_target,begin_target,end_target,readback,target_texture,create_target_depth};
-static const rhi_backend_ext_t ops=[](){rhi_backend_ext_t x{};x.core={RHI_BACKEND_TARGET_FORMAT_ABI_VERSION,init,shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload_buffer,begin_frame,begin_swap_pass,set_pipeline,push,draw,end_swap_pass,end_frame};x.targets=&target_ops;x.texture_chain=texture_chain;x.capabilities=caps;x.stats=stats;x.draw_indexed=draw_indexed;x.update_buffer=update_buffer;x.create_raster_pipeline=create_raster;x.create_target_raster_pipeline=make_pipeline;return x;}();
+static const rhi_backend_ext_t ops=[](){rhi_backend_ext_t x{};x.core={RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION,init,shutdown,bindless,create_buffer,create_texture,create_sampler,create_pipeline,destroy_buffer,destroy_texture,destroy_sampler,destroy_pipeline,upload_buffer,begin_frame,begin_swap_pass,set_pipeline,push,draw,end_swap_pass,end_frame};x.targets=&target_ops;x.texture_chain=texture_chain;x.capabilities=caps;x.stats=stats;x.draw_indexed=draw_indexed;x.update_buffer=update_buffer;x.create_raster_pipeline=create_raster;x.create_target_raster_pipeline=make_pipeline;x.cache_identity=cache_identity;return x;}();
 }
 extern "C" const rhi_backend_t*rhi_d3d12_backend(void){return &ops.core;}

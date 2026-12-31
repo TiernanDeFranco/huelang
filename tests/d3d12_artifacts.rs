@@ -46,7 +46,7 @@ fn d3d12_additive_straight_alpha_matches_unorm_and_hdr(){
         .output().unwrap(),"link D3D12 oracle");
     let result=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"D3D12 additive readback");
     let text=String::from_utf8_lossy(&result.stdout);
-    assert!(text.contains("PASS dispatcher accepts exact-size ABI 1-8 tables"),"{text}");
+    assert!(text.contains("PASS dispatcher accepts exact-size ABI 1-9 tables"),"{text}");
     assert!(text.contains("4096 exact RGBA8 and 3072 exact RGBA16_FLOAT pixels plus 3072 unchanged blend controls, validation=0"),"{text}");
     println!("{text}");
 }
@@ -186,14 +186,25 @@ fn d3d12_no_window_factory_renders_srgb_through_public_hue_and_native_bridge(){
     ok(Command::new(&cl).current_dir(&scratch.0)
         .args(["/nologo","/c","/TP","/std:c++20","/EHsc","/O2","/MT","/I"])
         .arg(&native).arg(native.join("rhi_d3d12.cpp")).arg(format!("/Fo{}",provider.display())).output().unwrap(),"D3D12 provider");
-    ok(Command::new(&cl).current_dir(&scratch.0).arg("/nologo").arg(&core).arg(&bridge).arg(&provider).arg(format!("/Fe{}",exe.display()))
+    let spy_provider=scratch.0.join("spy-provider.obj");
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TP","/std:c++20","/EHsc","/O2","/MT","/DLoadLibraryExW=hue_test_LoadLibraryExW","/I"])
+        .arg(&native).arg(native.join("rhi_d3d12.cpp")).arg(format!("/Fo{}",spy_provider.display()))
+        .output().unwrap(),"D3D12 test-only identity loader spy");
+    let identity_oracle=scratch.0.join("identity-oracle.obj");
+    ok(Command::new(&cl).current_dir(&scratch.0)
+        .args(["/nologo","/c","/TP","/std:c++20","/EHsc","/O2","/MT","/I"])
+        .arg(&native).arg(fixture.join("cache-identity-oracle.cpp")).arg(format!("/Fo{}",identity_oracle.display()))
+        .output().unwrap(),"independent DXGI identity oracle");
+    ok(Command::new(&cl).current_dir(&scratch.0).arg("/nologo").arg(&core).arg(&bridge).arg(&spy_provider).arg(&identity_oracle).arg(format!("/Fe{}",exe.display()))
         .args(["/link","d3d12.lib","dxgi.lib","dxguid.lib","user32.lib"]).output().unwrap(),"link factory oracle");
     let run=ok(Command::new(&exe).arg(&artifact).output().unwrap(),"real factory GPU and hidden-window control");
     let text=String::from_utf8_lossy(&run.stdout);assert!(text.contains("PASS headless factory: 140 RGBA8_SRGB pixels, no window accessor calls or windows, swap pass rejected safely"),"{text}");
     assert!(text.contains("PASS existing hidden-window factory and swapchain control"),"{text}");
+    assert!(text.contains("PASS independent DXGI selected hardware and driver package version match")&&text.contains("PASS D3D12 selected identity, independent opens and unchanged draw"),"{text}");
     assert!(!String::from_utf8_lossy(&run.stderr).contains("D3D12 validation ERROR"),"{}",String::from_utf8_lossy(&run.stderr));println!("{text}");
-    // The same exact backend object is linked as the ordinary provider DLL for
-    // the Hue-source test. No hidden Window instance or native shader compiler.
+    // The same provider source, without test-only loader instrumentation,
+    // is linked as the ordinary DLL. No hidden window/runtime shader compiler.
     let dll=scratch.0.join("hue_d3d12.dll");let implib=scratch.0.join("hue_d3d12.lib");let def=native.join("hue_d3d12.def");
     ok(Command::new(&cl).current_dir(&scratch.0).arg("/nologo").arg("/LD").arg(&provider)
         .args(["/link","d3d12.lib","dxgi.lib","dxguid.lib","user32.lib"])
