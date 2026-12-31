@@ -690,3 +690,60 @@ fn metal_prewarmed_pipeline_replacement_preserves_in_flight_draws(){
     assert!(result.status.success(),"exit {:?}\n{}",result.status.code(),String::from_utf8_lossy(&result.stderr));
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple offline Metal SDK and native GPU"]
+fn metal_storage_shapes_at_last_transient_descriptor(){
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-storage-shapes-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");let native=root.join("std/src/render/native");
+    let exe=scratch.join("shapes");
+    let built=Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("storage-shapes-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(),"{}",String::from_utf8_lossy(&built.stderr));
+    let template=r#"@draw var<storage,read> items: array<TYPE>;
+@draw var idx:u32;
+@draw var lane:u32;
+@draw var mode:u32;
+@vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+    let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[i],0,1);
+}
+@fragment fn fragment()->@location(0) vec4f {
+    if mode==1u{return vec4f(f32(arrayLength(&items))/4.0,0,0,1);} return VALUE;
+}"#;
+    for (ty,value,stride) in [
+        ("u32","vec4f(f32(items[i32(idx)])/255.0,0,0,1)",4),
+        ("vec3f","vec4f(items[i32(idx)],1)",16),
+        ("array<vec4f,2>","items[i32(idx)][lane]",32),
+        ("mat4x4f","items[i32(idx)][lane]",64),
+    ]{
+        let input=scratch.join(format!("shape-{stride}.huesl"));
+        fs::write(&input,template.replace("TYPE",ty).replace("VALUE",value)).unwrap();
+        let direct=scratch.join(format!("direct-{stride}.metallib"));let indirect=scratch.join(format!("native-{stride}.metallib"));
+        let d=hue::metal_artifact(&input,&scratch,&direct).unwrap();let n=hue::metal_bindless_artifact(&input,&scratch,&indirect).unwrap();
+        for key in ["layout_id","bindings","draw_size","buffer_size_slots"]{assert_eq!(d[key],n[key]);}
+        assert_eq!(d["bindings"][0]["min_bytes"],stride);assert_eq!(d["draw_size"],16);
+        assert_eq!(n["binding_model"],"tier2_argument_tables");
+        let entries=|report:&serde_json::Value|{
+            let e=report["entries"].as_array().unwrap();
+            [e.iter().find(|v|v["stage"]=="vertex").unwrap()["entry"].as_str().unwrap().to_owned(),
+             e.iter().find(|v|v["stage"]=="fragment").unwrap()["entry"].as_str().unwrap().to_owned()]
+        };
+        let de=entries(&d);let ne=entries(&n);
+        for force in [false,true]{
+            let mut cmd=Command::new(&exe);cmd.arg(&direct).args(&de).arg(&indirect).args(&ne).arg(stride.to_string());
+            if force{cmd.arg("force");}
+            let result=cmd.output().unwrap();
+            assert!(result.status.success(),"{ty}\n{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
+            let output=String::from_utf8_lossy(&result.stdout);
+            assert!(output.contains("4096 exact RGBA pixels, persistent slot0, transient slot511"),"{output}");
+            assert!(output.contains(if force{"mode=direct"}else{"mode=native"}),"{output}");
+            println!("{output}");
+        }
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}

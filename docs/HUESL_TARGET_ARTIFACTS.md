@@ -73,8 +73,9 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   both artifacts to the Metal RHI; the runtime chooses the native variant only
   on macOS 13+ devices reporting Tier 2 and when not forced to fallback. The
   native tables use the canonical 512/256/128 buffer/texture/sampler slots and
-  512 byte lengths, but the backend currently shares a bounded 256-entry
-  handle table. The smaller sampler index range is reserved where possible.
+  512 byte lengths. The backend uses independent typed resource pools: 256
+  persistent + 256 transient buffer slots; 256 textures; 128 native samplers
+  (256 in direct mode). Pipeline, target and compute pools are separate.
   The backend fills its per-frame heap in GPU-retired mapped storage, updates
   fresh upload slots before submission, validates all referenced generation
   handles and resource types, and retains indirect resources through command
@@ -105,6 +106,16 @@ HueSL from source if an artifact or licensed SDK toolchain is missing.
   The Apple Silicon GPU tests
   compare exact direct and actual native texture+buffer draws and out-of-range
   reads, and assert a failed compile preserves the valid library.
+  Additional native M1 shape oracles check scalar u32, padded vec3f, fixed
+  array<vec4f,2> and mat4x4f elements at exact 4/16/32/64-byte strides.
+  Both compiler-generated native and direct libraries render 32,768 exact
+  RGBA8 pixels across eight executions. A two-element persistent range at
+  slot 0 and a one-element transient range at slot 511 include deliberate
+  trailing partial elements. The transient is allocated after the native
+  heap is already used. Length reports, signed negative and one-past
+  reads, nested bounds, stale handles and undersized ranges are checked.
+  This expands proof coverage, not storage write or heterogeneous buffer
+  support; those remain outside the shared draw-resource contract.
   On unified-memory Metal devices, the native renderer's frame allocator uses
   reusable mapped `MTLStorageModeShared` buffers. A producer writes directly
   into aligned spans of the actual GPU buffer; no staging allocation or copy.
