@@ -26,10 +26,10 @@ Hue module. No SPIR-V or HLSL shader compiler is shipped. Both exports validate
 the exact DXIL containers; malformed shader source leaves a prior export intact.
 The current desktop D3D12 descriptor-table ABI is 4096 buffers, 4096 textures,
 2048 samplers. The fixed portable u32 map has an offline D3D12 compiler
-path (HDC1), separate from the HDX1 graphics bundle. Native dispatch remains
-a provider milestone; until available the existing CPU fallback is used.
+path (HDC1), separate from the HDX1 graphics bundle. The D3D12 provider
+implements the fixed synchronous map using private prepared resources.
 A non-bindless D3D12 graphics variant, general GPU-resident compute and mesh
-shaders are not implemented by the D3D12 provider. Direct `.huesl` imports also support selecting the GPU backend
+shaders remain distinct and are not implemented by this fixed-map provider. Direct `.huesl` imports also support selecting the GPU backend
 independently of CPU code generation:
 
 ```powershell
@@ -53,6 +53,18 @@ does not replace an existing export. These checks establish compatibility
 metadata, not the semantic safety of arbitrary hand-authored shader bytecode;
 the native map packet remains a trusted compiler-generated input, just like
 the existing GPU shader artifact boundary.
+
+D3D12 uses private persistently mapped upload/readback storage, a bounded
+default-heap UAV, two raw heap descriptors and a count root constant. No
+graphics descriptor, frame allocation or presentation state is reused.
+Dispatch remains idle-only and synchronous on the existing graphics queue;
+a UAV-to-copy transition orders output before readback. Only an accepted
+fence completion permits output publication. If submission fails, any live
+unproved work is not reused or freed: a bounded fresh fence recovery is
+attempted, and an unrecoverable live queue retains its failed device until
+process termination, disables further D3D compute preparation and logs why.
+Ordinary successful dispatch/disposal does not leak or allocate new buffers.
+This is not a writable bindless or arbitrary GPU-resident dispatch API.
 The in-process and compressed shared disk shader caches key the full composed source, backend/resource ABI,
 and tool identity. A changed transitive import or tool changes the bytecode;
 invalid source or missing tool fails instead of returning a cached shader.

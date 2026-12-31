@@ -76,7 +76,7 @@ rhi_result_t rhi_cache_identity(const rhi_t *rhi, rhi_cache_identity_t *out)
     } else if (value.backend == RHI_CACHE_IDENTITY_D3D12) {
         if (uuid_nonzero || value.driver_conformance || !value.feature_level ||
             !value.shader_model || !value.binding_tier || !value.node_count ||
-            !value.bindless || value.feature_flags) return RHI_ERROR_UNSUPPORTED;
+            !value.bindless || (value.feature_flags & ~RHI_CACHE_FEATURE_COMPUTE)) return RHI_ERROR_UNSUPPORTED;
     } else return RHI_ERROR_UNSUPPORTED;
     *out = value;
     return RHI_OK;

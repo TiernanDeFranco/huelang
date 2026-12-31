@@ -44,10 +44,10 @@ int main(int argc,char**argv){
     CHECK(!window_calls&&thread_windows()==before);
     rhi_t*r=hue_render_d3d12_open_offscreen(0,1,&status);CHECK(r&&status==RHI_OK);
     CHECK(!window_calls&&thread_windows()==before&&identity_loads==0);
-    rhi_capabilities_t cap={0};CHECK(rhi_capabilities(r,&cap)==RHI_OK&&cap.bindless&&cap.rgba8_srgb&&!cap.compute);
+    rhi_capabilities_t cap={0};CHECK(rhi_capabilities(r,&cap)==RHI_OK&&cap.bindless&&cap.rgba8_srgb&&cap.compute);
     rhi_cache_identity_t identity={0},again={0};
     CHECK(rhi_cache_identity(r,&identity)==RHI_OK&&identity_loads==1);
-    CHECK(identity.schema==1&&identity.backend==RHI_CACHE_IDENTITY_D3D12&&identity.bindless==1);
+    CHECK(identity.schema==1&&identity.backend==RHI_CACHE_IDENTITY_D3D12&&identity.bindless==1&&identity.feature_flags==RHI_CACHE_FEATURE_COMPUTE);
     CHECK(check_d3d12_identity(&identity)==0);
     CHECK(rhi_cache_identity(r,&again)==RHI_OK&&!memcmp(&identity,&again,sizeof identity));
     rhi_target_desc_t td={7,5,1,RHI_TARGET_FORMAT_RGBA8_SRGB};rhi_target_t t=0;rhi_texture_t tex=0;

@@ -1,0 +1,32 @@
+#[link(dynamic("hue_d3d12"))]
+use std::render;
+use std::render::compute;
+use pkg::map;
+
+fn exact(input:&[u32;57],out:&[u32;57])->bool {
+    for i in 0..57 {if out[i]!=map::cpu(input[i],u32(i)){return false;}}
+    true
+}
+@fn main()->i32 {
+    let mut status:i32=0;
+    let d=#render::open_offscreen[0,1,&mut status];
+    if d.is_null(){return 1;}
+    let caps=render::capabilities(d);
+    if caps.compute!=1{render::shutdown(d);return 2;}
+    let words=map::compute_spirv();
+    let mut gpu=compute::empty();
+    let mut cpu=compute::empty();
+    status=compute::prepare@(d,&words,map::workgroup_size(),57,0,&mut gpu);
+    if status!=0 || gpu.handle==0 {render::shutdown(d);return 3;}
+    status=compute::prepare@(d,&words,map::workgroup_size(),57,1,&mut cpu);
+    if status!=0 || cpu.handle!=0 {render::shutdown(d);return 4;}
+    let input:[u32;57]=[4294967295,2654435760,1013904225,3668339986,2027808451,387276916,3041712677,1401181142,4055616903,2415085368,774553833,3428989594,1788458059,147926524,2802362285,1161830750,3816266511,2175734976,535203441,3189639202,1549107667,4203543428,2563011893,922480358,3576916119,1936384584,295853049,2950288810,1309757275,3964193036,2323661501,683129966,3337565727,1697034192,56502657,2710938418,1070406883,3724842644,2084311109,443779574,3098215335,1457683800,4112119561,2471588026,831056491,3485492252,1844960717,204429182,2858864943,1218333408,3872769169,2232237634,591706099,3246141860,1605610325,4260046086,2619514551];
+    let mut out:[u32;57]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+    let mut fallback=out;
+    let gpu_result=#compute::run[d,gpu,map,&input,&mut out];
+    if gpu_result!=0||!exact(&input,&out){render::shutdown(d);return 5;}
+    let cpu_result=#compute::run[d,cpu,map,&input,&mut fallback];
+    if cpu_result!=0||!exact(&input,&fallback){render::shutdown(d);return 6;}
+    if compute::dispose(d,&mut gpu)!=0||gpu.handle!=0||compute::dispose(d,&mut cpu)!=0{render::shutdown(d);return 7;}
+    render::shutdown(d);0
+}
