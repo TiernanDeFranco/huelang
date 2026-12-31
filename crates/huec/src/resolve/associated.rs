@@ -1022,8 +1022,12 @@ impl Specializations {
             array_capacity|=matches!(&t.kind,T::ArrayParam(..));
         });
         let limit=if direct_capacity&&!array_capacity{4096}else{256};
-        if extent.is_some_and(|(_,n)| !(1..=limit).contains(&n)) {
-            loader.diagnostics.push(Diagnostic::error("HUE-R009","capacity specialization exceeds its verified extent budget",span));
+        if let Some((_, n)) = extent.filter(|(_, n)| !(1..=limit).contains(n)) {
+            loader.diagnostics.push(Diagnostic::error(
+                "HUE-R009",
+                format!("capacity specialization extent {n} is outside the verified extent budget 1..={limit}"),
+                span,
+            ));
             return errors();
         }
         let specialize_length = |ty: &mut Type, diagnostics: &mut Vec<Diagnostic>| {
