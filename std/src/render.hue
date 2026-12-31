@@ -405,6 +405,26 @@ pub trusted ffi fn draw_indexed(device: Device, indices: Buffer, index_count: u3
     symbol: "hue_render_draw_indexed"
     effects: [BorrowHandle(device, shutdown)];
 
+/// Prepare a sealed indexed draw plan (not a raster Pipeline). The persistent
+/// index range is fixed, the provider owns private command/count scratch.
+/// Destroy it with destroy_compacted_draw, not destroy_pipeline.
+pub trusted ffi @fn prepare_compacted_draw(device: Device, indices: Buffer, index_count: u32,
+    first_index: u32, base_vertex: i32, capacity: u32, out: &mut Pipeline) -> i32
+    symbol: "hue_render_prepare_compacted_draw"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Write(out)];
+
+/// Draw once from the plan's current unmodified visible IDs, previously
+/// recorded with compute::compact_indices. visible_push_offset is the byte
+/// offset of the reflected Buffer handle in the active shader's draw data.
+/// A GPU-derived instance count is not included in CPU triangle statistics.
+pub trusted ffi fn draw_indexed_compacted(device: Device, plan: Pipeline, visible_push_offset: u32) -> i32
+    symbol: "hue_render_draw_indexed_compacted"
+    effects: [BorrowHandle(device, shutdown)];
+
+pub trusted ffi fn destroy_compacted_draw(device: Device, plan: Pipeline) -> i32
+    symbol: "hue_render_destroy_compacted_draw"
+    effects: [Dealloc, BorrowHandle(device, shutdown)];
+
 pub trusted ffi fn end_pass(device: Device) -> i32
     symbol: "hue_render_end_pass"
     effects: [BorrowHandle(device, shutdown)];

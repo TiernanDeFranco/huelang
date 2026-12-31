@@ -14,6 +14,7 @@
 #define RHI_BACKEND_FILE_RELOAD_ABI_VERSION 8u
 #define RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION 9u
 #define RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION 10u
+#define RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION 11u
 #define RHI_MAX_PUSH_CONSTANTS 128u
 #define RHI_MAX_AUTO_BIND 16u
 #define RHI_HANDLE_SLOT_MASK 0xfffu
@@ -247,12 +248,30 @@ typedef struct rhi_resident_compute_backend {
     rhi_result_t (*destroy_pipeline)(void *, rhi_pipeline_t);
 } rhi_resident_compute_backend_t;
 
+/* Sealed stable indexed instance compaction. The provider owns the fixed
+ * count/scan/scatter shader and indirect command, never supplied by callers.
+ * A plan is a Pipeline handle in a distinct namespace, not a raster pipeline. */
+#define RHI_COMPACTED_DRAW_TABLE_VERSION 1u
+#define RHI_COMPACTED_DRAW_MAX_CANDIDATES 65536u
+typedef struct rhi_compaction_limits {
+    uint32_t max_candidates, max_plans;
+} rhi_compaction_limits_t;
+typedef struct rhi_compacted_draw_backend {
+    uint32_t abi_version;
+    rhi_result_t (*limits)(const void *, rhi_compaction_limits_t *);
+    rhi_result_t (*prepare)(void *, rhi_buffer_t, uint32_t, uint32_t, int32_t, uint32_t, rhi_pipeline_t *);
+    rhi_result_t (*compact)(void *, rhi_pipeline_t, rhi_buffer_t, rhi_buffer_t, uint32_t);
+    rhi_result_t (*draw)(void *, rhi_pipeline_t, uint32_t);
+    rhi_result_t (*destroy)(void *, rhi_pipeline_t);
+} rhi_compacted_draw_backend_t;
+
 /* Version 1 has only the core table. Version 2 ends at pipeline_live.
  * Version 3 appends texture_chain; version 4 appends indexed draws.
  * Version 5 adds explicit raster pipelines. Version 6 appends buffer updates.
  * Version 7 adds target format pipelines. Version 8 separates SPIR-V file
  * reload from prewarmed pipeline liveness. Version 9 appends cache identity.
  * Version 10 appends an optional resident compute table pointer.
+ * Version 11 appends an optional compacted indexed draw table pointer.
  * All callbacks are optional. */
 typedef struct rhi_backend_ext {
     rhi_backend_t core;
@@ -280,6 +299,8 @@ typedef struct rhi_backend_ext {
     rhi_result_t (*cache_identity)(const void *, rhi_cache_identity_t *);
     /* Read only for v10+. Table has its own version; NULL is unsupported. */
     const rhi_resident_compute_backend_t *resident_compute;
+    /* Read only for v11. NULL is unsupported. */
+    const rhi_compacted_draw_backend_t *compacted_draw;
 } rhi_backend_ext_t;
 
 const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi);
@@ -304,6 +325,18 @@ rhi_result_t rhi_create_resident_storage(rhi_t *, const rhi_storage_desc_t *, rh
 rhi_result_t rhi_create_resident_pipeline(rhi_t *, const uint32_t *words, size_t bytes, rhi_pipeline_t *);
 rhi_result_t rhi_dispatch_resident(rhi_t *, rhi_pipeline_t, const rhi_buffer_t *bindings, uint32_t count, uint32_t groups_x);
 rhi_result_t rhi_destroy_resident_pipeline(rhi_t *, rhi_pipeline_t);
+/* One plan records one compact and at most one draw per actual frame.
+ * Persistent mesh index range is fixed; providers validate live resources.
+ * Mask/IDs are distinct resident storage buffers. Zero count clears the
+ * private indirect instance count. The chosen reflected push field must
+ * bind the same current, unmodified output IDs. No CPU fallback or readback. */
+rhi_result_t rhi_compaction_limits(const rhi_t *, rhi_compaction_limits_t *);
+rhi_result_t rhi_prepare_compacted_draw(rhi_t *, rhi_buffer_t, uint32_t index_count,
+    uint32_t first_index, int32_t base_vertex, uint32_t capacity, rhi_pipeline_t *);
+rhi_result_t rhi_compact_indices(rhi_t *, rhi_pipeline_t, rhi_buffer_t mask,
+    rhi_buffer_t visible_ids, uint32_t count);
+rhi_result_t rhi_draw_indexed_compacted(rhi_t *, rhi_pipeline_t, uint32_t visible_push_offset);
+rhi_result_t rhi_destroy_compacted_draw(rhi_t *, rhi_pipeline_t);
 rhi_result_t rhi_create_mesh_pipeline(rhi_t *, const rhi_pipeline_desc_t *graphics,
                                       const rhi_shader_desc_t *mesh, rhi_pipeline_t *out);
 rhi_result_t rhi_draw_mesh(rhi_t *, uint32_t groups, uint32_t fallback_vertices);
@@ -424,7 +457,8 @@ rhi_result_t rhi_init(const rhi_device_desc_t *desc, rhi_t **out)
         backend->abi_version != RHI_BACKEND_TARGET_FORMAT_ABI_VERSION &&
         backend->abi_version != RHI_BACKEND_FILE_RELOAD_ABI_VERSION &&
         backend->abi_version != RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION &&
-        backend->abi_version != RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION) return RHI_ERROR_UNSUPPORTED;
+        backend->abi_version != RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION &&
+        backend->abi_version != RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION) return RHI_ERROR_UNSUPPORTED;
     if (!backend->init || !backend->shutdown || !backend->is_bindless ||
         !backend->create_buffer || !backend->create_texture ||
         !backend->create_sampler || !backend->create_pipeline ||

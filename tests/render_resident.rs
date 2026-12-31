@@ -94,3 +94,61 @@ struct Row { pos:vec2f, color:vec4f, age:u32, }
     assert!(run.status.success(),"{}\n{}",String::from_utf8_lossy(&run.stdout),String::from_utf8_lossy(&run.stderr));
     assert!(String::from_utf8_lossy(&run.stdout).contains("PASS resident v10 exact old tables"));
 }
+
+const COMPACTION_SOURCE:&str=r#"
+use std::render;
+use std::render::compute;
+@fn main()->i32 {
+    let mut status:i32=0;
+    let d=#render::open_offscreen[0,0,&mut status];
+    if d.is_null(){return 1;}
+    let mut limits=compute::CompactionLimits{max_candidates:0,max_plans:0};
+    let supported=compute::compaction_limits(d,&mut limits);
+    if supported!=0{render::shutdown(d);return supported;}
+    let indices:[u32;3]=[0,1,2];
+    let mut i:render::Buffer=0;
+    let ready=render::create_index_buffer@(d,&indices,&mut i);
+    if ready!=0{render::shutdown(d);return ready;}
+    let mut plan:render::Pipeline=0;
+    let prepared=render::prepare_compacted_draw@(d,i,3,0,0,16,&mut plan);
+    if prepared!=0{render::destroy_buffer(d,i);render::shutdown(d);return prepared;}
+    // An ABI/effects fixture only. Native providers validate these actual
+    // resources and active shader reflection; a separate GPU fixture owns them.
+    if render::begin_frame@(d)==0 {
+        compute::compact_indices(d,plan,1,2,0);
+        if render::begin_pass(d,0.0,0.0,0.0,1.0)==0 {
+            render::set_pipeline(d,3);
+            render::draw_indexed_compacted(d,plan,0);
+            render::end_pass(d);
+        }
+        render::end_frame(d);
+    }
+    render::destroy_compacted_draw(d,plan);
+    render::destroy_buffer(d,i);render::shutdown(d);0
+}
+"#;
+#[test]
+fn compacted_draw_optional_abi_and_allocation_effects(){
+    let root=Scratch::new();let file=root.0.join("main.hue");
+    fs::write(&file,COMPACTION_SOURCE).unwrap();
+    let mut s=Session::default();
+    for (os,backend) in [(SourceOs::Windows,ShaderBackend::Vulkan),(SourceOs::Linux,ShaderBackend::Vulkan),
+        (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("unused-dxc")}),
+        (SourceOs::Macos,ShaderBackend::Metal)]{
+        s.set_source_os(os);s.set_shader_backend(backend);
+        let check=s.check(&file,Settings::default());
+        assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+        let units=native::emit(&check).unwrap().units.join("\n");
+        for sym in ["hue_compute_compaction_limits","hue_compute_compact_indices","hue_render_prepare_compacted_draw",
+                    "hue_render_draw_indexed_compacted","hue_render_destroy_compacted_draw"]{
+            assert!(units.contains(sym),"{sym}");
+        }
+    }
+    fs::write(&file,COMPACTION_SOURCE.replace("let supported=compute::compaction_limits","render::shutdown(d); let supported=compute::compaction_limits")).unwrap();
+    let closed=s.check(&file,Settings::default());assert!(!closed.diagnostics.is_empty());assert!(native::emit(&closed).is_err());
+    fs::write(&file,COMPACTION_SOURCE.replace("render::prepare_compacted_draw@(","render::prepare_compacted_draw(")).unwrap();
+    let missing=s.check(&file,Settings::default());assert!(missing.diagnostics.iter().any(|d|d.code=="HUE-T018"),"{:#?}",missing.diagnostics);
+    fs::write(&file,COMPACTION_SOURCE.replace("render::prepare_compacted_draw@(d,i,3,0,0,16,&mut plan)","noalloc(d,i)")+
+        "\nfn noalloc(d:render::Device,i:render::Buffer)->i32 effects:[BorrowHandle(d,render::shutdown)] {let mut out:render::Pipeline=0;render::prepare_compacted_draw@(d,i,3,0,0,16,&mut out)}").unwrap();
+    let ordinary=s.check(&file,Settings::default());assert!(ordinary.diagnostics.iter().any(|d|d.code=="HUE-M018"),"{:#?}",ordinary.diagnostics);
+}

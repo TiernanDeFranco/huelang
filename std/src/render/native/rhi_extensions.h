@@ -13,7 +13,8 @@ const rhi_backend_ext_t *rhi_extensions(const rhi_t *rhi)
             rhi->backend->abi_version == RHI_BACKEND_TARGET_FORMAT_ABI_VERSION ||
             rhi->backend->abi_version == RHI_BACKEND_FILE_RELOAD_ABI_VERSION ||
             rhi->backend->abi_version == RHI_BACKEND_CACHE_IDENTITY_ABI_VERSION ||
-            rhi->backend->abi_version == RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION)
+            rhi->backend->abi_version == RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION ||
+            rhi->backend->abi_version == RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION)
         ? (const rhi_backend_ext_t *)rhi->backend : NULL;
 }
 
@@ -163,7 +164,8 @@ static const rhi_resident_compute_backend_t *rhi_resident_ops(const rhi_t *rhi)
 {
     const rhi_backend_ext_t *ext=rhi_extensions(rhi);
     const rhi_resident_compute_backend_t *ops;
-    if(!ext||rhi->backend->abi_version!=RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION)return NULL;
+    if(!ext||(rhi->backend->abi_version!=RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION&&
+             rhi->backend->abi_version!=RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION))return NULL;
     ops=ext->resident_compute;
     if(!ops||ops->abi_version!=RHI_RESIDENT_COMPUTE_TABLE_VERSION)return NULL;
     return ops->limits&&ops->create_storage&&ops->create_pipeline&&ops->dispatch&&ops->destroy_pipeline?ops:NULL;
@@ -299,4 +301,81 @@ rhi_result_t rhi_draw_indexed(rhi_t *rhi, rhi_buffer_t indices, uint32_t index_c
         rhi->stats.triangles += (uint64_t)(index_count / 3u) * instance_count;
     } else if (result == RHI_ERROR_LIMIT) ++rhi->stats.limit_hits;
     return result;
+}
+
+/* Version guard precedes every read of appended fields, including the nested
+ * callbacks. The provider owns all plan/resource and epoch checks. */
+static const rhi_compacted_draw_backend_t *rhi_compacted_ops(const rhi_t *rhi)
+{
+    const rhi_backend_ext_t *ext=rhi_extensions(rhi);
+    const rhi_compacted_draw_backend_t *ops;
+    if(!ext||rhi->backend->abi_version!=RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION)return NULL;
+    ops=ext->compacted_draw;
+    if(!ops||ops->abi_version!=RHI_COMPACTED_DRAW_TABLE_VERSION)return NULL;
+    return ops->limits&&ops->prepare&&ops->compact&&ops->draw&&ops->destroy?ops:NULL;
+}
+rhi_result_t rhi_compaction_limits(const rhi_t *rhi,rhi_compaction_limits_t *out)
+{
+    const rhi_compacted_draw_backend_t *ops;
+    rhi_compaction_limits_t limits={0};
+    rhi_result_t rc;
+    if(!out)return RHI_ERROR_INVALID_ARGUMENT;
+    *out=(rhi_compaction_limits_t){0};
+    if(!rhi)return RHI_ERROR_INVALID_ARGUMENT;
+    if(!(ops=rhi_compacted_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    rc=ops->limits(rhi->state,&limits);
+    if(rc!=RHI_OK)return rc;
+    if(!limits.max_candidates||limits.max_candidates>RHI_COMPACTED_DRAW_MAX_CANDIDATES||
+       !limits.max_plans||limits.max_plans>RHI_HANDLE_SLOT_MASK+1u)return RHI_ERROR_UNSUPPORTED;
+    *out=limits;return RHI_OK;
+}
+rhi_result_t rhi_prepare_compacted_draw(rhi_t *rhi,rhi_buffer_t indices,
+    uint32_t index_count,uint32_t first_index,int32_t base_vertex,uint32_t capacity,rhi_pipeline_t *out)
+{
+    const rhi_compacted_draw_backend_t *ops;
+    rhi_pipeline_t plan=0;
+    rhi_result_t rc;
+    if(out)*out=0;
+    if(!rhi||!indices||!index_count||!capacity||!out)return RHI_ERROR_INVALID_ARGUMENT;
+    if(capacity>RHI_COMPACTED_DRAW_MAX_CANDIDATES||
+       (uint64_t)first_index+index_count>UINT32_MAX)return RHI_ERROR_LIMIT;
+    if(rhi->recording!=RHI_STATE_IDLE)return RHI_ERROR_INVALID_STATE;
+    if(!(ops=rhi_compacted_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    rc=ops->prepare(rhi->state,indices,index_count,first_index,base_vertex,capacity,&plan);
+    if(rc!=RHI_OK)return rc;
+    if(!plan)return RHI_ERROR_BACKEND;
+    *out=plan;return RHI_OK;
+}
+rhi_result_t rhi_compact_indices(rhi_t *rhi,rhi_pipeline_t plan,rhi_buffer_t mask,
+    rhi_buffer_t visible_ids,uint32_t count)
+{
+    const rhi_compacted_draw_backend_t *ops;
+    if(!rhi||!plan||!mask||!visible_ids||mask==visible_ids)return RHI_ERROR_INVALID_ARGUMENT;
+    if(count>RHI_COMPACTED_DRAW_MAX_CANDIDATES)return RHI_ERROR_LIMIT;
+    if(rhi->recording!=RHI_STATE_FRAME)return RHI_ERROR_INVALID_STATE;
+    if(!(ops=rhi_compacted_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    return ops->compact(rhi->state,plan,mask,visible_ids,count);
+}
+rhi_result_t rhi_draw_indexed_compacted(rhi_t *rhi,rhi_pipeline_t plan,uint32_t visible_push_offset)
+{
+    const rhi_compacted_draw_backend_t *ops;
+    rhi_result_t rc;
+    if(!rhi||!plan||(visible_push_offset&3u)||visible_push_offset>RHI_MAX_PUSH_CONSTANTS-4u)
+        return RHI_ERROR_INVALID_ARGUMENT;
+    if(rhi->recording!=RHI_STATE_PASS||!rhi->pipeline_bound)return RHI_ERROR_INVALID_STATE;
+    if(!(ops=rhi_compacted_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    rc=ops->draw(rhi->state,plan,visible_push_offset);
+    /* GPU-generated instance count is intentionally not read back for stats.
+     * Triangle stats count only draws with a CPU-known instance count. */
+    if(rc==RHI_OK)++rhi->stats.draws;
+    else if(rc==RHI_ERROR_LIMIT)++rhi->stats.limit_hits;
+    return rc;
+}
+rhi_result_t rhi_destroy_compacted_draw(rhi_t *rhi,rhi_pipeline_t plan)
+{
+    const rhi_compacted_draw_backend_t *ops;
+    if(!rhi||!plan)return RHI_ERROR_INVALID_ARGUMENT;
+    if(rhi->recording!=RHI_STATE_IDLE)return RHI_ERROR_INVALID_STATE;
+    if(!(ops=rhi_compacted_ops(rhi)))return RHI_ERROR_UNSUPPORTED;
+    return ops->destroy(rhi->state,plan);
 }

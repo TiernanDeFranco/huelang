@@ -491,3 +491,17 @@ int32_t hue_render_indexed_submit(void *device, const uint32_t *words, uint64_t 
     } else if (result == RHI_ERROR_LIMIT) ++rhi->stats.limit_hits;
     return result;
 }
+
+int32_t hue_render_prepare_compacted_draw(void *device,uint32_t indices,uint32_t count,
+    uint32_t first,int32_t base_vertex,uint32_t capacity,uint32_t *out)
+{
+    return rhi_prepare_compacted_draw(device,indices,count,first,base_vertex,capacity,out);
+}
+int32_t hue_render_draw_indexed_compacted(void *device,uint32_t plan,uint32_t visible_push_offset)
+{
+    return rhi_draw_indexed_compacted(device,plan,visible_push_offset);
+}
+int32_t hue_render_destroy_compacted_draw(void *device,uint32_t plan)
+{
+    return rhi_destroy_compacted_draw(device,plan);
+}

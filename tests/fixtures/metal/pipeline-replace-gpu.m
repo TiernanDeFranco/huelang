@@ -17,8 +17,8 @@ static int abi_probe(void){
     const size_t sizes[]={sizeof(rhi_backend_t),offsetof(rhi_backend_ext_t,texture_chain),
       offsetof(rhi_backend_ext_t,draw_indexed),offsetof(rhi_backend_ext_t,create_raster_pipeline),
       offsetof(rhi_backend_ext_t,update_buffer),offsetof(rhi_backend_ext_t,create_target_raster_pipeline),
-      offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),offsetof(rhi_backend_ext_t,resident_compute),sizeof(rhi_backend_ext_t)};
-    for(uint32_t version=1;version<=10;++version){
+      offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),offsetof(rhi_backend_ext_t,resident_compute),offsetof(rhi_backend_ext_t,compacted_draw),sizeof(rhi_backend_ext_t)};
+    for(uint32_t version=1;version<=11;++version){
         rhi_backend_ext_t*backend=(void*)(memory+page-sizes[version-1]);
         memset(backend,0,sizes[version-1]);backend->core.abi_version=version;
         if(version>1)backend->pipeline_live=legacy_live;
@@ -35,7 +35,7 @@ static int abi_probe(void){
         CHECK(rhi_resident_limits(&fake,&resident)==RHI_ERROR_UNSUPPORTED&&!memcmp(&resident,&empty,sizeof resident));
         if(version>=8){backend->spirv_file_reload=1;CHECK(hue_render_reload_ready(&fake)==RHI_OK);}
     }
-    rhi_backend_t bad={.abi_version=RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION+1};rhi_device_desc_t desc={.backend=&bad};rhi_t*unknown=NULL;
+    rhi_backend_t bad={.abi_version=RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION+1};rhi_device_desc_t desc={.backend=&bad};rhi_t*unknown=NULL;
     CHECK(rhi_init(&desc,&unknown)==RHI_ERROR_UNSUPPORTED&&!unknown);
     CHECK(!munmap(memory,page*2));return 0;
 }

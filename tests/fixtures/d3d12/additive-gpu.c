@@ -139,7 +139,7 @@ static int abi_compatibility(void){
         0,sizeof(rhi_backend_t),offsetof(rhi_backend_ext_t,texture_chain),
         offsetof(rhi_backend_ext_t,draw_indexed),offsetof(rhi_backend_ext_t,create_raster_pipeline),
         offsetof(rhi_backend_ext_t,update_buffer),offsetof(rhi_backend_ext_t,create_target_raster_pipeline),
-        offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),offsetof(rhi_backend_ext_t,resident_compute),sizeof(rhi_backend_ext_t)
+        offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),offsetof(rhi_backend_ext_t,resident_compute),offsetof(rhi_backend_ext_t,compacted_draw),sizeof(rhi_backend_ext_t)
     };
     rhi_backend_ext_t full={0};full.core=*rhi_d3d12_backend();
     full.core.init=mock_init;full.core.shutdown=mock_shutdown;
@@ -149,7 +149,7 @@ static int abi_compatibility(void){
     const size_t page=sys.dwPageSize;
     char *memory=VirtualAlloc(NULL,page*2,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
     DWORD old;CHECK(memory&&VirtualProtect(memory+page,page,PAGE_NOACCESS,&old));
-    for(uint32_t v=1;v<=RHI_BACKEND_RESIDENT_COMPUTE_ABI_VERSION;++v){
+    for(uint32_t v=1;v<=RHI_BACKEND_COMPACTED_DRAW_ABI_VERSION;++v){
         full.core.abi_version=v;
         void *table=memory+page-sizes[v];memcpy(table,&full,sizes[v]);
         rhi_device_desc_t desc={0};desc.backend=(const rhi_backend_t *)table;

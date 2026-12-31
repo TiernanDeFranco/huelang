@@ -74,3 +74,20 @@ pub trusted ffi fn dispatch_buffers(device: Device, pipeline: Pipeline,
 pub trusted ffi fn destroy_pipeline(device: Device, pipeline: Pipeline) -> i32
     symbol: "hue_compute_destroy_pipeline"
     effects: [Dealloc, BorrowHandle(device, shutdown)];
+
+/// Optional sealed indexed compaction capability. No transparent CPU fallback.
+#[abi(C)]
+pub struct CompactionLimits { pub max_candidates: u32, pub max_plans: u32 }
+
+pub trusted ffi fn compaction_limits(device: Device, out: &mut CompactionLimits) -> i32
+    symbol: "hue_compute_compaction_limits"
+    effects: [BorrowHandle(device, shutdown), Write(out)];
+
+/// Record stable compaction once per frame between passes. Each nonzero u32
+/// mask flag emits its original index in ascending order into visible_ids.
+/// Zero count is legal and clears private draw arguments. No host roundtrip.
+/// Both buffers are resident storage; visible_ids must be writable.
+pub trusted ffi fn compact_indices(device: Device, plan: Pipeline, mask: Buffer,
+    visible_ids: Buffer, count: u32) -> i32
+    symbol: "hue_compute_compact_indices"
+    effects: [BorrowHandle(device, shutdown)];

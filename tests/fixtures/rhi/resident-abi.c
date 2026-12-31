@@ -74,7 +74,7 @@ static int legacy_guard(void){
       offsetof(rhi_backend_ext_t,draw_indexed),offsetof(rhi_backend_ext_t,create_raster_pipeline),
       offsetof(rhi_backend_ext_t,update_buffer),offsetof(rhi_backend_ext_t,create_target_raster_pipeline),
       offsetof(rhi_backend_ext_t,spirv_file_reload),offsetof(rhi_backend_ext_t,cache_identity),
-      offsetof(rhi_backend_ext_t,resident_compute),sizeof(rhi_backend_ext_t)};
+      offsetof(rhi_backend_ext_t,resident_compute),offsetof(rhi_backend_ext_t,compacted_draw),sizeof(rhi_backend_ext_t)};
     size_t page;char *mem;
 #if defined(_WIN32)
     SYSTEM_INFO sys;DWORD protection;GetSystemInfo(&sys);page=sys.dwPageSize;
@@ -86,8 +86,8 @@ static int legacy_guard(void){
     CHECK(mem!=MAP_FAILED&&!mprotect(mem+page,page,PROT_NONE));
 #endif
     const rhi_storage_desc_t desc={1680,NULL,3};
-    for(uint32_t v=1;v<=10;++v){
-        full.core.abi_version=v;full.resident_compute=NULL;
+    for(uint32_t v=1;v<=11;++v){
+        full.core.abi_version=v;full.resident_compute=NULL;full.compacted_draw=NULL;
         void *table=mem+page-sizes[v];memcpy(table,&full,sizes[v]);
         const rhi_device_desc_t d={.backend=table};rhi_t*r=NULL;
         CHECK(rhi_init(&d,&r)==RHI_OK&&r);
@@ -96,9 +96,18 @@ static int legacy_guard(void){
         CHECK(rhi_resident_limits(r,&limits)==RHI_ERROR_UNSUPPORTED&&!memcmp(&limits,&zero,sizeof zero));
         CHECK(rhi_create_resident_storage(r,&desc,&out)==RHI_ERROR_UNSUPPORTED&&!out);
         CHECK(rhi_destroy_resident_pipeline(r,43)==RHI_ERROR_UNSUPPORTED);
+        rhi_compaction_limits_t compact_limits,compact_zero={0};memset(&compact_limits,0xa5,sizeof compact_limits);
+        out=99;CHECK(rhi_compaction_limits(r,&compact_limits)==RHI_ERROR_UNSUPPORTED&&!memcmp(&compact_limits,&compact_zero,sizeof compact_zero));
+        CHECK(rhi_prepare_compacted_draw(r,7,3,0,0,65536,&out)==RHI_ERROR_UNSUPPORTED&&!out);
+        CHECK(rhi_destroy_compacted_draw(r,44)==RHI_ERROR_UNSUPPORTED);
         CHECK(rhi_begin_frame(r)==RHI_OK);
         const uint32_t handles[]={41,42};
         CHECK(rhi_dispatch_resident(r,43,handles,2,5)==RHI_ERROR_UNSUPPORTED);
+        CHECK(rhi_compact_indices(r,44,41,42,0)==RHI_ERROR_UNSUPPORTED);
+        const rhi_pass_desc_t pass={0};CHECK(rhi_begin_pass(r,&pass)==RHI_OK);
+        CHECK(rhi_set_pipeline(r,10)==RHI_OK);
+        CHECK(rhi_draw_indexed_compacted(r,44,0)==RHI_ERROR_UNSUPPORTED);
+        CHECK(rhi_end_pass(r)==RHI_OK);
         CHECK(rhi_end_frame(r)==RHI_OK);rhi_shutdown(r);
     }
     // Unknown nested table contains exactly its 4-byte version at the guard.
@@ -107,7 +116,10 @@ static int legacy_guard(void){
     full.core.abi_version=10;full.resident_compute=(const void*)nested;
     rhi_t fake={.backend=&full.core};rhi_resident_limits_t limits,zero={0};
     CHECK(rhi_resident_limits(&fake,&limits)==RHI_ERROR_UNSUPPORTED&&!memcmp(&limits,&zero,sizeof zero));
-    full.core.abi_version=11;const rhi_device_desc_t d={.backend=&full.core};rhi_t*r=NULL;
+    full.core.abi_version=11;full.compacted_draw=(const void*)nested;
+    rhi_compaction_limits_t cl,cz={0};memset(&cl,0xa5,sizeof cl);
+    CHECK(rhi_compaction_limits(&fake,&cl)==RHI_ERROR_UNSUPPORTED&&!memcmp(&cl,&cz,sizeof cz));
+    full.core.abi_version=12;const rhi_device_desc_t d={.backend=&full.core};rhi_t*r=NULL;
     CHECK(rhi_init(&d,&r)==RHI_ERROR_UNSUPPORTED&&!r);
 #if defined(_WIN32)
     CHECK(VirtualFree(mem,0,MEM_RELEASE));
@@ -115,6 +127,77 @@ static int legacy_guard(void){
     CHECK(!munmap(mem,page*2));
 #endif
     return 0;
+}
+/* Dispatch proxy tests API negotiation only, not GPU execution or ownership. */
+static unsigned compact_calls;
+static rhi_result_t compact_limits(const void*s,rhi_compaction_limits_t*out){
+    (void)s;++compact_calls;*out=(rhi_compaction_limits_t){65536,8};
+    if(fail==1)return RHI_ERROR_BACKEND;
+    if(fail==2)out->max_candidates=65537;
+    return RHI_OK;
+}
+static rhi_result_t compact_prepare(void*s,rhi_buffer_t indices,uint32_t count,uint32_t first,
+        int32_t base,uint32_t capacity,rhi_pipeline_t*out){
+    (void)s;++compact_calls;*out=44;
+    if(indices!=7||count!=6||first!=3||base!=-2||capacity!=65536)return RHI_ERROR_INVALID_ARGUMENT;
+    if(fail==1)return RHI_ERROR_BACKEND;
+    if(fail==2)*out=0;
+    return RHI_OK;
+}
+static rhi_result_t compact_dispatch(void*s,rhi_pipeline_t plan,rhi_buffer_t mask,rhi_buffer_t ids,uint32_t n){
+    (void)s;++compact_calls;return plan==44&&mask==41&&ids==42&&n<=65536?RHI_OK:RHI_ERROR_INVALID_HANDLE;
+}
+static rhi_result_t compact_draw(void*s,rhi_pipeline_t plan,uint32_t offset){
+    (void)s;++compact_calls;return plan==44&&offset==4?RHI_OK:RHI_ERROR_INVALID_HANDLE;
+}
+static rhi_result_t compact_destroy(void*s,rhi_pipeline_t plan){
+    (void)s;++compact_calls;return plan==44?RHI_OK:RHI_ERROR_INVALID_HANDLE;
+}
+static int compact_abi(void){
+    setup();full.core.abi_version=11;
+    rhi_compacted_draw_backend_t ops={1,compact_limits,compact_prepare,compact_dispatch,compact_draw,compact_destroy};
+    full.compacted_draw=&ops;
+    const rhi_device_desc_t desc={.backend=&full.core};rhi_t*r=NULL;
+    CHECK(rhi_init(&desc,&r)==RHI_OK&&r);
+    rhi_resident_limits_t rl;CHECK(rhi_resident_limits(r,&rl)==RHI_OK&&rl.max_bindings==8);
+    rhi_compaction_limits_t cl,cz={0};uint32_t plan=99;
+    ops.draw=NULL;CHECK(hue_compute_compaction_limits(r,&cl)==RHI_ERROR_UNSUPPORTED&&!memcmp(&cl,&cz,sizeof cz));
+    CHECK(!compact_calls);ops.draw=compact_draw;
+    fail=1;CHECK(hue_compute_compaction_limits(r,&cl)==RHI_ERROR_BACKEND&&!memcmp(&cl,&cz,sizeof cz));
+    fail=2;CHECK(hue_compute_compaction_limits(r,&cl)==RHI_ERROR_UNSUPPORTED&&!memcmp(&cl,&cz,sizeof cz));
+    fail=0;CHECK(hue_compute_compaction_limits(r,&cl)==RHI_OK&&cl.max_candidates==65536&&cl.max_plans==8);
+    unsigned old=compact_calls;
+    CHECK(rhi_prepare_compacted_draw(r,0,6,3,-2,65536,&plan)==RHI_ERROR_INVALID_ARGUMENT&&!plan);
+    CHECK(rhi_prepare_compacted_draw(r,7,6,UINT32_MAX,-2,65536,&plan)==RHI_ERROR_LIMIT&&!plan);
+    CHECK(rhi_prepare_compacted_draw(r,7,6,3,-2,65537,&plan)==RHI_ERROR_LIMIT&&!plan);
+    CHECK(rhi_prepare_compacted_draw(r,7,6,3,-2,0,&plan)==RHI_ERROR_INVALID_ARGUMENT&&!plan);
+    CHECK(compact_calls==old);
+    fail=1;CHECK(rhi_prepare_compacted_draw(r,7,6,3,-2,65536,&plan)==RHI_ERROR_BACKEND&&!plan);
+    fail=2;CHECK(rhi_prepare_compacted_draw(r,7,6,3,-2,65536,&plan)==RHI_ERROR_BACKEND&&!plan);
+    fail=0;CHECK(rhi_prepare_compacted_draw(r,7,6,3,-2,65536,&plan)==RHI_OK&&plan==44);
+    old=compact_calls;CHECK(rhi_compact_indices(r,plan,41,42,0)==RHI_ERROR_INVALID_STATE&&compact_calls==old);
+    CHECK(rhi_begin_frame(r)==RHI_OK);
+    uint32_t unused=99;
+    CHECK(rhi_prepare_compacted_draw(r,7,6,3,-2,65536,&unused)==RHI_ERROR_INVALID_STATE&&!unused);
+    CHECK(rhi_destroy_compacted_draw(r,plan)==RHI_ERROR_INVALID_STATE);
+    CHECK(hue_compute_compact_indices(r,plan,42,42,0)==RHI_ERROR_INVALID_ARGUMENT);
+    CHECK(hue_compute_compact_indices(r,plan,41,42,65537)==RHI_ERROR_LIMIT);
+    CHECK(rhi_draw_indexed_compacted(r,plan,4)==RHI_ERROR_INVALID_STATE);
+    CHECK(compact_calls==old);
+    CHECK(hue_compute_compact_indices(r,plan,41,42,0)==RHI_OK);
+    const rhi_pass_desc_t pass={0};CHECK(rhi_begin_pass(r,&pass)==RHI_OK);
+    old=compact_calls;CHECK(rhi_draw_indexed_compacted(r,plan,4)==RHI_ERROR_INVALID_STATE);
+    CHECK(rhi_set_pipeline(r,10)==RHI_OK);
+    CHECK(rhi_draw_indexed_compacted(r,plan,1)==RHI_ERROR_INVALID_ARGUMENT);
+    CHECK(rhi_draw_indexed_compacted(r,plan,128)==RHI_ERROR_INVALID_ARGUMENT);
+    CHECK(rhi_compact_indices(r,plan,41,42,1)==RHI_ERROR_INVALID_STATE);
+    CHECK(compact_calls==old);
+    CHECK(rhi_draw_indexed_compacted(r,plan,0)==RHI_ERROR_INVALID_HANDLE);
+    CHECK(rhi_draw_indexed_compacted(r,plan,4)==RHI_OK);
+    CHECK(r->stats.draws==1&&r->stats.triangles==0);
+    CHECK(rhi_end_pass(r)==RHI_OK&&rhi_end_frame(r)==RHI_OK);
+    CHECK(rhi_destroy_compacted_draw(r,plan)==RHI_OK);
+    rhi_shutdown(r);return 0;
 }
 /* A tiny synthetic envelope only, used to test structural rejection. Actual
  * compiler packet is separately passed from Rust and inspected, never run. */
@@ -150,7 +233,7 @@ static int packet_negatives(void){
     return 0;
 }
 int main(int argc,char**argv){
-    CHECK(argc==2);setup();CHECK(!legacy_guard()&&!packet_negatives());
+    CHECK(argc==2);setup();CHECK(!legacy_guard()&&!packet_negatives()&&!compact_abi());
     setup();const rhi_device_desc_t d={.backend=&full.core};rhi_t*r=NULL;CHECK(rhi_init(&d,&r)==RHI_OK&&r);
     rhi_resident_limits_t limits,zero={0};
     CHECK(hue_compute_resident_limits(r,&limits)==RHI_OK&&limits.max_bindings==8);

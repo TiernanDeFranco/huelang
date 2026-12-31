@@ -40,3 +40,35 @@ native vkCmdBindIndexBuffer/vkCmdDrawIndexed path.
   interoperability, not a performance result and not a claim of Rust renderer
   parity. Benchmark repeated geometry and genuine Perro camera/material/scene
   workloads next. Perro-specific state, lights and materials stay in PerroC.
+
+### Optional compacted indexed draw (ABI v11)
+
+The dispatcher defines an optional sealed stable-compaction capability. Old
+v1–v10 providers, missing or incomplete v11 tables, and unsupported devices
+return `RHI_ERROR_UNSUPPORTED`. At this ABI-only milestone no stock provider
+advertises the new capability. There is no implicit CPU fallback.
+
+* `compute::compaction_limits` reports device capacity and plan count.
+* `render::prepare_compacted_draw@` fixes a persistent mesh index range and
+  capacity (1–65,536). The returned existing `Pipeline` handle is a distinct
+  plan, not a graphics or resident-compute pipeline. Release it between frames
+  with `render::destroy_compacted_draw`.
+* `compute::compact_indices` records once per active frame, outside a pass.
+  The resident mask contains u32 flags, nonzero means visible. The independent
+  writable resident output receives ascending original indices. Count zero
+  is legal and must reset the provider-owned private indirect argument.
+* `render::draw_indexed_compacted` submits at most one indexed indirect draw
+  inside the active graphics pass using the same plan and its current output.
+  The explicit four-byte-aligned byte offset identifies a reflected Buffer
+  handle in the current draw data. Providers must check exact live handles,
+  same-device resource ownership to the extent supported by the existing
+  handle contract, roles, capacities, range, and current unchanged output
+  provenance. Later writes to the output invalidate the plan for that frame.
+
+Callers cannot pass a shader artifact or write the indirect command. Providers
+own trusted sealed kernels, scratch, command arguments, barriers and actual
+GPU retirement. Raster shader semantics and adjusted vertex indices retain
+the existing indexed draw trust boundary. The CPU draw statistic increments
+once per accepted indirect submission; the GPU-only instance count is not
+read back, so the triangle statistic excludes compacted draws. No subsequent
+provider support or GPU execution is implied by the ABI itself.

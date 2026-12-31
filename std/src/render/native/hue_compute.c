@@ -62,3 +62,14 @@ int32_t hue_compute_destroy_pipeline(void *device,uint32_t pipeline)
 {
     return rhi_destroy_resident_pipeline(device,pipeline);
 }
+
+_Static_assert(sizeof(rhi_compaction_limits_t)==8,"compaction limits ABI");
+int32_t hue_compute_compaction_limits(void *device,rhi_compaction_limits_t *out)
+{
+    return rhi_compaction_limits(device,out);
+}
+int32_t hue_compute_compact_indices(void *device,uint32_t plan,uint32_t mask,
+    uint32_t visible_ids,uint32_t count)
+{
+    return rhi_compact_indices(device,plan,mask,visible_ids,count);
+}
