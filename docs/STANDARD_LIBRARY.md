@@ -1382,8 +1382,9 @@ on permission, link and directory error details. These are explicit OS
 effects with native interface assumptions, not pure operations.
 Windows native fixture tests isolated Unicode directory creation,
 metadata, wrong-kind/refusal behavior, file and empty directory
-removal, and existing read/write regression. POSIX code is present
-but not executed in this Windows run.
+removal, and existing read/write regression. Native Apple Silicon C
+development/release tests also exercise these operations with isolated
+Unicode paths. Linux native runtime is not claimed.
 
 ### Exclusive file creation
 
@@ -1397,8 +1398,9 @@ new file; the implementation does not subsequently remove the named path.
 
 Native Windows tests exercise UTF-8 names, invalid mode/path, existing
 contents, and eight concurrently launched creators: exactly one succeeds
-and seven refuse, on both backends and profiles. POSIX source is present
-but unexecuted here.
+and seven refuse, on both backends and profiles. Native Apple Silicon C
+development/release tests also pass this eight-process race and exact existing
+file preservation. Linux native runtime is not claimed.
 
 ### IPv6 sockets
 
@@ -1535,8 +1537,10 @@ invalid metadata paths return a zeroed metadata result. These are trusted
 native adapters, not pure verified Hue implementations. Directory handles
 retain the original checked acquire/release protocol. Native Windows tests
 exercise Unicode paths, invalid/empty paths, nonempty-directory refusal,
-rename collision/replacement and exact file contents; POSIX runtime is
-not covered by those Windows tests.
+rename collision/replacement and exact file contents. Native Apple Silicon C
+development/release tests also pass these cases, including scoped stream
+reads and writes and directory lifetime. See [ASSET_IO.md](ASSET_IO.md);
+Apple ARM Cranelift and Linux native runtime are not claimed.
 
 The included `examples/json_validate_cli` uses the argument provider,
 dynamic path and complete-file reader, UTF-8 conversion and verified

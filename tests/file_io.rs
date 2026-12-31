@@ -7,6 +7,14 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+// The native Apple ARM64 C backend is supported; Cranelift remains a tested
+// Windows/Linux host backend. Keep every existing case on both where supported.
+fn native_backends() -> impl Iterator<Item = &'static str> {
+    ["c", "cranelift"].into_iter().filter(|backend| {
+        !cfg!(all(target_os = "macos", target_arch = "aarch64")) || *backend == "c"
+    })
+}
+
 struct Workspace(PathBuf);
 
 impl Workspace {
@@ -153,7 +161,7 @@ fn file_io_runs_on_the_c_and_cranelift_backends() {
     workspace.write("large.bin", vec![0x7b; 1024 * 1024]);
     fs::create_dir(workspace.0.join("dir")).unwrap();
     workspace.write("dir/named.dat", [3]);
-    for backend in ["c", "cranelift"] {
+    for backend in native_backends() {
         for release in [false, true] {
             let name = format!("{backend}-{release}.exe");
             let mut args = vec![
@@ -246,7 +254,7 @@ fn async_file_reads_publish_before_copy_or_confirming_cancel() {
 
     for (mode, source) in [("file", ASYNC_FILE), ("cancel", DELAYED_READ)] {
         workspace.write("main.hue", source);
-        for backend in ["c", "cranelift"] {
+        for backend in native_backends() {
             let name = format!("{mode}-{backend}.exe");
             let (output, report) = workspace.cli(
                 &cli,
@@ -576,7 +584,7 @@ fn stream_io_bounds_and_handle_lifetimes_are_checked(){
 #[ignore="requires packaged Windows Hue or Unix Clang and a host C compiler"]
 fn streaming_file_io_runs_on_both_native_backends(){
     let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();let w=Workspace::new();w.write("main.hue",STREAM_IO_SOURCE);w.write("stream.bin",[65,10,66,67,68,10,0,255,90]);
-    for backend in ["c","cranelift"] {for release in [false,true]{let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");let run=Command::new(w.0.join(name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");assert_eq!(fs::read(w.0.join("output.bin")).unwrap(),[1,2,0,255,2,0]);}}
+    for backend in native_backends() {for release in [false,true]{let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");let run=Command::new(w.0.join(name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");assert_eq!(fs::read(w.0.join("output.bin")).unwrap(),[1,2,0,255,2,0]);}}
 }
 
 const RENAME_SOURCE:&str=r#"
@@ -607,7 +615,7 @@ fn native_rename_policy_declarations_verify(){let w=Workspace::new();w.write("ma
 #[ignore="requires packaged Windows Hue or Unix Clang and a host C compiler"]
 fn native_rename_policies_preserve_or_replace_named_paths(){
     let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
-    for backend in ["c","cranelift"]{for release in [false,true]{let w=Workspace::new();w.write("main.hue",RENAME_SOURCE);w.write("sourcé.bin",[1,2]);w.write("dest.bin",[7,8,9]);fs::create_dir(w.0.join("old_dir")).unwrap();w.write("old_dir/child.bin",[4,5]);let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");let run=Command::new(w.0.join(name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");assert_eq!(fs::read(w.0.join("dest.bin")).unwrap(),[1,2]);assert_eq!(fs::read(w.0.join("new_dir/child.bin")).unwrap(),[4,5]);assert!(!w.0.join("sourcé.bin").exists()&&!w.0.join("new.bin").exists()&&!w.0.join("old_dir").exists()&&!w.0.join("other.bin").exists());}}
+    for backend in native_backends(){for release in [false,true]{let w=Workspace::new();w.write("main.hue",RENAME_SOURCE);w.write("sourcé.bin",[1,2]);w.write("dest.bin",[7,8,9]);fs::create_dir(w.0.join("old_dir")).unwrap();w.write("old_dir/child.bin",[4,5]);let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");let run=Command::new(w.0.join(name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");assert_eq!(fs::read(w.0.join("dest.bin")).unwrap(),[1,2]);assert_eq!(fs::read(w.0.join("new_dir/child.bin")).unwrap(),[4,5]);assert!(!w.0.join("sourcé.bin").exists()&&!w.0.join("new.bin").exists()&&!w.0.join("old_dir").exists()&&!w.0.join("other.bin").exists());}}
 }
 
 const CREATE_NEW_SOURCE:&str=r#"
@@ -648,7 +656,7 @@ fn exclusive_file_creation_declarations_verify(){
 #[ignore="requires packaged Windows Hue or Unix Clang and a host C compiler"]
 fn exclusive_file_creation_never_truncates(){
     let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
-    for backend in ["c","cranelift"]{for release in [false,true]{
+    for backend in native_backends(){for release in [false,true]{
         let w=Workspace::new();w.write("main.hue",CREATE_NEW_SOURCE);w.write("existing.bin",[1,2,3,4]);
         let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}
         let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");
@@ -723,7 +731,7 @@ fn dynamic_paths_and_json_cli_verify(){
 fn dynamic_paths_and_json_cli_run_on_both_backends(){
     let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
     let source=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/json_validate_cli/main.hue");
-    for backend in ["c","cranelift"]{for release in [false,true]{
+    for backend in native_backends(){for release in [false,true]{
         let w=Workspace::new();w.write("main.hue",DYNAMIC_PATH_SOURCE);
         let mut args=vec!["build","main.hue","--backend",backend,"--out","dynamic.exe","--clean"];if release{args.push("--release");}
         let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{}",report["diagnostics"]);
@@ -801,7 +809,7 @@ fn dynamic_path_operations_verify(){
 fn dynamic_path_operations_run_native(){
     let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));
     let cli=fs::canonicalize(cli).unwrap();
-    for backend in ["c","cranelift"]{for release in [false,true]{
+    for backend in native_backends(){for release in [false,true]{
         let w=Workspace::new();w.write("main.hue",DYNAMIC_PATH_OPERATIONS);
         let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",&name,"--clean"];if release{args.push("--release");}
         let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");
@@ -830,7 +838,7 @@ fn buffered_file_macro_preserves_handle_lifetime(){
 #[ignore="requires packaged Hue native tools"]
 fn buffered_file_macro_native_partial_eof_and_wrong_mode(){
     let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
-    for backend in ["c","cranelift"]{for release in [false,true]{for buffered in [false,true]{
+    for backend in native_backends(){for release in [false,true]{for buffered in [false,true]{
         let w=Workspace::new();
         let source=if buffered{BUFFERED_FILE_SOURCE.to_owned()}else{BUFFERED_FILE_SOURCE.replace("fs::buffered()","fs::unbuffered()")};
         w.write("main.hue",source);
@@ -897,10 +905,50 @@ fn borrowed_file_wrappers_preserve_transfer_bounds(){
 fn borrowed_file_wrappers_native_preserve_handle_and_transfer(){
     let cli=env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from).unwrap_or_else(||PathBuf::from(env!("CARGO_BIN_EXE_hue")));let cli=fs::canonicalize(cli).unwrap();
     let w=Workspace::new();w.write("main.hue",BORROWED_FILE_WRAPPERS);w.write("stream.bin",[1,0,255]);
-    for backend in ["c","cranelift"]{for release in [false,true]{
+    for backend in native_backends(){for release in [false,true]{
         let name=format!("{backend}-{release}.exe");let mut args=vec!["build","main.hue","--backend",backend,"--out",name.as_str(),"--clean"];if release{args.push("--release");}
         let (out,report)=w.cli(&cli,&args);assert!(out.status.success(),"{report:#}");
         let run=Command::new(w.0.join(name)).current_dir(&w.0).status().unwrap();assert_eq!(run.code(),Some(0),"{backend} {release}");
         assert_eq!(fs::read(w.0.join("output.bin")).unwrap(),[1,0,255]);
     }}
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires Apple Silicon and installed Apple C SDK"]
+fn macos_scoped_file_and_directory_io_is_source_free() {
+    let cli = env::var_os("HUE_TEST_PORTABLE_CLI").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_hue")));
+    let cli = fs::canonicalize(cli).unwrap();
+    let build = Workspace::new();
+    let runtime = Workspace::new();
+    build.write("main.hue", SOURCE);
+    runtime.write("empty.bin", []);
+    runtime.write("large.bin", vec![0x7b; 1024 * 1024]);
+    fs::create_dir(runtime.0.join("dir")).unwrap();
+    runtime.write("dir/named.dat", [3]);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let strict = Command::new("/usr/bin/xcrun").args(["-sdk", "macosx", "clang", "-std=c17", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"])
+        .arg(root.join("std/src/fs/native.c")).arg(root.join("std/src/fs/async_read.c")).output().unwrap();
+    assert!(strict.status.success(), "{strict:?}");
+    let cache = build.0.join("cache");
+    for profile in ["dev", "release"] {
+        let exe = runtime.0.join(profile);
+        let mut cmd = Command::new(&cli);
+        cmd.current_dir(&build.0).env("HUE_STD_PATH", root.join("std")).arg("build").arg("main.hue")
+            .args(["--backend", "c", "--jobs", "2", "--json", "--out"]).arg(&exe).arg("--shared-cache").arg(&cache);
+        if profile == "release" { cmd.arg("--release"); }
+        let result = cmd.output().unwrap();
+        assert!(result.status.success(), "{profile}: {result:?}");
+    }
+    // Entire isolated build workspace gone, including source and cache.
+    drop(build);
+    for profile in ["dev", "release"] {
+        let output = Command::new(runtime.0.join(profile)).current_dir(&runtime.0).env_remove("HUE_STD_PATH").output().unwrap();
+        assert!(output.status.success(), "source-free {profile}: {output:?}");
+        assert_eq!(fs::read(runtime.0.join("byte data élán.bin")).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(fs::metadata(runtime.0.join("created-empty.bin")).unwrap().len(), 0);
+        assert_eq!(fs::read(runtime.0.join("dir/named.dat")).unwrap(), [3]);
+        println!("PASS Mac source-free C {profile}: scoped file/directory and exact byte output");
+    }
 }

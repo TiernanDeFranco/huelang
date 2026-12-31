@@ -16,6 +16,22 @@ For stream-oriented reads on an existing handle, `File::read_exact@(file, out, &
 
 The hosted C adapters use UTF-16 Windows paths and byte-preserving POSIX paths. Use a checked `&CStr` path. Current file handles are local resources with explicit close and the APIs accept initialized buffers with capacity chosen by the caller.
 
+Native Apple Silicon C tests now execute the existing scoped file and directory
+fixture matrix, including seek/size/metadata, read/write and flush, partial
+EOF, directory entry retry, buffered/unbuffered stream operations and checked
+BorrowHandle transfer wrappers. Native rename-no-replace, replacement,
+exclusive creation (eight racing processes: one wins, seven refuse), Unicode
+paths, dynamic path refusal and real JSON CLI execution pass in development
+and release. Async file publication and a deterministic delayed-read
+cancellation oracle pass in release. The ordinary file/directory fixture also
+runs in both C profiles after removal of its isolated source/build workspace.
+Reproduce on Apple Silicon with
+`cargo test --locked --test file_io -- --include-ignored --test-threads=1`.
+This is native runtime evidence for the existing local-handle APIs, not a
+migration of these APIs to the `FileSystem` target provider. Apple ARM
+Cranelift and Linux native runtime are not claimed by this matrix. Windows/Linux
+retain their existing two-backend test selections.
+
 ## Compression
 
 `std::compress::zstd` and `std::compress::deflate` expose buffered `encode_into@` and `decode_into@` operations over disjoint byte views. [Zstandard](https://github.com/facebook/zstd/blob/v1.5.7/lib/zstd.h) uses Zstandard frames. [Deflate](https://zlib.net/manual.html) uses raw RFC 1951 streams. `CodecResult` carries the byte count and status. A single-frame decode checks both the destination extent and `max_output` and rejects trailing input. Failed decodes can overwrite a prefix of the initialized destination. Only successful output counts should be used.
