@@ -6096,10 +6096,15 @@ mod tests {
             rejected
                 .diagnostics
                 .iter()
-                .any(|d| { d.code == "HUE-PKG004" && d.message.contains("hue_fs_open") }),
+                .any(|d| {
+                    d.code == "HUE-PKG004"
+                        && d.message.contains("does not yet support explicit native provider method bindings")
+                        && d.related.iter().any(|edge| edge.message.contains("references std::fs::hue_fs_open"))
+                }),
             "{:?}",
             rejected.diagnostics
         );
+        assert!(emit(&rejected).is_err());
     }
 
     #[test]

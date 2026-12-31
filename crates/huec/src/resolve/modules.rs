@@ -126,7 +126,10 @@ pub(super) fn numeric_type_path(path: &[String]) -> Option<Vec<String>> {
 
 // These trait methods on primitive receivers can be called without naming
 // their module once std is in scope. Check this list against the full audit.
-const PRIMITIVE_METHODS: &[(&str, &str)] = &[("clone", "clone"), ("to_c", "ffi"), ("display", "io::printing"), ("display_radix", "io::printing")];
+const PRIMITIVE_METHODS: &[(&str, &str)] = &[
+    ("clone", "clone"), ("to_c", "ffi"), ("display", "io::printing"), ("display_radix", "io::printing"),
+    ("hash", "collections::key"), ("equal", "collections::key"),
+];
 
 #[derive(PartialEq, Eq)]
 pub(super) enum StdDiscovery {
@@ -850,9 +853,59 @@ impl Loader<'_> {
         true
     }
 
+    /// Restrict this optimization to the distributed std collections facade
+    /// and a shape whose body cannot contain an unqualified alias use or
+    /// generate paths later. The raw parsed syntax/path cache is never edited.
+    pub(super) fn eligible_std_facade(&self,module:usize,file:usize,body:&crate::syntax::Module)->bool {
+        use crate::syntax::{Item,ItemKind};
+        fn inert(item:&Item)->bool {
+            match &item.kind {
+                ItemKind::Use{path,..} => item.visibility.is_exported()
+                    && matches!(path.as_slice(),[root,child,name] if root=="self"
+                        && !matches!(child.as_str(),"self"|"super"|"std"|"pkg"|"dep"|"*")
+                        && !matches!(name.as_str(),"self"|"super"|"std"|"pkg"|"dep"|"*")),
+                ItemKind::UseGroup(items) => !items.is_empty()&&items.iter().all(inert),
+                ItemKind::Struct(record) => item.visibility.is_exported()
+                    && matches!(record.name.as_str(),"HashMap"|"HashSet"|"SlotMap"|"SlotKey")
+                    && record.fields.is_empty()&&record.invariants.is_empty()
+                    && !record.c_layout&&record.minimum_align.is_none(),
+                _=>false,
+            }
+        }
+        !self.eager_std_reexports && self.std_discovery==StdDiscovery::Lazy
+            && self.project.is_std_module(module) && self.project.modules[module].file==file
+            && self.project.qualified_module(module)=="std::collections"
+            && !self.std_facade_requires_eager()
+            && !body.items.is_empty()&&body.items.iter().all(inert)
+    }
+
+    /// Any potential late source/code generation falls back to ordinary
+    /// eager discovery before imports freeze. Even trusted std procedural
+    /// macro definitions trigger this first conservative implementation.
+    pub(super) fn std_facade_requires_eager(&self)->bool {
+        self.eager_std_reexports||self.std_discovery!=StdDiscovery::Lazy
+            ||self.needs_staging||!self.project.macros.is_empty()
+            ||!self.declaration_macros.is_empty()||!self.attributes.is_empty()
+            ||!self.capacity_uses.is_empty()||!self.project.c_modules.is_empty()
+            ||!self.syntax_globs.is_empty()||!self.package_globs.is_empty()
+            ||self.project.records.iter().any(|r|r.declaration.fields.iter().any(|f|f.default.is_some()))
+    }
+
+    pub(super) fn force_eager_std_reexports(&mut self) {
+        self.eager_std_reexports=true;
+        self.lazy_std_facades.clear();
+        for id in std::mem::take(&mut self.dormant_std_reexports) {
+            let import=&self.project.imports[id];
+            self.path_requests.push((import.module,PathRequest{path:import.path.clone(),span:import.span}));
+        }
+    }
+
     pub(super) fn discover_paths(&mut self) {
         let mut index = self.discovered_paths;
         loop {
+            if !self.dormant_std_reexports.is_empty()&&self.std_facade_requires_eager() {
+                self.force_eager_std_reexports();
+            }
             // Reading a module queues its own imports and qualified paths.
             while index < self.path_requests.len() {
                 let (from, request) = self.path_requests[index].clone();
@@ -861,6 +914,13 @@ impl Loader<'_> {
                     return;
                 }
                 index += 1;
+            }
+            // A just-loaded module may have introduced staging, a header,
+            // or the full-library discovery transition. Drain aliases before
+            // the old loop's early exit, and walk their ordinary closure.
+            if !self.dormant_std_reexports.is_empty()&&self.std_facade_requires_eager() {
+                self.force_eager_std_reexports();
+                continue;
             }
             if self.std_discovery != StdDiscovery::Lazy {
                 break;
@@ -1001,6 +1061,10 @@ impl Loader<'_> {
                     if imports.contains(&id) {
                         return None;
                     }
+                    // The alias demand is made only after ordinary
+                    // visibility and cycle checks above. Its target then
+                    // follows the same recursive discovery as all imports.
+                    self.dormant_std_reexports.remove(&id);
                     let alias = &self.project.imports[id];
                     let (from, path, span) = (alias.module, alias.path.clone(), alias.span);
                     imports.push(id);

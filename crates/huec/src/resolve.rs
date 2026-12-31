@@ -1535,6 +1535,11 @@ pub(crate) fn load_cached_with_externs(
         needs_staging: ape,
         std_hints: modules::StdHints::default(),
         std_discovery: modules::StdDiscovery::Lazy,
+        eager_std_reexports: options.external_target.is_some()
+            || options.value_requests.is_some_and(|requests|!requests.is_empty())
+            || options.c_headers.is_some_and(|headers|!headers.contracts.is_empty()),
+        lazy_std_facades: Default::default(),
+        dormant_std_reexports: Default::default(),
         syntax_globs: Vec::new(),
         package_globs: Vec::new(),
         entry_text,
@@ -1847,6 +1852,10 @@ struct Loader<'a> {
     needs_staging: bool,
     std_hints: modules::StdHints,
     std_discovery: modules::StdDiscovery,
+    /// Loader-local demand policy, never cached or visible to users.
+    eager_std_reexports: bool,
+    lazy_std_facades: std::collections::BTreeSet<usize>,
+    dormant_std_reexports: std::collections::BTreeSet<usize>,
     syntax_globs: Vec<(usize, Visibility, Span)>,
     package_globs: Vec<(usize, Visibility, Span, Vec<String>)>,
     entry_text: Option<String>,
@@ -2389,8 +2398,11 @@ impl Loader<'_> {
             self.needs_staging |= entry.has_staging;
             self.std_hints.merge(&entry.std_hints);
             self.diagnostics.extend(entry.diagnostics.iter().cloned());
-            self.path_requests
-                .extend(entry.paths.iter().cloned().map(|path| (module, path)));
+            if entry.diagnostics.is_empty()&&self.eligible_std_facade(module,file,&entry.body) {
+                self.lazy_std_facades.insert(module);
+            } else {
+                self.path_requests.extend(entry.paths.iter().cloned().map(|path| (module, path)));
+            }
             self.capacity_uses.extend(
                 entry
                     .capacity_uses
@@ -2439,8 +2451,11 @@ impl Loader<'_> {
         };
         self.needs_staging |= has_staging;
         self.std_hints.merge(&std_hints);
-        self.path_requests
-            .extend(paths.iter().cloned().map(|path| (module, path)));
+        if diagnostics.is_empty()&&self.eligible_std_facade(module,file,&body) {
+            self.lazy_std_facades.insert(module);
+        } else {
+            self.path_requests.extend(paths.iter().cloned().map(|path| (module, path)));
+        }
         self.capacity_uses
             .extend(capacity_uses.iter().cloned().map(|site| (module, site)));
         let text = &self.sources.files[file].text;
@@ -2732,13 +2747,18 @@ impl Loader<'_> {
                     }
                 }
                 ItemKind::Use { path, alias } => {
-                    self.path_requests.push((
-                        module,
-                        modules::PathRequest {
-                            path: path.clone(),
-                            span,
-                        },
-                    ));
+                    // Only an audited inert std facade is demand-driven;
+                    // every ordinary user/dependency import remains eager.
+                    let dormant=!self.eager_std_reexports&&self.lazy_std_facades.contains(&module);
+                    if !dormant {
+                        self.path_requests.push((
+                            module,
+                            modules::PathRequest {
+                                path: path.clone(),
+                                span,
+                            },
+                        ));
+                    }
                     if path.last().is_some_and(|name| name == "*") {
                         if path.as_slice() == ["std", "syntax", "*"] && alias.is_none() {
                             self.syntax_globs.push((module, visibility, span));
@@ -2764,12 +2784,16 @@ impl Loader<'_> {
                         Symbol::Import(self.project.imports.len()),
                         visibility,
                     ) {
+                        let id=self.project.imports.len();
                         self.project.imports.push(Import {
                             module,
                             visibility,
                             path,
                             span,
                         });
+                        if dormant {
+                            self.dormant_std_reexports.insert(id);
+                        }
                     }
                 }
                 ItemKind::Directive(directive) => {
@@ -4100,10 +4124,25 @@ impl Loader<'_> {
     }
 
     fn resolve_imports(&mut self, finalize: bool) {
+        // Recheck immediately before freezing imports; staged declarations,
+        // headers and glob handling can add requirements after discovery.
+        if !self.dormant_std_reexports.is_empty()&&self.std_facade_requires_eager() {
+            self.force_eager_std_reexports();
+            self.discover_paths();
+        }
         let count = self.project.imports.len();
         let mut state = vec![ImportState::Unvisited; count];
+        for &id in &self.dormant_std_reexports {
+            state[id]=ImportState::Finished(Err("deferred std re-export was not requested".into()));
+        }
         let mut results = Vec::with_capacity(count);
         for index in 0..count {
+            if self.dormant_std_reexports.contains(&index) {
+                // No alias target, proof, dependency or diagnostic from an
+                // unused std facade import. An active miss fails closed.
+                results.push(Err("deferred std re-export was not requested".into()));
+                continue;
+            }
             let import = &self.project.imports[index];
             let result = resolve_import(&self.project, &mut state, index, 0);
             if !finalize {
@@ -4609,6 +4648,62 @@ mod tests {
                 assert_eq!(loaded, files, "{input}");
                 assert_eq!(sources.files.len(), 1 + files.len(), "{input}");
             }
+        }
+    }
+
+    #[test]
+    fn collections_facade_demand_and_eager_fallback_are_reprojected_on_warm_edits() {
+        let fixture=Fixture::new();
+        let mut cache=ParseCache::default();
+        let leafs=[
+            "use std::collections as c; fn f() { let a:[Option<i32>;2]=[None,None]; let x=c::buffer::get(&a,1); }",
+            "use std::collections::buffer as b; fn f() { let a:[Option<i32>;2]=[None,None]; let x=b::get(&a,1); }",
+            "use std::collections::buffer::{get as take}; fn f() { let a:[Option<i32>;2]=[None,None]; let x=take(&a,1); }",
+        ];
+        let staged="use std::collections as c; use c::MapKey; #[derive(MapKey)] struct K{a:u64} fn main(){}";
+        // This initially non-staged source demands only Map. Its newly
+        // discovered key module contains a procedural macro; that is a
+        // late eager-fallback trigger, not an assumption on source tokens.
+        let late="use std::collections as c; fn f(value:c::Map<u64,u64>) {}";
+        let cases=[leafs[0],leafs[0],leafs[1],leafs[2],late,staged,staged,leafs[0],leafs[0]];
+        for input in cases {
+            fixture.write("main.hue",input);
+            let mut sources=Sources::default();
+            let (project,errors)=load_cached(&fixture.0,&mut sources,&mut cache);
+            assert!(errors.is_empty(),"{input}: {errors:?}");
+            let mut loaded=project.modules.iter().enumerate().filter(|(id,_)|
+                project.is_std_module(*id)&&project.module_source(*id).is_some())
+                .map(|(id,_)|project.module_path(id).join("::")).collect::<Vec<_>>();
+            loaded.sort();
+            if input==staged||input==late {
+                for name in ["collections::map","collections::set","collections::fixed_vec","collections::key"]{
+                    assert!(loaded.contains(&name.to_owned()),"{loaded:?}");
+                }
+            }else{
+                assert_eq!(loaded,["collections","collections::buffer","lib"],"{input}");
+                assert_eq!(sources.files.len(),4);
+                // The undemanded facade alias is deliberately not a usable
+                // resolved target. No invented missing symbol is tolerated.
+                assert!(project.lookup(0,&["std".into(),"collections".into(),"Map".into()]).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_user_reexports_still_eagerly_check_missing_private_and_cycles() {
+        let fixture=Fixture::new();
+        let mut cache=ParseCache::default();
+        fixture.write("child.hue","pub struct Public{} fn hidden(){}");
+        for (input,code) in [
+            ("pub use pkg::child::Missing; fn main(){}","HUE-R004"),
+            ("pub use pkg::child::hidden; fn main(){}","HUE-R004"),
+            ("pub use pkg::first::A; fn main(){}","HUE-R005"),
+        ]{
+            fixture.write("first.hue","pub use pkg::second::B; pub struct A{}");
+            fixture.write("second.hue","pub use pkg::first::A; pub struct B{}");
+            fixture.write("main.hue",input);
+            let (_,errors)=load_cached(&fixture.0,&mut Sources::default(),&mut cache);
+            assert!(errors.iter().any(|d|d.code==code),"{input}: {errors:?}");
         }
     }
 
