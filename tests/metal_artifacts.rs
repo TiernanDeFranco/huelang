@@ -842,3 +842,42 @@ fn metal_texture_load_checked_native_and_direct(){
     }
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[cfg(all(target_os="macos",target_arch="aarch64"))]
+#[test]
+fn metal_mixed_storage_texture_load_and_explicit_gradient_guards(){
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-mixed-load-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let run=|cmd:&mut Command|{
+        let out=cmd.output().unwrap();
+        assert!(out.status.success(),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let shader=fixture.join("mixed_load_grad.huesl");
+    let direct=scratch.join("direct.metallib");let native=scratch.join("native.metallib");
+    let d=hue::metal_artifact(&shader,&fixture,&direct).unwrap();
+    let n=hue::metal_bindless_artifact(&shader,&fixture,&native).unwrap();
+    for key in ["layout_id","bindings","draw_size","buffer_size_slots"]{assert_eq!(d[key],n[key]);}
+    let entries=n["entries"].as_array().unwrap();
+    let v=entries.iter().find(|e|e["stage"]=="vertex").unwrap()["entry"].as_str().unwrap();
+    let f=entries.iter().find(|e|e["stage"]=="fragment").unwrap()["entry"].as_str().unwrap();
+    let raw=scratch.join("mixed-load-raw");
+    run(Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","Metal"])
+        .arg(fixture.join("mixed-load-raw-gpu.m")).arg("-o").arg(&raw));
+    assert!(run(Command::new(&raw).arg(&native).args([v,f])).contains("208 exact pixels"));
+    // Implicit derivatives cannot be moved into the divergent descriptor
+    // guard. Direct remains valid; native must refuse rather than clamp to
+    // a different texture/sampler.
+    let method=fs::read_to_string(&shader).unwrap();
+    let unsupported=scratch.join("unsupported.huesl");
+    fs::write(&unsupported,method.replace("textureSampleGrad(picture,filtering,vec2f(0.5),vec2f(0.0),vec2f(0.0))","textureSample(picture,filtering,vec2f(0.5))")).unwrap();
+    // Branch is controlled by uniform draw mode in this fixture; implicit
+    // sampling is valid direct and deliberately outside the native lowerer.
+    hue::metal_artifact(&unsupported,&scratch,&scratch.join("unsupported-direct.metallib")).unwrap();
+    assert!(hue::metal_bindless_artifact(&unsupported,&scratch,&scratch.join("unsupported-native.metallib")).unwrap_err().contains("texture use outside canonical dimension/load"));
+    fs::remove_dir_all(scratch).unwrap();
+}
