@@ -330,3 +330,46 @@ fn explicit_attachment_pass_has_device_and_descriptor_contract() {
     f.write(&source.replace("let features=target::capabilities(d);","render::shutdown(d);let features=target::capabilities(d);"));
     let checked=f.check(&mut s);assert!(!checked.diagnostics.is_empty());assert!(native::emit(&checked).is_err());
 }
+
+
+#[test]
+fn canvas_macros_select_stage_pairs_for_backend_without_runtime_branch() {
+    let prefix=r#"
+use std::render;
+use std::render::{batch,target};
+use std::render::AutoBind;
+"#;
+    let body=r#"
+@fn main()->i32 {
+    let mut status:i32=0;
+    let d=#render::open_offscreen[0,0,&mut status];
+    if d.is_null(){return 1;}
+    let g=program();
+    let a=#batch::open_canvas[d,g,&mut status];
+    if a.is_null(){render::shutdown(d);return 2;}
+    batch::close(a);
+    let b=#batch::open_canvas_target[d,g,target::format_rgba8_srgb(),&mut status];
+    if b.is_null(){render::shutdown(d);return 3;}
+    batch::close(b);render::shutdown(d);0
+}
+"#;
+    let dxil=r#"
+struct Program { vertex_dxil:[u32;1], fragment_dxil:[u32;1], bindings:[AutoBind;0] }
+fn program()->Program { Program{vertex_dxil:[1],fragment_dxil:[2],bindings:[]} }
+"#;
+    let variants=r#"
+struct Program { vertex_bindless:[u32;1],fragment_bindless:[u32;1],vertex_fallback:[u32;1],fragment_fallback:[u32;1],bindings:[AutoBind;0] }
+fn program()->Program { Program{vertex_bindless:[1],fragment_bindless:[2],vertex_fallback:[3],fragment_fallback:[4],bindings:[]} }
+"#;
+    for (os,backend,program,open,target) in [
+        (SourceOs::Windows,ShaderBackend::D3d12{dxc:PathBuf::from("unused-dxc")},dxil,"hue_draw_open_native(","hue_draw_open_native_target("),
+        (SourceOs::Windows,ShaderBackend::Vulkan,variants,"hue_draw_open(","hue_draw_open_target("),
+        (SourceOs::Macos,ShaderBackend::Metal,variants,"hue_draw_open(","hue_draw_open_target(")
+    ] {
+        let f=Fixture::new(&format!("{prefix}{program}{body}"));
+        let mut session=Session::default(); session.set_source_os(os);session.set_shader_backend(backend);
+        let check=f.check(&mut session);assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+        let emission=native::emit(&check).unwrap();let c=emission.units.join("\n");
+        assert!(c.contains(open)&&c.contains(target),"selected calls {open} and {target} missing");
+    }
+}

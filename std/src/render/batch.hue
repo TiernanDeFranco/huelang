@@ -29,11 +29,16 @@ pub struct Color {
 /// Supply a named program from std::render::shaders::canvas::program().
 pub macro open_canvas {
     ($device: expr, $shader: ident, $status: expr) => {
-        std::render::batch::open@(
-            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
-            &$shader.vertex_fallback, &$shader.fragment_fallback,
-            &$shader.bindings, $status,
-        )
+        #if target_hosted() && target_os("windows") && target_shader_backend("d3d12") {
+            std::render::batch::open_native@($device, &$shader.vertex_dxil,
+                &$shader.fragment_dxil, &$shader.bindings, $status)
+        } #else {
+            std::render::batch::open@(
+                $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+                &$shader.vertex_fallback, &$shader.fragment_fallback,
+                &$shader.bindings, $status,
+            )
+        }
     }
 }
 
@@ -64,11 +69,16 @@ pub trusted ffi @fn open_target(
 
 pub macro open_canvas_target {
     ($device: expr, $shader: ident, $format: expr, $status: expr) => {
-        std::render::batch::open_target@(
-            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
-            &$shader.vertex_fallback, &$shader.fragment_fallback,
-            &$shader.bindings, $format, $status,
-        )
+        #if target_hosted() && target_os("windows") && target_shader_backend("d3d12") {
+            std::render::batch::open_native_target@($device, &$shader.vertex_dxil,
+                &$shader.fragment_dxil, &$shader.bindings, $format, $status)
+        } #else {
+            std::render::batch::open_target@(
+                $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+                &$shader.vertex_fallback, &$shader.fragment_fallback,
+                &$shader.bindings, $format, $status,
+            )
+        }
     }
 }
 
@@ -83,8 +93,21 @@ pub trusted ffi fn close(batch: Batch)
     effects: [Release(batch)];
 
 /// Start a batch for the current pass with the actual framebuffer size in pixels.
+/// Each begin clears the previous 2D clip rectangle.
 pub trusted ffi fn begin(batch: Batch, width: u32, height: u32) -> i32
     symbol: "hue_draw_begin"
+    effects: [BorrowHandle(batch, close)];
+
+/// Restrict subsequent 2D draws, including text, to this top-left pixel rectangle.
+/// Replaces the current clip. A zero extent hides all 2D output. Negative
+/// extents and non-finite bounds are rejected. Depth-tested draws are unaffected.
+pub trusted ffi fn clip_rect(batch: Batch, x: f32, y: f32, width: f32, height: f32) -> i32
+    symbol: "hue_draw_clip_rect"
+    effects: [BorrowHandle(batch, close)];
+
+/// Disable clipping for subsequent 2D draws in this batch.
+pub trusted ffi fn clear_clip(batch: Batch) -> i32
+    symbol: "hue_draw_clear_clip"
     effects: [BorrowHandle(batch, close)];
 
 /// Draw a solid rectangle in top-left pixel coordinates.
@@ -138,6 +161,7 @@ pub trusted ffi fn sprite(
     effects: [BorrowHandle(batch, close), Read(color)];
 
 /// Draw a normalized texture region. UVs use the texture's top-left origin.
+/// Reverse either endpoint pair to mirror that axis. Equal endpoints are invalid.
 pub trusted ffi fn sprite_region(
     batch: Batch, texture: Texture, x: f32, y: f32, width: f32, height: f32,
     u0: f32, v0: f32, u1: f32, v1: f32, color: &Color
@@ -146,6 +170,7 @@ pub trusted ffi fn sprite_region(
     effects: [BorrowHandle(batch, close), Read(color)];
 
 /// A pixel-space rectangle and normalized source region for a sprite batch.
+/// As in `sprite_region`, descending U or V coordinates mirror the texture.
 #[abi(C)]
 pub struct SpriteQuad {
     pub x:f32,pub y:f32,pub width:f32,pub height:f32,

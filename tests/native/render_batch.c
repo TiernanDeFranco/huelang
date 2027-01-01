@@ -130,6 +130,8 @@ static rhi_result_t upload(void *state, const void *data, size_t size, rhi_buffe
         assert(vertices[24].clip[0] == -0.375f && vertices[24].clip[2] == -0.375f);
         assert(vertices[26].clip[0] == 0.375f && vertices[26].clip[1] == 0.375f);
         assert(vertices[24].color[0] == 0.8f && vertices[59].color[0] == 1.0f);
+    } else if (probe->upload_count == 4) {
+        assert(vertices[count - 1].uv[0] == 0.0f);
     } else {
         assert(vertices[count - 1].uv[0] == -1.0f);
     }
@@ -195,6 +197,161 @@ static void expect_draw(const probe_t *probe, uint32_t index, rhi_pipeline_t pip
     assert(index < probe->draw_count);
     assert(call->pipeline == pipeline && call->texture == texture);
     assert(call->first == first && call->count == count);
+}
+
+/* A 128-pixel framebuffer maps the central 64 pixels to [-0.5, 0.5].
+ * Check coverage as well as containment, independent of fan triangulation. */
+static float clipped_area(const hue_draw_batch_t *batch, uint32_t first)
+{
+    float area = 0;
+    assert(first < batch->vertex_count && (batch->vertex_count - first) % 3 == 0);
+    for (uint32_t i = first; i < batch->vertex_count; i += 3) {
+        const hue_draw_vertex_t *v = batch->vertices + i;
+        for (unsigned k = 0; k < 3; ++k) {
+            assert(fabsf(v[k].clip[0]) <= 0.5f && fabsf(v[k].clip[1]) <= 0.5f);
+            assert(v[k].clip[2] == 0 && v[k].clip[3] == 1);
+        }
+        area += 0.5f * fabsf((v[1].clip[0] - v[0].clip[0]) * (v[2].clip[1] - v[0].clip[1])
+                           - (v[2].clip[0] - v[0].clip[0]) * (v[1].clip[1] - v[0].clip[1]));
+    }
+    return area;
+}
+
+static void check_clip(hue_draw_batch_t *batch, const struct Color *color, const float *model)
+{
+    const struct Color corners[] = {{0,0,1,1}, {1,0,1,1}, {1,1,1,1}, {0,1,1,1}};
+    const struct SpriteQuad quads[] = {
+        {-120,0,40,80, 0,0,1,1}, {0,0,96,128, 0,0,1,1},
+        {120,0,40,80, 0,0,1,1}, {40,40,8,8, 0,0,1,1}
+    };
+    assert(hue_draw_clip_rect(batch, 0, 0, 10, 10) == RHI_ERROR_INVALID_STATE);
+    assert(hue_draw_clear_clip(batch) == RHI_ERROR_INVALID_STATE);
+    assert(hue_draw_begin(batch, 128, 128) == RHI_OK);
+    assert(hue_draw_rect(batch, 0, 0, 4, 4, color) == RHI_OK);
+    assert(hue_draw_clip_rect(batch, 32, 32, 64, 64) == RHI_OK);
+    assert(hue_draw_clip_rect(batch, NAN, 0, 64, 64) == RHI_ERROR_INVALID_ARGUMENT);
+    assert(hue_draw_clip_rect(batch, 0, 0, -1, 64) == RHI_ERROR_INVALID_ARGUMENT);
+    assert(hue_draw_clip_rect(batch, 0, 0, 64, INFINITY) == RHI_ERROR_INVALID_ARGUMENT);
+    assert(hue_draw_sprite(batch, SPRITE, 0, 0, 32, 32, color) == RHI_OK);
+    assert(batch->vertex_count == 6 && batch->span_count == 1);
+
+    uint32_t first = batch->vertex_count;
+    assert(hue_draw_gradient_rect(batch, 0, 0, 128, 128,
+                                  corners, corners + 1, corners + 2, corners + 3) == RHI_OK);
+    assert(clipped_area(batch, first) == 1.0f);
+    for (uint32_t i = first; i < batch->vertex_count; ++i) {
+        const hue_draw_vertex_t *v = batch->vertices + i;
+        assert(v->uv[0] == -1 && v->color[2] == 1 && v->color[3] == 1);
+        assert(v->color[0] == (v->clip[0] + 1) * 0.5f);
+        assert(v->color[1] == (v->clip[1] + 1) * 0.5f);
+    }
+    first = batch->vertex_count;
+    assert(hue_draw_circle(batch, 64, 64, 50, 64, color) == RHI_OK);
+    assert(fabsf(clipped_area(batch, first) - 1.0f) < 1e-5f);
+    first = batch->vertex_count;
+    assert(hue_draw_rounded_rect(batch, 0, 0, 128, 128, 20, 6, color) == RHI_OK);
+    assert(fabsf(clipped_area(batch, first) - 1.0f) < 1e-5f);
+    first = batch->vertex_count;
+    assert(hue_draw_line(batch, 0, 64, 128, 64, 16, color) == RHI_OK);
+    assert(clipped_area(batch, first) == 0.25f);
+
+    first = batch->vertex_count;
+    assert(hue_draw_text(batch, (const uint8_t *)"A", 1, 24, 16, 8, color) == RHI_OK);
+    assert(clipped_area(batch, first) == 0.3125f);
+    const hue_font_uv_t glyph = hue_font_glyph('A');
+    for (uint32_t i = first; i < batch->vertex_count; ++i) {
+        const hue_draw_vertex_t *v = batch->vertices + i;
+        const float u = ((v->clip[0] + 1) * 64 - 24) / 40;
+        const float t = ((v->clip[1] + 1) * 64 - 16) / 56;
+        assert(fabsf(v->uv[0] - (glyph.u0 + u * (glyph.u1 - glyph.u0))) < 1e-6f);
+        assert(fabsf(v->uv[1] - (glyph.v0 + t * (glyph.v1 - glyph.v0))) < 1e-6f);
+    }
+    first = batch->vertex_count;
+    assert(hue_draw_sprite_region(batch, SPRITE, 0, 0, 128, 128,
+                                  0.25f, 0.125f, 0.75f, 0.875f, color) == RHI_OK);
+    assert(clipped_area(batch, first) == 1.0f);
+    for (uint32_t i = first; i < batch->vertex_count; ++i) {
+        const hue_draw_vertex_t *v = batch->vertices + i;
+        assert(v->uv[0] == 0.5f + v->clip[0] * 0.25f);
+        assert(v->uv[1] == 0.5f + v->clip[1] * 0.375f);
+    }
+    first = batch->vertex_count;
+    assert(hue_draw_sprite_region(batch, SPRITE, 0, 0, 128, 128,
+                                  0.75f, 0.875f, 0.25f, 0.125f, color) == RHI_OK);
+    assert(clipped_area(batch, first) == 1.0f);
+    for (uint32_t i = first; i < batch->vertex_count; ++i) {
+        const hue_draw_vertex_t *v = batch->vertices + i;
+        assert(v->uv[0] == 0.5f - v->clip[0] * 0.25f);
+        assert(v->uv[1] == 0.5f - v->clip[1] * 0.375f);
+    }
+    struct SpriteQuad mirrored[] = {{32,32,64,64, 1,0,0,1}, {32,32,64,64, 0,1,1,0}};
+    first = batch->vertex_count;
+    assert(hue_draw_sprite_quads(batch, SPRITE, mirrored, 2, color) == RHI_OK);
+    assert(batch->vertices[first].uv[0] == 1 && batch->vertices[first + 1].uv[0] == 0);
+    assert(batch->vertices[first + 6].uv[1] == 1 && batch->vertices[first + 8].uv[1] == 0);
+    first = batch->vertex_count;
+    mirrored[1].u0 = 1.25f;
+    assert(hue_draw_sprite_quads(batch, SPRITE, mirrored, 2, color) == RHI_ERROR_INVALID_ARGUMENT);
+    assert(hue_draw_sprite_region(batch, SPRITE, 0, 0, 2, 2, 1,1,0,-1, color) == RHI_ERROR_INVALID_ARGUMENT);
+    assert(hue_draw_sprite_region(batch, SPRITE, 0, 0, 2, 2, 1,1,0,1, color) == RHI_ERROR_INVALID_ARGUMENT);
+    assert(hue_draw_sprite_region(batch, SPRITE, 0, 0, 2, 2, 1,NAN,0,0, color) == RHI_ERROR_INVALID_ARGUMENT);
+    assert(batch->vertex_count == first);
+    const float rotated[9] = {0,-1,128, 1,0,0, 0,0,1};
+    first = batch->vertex_count;
+    assert(hue_draw_sprite_transformed(batch, SPRITE, 128, 128, rotated, 9, color) == RHI_OK);
+    assert(clipped_area(batch, first) == 1.0f);
+    for (uint32_t i = first; i < batch->vertex_count; ++i) {
+        const hue_draw_vertex_t *v = batch->vertices + i;
+        assert(v->uv[0] == (1 + v->clip[1]) * 0.5f);
+        assert(v->uv[1] == (1 - v->clip[0]) * 0.5f);
+    }
+    first = batch->vertex_count;
+    assert(hue_draw_nine_slice(batch, SPRITE, 0, 0, 128, 128, 0, 0, 1, 1,
+                               48, 48, 48, 48, color) == RHI_OK);
+    assert(fabsf(clipped_area(batch, first) - 1.0f) < 1e-5f);
+    first = batch->vertex_count;
+    assert(hue_draw_sprite_quads(batch, SPRITE, quads, 4, color) == RHI_OK);
+    assert(fabsf(clipped_area(batch, first) - 1.015625f) < 1e-5f);
+    assert(batch->vertices[batch->vertex_count - 6].clip[0] == -0.375f);
+    assert(batch->span_count == 2 && batch->spans[1].texture == SPRITE);
+    first = batch->vertex_count;
+    assert(hue_draw_clip_rect(batch, 0, 0, 20, 0) == RHI_OK);
+    assert(hue_draw_rect(batch, 0, 0, 128, 128, color) == RHI_OK);
+    assert(batch->vertex_count == first && batch->span_count == 2);
+    assert(hue_draw_cube(batch, 0.75f, model, 16, color) == RHI_OK);
+    assert(batch->vertex_count == first + 36 && batch->span_count == 3);
+}
+
+static void check_clip_limit(hue_draw_batch_t *batch, const struct Color *color)
+{
+    static float kerning[95 * 95];
+    static hue_typeface_t face;
+    const uint8_t text[] = "AA";
+    face.owner = batch->owner;
+    face.count = 95;
+    face.atlas = batch->atlas;
+    face.kerning = kerning;
+    face.glyphs['A' - 32] = (hue_typeface_glyph_t){'A', 0, 0, 8, 8, 8, 0, 0, 1, 1};
+
+    /* Begin must clear the empty rectangle from the previous recording. */
+    assert(hue_draw_begin(batch, 128, 128) == RHI_OK);
+    assert(hue_draw_rect(batch, 0, 0, 1, 1, color) == RHI_OK && batch->vertex_count == 6);
+    while (HUE_DRAW_MAX_VERTICES - batch->vertex_count > 13)
+        assert(hue_draw_triangle(batch, 0, 0, 1, 0, 1, 1, color) == RHI_OK);
+    const uint32_t before = batch->vertex_count;
+    assert(before == HUE_DRAW_MAX_VERTICES - 13 && batch->span_count == 1);
+    const hue_draw_vertex_t tail = batch->vertices[before - 1];
+    /* Both raw glyphs fit. The second becomes three triangles, so the whole
+     * append, including any vertices merged into the previous run, must fail. */
+    assert(hue_draw_clip_rect(batch, 0, 0, 9, 16) == RHI_OK);
+    assert(hue_draw_text(batch, text, 2, 0, 0, 1, color) == RHI_ERROR_LIMIT);
+    assert(hue_typeface_draw(batch, &face, text, 2, 0, 0, 1, color) == RHI_ERROR_LIMIT);
+    assert(batch->vertex_count == before && batch->span_count == 1);
+    assert(batch->spans[0].count == before);
+    assert(memcmp(&batch->vertices[before - 1], &tail, sizeof tail) == 0);
+    assert(hue_draw_clear_clip(batch) == RHI_OK);
+    assert(hue_typeface_draw(batch, &face, text, 2, 0, 0, 1, color) == RHI_OK);
+    assert(batch->vertex_count == before + 12 && batch->spans[0].count == before + 12);
 }
 
 int main(void)
@@ -269,6 +426,20 @@ int main(void)
     assert(probe.upload_count == 3 && probe.draw_count == 1);
     assert(probe.uploaded_bytes == 3 * CANVAS_VERTEX_BYTES);
     expect_draw(&probe, 0, GEOMETRY, ATLAS, 0, 3);
+    assert(rhi_end_pass(device) == RHI_OK && rhi_end_frame(device) == RHI_OK);
+
+    probe.draw_count = 0;
+    assert(rhi_begin_frame(device) == RHI_OK && rhi_begin_pass(device, &pass) == RHI_OK);
+    check_clip(batch, &color, model);
+    assert(hue_draw_flush(device, batch) == RHI_OK);
+    assert(probe.draw_count == 3 && probe.upload_count == 4);
+    assert(rhi_end_pass(device) == RHI_OK && rhi_end_frame(device) == RHI_OK);
+
+    probe.draw_count = 0;
+    assert(rhi_begin_frame(device) == RHI_OK && rhi_begin_pass(device, &pass) == RHI_OK);
+    check_clip_limit(batch, &color);
+    assert(hue_draw_flush(device, batch) == RHI_OK);
+    assert(probe.draw_count == 1 && probe.upload_count == 5);
     assert(rhi_end_pass(device) == RHI_OK && rhi_end_frame(device) == RHI_OK);
 
     assert(hue_draw_dispose(other_device, batch) == RHI_ERROR_INVALID_ARGUMENT);

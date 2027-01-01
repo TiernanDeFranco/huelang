@@ -171,7 +171,8 @@ static rhi_result_t hue_typeface_draw_line(
             status = hue_draw_quad(batch, batch->vertices + batch->vertex_count,
                                    gx, gy, gw, gh, uv, color);
             if (status != RHI_OK) return status;
-            hue_draw_commit(batch, 6, glyph.face->atlas, 0);
+            status = hue_draw_commit_2d(batch, 6, glyph.face->atlas);
+            if (status != RHI_OK) return status;
         }
         x += record->advance * scale;
         previous = glyph;

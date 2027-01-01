@@ -5,6 +5,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum {
     HUE_DRAW_MAX_VERTICES = 16384,
@@ -49,6 +50,8 @@ typedef struct hue_draw_batch {
     rhi_sampler_t nearest;
     float clip_scale_x;
     float clip_scale_y;
+    float clip_bounds[4]; /* Left, top, right and bottom in canvas clip space. */
+    uint32_t clipping;
     uint32_t draw_bytes;
     uint32_t first_mask;
     uint32_t recording;
@@ -266,9 +269,37 @@ int32_t hue_draw_begin(void *opaque, uint32_t width, uint32_t height)
         return RHI_ERROR_INVALID_STATE;
     batch->clip_scale_x = 2.0f / (float)width;
     batch->clip_scale_y = 2.0f / (float)height;
+    batch->clipping = 0;
     batch->vertex_count = 0;
     batch->span_count = 0;
     batch->recording = 1;
+    return RHI_OK;
+}
+
+int32_t hue_draw_clip_rect(void *opaque, float x, float y, float width, float height)
+{
+    hue_draw_batch_t *batch = opaque;
+    if (!batch || !(width >= 0.0f) || !(height >= 0.0f))
+        return RHI_ERROR_INVALID_ARGUMENT;
+    if (!batch->recording) return RHI_ERROR_INVALID_STATE;
+    const float bounds[4] = {
+        x * batch->clip_scale_x - 1.0f, y * batch->clip_scale_y - 1.0f,
+        (x + width) * batch->clip_scale_x - 1.0f,
+        (y + height) * batch->clip_scale_y - 1.0f
+    };
+    for (unsigned i = 0; i < 4; ++i)
+        if (!isfinite(bounds[i])) return RHI_ERROR_INVALID_ARGUMENT;
+    memcpy(batch->clip_bounds, bounds, sizeof bounds);
+    batch->clipping = 1;
+    return RHI_OK;
+}
+
+int32_t hue_draw_clear_clip(void *opaque)
+{
+    hue_draw_batch_t *batch = opaque;
+    if (!batch) return RHI_ERROR_INVALID_ARGUMENT;
+    if (!batch->recording) return RHI_ERROR_INVALID_STATE;
+    batch->clipping = 0;
     return RHI_OK;
 }
 
@@ -311,6 +342,112 @@ static void hue_draw_commit(hue_draw_batch_t *batch, uint32_t count,
         batch->spans[batch->span_count - 1].count += count;
     }
     batch->vertex_count += count;
+}
+
+static unsigned hue_draw_outcode(const float *bounds, const hue_draw_vertex_t *v)
+{
+    return (v->clip[0] < bounds[0]) | ((v->clip[1] < bounds[1]) << 1) |
+           ((v->clip[0] > bounds[2]) << 2) | ((v->clip[1] > bounds[3]) << 3);
+}
+
+static hue_draw_vertex_t hue_draw_intersection(const hue_draw_vertex_t *a,
+                                              const hue_draw_vertex_t *b,
+                                              unsigned axis, float edge)
+{
+    /* Use the same order on both sides of a shared edge. Double differences
+     * also handle a segment spanning opposite finite float extremes. */
+    if (a->clip[axis] > b->clip[axis]) {
+        const hue_draw_vertex_t *tmp = a;
+        a = b;
+        b = tmp;
+    }
+    const double t = ((double)edge - a->clip[axis]) / ((double)b->clip[axis] - a->clip[axis]);
+    hue_draw_vertex_t v = *a;
+    const unsigned other = 1u - axis;
+    v.clip[axis] = edge;
+    v.clip[other] = (float)(a->clip[other] + t * ((double)b->clip[other] - a->clip[other]));
+    for (unsigned i = 0; i < 2; ++i)
+        v.uv[i] = (float)(a->uv[i] + t * ((double)b->uv[i] - a->uv[i]));
+    for (unsigned i = 0; i < 4; ++i)
+        v.color[i] = (float)(a->color[i] + t * ((double)b->color[i] - a->color[i]));
+    return v;
+}
+
+/* Clipping a convex triangle against four half-planes yields at most seven
+ * vertices. Only strictly crossing edges add vertices, so points already on
+ * the boundary aren't emitted twice. Fully inside triangles stay in place. */
+static const hue_draw_vertex_t *hue_draw_clip_triangle(const float *bounds,
+    const hue_draw_vertex_t *triangle, hue_draw_vertex_t polygon[7], uint32_t *count)
+{
+    const unsigned a = hue_draw_outcode(bounds, triangle);
+    const unsigned b = hue_draw_outcode(bounds, triangle + 1);
+    const unsigned c = hue_draw_outcode(bounds, triangle + 2);
+    if (a & b & c) return NULL;
+    *count = 3;
+    if (!(a | b | c)) return triangle;
+
+    hue_draw_vertex_t scratch[7];
+    const hue_draw_vertex_t *input = triangle;
+    for (unsigned plane = 0; plane < 4; ++plane) {
+        const unsigned axis = plane & 1u;
+        const float edge = bounds[plane];
+        hue_draw_vertex_t *output = (plane & 1u) ? polygon : scratch;
+        const hue_draw_vertex_t *previous = input + *count - 1;
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < *count; ++i) {
+            const hue_draw_vertex_t *v = input + i;
+            const float p = previous->clip[axis], q = v->clip[axis];
+            if ((p < edge && q > edge) || (p > edge && q < edge))
+                output[n++] = hue_draw_intersection(previous, v, axis, edge);
+            if (plane < 2 ? q >= edge : q <= edge) output[n++] = *v;
+            previous = v;
+        }
+        if (n < 3) return NULL;
+        input = output;
+        *count = n;
+    }
+    return polygon; /* The fourth pass always writes the caller's storage. */
+}
+
+/* Operate entirely in the uncommitted tail. First compact surviving triangles
+ * and check the exact fan sizes. Each survivor consumes at least three vertices,
+ * so expanding from the back cannot overwrite a triangle still to be read. */
+static rhi_result_t hue_draw_commit_2d(hue_draw_batch_t *batch, uint32_t count,
+                                       rhi_texture_t texture)
+{
+    if (batch->clipping) {
+        const float *bounds = batch->clip_bounds;
+        if (bounds[0] == bounds[2] || bounds[1] == bounds[3]) return RHI_OK;
+        hue_draw_vertex_t *vertices = batch->vertices + batch->vertex_count;
+        hue_draw_vertex_t polygon[7];
+        uint32_t kept = 0, total = 0;
+        for (uint32_t i = 0; i < count; i += 3) {
+            uint32_t n;
+            const hue_draw_vertex_t *p = hue_draw_clip_triangle(bounds, vertices + i, polygon, &n);
+            if (!p) continue;
+            total += (n - 2) * 3;
+            if (total > HUE_DRAW_MAX_VERTICES - batch->vertex_count) return RHI_ERROR_LIMIT;
+            if (n > 3) p = vertices + i;
+            if (p != vertices + kept) memcpy(vertices + kept, p, 3 * sizeof(*p));
+            kept += 3;
+        }
+        count = total;
+        while (total > kept) {
+            uint32_t n;
+            kept -= 3;
+            const hue_draw_vertex_t *p = hue_draw_clip_triangle(bounds, vertices + kept, polygon, &n);
+            if (!p || (n - 2) * 3 > total - kept) return RHI_ERROR_INVALID_STATE;
+            total -= (n - 2) * 3;
+            for (uint32_t i = 2; i < n; ++i) {
+                hue_draw_vertex_t *dst = vertices + total + (i - 2) * 3;
+                dst[0] = p[0];
+                dst[1] = p[i - 1];
+                dst[2] = p[i];
+            }
+        }
+    }
+    hue_draw_commit(batch, count, texture, 0);
+    return RHI_OK;
 }
 
 static hue_draw_vertex_t hue_draw_vertex2(float x, float y, float u, float v,
@@ -358,8 +495,8 @@ static rhi_result_t hue_draw_rect_or_sprite(hue_draw_batch_t *batch, rhi_texture
     if (result != RHI_OK) return result;
     result = hue_draw_quad(batch, batch->vertices + batch->vertex_count,
                            x, y, width, height, uv, color);
-    if (result == RHI_OK) hue_draw_commit(batch, 6, texture, 0);
-    return result;
+    if (result != RHI_OK) return result;
+    return hue_draw_commit_2d(batch, 6, texture);
 }
 
 int32_t hue_draw_rect(void *opaque, float x, float y, float width, float height,
@@ -386,8 +523,7 @@ int32_t hue_draw_triangle(void *opaque, float x0, float y0, float x1, float y1,
         batch->vertices[batch->vertex_count + i] =
             hue_draw_vertex2(x, y, hue_draw_solid.u0, hue_draw_solid.v0, color);
     }
-    hue_draw_commit(batch, 3, batch->atlas, 0);
-    return RHI_OK;
+    return hue_draw_commit_2d(batch, 3, batch->atlas);
 }
 
 int32_t hue_draw_line(void *opaque, float x0, float y0, float x1, float y1,
@@ -419,8 +555,7 @@ int32_t hue_draw_line(void *opaque, float x0, float y0, float x1, float y1,
     batch->vertices[batch->vertex_count + 3] = hue_draw_vertex2(px[0], py[0], hue_draw_solid.u0, hue_draw_solid.v0, color);
     batch->vertices[batch->vertex_count + 4] = hue_draw_vertex2(px[2], py[2], hue_draw_solid.u0, hue_draw_solid.v0, color);
     batch->vertices[batch->vertex_count + 5] = hue_draw_vertex2(px[3], py[3], hue_draw_solid.u0, hue_draw_solid.v0, color);
-    hue_draw_commit(batch, 6u, batch->atlas, 0u);
-    return RHI_OK;
+    return hue_draw_commit_2d(batch, 6u, batch->atlas);
 }
 
 int32_t hue_draw_circle(void *opaque, float x, float y, float radius, uint32_t segments,
@@ -452,8 +587,7 @@ int32_t hue_draw_circle(void *opaque, float x, float y, float radius, uint32_t s
         batch->vertices[batch->vertex_count + i * 3u + 1] = hue_draw_vertex2(ax, ay, hue_draw_solid.u0, hue_draw_solid.v0, color);
         batch->vertices[batch->vertex_count + i * 3u + 2] = hue_draw_vertex2(bx, by, hue_draw_solid.u0, hue_draw_solid.v0, color);
     }
-    hue_draw_commit(batch, segments * 3u, batch->atlas, 0u);
-    return RHI_OK;
+    return hue_draw_commit_2d(batch, segments * 3u, batch->atlas);
 }
 
 int32_t hue_draw_rounded_rect(void *opaque, float x, float y, float width, float height,
@@ -492,7 +626,7 @@ int32_t hue_draw_rounded_rect(void *opaque, float x, float y, float width, float
         batch->vertices[batch->vertex_count + step * 3u + 1] = hue_draw_vertex2(ax, ay, hue_draw_solid.u0, hue_draw_solid.v0, color);
         batch->vertices[batch->vertex_count + step * 3u + 2] = hue_draw_vertex2(bx, by, hue_draw_solid.u0, hue_draw_solid.v0, color);
     }
-    hue_draw_commit(batch, count * 3u, batch->atlas, 0u); return RHI_OK;
+    return hue_draw_commit_2d(batch, count * 3u, batch->atlas);
 }
 
 int32_t hue_draw_gradient_rect(void *opaque, float x, float y, float width, float height,
@@ -511,7 +645,7 @@ int32_t hue_draw_gradient_rect(void *opaque, float x, float y, float width, floa
     batch->vertices[batch->vertex_count + 2] = hue_draw_vertex2_values(right, bottom, hue_draw_solid.u0, hue_draw_solid.v0, bottom_right->red, bottom_right->green, bottom_right->blue, bottom_right->alpha);
     batch->vertices[batch->vertex_count + 3] = batch->vertices[batch->vertex_count + 0]; batch->vertices[batch->vertex_count + 4] = batch->vertices[batch->vertex_count + 2];
     batch->vertices[batch->vertex_count + 5] = hue_draw_vertex2_values(left, bottom, hue_draw_solid.u0, hue_draw_solid.v0, bottom_left->red, bottom_left->green, bottom_left->blue, bottom_left->alpha);
-    hue_draw_commit(batch, 6u, batch->atlas, 0u); return RHI_OK;
+    return hue_draw_commit_2d(batch, 6u, batch->atlas);
 }
 
 int32_t hue_draw_sprite(void *opaque, uint32_t texture, float x, float y,
@@ -521,13 +655,19 @@ int32_t hue_draw_sprite(void *opaque, uint32_t texture, float x, float y,
     return hue_draw_rect_or_sprite(opaque, texture, x, y, width, height, uv, color);
 }
 
+/* Direction selects mirroring. All four endpoints must remain normalized. */
+static int hue_draw_valid_region(float u0, float v0, float u1, float v1)
+{
+    return u0 >= 0.0f && u0 <= 1.0f && u1 >= 0.0f && u1 <= 1.0f && u0 != u1 &&
+           v0 >= 0.0f && v0 <= 1.0f && v1 >= 0.0f && v1 <= 1.0f && v0 != v1;
+}
+
 int32_t hue_draw_sprite_region(void *opaque, uint32_t texture, float x, float y,
                                float width, float height, float u0, float v0, float u1, float v1,
                                const struct Color *color)
 {
     const hue_font_uv_t uv = {u0, v0, u1, v1};
-    if (!isfinite(u0) || !isfinite(v0) || !isfinite(u1) || !isfinite(v1) ||
-        u0 < 0.0f || v0 < 0.0f || u1 > 1.0f || v1 > 1.0f || !(u1 > u0) || !(v1 > v0))
+    if (!hue_draw_valid_region(u0, v0, u1, v1))
         return RHI_ERROR_INVALID_ARGUMENT;
     return hue_draw_rect_or_sprite(opaque, texture, x, y, width, height, uv, color);
 }
@@ -550,13 +690,13 @@ int32_t hue_draw_sprite_quads(void *opaque,uint32_t texture,const struct SpriteQ
     for(uint32_t i=0;i<(uint32_t)count;++i){
         const struct SpriteQuad *q=quads+i;
         if(!(q->width>0.0f)||!(q->height>0.0f)||!isfinite(q->width)||!isfinite(q->height)||
-           !isfinite(q->x)||!isfinite(q->y)||!isfinite(q->u0)||!isfinite(q->v0)||!isfinite(q->u1)||!isfinite(q->v1)||
-           q->u0<0.0f||q->v0<0.0f||q->u1>1.0f||q->v1>1.0f||!(q->u1>q->u0)||!(q->v1>q->v0))return RHI_ERROR_INVALID_ARGUMENT;
+           !isfinite(q->x)||!isfinite(q->y)||
+           !hue_draw_valid_region(q->u0,q->v0,q->u1,q->v1))return RHI_ERROR_INVALID_ARGUMENT;
         const hue_font_uv_t uv={q->u0,q->v0,q->u1,q->v1};
         result=hue_draw_quad(batch,batch->vertices+batch->vertex_count+i*6u,q->x,q->y,q->width,q->height,uv,color);
         if(result!=RHI_OK)return result;
     }
-    hue_draw_commit(batch,vertices,texture,0u);return RHI_OK;
+    return hue_draw_commit_2d(batch, vertices, texture);
 }
 
 int32_t hue_draw_sprite_transformed(void *opaque, uint32_t texture, float width, float height,
@@ -591,7 +731,7 @@ int32_t hue_draw_sprite_transformed(void *opaque, uint32_t texture, float width,
     batch->vertices[batch->vertex_count + 3] = batch->vertices[batch->vertex_count + 0];
     batch->vertices[batch->vertex_count + 4] = batch->vertices[batch->vertex_count + 2];
     batch->vertices[batch->vertex_count + 5] = hue_draw_vertex2(xy[2][0], xy[2][1], uv.u0, uv.v1, color);
-    hue_draw_commit(batch, 6u, texture, 0u); return RHI_OK;
+    return hue_draw_commit_2d(batch, 6u, texture);
 }
 
 int32_t hue_draw_sprite_transformed_mat3(void *opaque, uint32_t texture, float width, float height,
@@ -634,8 +774,7 @@ int32_t hue_draw_nine_slice(void *opaque, uint32_t texture, float x, float y,
                                xs[col], ys[row], xs[col + 1u] - xs[col], ys[row + 1u] - ys[row], uv, color);
         if (result != RHI_OK) return result;
     }
-    hue_draw_commit(batch, 54u, texture, 0u);
-    return RHI_OK;
+    return hue_draw_commit_2d(batch, 54u, texture);
 }
 
 int32_t hue_draw_text(void *opaque, const uint8_t *bytes, uint64_t size,
@@ -672,8 +811,7 @@ int32_t hue_draw_text(void *opaque, const uint8_t *bytes, uint64_t size,
             pen_x += HUE_FONT_ADVANCE * scale;
         }
     }
-    hue_draw_commit(batch, count, batch->atlas, 0);
-    return RHI_OK;
+    return hue_draw_commit_2d(batch, count, batch->atlas);
 }
 
 static rhi_result_t hue_draw_transform(float clip[4], const float xyz[3], const float mvp[16])
