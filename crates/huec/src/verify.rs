@@ -1885,6 +1885,24 @@ fn can_transfer_owner(ty: &Type) -> bool {
     unknown(leaf).is_some()
 }
 
+/// Validate the exact supported owner-bearing parent enum return and its
+/// selected Copy/nonowning payload. A tag alone never authorizes an owner.
+pub(crate) fn valid_owner_enum_tag(signature: &Signature, tag: usize, field: usize) -> bool {
+    if signature.type_params != 0 || signature.foreign.is_some() || signature.ffi.is_some()
+        || !signature.ret.needs_drop() || !can_transfer_owner(&signature.ret)
+    {
+        return false;
+    }
+    let Type::Record(record)=&signature.ret else {return false;};
+    let Some(variants)=&record.enum_payloads else {return false;};
+    if field==0 || variants.get(tag).copied().flatten()!=Some(field)
+        || !matches!(record.fields.first().map(|f|&f.ty),Some(Type::Int(_)))
+        || variants.iter().any(|v|v.is_none_or(|i|i==0||i>=record.fields.len()))
+    {return false;}
+    let Some(payload)=record.fields.get(field).map(|f|&f.ty) else {return false;};
+    payload.is_copy() && !payload.needs_drop() && unknown(payload).is_some()
+}
+
 /// Materialize the initialized shape supplied by a verified by-value boundary.
 /// This creates abstract identities without claiming a new allocation event.
 fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
@@ -9224,7 +9242,20 @@ impl Checker<'_> {
                 Contents::Invalid(span, "Ownership transferred through this call");
         }
         if returns_owner {
-            result = boundary_value(state, &signature.ret, span);
+            // Only a verified direct signature can publish this exact typed
+            // fact. Construct the active nonowning payload and no hypothetical
+            // inactive roots; do not alter the ordinary transfer checks.
+            let precise = call_memory.and_then(|memory|memory.owner_enum_result.as_ref())
+                .filter(|fact| fact.return_ty==signature.ret
+                    && valid_owner_enum_tag(signature,fact.tag,fact.field))
+                .and_then(|fact| {
+                    let Type::Record(record)=&signature.ret else {return None;};
+                    let mut fields=vec![Value::Unit;record.fields.len()];
+                    fields[0]=Value::Int(Number::exact(fact.tag as i128));
+                    fields[fact.field]=boundary_value(state,&record.fields[fact.field].ty,span)?;
+                    Some(Value::Record(fields))
+                });
+            result = precise.or_else(||boundary_value(state, &signature.ret, span));
             if let (Some(Value::Owned(root)), Some(facts)) = (
                 &result,
                 call_memory.and_then(|summary| summary.owner_result),
@@ -10486,7 +10517,33 @@ impl Checker<'_> {
                 return;
             }
         }
+        // Record one lattice observation on every successful return from an
+        // owner-bearing parent enum, including a body with written ensures.
+        // Unknown/mixed observations are never skipped (or resurrected).
+        let owner_enum = function.signature.ret.needs_drop()
+            && matches!(&function.signature.ret,Type::Record(r) if r.enum_payloads.is_some());
+        if owner_enum {
+            let tag_field=(|| {
+                if !transferred.is_empty() || function.trait_contract.is_some()
+                    || function.callees.contains(&function.id) {return None;}
+                let Type::Record(record)=&function.signature.ret else{return None;};
+                let Value::Record(values)=&value else{return None;};
+                if values.len()!=record.fields.len() {return None;}
+                let Some(Value::Int(tag))=values.first() else{return None;};
+                let tag=usize::try_from(state.narrowed(tag).singleton()?).ok()?;
+                let field=record.enum_payloads.as_ref()?.get(tag).copied().flatten()?;
+                if !valid_owner_enum_tag(&function.signature,tag,field)
+                    || matches!(&values[field],Value::Unit)
+                        && record.fields[field].ty!=Type::Unit
+                    || values.iter().enumerate().any(|(i,v)|i!=0 && i!=field && !matches!(v,Value::Unit))
+                {return None;}
+                Some((tag,field))
+            })();
+            let fact=ReturnFacts::OwnerEnum { tag_field };
+            self.report.return_facts=Some(self.report.return_facts.map_or(fact,|old|old.join(fact)));
+        }
         if function.signature.ensures.is_empty() {
+            if owner_enum {return;}
             let facts = match &value {
                 Value::Int(_) | Value::Bool(_) => ReturnFacts::Scalar(state.scalar_facts(&value)),
                 Value::Owned(root) if matches!(&function.signature.ret, Type::Owner(inner) if matches!(inner.as_ref(), Type::Int(_) | Type::Bool)) =>

@@ -74,22 +74,145 @@ fn plain_freestanding_std_get_and_text_ignore_only_dormant_missing_allocator() {
     }
 }
 
+fn check_firmware(f:&Fixture,source:&str)->hue::Check {
+    let mut session=Session::one_shot();
+    session.set_firmware_target(Some(hue::target::FirmwareTarget::X86_64Qemu));
+    f.check(&mut session,source)
+}
+
+fn assert_layout_only_firmware(checked:&hue::Check) {
+    assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+    for storage_elision in [false,true] {
+        let image=native::emit_firmware_c(checked,native::Optimizations {
+            storage_elision,..Default::default()
+        }).unwrap_or_else(|e|panic!("layout-only firmware requires actual independent proof: {e:?}"));
+        assert!(image.header.contains("typedef struct { uint8_t *data; uint64_t len, cap; } hue_owned_string;"));
+        assert!(image.c_sources.is_empty()&&image.foreign_units.is_empty()&&image.links.is_empty());
+        let body=image.units.join("\n");
+        for text in [image.header.as_str(),body.as_str()] {
+            for forbidden in ["hue_string_extend","malloc(","realloc(","free(","hue_c_slot_"] {
+                assert!(!text.contains(forbidden),"{forbidden} entered layout-only firmware");
+            }
+        }
+    }
+}
+
+const INLINE_COMPACT:&str=r#"#[target(freestanding)]
+use std::string::compact::compact_empty;
+fn main()->i32 {
+    let value=compact_empty();
+    if !value.is_inline(){return 1;}
+    if value.len()!=0{return 2;}
+    if value.as_string()!=""{return 3;}
+    0
+}"#;
+const INLINE_USER_ENUM:&str=r#"#[target(freestanding)]
+use std::string::String;
+enum Value { Inline(i32), Heap(@String) }
+fn main()->i32 {
+    let value:Value=Value::Inline(7);
+    if value is Value::Inline {
+        let inline:&Value::Inline=&value;
+        if inline.0==7{ return 0; }
+    }
+    1
+}"#;
+
 #[test]
-fn inline_compact_value_verifies_but_firmware_container_representation_is_unsupported() {
+fn verified_inline_compact_value_keeps_its_layout_without_allocating_runtime() {
     let f=Fixture::new();
-    let source=format!("{FREE} {}", r#"use std::string::compact::compact_empty; fn main()->i32{let v=compact_empty(); if v.is_inline(){0}else{1}}"#);
-    let plain=f.check(&mut Session::one_shot(),&source);
+    let plain=f.check(&mut Session::one_shot(),INLINE_COMPACT);
     assert_dormant(&plain);
-    let mut firmware=Session::one_shot();
-    firmware.set_firmware_target(Some(hue::target::FirmwareTarget::X86_64Qemu));
-    let checked=f.check(&mut firmware,&source);
+    let checked=check_firmware(&f,INLINE_COMPACT);
     assert_dormant(&checked);
-    // The existing native backend requires a fixed slot provider for a
-    // reachable heap-bearing container representation, even for this inline
-    // variant. Availability of dormant helpers does not expand that backend.
-    let error=native::emit_firmware_c(&checked,native::Optimizations::default()).err().expect("firmware container storage remains unsupported");
+    assert_layout_only_firmware(&checked);
+    assert_layout_only_firmware(&check_firmware(&f,INLINE_USER_ENUM));
+}
+
+#[test]
+fn layout_only_gate_does_not_grant_heap_trust_or_native_owner_authority() {
+    let f=Fixture::new();
+    // First prove the representation is genuinely admitted. Then alter just
+    // the published proof status/effect, with no frontend diagnostics to hide
+    // behind. A native backend must not emit this incomplete authority.
+    for variant in 0..3 {
+        let mut checked=check_firmware(&f,INLINE_COMPACT);
+        assert_layout_only_firmware(&checked);
+        let id=checked.project.functions.iter().position(|entry|
+            entry.function.name=="main" && !checked.project.is_std_module(entry.module)).unwrap();
+        match variant {
+            0=>checked.summaries[id].status=VerificationStatus::Unverified,
+            1=>checked.summaries[id].effects.may_deallocate=true,
+            _=>checked.summaries[id].assumes_local_trust=true,
+        }
+        checked.diagnostics.clear();
+        let error=native::emit_firmware_c(&checked,native::Optimizations::default()).err().expect("native proof gate");
+        assert_eq!(error.code,"HUE-N003");
+        assert!(error.reason.iter().any(|r|r.contains("layout-only String storage requires")));
+    }
+
+    let import="use std::string::compact::compact_empty;";
+    for (index,source) in [
+        format!("{FREE} {import} trusted ffi fn external()->i32 effects:[]; fn main()->i32{{let value=compact_empty(); if value.is_inline(){{external()}}else{{1}}}}"),
+        format!("{FREE} {import} ffi export fn external()->i32{{0}} fn main()->i32{{let value=compact_empty(); if value.is_inline(){{0}}else{{1}}}}"),
+        format!("{FREE} {import} fn guarded(n:i32)->i32{{#[trust(n<4,reason=\"fixture\")];n}} fn main()->i32{{let value=compact_empty(); if value.is_inline(){{guarded(3)}}else{{1}}}}"),
+        format!("{FREE} {import} trusted ffi fn owner()->@i32 effects:[]; @fn main()->i32{{let value=compact_empty();let owned=owner();~owned;if value.is_inline(){{0}}else{{1}}}}"),
+    ].into_iter().enumerate() {
+        let mut checked=check_firmware(&f,&source);
+        // The scalar foreign, export and local-trust fixtures deliberately
+        // have valid frontend bodies. Only the owner ingress can fail earlier.
+        if index<3 {
+            assert!(checked.diagnostics.is_empty(),"{source}: {:#?}",checked.diagnostics);
+        }
+        if index==2 {
+            assert!(checked.summaries.iter().any(|s|s.assumes_local_trust));
+        }
+        checked.diagnostics.clear();
+        assert!(native::emit_firmware_c(&checked,native::Optimizations::default()).is_err(),"{source}");
+    }
+    // Keep named external freestanding policy unchanged. The new capability
+    // applies only to the existing built-in C firmware environment.
+    let mut external=hue::target::ExternalTarget::new(hue::ffi::CAbi::Sysv64);
+    external.name=Some("MockBoard".into());
+    external.environment=hue::resolve::TargetKind::Freestanding;
+    let mut session=Session::one_shot();
+    session.set_source_os(hue::target::SourceOs::Other);
+    session.set_external_target(external);
+    let mut c=f.check(&mut session,INLINE_USER_ENUM);
+    c.diagnostics.clear();
+    assert!(native::emit_c_external_freestanding(&c,native::Optimizations::default(),"board_main").is_err());
+
+    // A real no-slot map remains unsupported even without inserting data.
+    let map=check_firmware(&f,r#"#[target(freestanding)]
+        use std::collections::HashMap;
+        fn main()->i32{let map: HashMap<i32> = HashMap::new();if map.len()==0{0}else{1}}"#);
+    assert!(map.diagnostics.is_empty(),"{:#?}",map.diagnostics);
+    let error=native::emit_firmware_c(&map,native::Optimizations::default()).err().expect("map requires runtime");
     assert_eq!(error.code,"HUE-N003");
-    assert!(error.reason.iter().any(|reason|reason=="firmware container storage requires a fixed slot provider"));
+    assert!(error.reason.iter().any(|r|r.contains("container storage requires a fixed slot provider")));
+}
+
+#[test]
+fn helper_requiring_string_operations_remain_unavailable_without_slots() {
+    let f=Fixture::new();
+    let refused=check_firmware(&f,r#"#[target(freestanding)]
+        #[allocator(std::alloc::Refuse)]
+        use std::string::compact::compact_string;
+        @fn main()->i32 {
+            let result=compact_string@("123456789012345678901234");
+            if result==None{return 0;}
+            let value=result.inner();~value;
+            1
+        }"#);
+    assert!(refused.diagnostics.is_empty(),"{:#?}",refused.diagnostics);
+    let error=native::emit_firmware_c(&refused,native::Optimizations::default()).err().expect("Refuse does not grant String helper");
+    assert_eq!(error.code,"HUE-N003");
+    assert!(error.reason.iter().any(|r|r.contains("container storage requires a fixed slot provider")));
+
+    let mut reached=check_firmware(&f,&format!("{FREE} {COMPACT} {CALL} @fn main()->i32{{consume@()}}"));
+    assert!(reached.diagnostics.iter().any(|d|d.code=="HUE-M013"),"{:#?}",reached.diagnostics);
+    reached.diagnostics.clear();
+    assert!(native::emit_firmware_c(&reached,native::Optimizations::default()).is_err());
 }
 
 #[test]

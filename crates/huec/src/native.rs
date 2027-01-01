@@ -563,6 +563,9 @@ fn emit_c_target(
             "firmware cannot depend on foreign code",
         ));
     }
+    if program.firmware_string_layout_only() {
+        validate_firmware_string_layout_only(&program)?;
+    }
     let reviewed_provider = if external_freestanding { crate::session::provider_bridge::admit(check)? } else { None };
     if external_freestanding {
         if slots {
@@ -1118,6 +1121,51 @@ pub(crate) fn provider_dependencies(function:&Function)->Vec<usize> {
     selectors
 }
 
+/// A type layout is not an allocation capability. This narrowly admits a
+/// compiler-generated C representation only when every emitted body and the
+/// proof dependencies it used independently exclude heap and foreign effects.
+/// Do not assume a particular enum tag, even for known std type names.
+fn validate_firmware_string_layout_only(program: &plan::Program<'_>) -> Result<(), Diagnostic> {
+    let check=program.check;
+    let error=||unsupported(program.root,
+        "firmware layout-only String storage requires an independently verified heap-free and foreign-free closure");
+    if !program.inline.is_empty() || !program.slot_providers.is_empty()
+        || program.functions.iter().any(|f| f.signature.foreign.is_some() || f.signature.ffi.is_some())
+    {
+        return Err(error());
+    }
+    // Include erased proof operands via reached calls, and specialized native
+    // bodies via their original verified IDs. Fail closed on missing indices.
+    let mut pending=program.functions.iter().map(|f| program.origin(f.id)).collect::<Vec<_>>();
+    let mut visited=BTreeSet::new();
+    while let Some(id)=pending.pop() {
+        if !visited.insert(id) {continue;}
+        let (Some(function),Some(report),Some(summary))=(
+            check.functions.get(id),check.reports.get(id),check.summaries.get(id))
+        else {return Err(error());};
+        if !summary.independently_verified()
+            || function.signature.foreign.is_some() || function.signature.ffi.is_some()
+            || summary.effects.may_allocate || summary.effects.may_resize || summary.effects.may_deallocate
+            || report.allocation_origin.is_some() || report.reached_allocating_call
+            || report.reached_resize || report.reached_deallocation
+            || !report.diagnostics.is_empty() || !report.unchecked_bounds.is_empty()
+            || !report.local_trust.is_empty() || !report.trusted_c.is_empty()
+            || report.assumes_foreign_contracts || !report.allocation_assumptions.is_empty()
+        {
+            return Err(error());
+        }
+        pending.extend(report.reached_calls.iter().map(|call|call.callee));
+    }
+    // Repeat the existing strict no-heap policy at this new machine-code
+    // admission, even if a caller removed frontend diagnostics.
+    if let Some(diagnostic)=crate::session::heap_policy::check(
+        check,crate::resolve::PackageKind::Exe,None,false)
+    {
+        return Err(diagnostic);
+    }
+    Ok(())
+}
+
 fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work), Diagnostic> {
     let mut types = Types {
         ape: program.check.project.ape,
@@ -1129,6 +1177,7 @@ fn prepare_c_units(program: &plan::Program<'_>) -> Result<(Types, String, Work),
         instrument_trust: program.instrument_trust,
         archive: program.entry.is_none() || program.check.project.ape,
         freestanding: program.check.project.target==TargetKind::Freestanding,
+        firmware_string_layout_only: program.firmware_string_layout_only(),
         virtual_stack: virtual_stack_host(program),
         ..Work::default()
     };
@@ -1453,7 +1502,10 @@ fn finish_c_units(
         header.push('\n');
     }
     if program.strings {
-        header.push_str("typedef struct { uint8_t *data; uint64_t len, cap; } hue_owned_string;\nextern uint8_t hue_string_extend(hue_owned_string *, const uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);\n");
+        header.push_str("typedef struct { uint8_t *data; uint64_t len, cap; } hue_owned_string;\n");
+        if !program.firmware_string_layout_only() {
+            header.push_str("extern uint8_t hue_string_extend(hue_owned_string *, const uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);\n");
+        }
     }
     if virtual_stack {
         header.push_str(include_str!("native/data_stack_region.h"));
@@ -1481,7 +1533,9 @@ fn finish_c_units(
                 "firmware cannot depend on foreign sources or native libraries",
             ));
         }
-        if (program.maps || program.strings) && program.slot_layout().is_none() {
+        if (program.maps || (program.strings && !program.firmware_string_layout_only()))
+            && program.slot_layout().is_none()
+        {
             return Err(unsupported(
                 program.root,
                 "firmware container storage requires a fixed slot provider",
@@ -1510,7 +1564,7 @@ fn finish_c_units(
             origin: program.root,
         });
     }
-    if program.strings {
+    if program.strings && !program.firmware_string_layout_only() {
         let mut text = String::from("#include \"program.h\"\n");
         if !types.has_utf8 {
             utf8::emit_c(&mut text);
@@ -1925,6 +1979,7 @@ struct Work {
     void_callbacks: BTreeMap<usize, (Vec<Type>, Span)>,
     archive: bool,
     freestanding: bool,
+    firmware_string_layout_only: bool,
     virtual_stack: bool,
     frame_data_locals:BTreeSet<usize>,
     frame_data_colors:BTreeMap<usize,usize>,
@@ -3138,8 +3193,12 @@ impl Body<'_> {
         let release = if self.slot_layout.is_some() {
             "hue_c_slot_release"
         } else if self.work.freestanding {
-            // Without a slot provider, firmware can only produce empty arrays
-            // and refused requests. Neither has backing storage to release.
+            if self.work.firmware_string_layout_only {
+                // The admitted closure cannot acquire a nonnull heap owner.
+                // Never silently accept or release unexpected backing storage.
+                writeln!(self.out, "    if ({value} != NULL) __builtin_trap();").unwrap();
+            }
+            // Existing provider-free firmware has no storage to release.
             return;
         } else {
             "free"
@@ -3148,6 +3207,19 @@ impl Body<'_> {
     }
 
     fn drop_owned_value(&mut self, value: &str, ty: &Type) {
+        if self.work.firmware_string_layout_only {
+            // Reject unexpected backing before reading a nested boxed payload
+            // or iterating an owned array. The normal active-tag checks below
+            // still guard every enum/Option field before it is inspected.
+            if ty.boxed_payload().is_some() || ty.optional_boxed_payload().is_some() {
+                self.drop_owner(value);
+                return;
+            }
+            if matches!(ty, Type::HeapArray(_) | Type::OwnedString | Type::TraitOwner(_)) {
+                self.drop_owner(&format!("({value}).data"));
+                return;
+            }
+        }
         if let Some(payload) = ty.boxed_payload().or_else(|| ty.optional_boxed_payload())
             && payload.needs_drop() {
             writeln!(self.out, "    if ({value} != NULL) {{").unwrap();

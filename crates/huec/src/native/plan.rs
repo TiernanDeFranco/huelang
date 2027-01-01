@@ -30,7 +30,10 @@ pub(super) struct Program<'a> {
     pub(super) check: &'a Check,
     pub(super) entry: Option<usize>,
     pub(super) root: Span,
+    // Layout can be needed even when no operation calls the owned-string
+    // runtime (an inactive owner-bearing enum alternative is one example).
     pub(super) strings: bool,
+    pub(super) string_runtime: bool,
     pub(super) maps: bool,
     pub(super) math: bool,
     pub(super) slot_providers: BTreeSet<usize>,
@@ -266,6 +269,16 @@ impl SlotLayout<'_> {
 }
 
 impl Program<'_> {
+    /// This only selects the new representation path; native emission must
+    /// independently validate its complete proof closure before using it.
+    pub(super) fn firmware_string_layout_only(&self) -> bool {
+        self.check.project.firmware.is_some()
+            && self.strings
+            && !self.string_runtime
+            && !self.maps
+            && self.slot_layout().is_none()
+    }
+
     pub(super) fn slot_layout(&self) -> Option<SlotLayout<'_>> {
         (!self.slot_providers.is_empty()).then_some(SlotLayout {
             payloads: &self.slot_payloads,
@@ -630,6 +643,7 @@ pub(super) fn prepare(
     let mut origins = HashMap::new();
     let mut address_taken = BTreeSet::new();
     let mut strings = false;
+    let mut string_runtime = false;
     let mut maps = false;
     let mut math = false;
     let mut functions = Vec::new();
@@ -847,8 +861,13 @@ pub(super) fn prepare(
                                 "use a direct call so the allocator provider can be selected for this call",
                             ));
                         }
-                        E::OwnedString(..) => {
+                        E::OwnedString(op, _) => {
                             strings = true;
+                            string_runtime |= !matches!(op,
+                                crate::ir::OwnedStringOp::New
+                                    | crate::ir::OwnedStringOp::Len
+                                    | crate::ir::OwnedStringOp::Capacity
+                                    | crate::ir::OwnedStringOp::View);
                             let byte = super::owned_string::BYTE;
                             if slot_provider.is_some()
                                 && !slot_arrays.iter().any(|(ty, _, _)| *ty == byte)
@@ -1090,6 +1109,7 @@ pub(super) fn prepare(
         entry,
         root,
         strings,
+        string_runtime,
         maps,
         math,
         slot_providers,

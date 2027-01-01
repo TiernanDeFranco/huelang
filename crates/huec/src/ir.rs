@@ -2089,8 +2089,19 @@ impl WriteFootprint {
 pub(crate) struct CallMemory {
     pub scalar_update: Option<ScalarUpdate>,
     pub owner_result: Option<crate::inference::ScalarFacts>,
+    pub owner_enum_result: Option<OwnerEnumResult>,
     pub text_result: Option<TextReturn>,
     pub slice_result: Option<SliceReturn>,
+}
+
+/// Narrow direct-call fact. This is attached to the *current* exact typed
+/// return signature after independent verification; persisted reports use
+/// relative indices only, never a process-local type or allocation identity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct OwnerEnumResult {
+    pub return_ty: Type,
+    pub tag: usize,
+    pub field: usize,
 }
 
 /// Caller-relative view; mutability is preserved by the verified signature. None preserves the entire argument; Some is

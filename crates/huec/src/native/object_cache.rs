@@ -139,6 +139,7 @@ pub(super) fn key(
         program.maps,
     )
         .hash(&mut key);
+    program.string_runtime.hash(&mut key);
     optimizations.target_cpu.hash(&mut key);
     optimizations.target_cpu.features().hash(&mut key);
     sequence(&mut key, "lowered-functions", &program.functions, jobs);

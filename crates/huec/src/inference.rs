@@ -112,6 +112,10 @@ impl ScalarFacts {
 pub(crate) enum ReturnFacts {
     Scalar(ScalarFacts),
     Owned(ScalarFacts),
+    /// All successful returns of an owner-bearing parent enum agree on an
+    /// active nonowning Copy payload; None is absorbing unknown/disagreement.
+    /// The tag and field are relative to this function's verified return type.
+    OwnerEnum { tag_field: Option<(usize, usize)> },
     Option {
         may_be_absent: bool,
         present: Option<ScalarFacts>,
@@ -123,6 +127,8 @@ impl ReturnFacts {
         match (self, next) {
             (Self::Scalar(left), Self::Scalar(right)) => Self::Scalar(left.join(right)),
             (Self::Owned(left), Self::Owned(right)) => Self::Owned(left.join(right)),
+            (Self::OwnerEnum { tag_field: left }, Self::OwnerEnum { tag_field: right }) =>
+                Self::OwnerEnum { tag_field: if left == right { left } else { None } },
             (
                 Self::Option {
                     may_be_absent: absent_left,
@@ -156,7 +162,7 @@ pub(crate) fn infer(function: &Function, facts: Option<ReturnFacts>) -> Option<I
     let result = expression(E::Local(usize::MAX), ty.clone(), at);
     match facts {
         ReturnFacts::Scalar(facts) => scalar_predicate(facts, result, "result", at),
-        ReturnFacts::Owned(_) => None,
+        ReturnFacts::Owned(_) | ReturnFacts::OwnerEnum { .. } => None,
         ReturnFacts::Option {
             may_be_absent,
             present,
@@ -627,6 +633,17 @@ mod requirement_tests {
     use crate::ir::{Effects, Local, Signature};
 
     const AT: Span = Span::new(0, 10, 15);
+
+    #[test]
+    fn owner_enum_return_disagreement_is_absorbing() {
+        let a=ReturnFacts::OwnerEnum {tag_field:Some((0,1))};
+        let b=ReturnFacts::OwnerEnum {tag_field:Some((1,2))};
+        let unknown=ReturnFacts::OwnerEnum {tag_field:None};
+        assert!(matches!(a.join(a),ReturnFacts::OwnerEnum {tag_field:Some((0,1))}));
+        for fact in [a.join(b).join(a),b.join(a).join(b),a.join(unknown).join(a),unknown.join(a)] {
+            assert!(matches!(fact,ReturnFacts::OwnerEnum {tag_field:None}));
+        }
+    }
 
     fn frame(params: &[(&str, Type, bool)]) -> Function {
         let params = params

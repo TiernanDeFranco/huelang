@@ -1179,6 +1179,21 @@ impl Session {
                             signatures[id].call_memory = call_memory(&functions[id], report);
                             inference::infer(&functions[id], report.return_facts)
                         };
+                        // The local report/memory entry may have been cached
+                        // before transitive verdicts were complete. Only the
+                        // final independent summary publishes enum tag facts.
+                        let publish_owner_enum=summary.independently_verified()
+                            && group.len()==1 && !functions[id].callees.contains(&id)
+                            && functions[id].trait_contract.is_none();
+                        if !publish_owner_enum
+                            && let Some(memory)=&mut signatures[id].call_memory
+                            && memory.owner_enum_result.is_some()
+                        {
+                            Arc::make_mut(memory).owner_enum_result=None;
+                            if memory.scalar_update.is_none() && memory.owner_result.is_none()
+                                && memory.text_result.is_none() && memory.slice_result.is_none()
+                            {signatures[id].call_memory=None;}
+                        }
                         if let Some(inferred) = inferred {
                             signatures[id].ensures.push(inferred.expression);
                             inferred_contracts[id] = Some(inferred.description);
@@ -1549,10 +1564,20 @@ fn call_memory(function: &Function, report: &verify::Report) -> Option<Arc<crate
         Some(inference::ReturnFacts::Owned(facts)) => Some(facts),
         _ => None,
     };
-    (scalar_update.is_some() || owner_result.is_some() || report.text_return.is_some() || report.slice_return.is_some()).then(|| {
+    let owner_enum_result=match report.return_facts {
+        Some(inference::ReturnFacts::OwnerEnum { tag_field: Some((tag,field)) })
+            if !report.inference_blocked && function.trait_contract.is_none()
+                && !function.callees.contains(&function.id)
+                && verify::valid_owner_enum_tag(&function.signature,tag,field) =>
+                Some(crate::ir::OwnerEnumResult {return_ty:function.signature.ret.clone(),tag,field}),
+        _=>None,
+    };
+    (scalar_update.is_some() || owner_result.is_some() || owner_enum_result.is_some()
+        || report.text_return.is_some() || report.slice_return.is_some()).then(|| {
         Arc::new(crate::ir::CallMemory {
             scalar_update,
             owner_result,
+            owner_enum_result,
             text_result: report.text_return.clone(),
             slice_result: report.slice_return,
         })

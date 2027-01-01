@@ -1325,7 +1325,7 @@ impl StoredProof {
             reached_calls,
             proven_branches,
             return_facts: if let Some(facts) = &self.returns {
-                Some(facts.decode()?)
+                Some(facts.decode(function)?)
             } else {
                 None
             },
@@ -1518,6 +1518,7 @@ fn proof_code(code: &str) -> Option<&'static str> {
 enum StoredReturn {
     Scalar(StoredScalar),
     Owned(StoredScalar),
+    OwnerEnum { tag_field: Option<(usize, usize)> },
     Option {
         may_be_absent: bool,
         present: Option<StoredScalar>,
@@ -1529,6 +1530,7 @@ impl StoredReturn {
         match value {
             ReturnFacts::Scalar(value) => Self::Scalar(StoredScalar::encode(value)),
             ReturnFacts::Owned(value) => Self::Owned(StoredScalar::encode(value)),
+            ReturnFacts::OwnerEnum { tag_field } => Self::OwnerEnum { tag_field },
             ReturnFacts::Option {
                 may_be_absent,
                 present,
@@ -1539,10 +1541,19 @@ impl StoredReturn {
         }
     }
 
-    fn decode(&self) -> Option<ReturnFacts> {
+    fn decode(&self,function:&Function) -> Option<ReturnFacts> {
         Some(match self {
             Self::Scalar(value) => ReturnFacts::Scalar(value.decode()?),
             Self::Owned(value) => ReturnFacts::Owned(value.decode()?),
+            Self::OwnerEnum { tag_field } => {
+                // Cache entries are keyed to the verified body/type and build.
+                // Never replay a relative index into an incompatible return.
+                if let Some((tag,field))=tag_field
+                    && (function.trait_contract.is_some() || function.callees.contains(&function.id)
+                        || !crate::verify::valid_owner_enum_tag(&function.signature,*tag,*field))
+                {return None;}
+                ReturnFacts::OwnerEnum {tag_field:*tag_field}
+            }
             Self::Option {
                 may_be_absent,
                 present,
@@ -1617,6 +1628,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn persisted_owner_enum_indices_require_exact_supported_return_shape() {
+        let fixture=TestDirectory::new();
+        let entry=fixture.0.join("main.hue");
+        fs::write(&entry,"enum E{Inline(i32),Heap(@i32)} fn make()->E{E::Inline(7)} fn main(){}").unwrap();
+        let check=crate::Session::one_shot().check(&entry,crate::Settings::default());
+        assert!(check.diagnostics.is_empty(),"{:#?}",check.diagnostics);
+        let function=check.functions.iter().find(|f|f.signature.name=="make").unwrap();
+        let crate::ir::Type::Record(record)=&function.signature.ret else{panic!("expected enum")};
+        let variants=record.enum_payloads.as_ref().unwrap();
+        let inline=variants[0].unwrap();
+        let heap=variants[1].unwrap();
+        let good=StoredReturn::OwnerEnum {tag_field:Some((0,inline))};
+        assert!(matches!(good.decode(function),Some(ReturnFacts::OwnerEnum {tag_field:Some((0,i))}) if i==inline));
+        for invalid in [(0,heap),(1,heap),(usize::MAX,inline),(0,usize::MAX)] {
+            assert!(StoredReturn::OwnerEnum {tag_field:Some(invalid)}.decode(function).is_none());
+        }
+        let other=check.functions.iter().find(|f|f.signature.name=="main").unwrap();
+        assert!(good.decode(other).is_none());
     }
 
     fn test_entry() -> Entry {
