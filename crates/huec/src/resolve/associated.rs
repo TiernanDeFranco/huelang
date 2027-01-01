@@ -271,6 +271,21 @@ fn rebind_parameters(p:&mut Project,from:usize,to:usize,ty:Type,bindings:&Bindin
                 && let Ok(id) = p.lookup_record(from, path)
             {
                 *path = vec![bind_record(p, to, id)];
+            } else if from != to
+                && let T::Named(path) = &mut t.kind
+                && let Ok((target @ Target::Standard(super::StandardItem::String, owner), _)) =
+                    p.lookup(from, path)
+            {
+                // Owned String is a standard target, not a Record. Transport
+                // its resolved identity, not the spelling/import in the
+                // implementation module (which may be absent or shadowed).
+                let name = format!("<associated standard String {owner}>");
+                p.modules[to].names.entry(name.clone()).or_insert(Binding {
+                    span: t.span,
+                    visibility: Visibility::Private,
+                    symbol: Symbol::Definition(target),
+                });
+                *path = vec![name];
             }
         });
         ty

@@ -26,11 +26,14 @@ impl Fixture {
         Self(p)
     }
     fn verify(&self, ok: bool) -> Value {
+        self.verify_entry("main.hue", ok)
+    }
+    fn verify_entry(&self, entry: &str, ok: bool) -> Value {
         let output = Command::new(env!("CARGO_BIN_EXE_hue"))
             .current_dir(&self.0)
             .args([
                 "verify",
-                "main.hue",
+                entry,
                 "--audit",
                 "--deny-trust",
                 "--deny-unchecked",
@@ -506,4 +509,98 @@ fn main()->i32{
 "#;
  fs::write(f.0.join("main.hue"),src).unwrap();f.verify(true);
  fs::write(f.0.join("main.hue"),src.replace("let b:sig_process_arg_1=9","let b:sig_private_arg_0=9")).unwrap();f.verify(false);
+}
+
+
+// A concrete associated output may use a private import in its implementing
+// module. Every eagerly materialized bound instance must preserve this exact
+// standard String identity without adding an import to the generic caller.
+const CROSS_MODULE_CODEC: &str = r#"
+pub struct VariantOf<T>{pub unused:u8}
+pub trait Codec{type Output;pub fn encode(self,value:&Output)->bool;}
+impl Codec for VariantOf<u64>{type Output=u64;fn encode(self,value:&Output)->bool{*value==7}}
+impl Codec for VariantOf<@String>{type Output=@String;fn encode(self,value:&Output)->bool{(*value).as_string().len()==2}}
+"#;
+const CROSS_MODULE_CALLER: &str = r#"
+use pkg::codec::{Codec,VariantOf};
+fn encode_generic<C:Codec>(codec:C,value:&C::Output)->bool{codec.encode(value)}
+fn main()->i32{let id:u64=7;let codec:VariantOf<u64>=VariantOf{unused:0};if encode_generic(codec,&id){0}else{1}}
+"#;
+
+#[test]
+fn bound_associated_standard_string_keeps_its_declaring_module_identity() {
+    let f=Fixture::new();
+    let main=f.0.join("main.hue");
+    let codec=f.0.join("codec.hue");
+    fs::write(&main,CROSS_MODULE_CALLER).unwrap();
+    let imported=format!("use std::string::String;\n{CROSS_MODULE_CODEC}");
+    fs::write(&codec,&imported).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    assert!(f.verify(true)["verification_cache"]["persistent"]["hits"].as_u64().unwrap()>0);
+    let alias=format!("use std::string::String as Text;\n{}",CROSS_MODULE_CODEC.replace("@String","@Text"));
+    fs::write(&codec,&alias).unwrap();
+    assert_eq!(f.verify(true)["status"],"VERIFIED");
+    fs::write(&codec,CROSS_MODULE_CODEC.replace("@String","@std::string::String")).unwrap();
+    f.verify(true);
+    fs::write(&codec,&imported).unwrap();
+    fs::write(&main,CROSS_MODULE_CALLER.replace("fn encode_generic","struct String{tag:u64}\nfn encode_generic")).unwrap();
+    f.verify(true);
+    fs::write(&main,CROSS_MODULE_CALLER.replace("let id:u64=7","let id:bool=true")).unwrap();
+    let rejected=f.verify(false);
+    assert!(rejected["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-T004" && d["message"].as_str().unwrap().contains("expected &u64, found &bool")));
+    assert!(!rejected["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-T001"));
+    fs::write(&main,CROSS_MODULE_CALLER.replace("fn encode_generic","@fn encode_generic").replace("codec.encode(","codec.encode@(").replace("fn main","@fn main").replace("encode_generic(codec","encode_generic@(codec")).unwrap();
+    fs::write(&codec,imported.replace("pub fn encode","pub @fn encode").replace(";fn encode(",";@fn encode(")).unwrap();
+    f.verify(true);
+}
+
+#[test]
+fn bound_associated_standard_string_survives_both_cross_package_directions() {
+    let f=Fixture::new();
+    let dependency=f.0.join("codecdep");
+    fs::create_dir(&dependency).unwrap();
+    fs::write(f.0.join("hue.toml"),"name=\"consumer\"\nentry=\"main.hue\"\n[dependencies]\ncodecdep=\"codecdep\"\n").unwrap();
+    fs::write(dependency.join("hue.toml"),"name=\"codecdep\"\nentry=\"lib.hue\"\n").unwrap();
+    fs::write(dependency.join("codec.hue"),format!("use std::string::String;\n{CROSS_MODULE_CODEC}")).unwrap();
+    let reexport="pub use pkg::codec::{Codec,VariantOf};\n";
+    fs::write(dependency.join("lib.hue"),reexport).unwrap();
+    let consumer=CROSS_MODULE_CALLER.replace("pkg::codec","dep::codecdep::lib");
+    fs::write(f.0.join("main.hue"),&consumer).unwrap();
+    f.verify_entry(".",true);
+    fs::write(dependency.join("lib.hue"),format!("{reexport}pub fn encode_generic<C:Codec>(codec:C,value:&C::Output)->bool{{codec.encode(value)}}")).unwrap();
+    let from_dependency=consumer.replace("{Codec,VariantOf}","{Codec,VariantOf,encode_generic}").replace("fn encode_generic<C:Codec>(codec:C,value:&C::Output)->bool{codec.encode(value)}\n","");
+    assert_ne!(from_dependency,consumer);
+    fs::write(f.0.join("main.hue"),from_dependency).unwrap();
+    f.verify_entry(".",true);
+}
+
+#[test]
+fn transported_standard_string_does_not_accept_a_shadow_owner_or_break_record_binding() {
+    let f=Fixture::new();
+    let codec=f.0.join("codec.hue");
+    let main=f.0.join("main.hue");
+    let imported=format!("use std::string::String;\n{CROSS_MODULE_CODEC}");
+    fs::write(&codec,&imported).unwrap();
+    let reached=r#"
+use pkg::codec::{Codec,VariantOf};
+use std::string::String;
+fn encode_generic<C:Codec>(codec:C,value:&C::Output)->bool{codec.encode(value)}
+@fn main()->i32{
+ let result=String::from@("hi");if result==None{return 2;}
+ let text=result.inner();let codec:VariantOf<@String>=VariantOf{unused:0};
+ let ok=encode_generic(codec,&text);~text;if ok{0}else{1}
+}
+"#;
+    fs::write(&main,reached).unwrap();f.verify(true);
+    let wrong=reached.replace("use std::string::String;","use std::string::String as Text;\nstruct String{tag:u64}")
+        .replace("String::from@(\"hi\")","try_alloc@(String{tag:42})")
+        .replace("VariantOf<@String>","VariantOf<@Text>");
+    fs::write(&main,wrong).unwrap();
+    let rejected=f.verify(false);
+    assert!(rejected["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-T004" && d["message"].as_str().unwrap().contains("expected &@String, found &@pkg::main::String")));
+    fs::write(f.0.join("model.hue"),"pub struct Payload{pub tag:u64}").unwrap();
+    let custom=format!("use pkg::model::Payload;\n{}",CROSS_MODULE_CODEC.replace("@String","Payload").replace("(*value).as_string().len()==2","true"));
+    fs::write(&codec,custom).unwrap();
+    fs::write(&main,CROSS_MODULE_CALLER).unwrap();
+    f.verify(true);
 }
