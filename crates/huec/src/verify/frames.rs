@@ -56,8 +56,20 @@ impl Checker<'_> {
         if !footprint.unknown && !footprint.writes.iter().any(|prior| prior.covers(&written)) {
             footprint.writes.retain(|prior| !written.covers(prior));
             if footprint.writes.len() == WriteFootprint::MAX_WRITES {
-                footprint.unknown = true;
-                footprint.writes.clear();
+                // A saturated list of precise writes to a directly borrowed
+                // slice still has a known parameter-relative footprint. Widen
+                // to that whole slice, never to arbitrary external storage.
+                let whole = WritePath { parameter: written.parameter, projections: Vec::new() };
+                let direct_slice = matches!(self.locals.get(written.parameter).map(|p| &p.ty),
+                    Some(Type::Ptr { mutable: true, inner }) if matches!(inner.as_ref(), Type::Slice(_)));
+                let allowed = self.permission_frame.is_none_or(|frame| frame.writes.iter().any(|path| path.covers(&whole)));
+                if direct_slice && allowed && footprint.writes.iter().all(|prior| whole.covers(prior)) {
+                    footprint.writes.clear();
+                    footprint.writes.push(whole);
+                } else {
+                    footprint.unknown = true;
+                    footprint.writes.clear();
+                }
             } else if let Err(index) = footprint.writes.binary_search(&written) {
                 footprint.writes.insert(index, written);
             }

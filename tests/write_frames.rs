@@ -366,3 +366,75 @@ fn package_effect_edits_invalidate_persistent_callers() {
     assert_eq!(edited.diagnostics[0].code, "HUE-M009");
     assert_eq!(edited.cache.hits, 0);
 }
+
+
+#[test]
+fn bounded_native_slice_writes_widen_without_becoming_unknown() {
+    for cap in [4, 16, 64, 65, 128] {
+        let source = format!(r#"
+            fn fill(out: &mut [u32], n: usize) -> bool {{
+                if n > {cap} || n > out.len() {{ return false; }}
+                let mut i: usize = 0;
+                while i < n && i < out.len() && i < {cap}
+                    inv: [i <= n, i <= {cap}]
+                {{ out[i] = 4; i += 1; }}
+                true
+            }}
+            ffi export fn run() -> i32 {{
+                let z: u32 = 0;
+                let mut a: [u32; 2] = [z; 2];
+                if !fill(&mut a, 2) {{ return 1; }}
+                if a[0] == 4 && a[1] == 4 {{ 0 }} else {{ 1 }}
+            }}
+        "#);
+        let check = checked(&source);
+        assert!(check.diagnostics.is_empty(), "cap={cap}: {:#?}", check.diagnostics);
+        let fill = check.functions.iter().find(|f| f.signature.name == "fill").unwrap();
+        let footprint = &check.reports[fill.id].write_footprint;
+        assert!(!footprint.unknown, "cap={cap}");
+        assert!(footprint.writes.iter().all(|write| write.parameter == 0));
+        if cap > 64 {
+            assert_eq!(footprint.writes.len(), 1);
+            assert!(footprint.writes[0].projections.is_empty());
+        }
+        let run = check.functions.iter().find(|f| f.signature.name == "run").unwrap();
+        let caller = &check.reports[run.id].write_footprint;
+        assert!(!caller.unknown && caller.writes.is_empty(), "cap={cap}");
+    }
+}
+
+#[test]
+fn widening_native_slice_does_not_admit_stale_facts_or_mutable_globals() {
+    let helper = r#"
+        fn fill(out: &mut [u32], n: usize) -> bool {
+            if n > 65 || n > out.len() { return false; }
+            let mut i: usize = 0;
+            while i < n && i < out.len() && i < 65 inv: [i <= n, i <= 65] {
+                out[i] = 4;
+                i += 1;
+            }
+            true
+        }
+    "#;
+    let stale = checked(&format!(r#"
+        {helper}
+        fn main() {{
+            let z: u32 = 0;
+            let mut a: [u32; 2] = [z; 2];
+            fill(&mut a, 2);
+            #[assert(a[0] == 0)];
+        }}
+    "#));
+    assert!(stale.diagnostics.iter().any(|d| d.status.as_deref() == Some("UNPROVEN")), "{:#?}", stale.diagnostics);
+    let shared = checked(&format!(r#"
+        {helper}
+        static mut count: u32 = 0;
+        ffi export fn run() -> u32 {{
+            let z: u32 = 0;
+            let mut a: [u32; 2] = [z; 2];
+            fill(&mut a, 2);
+            count
+        }}
+    "#));
+    assert!(shared.diagnostics.iter().any(|d| d.code == "HUE-F020"), "{:#?}", shared.diagnostics);
+}
