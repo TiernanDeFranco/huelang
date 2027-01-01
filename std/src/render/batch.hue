@@ -49,6 +49,29 @@ pub trusted ffi @fn open(
               Read(vertex), Read(fragment), Read(fallback_vertex), Read(fallback_fragment),
               Read(bindings), Write(status)];
 
+/// Explicit offscreen color attachment format, shared by both 2D and depth-tested
+/// geometry pipelines. Accepts RGBA8_UNORM and RGBA8_SRGB where the selected
+/// renderer supports that target. Colors remain linear RGBA.
+pub trusted ffi @fn open_target(
+    device: Device, vertex: &[u32], fragment: &[u32],
+    fallback_vertex: &[u32], fallback_fragment: &[u32],
+    bindings: &[AutoBind], format: u32, status: &mut i32
+) -> Batch
+    symbol: "hue_draw_open_target"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Acquire(close),
+              Read(vertex), Read(fragment), Read(fallback_vertex), Read(fallback_fragment),
+              Read(bindings), Write(status)];
+
+pub macro open_canvas_target {
+    ($device: expr, $shader: ident, $format: expr, $status: expr) => {
+        std::render::batch::open_target@(
+            $device, &$shader.vertex_bindless, &$shader.fragment_bindless,
+            &$shader.vertex_fallback, &$shader.fragment_fallback,
+            &$shader.bindings, $format, $status,
+        )
+    }
+}
+
 /// Release GPU resources before closing the batch or shutting down its device.
 pub trusted ffi fn dispose(device: Device, batch: Batch) -> i32
     symbol: "hue_draw_dispose"
@@ -223,5 +246,15 @@ pub trusted ffi @fn open_native(
     status: &mut i32
 ) -> Batch
     symbol: "hue_draw_open_native"
+    effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Acquire(close),
+              Read(vertex), Read(fragment), Read(bindings), Write(status)];
+
+
+/// Explicit target format using the backend-native precompiled stage pair.
+pub trusted ffi @fn open_native_target(
+    device: Device, vertex: &[u32], fragment: &[u32], bindings: &[AutoBind],
+    format: u32, status: &mut i32
+) -> Batch
+    symbol: "hue_draw_open_native_target"
     effects: [Alloc, Dealloc, BorrowHandle(device, shutdown), Acquire(close),
               Read(vertex), Read(fragment), Read(bindings), Write(status)];

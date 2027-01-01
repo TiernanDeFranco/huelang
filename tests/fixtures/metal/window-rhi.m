@@ -24,6 +24,7 @@ typedef struct {
     _Atomic uint32_t presented;
     _Atomic uint32_t timestamp_ok;
     uint32_t submitted;
+    MTLPixelFormat pixel_format;
     BOOL framebuffer_only;
     id<MTLSharedEvent> pending_gate;
 } Witness;
@@ -32,7 +33,7 @@ static void observe(void*user,void*drawable,void*command){
     if(w->pending_gate){[cmd encodeWaitForEvent:w->pending_gate value:1];return;}
     id<MTLTexture>t=d.texture;
     w->width=t.width;w->height=t.height;w->pitch=(t.width*4+255)&~(size_t)255;
-    w->framebuffer_only=t.framebufferOnly;
+    w->framebuffer_only=t.framebufferOnly;w->pixel_format=t.pixelFormat;
     w->command=[cmd retain];w->submitted++;
     if(!w->framebuffer_only){
         w->pixels=[t.device newBufferWithLength:w->pitch*t.height options:MTLResourceStorageModeShared];
@@ -77,11 +78,12 @@ static int prove_frame(void *window,rhi_t*r,rhi_pipeline_t pipe,rhi_pipeline_t h
     CHECK(rhi_end_frame(r)==RHI_OK);
     CHECK(w->submitted==submitted&&w->width==width&&w->height==height&&w->command);
     CHECK(w->framebuffer_only ? !w->pixels : w->pixels!=nil);
+    CHECK(w->pixel_format==MTLPixelFormatBGRA8Unorm_sRGB);
     [w->command waitUntilCompleted];CHECK(w->command.status==MTLCommandBufferStatusCompleted);
     const unsigned char *p=w->pixels.contents;
     if(!w->framebuffer_only)for(size_t y=0;y<height;++y)for(size_t x=0;x<width;++x){
         const unsigned char*c=p+y*w->pitch+x*4;
-        CHECK(c[0]==128&&c[1]==64&&c[2]==255&&c[3]==255);
+        CHECK(abs((int)c[0]-188)<=1&&abs((int)c[1]-137)<=1&&c[2]==255&&c[3]==255);
     }
     for(int i=0;i<300&&atomic_load(&w->presented)<submitted;++i)pump(window);
     CHECK(atomic_load(&w->presented)==submitted);
@@ -164,13 +166,15 @@ int main(int argc,const char**argv){@autoreleasepool{
     rhi_pipeline_t pipe;CHECK(rhi_create_pipeline(r,&p,&pipe)==RHI_OK);
     const rhi_raster_state_t hdr_state={RHI_DEPTH_LESS,1,RHI_BLEND_OPAQUE,RHI_CULL_NONE,RHI_FRONT_CCW};
     rhi_pipeline_t hdr_pipe=0;CHECK(rhi_create_target_raster_pipeline(r,&p,&hdr_state,RHI_TARGET_FORMAT_RGBA16_FLOAT,&hdr_pipe)==RHI_OK);
+    rhi_pipeline_t unorm_pipe=0;CHECK(rhi_create_target_raster_pipeline(r,&p,&hdr_state,RHI_TARGET_FORMAT_RGBA8_UNORM,&unorm_pipe)==RHI_OK);
     rhi_target_desc_t offscreen={16,16,0,RHI_TARGET_FORMAT_RGBA8_UNORM};
     rhi_target_t target; rhi_texture_t texture;
     CHECK(rhi_create_target(r,&offscreen,&target,&texture)==RHI_OK);
     CHECK(rhi_begin_frame(r)==RHI_OK);
     float clear[]={0,0,0,1},ink[]={1,0.25,0.5,1};
     CHECK(rhi_begin_target(r,target,clear)==RHI_OK);
-    CHECK(rhi_set_pipeline(r,pipe)==RHI_OK);
+    CHECK(rhi_set_pipeline(r,pipe)==RHI_ERROR_INVALID_STATE);
+    CHECK(rhi_set_pipeline(r,unorm_pipe)==RHI_OK);
     CHECK(rhi_push_constants(r,ink,sizeof(ink))==RHI_OK);
     CHECK(rhi_draw(r,3,0)==RHI_OK);
     CHECK(rhi_end_target(r)==RHI_OK&&rhi_end_frame(r)==RHI_OK);
@@ -200,7 +204,7 @@ int main(int argc,const char**argv){@autoreleasepool{
     map[0]=UINT32_C(0x31434d48);map[1]=(uint32_t)maplib.length;map[2]=(uint32_t)entry;map[3]=64;
     memcpy(map+5,argv[5],entry);memcpy(map+5+ew,maplib.bytes,maplib.length);
     uint32_t kernel=0;CHECK(rhi_create_compute(r,map,words*4,64,3,&kernel)==RHI_OK);free(map);
-    CHECK(prove_pending_update(r,pipe,kernel,&witness)==0);
+    CHECK(prove_pending_update(r,unorm_pipe,kernel,&witness)==0);
     CHECK(rhi_destroy_compute(r,kernel)==RHI_OK);
     puts("PASS synchronous native compute queued behind shared-event-gated graphics");
     CHECK(prove_frame(window,r,pipe,hdr_pipe,&witness,128,96,1)==0);
@@ -214,6 +218,7 @@ int main(int argc,const char**argv){@autoreleasepool{
     CHECK(rhi_begin_frame(r)==RHI_SKIP);
     CHECK(rhi_destroy_pipeline(r,pipe)==RHI_OK);
     CHECK(rhi_destroy_pipeline(r,hdr_pipe)==RHI_OK);
+    CHECK(rhi_destroy_pipeline(r,unorm_pipe)==RHI_OK);
     rhi_shutdown(r);CHECK(native.contentView.wantsLayer==original);
     hue_window_close(window);
     // Recreate from a new real Hue NSWindow using the normal framebuffer-only

@@ -229,7 +229,10 @@ static rhi_result_t init(const rhi_device_desc_t *d,void **out) {
         s->layer=[[CAMetalLayer alloc] init];
         if(!s->host_layer||!s->layer){metal_shutdown(s);return RHI_ERROR_BACKEND;}
         s->layer.device=s->device;
-        s->layer.pixelFormat=MTLPixelFormatBGRA8Unorm;
+        s->layer.pixelFormat=MTLPixelFormatBGRA8Unorm_sRGB;
+        CGColorSpaceRef color_space=[NSColorSpace sRGBColorSpace].CGColorSpace;
+        if(!color_space){metal_shutdown(s);return RHI_ERROR_BACKEND;}
+        s->layer.colorspace=color_space;
         s->layer.framebufferOnly=!surface->readable_drawables;
         s->layer.maximumDrawableCount=3;
         s->layer.allowsNextDrawableTimeout=YES;
@@ -357,11 +360,12 @@ static rhi_result_t create_raster_format(void *state,const rhi_pipeline_desc_t *
     }
     NSError *err=nil;id<MTLRenderPipelineState> ps=[s->device newRenderPipelineStateWithDescriptor:p error:&err];
     id<MTLRenderPipelineState> window_ps=nil;
-    // The existing native swap layer is BGRA8 UNORM. Other offscreen
-    // formats never match that attachment.
-    BOOL window_variant=s->layer&&format==MTLPixelFormatRGBA8Unorm;
+    // The sRGB swap attachment accepts linear shader output and blends in
+    // linear space. Match its native BGRA ordering, not an unrelated UNORM
+    // or HDR offscreen pipeline.
+    BOOL window_variant=s->layer&&format==MTLPixelFormatRGBA8Unorm_sRGB;
     if(ps&&window_variant){
-        p.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
+        p.colorAttachments[0].pixelFormat=s->layer.pixelFormat;
         window_ps=[s->device newRenderPipelineStateWithDescriptor:p error:&err];
     }
     [p release];[vf release];[ff release];
@@ -381,7 +385,8 @@ static rhi_result_t create_raster_format(void *state,const rhi_pipeline_desc_t *
     return RHI_OK;
 }
 static rhi_result_t create_raster(void *state,const rhi_pipeline_desc_t *d,const rhi_raster_state_t *raster,rhi_pipeline_t *out){
-    return create_raster_format(state,d,raster,MTLPixelFormatRGBA8Unorm,out);
+    MetalState *s=state;
+    return create_raster_format(state,d,raster,s->layer?MTLPixelFormatRGBA8Unorm_sRGB:MTLPixelFormatRGBA8Unorm,out);
 }
 static rhi_result_t create_pipeline(void *state,const rhi_pipeline_desc_t *d,rhi_pipeline_t *out){
     rhi_raster_state_t raster={d->depth_test?RHI_DEPTH_LESS:RHI_DEPTH_OFF,d->depth_test!=0,

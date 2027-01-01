@@ -67,6 +67,20 @@ rejected until the owning target is destroyed.
 Backends without this extension return `unsupported`. The extension does not
 change bindless or auto-bind resource selection.
 
+## Canvas color attachment contract
+
+The existing `batch::open` / `batch::open_native` choose the provider's
+default attachment (ordinary Metal offscreen devices default to RGBA8 UNORM;
+window devices use BGRA8 sRGB, matching the linear fragment-output contract).
+Use `#batch::open_canvas_target[device, shader, target::format_rgba8_srgb(), &mut status]`
+or `batch::open_native_target` with the corresponding native stages for a
+specific RGBA8 UNORM or sRGB target. Both canvas raster pipelines use that
+attachment. Unsupported formats and providers fail rather than coercing it.
+The batch takes linear RGBA values in either case; sRGB conversion is performed
+by the actual attachment, with linear blending and unchanged linear alpha.
+Readback retains encoded sRGB byte values; a sampled sRGB image decodes to
+linear. Existing Vulkan surface-format restrictions remain unchanged.
+
 ## Optional R8 color-only targets (target extension ABI 3)
 
 Check `target::capabilities(device)` for `target::capability_r8_color_only()`

@@ -91,7 +91,7 @@ static void *hue_draw_open_common(void *device,
                     const uint32_t *fallback_vertex, uint64_t fallback_vertex_words,
                     const uint32_t *fallback_fragment, uint64_t fallback_fragment_words,
                     const struct AutoBind *bindings, uint64_t binding_count,
-                    int32_t *status, int native)
+                    int32_t *status, int native, uint32_t format)
 {
     rhi_pipeline_desc_t pipeline = {0};
     rhi_metal_shader_t metal_vertex, metal_fragment;
@@ -106,7 +106,9 @@ static void *hue_draw_open_common(void *device,
 
     if (!status) return NULL;
     *status = RHI_ERROR_INVALID_ARGUMENT;
-    if (!device || !bindings || binding_count != 3 ||
+    if ((format != UINT32_MAX && format != RHI_TARGET_FORMAT_RGBA8_UNORM &&
+         format != RHI_TARGET_FORMAT_RGBA8_SRGB) ||
+        !device || !bindings || binding_count != 3 ||
         !fallback_vertex || !fallback_fragment || !fallback_vertex_words || !fallback_fragment_words ||
         (!metal && (!vertex || !fragment || !vertex_words || !fragment_words)) ||
         (metal && ((vertex_words == 0) != (fragment_words == 0) ||
@@ -169,11 +171,17 @@ static void *hue_draw_open_common(void *device,
     batch->draw_bytes = pipeline.push_size;
     batch->first_mask = native ? 0 : UINT32_MAX;
     pipeline.alpha_blend = 1;
-    *status = rhi_create_pipeline(device, &pipeline, &batch->overlay);
+    const rhi_raster_state_t overlay = {RHI_DEPTH_OFF, 0, RHI_BLEND_STRAIGHT, RHI_CULL_NONE, RHI_FRONT_CCW};
+    const rhi_raster_state_t geometry = {RHI_DEPTH_LESS, 1, RHI_BLEND_OPAQUE, RHI_CULL_NONE, RHI_FRONT_CCW};
+    *status = format == UINT32_MAX
+        ? rhi_create_pipeline(device, &pipeline, &batch->overlay)
+        : rhi_create_target_raster_pipeline(device, &pipeline, &overlay, format, &batch->overlay);
     if (*status == RHI_OK) {
         pipeline.alpha_blend = 0;
         pipeline.depth_test = 1;
-        *status = rhi_create_pipeline(device, &pipeline, &batch->geometry);
+        *status = format == UINT32_MAX
+            ? rhi_create_pipeline(device, &pipeline, &batch->geometry)
+            : rhi_create_target_raster_pipeline(device, &pipeline, &geometry, format, &batch->geometry);
     }
     if (*status == RHI_OK) *status = rhi_create_sampler(device, &sampler, &batch->nearest);
     if (*status == RHI_OK) {
@@ -197,7 +205,7 @@ void *hue_draw_open(void *device,
     return hue_draw_open_common(device, vertex, vertex_words, fragment, fragment_words,
                                 fallback_vertex, fallback_vertex_words,
                                 fallback_fragment, fallback_fragment_words,
-                                bindings, binding_count, status, 0);
+                                bindings, binding_count, status, 0, UINT32_MAX);
 }
 
 void *hue_draw_open_native(void *device, const uint32_t *vertex, uint64_t vertex_words,
@@ -207,7 +215,33 @@ void *hue_draw_open_native(void *device, const uint32_t *vertex, uint64_t vertex
 {
     return hue_draw_open_common(device, vertex, vertex_words, fragment, fragment_words,
                                 vertex, vertex_words, fragment, fragment_words,
-                                bindings, binding_count, status, 1);
+                                bindings, binding_count, status, 1, UINT32_MAX);
+}
+
+void *hue_draw_open_target(void *device,
+                    const uint32_t *vertex, uint64_t vertex_words,
+                    const uint32_t *fragment, uint64_t fragment_words,
+                    const uint32_t *fallback_vertex, uint64_t fallback_vertex_words,
+                    const uint32_t *fallback_fragment, uint64_t fallback_fragment_words,
+                    const struct AutoBind *bindings, uint64_t binding_count,
+                    uint32_t format, int32_t *status)
+{
+    if (format == UINT32_MAX) { if (status) *status = RHI_ERROR_INVALID_ARGUMENT; return NULL; }
+    return hue_draw_open_common(device, vertex, vertex_words, fragment, fragment_words,
+                                fallback_vertex, fallback_vertex_words,
+                                fallback_fragment, fallback_fragment_words,
+                                bindings, binding_count, status, 0, format);
+}
+
+void *hue_draw_open_native_target(void *device, const uint32_t *vertex, uint64_t vertex_words,
+                           const uint32_t *fragment, uint64_t fragment_words,
+                           const struct AutoBind *bindings, uint64_t binding_count,
+                           uint32_t format, int32_t *status)
+{
+    if (format == UINT32_MAX) { if (status) *status = RHI_ERROR_INVALID_ARGUMENT; return NULL; }
+    return hue_draw_open_common(device, vertex, vertex_words, fragment, fragment_words,
+                                vertex, vertex_words, fragment, fragment_words,
+                                bindings, binding_count, status, 1, format);
 }
 
 int32_t hue_draw_dispose(void *device, void *opaque)

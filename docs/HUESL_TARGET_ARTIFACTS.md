@@ -412,8 +412,11 @@ formats: linear RGBA8 UNORM, RGBA8 sRGB, and linear RGBA16 FLOAT. The latter
 uses native MTLTexture RGBA16Float, not an 8-bit emulation. Target-specific
 pipelines compile against the exact attachment format, and a mismatched bind
 returns invalid state without replacing an earlier correct binding. The
-ordinary legacy RGBA8 pipeline and BGRA8 UNORM Cocoa swap layer remain unchanged;
-HDR and sRGB offscreen pipeline objects cannot be bound to that swap layer.
+ordinary offscreen device default remains linear RGBA8 UNORM. Cocoa window
+devices now select a BGRA8 sRGB CAMetalLayer with sRGB color space. Their
+default pipeline uses RGBA8 sRGB offscreen and a corresponding BGRA sRGB
+window variant; explicitly requested RGBA8 UNORM and HDR pipelines are
+offscreen-only.
 Readback uses four bytes/pixel for 8-bit targets and eight bytes/pixel for
 native-endian binary16, validates pitch and size, and preserves row padding.
 
@@ -427,7 +430,14 @@ depth still 0.25. Invalid format binds, invalid pitches and target-owned texture
 destruction are rejected. A window device also renders a separate offscreen
 HDR target with 256 exact binary16 pixels and refuses an HDR bind in a
 BGRA8 drawable pass. These checks cover linear HDR render and post-processing;
-they do not claim macOS EDR/HDR display output or color-management support.
+they do not claim macOS EDR/HDR display output. The revised sRGB window
+fixture checks encoded BGRA bytes and real presentation but still requires a
+separate visible-window native run. The new offscreen canvas sRGB fixture
+verifies automatic Tier 2, forced direct and direct-only stages in dev and
+release: 12,288 actual pixels across sRGB encoding, alpha blending and
+sampling into a linear UNORM target, within one byte. Invalid target-format
+creation and mismatched pipeline use are refused. Previous UNORM canvas
+outputs remain exact.
 
 The existing portable `@compute @workgroup_size(1..256)` u32 map now also
 lowers its validated scalar IR to MSL and an offline MTLB using the installed

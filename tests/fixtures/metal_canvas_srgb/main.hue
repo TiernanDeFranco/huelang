@@ -1,0 +1,84 @@
+use std::render;
+use std::render::{metal,target,batch};
+use std::render::shaders::canvas;
+use C "verify.c";
+trusted ffi fn verify(p:&[u8;4096],linear:&[u8;4096],force:u32,direct_only:u32)->i32 effects:[Read(p),Read(linear)];
+@fn exercise(force:u32,direct_only:bool)->i32 {
+ let mut status:i32=0;let d=metal::open_offscreen@(force,0,&mut status);
+ if d.is_null(){return 1;}
+ let shader=canvas::program();
+ let truncated:[u32;1]=[827608392]; // self-identifying HMT1 packet, but incomplete
+ let bad=batch::open@(d,&shader.vertex_bindless,&shader.fragment_bindless,&truncated,&shader.fragment_fallback,&shader.bindings,&mut status);
+ if !bad.is_null(){batch::close(bad);render::shutdown(d);return 9;}
+ if status==0{render::shutdown(d);return 10;}
+ let unavailable:[u32;0]=[];
+ let partial=batch::open@(d,&unavailable,&shader.fragment_bindless,&shader.vertex_fallback,&shader.fragment_fallback,&shader.bindings,&mut status);
+ if !partial.is_null(){batch::close(partial);render::shutdown(d);return 11;}
+ if status==0{render::shutdown(d);return 12;}
+
+ let invalid=batch::open_target@(d,&shader.vertex_bindless,&shader.fragment_bindless,&shader.vertex_fallback,&shader.fragment_fallback,&shader.bindings,99,&mut status);
+ if !invalid.is_null(){batch::close(invalid);render::shutdown(d);return 13;}
+ if status!= -1{render::shutdown(d);return 14;}
+ let fmt=target::format_rgba8_srgb();
+ let b=if direct_only {batch::open_target@(d,&unavailable,&unavailable,&shader.vertex_fallback,&shader.fragment_fallback,&shader.bindings,fmt,&mut status)}
+       else {#batch::open_canvas_target[d,shader,fmt,&mut status]};
+ if b.is_null(){render::shutdown(d);return 2;}
+ let second=if direct_only {batch::open_target@(d,&unavailable,&unavailable,&shader.vertex_fallback,&shader.fragment_fallback,&shader.bindings,target::format_rgba8_unorm(),&mut status)}
+        else {#batch::open_canvas_target[d,shader,target::format_rgba8_unorm(),&mut status]};
+ if second.is_null(){batch::close(b);render::shutdown(d);return 15;}
+ let mut t:target::Target=0;let mut tcolor:u32=0;let mut linear_target:target::Target=0;let mut linear_color:u32=0;
+ let mut tex:u32=0;let blue:[u8;4]=[0,0,255,255];
+ status=render::create_texture@(d,1,1,&blue,&mut tex);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=target::create@(d,32,32,1,fmt,&mut t,&mut tcolor);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=target::create@(d,32,32,0,target::format_rgba8_unorm(),&mut linear_target,&mut linear_color);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=render::begin_frame@(d);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=target::begin(d,t,0.1,0.2,0.3,0.4);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::begin(b,32,32);
+ let red=batch::Color{red:0.7,green:0.1,blue:0.2,alpha:1.0};
+ let white=batch::Color{red:1.0,green:1.0,blue:1.0,alpha:1.0};
+ let green=batch::Color{red:0.2,green:0.8,blue:0.3,alpha:0.5};
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::rect(b,0.0,0.0,20.0,20.0,&red);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::sprite(b,tex,8.0,8.0,20.0,12.0,&white);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::rect(b,12.0,4.0,8.0,20.0,&green);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::flush(d,b);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=target::end(d);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=target::begin(d,linear_target,0.0,0.0,0.0,0.0);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::begin(b,32,32);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::rect(b,0.0,0.0,1.0,1.0,&red);
+ if status==0{let mismatch=batch::flush(d,b);if mismatch!= -2 {status=-93;}}
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::begin(second,32,32);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::sprite(second,tcolor,0.0,0.0,32.0,32.0,&white);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=batch::flush(d,second);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=target::end(d);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=render::end_frame(d);
+ let z:u8=0;let mut pixels:[u8;4096]=[z;4096];let mut linear:[u8;4096]=[z;4096];
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=target::readback@(d,t,&mut pixels,128);
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=target::readback@(d,linear_target,&mut linear,128);
+ let direct_marker:u32=if direct_only {1}else{0};
+ if status!=0{batch::close(second);batch::close(b);render::shutdown(d);return status;}
+ status=verify(&pixels,&linear,force,direct_marker);
+ if status==0 && ((force==0&&render::is_bindless(d)!=1)||(force==1&&render::is_bindless(d)!=0)){status=-90;}
+
+ batch::close(second);batch::close(b);render::shutdown(d);if status==0{0}else{1}
+}
+@fn main()->i32 {let a=exercise@(0,false);if a!=0{return a;}let b=exercise@(1,false);if b!=0{return b;}exercise@(0,true)}
