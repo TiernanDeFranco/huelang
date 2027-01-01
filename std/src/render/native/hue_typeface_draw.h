@@ -132,7 +132,8 @@ static const uint8_t *hue_typeface_line_end(
 
 static rhi_result_t hue_typeface_draw_line(
     hue_draw_batch_t *batch, const hue_typeface_t *face, const uint8_t *start,
-    const uint8_t *line_end, float x, float y, float scale, const struct Color *color)
+    const uint8_t *line_end, float x, float y, float scale, const struct Color *color,
+    const float *clip)
 {
     const uint8_t *cursor = start;
     hue_text_glyph_ref_t previous = {0};
@@ -151,13 +152,24 @@ static rhi_result_t hue_typeface_draw_line(
         }
         record = &glyph.face->glyphs[glyph.index];
         if (record->width > 0.0f && record->height > 0.0f) {
-            const hue_font_uv_t uv = {record->u0, record->v0, record->u1, record->v1};
+            hue_font_uv_t uv = {record->u0, record->v0, record->u1, record->v1};
+            float gx=x+record->left*scale, gy=y+record->top*scale;
+            float gw=record->width*scale, gh=record->height*scale;
+            if(clip){
+                if(!isfinite(gx)||!isfinite(gy)||!isfinite(gw)||!isfinite(gh)||
+                    !(gw>0)||!(gh>0)||!isfinite(gx+gw)||!isfinite(gy+gh))return RHI_ERROR_INVALID_ARGUMENT;
+                float x0=fmaxf(gx,clip[0]),y0=fmaxf(gy,clip[1]);
+                float x1=fminf(gx+gw,clip[0]+clip[2]),y1=fminf(gy+gh,clip[1]+clip[3]);
+                if(x1<=x0||y1<=y0){x+=record->advance*scale;previous=glyph;continue;}
+                float u0=uv.u0,v0=uv.v0,du=uv.u1-u0,dv=uv.v1-v0;
+                uv.u0=u0+(x0-gx)/gw*du;uv.u1=u0+(x1-gx)/gw*du;
+                uv.v0=v0+(y0-gy)/gh*dv;uv.v1=v0+(y1-gy)/gh*dv;
+                gx=x0;gy=y0;gw=x1-x0;gh=y1-y0;
+            }
             status = hue_draw_room(batch, 6, glyph.face->atlas, 0);
             if (status != RHI_OK) return status;
             status = hue_draw_quad(batch, batch->vertices + batch->vertex_count,
-                                   x + record->left * scale,
-                                   y + record->top * scale,
-                                   record->width * scale, record->height * scale, uv, color);
+                                   gx, gy, gw, gh, uv, color);
             if (status != RHI_OK) return status;
             hue_draw_commit(batch, 6, glyph.face->atlas, 0);
         }
@@ -172,7 +184,7 @@ static rhi_result_t hue_typeface_draw_line(
 static rhi_result_t hue_typeface_layout(
     hue_draw_batch_t *batch, const hue_typeface_t *face, const uint8_t *bytes, uint64_t size,
     float x, float y, float scale, float max_width, uint32_t align,
-    const struct Color *color, struct Metrics *metrics)
+    const struct Color *color, struct Metrics *metrics, const float *clip)
 {
     const uint8_t *cursor;
     const uint8_t *end;
@@ -182,6 +194,9 @@ static rhi_result_t hue_typeface_layout(
     if (!face || !face->atlas || (size && !bytes) || size > SIZE_MAX ||
         !isfinite(x) || !isfinite(y) || !(scale > 0.0f) || !isfinite(scale) ||
         !(max_width >= 0.0f) || !isfinite(max_width) || align > HUE_TEXT_ALIGN_RIGHT)
+        return RHI_ERROR_INVALID_ARGUMENT;
+    if(clip && (!isfinite(clip[0])||!isfinite(clip[1])||!isfinite(clip[2])||!isfinite(clip[3])||
+                clip[2]<0||clip[3]<0||!isfinite(clip[0]+clip[2])||!isfinite(clip[1]+clip[3])))
         return RHI_ERROR_INVALID_ARGUMENT;
     if (batch) {
         if (batch->owner != face->owner || !hue_draw_valid_color(color))
@@ -210,7 +225,7 @@ static rhi_result_t hue_typeface_layout(
             if (align == HUE_TEXT_ALIGN_CENTER) line_x += (max_width - line_width * scale) * 0.5f;
             else if (align == HUE_TEXT_ALIGN_RIGHT) line_x += max_width - line_width * scale;
             result = hue_typeface_draw_line(batch, face, cursor, line_end, line_x,
-                y + (line_count * face->line_height + face->ascent) * scale, scale, color);
+                y + (line_count * face->line_height + face->ascent) * scale, scale, color, clip);
             if (result != RHI_OK) {
                 batch->vertex_count = old_vertices;
                 batch->span_count = old_spans;
@@ -254,7 +269,7 @@ int32_t hue_typeface_draw(void *batch, void *face, const uint8_t *bytes, uint64_
 {
     if (!batch) return RHI_ERROR_INVALID_ARGUMENT;
     return hue_typeface_layout(batch, face, bytes, size, x, y, scale, 0.0f,
-                               HUE_TEXT_ALIGN_LEFT, color, NULL);
+                               HUE_TEXT_ALIGN_LEFT, color, NULL, NULL);
 }
 
 int32_t hue_typeface_draw_layout(void *batch, void *face, const uint8_t *bytes, uint64_t size,
@@ -263,7 +278,16 @@ int32_t hue_typeface_draw_layout(void *batch, void *face, const uint8_t *bytes, 
 {
     if (!batch) return RHI_ERROR_INVALID_ARGUMENT;
     return hue_typeface_layout(batch, face, bytes, size, x, y, scale, max_width,
-                               align, color, NULL);
+                               align, color, NULL, NULL);
+}
+
+int32_t hue_typeface_draw_layout_clipped(void *batch, void *face, const uint8_t *bytes, uint64_t size,
+                                         float x, float y, float scale, float max_width,
+                                         uint32_t align, const float *clip, const struct Color *color)
+{
+    if (!batch || !clip) return RHI_ERROR_INVALID_ARGUMENT;
+    return hue_typeface_layout(batch, face, bytes, size, x, y, scale, max_width,
+                               align, color, NULL, clip);
 }
 
 int32_t hue_typeface_measure(void *face, const uint8_t *bytes, uint64_t size,
@@ -272,7 +296,7 @@ int32_t hue_typeface_measure(void *face, const uint8_t *bytes, uint64_t size,
     if (!out) return RHI_ERROR_INVALID_ARGUMENT;
     *out = (struct Metrics){0};
     return hue_typeface_layout(NULL, face, bytes, size, 0.0f, 0.0f, scale, 0.0f,
-                               HUE_TEXT_ALIGN_LEFT, NULL, out);
+                               HUE_TEXT_ALIGN_LEFT, NULL, out, NULL);
 }
 
 int32_t hue_typeface_measure_layout(void *face, const uint8_t *bytes, uint64_t size,
@@ -281,7 +305,7 @@ int32_t hue_typeface_measure_layout(void *face, const uint8_t *bytes, uint64_t s
     if (!out) return RHI_ERROR_INVALID_ARGUMENT;
     *out = (struct Metrics){0};
     return hue_typeface_layout(NULL, face, bytes, size, 0.0f, 0.0f, scale, max_width,
-                               HUE_TEXT_ALIGN_LEFT, NULL, out);
+                               HUE_TEXT_ALIGN_LEFT, NULL, out, NULL);
 }
 
 int32_t hue_typeface_dispose(void *device, void *opaque)

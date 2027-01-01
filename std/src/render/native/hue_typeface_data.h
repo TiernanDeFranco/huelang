@@ -31,6 +31,8 @@ int32_t hue_typeface_draw(void *, void *, const uint8_t *, uint64_t, float, floa
                          float, const struct Color *);
 int32_t hue_typeface_draw_layout(void *, void *, const uint8_t *, uint64_t, float,
                                 float, float, float, uint32_t, const struct Color *);
+int32_t hue_typeface_draw_layout_clipped(void *, void *, const uint8_t *, uint64_t, float, float, float,
+                                         float, uint32_t, const float *, const struct Color *);
 int32_t hue_typeface_measure(void *, const uint8_t *, uint64_t, float, struct Metrics *);
 int32_t hue_typeface_measure_layout(void *, const uint8_t *, uint64_t, float, float,
                                    struct Metrics *);

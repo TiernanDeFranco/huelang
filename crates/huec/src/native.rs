@@ -1325,6 +1325,14 @@ fn finish_c_units(
             links.entry(framework.into()).or_insert((LinkKind::Dynamic, program.root, None));
         }
     }
+    if check.project.source_os == crate::target::SourceOs::Macos
+        && work.foreign.keys().any(|&module| check.project.is_std_module(module)
+            && check.project.qualified_module(module) == "std::render::font")
+    {
+        for framework in ["CoreText.framework", "CoreGraphics.framework", "CoreFoundation.framework"] {
+            links.entry(framework.into()).or_insert((LinkKind::Dynamic, program.root, None));
+        }
+    }
     let links: Vec<_> = links
         .into_iter()
         .map(|(name, (kind, span, dll_name))| NativeLibrary {

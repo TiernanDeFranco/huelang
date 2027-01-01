@@ -1,0 +1,47 @@
+use std::ffi::CStr;
+use std::render;
+use std::render::{metal,font};
+@fn main()->i32 {
+ let mut status:i32=0;let d=metal::open_offscreen@(0,0,&mut status);
+ if d.is_null(){return 1;}
+ let none="";
+ let missing=font::load@(d,CStr::literal("/nonexistent-hue-font.ttf"),16.0,none.bytes(),&mut status);
+ if !missing.is_null(){font::close(missing);render::shutdown(d);return 2;}
+ let primary=font::load@(d,CStr::literal("/System/Library/Fonts/Supplemental/Arial.ttf"),16.0,none.bytes(),&mut status);
+ if primary.is_null(){render::shutdown(d);return 3;}
+ let omega="Ω";
+ let alternate=font::load@(d,CStr::literal("/System/Library/Fonts/Supplemental/Arial.ttf"),16.0,omega.bytes(),&mut status);
+ if alternate.is_null(){font::close(primary);render::shutdown(d);return 4;}
+ let mut original=font::Metrics{width:0.0,height:0.0};
+ let mut after=font::Metrics{width:0.0,height:0.0};
+ let mut target=font::Metrics{width:0.0,height:0.0};
+ status=font::measure(primary,omega.bytes(),1.0,&mut original);
+ if status!=0{font::close(alternate);font::close(primary);render::shutdown(d);return 5;}
+ status=font::measure(alternate,omega.bytes(),1.0,&mut target);
+ if status!=0{font::close(alternate);font::close(primary);render::shutdown(d);return 6;}
+ status=font::set_fallback(primary,primary);
+ if status!= -1{font::close(alternate);font::close(primary);render::shutdown(d);return 7;}
+ status=font::set_fallback(primary,alternate);
+ if status!=0{font::close(alternate);font::close(primary);render::shutdown(d);return 8;}
+ status=font::set_fallback(alternate,primary);
+ if status!= -1{font::close(alternate);font::close(primary);render::shutdown(d);return 9;}
+ status=font::measure(primary,omega.bytes(),1.0,&mut after);
+ if status!=0||after.width!=target.width||after.width==original.width{font::close(alternate);font::close(primary);render::shutdown(d);return 10;}
+ let av="A V";
+ status=font::measure_layout(primary,av.bytes(),1.0,12.0,&mut after);
+ if status!=0||after.height<=target.height{font::close(alternate);font::close(primary);render::shutdown(d);return 11;}
+ // Wrong-device disposal must refuse without retiring the live face.
+ let other=metal::open_offscreen@(1,0,&mut status);
+ if other.is_null(){font::close(alternate);font::close(primary);render::shutdown(d);return 12;}
+ status=font::dispose(other,primary);
+ render::shutdown(other);
+ if status!= -1{font::close(alternate);font::close(primary);render::shutdown(d);return 13;}
+ status=font::measure(primary,omega.bytes(),1.0,&mut after);
+ if status!=0||after.width!=target.width{font::close(alternate);font::close(primary);render::shutdown(d);return 14;}
+ let a=font::dispose(d,primary);
+ font::close(primary);
+ let b=font::dispose(d,alternate);
+ font::close(alternate);
+ render::shutdown(d);
+ if a!=0||b!=0{1}else{0}
+}

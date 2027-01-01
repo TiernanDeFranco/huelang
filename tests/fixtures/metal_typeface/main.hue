@@ -1,0 +1,57 @@
+use std::render;
+use std::render::{metal,target,batch,font};
+use std::render::shaders::canvas;
+use C "verify.c";
+trusted ffi fn verify(p:&[u8;4096],metrics:&font::Metrics,force:u32,clip:u32)->i32 effects:[Read(p),Read(metrics)];
+@fn exercise(force:u32,clip:u32)->i32 {
+ let mut status:i32=0;
+ let d=metal::open_offscreen@(force,0,&mut status);
+ if d.is_null(){return 1;}
+ let cg=canvas::program();
+ let b=#batch::open_canvas[d,cg,&mut status];
+ if b.is_null(){render::shutdown(d);return 2;}
+ let extra="é €";
+ let font_bytes=#include["fixture.ttf"];
+ let f=font::load_bytes@(d,font_bytes,16.0,extra.bytes(),&mut status);
+ if f.is_null(){batch::close(b);render::shutdown(d);return 3;}
+ let invalid:[u8;5]=[1,2,3,4,5];
+ let bad=font::load_bytes@(d,&invalid,32.0,extra.bytes(),&mut status);
+ if !bad.is_null(){font::close(bad);font::close(f);batch::close(b);render::shutdown(d);return 4;}
+ if status!= -1{font::close(f);batch::close(b);render::shutdown(d);return 5;}
+ let mut m=font::Metrics{width:0.0,height:0.0};
+ let text="Lé";
+ status=font::measure(f,text.bytes(),1.0,&mut m);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ let mut t:target::Target=0;let mut tex:u32=0;
+ status=target::create@(d,32,32,0,target::format_rgba8_unorm(),&mut t,&mut tex);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ status=render::begin_frame@(d);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ status=target::begin(d,t,0.0,0.0,0.0,1.0);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ status=batch::begin(b,32,32);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ let ink=batch::Color{red:1.0,green:0.0,blue:0.0,alpha:1.0};
+ if clip!=0{let area:[f32;4]=[9.0,4.0,9.0,20.0];status=font::draw_layout_clipped(b,f,text.bytes(),4.0,4.0,1.0,0.0,font::align_left(),&area,&ink);}
+ else{status=font::draw(b,f,text.bytes(),4.0,4.0,1.0,&ink);}
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ status=batch::flush(d,b);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ status=target::end(d);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ status=render::end_frame(d);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ let z:u8=0;let mut pixels:[u8;4096]=[z;4096];
+ status=target::readback@(d,t ,&mut pixels,128);
+ if status!=0{font::close(f);batch::close(b);render::shutdown(d);return status;}
+ status=verify(&pixels,&m,force,clip);
+ let drop=font::dispose(d,f);
+ font::close(f);batch::close(b);render::shutdown(d);
+ if status!=0||drop!=0{1}else{0}
+}
+@fn main()->i32 {
+ let a=exercise@(0,0);if a!=0{return a;}
+ let b=exercise@(1,0);if b!=0{return b;}
+ let c=exercise@(0,1);if c!=0{return c;}
+ exercise@(1,1)
+}
