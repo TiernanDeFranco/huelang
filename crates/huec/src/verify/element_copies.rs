@@ -713,3 +713,72 @@ impl Transfer {
         }
     }
 }
+
+
+// A verified, allocation- and write-free routine returning CopiedFrom a
+// directly borrowed stable scalar cell can use the same identity token as
+// a checked index read. No proof-local storage or address escapes the call.
+pub(super) struct StableScalarCopy {
+    array: usize,
+    index: ReadIndex,
+}
+
+fn stable_scalar_backing(state: &State, array: usize) -> bool {
+    let root = &state.roots[array];
+    root.stable_reads && !root.track_elements
+        && root.initialization == prefix::Initialization::Ordinary
+        && matches!(&root.contents, Contents::Live(Value::AbstractArray(Number {
+            symbol: Some(Symbol::Length(id)), ..
+        })) if *id == array)
+}
+
+impl StableScalarCopy {
+    pub(super) fn capture(
+        state: &State, sig: &Signature, clause: &Expr, visible: usize,
+    ) -> Option<Self> {
+        let E::MemoryPredicate(MemoryPredicate::CopiedFrom, args) = &clause.kind else {
+            return None;
+        };
+        let [dest, old] = args.as_slice() else { return None; };
+        if !matches!(dest.kind, E::Local(usize::MAX))
+            || dest.ty != old.ty || !matches!(old.ty, Type::Int(_))
+            || peek_value(state, old).is_some()
+        { return None; }
+        let E::Old { parameter, fields, element: Some(item), .. } = &old.kind else {
+            return None;
+        };
+        if !fields.is_empty() || !matches!(&sig.params.get(*parameter)?.ty,
+            Type::Ptr { mutable: false, inner }
+                if matches!(inner.as_ref(), Type::Slice(element) if **element == old.ty))
+        { return None; }
+        let E::Index(base, expression) = &item.kind else { return None; };
+        if !matches!(base.kind, E::Local(id) if id == *parameter)
+            || !matches!(expression.kind, E::Local(_) | E::Int(_))
+        { return None; }
+        let (place, index) = coordinate(state, item, false)?;
+        if place.root >= visible || place.selectors.len() != 1
+            || !stable_scalar_backing(state, place.root)
+        { return None; }
+        let position = index.singleton().map(ReadPosition::Exact)
+            .or_else(|| index.symbol.filter(|s| symbol_is_visible(s, visible)).map(ReadPosition::Symbol))?;
+        Some(Self { array: place.root, index: ReadIndex { column: None, position } })
+    }
+
+    pub(super) fn apply(self, state: &mut State, result: &mut Value, span: Span) {
+        let Value::Int(number) = result else { return; };
+        if !stable_scalar_backing(state, self.array) { return; }
+        let id = if let Some(sample) = state.reads.iter().find(|sample|
+            sample.array == self.array && sample.index == self.index && sample.pending_outcome.is_none())
+        {
+            sample.value
+        } else {
+            if state.reads.len() >= 64 { return; }
+            let id = state.allocate(span, Contents::Live(Value::Unit));
+            state.reads.push(SliceRead {
+                array: self.array, index: self.index, value: id, pending_outcome: None,
+            });
+            id
+        };
+        number.symbol = Some(Symbol::Snapshot(id));
+    }
+}

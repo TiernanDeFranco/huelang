@@ -483,3 +483,42 @@ fn std_transfers_concrete_copies_without_a_runtime_equality_operator() {
     "#,
     );
 }
+
+#[test]
+fn direct_generic_copy_return_preserves_dynamic_read_identity() {
+    accept(r#"
+        fn read<T: Copy>(items: &[T], i: usize) -> T
+            req: [i < items.len()]
+            ens: [CopiedFrom(result, old(items[i]))]
+        { items[i] }
+        fn scalar(items: &[i32], i: usize) -> i32
+            req: [i < items.len()]
+            ens: [result == items[i]]
+        { read(items, i) }
+        fn repeat(items: &[u32], i: usize)
+            req: [i < items.len()]
+        {
+            let first = read(items, i);
+            let second = read(items, i);
+            #[assert(first == second)];
+        }
+    "#);
+}
+
+#[test]
+fn stable_scalar_copy_never_confuses_storage_or_index_identity() {
+    let helper = r#"
+        fn read<T: Copy>(items: &[T], i: usize) -> T
+            req: [i < items.len()]
+            ens: [CopiedFrom(result, old(items[i]))]
+        { items[i] }
+    "#;
+    for body in [
+        "fn bad(a:&[i32],b:&[i32],i:usize)->i32 req:[i<a.len(),i<b.len()] ens:[result==b[i]] {read(a,i)}",
+        "fn bad(a:&[i32],i:usize,j:usize)->i32 req:[i<a.len(),j<a.len(),i!=j] ens:[result==a[j]] {read(a,i)}",
+        "fn bad(a:&[i32],i:usize)->i32 {read(a,i)}",
+        "fn bad(a:&mut [i32],i:usize) req:[i<a.len()] {let v=read(a,i); a[i]=77; #[assert(v==a[i])];}",
+    ] {
+        reject(&format!("{helper}\n{body}"), "HUE-M009");
+    }
+}

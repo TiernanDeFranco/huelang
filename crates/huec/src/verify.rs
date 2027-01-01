@@ -8979,6 +8979,7 @@ impl Checker<'_> {
         let mut post_parameters = None;
         let mut update = lookup::Update::default();
         let mut transfers = Vec::new();
+        let mut stable_copy = None;
         let mut write_limits = Vec::new();
         // A verified footprint can restrict the writes of a callee even
         // when its return type has no supported scalar refinement.
@@ -9145,6 +9146,18 @@ impl Checker<'_> {
                     transfers.extend(ensures.iter().filter_map(|clause| {
                         element_copies::Transfer::capture(&call_state, clause, state.roots.len())
                     }));
+                    if !writes
+                        && allocation == AllocationEffect::Free
+                        && footprint.is_some_and(WriteFootprint::is_empty)
+                        && signature.call_permissions.as_ref().is_some_and(|p| !p.deallocates && !p.reads.unknown)
+                        && signature.static_effects.as_ref().map_or(!signature.mutable_statics, |effects| effects.is_empty())
+                        && matches!(signature.ret, Type::Int(_))
+                    {
+                        stable_copy = ensures.iter().find_map(|clause| {
+                            element_copies::StableScalarCopy::capture(
+                                &call_state, signature, clause, state.roots.len())
+                        });
+                    }
                 }
                 if let Some(arguments) = post_arguments {
                     if declared.is_none()
@@ -9398,6 +9411,9 @@ impl Checker<'_> {
         }
         for transfer in transfers {
             transfer.apply(state, &mut value, span);
+        }
+        if let Some(copy) = stable_copy {
+            copy.apply(state, &mut value, span);
         }
         for sample in preserved {
             if state.reads.len() < 64 && !state.reads.contains(&sample) {
