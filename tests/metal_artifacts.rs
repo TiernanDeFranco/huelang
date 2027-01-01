@@ -441,6 +441,30 @@ fn metal_checked_storage_bounds_and_cache() {
         println!("{}",String::from_utf8_lossy(&out.stdout));
     }
 
+    // The lexer splits && into adjacent ampersands. These are value reads
+    // on the right of a logical operator, not references escaping the guard.
+    // Re-run the complete native oracle, including invalid element indices
+    // and boundary descriptors, on the equivalent finite test data.
+    let logical=scratch.join("logical.huesl");
+    let source=fs::read_to_string(&input).unwrap();
+    let replacement=source.replace("if mode==0u {","if mode==0u && left[selection].tag.x>=0.0 && right[selection].tag.x>=0.0 {");
+    assert_ne!(source,replacement);
+    fs::write(&logical,replacement).unwrap();
+    let ld=scratch.join("logical-direct.metallib");
+    let ln=scratch.join("logical-native.metallib");
+    let ldr=hue::metal_artifact(&logical,&scratch,&ld).unwrap();
+    let lnr=hue::metal_bindless_artifact(&logical,&scratch,&ln).unwrap();
+    assert_eq!(lnr["binding_model"],"tier2_argument_tables");
+    for key in ["layout_id","bindings","draw_size","buffer_size_slots"]{assert_eq!(ldr[key],lnr[key]);assert_eq!(ldr[key],d[key]);}
+    for force in [false,true]{
+        let mut cmd=Command::new(&exe);cmd.arg(&ld).args(entries(&ldr)).arg(&ln).args(entries(&lnr));
+        if force{cmd.arg("force");}
+        let output=cmd.output().unwrap();
+        assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("5376 exact RGBA pixels"));
+        println!("logical-and: {}",String::from_utf8_lossy(&output.stdout));
+    }
+
     // Automatic imports must cache the guarded native source, not reuse
     // an old direct-only packet. Editing the same module to an unsupported
     // pointer shape must remove the native words even with a warm cache;

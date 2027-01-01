@@ -74,9 +74,15 @@ pub(super) fn lower(source:&Source,bindings:&[Binding])->Result<Source,String>{
             lengths[slot]=true;
             edits.push(Edit{range:tokens[i-3].start..tokens[end].end,text:format!("_huesl_metal_length_{slot}()")});
         }else if is(&tokens,end,&["["]){
-            // Taking the address of a storage element would escape the
-            // value-only guard. Ambiguous preceding '&' also stays direct.
-            if i>0&&tokens[i-1].text=="&"{return Err(unsupported("storage element pointer escape"));}
+            // A bare preceding '&' may be a pointer escape (or an
+            // intentionally unsupported bitwise form). The shader lexer splits
+            // punctuation, so distinguish the two *contiguous* tokens of the
+            // already validated WGSL logical && operator. A third adjacent
+            // ampersand is not a logical operator directly before this read.
+            let logical_and=i>=2&&tokens[i-2].text=="&"&&tokens[i-1].text=="&"&&
+                tokens[i-2].end==tokens[i-1].start&&
+                !(i>=3&&tokens[i-3].text=="&"&&tokens[i-3].end==tokens[i-2].start);
+            if i>0&&tokens[i-1].text=="&"&&!logical_and{return Err(unsupported("storage element pointer escape"));}
             let close=close_bracket(&tokens,end)?;
             reads[slot]=true;
             edits.push(Edit{range:t.start..tokens[end].end,text:format!("_huesl_metal_read_{slot}(u32(")});
