@@ -44,7 +44,7 @@ Set `HUE_SHARED_CACHE_BUDGET_BYTES` to a nonnegative decimal byte count to propo
 | Cranelift | Complete native object for the checked, specialized runtime closure, keyed by compiler build, host target, source projection, lowering and optimization settings | 128 objects / 64 MiB |
 | Shader modules | Validated generated Hue from the exact composed shader graph, compiler, GPU backend and SDK identity | 128 artifacts / 16 MiB |
 | Cranelift function stencils | Independently compiled machine-code stencil on a whole-object miss, keyed by Cranelift's version, exact CLIF stencil and target ISA/flags; current symbol and source parameters reapplied | 32 MiB payload, 32,768 entries, up to 2 MiB per stencil (plus bounded index/header) |
-| C (bundled Windows; stock Apple Silicon hosted Clang for larger C workloads) | Eligible foreign or generated C translation unit, keyed by complete preprocessed input, compiler contents, target and profile | 64 objects / 32 MiB |
+| C (bundled Windows; stock Apple Silicon hosted Clang for larger C workloads) | Eligible foreign or generated C translation unit, keyed by complete preprocessed input, compiler contents, target and profile | 512 shared objects / 32 MiB |
 
 The proof snapshot retains different fingerprints, so switching between two
 edits does not replace one with the other. An unchanged independent function

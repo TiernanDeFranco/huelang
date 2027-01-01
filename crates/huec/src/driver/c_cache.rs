@@ -11,7 +11,10 @@ use super::plain_metadata;
 mod cache_stage;
 
 const BYTE_BUDGET: u64 = 32 * 1024 * 1024;
-const ENTRY_BUDGET: usize = 64;
+const LOCAL_ENTRY_BUDGET: usize = 64;
+// A full engine can have more than 64 translation units; retain the same
+// byte budget but avoid cyclic eviction on repeated shared-cache builds.
+const SHARED_ENTRY_BUDGET: usize = 512;
 const CHECKSUM_BYTES: u64 = 32;
 
 struct Entry {
@@ -24,26 +27,27 @@ pub(super) struct ObjectCache {
     compiler: [u8; 32],
     target: &'static [u8],
     limit:u64,
+    entry_limit: usize,
 }
 
 impl ObjectCache {
-    pub(super) fn open(workspace: &Path, driver: &Path, jobs: usize) -> io::Result<Self> {Self::open_with_limit(workspace,driver,jobs,BYTE_BUDGET)}
-    pub(super) fn open_shared(workspace:&Path,driver:&Path,jobs:usize)->io::Result<Self>{Self::open_with_limit(workspace,driver,jobs,hue::cache_limits::limit(BYTE_BUDGET))}
-    fn open_with_limit(workspace:&Path,driver:&Path,jobs:usize,limit:u64)->io::Result<Self>{
-        Self::open_fingerprinted(workspace, compiler_fingerprint(driver,jobs)?, b"x86_64-w64-windows-gnu\0",limit)
+    pub(super) fn open(workspace: &Path, driver: &Path, jobs: usize) -> io::Result<Self> {Self::open_with_limit(workspace,driver,jobs,BYTE_BUDGET,LOCAL_ENTRY_BUDGET)}
+    pub(super) fn open_shared(workspace:&Path,driver:&Path,jobs:usize)->io::Result<Self>{Self::open_with_limit(workspace,driver,jobs,hue::cache_limits::limit(BYTE_BUDGET),SHARED_ENTRY_BUDGET)}
+    fn open_with_limit(workspace:&Path,driver:&Path,jobs:usize,limit:u64,entry_limit:usize)->io::Result<Self>{
+        Self::open_fingerprinted(workspace, compiler_fingerprint(driver,jobs)?, b"x86_64-w64-windows-gnu\0",limit,entry_limit)
     }
 
     #[cfg(all(target_os="macos",target_arch="aarch64"))]
     pub(super) fn open_apple_shared(workspace:&Path,compiler:[u8;32])->io::Result<Self>{
-        Self::open_fingerprinted(workspace,compiler,b"arm64-apple-macos-stock-v1\0",hue::cache_limits::limit(BYTE_BUDGET))
+        Self::open_fingerprinted(workspace,compiler,b"arm64-apple-macos-stock-v1\0",hue::cache_limits::limit(BYTE_BUDGET),SHARED_ENTRY_BUDGET)
     }
 
     #[cfg(all(target_os="macos",target_arch="aarch64"))]
     pub(super) fn open_apple_objc_shared(workspace:&Path,compiler:[u8;32])->io::Result<Self>{
-        Self::open_fingerprinted(workspace,compiler,b"arm64-apple-macos-stock-objc-v1\0",hue::cache_limits::limit(BYTE_BUDGET))
+        Self::open_fingerprinted(workspace,compiler,b"arm64-apple-macos-stock-objc-v1\0",hue::cache_limits::limit(BYTE_BUDGET),SHARED_ENTRY_BUDGET)
     }
 
-    fn open_fingerprinted(workspace:&Path,compiler:[u8;32],target:&'static [u8],limit:u64)->io::Result<Self>{
+    fn open_fingerprinted(workspace:&Path,compiler:[u8;32],target:&'static [u8],limit:u64,entry_limit:usize)->io::Result<Self>{
         let root = workspace.join("c-objects");
         match fs::create_dir(&root) {
             Ok(()) => {}
@@ -60,6 +64,7 @@ impl ObjectCache {
             compiler,
             target,
             limit,
+            entry_limit,
         };
         let _lock = cache.lock(false)?;
         cache.make_room(0, 0)?;
@@ -264,7 +269,7 @@ impl ObjectCache {
     fn make_room(&self, bytes: u64, count: usize) -> io::Result<()> {
         let mut entries = self.entries()?;
         let mut total = entries.values().map(|entry| entry.bytes).sum::<u64>();
-        while total.saturating_add(bytes) > self.limit || entries.len() + count > ENTRY_BUDGET {
+        while total.saturating_add(bytes) > self.limit || entries.len() + count > self.entry_limit {
             let (key, entry) = entries
                 .iter()
                 .min_by_key(|(_, entry)| entry.modified)
@@ -400,15 +405,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_c_object_cache_retains_engine_sized_workload_under_same_byte_cap() {
+        let nonce = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("hue-c-engine-cache-{}-{nonce}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let shared = root.join("shared");
+        let local = root.join("local");
+        fs::create_dir(&shared).unwrap();
+        fs::create_dir(&local).unwrap();
+        let target = b"engine-fixture";
+        let shared = ObjectCache::open_fingerprinted(&shared, [1;32], target, BYTE_BUDGET, SHARED_ENTRY_BUDGET).unwrap();
+        let local = ObjectCache::open_fingerprinted(&local, [1;32], target, BYTE_BUDGET, LOCAL_ENTRY_BUDGET).unwrap();
+        let input = root.join("unit.o");
+        let output = root.join("restored.o");
+        let mut keys = Vec::new();
+        for unit in 0u32..132 {
+            let bytes = unit.to_le_bytes().repeat(1024);
+            fs::write(&input, &bytes).unwrap();
+            let key = shared.key(&input, true, false, hue::native::TargetCpu::Baseline).unwrap();
+            shared.store(&key, &input, &root.join("unused.tmp")).unwrap();
+            local.store(&key, &input, &root.join("unused.tmp")).unwrap();
+            keys.push((key, bytes));
+        }
+        assert_eq!(shared.entries().unwrap().len(), 132);
+        assert_eq!(local.entries().unwrap().len(), LOCAL_ENTRY_BUDGET);
+        assert!(shared.entries().unwrap().values().map(|e| e.bytes).sum::<u64>() <= BYTE_BUDGET);
+        for (key, bytes) in keys {
+            assert!(shared.restore(&key, &output).unwrap());
+            assert_eq!(fs::read(&output).unwrap(), bytes);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn native_c_object_target_and_full_compiler_identity_are_distinct() {
         let nonce=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
         let root=std::env::temp_dir().join(format!("hue-c-object-target-{}-{nonce}",std::process::id()));
         fs::create_dir(&root).unwrap();
         let input=root.join("unit.i");fs::write(&input,b"int main(void){return 0;}").unwrap();
-        let windows=ObjectCache::open_fingerprinted(&root,[1;32],b"x86_64-w64-windows-gnu\0",BYTE_BUDGET).unwrap();
-        let apple=ObjectCache::open_fingerprinted(&root,[1;32],b"arm64-apple-macos-stock-v1\0",BYTE_BUDGET).unwrap();
-        let changed=ObjectCache::open_fingerprinted(&root,[2;32],b"arm64-apple-macos-stock-v1\0",BYTE_BUDGET).unwrap();
-        let objc=ObjectCache::open_fingerprinted(&root,[1;32],b"arm64-apple-macos-stock-objc-v1\0",BYTE_BUDGET).unwrap();
+        let windows=ObjectCache::open_fingerprinted(&root,[1;32],b"x86_64-w64-windows-gnu\0",BYTE_BUDGET,LOCAL_ENTRY_BUDGET).unwrap();
+        let apple=ObjectCache::open_fingerprinted(&root,[1;32],b"arm64-apple-macos-stock-v1\0",BYTE_BUDGET,LOCAL_ENTRY_BUDGET).unwrap();
+        let changed=ObjectCache::open_fingerprinted(&root,[2;32],b"arm64-apple-macos-stock-v1\0",BYTE_BUDGET,LOCAL_ENTRY_BUDGET).unwrap();
+        let objc=ObjectCache::open_fingerprinted(&root,[1;32],b"arm64-apple-macos-stock-objc-v1\0",BYTE_BUDGET,LOCAL_ENTRY_BUDGET).unwrap();
         let key=|cache:&ObjectCache|cache.key(&input,true,false,hue::native::TargetCpu::Baseline).unwrap();
         assert_ne!(key(&windows),key(&apple));assert_ne!(key(&apple),key(&changed));assert_ne!(key(&apple),key(&objc));assert_ne!(key(&windows),key(&objc));
         let mut previous=blake3::Hasher::new();
