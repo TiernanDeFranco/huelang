@@ -1,7 +1,7 @@
 use super::{Checked, Checker, Place, State, Value, frames};
 use crate::{
     diag::{Related, Span},
-    ir::{Signature, WriteFootprint, WritePath},
+    ir::{Signature, Type, WriteFootprint, WritePath},
 };
 
 pub(super) enum ResourcePermission {
@@ -45,8 +45,20 @@ impl Checker<'_> {
         if !footprint.unknown && !footprint.reads.iter().any(|prior| prior.covers(&read)) {
             footprint.reads.retain(|prior| !read.covers(prior));
             if footprint.reads.len() == WriteFootprint::MAX_WRITES {
-                footprint.unknown = true;
-                footprint.reads.clear();
+                // A saturated precise read list for one directly borrowed
+                // slice still maps to known caller storage. Respect explicit
+                // permission frames and never widen to unrelated storage.
+                let whole = WritePath { parameter: read.parameter, projections: Vec::new() };
+                let direct_slice = matches!(self.locals.get(read.parameter).map(|p| &p.ty),
+                    Some(Type::Ptr { inner, .. }) if matches!(inner.as_ref(), Type::Slice(_)));
+                let allowed = self.permission_frame.is_none_or(|frame| frame.reads.iter().any(|path| path.covers(&whole)));
+                if direct_slice && allowed && footprint.reads.iter().all(|prior| whole.covers(prior)) {
+                    footprint.reads.clear();
+                    footprint.reads.push(whole);
+                } else {
+                    footprint.unknown = true;
+                    footprint.reads.clear();
+                }
             } else if let Err(index) = footprint.reads.binary_search(&read) {
                 footprint.reads.insert(index, read);
             }

@@ -130,7 +130,8 @@ fn unseen_calls_publish_unknown_effects() {
 #[test]
 fn effect_metadata_is_restricted_to_foreign_boundaries() {
     let check = checked("fn example() effects: [] {}");
-    assert!(check.diagnostics[0].message.contains("trusted FFI import"));
+    assert_eq!(check.diagnostics[0].code, "HUE-P001");
+    assert!(check.diagnostics[0].message.contains("requires BorrowHandle"));
 }
 
 #[test]
@@ -187,4 +188,63 @@ fn access_authority_does_not_come_from_effect_annotations() {
     "#,
     );
     assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+}
+
+
+#[test]
+fn bounded_native_slice_reads_widen_without_becoming_unknown() {
+    for (reference, argument) in [("&[u32]", "&a"), ("&mut [u32]", "&mut a")] {
+        for cap in [4, 16, 64, 65, 128] {
+            let source = format!(r#"
+                fn scan(input: {reference}, n: usize) -> bool {{
+                    if n > {cap} || n > input.len() {{ return false; }}
+                    let mut i: usize = 0;
+                    while i < n && i < input.len() && i < {cap}
+                        inv: [i <= n, i <= {cap}]
+                    {{ if input[i] != 4 {{ return false; }} i += 1; }}
+                    true
+                }}
+                ffi export fn run() -> i32 {{
+                    let z: u32 = 4;
+                    let mut a: [u32; 2] = [z; 2];
+                    if scan({argument}, 2) {{ 0 }} else {{ 1 }}
+                }}
+            "#);
+            let check = checked(&source);
+            assert!(check.diagnostics.is_empty(), "{reference} cap={cap}: {:#?}", check.diagnostics);
+            let scan = check.functions.iter().find(|f| f.signature.name == "scan").unwrap();
+            let footprint = &check.reports[scan.id].read_footprint;
+            assert!(!footprint.unknown);
+            assert!(footprint.reads.iter().all(|read| read.parameter == 0));
+            if cap > 64 {
+                assert_eq!(footprint.reads.len(), 1);
+                assert!(footprint.reads[0].projections.is_empty());
+            }
+            let run = check.functions.iter().find(|f| f.signature.name == "run").unwrap();
+            let caller = &check.reports[run.id].read_footprint;
+            assert!(!caller.unknown && caller.reads.is_empty());
+        }
+    }
+}
+
+#[test]
+fn widened_read_summary_does_not_hide_unrelated_or_unsafe_memory() {
+    let source = r#"
+        fn scan(input: &[u32], unrelated: &u32, n: usize) -> bool {
+            if *unrelated != 4 || n > 65 || n > input.len() { return false; }
+            let mut i: usize = 0;
+            while i < n && i < input.len() && i < 65 inv: [i <= n, i <= 65] {
+                if input[i] != 4 { return false; }
+                i += 1;
+            }
+            true
+        }
+    "#;
+    let check = checked(source);
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    assert!(check.reports[0].read_footprint.unknown, "distinct roots cannot widen to one");
+    let illegal = checked("fn bad(input: &[u32]) -> u32 { input[0] }");
+    assert!(!illegal.diagnostics.is_empty());
+    let global = checked("static mut count: u32 = 0; ffi export fn run() -> u32 { count }");
+    assert!(global.diagnostics.iter().any(|d| d.code == "HUE-F020"));
 }
