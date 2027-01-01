@@ -75,7 +75,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --c-clang PATH               Select the development C header parser
   --c-library-path DIRECTORY   Add a C library search directory (build only, repeatable)
   --c-define NAME[=VALUE]       Define a foreign C preprocessor macro (repeatable)
-  --c-cache                    Reuse foreign C objects in the build workspace (Windows build)
+  --c-cache                    Reuse eligible native C objects (Windows or Apple Silicon)
   --debug-artifact FILE        Save an unstripped copy of the release image
   --link-map FILE              Save the native link map
   --deny-trusted-c              Deny trusted C at build time
@@ -1313,8 +1313,8 @@ impl TargetCommand<'_> {
             } else if let Some(cache) = cache {
                 options.check_cache_path(cache)?;
             }
-            if options.c_cache && !cfg!(windows) {
-                return Err("the C object cache requires the bundled Windows C toolchain".into());
+            if options.c_cache && !cfg!(any(windows, all(target_os = "macos", target_arch = "aarch64"))) {
+                return Err("the C object cache requires the bundled Windows or stock Apple Silicon C toolchain".into());
             }
         }
         Ok(())

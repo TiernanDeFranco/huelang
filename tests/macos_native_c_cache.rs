@@ -135,6 +135,33 @@ fn entries(cache: &Path) -> Vec<PathBuf> {
 
 #[test]
 #[ignore = "requires the stock Apple Silicon C SDK; no compiler/SDK env overrides"]
+fn apple_c_cache_accepts_project_and_cli_opt_in() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = Scratch::new();
+    let cache = scratch.0.join("cache");
+    let cli = cli();
+    let project = scratch.0.join("portable manifest");
+    fs::create_dir_all(project.join("src")).unwrap();
+    let manifest = project.join("hue.toml");
+    fs::write(&manifest, "name = \"portable_cache\"\nversion = \"0.1.0\"\n[build]\nc_cache = true\n").unwrap();
+    fs::write(project.join("src/main.hue"), include_str!("../examples/compression/main.hue")).unwrap();
+    let cold = build(&cli, root, &project, &cache, "manifest opt-in cold", &["--release"], &[]);
+    assert_eq!(hits(&cold), 0);
+    run(&project, 0);
+    let warm = build(&cli, root, &project, &cache, "manifest opt-in warm", &["--release"], &[]);
+    assert!(hits(&warm) > 0);
+    run(&project, 0);
+    let clean = build(&cli, root, &project, &cache, "manifest opt-in clean", &["--release","--clean"], &[]);
+    assert_eq!(hits(&clean), 0);
+    run(&project, 0);
+    fs::write(&manifest, "name = \"portable_cache\"\nversion = \"0.1.0\"\n").unwrap();
+    let explicit = build(&cli, root, &project, &cache, "CLI opt-in warm", &["--release","--c-cache"], &[]);
+    assert_eq!(hits(&explicit), hits(&warm));
+    run(&project, 0);
+}
+
+#[test]
+#[ignore = "requires the stock Apple Silicon C SDK; no compiler/SDK env overrides"]
 fn apple_c_object_cache_hits_and_invalidates() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let scratch = Scratch::new();
