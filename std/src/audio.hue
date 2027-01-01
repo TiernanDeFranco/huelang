@@ -1,0 +1,11 @@
+//! Hosted native PCM output provider for existing audio engines.
+//! The internal C callback ABI owns asynchronous lifetime and is intentionally
+//! not exposed as a safe Hue callback API until its ownership contract exists.
+#[target(MacOS)]
+use C "audio/native/pcm_apple.c";
+
+/// Compile-time reachable native provider anchor, without opening a device.
+#[target(MacOS)]
+pub trusted ffi fn native_output_provider() -> i32
+    symbol: "hue_pcm_output_provider"
+    effects: [];
