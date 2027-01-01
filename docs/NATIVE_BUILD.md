@@ -132,7 +132,7 @@ Keep project C configuration in the entry file.
 #[link(static("image"))]
 ```
 
-Repeat the directives for more directories or macros. Relative paths start at the entry file's directory. Hue preserves include search order and coalesces repeated directories. Conflicting definitions of a project macro report both source locations. Include directories and definitions apply to header analysis and foreign C compilation. Library search directories apply to native linking.
+Repeat the directives for more directories or macros. Relative paths start at the entry file's directory. Hue preserves include search order and coalesces repeated directories. Conflicting definitions of a project macro report both source locations. Include directories and definitions apply to header analysis and foreign C compilation. Library search directories apply to native linking. On stock macOS, a named static library resolves the first matching regular `libNAME.a` archive in the declared library-directory order (project directories before CLI additions). A malformed first archive is an error; a same-name dylib is never selected for a static request. Supply `#[c_library_path(...)]` or `--c-library-path` rather than relying on implicit system search. The complete archive path is passed to the native linker, which selects only required members. An explicit absolute static archive path remains supported.
 
 Use repeatable `--c-include DIRECTORY`, `--c-define NAME[=VALUE]` and `--c-library-path DIRECTORY` for invocation-specific additions. Hue passes these after the project options, so a CLI macro definition takes precedence over its project value. The selected ABI and build profile govern C target and optimization settings.
 

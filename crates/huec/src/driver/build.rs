@@ -1945,13 +1945,37 @@ fn explicit_static_archive(name: &str, kind: LinkKind) -> Result<Option<PathBuf>
         .is_some_and(|ext| ext.eq_ignore_ascii_case("a") || ext.eq_ignore_ascii_case("lib")) {
         return Err(format!("Explicit FFI library path must name a static .a or .lib archive: {name}"));
     }
-    let path = fs::canonicalize(path).map_err(|err| format!("Static archive {name}: {err}"))?;
-    if !path.is_file() { return Err(format!("Static archive {name} is not a regular file")); }
+    validated_static_archive(path).map(Some)
+}
+
+fn validated_static_archive(path: &Path) -> Result<PathBuf, String> {
+    let name = path.display();
+    let resolved = fs::canonicalize(path).map_err(|err| format!("Static archive {name}: {err}"))?;
+    if !resolved.is_file() { return Err(format!("Static archive {name} is not a regular file")); }
     let mut magic = [0u8; 8];
-    File::open(&path).and_then(|mut file| file.read_exact(&mut magic))
+    File::open(&resolved).and_then(|mut file| file.read_exact(&mut magic))
         .map_err(|err| format!("Static archive {name}: {err}"))?;
     if &magic != b"!<arch>\n" { return Err(format!("Static archive {name} is not a regular ar archive")); }
-    Ok(Some(path))
+    Ok(resolved)
+}
+
+// Darwin ld does not implement GNU -Bstatic/-Bdynamic. Selecting an archive
+// by its complete path guarantees static linkage and preserves the driver's
+// usual lazy archive-member selection. Search only explicit, canonicalized
+// library directories in their already-resolved order; a .dylib cannot
+// satisfy this contract, and a malformed first matching .a is an error.
+#[cfg(target_os = "macos")]
+fn darwin_named_static_archive(name: &str, dirs: &[PathBuf]) -> Result<PathBuf, String> {
+    let filename = format!("lib{name}.a");
+    for dir in dirs {
+        let path = dir.join(&filename);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return validated_static_archive(&path),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(format!("Static archive {}: {err}", path.display())),
+        }
+    }
+    Err(format!("Static archive {filename} not found in declared library search directories; specify c_library_path or --c-library-path (dynamic libraries cannot satisfy a static request)"))
 }
 fn configure_libraries(
     link: &mut Command,
@@ -1992,6 +2016,13 @@ fn configure_libraries(
         #[cfg(target_os = "macos")]
         if library.kind == LinkKind::Dynamic {
             link.arg(format!("-l{name}"));
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if library.kind == LinkKind::Static {
+            let archive = darwin_named_static_archive(name, &flags.library_dirs)
+                .map_err(|err| BuildFailure::for_c(err, library.span))?;
+            link.arg(tool_path(&archive).as_ref());
             continue;
         }
         #[cfg(windows)]
