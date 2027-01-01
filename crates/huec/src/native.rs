@@ -2725,6 +2725,33 @@ fn constant_c_initializer(expr:&Expr)->Option<String>{
     }
 }
 
+// Large, fully literal unsigned scalar arrays are values, not a series of
+// observable writes. Use one read-only C aggregate and copy it into the
+// normal fresh temporary. In particular, embedded shader words should not
+// create tens of thousands of scalar instructions for the C optimizer.
+// Restrict this to exact-width native unsigned integers and literal elements;
+// nonliteral and small arrays keep their original evaluation order and path.
+fn unsigned_array_initializer(expr: &Expr) -> Option<String> {
+    let (E::Array(elements), Type::Inline(item, count))=(&expr.kind,&expr.ty) else{return None};
+    let Type::Int(int)=item.as_ref() else{return None};
+    if int.signed || !matches!(int.bits,8|16|32|64) || *count<128 || elements.len()!=*count {
+        return None;
+    }
+    let mut initializer=String::from("{.items={");
+    for (i,element) in elements.iter().enumerate() {
+        if &element.ty!=item.as_ref(){return None;}
+        let E::Int(value)=element.kind else{return None};
+        let value=u64::try_from(value).ok()?;
+        if int.bits<64 && value>=(1u64<<int.bits){return None;}
+        if i!=0{initializer.push(',');}
+        // Keep the C source readable and within conventional line limits.
+        if i%16==0{initializer.push('\n');}
+        write!(initializer,"UINT64_C({value})").unwrap();
+    }
+    initializer.push_str("\n}}");
+    Some(initializer)
+}
+
 struct Body<'a> {
     out: &'a mut String,
     types: &'a mut Types,
@@ -5055,6 +5082,14 @@ impl Body<'_> {
                 return Ok(temp);
             }
             E::Array(elements) => {
+                if let Some(initializer)=unsigned_array_initializer(expr) {
+                    let ty=self.types.name(&expr.ty,expr.span)?;
+                    let literal=format!("hue_array_literal_{}",self.temporary);
+                    writeln!(self.out,"    static const {ty} {literal} = {initializer};").unwrap();
+                    // Keep ownership, mutability and address identity of the
+                    // ordinary value: the static template is never exposed.
+                    return self.snapshot(expr,&literal);
+                }
                 let temp = self.empty(expr)?;
                 for (i, element) in elements.iter().enumerate() {
                     let value = self.value(element)?;
