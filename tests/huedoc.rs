@@ -43,10 +43,14 @@ fn std_api_and_its_examples_come_from_hue_source() {
     assert_eq!(reuse["allocation"], "free");
     assert_eq!(reuse["ensures"][0], "result == (destination.len() >= 3)");
     assert_eq!(
-        find("std::array::get_i32")["requires"][0],
-        "i < items.len()"
+        find("std::array::get")["requires"][0],
+        "index < items.len()"
     );
-    assert!(find("std::array::get_i32")["foreign_effects"].is_null());
+    assert_eq!(
+        find("std::array::get")["ensures"][0],
+        "CopiedFrom(result, old(items[index]))"
+    );
+    assert!(find("std::array::get")["foreign_effects"].is_null());
     assert_eq!(find("std::array::sort_pair_i32")["cost"], "Iterations <= 0");
     assert_eq!(
         find("std::array::all_nonnegative3_i32")["cost"],
@@ -234,7 +238,7 @@ fn std_negative_docs_explain_distinct_failures_and_check_the_repairs() {
     let uninitialized = find("HUE-M002", "VIOLATION");
     assert_eq!(uninitialized["location"]["source_line"], "    value");
     for item in [
-        "std::array::get_i32",
+        "std::array::get",
         "std::array::try_get",
         "std::option::or_i32",
     ] {

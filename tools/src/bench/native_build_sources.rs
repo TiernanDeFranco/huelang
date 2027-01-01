@@ -25,7 +25,7 @@ pub const ADAPTER: &str = r###"pub impl protocol::lib::Read<i32> for model::lib:
 }
 "###;
 pub const HEADER: &str = r###"use model::lib::Sensor;
-use std::array::get_i32;
+use std::array::get;
 use std::memory::read_i32;
 use impl adapter_a::lib::Read<i32> for Sensor;
 
@@ -41,7 +41,7 @@ pub const LANE: &str = r###"fn lane_NUM(sensor: &Sensor, payload: i32) -> i32
 
     let calibration = [5, 10];
     let channel: usize = 0;
-    let offset = get_i32(&calibration, channel);
+    let offset = get(&calibration, channel);
     let measurement = protocol::lib::observe(sensor, channel);
     if local_value > offset && measurement > local_value {
         return measurement;

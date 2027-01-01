@@ -1,7 +1,7 @@
 #[target(freestanding)]
 
 use std::array::all_nonnegative3_i32;
-use std::array::get_i32;
+use std::array::get;
 use std::array::last_index;
 use std::option::or_i32;
 use std::string::len_bytes;
@@ -9,7 +9,7 @@ use std::string::len_bytes;
 fn first() {
     let values = [2, 4, 8];
     let index = last_index(&values);
-    let last = get_i32(&values, index);
+    let last = get(&values, index);
     let nonnegative = all_nonnegative3_i32(&values);
     let bytes = len_bytes("Hue");
     let fallback = or_i32(None, last);

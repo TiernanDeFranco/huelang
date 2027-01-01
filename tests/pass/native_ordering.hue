@@ -1,4 +1,4 @@
-use std::array::get_i32;
+use std::array::get;
 
 struct Sample { data: [i32; 3], }
 
@@ -48,7 +48,7 @@ fn main() -> i32 {
     if numbers[0] != 5 || numbers[1] != 0 { return 96; }
 
     let input = Sample { data: [2, 5, 7] };
-    let choice = get_i32(&input.data, 0);
+    let choice = get(&input.data, 0);
     let planned: Option<i32> = None;
     let amount = planned ?? choice;
     let limit: i64 = -9223372036854775808;

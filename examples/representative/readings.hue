@@ -1,4 +1,4 @@
-use std::array::get_i32;
+use std::array::get;
 
 pub fn header_index() -> usize {
     1
@@ -9,7 +9,7 @@ pub fn ready() -> i32 ens: [result > 0] {
 }
 
 pub fn trusted(items: &[i32], i: usize) -> i32 req: [i < items.len()] {
-    get_i32(items, i)
+    get(items, i)
 }
 
 pub fn guarded(items: &[i32], i: usize) -> Option<i32> {

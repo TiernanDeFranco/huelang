@@ -11,7 +11,7 @@ def fixtures(root,stdlib,modules,functions):
     for i in range(modules):
         n=functions if i==0 else 16
         (std/'src'/f'growth_{i:04}.hue').write_text('\n'.join(f'pub fn probe_{j}(x:u32)->u32 req:[x<1000]{{x+{j+1}}}' for j in range(n))+'\n',encoding='utf-8')
-    for name,source in [('unused','use std::array::get_i32; fn main()->i32 { let a=[0,1,2]; if get_i32(&a,2)!=2 {return 1;} 0 }'),('selected','use std::growth_0000::probe_0; fn main()->i32 {if probe_0(2)!=3{return 1;}0}')]:
+    for name,source in [('unused','use std::array::get; fn main()->i32 { let a=[0,1,2]; if get(&a,2)!=2 {return 1;} 0 }'),('selected','use std::growth_0000::probe_0; fn main()->i32 {if probe_0(2)!=3{return 1;}0}')]:
         p=root/name;p.mkdir();(p/'main.hue').write_text(source,encoding='utf-8')
     return std
 

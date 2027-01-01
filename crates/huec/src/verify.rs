@@ -64,6 +64,9 @@ pub struct Report {
     pub proven_sites: Vec<Proven>,
     pub states: usize,
     pub reached_calls: Vec<ReachedCall>,
+    /// Exact local ownership-call diagnostic provenance; only rejected
+    /// reports contain this information, so it is never portable proof data.
+    pub(crate) unverified_owner_calls: Vec<ReachedCall>,
     pub proven_branches: Vec<ProvenBranch>,
     pub(crate) arithmetic_ranges: Vec<arithmetic_ranges::ArithmeticRangeFact>,
     pub write_footprint: WriteFootprint,
@@ -8726,11 +8729,15 @@ impl Checker<'_> {
             // Retain this dependency so a repaired callee can unblock the call.
             self.reached_calls
                 .insert((span.file, span.start, span.end, id));
+            let diagnostics_before = self.report.diagnostics.len();
             self.unsupported(
                 state,
                 span,
                 "Transferring heap ownership at a call requires a completed verified callee.",
             );
+            if self.report.diagnostics.len() != diagnostics_before {
+                self.report.unverified_owner_calls.push(ReachedCall { callee: id, span });
+            }
             return Err(());
         }
         if takes_owner && !owner_interface_supported(signature)

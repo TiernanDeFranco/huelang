@@ -1,4 +1,4 @@
-use std::array::get_i32;
+use std::array::get;
 use std::memory::read_i32;
 use std::option::or_i32;
 use std::string::len_bytes;
@@ -15,8 +15,8 @@ macro card {
     #[assert(calibration == 3)];
 
     let values = [7, 10, 12];
-    let header = get_i32(&values, readings::header_index());
-    let highlighted = get_i32(&values, 1);
+    let header = get(&values, readings::header_index());
+    let highlighted = get(&values, 1);
     let pair = #card[header, highlighted];
     let first = read_i32(&pair[0]);
 

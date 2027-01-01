@@ -15,10 +15,10 @@ def make_project(root, modules):
     entry = []
     for m in range(modules):
         name = f"scene_{m}"
-        source = ["use std::array::get_i32;"]
+        source = ["use std::array::get;"]
         for i in range(16):
             source.append(f"""pub fn sample_{i}(values: &[i32], n: usize) -> i32 req: [n < values.len()] {{
-    let value = get_i32(values, n);
+    let value = get(values, n);
     if value < 0 {{ return 0; }}
     value
 }}""")

@@ -506,6 +506,45 @@ fn direct_generic_copy_return_preserves_dynamic_read_identity() {
 }
 
 #[test]
+fn standard_array_get_preserves_dynamic_copy_identity_and_bounds() {
+    let source = r#"
+        use std::array::get;
+        fn selected(items: &[i32], index: usize) -> i32
+            req: [index < items.len()]
+            ens: [result == items[index]]
+        { get(items, index) }
+        fn repeat(items: &[u32], index: usize)
+            req: [index < items.len()]
+        {
+            let first = get(items, index);
+            let second = get(items, index);
+            #[assert(first == second)];
+        }
+        fn main() -> i32 {
+            let items = [4, 9, 17];
+            let value = selected(&items, 1);
+            #[assert(value == 9)];
+            0
+        }
+    "#;
+    accept(source);
+    reject(
+        &source.replace("selected(&items, 1)", "selected(&items, 3)"),
+        "HUE-M009",
+    );
+    reject(
+        r#"
+        use std::array::get;
+        fn wrong(items: &[i32], index: usize, other: usize) -> i32
+            req: [index < items.len(), other < items.len()]
+            ens: [result == items[other]]
+        { get(items, index) }
+        "#,
+        "HUE-M009",
+    );
+}
+
+#[test]
 fn stable_scalar_copy_never_confuses_storage_or_index_identity() {
     let helper = r#"
         fn read<T: Copy>(items: &[T], i: usize) -> T

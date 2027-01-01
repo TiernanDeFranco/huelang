@@ -259,10 +259,10 @@ values = "deps/values"
         let main = self.work.join("main.hue");
         fs::write(
             &main,
-            r#"use std::array::get_i32;
+            r#"use std::array::get;
 fn main() -> i32 {
     let values = [7, 11, 19];
-    let result = get_i32(&values, 1);
+    let result = get(&values, 1);
     #[assert(result == 11)];
     if result == 11 { 0 } else { 1 }
 }

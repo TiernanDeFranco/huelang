@@ -53,7 +53,7 @@ const SAMPLE: &str = r#"pkg fn lane_$id(sensor: &Sensor, payload: i32) -> i32
 
     let calibration = [5, 10];
     let channel: usize = 0;
-    let offset = get_i32(&calibration, channel);
+    let offset = get(&calibration, channel);
     let measurement = protocol::lib::observe(sensor, channel);
 
     if local_value > offset && measurement > local_value {
@@ -70,7 +70,7 @@ const SAMPLE: &str = r#"pkg fn lane_$id(sensor: &Sensor, payload: i32) -> i32
 "#;
 
 const MODULE_HEADER: &str =
-    "use model::lib::Sensor;\nuse std::array::get_i32;\nuse std::memory::read_i32;\n";
+    "use model::lib::Sensor;\nuse std::array::get;\nuse std::memory::read_i32;\n";
 const SELECTION_A: &str = "use impl adapter_a::lib::Read<i32> for model::lib::Sensor;\n";
 const SELECTION_B: &str = "use impl adapter_b::lib::Read<i32> for model::lib::Sensor;\n";
 const FUNCTIONS_PER_MODULE: usize = 96;

@@ -1,4 +1,4 @@
-use std::array::get_i32;
+use std::array::get;
 use std::memory::read_i32;
 
 fn main() -> i32 {
@@ -10,7 +10,7 @@ fn main() -> i32 {
     #[assert(*first == 15)];
 
     let offset = #offset[];
-    let reading = get_i32(&readings, offset);
+    let reading = get(&readings, offset);
     if reading == read_i32(&*first) {
         return 0;
     }

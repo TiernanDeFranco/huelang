@@ -150,11 +150,11 @@ fn library_call_json_points_at_source_contract_and_reports_known_values() {
         diagnostic["required"][0]
             .as_str()
             .unwrap()
-            .contains("i < items.len()")
+            .contains("index < items.len()")
     );
     let known = diagnostic["known"][0].as_str().unwrap();
     assert!(
-        known.contains("i = 3") && known.contains("items.len() = 3"),
+        known.contains("index = 3") && known.contains("items.len() = 3"),
         "{known}"
     );
     assert!(
@@ -165,7 +165,7 @@ fn library_call_json_points_at_source_contract_and_reports_known_values() {
     );
     assert_eq!(
         diagnostic["related"][0]["location"]["source_line"],
-        "    req: [i < items.len()]"
+        "    req: [index < items.len()]"
     );
 }
 
@@ -178,7 +178,7 @@ fn standard_proofs_rebase_between_projects_and_incremental_diagnostics_match() {
         &fixture("incremental/prime.hue"),
         settings,
         &Default::default(),
-        "use std::array::get_i32; fn first() -> i32 { let a = [1, 2]; get_i32(&a, 1) }".into(),
+        "use std::array::get; fn first() -> i32 { let a = [1, 2]; get(&a, 1) }".into(),
     );
     assert!(first.diagnostics.is_empty(), "{:#?}", first.diagnostics);
     assert_std_sources(&first, &["std::array", "std::lib"]);

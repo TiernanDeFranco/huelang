@@ -88,9 +88,9 @@ fn shared_std_rebases_proofs_and_rechecks_the_new_caller() {
     f.write(
         "a",
         "main.hue",
-        "use std::array::get_i32; fn main() -> i32 { let a = [1,2]; get_i32(&a, 1) }",
+        "use std::array::get; fn main() -> i32 { let a = [1,2]; get(&a, 1) }",
     );
-    f.write("b", "main.hue", "use std::array::get_i32; fn extra() -> i32 { 3 } fn main() -> i32 { let b = [1,2]; get_i32(&b, helper::index()) }");
+    f.write("b", "main.hue", "use std::array::get; fn extra() -> i32 { 3 } fn main() -> i32 { let b = [1,2]; get(&b, helper::index()) }");
     f.write("b", "helper.hue", "pub fn index() -> usize { 1 }");
     let check = |project| {
         let report = f.verify(
@@ -121,10 +121,10 @@ fn shared_std_rebases_proofs_and_rechecks_the_new_caller() {
     assert_eq!(bad["status"], "REJECTED");
     assert_eq!(bad["timings"][0]["std_verify_hits"], count);
     assert_ne!(decision(&bad, "pkg::main::main"), "persistent_hit");
-    assert_eq!(decision(&bad, "std::array::get_i32"), "persistent_hit");
+    assert_eq!(decision(&bad, "std::array::get"), "persistent_hit");
     let policy = f.verify("a", &["--timings", "--assume-allocation-success"], true);
     assert_eq!(policy["timings"][0]["std_verify_hits"], 0);
-    f.write("a", "main.hue", "#[target(freestanding)]\nuse std::array::get_i32; fn main() -> i32 { let a = [1,2]; get_i32(&a, 1) }");
+    f.write("a", "main.hue", "#[target(freestanding)]\nuse std::array::get; fn main() -> i32 { let a = [1,2]; get(&a, 1) }");
     let firmware = check("a");
     assert_eq!(firmware["status"], "VERIFIED");
     assert_eq!(firmware["timings"][0]["std_verify_misses"], count);

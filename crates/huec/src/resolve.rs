@@ -251,6 +251,9 @@ pub struct Project {
     pub assets: AssetInputs,
     pub application_icon: Option<ApplicationIcon>,
     pub std_root: Option<usize>,
+    /// Only the actual distributed mounted std may defer unavailable dormant
+    /// allocator helpers. Direct std audits and replacement std stay authored.
+    pub(crate) distributed_std: bool,
     /// Source roots supplied by an external target, keyed by source-level name.
     pub(crate) custom_roots: BTreeMap<String, usize>,
     extern_packages: BTreeMap<String, usize>,
@@ -1977,6 +1980,9 @@ impl Loader<'_> {
         }
         let library = self.mount_package("std".into(), path, &dir);
         self.project.std_root = Some(library);
+        self.project.distributed_std = shipped
+            && (crate::installation::portable_root().is_some()
+                || std::env::var_os("HUE_STD_PATH").is_none());
         self.read_module(library, Some(span));
         if shipped {
             // std::alloc exports an impl. Keep scoped method selection and
@@ -4623,7 +4629,7 @@ mod tests {
                 ],
             ),
             (
-                "use std::{array::get_i32, option::or_i32};",
+                "use std::{array::get, option::or_i32};",
                 &["array", "lib", "option"],
             ),
             (
@@ -4735,7 +4741,7 @@ mod tests {
         assert_eq!(project.parse_cache_misses, 1);
 
         fixture.write("main.hue", "use caller; fn user_only() {}");
-        fixture.write("caller.hue", "use std::array::get_i32; use std::syntax::*;");
+        fixture.write("caller.hue", "use std::array::get; use std::syntax::*;");
         let mut sources = Sources::default();
         let (project, errors) = load_cached(&fixture.0, &mut sources, &mut cache);
         assert!(errors.is_empty(), "{errors:?}");
@@ -4750,7 +4756,7 @@ mod tests {
         assert!(!project.is_std_module(caller));
         assert!(project.std_discovery_time <= project.load_time);
         let imported = project
-            .lookup_function(caller, &["get_i32".into()])
+            .lookup_function(caller, &["get".into()])
             .unwrap();
         let entry = &project.functions[imported];
         assert!(sources.files[entry.span.file].path.ends_with("array.hue"));
@@ -4768,7 +4774,7 @@ mod tests {
             project
                 .lookup_function(
                     entry.module,
-                    &["pkg".into(), "array".into(), "get_i32".into()]
+                    &["pkg".into(), "array".into(), "get".into()]
                 )
                 .is_ok()
         );

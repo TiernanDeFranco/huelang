@@ -183,16 +183,16 @@ establish arbitrary C memory safety.
 | `std::collections` | `SlotMap<T; N>` and `SlotKey` for inline, generation-checked storage |
 | `std::collections::slots` | Four inline optional integers with allocation-free insertion, lookup and removal |
 
-For example, `array::get_i32(items, i)` exposes a caller obligation on the index and proves its result equals the element at that index. `array::try_get` keeps the check inside the callee and returns `None` on an invalid index. The implemented helpers do not allocate or require an OS. `std::math::x` and `y` prove their results equal the selected coordinate in the supplied view. These examples use concrete helpers; the checked generic slice helpers below support Copy elements. The modular checker supports two writable Copy slices when the caller proves a full-extent `Disjoint` requirement.
+For example, `array::get<T: Copy>(items, index)` exposes the caller obligation `index < items.len()` and proves the result is an exact copy of the entry value at that index through `CopiedFrom(result, old(items[index]))`. It works with any Copy element, without requiring a runtime equality operator; for integers the proof also preserves equality to the selected element at a variable index. `array::try_get` keeps the check inside the callee and returns `None` on an invalid index. The implemented helpers do not allocate or require an OS. `std::math::x` and `y` prove their results equal the selected coordinate in the supplied view. The modular checker supports two writable Copy slices when the caller proves a full-extent `Disjoint` requirement.
 
 ```hue
 #[target(freestanding)]
-use std::array::get_i32;
+use std::array::get;
 use std::memory::read_i32;
 
 fn sample() -> i32 {
     let values = [10, 20, 30];
-    let selected = get_i32(&values, 1);
+    let selected = get(&values, 1);
     read_i32(&selected)
 }
 ```

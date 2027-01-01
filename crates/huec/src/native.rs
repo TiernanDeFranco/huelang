@@ -6357,14 +6357,14 @@ mod tests {
     fn emits_concrete_runtime_closure_and_erases_proofs() {
         let checked = check(
             r#"
-            use std::array::get_i32;
+            use std::array::get;
             struct Sample { data: [i32; 3], }
             fn zero() -> usize { 0 }
             fn main() -> i32 {
                 let sample = Sample { data: [1, 2, 3] };
                 let known = #zero[];
                 #[assert(known == 0)]
-                get_i32(&sample.data, known)
+                get(&sample.data, known)
             }
             "#,
             Settings::default(),

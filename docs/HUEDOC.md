@@ -21,11 +21,11 @@ Put `//! ` comments at the start of an external module file. Use an adjacent blo
 /// Reads an initialized element at a checked index.
 ///
 /// ```hue,check
-/// use std::array::get_i32;
+/// use std::array::get;
 ///
 /// fn example() {
 ///     let values = [3, 5, 8];
-///     let answer = get_i32(&values, 1);
+///     let answer = get(&values, 1);
 ///     #[assert(answer == 5)];
 /// }
 /// ```

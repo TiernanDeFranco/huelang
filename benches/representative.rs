@@ -374,7 +374,7 @@ fn main() {
         push("session-edit-allocation-effect", effect_edit);
         rehearse(&mut session, &fixture, &entry);
 
-        fixture.rewrite("main.hue", "get_i32(&values, 1)", "get_i32(&values, 9)");
+        fixture.rewrite("main.hue", "get(&values, 1)", "get(&values, 9)");
         let (bad, invalid) = check(&mut session, &entry);
         assert_eq!(bad.diagnostics.len(), 1, "{:#?}", bad.diagnostics);
         assert_eq!(bad.diagnostics[0].code, "HUE-M009");

@@ -1,4 +1,4 @@
-use std::array::get_i32;
+use std::array::get;
 use std::option::or_i32;
 
 pub fn step(value: i32) -> i32 req: [value >= 0 && value <= 10] {
@@ -11,7 +11,7 @@ fn last_index(items: &[i32]) -> usize req: [items.len() > 0] ens: [result < item
 
 pub fn last_score(items: &[i32]) -> i32 {
     let value: Option<i32> = if items.len() > 0 {
-        get_i32(items, last_index(items))
+        get(items, last_index(items))
     } else {
         None
     };

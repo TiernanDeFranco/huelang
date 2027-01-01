@@ -29,14 +29,14 @@ def compare(root, args, extra):
     a, b = root / "a", root / "b"
     for path in (a, b):
         path.mkdir(parents=True)
-    imports = "use std::array::get_i32;\n" + extra
+    imports = "use std::array::get;\n" + extra
     def program(rows, index, prefix=""):
-        body = f"let rows = {rows}; get_i32(&rows, {index})"
+        body = f"let rows = {rows}; get(&rows, {index})"
         if extra:
             body = f"""
     let mut rows = {rows};
     let removed = swap_remove(rows[0..2], 0);
-    let selected = get_i32(&rows, {index});
+    let selected = get(&rows, {index});
     let width = bytes_for_bits(9);
     if width == 2 {{ min_i32(removed, selected) }} else {{ 0 }}
 """

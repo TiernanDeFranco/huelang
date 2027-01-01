@@ -1196,6 +1196,39 @@ impl Session {
             }
             cache_time += commit_start.elapsed();
         }
+        // This is capability availability, not proof elision: the ordinary
+        // verifier checked every body above. Only dormant distributed std
+        // depending on an actually missing allocator may be unavailable.
+        // Complete the gate before publishing ANY portable/disk proof.
+        if matches!(policy, verify::HeapPolicy::Missing) {
+            let unavailable = unavailable_providers::missing_allocator_dormant(
+                project, functions, &reports);
+            for (id, diagnostics) in unavailable {
+                let original = Arc::clone(reports[id].as_ref().expect("checked dormant std report"));
+                // Preserve unrelated diagnostics and audit sites, but no
+                // arithmetic, memory, inferred contract or success proof.
+                reports[id] = Some(Arc::new(verify::Report {
+                    diagnostics,
+                    local_trust: original.local_trust.clone(),
+                    unchecked_bounds: original.unchecked_bounds.clone(),
+                    trusted_c: original.trusted_c.clone(),
+                    assumes_foreign_contracts: original.assumes_foreign_contracts,
+                    allocation_assumptions: original.allocation_assumptions.clone(),
+                    ..Default::default()
+                }));
+                summaries.completed[id].as_mut().expect("completed summary").status =
+                    VerificationStatus::Unavailable;
+                self.cache.remove(&id);
+                requirements[id].clear();
+                inferred_contracts[id] = None;
+                if let Some(decision) = cache_decisions.get_mut(id) {
+                    *decision = "unavailable_allocator";
+                }
+                if let Some(fingerprints) = &mut fingerprints {
+                    fingerprints[id] = None;
+                }
+            }
+        }
         let snapshot_start = Instant::now();
         if portable.is_none()
             && let Some(layout) = layout.as_ref()
