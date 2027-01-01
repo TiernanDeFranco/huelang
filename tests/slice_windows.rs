@@ -236,3 +236,43 @@ fn foreign_read_checks_view_length_and_cache_edits_recheck_bounds() {
     assert_eq!(edited.diagnostics[0].code, "HUE-F006");
     assert_eq!(edited.diagnostics[0].status.as_deref(), Some("VIOLATION"));
 }
+
+#[test]
+fn a_checked_subtraction_keeps_its_identity_as_a_slice_length() {
+    let source = r#"
+        use std::array::get;
+        fn direct(data: &[i32], i: usize) -> i32
+            req: [data.len() > 1, i < data.len() - 1]
+        {
+            let slice = data[1..data.len()];
+            #[assert(slice.len() == data.len() - 1)];
+            slice[i]
+        }
+        fn helper(data: &[i32], i: usize) -> i32
+            req: [data.len() > 1, i < data.len() - 1]
+        { get(data[1..data.len()], i) }
+        fn two(data: &[i32], i: usize) -> i32
+            req: [data.len() > 2, i < data.len() - 2]
+        { data[2..data.len()][i] }
+        fn main() -> i32 {
+            let data = [3, 7, 9];
+            if direct(&data,0) == 7 && helper(&data,1) == 9 && two(&data,0) == 9 { 0 } else { 1 }
+        }
+    "#;
+    let checked = check(source, false);
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+}
+
+#[test]
+fn an_existing_length_term_cannot_validate_another_slice() {
+    for source in [
+        "fn f(a:&[i32],i:usize)->i32 req:[a.len()>2,i<a.len()-1] {a[2..a.len()][i]}",
+        "fn f(a:&[i32],b:&[i32],i:usize)->i32 req:[a.len()>1,b.len()>1,i<a.len()-1] {b[1..b.len()][i]}",
+        "fn f(a:&[i32],i:usize)->i32 req:[a.len()>2,i<a.len()-1] {a[1..a.len()-1][i]}",
+        "fn f(a:&[i32],i:usize)->i32 req:[a.len()>1,i<=a.len()-1] {a[1..a.len()][i]}",
+        "fn f(a:&[i32],i:usize)->i32 req:[a.len()>0,i<a.len()] {a[1..a.len()][i]}",
+    ] {
+        let checked = check(source, false);
+        assert!(checked.diagnostics.iter().any(|d| d.code == "HUE-M001"), "{source}: {:#?}", checked.diagnostics);
+    }
+}

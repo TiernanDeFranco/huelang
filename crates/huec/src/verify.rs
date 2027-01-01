@@ -5259,6 +5259,17 @@ impl Checker<'_> {
             return Err(());
         }
         self.prove("HUE-M001", expr.span);
+        // Slice bounds established a nonnegative, representable end-start.
+        // Reuse only an existing identity for that checked subtraction (for
+        // example a caller's a.len()-1); do not create new arithmetic terms.
+        let checked_length = if first.singleton().is_some_and(|n| n > 0)
+            && let Type::Int(int) = Type::USIZE
+        {
+            ArithmeticKey::from_numbers(BinOp::Sub, int, &last, &first)
+                .and_then(|key| state.arithmetic_result(&key))
+        } else {
+            None
+        };
         let mut length = if first.singleton() == Some(0) {
             last
         } else if first.symbol.is_some() && first.symbol == last.symbol {
@@ -5274,6 +5285,9 @@ impl Checker<'_> {
         // len. Keep this value relation rather than making every caller
         // recheck that a view cannot be larger than its backing.
         length.max = length.max.min(len.max);
+        if length.symbol.is_none() && length.singleton().is_none() {
+            length.symbol = checked_length;
+        }
         let offset = place.window.take().map_or_else(
             || first.clone(),
             |window| add_offsets(state.narrowed(&window.start), &first),
