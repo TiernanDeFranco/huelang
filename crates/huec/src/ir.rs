@@ -1602,10 +1602,22 @@ pub(crate) enum ProviderAllocation {
     VerifiedFree,
 }
 
+/// The declared native-borrow frame of a statically selected trait method
+/// matched the current typed implementation. Only the proof scheduler may
+/// publish Verified after completing that exact ordinary method.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum TraitHandleContract {
+    #[default]
+    None,
+    Matched,
+    Verified,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Signature {
     pub(crate) generated_thread_copy: bool,
     pub(crate) provider_allocation: ProviderAllocation,
+    pub(crate) trait_handle_contract: TraitHandleContract,
     /// A typed signature-only reachability dependency. When a selected
     /// BorrowHandle closer is unavailable, no permission frame is installed
     /// and this function cannot supply a proof or executable definition.

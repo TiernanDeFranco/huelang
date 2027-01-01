@@ -8640,7 +8640,14 @@ impl Checker<'_> {
         let raw = raw_entries(signature);
         let handle_borrows = signature.permission_frame.as_ref()
             .map(|frame| frame.handle_borrows.as_slice()).unwrap_or_default();
-        if !handle_borrows.is_empty() && (declared.is_some()
+        // The interface pass may use only a completed exact declared
+        // BorrowHandle obligation of a direct monomorphic trait method.
+        // Keep declared mode for all postconditions and memory effects.
+        let declared_handle_verified = declared.is_some() && direct
+            && types.is_empty() && signature.type_params == 0
+            && signature.trait_handle_contract == crate::ir::TraitHandleContract::Verified
+            && signature.unavailable_effect_closers.is_empty();
+        if !handle_borrows.is_empty() && ((declared.is_some() && !declared_handle_verified)
             || self.verified_callees.get(id) != Some(&true)) {
             self.reached_calls.insert((span.file, span.start, span.end, id));
             self.unsupported(state, span, "A borrowed native handle requires a completed verified ordinary callee.");
@@ -12747,6 +12754,73 @@ mod tests {
         assert_eq!(calls[0].callee, 0);
         assert_eq!(calls[0].span.start, source.rfind("leaf()").unwrap());
         assert_eq!(&source[calls[0].span.start..calls[0].span.end], "leaf()");
+    }
+
+    #[test]
+    fn matched_trait_borrow_interface_does_not_import_concrete_effect_facts() {
+        let checked=check(r#"
+            trusted ffi @fn make()->^mut () effects:[Acquire(close)];
+            trusted ffi fn close(h:^mut ()) effects:[Release(h)];
+            trusted ffi fn put(h:^mut (),v:i32)->i32 effects:[BorrowHandle(h,close)];
+            struct Marker{unused:u8}
+            trait Sink{fn put(self,h:^mut (),v:&i32)->i32 effects:[BorrowHandle(h,close),Read(v)];}
+            impl Sink for Marker{fn put(self,h:^mut (),v:&i32)->i32 effects:[BorrowHandle(h,close),Read(v)]{put(h,*v)}}
+            fn outer(h:^mut (),v:&i32)->i32 effects:[BorrowHandle(h,close),Read(v)]{let marker=Marker{unused:0};marker.put(h,v)}
+            @fn main()->i32{let h=make@();if h.is_null(){return 0;}let v=7;let result=outer(h,&v);close(h);result}
+        "#,false);
+        assert!(checked.diagnostics.is_empty(),"{:?}",checked.diagnostics);
+        let mut signatures=checked.functions.iter().map(|f|f.signature.clone()).collect::<Vec<_>>();
+        let method=checked.functions.iter().position(|f|f.trait_contract.is_some()).unwrap();
+        let outer=checked.functions.iter().position(|f|f.signature.name=="outer").unwrap();
+        let verified=vec![true;signatures.len()];
+        assert_eq!(signatures[method].trait_handle_contract,crate::ir::TraitHandleContract::Matched);
+        // A source match alone is not a completed proof, even if the general
+        // callee verification bit is fabricated in this isolated unit test.
+        let rejected=super::verify_against_interfaces(&checked.functions[outer],&signatures,false,&verified,super::HeapPolicy::Hosted,true);
+        assert!(rejected.diagnostics.iter().any(|d|d.code=="HUE-M090"),"{:?}",rejected.diagnostics);
+        signatures[method].trait_handle_contract=crate::ir::TraitHandleContract::Verified;
+        let mut missing=verified.clone();missing[method]=false;
+        let rejected=super::verify_against_interfaces(&checked.functions[outer],&signatures,false,&missing,super::HeapPolicy::Hosted,true);
+        assert!(rejected.diagnostics.iter().any(|d|d.code=="HUE-M090"),"{:?}",rejected.diagnostics);
+        // Even if the selected body has a precise footprint, declaration-only
+        // checking must not use that implementation's opaque read/write facts.
+        signatures[method].call_write_footprint=Some(std::sync::Arc::default());
+        signatures[method].call_permissions=Some(std::sync::Arc::new(crate::ir::CallPermissions{reads:Default::default(),deallocates:false}));
+        let opaque=super::verify_against_interfaces(&checked.functions[outer],&signatures,false,&verified,super::HeapPolicy::Hosted,true);
+        assert!(opaque.diagnostics.iter().any(|d|d.code=="HUE-M097"),"{:?}",opaque.diagnostics);
+        // Fabricate an indirect IR invocation only in this verifier unit.
+        // Even with the same method and completed marker it must not enter
+        // the direct declared-handle lane.
+        fn indirect(e:&mut crate::ir::Expr, id:usize, signature:&crate::ir::Signature, n:&mut usize) {
+            use crate::ir::{Expr,ExprKind as E,Type};
+            if let E::Call(target,args,allocation,types)=&e.kind
+                && *target==id && types.is_empty()
+            {
+                let function=Expr{kind:E::FunctionRef(id),span:e.span,ty:Type::Function{
+                    params:signature.params.iter().map(|p|p.ty.clone()).collect(),
+                    ret:Box::new(signature.ret.clone()),allocation:*allocation,
+                }};
+                e.kind=E::CallIndirect(Box::new(function),args.clone(),*allocation);
+                *n+=1;
+                return;
+            }
+            crate::ir::runtime_children_mut(e,|child|{indirect(child,id,signature,n);Ok::<(),()>(())}).unwrap();
+        }
+        let mut body=(*checked.functions[outer]).clone();
+        let mut n=0;
+        for block in &mut body.blocks {
+            for instruction in &mut block.instructions {
+                if let crate::ir::InstrKind::Live(_,Some(e))|crate::ir::InstrKind::Eval(e)=&mut instruction.kind {
+                    indirect(e,method,&signatures[method],&mut n);
+                }
+            }
+            if let crate::ir::Terminator::Return(e)=&mut block.end {
+                indirect(e,method,&signatures[method],&mut n);
+            }
+        }
+        assert_eq!(n,1);
+        let rejected=super::verify_against_interfaces(&body,&signatures,false,&verified,super::HeapPolicy::Hosted,true);
+        assert!(rejected.diagnostics.iter().any(|d|d.code=="HUE-M090"),"{:?}",rejected.diagnostics);
     }
 
     #[test]

@@ -354,6 +354,7 @@ pub(crate) fn lower_cached(
             let mut signature = Signature {
                 generated_thread_copy: matches!(f.origin, ast::FunctionOrigin::ThreadCopyBridge(_)),
                 provider_allocation: if provider_candidates.contains(&id) {ir::ProviderAllocation::Candidate} else {ir::ProviderAllocation::None},
+                trait_handle_contract: ir::TraitHandleContract::None,
                 unavailable_effect_closers: Vec::new(),
                 name: f.name.clone(),
                 foreign: None,
@@ -584,6 +585,8 @@ pub(crate) fn lower_cached(
             let trusted_c = signatures[id].foreign.is_some_and(|foreign| {
                 matches!(foreign.trust, Some(ForeignTrust::Declared { .. }))
             });
+            let frame_error_start = errors.len();
+            let mut matched_trait_handle = false;
             let mut permission_frame = entry.function.permissions.as_deref().map(|clause| {
                 let mut frame = frames::lower_permissions(
                     project,
@@ -629,9 +632,14 @@ pub(crate) fn lower_cached(
                             expected.span=actual.span;
                             if **actual!=*expected {
                                 errors.push(Diagnostic::error("HUE-F013","A trait implementation must preserve its published native handle effects",actual.span));
+                            } else {
+                                matched_trait_handle = !expected.handle_borrows.is_empty();
                             }
                         }
-                        (None,Some(expected))=>permission_frame=Some(expected),
+                        (None,Some(expected))=>{
+                            matched_trait_handle = !expected.handle_borrows.is_empty();
+                            permission_frame=Some(expected);
+                        },
                         (Some(actual),None)=>errors.push(Diagnostic::error("HUE-F013","Native handle effects must appear on the trait method declaration",actual.span)),
                         (None,None)=>{}
                     }
@@ -646,16 +654,33 @@ pub(crate) fn lower_cached(
                     errors.push(missing_foreign_effects(entry.span));
                 }
             }
-            (requires, ensures, permission_frame)
+            let trait_handle_contract = if matched_trait_handle
+                && errors.len() == frame_error_start
+                && signatures[id].foreign.is_none() && signatures[id].ffi.is_none()
+                && signatures[id].type_params == 0
+                && entry.function.kind == ast::FunctionKind::Runtime
+            {
+                ir::TraitHandleContract::Matched
+            } else {
+                ir::TraitHandleContract::None
+            };
+            (requires, ensures, permission_frame, trait_handle_contract)
         })
         .collect();
-    for (signature, (requires, ensures, permission_frame)) in signatures.iter_mut().zip(contracts) {
+    for (signature, (requires, ensures, permission_frame, trait_handle_contract)) in signatures.iter_mut().zip(contracts) {
         signature.requires = requires;
         signature.ensures = ensures;
         signature.permission_frame = permission_frame;
+        signature.trait_handle_contract = trait_handle_contract;
     }
     validate_c_handles(project, &mut signatures, &mut errors);
     provider_effects::validate(project,&signatures,&mut errors);
+    // No declaration match may authorize an invalid concrete protocol.
+    if !errors.is_empty() {
+        for signature in &mut signatures {
+            signature.trait_handle_contract = ir::TraitHandleContract::None;
+        }
+    }
     let specializations = RefCell::new(staged_generics::Instances::new(project, &signatures));
     let staged_templates = specializations.borrow().templates.clone();
     let mut hits = 0;
@@ -5600,6 +5625,7 @@ impl<'a> Lower<'a> {
         let contract = Signature {
             generated_thread_copy: false,
             provider_allocation:ir::ProviderAllocation::None,
+            trait_handle_contract: ir::TraitHandleContract::None,
             unavailable_effect_closers: Vec::new(),
             name: "trusted C".into(),
             type_params: 0,
@@ -9930,6 +9956,7 @@ impl Lower<'_> {
             signature: Signature {
                 generated_thread_copy: false,
                 provider_allocation:ir::ProviderAllocation::None,
+                trait_handle_contract: ir::TraitHandleContract::None,
                 unavailable_effect_closers: Vec::new(),
                 name: "<compile-time block>".into(),
                 type_params: 0,

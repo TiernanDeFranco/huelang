@@ -826,6 +826,13 @@ impl Session {
         unavailable: &BTreeSet<usize>,
     ) -> ProjectVerification {
         let setup = Instant::now();
+        // Publication is per verification run. A prior proof-state value is
+        // never an input match in the current source signature.
+        for signature in &mut signatures {
+            if signature.trait_handle_contract == crate::ir::TraitHandleContract::Verified {
+                signature.trait_handle_contract = crate::ir::TraitHandleContract::None;
+            }
+        }
         let heap = Arc::new(HeapConfiguration {
             target: project.target,
             firmware: project.firmware,
@@ -1114,6 +1121,25 @@ impl Session {
                         publish_requirements(&mut signatures[id], &requirements[id]);
                         let report = reports[id].as_deref().expect("verified function report");
                         let summary = summaries.completed[id].expect("completed summary");
+                        if signatures[id].trait_handle_contract == crate::ir::TraitHandleContract::Matched
+                            && group.len() == 1 && !functions[id].callees.contains(&id)
+                            && functions[id].trait_contract.is_some()
+                            && signatures[id].foreign.is_none() && signatures[id].ffi.is_none()
+                            && signatures[id].type_params == 0
+                            && signatures[id].unavailable_effect_closers.is_empty()
+                            && !summary.assumes_local_trust && !summary.assumes_allocation_success
+                            && report.unchecked_bounds.is_empty()
+                            && signatures[id].permission_frame.as_ref().is_some_and(|frame|
+                                !frame.handle_borrows.is_empty()
+                                && report.proven_sites.iter().any(|site|
+                                    site.code == "HUE-M097" && site.span == frame.span))
+                        {
+                            // Conditional declared native contracts remain
+                            // conditional through the same reached-call edge.
+                            // This fact supplies only the declared borrow
+                            // obligation, not implementation-specific effects.
+                            signatures[id].trait_handle_contract = crate::ir::TraitHandleContract::Verified;
+                        }
                         if signatures[id].provider_allocation==crate::ir::ProviderAllocation::Candidate
                             && signatures[id].body_allocation==crate::syntax::AllocationEffect::Free
                             && summary.independently_verified() && !summary.effects.may_allocate
@@ -1898,6 +1924,7 @@ fn same_call_contract(cached: &Signature, current: &Signature) -> bool {
     cached.name == current.name
         && cached.generated_thread_copy == current.generated_thread_copy
         && cached.provider_allocation == current.provider_allocation
+        && cached.trait_handle_contract == current.trait_handle_contract
         && cached.unavailable_effect_closers == current.unavailable_effect_closers
         && cached.body_allocation == current.body_allocation
         && cached.type_params == current.type_params

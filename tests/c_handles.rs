@@ -504,3 +504,183 @@ fn allocation_marker_is_the_single_permission_on_native_signatures() {
     fixture.verify_rejected(&source.replace("let n=read@(h)","let n=read(h)"),"HUE-T018");
     fixture.verify_rejected(&source.replace("handle_close(h);",""),"HUE-F015");
 }
+
+const TRAIT_NATIVE_WRITER: &str = r#"
+pub trusted ffi @fn writer_new()->^mut () effects:[Acquire(writer_close)];
+pub trusted ffi fn writer_close(writer:^mut ()) effects:[Release(writer)];
+pub trusted ffi @fn writer_write(writer:^mut (),value:u64)->u8 effects:[BorrowHandle(writer,writer_close),Alloc];
+"#;
+
+const TRAIT_NATIVE_CODEC: &str = r#"
+use pkg::native::{writer_close,writer_write};
+pub struct VariantOf<T>{pub unused:u8}
+pub trait Codec{type Output;pub @fn encode(self,writer:^mut (),value:&Output,depth:usize)->bool effects:[BorrowHandle(writer,writer_close),Read(value),Alloc];}
+impl Codec for VariantOf<u64>{type Output=u64;@fn encode(self,writer:^mut (),value:&Output,depth:usize)->bool effects:[BorrowHandle(writer,writer_close),Read(value),Alloc]{writer_write@(writer,*value)!=0}}
+"#;
+
+const TRAIT_NATIVE_CALLER: &str = r#"
+use pkg::native::{writer_new,writer_close};
+use pkg::codec::{Codec,VariantOf};
+@fn encode_generic<C:Codec>(codec:C,value:&C::Output)->bool{
+ let writer=writer_new@();if writer.is_null(){return false;}
+ let ok=codec.encode@(writer,value,0);writer_close(writer);ok
+}
+@fn main()->i32 {let value:u64=7;let codec:VariantOf<u64>=VariantOf{unused:0};if encode_generic@(codec,&value){0}else{1}}
+"#;
+
+fn trait_handle_fixture() -> Fixture {
+    let f=Fixture::new();
+    f.write("native.hue",TRAIT_NATIVE_WRITER);
+    f.write("codec.hue",TRAIT_NATIVE_CODEC);
+    f.write("main.hue",TRAIT_NATIVE_CALLER);
+    f
+}
+
+#[test]
+fn generic_trait_native_borrow_uses_only_the_checked_declared_obligation() {
+    let f=trait_handle_fixture();
+    let cli=Path::new(env!("CARGO_BIN_EXE_hue"));
+    for (codec, caller, native) in [
+        (TRAIT_NATIVE_CODEC.to_owned(),TRAIT_NATIVE_CALLER.to_owned(),TRAIT_NATIVE_WRITER.to_owned()),
+        (TRAIT_NATIVE_CODEC.to_owned(),TRAIT_NATIVE_CALLER.replace("encode_generic<C:Codec>(codec:C,value:&C::Output)","encode_generic(codec:VariantOf<u64>,value:&u64)"),TRAIT_NATIVE_WRITER.to_owned()),
+        (TRAIT_NATIVE_CODEC.replace("@fn encode","fn encode").replace(",Alloc","").replace("writer_write@(","writer_write("),TRAIT_NATIVE_CALLER.replace("codec.encode@(","codec.encode("),TRAIT_NATIVE_WRITER.replace("@fn writer_write","fn writer_write").replace(",Alloc","")),
+        (TRAIT_NATIVE_CODEC.replace("value:&Output","value:Output").replace(",Read(value)","").replace("*value","value"),TRAIT_NATIVE_CALLER.replace("value:&C::Output","value:C::Output").replace("codec,&value","codec,value"),TRAIT_NATIVE_WRITER.to_owned()),
+        (TRAIT_NATIVE_CODEC.replace("pub struct VariantOf<T>","pub struct Marker").replace("type Output;","").replace("VariantOf<u64>","Marker").replace("type Output=u64;","").replace("&Output","&u64"),TRAIT_NATIVE_CALLER.replace("VariantOf","Marker").replace("Marker<u64>","Marker").replace("&C::Output","&u64"),TRAIT_NATIVE_WRITER.to_owned()),
+    ] {
+        f.write("codec.hue",&codec);
+        f.write("main.hue",&caller);
+        f.write("native.hue",&native);
+        let (status,report)=f.run(cli,&["verify","main.hue","--clean"]);
+        assert!(status.status.success(),"{report:#}");
+        assert_eq!(report["status"],"CONDITIONAL");
+        let caller=report["verification"].as_array().unwrap().iter().find(|row|row["function"].as_str().unwrap().contains("encode_generic")).unwrap();
+        assert_eq!(caller["summary"]["assumes_foreign_contracts"],true);
+    }
+}
+
+#[test]
+fn trait_borrow_never_admits_wrong_null_or_released_handles_or_unverified_methods() {
+    let f=trait_handle_fixture();
+    let cli=Path::new(env!("CARGO_BIN_EXE_hue"));
+    let other=format!("{TRAIT_NATIVE_WRITER}\npub trusted ffi @fn other_new()->^mut () effects:[Acquire(other_close)]; pub trusted ffi fn other_close(writer:^mut ()) effects:[Release(writer)];");
+    f.write("native.hue",&other);
+    for caller in [
+        TRAIT_NATIVE_CALLER.replace("writer_new,writer_close","writer_new,writer_close,other_new,other_close").replace("writer_new@()","other_new@()").replace("writer_close(writer);ok","other_close(writer);ok"),
+        TRAIT_NATIVE_CALLER.replace("let ok=codec.encode@","writer_close(writer);let ok=codec.encode@").replace(");writer_close(writer);ok",");ok"),
+        TRAIT_NATIVE_CALLER.replace("if writer.is_null(){return false;}",""),
+    ] {
+        f.write("main.hue",&caller);
+        let (status,report)=f.run(cli,&["verify","main.hue","--clean"]);
+        assert_eq!(status.status.code(),Some(1),"{report:#}");
+        assert!(report["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-F014"),"{report:#}");
+    }
+    f.write("main.hue",TRAIT_NATIVE_CALLER);
+    f.write("codec.hue",&TRAIT_NATIVE_CODEC.replacen("Read(value),Alloc","Alloc",1));
+    let (status,report)=f.run(cli,&["verify","main.hue","--clean"]);
+    assert_eq!(status.status.code(),Some(1),"{report:#}");
+    assert!(report["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-F013"),"{report:#}");
+    for (body,expected) in [
+        ("writer_close(writer);true","HUE-F015"),
+        ("self.encode@(writer,value,depth)","HUE-M090"),
+        ("let a:[u64;1]=[7];a[depth]==7","HUE-M001"),
+        ("let a:[u64;1]=[7];#[unchecked(bounds, reason=\"fixture\")] let item=a[depth];item==7","HUE-M090"),
+        ("#[trust(depth<4,reason=\"fixture\")];writer_write@(writer,*value)!=0","HUE-M090"),
+    ] {
+        f.write("codec.hue",&TRAIT_NATIVE_CODEC.replace("writer_write@(writer,*value)!=0",body));
+        let (status,report)=f.run(cli,&["verify","main.hue","--clean"]);
+        assert_eq!(status.status.code(),Some(1),"{report:#}");
+        assert!(report["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]==expected),"{report:#}");
+    }
+    // A reached allocation-success assumption also cannot publish the
+    // interface proof, even when the selected wrapper otherwise completes.
+    let assuming=TRAIT_NATIVE_CODEC.replace("Read(value),Alloc","Read(value),Alloc,Dealloc")
+        .replace("writer_write@(writer,*value)!=0","let allocation=@7;~allocation;writer_write@(writer,*value)!=0");
+    f.write("codec.hue",&assuming);
+    let (status,report)=f.run(cli,&["verify","main.hue","--clean","--assume-allocation-success"]);
+    assert_eq!(status.status.code(),Some(1),"{report:#}");
+    assert!(report["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-M090"),"{report:#}");
+}
+
+#[test]
+fn trait_borrow_publication_is_rederived_after_warm_contract_and_body_edits() {
+    use hue::{Session,Settings};
+    let f=trait_handle_fixture();
+    let path=f.0.join("main.hue");
+    let mut session=Session::default();
+    for _ in 0..2 {
+        let checked=session.check(&path,Settings::default());
+        assert!(checked.diagnostics.is_empty(),"{:?}",checked.diagnostics);
+    }
+    // Both declared and implemented closer are edited consistently. The
+    // method has the same behavior through the other protocol; its
+    // previous caller is no longer valid.
+    f.write("native.hue",&format!("{TRAIT_NATIVE_WRITER}\npub trusted ffi fn other_close(writer:^mut ()) effects:[Release(writer)]; pub trusted ffi @fn other_write(writer:^mut (),value:u64)->u8 effects:[BorrowHandle(writer,other_close),Alloc];"));
+    f.write("codec.hue",&TRAIT_NATIVE_CODEC.replace("writer_close,writer_write","writer_close,other_write,other_close").replace("BorrowHandle(writer,writer_close)","BorrowHandle(writer,other_close)").replace("writer_write@(","other_write@("));
+    let warm=session.check(&path,Settings::default());
+    let cold=Session::one_shot().check(&path,Settings::default());
+    assert_eq!(warm.diagnostics,cold.diagnostics);
+    assert!(cold.diagnostics.iter().any(|d|d.code=="HUE-F014"),"{:?}",cold.diagnostics);
+    f.write("codec.hue",&TRAIT_NATIVE_CODEC.replace("writer_write@(writer,*value)!=0","writer_close(writer);true"));
+    let warm=session.check(&path,Settings::default());
+    let cold=Session::one_shot().check(&path,Settings::default());
+    assert_eq!(warm.diagnostics,cold.diagnostics);
+    assert!(cold.diagnostics.iter().any(|d|d.code=="HUE-F015"),"{:?}",cold.diagnostics);
+    f.write("codec.hue",TRAIT_NATIVE_CODEC);
+    let restored=session.check(&path,Settings::default());
+    assert!(restored.diagnostics.is_empty(),"{:?}",restored.diagnostics);
+}
+
+
+#[test]
+fn trait_native_borrow_checks_every_declared_handle_without_assuming_disjointness() {
+    let f=trait_handle_fixture();
+    let cli=Path::new(env!("CARGO_BIN_EXE_hue"));
+    let codec=TRAIT_NATIVE_CODEC.replace("writer:^mut (),value:","writer:^mut (),second:^mut (),value:")
+        .replace("BorrowHandle(writer,writer_close),","BorrowHandle(writer,writer_close),BorrowHandle(second,writer_close),");
+    f.write("codec.hue",&codec);
+    // Aliases are valid borrowed protocol tokens; no disjointness is implied.
+    let alias=TRAIT_NATIVE_CALLER.replace("codec.encode@(writer,value,0)","codec.encode@(writer,writer,value,0)");
+    f.write("main.hue",&alias);
+    let (status,report)=f.run(cli,&["verify","main.hue","--clean"]);
+    assert!(status.status.success(),"{report:#}");
+    // The first handle still matches; only the second has the wrong closer.
+    f.write("native.hue",&format!("{TRAIT_NATIVE_WRITER}\npub trusted ffi @fn other_new()->^mut () effects:[Acquire(other_close)]; pub trusted ffi fn other_close(writer:^mut ()) effects:[Release(writer)];"));
+    let wrong=alias.replace("writer_new,writer_close","writer_new,writer_close,other_new,other_close")
+        .replace("let ok=codec.encode@(writer,writer,value,0);writer_close(writer);ok",
+            "let other=other_new@();if other.is_null(){writer_close(writer);return false;}let ok=codec.encode@(writer,other,value,0);other_close(other);writer_close(writer);ok");
+    assert_ne!(wrong,alias);f.write("main.hue",&wrong);
+    let (status,report)=f.run(cli,&["verify","main.hue","--clean"]);
+    assert_eq!(status.status.code(),Some(1),"{report:#}");
+    assert!(report["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-F014"),"{report:#}");
+}
+
+#[test]
+#[ignore = "requires packaged Windows Hue or Unix Clang; Cranelift on supported x86-64 hosts"]
+fn generic_trait_native_borrow_executes_actual_writer_and_closer() {
+    let f=trait_handle_fixture();
+    f.write("writer.c",r#"
+#include <stdint.h>
+#include <stdlib.h>
+void *writer_new(void) { return calloc(1,sizeof(uint64_t)); }
+uint8_t writer_write(void *writer,uint64_t value) {
+    *(uint64_t *)writer=value; return (uint8_t)(*(uint64_t *)writer==7);
+}
+void writer_close(void *writer) { free(writer); }
+"#);
+    f.write("native.hue",&format!("use C \"writer.c\";\n{TRAIT_NATIVE_WRITER}"));
+    let cli= match env::var_os("HUE_TEST_PORTABLE_CLI") {
+        Some(path)=>fs::canonicalize(path).unwrap(),
+        None if !cfg!(windows)=>PathBuf::from(env!("CARGO_BIN_EXE_hue")),
+        None=>panic!("set HUE_TEST_PORTABLE_CLI to the packaged Windows hue.exe")
+    };
+    let backends=if cfg!(all(target_arch="x86_64",any(target_os="windows",target_os="linux"))) {&["c","cranelift"][..]}else{&["c"][..]};
+    for backend in backends {
+        for release in [false,true] {
+            let mut args=vec!["build","main.hue","--out","result.exe","--backend",*backend];
+            if release {args.push("--release");}
+            let (status,report)=f.run(&cli,&args);
+            assert!(status.status.success(),"{backend} release={release}: {report:#}");
+            assert_eq!(Command::new(f.0.join("result.exe")).current_dir(&f.0).status().unwrap().code(),Some(0));
+        }
+    }
+}
