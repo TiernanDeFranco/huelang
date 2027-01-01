@@ -706,3 +706,31 @@ the depth magic. Metal, when emitted by the installed Apple toolchain, retains
 native MTLB bytes with separate depth-class report and typed import fields.
 Compilation alone is not native depth-only pass support; actual RHI provider
 capabilities and attachment semantics are separate.
+
+### Checked native Metal texture-only load
+
+On Apple Tier 2 argument tables, texture-only graphics using canonical
+textureDimensions (no explicit mip) and textureLoad on a sampled 2D float
+texture now have an offline native variant. The Naga Metal binding-array
+ReadZeroSkipWrite writer emits an invalid resource-handle ternary when used
+inside image-load bounds checks. Hue recognizes only its generated fixed
+256-entry texture heap, replaces every read with a typed value-returning
+helper, and independently validates that the resulting Naga module contains
+no other binding arrays or texture-handle parameters or heap references
+outside those compiler-generated helpers. Helpers check the descriptor,
+negative coordinates/mips, actual mip count and dimensions before accessing
+the image. Restrict on the binding array is enabled only for that proven
+subset; image-load checking remains ReadZeroSkipWrite. All other variants
+retain the prior policy. Unsupported texture operation combinations are
+explicitly rejected rather than weakening safety. Direct paths are unchanged;
+native storage and sample/mixed coverage are not extended by this change.
+
+The native M1 test compiles the unmodified PerroC presentation shader, checks
+the SDR ACES curve on a nonuniform 4x4 texture in physical top-left order,
+and compares direct and native output at persistent texture slots 0 and 255.
+A second shader exercises valid and invalid signed/unsigned coordinates and
+mips, dimension and nested coordinate reads, stale-handle refusal, and a
+raw Tier2 GPU witness with invalid descriptor slots 256 and 4095 returning
+zero (the ordinary RHI rejects stale handles before GPU submission).
+The ordinary high-level import also builds cold and warm with both offline
+variants. No native window presentation claim is made by these tests.

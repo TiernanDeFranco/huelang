@@ -107,15 +107,23 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool, 
         opts.bounds_check_policies.buffer=naga::proc::BoundsCheckPolicy::Restrict;
         Some(super::metal_storage::lower(&g.lowered.bindless,&g.lowered.bindings)?)
     }else{None};
+    let texture_native=bindless&&!storage_native&&super::metal_texture::needs_lowering(&g.lowered.bindless,&g.lowered.bindings);
+    let metal_texture_source=if texture_native{
+        Some(super::metal_texture::lower(&g.lowered.bindless,&g.lowered.bindings)?)
+    }else{None};
     if bindless {
         if g.lowered.bindings.is_empty() {
             return Err("Metal bindless variant requires reflected draw resources".into());
         }
-        let native_source=metal_storage_source.as_ref().unwrap_or(&g.lowered.bindless);
+        let native_source=metal_storage_source.as_ref().or(metal_texture_source.as_ref()).unwrap_or(&g.lowered.bindless);
         module = parse_module(native_source).map_err(|e|if storage_native{
             format!("Metal storage bindless unsupported: {e}; use direct storage")
         }else{e.to_string()})?;
         if storage_native{super::metal_storage::validate(&module,&g.lowered.bindings)?;}
+        if texture_native{
+            super::metal_texture::validate(&module,&g.lowered.bindings)?;
+            opts.bounds_check_policies.binding_array=naga::proc::BoundsCheckPolicy::Restrict;
+        }
         dxil::normalize_vertex_y(&mut module)?;
         resources.clear();
         for (_, var) in module.global_variables.iter() {
@@ -144,7 +152,7 @@ fn metal_artifact_variant(path: &Path, root: &Path, out: &Path, bindless: bool, 
     if super::is_depth_only(&module)!=g.native.depth_only {
         return Err("Metal reflected graphics class differs from native fragment".into());
     }
-    let info = checked(&module,if bindless {metal_storage_source.as_ref().unwrap_or(&g.lowered.bindless)} else {&g.lowered.fallback}).map_err(|e|e.to_string())?;
+    let info = checked(&module,if bindless {metal_storage_source.as_ref().or(metal_texture_source.as_ref()).unwrap_or(&g.lowered.bindless)} else {&g.lowered.fallback}).map_err(|e|e.to_string())?;
     let mut entries = Vec::new();
     for ep in &module.entry_points {
         if !matches!(ep.stage, ShaderStage::Vertex | ShaderStage::Fragment) {

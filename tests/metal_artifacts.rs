@@ -747,3 +747,74 @@ fn metal_storage_shapes_at_last_transient_descriptor(){
     }
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[cfg(all(target_os="macos",target_arch="aarch64"))]
+#[test]
+#[ignore="requires Apple offline Metal SDK and actual Tier2 GPU"]
+fn metal_texture_load_checked_native_and_direct(){
+    use std::{fs,path::Path,process::Command,time::SystemTime};
+    let stamp=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch=std::env::temp_dir().join(format!("hue-metal-texload-{}-{stamp}",std::process::id()));
+    fs::create_dir(&scratch).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture=root.join("tests/fixtures/metal");
+    let native=root.join("std/src/render/native");
+    let run=|cmd:&mut Command|{
+        let out=cmd.output().unwrap();
+        assert!(out.status.success(),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let exe=scratch.join("texture-load");
+    run(Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","AppKit","-framework","QuartzCore","-framework","Metal","-I"])
+        .arg(&native).arg(fixture.join("texture-load-gpu.m")).arg(native.join("rhi_metal.m")).arg(native.join("metal_frame_ring.m")).arg("-o").arg(&exe));
+    let raw=scratch.join("texture-load-raw");
+    run(Command::new("/usr/bin/xcrun").args(["-sdk","macosx","clang","-Wall","-Wextra","-Werror","-framework","Foundation","-framework","Metal"])
+        .arg(fixture.join("texture-load-raw-gpu.m")).arg("-o").arg(&raw));
+    let entries=|report:&serde_json::Value|{
+        let e=report["entries"].as_array().unwrap();
+        ["vertex","fragment"].map(|stage|e.iter().find(|e|e["stage"]==stage).unwrap()["entry"].as_str().unwrap().to_owned())
+    };
+    for(name,kind,size) in [("present_texture_load","present",4),("texture_load_bounds","bounds",20)] {
+        let input=fixture.join(format!("{name}.huesl"));
+        let d=scratch.join(format!("{name}-direct.metallib"));
+        let b=scratch.join(format!("{name}-native.metallib"));
+        let dr=hue::metal_artifact(&input,&fixture,&d).unwrap();
+        let br=hue::metal_bindless_artifact(&input,&fixture,&b).unwrap();
+        for key in ["bindings","layout_id","draw_size","source_graph_blake3"]{assert_eq!(dr[key],br[key]);}
+        assert_eq!(dr["draw_size"],size);assert_eq!(br["binding_model"],"tier2_argument_tables");
+        let de=entries(&dr);let be=entries(&br);
+        for mode in ["direct","native"]{
+            let log=run(Command::new(&exe).arg(&d).args(&de).arg(&b).args(&be).args([kind,mode]));
+            assert!(log.contains(&format!("mode={mode} exact/tolerance pixel checks; stale handle refused; slots=0,255")));
+            println!("{log}");
+        }
+        if kind=="bounds"{
+            let log=run(Command::new(&raw).arg(&b).args(&be));
+            assert!(log.contains("144 exact pixels including physical slots 0/255, invalid descriptors 256/4095 read zero"));
+            println!("{log}");
+        }
+    }
+    // Leave unsupported texture operation combinations explicitly rejected;
+    // no global Restrict policy or unproven resource escape.
+    let unsupported=scratch.join("unsupported.huesl");
+    let bounds=fs::read_to_string(fixture.join("texture_load_bounds.huesl")).unwrap();
+    fs::write(&unsupported,bounds.replace("textureDimensions(picture)","textureDimensions(picture,0)")).unwrap();
+    let d=scratch.join("unsupported-direct.metallib");
+    let n=scratch.join("unsupported-native.metallib");
+    hue::metal_artifact(&unsupported,&scratch,&d).unwrap();
+    assert!(hue::metal_bindless_artifact(&unsupported,&scratch,&n).unwrap_err().contains("texture use outside canonical dimension/load"));
+    assert!(!n.exists());
+    // High-level standard import has to compile both offline variants; this
+    // was the actual original failure in Perro's unchanged present shader.
+    let source=scratch.join("source");
+    fs::create_dir(&source).unwrap();
+    fs::copy(fixture.join("present_texture_load.huesl"),source.join("present.huesl")).unwrap();
+    fs::write(source.join("main.hue"),"use pkg::present;\n@fn main()->i32 { let shader=present::program(); if shader.draw_size==4 {0}else{1} }\n").unwrap();
+    let app=scratch.join("import");
+    for _ in 0..2{
+        run(Command::new(env!("CARGO_BIN_EXE_hue")).env("HUE_STD_PATH",root.join("std")).arg("build").arg(source.join("main.hue"))
+            .args(["--backend","c","--shader-backend","metal","--jobs","2","--out"]).arg(&app).arg("--shared-cache").arg(scratch.join("cache")));
+        run(&mut Command::new(&app));
+    }
+    fs::remove_dir_all(scratch).unwrap();
+}

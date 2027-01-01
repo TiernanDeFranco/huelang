@@ -9,6 +9,7 @@ mod export;
 mod modules;
 mod metal;
 mod metal_storage;
+mod metal_texture;
 mod optimize;
 mod push;
 mod reachable_draw;
@@ -83,7 +84,7 @@ pub(crate) fn compile_module(
     // content is still composed on each check; no stale cross-backend reuse.
     let metal_identity=if use_metal {Some(metal::tool_identity().map_err(|message|source.error(0,message))?)}else{None};
     let lookup=if let Some(identity)=&metal_identity {
-        format!("metal:stage_packet_v1_checked_storage_compute_v1:{identity}\0{}",source.text)
+        format!("metal:stage_packet_v1_checked_storage_compute_v1_checked_texload_v1:{identity}\0{}",source.text)
     }else if let Some(dxc)=dxc {
         format!("dxil:sm60_table_4096_4096_2048_v1:typed_f32_constants_v1:emitted_binding_names_v1:fixed_compute_hdc1_v1:resident_compute_hcr1_v1:{}:{:?}\0{}",dxc.identity,dxc.companions,source.text)
     }else{format!("spirv\0{}",source.text)};
