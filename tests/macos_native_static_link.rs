@@ -184,3 +184,45 @@ fn named_static_archives_are_exact_lazy_and_ordered() {
     fs::write(root.join("main.hue"), format!("#[link(static(\"{}\"))]\ntrusted ffi fn named_probe_value()->i32 effects:[];\nfn main()->i32{{named_probe_value()}}", first.join("libhue_named_probe.a").display())).unwrap();
     check(&cli, root, &output, &[], false, 44, false);
 }
+
+#[test]
+fn target_scoped_native_archive_does_not_link_inactive_os_inputs() {
+    let dir=env::temp_dir().join(format!("hue-darwin-target-links-{}-{}",std::process::id(),SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let scratch=Scratch(dir);
+    let root=&scratch.0;
+    let lib=root.join("library with spaces");
+    fs::create_dir(&lib).unwrap();
+    archive(&lib,37);
+    let cli=PathBuf::from(env!("CARGO_BIN_EXE_hue"));
+    let output=root.join("app");
+    fs::write(root.join("main.hue"),r#"
+#[target(MacOS)] {
+    #[link(static("hue_named_probe"))]
+    trusted ffi fn named_probe_value()->i32 effects:[];
+    fn main()->i32 { named_probe_value() }
+}
+#[target(Windows)] {
+    #[link(static("missing_windows_archive"))]
+    trusted ffi fn missing_windows_symbol()->i32 effects:[];
+    fn main()->i32 { missing_windows_symbol() }
+}
+#[target(Linux)] {
+    #[link(dynamic("missing_linux_library"))]
+    trusted ffi fn missing_linux_symbol()->i32 effects:[];
+    fn main()->i32 { missing_linux_symbol() }
+}
+"#).unwrap();
+    for release in [false,true] {
+        check(&cli,root,&output,&[lib.as_path()],release,37,false);
+    }
+    // An active link cannot silently fall back to the inactive valid one.
+    fs::write(root.join("main.hue"),r#"
+#[target(Windows)] #[link(static("hue_named_probe"))]
+#[target(MacOS)] #[link(static("missing_active_archive"))]
+fn main()->i32{0}
+"#).unwrap();
+    let result=build(&cli,root,&output,&[lib.as_path()],false);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("missing_active_archive"),"{result:?}");
+}

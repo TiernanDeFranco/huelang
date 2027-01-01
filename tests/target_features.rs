@@ -296,3 +296,59 @@ fn main()->i32 {
     f.verify(Some("a"), true);
     f.verify(Some("a"), true);
 }
+
+// Target link declarations project before the existing resolver root-only
+// and duplicate-selection checks. A sibling inactive OS does not add a link.
+#[test]
+fn root_target_link_selection_keeps_existing_directive_guards() {
+    let f = Fixture::new();
+    f.target("b", "[\"gamepad\"]", "windows");
+    let verify = |target:&str, ok:bool| -> Value {
+        let output=Command::new(env!("CARGO_BIN_EXE_hue")).current_dir(&f.0)
+            .args(["verify",".","--target",target,"--json","--audit","--shared-cache","cache"])
+            .output().unwrap();
+        let report:Value=serde_json::from_slice(&output.stdout).unwrap_or_else(|e|panic!("{e}: {output:?}"));
+        assert_eq!(output.status.success(),ok,"{report}");
+        report
+    };
+    f.write("main.hue", r#"
+#[link(static("common"))]
+#[target(Linux)] {
+    #[link(static("platform"))]
+    #[target(Hosted)] { #[link(dynamic("linux_extra"))] }
+    fn result()->i32{7}
+}
+#[target(Windows)] {
+    #[link(dynamic("platform"))]
+    #[link(static("missing_linux_never_selected"))]
+    fn result()->i32{9}
+}
+fn main()->i32 {result()}
+"#);
+    let links = |report:Value| report["configuration"]["links"].as_array().unwrap()
+        .iter().map(|row|(row["name"].as_str().unwrap().to_owned(),row["kind"].as_str().unwrap().to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(links(verify("a",true)),vec![("common".into(),"Static".into()),("linux_extra".into(),"Dynamic".into()),("platform".into(),"Static".into())]);
+    assert_eq!(links(verify("b",true)),vec![("common".into(),"Static".into()),("missing_linux_never_selected".into(),"Static".into()),("platform".into(),"Dynamic".into())]);
+    for (source, expected) in [
+        (r#"#[link(static("collision"))] #[target(Linux)] #[link(dynamic("collision"))] fn main(){}"#,"HUE-R007"),
+        (r#"#[target(Linux)] {#[link(static("collision"))] #[target(Hosted)] {#[link(static("collision"))]}} fn main(){}"#,"HUE-R007"),
+        (r#"#[target(Linux)] #[link(static("one"))] #[target(Linux)] #[link(static("one"))] fn main(){}"#,"HUE-R007"),
+        (r#"#[target(Linux)] {#[icon("missing.png")]} fn main(){}"#,"HUE-P001"),
+        (r#"#[feature(keyboard_mouse)] {#[link(static("no"))]} fn main(){}"#,"HUE-P001"),
+        (r#"#[target(Linux)] {#[feature(keyboard_mouse)] {#[link(static("no"))]}} fn main(){}"#,"HUE-P001"),
+        (r#"fn main(){#[link(static("not_root"))];}"#,"HUE-P001"),
+    ] {
+        f.write("main.hue",source);
+        assert!(verify("a",false)["diagnostics"].to_string().contains(expected),"{source}");
+    }
+    f.write("main.hue",r#"#[target(Linux)] #[link(static("collision"))] #[target(Windows)] #[link(static("collision"))] fn main(){}"#);
+    verify("a",true);verify("b",true);
+    // Link authority remains audited and active links still fail deny-trust.
+    f.write("main.hue",r#"#[target(Windows)] #[link(static("never_linux"))] fn main(){}"#);
+    f.verify(Some("a"),true);
+    assert!(f.verify(Some("b"),false)["diagnostics"].to_string().contains("HUE-V015"));
+    f.write("helper.hue",r#"#[target(Linux)] #[link(static("not_project_root"))] pub fn result()->i32{1}"#);
+    f.write("main.hue","use pkg::helper::result; fn main()->i32 {result()}");
+    assert!(verify("a",false)["diagnostics"].to_string().contains("HUE-R006"));
+}

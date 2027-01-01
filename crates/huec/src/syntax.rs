@@ -2808,11 +2808,20 @@ impl<'a> Parser<'a> {
     fn module_item(&mut self) -> Parse<Item> {
         let item = self.item()?;
         if self.depth > 0 && matches!(item.kind, ItemKind::Directive(_)) {
-            self.error(
-                item.span,
-                "Project directives must stay outside target and feature selectors",
-            );
-            return Err(());
+            // Only native link inputs may vary by root target. The same
+            // projection already removes inactive declarations before
+            // resolution; the resolver retains root-only and duplicate
+            // link checks. Feature gates and all other project directives
+            // keep their existing restriction.
+            let target_only_link = self.target_gate_depth == self.depth
+                && matches!(&item.kind, ItemKind::Directive(d) if d.name == "link");
+            if !target_only_link {
+                self.error(
+                    item.span,
+                    "Only '#link' may appear inside root target selectors; other project directives must stay outside target and feature selectors",
+                );
+                return Err(());
+            }
         }
         Ok(item)
     }

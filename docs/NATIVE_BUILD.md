@@ -121,7 +121,7 @@ In hosted builds, `trusted C` and `trusted ffi` use the current host x64 toolcha
 
 Successful C compilation currently leaves compiler warnings unreported. Explicit link libraries are passed in canonical name order. Linker archive groups and order-sensitive library lists are outside this build interface.
 
-Inline blocks and file-scope C from a Hue module share one generated C translation unit for that module. The unit includes that module's `.h` imports. A `.c` import is compiled separately and deduplicated by canonical path. Use `#[link(static("name"))]` or `#[link(dynamic("name"))]` at the project root to request a library. The selected library and any runtime dynamic dependencies must be available on the host.
+Inline blocks and file-scope C from a Hue module share one generated C translation unit for that module. The unit includes that module's `.h` imports. A `.c` import is compiled separately and deduplicated by canonical path. Use `#[link(static("name"))]` or `#[link(dynamic("name"))]` at the project root to request a library. The selected library and any runtime dynamic dependencies must be available on the host. Root target selectors may contain link directives, for example `#[target(MacOS)] #[link(dynamic("Metal.framework"))]` or a Windows-only static library. Only links for the selected target are resolved, still subject to the ordinary duplicate-name and trust checks. Feature selectors and non-root modules cannot declare project links.
 
 Keep project C configuration in the entry file.
 
