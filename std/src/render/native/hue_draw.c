@@ -1,6 +1,7 @@
 /* Fixed CPU batch for the standard HueSL canvas pipeline. */
 #include "rhi.h"
 #include "hue_font.h"
+#include "metal_artifact_wire.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -93,6 +94,9 @@ static void *hue_draw_open_common(void *device,
                     int32_t *status, int native)
 {
     rhi_pipeline_desc_t pipeline = {0};
+    rhi_metal_shader_t metal_vertex, metal_fragment;
+    const int metal = !native && fallback_vertex && fallback_vertex_words &&
+                      fallback_vertex[0] == HUE_METAL_DIRECT_MAGIC;
     const rhi_sampler_desc_t sampler = {RHI_FILTER_NEAREST, RHI_ADDRESS_CLAMP};
     uint8_t pixels[HUE_FONT_ATLAS_WIDTH * HUE_FONT_ATLAS_HEIGHT * 4];
     const rhi_texture_desc_t texture = {HUE_FONT_ATLAS_WIDTH, HUE_FONT_ATLAS_HEIGHT, pixels};
@@ -103,8 +107,10 @@ static void *hue_draw_open_common(void *device,
     if (!status) return NULL;
     *status = RHI_ERROR_INVALID_ARGUMENT;
     if (!device || !bindings || binding_count != 3 ||
-        !vertex || !fragment || !fallback_vertex || !fallback_fragment ||
-        !vertex_words || !fragment_words || !fallback_vertex_words || !fallback_fragment_words ||
+        !fallback_vertex || !fallback_fragment || !fallback_vertex_words || !fallback_fragment_words ||
+        (!metal && (!vertex || !fragment || !vertex_words || !fragment_words)) ||
+        (metal && ((vertex_words == 0) != (fragment_words == 0) ||
+                   (vertex_words && (!vertex || !fragment)))) ||
         vertex_words > SIZE_MAX / sizeof(*vertex) ||
         fragment_words > SIZE_MAX / sizeof(*fragment) ||
         fallback_vertex_words > SIZE_MAX / sizeof(*fallback_vertex) ||
@@ -129,6 +135,22 @@ static void *hue_draw_open_common(void *device,
         pipeline.vertex.backend_data_size = (size_t)vertex_words * sizeof(*vertex);
         pipeline.fragment.backend_data = fragment;
         pipeline.fragment.backend_data_size = (size_t)fragment_words * sizeof(*fragment);
+    } else if (metal) {
+        /* Ordinary Metal shader modules carry checked offline native stage
+           packets, not SPIR-V. Same canonical validator as hue_bridge.c. */
+        if (!hue_metal_parse_stage(fallback_vertex, (size_t)fallback_vertex_words, HUE_METAL_DIRECT_MAGIC, &metal_vertex) ||
+            !hue_metal_parse_stage(fallback_fragment, (size_t)fallback_fragment_words, HUE_METAL_DIRECT_MAGIC, &metal_fragment) ||
+            !hue_metal_attach_native(&metal_vertex, vertex, (size_t)vertex_words) ||
+            !hue_metal_attach_native(&metal_fragment, fragment, (size_t)fragment_words) ||
+            metal_vertex.draw_size != 3 * sizeof(uint32_t) || metal_fragment.draw_size != 3 * sizeof(uint32_t)) {
+            free(batch);
+            *status = RHI_ERROR_INVALID_ARGUMENT;
+            return NULL;
+        }
+        pipeline.vertex.backend_data = &metal_vertex;
+        pipeline.vertex.backend_data_size = sizeof metal_vertex;
+        pipeline.fragment.backend_data = &metal_fragment;
+        pipeline.fragment.backend_data_size = sizeof metal_fragment;
     } else {
         pipeline.vertex.bindless_spirv = vertex;
         pipeline.vertex.bindless_size = (size_t)vertex_words * sizeof(*vertex);
@@ -141,8 +163,8 @@ static void *hue_draw_open_common(void *device,
     }
     pipeline.auto_bind = reflection;
     pipeline.auto_bind_count = 3;
-    /* The DXIL canvas receives a draw-relative SV_VertexID. Supply
-       its first vertex explicitly. SPIR-V uses the draw argument. */
+    /* DXIL receives a draw-relative SV_VertexID, so supply first vertex
+       explicitly. SPIR-V and Metal use the native draw's first vertex. */
     pipeline.push_size = (native ? 4 : 3) * sizeof(uint32_t);
     batch->draw_bytes = pipeline.push_size;
     batch->first_mask = native ? 0 : UINT32_MAX;
