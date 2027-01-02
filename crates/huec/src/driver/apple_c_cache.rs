@@ -195,7 +195,8 @@ impl Identity {
         // performed. Only independent subprocess/hash work overlaps, bounded
         // by this package's actual assigned worker budget. Retain exact hash
         // order and keep optional Objective-C failure independent of C.
-        if env::var_os("HUE_APPLE_DIRECT_PREPROCESS").as_deref()==Some(OsStr::new("1"))
+        if direct_enabled(env::var_os("HUE_APPLE_DIRECT_PREPROCESS").as_deref())
+            && options.external.is_none() && !options.ape && options.firmware.is_none()
             && options.optimizations.target_cpu==super::native::TargetCpu::Baseline {
             identity.direct=identity.discover_direct();
         }
@@ -414,6 +415,9 @@ struct DirectPreprocess {
     effective:BTreeMap<OsString,OsString>,
     classes:[bool;3],
 }
+fn direct_enabled(value:Option<&OsStr>)->bool {
+    value.is_none_or(|value| value==OsStr::new("1"))
+}
 fn direct_class(generated:bool,objc:bool)->usize {if objc{2}else if generated{0}else{1}}
 fn safe_absolute(p:&Path)->bool {
     p.is_absolute()&&p.to_str().is_some_and(|s|!s.chars().any(char::is_control))
@@ -559,6 +563,13 @@ mod direct_preprocess_tests {
     use super::*;
     fn admit(a:&[&str],g:bool,o:bool,r:bool)->bool{
         direct_args(&a.iter().map(|s|OsStr::new(s)).collect::<Vec<_>>(),g,o,r)
+    }
+    #[test]fn direct_default_and_explicit_override(){
+        assert!(direct_enabled(None));
+        assert!(direct_enabled(Some(OsStr::new("1"))));
+        for value in ["0","", "true","invalid"] {
+            assert!(!direct_enabled(Some(OsStr::new(value))));
+        }
     }
     #[test]fn direct_argument_grammar_is_closed(){
         assert!(admit(&["-std=c11","-E","unit0.c","-o","unit0.i","-O0"],true,false,false));

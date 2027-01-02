@@ -440,10 +440,12 @@ had one hit: location-sensitive preprocessing may still conservatively miss.
 These are fixture measurements, not a claim about all objects or C build
 speed. No native Linux/macOS compression benchmark was run.
 
-### Experimental Apple direct preprocessing
+### Apple direct preprocessing
 
-Set `HUE_APPLE_DIRECT_PREPROCESS=1` to opt into a stock Apple Silicon
-large hosted C object-cache experiment. Hue still preprocesses every
+Stock Apple Silicon large hosted C object-cache builds automatically use
+direct preprocessing when qualified. Set `HUE_APPLE_DIRECT_PREPROCESS=0`
+to disable this path or `1` to request the same qualified path explicitly.
+Other explicit values disable the path. Hue still preprocesses every
 translation unit and hashes its complete bytes, and uses the ordinary stock
 compiler for code generation and linking. The direct Xcode driver is only
 used when the effective xcrun environment, exact command-class traces,
@@ -451,4 +453,4 @@ selected tool identity and admitted actual argument grammar agree. Unknown
 flags, custom compilers, non-baseline targets or unrecognized environment
 changes keep the ordinary stock route. This does not add a cache or change
 cache keys. `--timings --json` reports actual direct invocations as
-`apple_direct_preprocess_invocations`. The default remains unchanged.
+`apple_direct_preprocess_invocations`. Other targets are unaffected.
