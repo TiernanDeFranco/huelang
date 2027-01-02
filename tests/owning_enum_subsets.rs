@@ -50,7 +50,7 @@ fn narrowing_does_not_forge_ownership_or_allow_stale_access(){
         ("fn f(v:@Active){}","HUE-T016"),
         ("fn f(v:[Active;2]){}","HUE-T016"),
         ("fn f(v:Active){let data=[v];}","HUE-T016"),
-        ("struct Container{value:Active} fn main(){}","HUE-T016"),
+        ("struct Container{value:Active} struct Nested{inner:Container} fn main(){}","HUE-T016"),
         ("fn selected(v:Active)->Active{v} fn main(){let callback=selected;}","HUE-T016"),
         ("trusted ffi fn forge()->Active effects:[];","HUE-F002"),
         ("fn f()->Active{trusted C()->Active effects:[]{return 0;}}","HUE-F002"),

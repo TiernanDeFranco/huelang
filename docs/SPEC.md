@@ -235,8 +235,14 @@ payload. The builtin Option transfer wrapper is supported.
 
 Subset references/raw pointers, native FFI, arbitrary generic arguments
 that are themselves subsets, and new trait witness synthesis remain
-unsupported. Owning proper subsets additionally exclude user record or
-array storage, heap boxing, shared handles and indirect calls. Narrow to
+unsupported. A concrete ordinary Hue struct may store one direct owning
+proper subset field together with self-contained Copy metadata. Moving that
+sole owning field consumes the whole containing struct, using existing
+single-owner transfer rules. Its physical field uses the same parent
+enum layout. No in-place replacement, partial move, additional owning
+field, nested owning subset container, generic or C-layout struct is
+admitted. Owning proper subsets still exclude array storage, heap boxing,
+shared handles and indirect calls. Narrow to
 an existing exact variant or explicitly widen to the parent before using
 its existing borrowing operations. Owner parents containing unit variants
 remain outside the existing by-value boundary profile.

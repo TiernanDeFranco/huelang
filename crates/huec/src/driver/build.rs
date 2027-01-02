@@ -496,7 +496,7 @@ pub(super) fn run(
             });
             phases["retain_unused_verified"] = json!(options.optimizations.retain_unused_verified);
             if let Some(t)=&built.c_phase_timing {
-                phases["c_phase_timings"]=json!({"input_stage_wall_ms":t.input_stage_wall_ms,"cache_identity_wall_ms":t.cache_identity_wall_ms,"worker_wall_ms":t.worker_wall_ms,"hermetic_verify_wall_ms":t.hermetic_verify_wall_ms,"hermetic_reference_publish_wall_ms":t.hermetic_reference_publish_wall_ms,"preprocess_worker_elapsed_sum_ms":t.preprocess_sum_ms,"cache_lookup_worker_elapsed_sum_ms":t.cache_lookup_sum_ms,"compile_worker_elapsed_sum_ms":t.compile_sum_ms,"cache_publish_worker_elapsed_sum_ms":t.cache_publish_sum_ms,"integrated_preprocess_compile_calls":t.integrated_compile_calls,"hermetic_preprocess_hits":t.hermetic_hits,"hermetic_asm_fallbacks":t.hermetic_fallbacks});
+                phases["c_phase_timings"]=json!({"input_stage_wall_ms":t.input_stage_wall_ms,"cache_identity_wall_ms":t.cache_identity_wall_ms,"worker_wall_ms":t.worker_wall_ms,"hermetic_verify_wall_ms":t.hermetic_verify_wall_ms,"hermetic_reference_publish_wall_ms":t.hermetic_reference_publish_wall_ms,"preprocess_worker_elapsed_sum_ms":t.preprocess_sum_ms,"cache_lookup_worker_elapsed_sum_ms":t.cache_lookup_sum_ms,"compile_worker_elapsed_sum_ms":t.compile_sum_ms,"cache_publish_worker_elapsed_sum_ms":t.cache_publish_sum_ms,"integrated_preprocess_compile_calls":t.integrated_compile_calls,"hermetic_preprocess_hits":t.hermetic_hits,"hermetic_asm_fallbacks":t.hermetic_fallbacks,"apple_direct_preprocess_invocations":t.apple_direct_preprocess_calls});
             }
             phases["native_body_copy_workers"] = json!(native_body_copy_workers);
             phases["object_cache_key_ms"] = json!(object_cache_times.0);
@@ -1164,6 +1164,7 @@ struct CPhaseTiming {
     integrated_compile_calls:usize,
     hermetic_hits:usize,
     hermetic_fallbacks:usize,
+    apple_direct_preprocess_calls:usize,
 }
 #[derive(Default)]
 struct CUnitTiming {
@@ -1175,6 +1176,7 @@ struct CUnitTiming {
     integrated_compile:bool,
     hermetic_hit:bool,
     hermetic_fallback:bool,
+    apple_direct_preprocess:bool,
     fast_record:Option<(String,String)>,
 }
 fn optional_elapsed(start:Option<Instant>)->f64 {start.map_or(0.,|s|super::ms(s.elapsed()))}
@@ -1569,7 +1571,7 @@ fn compile(
         for result in &results {
             t.preprocess_sum_ms+=result.preprocess_ms;t.cache_lookup_sum_ms+=result.cache_lookup_ms;
             t.compile_sum_ms+=result.compile_ms;t.cache_publish_sum_ms+=result.cache_publish_ms;
-            t.integrated_compile_calls+=usize::from(result.integrated_compile);t.hermetic_hits+=usize::from(result.hermetic_hit);t.hermetic_fallbacks+=usize::from(result.hermetic_fallback);
+            t.integrated_compile_calls+=usize::from(result.integrated_compile);t.hermetic_hits+=usize::from(result.hermetic_hit);t.hermetic_fallbacks+=usize::from(result.hermetic_fallback);t.apple_direct_preprocess_calls+=usize::from(result.apple_direct_preprocess);
         }
         t
     });
@@ -1929,6 +1931,12 @@ fn codegen(
             if cache.restore_fast(&key,&dir.join(object_name(index))).map_err(|e|e.to_string())?{timing.hit=true;timing.hermetic_hit=true;timing.cache_lookup_ms=optional_elapsed(start);return Ok(timing);}
             preprocess.arg("-ivfsoverlay").arg(s.overlay()?);Some(key)
         }else{None};
+        #[cfg(all(target_os="macos",target_arch="aarch64"))]
+        if let Some(direct)=toolchain.apple_cache.as_ref().and_then(|identity|
+            identity.direct_preprocess(&preprocess,unit.foreign.is_none(),objc,options.release)) {
+            preprocess=direct;
+            timing.apple_direct_preprocess=true;
+        }
         let started=options.detailed_timings.then(Instant::now);
         invoke(preprocess, toolchain.name(), "C preprocessing")?;
         timing.preprocess_ms=optional_elapsed(started);

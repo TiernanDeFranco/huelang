@@ -16,6 +16,8 @@ use crate::target::{ExternalTarget, SourceOs};
 use crate::traits;
 
 mod adt_impls;
+mod authored_imports;
+pub use authored_imports::authored_imports;
 mod associated;
 mod async_tasks;
 mod value_generics;
@@ -2698,27 +2700,19 @@ impl Loader<'_> {
         let (mut tokens, mut diagnostics) = syntax::lex(file, text);
         self.project.lex_time += lex.elapsed();
         let parse = Instant::now();
-        let mut parsed = syntax::parse_declarations_for_project(&tokens,text,&self.project);
-        // A source-only environment or non-native ABI declaration may appear
-        // after gated items. Reproject before loading names or imports.
-        if module == 0 && self.project.modules[module].file == file {
-            let freestanding=self.project.target!=TargetKind::Freestanding
-                && self.manifest_target.is_none() && parsed.body.items.iter().any(|item| matches!(&item.kind,
-                ItemKind::Directive(d) if d.name=="target" && matches!(&d.argument.kind,ExprKind::Path(p) if p.as_slice()==["freestanding"])));
-            let foreign_abi=self.default_metal && parsed.body.items.iter().any(|item| matches!(&item.kind,
-                ItemKind::Directive(d) if d.name=="c_abi" && matches!(&d.argument.kind,ExprKind::Path(p) if p.as_slice()==["win64"] || p.as_slice()==["sysv64"] || p.as_slice()==["aapcs64"])));
-            if freestanding || foreign_abi {
-                if freestanding {self.project.source_os=SourceOs::Other;self.project.target=TargetKind::Freestanding;}
-                if self.default_metal {self.project.shader_backend=crate::shader::ShaderBackend::Vulkan;}
-                parsed=syntax::parse_declarations_for_project(&tokens,text,&self.project);
-            }
-        }
+        let parsed = if module == 0 && self.project.modules[module].file == file {
+            syntax::parse_entry_declarations(&tokens, text, &mut self.project,
+                self.manifest_target.is_none(), self.default_metal, false)
+        } else {
+            syntax::parse_declarations_for_project(&tokens,text,&self.project)
+        };
         let syntax::DeclarationParse {
             body,
             errors: parse_diagnostics,
             has_staging,
             inactive,
             capacity_uses,
+            ..
         } = parsed;
         if !inactive.is_empty() {
             // Qualified paths and std discovery scan tokens, not the AST.

@@ -34,6 +34,8 @@ mod schedule;
 mod shader;
 #[path = "driver/size.rs"]
 mod size;
+#[path = "driver/imports.rs"]
+mod imports;
 #[path = "driver/installed_toolchain.rs"]
 mod installed_toolchain;
 #[path = "driver/toolchain.rs"]
@@ -42,6 +44,7 @@ mod toolchain;
 const USAGE: &str = "Hue compiler
 Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue <lex|parse> FILE [options]
+       hue imports FILE.hue [--json] [--target FILE|--firmware x86_64-qemu] [--shader-backend NAME]
        hue highlight <file.hue|->
        hue shader FILE.huesl [--root SOURCE_DIR] [--reachable-draw] [--out FILE.hsp|FILE.spv|FILE.hcr]
        hue shader FILE.huesl --backend d3d12 --dxc FILE [--reachable-draw] --out FILE.hdx|FILE.hue|FILE.hcr
@@ -165,6 +168,9 @@ fn run() -> Result<bool, String> {
             println!("hue {}", env!("CARGO_PKG_VERSION"));
         }
         return Ok(true);
+    }
+    if command == "imports" {
+        return imports::run(args);
     }
     if command == "bindgen" {
         return run_bindgen(args);

@@ -3,9 +3,10 @@
 use super::{Options, c_cache};
 use std::{
     env,
-    ffi::OsStr,
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
     fs,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::{ffi::OsStringExt, fs::{MetadataExt, PermissionsExt}},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -21,6 +22,7 @@ pub(super) struct Identity {
     resource: PathBuf,
     canonical_resource: PathBuf,
     snapshots: Vec<(PathBuf, FileState)>,
+    direct: Option<DirectPreprocess>,
 }
 
 // Only a same-build race guard. Cross-build identity always hashes full bytes.
@@ -166,6 +168,7 @@ impl Identity {
             resource,
             canonical_resource,
             snapshots: vec![],
+            direct: None,
         };
         let mut hash = blake3::Hasher::new();
         hash.update(b"Hue Apple stock Clang identity v2\0");
@@ -192,11 +195,15 @@ impl Identity {
         // performed. Only independent subprocess/hash work overlaps, bounded
         // by this package's actual assigned worker budget. Retain exact hash
         // order and keep optional Objective-C failure independent of C.
+        if env::var_os("HUE_APPLE_DIRECT_PREPROCESS").as_deref()==Some(OsStr::new("1"))
+            && options.optimizations.target_cpu==super::native::TargetCpu::Baseline {
+            identity.direct=identity.discover_direct();
+        }
         let mut probes=vec![(true,true,false),(true,false,false),(false,true,false),(false,false,false)];
         if has_objc {probes.extend([(false,true,true),(false,false,true)]);}
         let tool_paths=[identity.canonical_clang.clone(),sdk_settings];
         let tool_states=[FileState::read(&tool_paths[0])?,FileState::read(&tool_paths[1])?];
-        enum Part {Trace(Option<Vec<u8>>),Digest([u8;32])}
+        enum Part {Trace(Option<(Vec<u8>,bool)>),Digest([u8;32])}
         let jobs=options.jobs.unwrap_or_else(||std::thread::available_parallelism().map_or(1,usize::from));
         let count=probes.len();
         let parts=super::super::schedule::run_indexed(count+tool_paths.len(),jobs,|i|{
@@ -214,13 +221,21 @@ impl Identity {
         // Reject same-build tool/SDK retargeting or content change across the
         // whole probe group, not merely within an individual hash worker.
         if tool_paths.iter().zip(&tool_states).any(|(p,s)|FileState::read(p).as_ref()!=Some(s)){return None;}
-        for part in &parts[..4]{let Part::Trace(Some(trace))=part else{return None;};field(&mut hash,trace);}
+        for part in &parts[..4]{let Part::Trace(Some((trace,_)))=part else{return None;};field(&mut hash,trace);}
+        if let Some(direct)=identity.direct.as_mut() {
+            for (slot,part) in parts[..count].iter().enumerate() {
+                let (generated,preprocess,objc)=probes[slot];
+                if preprocess && matches!(part,Part::Trace(Some((_,true)))) {
+                    direct.classes[direct_class(generated,objc)]=true;
+                }
+            }
+        }
         for part in &parts[count..]{let Part::Digest(digest)=part else{return None;};field(&mut hash,digest);}
         identity.snapshots.extend(tool_paths.into_iter().zip(tool_states));
         identity.compiler=*hash.finalize().as_bytes();
         if has_objc {
             // Preserve the separate optional non-ARC identity domain.
-            if let [Part::Trace(Some(first)),Part::Trace(Some(second))]=&parts[4..6]{
+            if let [Part::Trace(Some((first,_))),Part::Trace(Some((second,_)))]=&parts[4..6]{
                 let mut hash=blake3::Hasher::new();hash.update(b"Hue Apple stock Objective-C non-ARC identity v1\0");
                 field(&mut hash,&identity.compiler);field(&mut hash,first);field(&mut hash,second);
                 identity.objc_compiler=Some(*hash.finalize().as_bytes());
@@ -235,7 +250,7 @@ impl Identity {
         generated: bool,
         preprocess: bool,
         objc: bool,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(Vec<u8>,bool)> {
         let mut stock = Command::new("/usr/bin/cc");
         let mut pinned = Command::new("/usr/bin/cc");
         self.configure(&mut pinned);
@@ -307,7 +322,73 @@ impl Identity {
                 return None;
             }
         }
-        Some(stock)
+        // Direct is optional: never make stock cache admission conditional on it.
+        let direct_ok=preprocess&&self.direct.as_ref().is_some_and(|direct|{
+            let mut command=Command::new(&self.clang);
+            command.env_clear().envs(&direct.effective);
+            probe(&mut command);
+            if trace(&mut command).as_ref()!=Some(&stock){return false;}
+            // Foreign paths, include/quote directories and macro defines are
+            // separate typed argv operands. Probe their exact option class too.
+            if !generated {
+                let mut a=Command::new("/usr/bin/cc");self.configure(&mut a);probe(&mut a);
+                let mut b=Command::new(&self.clang);b.env_clear().envs(&direct.effective);probe(&mut b);
+                for cmd in [&mut a,&mut b] {
+                    cmd.args(["-iquote","/","-I","/","-DHUE_DIRECT_PROBE=7"]);
+                }
+                return match (trace(&mut a),trace(&mut b)){(Some(a),Some(b))=>a==b,_=>false};
+            }
+            true
+        });
+        Some((stock,direct_ok))
+    }
+
+    fn discover_direct(&self)->Option<DirectPreprocess>{
+        let ambient: BTreeMap<OsString,OsString>=env::vars_os().collect();
+        let mut expected=ambient.clone();
+        expected.insert("DEVELOPER_DIR".into(),self.developer.clone().into_os_string());
+        let out=Command::new("/usr/bin/xcrun").arg("/usr/bin/env").arg("-0")
+            .current_dir("/").env_clear().envs(&expected).output().ok()?;
+        if !out.status.success()|| !out.stderr.is_empty() || out.stdout.len()>1024*1024
+            || out.stdout.last()!=Some(&0){return None;}
+        let mut effective=BTreeMap::new();
+        for row in out.stdout[..out.stdout.len()-1].split(|&b|b==0){
+            let eq=row.iter().position(|&b|b==b'=')?;
+            if eq==0{return None;}
+            if effective.insert(OsString::from_vec(row[..eq].to_vec()),OsString::from_vec(row[eq+1..].to_vec())).is_some(){return None;}
+        }
+        for k in expected.keys().chain(effective.keys()) {
+            if expected.get(k)!=effective.get(k)
+                && !matches!(k.to_str(),Some("SDKROOT"|"CPATH"|"LIBRARY_PATH"|"MANPATH")) {return None;}
+        }
+        let sdk=Path::new(effective.get(OsStr::new("SDKROOT"))?);
+        if !sdk.is_absolute() || fs::canonicalize(sdk).ok()?!=self.canonical_sdk{return None;}
+        for name in ["CPATH","LIBRARY_PATH"] {
+            if let Some(value)=effective.get(OsStr::new(name)) {
+                if env::split_paths(value).any(|p|!p.is_absolute()){return None;}
+            }
+        }
+        Some(DirectPreprocess{ambient,effective,classes:[false;3]})
+    }
+
+    /// Only called for the exact generated stock -E command. Validate every
+    /// argument before replacing its program; no native target/response file,
+    /// arbitrary driver option, or custom compiler is admitted.
+    pub(super) fn direct_preprocess(&self,stock:&Command,generated:bool,objc:bool,release:bool)->Option<Command>{
+        let direct=self.direct.as_ref()?;
+        if !direct.classes[direct_class(generated,objc)]
+            || stock.get_program()!=OsStr::new("/usr/bin/cc")
+            || env::vars_os().collect::<BTreeMap<_,_>>()!=direct.ambient
+            || !self.unchanged(){return None;}
+        let cwd=stock.get_current_dir()?;
+        if !safe_absolute(cwd) {return None;}
+        let vars=stock.get_envs().collect::<Vec<_>>();
+        if vars.as_slice()!=[(OsStr::new("DEVELOPER_DIR"),Some(self.developer.as_os_str()))] {return None;}
+        let args=stock.get_args().collect::<Vec<_>>();
+        if !direct_args(&args,generated,objc,release){return None;}
+        let mut command=Command::new(&self.clang);
+        command.current_dir(cwd).env_clear().envs(&direct.effective).args(args);
+        Some(command)
     }
 
     pub(super) fn unchanged(&self) -> bool {
@@ -327,6 +408,58 @@ impl Identity {
         // and checked against the stock effective command above.
         command.env("DEVELOPER_DIR", &self.developer);
     }
+}
+struct DirectPreprocess {
+    ambient:BTreeMap<OsString,OsString>,
+    effective:BTreeMap<OsString,OsString>,
+    classes:[bool;3],
+}
+fn direct_class(generated:bool,objc:bool)->usize {if objc{2}else if generated{0}else{1}}
+fn safe_absolute(p:&Path)->bool {
+    p.is_absolute()&&p.to_str().is_some_and(|s|!s.chars().any(char::is_control))
+}
+fn unit_name(s:&str,ext:&str)->bool{
+    s.strip_prefix("unit").and_then(|s|s.strip_suffix(ext))
+        .is_some_and(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit()))
+}
+fn safe_define(s:&str)->bool{
+    let Some(s)=s.strip_prefix("-D") else{return false;};
+    let (name,value)=s.split_once('=').map_or((s,None),|(a,b)|(a,Some(b)));
+    let mut name=name.bytes();
+    name.next().is_some_and(|b|b.is_ascii_alphabetic()||b==b'_')
+        &&name.all(|b|b.is_ascii_alphanumeric()||b==b'_')
+        &&value.is_none_or(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b"_+-./".contains(&b)))
+}
+fn direct_args(args:&[&OsStr],generated:bool,objc:bool,release:bool)->bool {
+    if generated&&objc{return false;}
+    let mut a=args.iter().map(|x|x.to_str());
+    if a.next()!=Some(Some("-std=c11"))||a.next()!=Some(Some("-E")){return false;}
+    if objc&&(a.next()!=Some(Some("-x"))||a.next()!=Some(Some("objective-c"))){return false;}
+    let Some(Some(input))=a.next() else{return false;};
+    if generated {
+        if !unit_name(input,".c"){return false;}
+    }else if !safe_absolute(Path::new(input))||Path::new(input).extension()!=Some(OsStr::new(if objc{"m"}else{"c"})){return false;}
+    if a.next()!=Some(Some("-o")){return false;}
+    let Some(Some(output))=a.next() else{return false;};
+    if !unit_name(output,if objc{".mi"}else{".i"}){return false;}
+    if a.next()!=Some(Some(if release{"-O2"}else{"-O0"})){return false;}
+    if release&&!generated&&a.next()!=Some(Some("-fno-inline")){return false;}
+    if generated{return a.next().is_none();}
+    let mut stage=0;
+    while let Some(Some(arg))=a.next(){
+        match arg {
+            "-iquote" if stage==0 => {
+                let Some(Some(p))=a.next()else{return false;};if !safe_absolute(Path::new(p)){return false;}
+            }
+            "-I" if stage<=1 => {
+                stage=1;let Some(Some(p))=a.next()else{return false;};if !safe_absolute(Path::new(p)){return false;}
+            }
+            _ if safe_define(arg) => stage=2,
+            _=>return false,
+        }
+    }
+    // A non-UTF8 argument must fail closed, not be mistaken for end of input.
+    args.iter().all(|a|a.to_str().is_some())
 }
 fn field(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(&(bytes.len() as u64).to_le_bytes());
@@ -419,4 +552,25 @@ use super::*;
     for input in [br#"asm(".incbin \"secret\"");"#.as_slice(),br#"__asm__(".inc" "lude \"x\"");"#.as_slice(),br#"asm volatile ("nop");"#.as_slice(),br#"asm volatile ("crc32b %w0, %w0, %w1; .incbin" : "+r"(crc) : "r"(v));"#.as_slice(),br#"asm volatile ("crc32x %w0, %w0, %x1" : "+r"(crc) : "i"(v));"#.as_slice(),br#"asm volatile ("crc32x %w0, %w0, %x1" : "+r"(crc) : "r"(v+1));"#.as_slice(),br#"asm("\x2eincbin");"#.as_slice()]{assert!(!closed_asm_bytes(input));}
     for input in [br#"__asm__ __volatile__("" ::: "memory");"#.as_slice(),br#"asm("" : "+r" (acc));"#.as_slice(),br#"asm volatile("crc32b %w0, %w0, %w1" : "+r"(crc) : "r"(val));"#.as_slice(),br#"asm volatile("crc32x %w0, %w0, %x1" : "+r"(crc) : "r"(val0));"#.as_slice()]{assert!(closed_asm_bytes(input));}
  }
+}
+
+#[cfg(test)]
+mod direct_preprocess_tests {
+    use super::*;
+    fn admit(a:&[&str],g:bool,o:bool,r:bool)->bool{
+        direct_args(&a.iter().map(|s|OsStr::new(s)).collect::<Vec<_>>(),g,o,r)
+    }
+    #[test]fn direct_argument_grammar_is_closed(){
+        assert!(admit(&["-std=c11","-E","unit0.c","-o","unit0.i","-O0"],true,false,false));
+        let f=["-std=c11","-E","/src/a.c","-o","unit2.i","-O2","-fno-inline","-iquote","/scratch","-I","/include","-DNAME=7"];
+        assert!(admit(&f,false,false,true));
+        assert!(admit(&["-std=c11","-E","-x","objective-c","/src/a.m","-o","unit3.mi","-O0","-I","/include"],false,true,false));
+        for bad in ["-include","-fplugin=bad","@flags","-DNAME=x y","-D=1","-DNAME=
+other","-I","-nostdinc","-isysroot","-target","-Xclang"] {
+            let mut x=f.to_vec();x.push(bad);assert!(!admit(&x,false,false,true),"{bad}");
+        }
+        for (i,bad) in [(2,"@file"),(2,"relative.c"),(4,"../output.i"),(4,"unit2.mi"),(5,"-O3"),(8,"relative"),(10,"@response")] {
+            let mut x=f;x[i]=bad;assert!(!admit(&x,false,false,true),"{bad}");
+        }
+    }
 }

@@ -2,7 +2,7 @@
 
 `Choice[Left,Right]` retains the full parent discriminant, union and ownership classification. Narrowing consumes the source once and requires proof of membership. A boundary creates abstract ownership only for legal alternatives. Actual native destruction is still selected by the original tag.
 
-The initial profile uses existing all-data-bearing owner enum transfer rules, direct by-value functions, builtin Option, and consuming methods. References, boxed/array/record storage, arbitrary generics, indirect or foreign calls, and owner parents containing unit variants remain deliberately unsupported.
+The initial profile uses existing all-data-bearing owner enum transfer rules, direct by-value functions, builtin Option, and consuming methods. A concrete ordinary record with one direct owning subset field and Copy metadata is supported (see ../enum_subset_records/). References, boxing, array storage, arbitrary generic or nested owner-subset containers, indirect or foreign calls, and owner parents containing unit variants remain deliberately unsupported.
 
 From this directory:
 

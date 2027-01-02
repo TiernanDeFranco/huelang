@@ -1790,6 +1790,7 @@ pub(crate) struct DeclarationParse {
     pub has_staging: bool,
     pub inactive: Vec<Span>,
     pub capacity_uses: Vec<CapacityUse>,
+    pub authored_scoped_imports: BTreeMap<(usize,usize), (Vec<String>, Option<String>)>,
 }
 
 /// Structural parsing and highlighting keep both branches. The resolver also
@@ -1808,7 +1809,7 @@ pub(crate) fn parse_declarations_with_features<'a>(
     os: Option<SourceOs>,
     features: Option<&'a BTreeSet<String>>,
 ) -> DeclarationParse {
-    parse_declarations_with_target(tokens,text,os,features,None,None,TargetKind::Hosted,None)
+    parse_declarations_with_target(tokens,text,os,features,None,None,TargetKind::Hosted,None,false)
 }
 
 /// Every compiler-backed parser, including generated declarations, uses the
@@ -1816,17 +1817,42 @@ pub(crate) fn parse_declarations_with_features<'a>(
 pub(crate) fn parse_declarations_for_project<'a>(
     tokens: &'a [Token], text: &'a str, project: &'a Project,
 ) -> DeclarationParse {
+    parse_project_declarations(tokens, text, project, false)
+}
+
+fn parse_project_declarations<'a>(tokens: &'a [Token], text: &'a str, project: &'a Project, authored: bool) -> DeclarationParse {
     parse_declarations_with_target(tokens, text, Some(project.source_os),
         project.external_target.as_ref().map(|target| &target.features),
         Some(project.shader_backend.name()),
         project.external_target.as_ref().and_then(|target| target.name.as_deref()),
-        project.target, project.firmware)
+        project.target, project.firmware, authored)
+}
+
+/// Entry projection is shared by ordinary resolution and the authored import
+/// query. A root source directive may change which declarations are active,
+/// even when it occurs after a target-gated import.
+pub(crate) fn parse_entry_declarations(
+    tokens: &[Token], text: &str, project: &mut Project,
+    infer_target: bool, default_metal: bool, authored: bool,
+) -> DeclarationParse {
+    let mut parsed = parse_project_declarations(tokens, text, project, authored);
+    let freestanding = project.target != TargetKind::Freestanding && infer_target
+        && parsed.body.items.iter().any(|item| matches!(&item.kind,
+            ItemKind::Directive(d) if d.name=="target" && matches!(&d.argument.kind,ExprKind::Path(p) if p.as_slice()==["freestanding"])));
+    let foreign_abi = default_metal && parsed.body.items.iter().any(|item| matches!(&item.kind,
+        ItemKind::Directive(d) if d.name=="c_abi" && matches!(&d.argument.kind,ExprKind::Path(p) if p.as_slice()==["win64"] || p.as_slice()==["sysv64"] || p.as_slice()==["aapcs64"])));
+    if freestanding || foreign_abi {
+        if freestanding { project.source_os=SourceOs::Other; project.target=TargetKind::Freestanding; }
+        if default_metal { project.shader_backend=crate::shader::ShaderBackend::Vulkan; }
+        parsed = parse_project_declarations(tokens, text, project, authored);
+    }
+    parsed
 }
 
 fn parse_declarations_with_target<'a>(
     tokens: &'a [Token], text: &'a str, os: Option<SourceOs>,
     features: Option<&'a BTreeSet<String>>, shader_backend: Option<&'static str>, target_name: Option<&'a str>,
-    environment: TargetKind, firmware: Option<FirmwareTarget>,
+    environment: TargetKind, firmware: Option<FirmwareTarget>, authored: bool,
 ) -> DeclarationParse {
     let Some(mut parser) = parser(tokens, text) else {
         return DeclarationParse {
@@ -1835,6 +1861,7 @@ fn parse_declarations_with_target<'a>(
             has_staging: false,
             inactive: Vec::new(),
             capacity_uses: Vec::new(),
+            authored_scoped_imports: BTreeMap::new(),
         };
     };
     parser.os = os;
@@ -1843,12 +1870,15 @@ fn parse_declarations_with_target<'a>(
     parser.target_name = target_name;
     parser.environment = environment;
     parser.firmware = firmware;
+    parser.authored_scoped_imports = authored.then(BTreeMap::new);
+    let body = parser.module();
     DeclarationParse {
-        body: parser.module(),
+        body,
         errors: parser.errors,
         has_staging: parser.has_staging,
         inactive: parser.inactive,
         capacity_uses: parser.capacity_uses,
+        authored_scoped_imports: parser.authored_scoped_imports.unwrap_or_default(),
     }
 }
 
@@ -1874,6 +1904,7 @@ fn parser<'a>(tokens: &'a [Token], text: &'a str) -> Option<Parser<'a>> {
         inactive: Vec::new(),
         capacity_uses: Vec::new(),
         local_imports: Vec::new(),
+        authored_scoped_imports: None,
         track_captures: text.contains("threaded"),
         capture_types: Vec::new(),
         import_scopes: Vec::new(),
@@ -2036,6 +2067,8 @@ struct Parser<'a> {
     capacity_uses: Vec<CapacityUse>,
     // Synthetic imports and lifted workers share the same rollback checkpoints.
     local_imports: Vec<Item>,
+    // Metadata-only original spellings; emit only entries surviving parser rollback.
+    authored_scoped_imports: Option<BTreeMap<(usize,usize), (Vec<String>, Option<String>)>>,
     track_captures: bool,
     capture_types: Vec<(String, Option<Type>)>,
     import_scopes: Vec<BTreeMap<String, (String, Span)>>,
@@ -5254,6 +5287,9 @@ impl<'a> Parser<'a> {
         self.expect(Semi, "`;` after scoped import")?;
         for item in imports {
             let ItemKind::Use { mut path, alias } = item.kind else { unreachable!() };
+            if let Some(authored) = &mut self.authored_scoped_imports {
+                authored.insert((item.span.start,item.span.end), (path.clone(), alias.clone()));
+            }
             let name = alias.unwrap_or_else(|| path.last().unwrap().clone());
             if name == "*" {
                 self.error(item.span, "Scoped imports need explicit names or a named import group");

@@ -1,0 +1,25 @@
+struct Vec2 { x:i32, y:i32 }
+enum Mode { Aim(Vec2), Idle, Move{p:Vec2}, Done }
+type Active=Mode[Aim,Move];
+struct Actor { id:u32, mode:Active }
+struct ParentActor { id:u32, mode:Mode }
+fn read(a:Actor)->i32{
+    match a.mode { Mode::Aim(v)=>v.x, Mode::Move{p}=>p.x }
+}
+fn at(batch:[Active;2],i:usize)->i32 req:[i<2] {
+    match batch[i] {Mode::Aim(v)=>v.x,Mode::Move{p}=>p.x}
+}
+fn update(mut a:Actor)->i32{
+    a.mode=Mode::Move{p:Vec2{x:17,y:0}};
+    read(a)
+}
+fn main()->i32{
+    let a:Active=Mode::Aim(Vec2{x:42,y:1});
+    let b:Active=Mode::Move{p:Vec2{x:13,y:3}};
+    let actor=Actor{id:7,mode:a};
+    let batch:[Active;2]=[a,b];
+    let inferred=[a,b];
+    #[assert(size_of::<Actor>()==size_of::<ParentActor>())];
+    #[assert(size_of::<Active>()==size_of::<Mode>())];
+    if read(actor)==42&&at(batch,0)==42&&at(batch,1)==13&&at(inferred,1)==13&&update(actor)==17 {0}else{1}
+}

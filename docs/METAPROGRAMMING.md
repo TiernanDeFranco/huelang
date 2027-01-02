@@ -442,3 +442,33 @@ fn main() -> i32 {
     0
 }
 ```
+
+### Authored import metadata before resolution
+
+`hue imports FILE.hue --json` returns schema 1 JSON from the real parser without
+loading dependencies, consulting package manifests, resolving names, or expanding
+macros. This is a standalone source-entry query, not a package graph or proof
+that an import exists. Use `--target FILE.toml` to select an explicit external
+target profile, or `--firmware x86_64-qemu` for the built-in freestanding target.
+The normal shader selection flags also apply. The response records the effective
+target projection, including source-entry target directives.
+
+`imports` is in authored source order. Ordinary group leaves have full path
+segments, nullable authored alias, nullable binding (glob imports have no
+single binding), visibility, scope (`module` or `block`), zero-based UTF-8 byte
+span (end exclusive) and the compiler's one-based source location. Both value
+and macro namespaces are *candidates* until resolution; a single import can
+legitimately bring both into scope. Block imports retain the authored spelling,
+not internal synthesized aliases. The lexical visibility and alias-chain
+resolution of block imports require ordinary resolution; do not treat them as
+module-level declarations or independently resolvable absolute paths.
+
+C imports are represented separately with their quoted file, and `use impl`
+selections with their authored trait and receiver type spelling. Neither is an
+ordinary Hue module import. Imports manufactured by macro execution are
+outside this authored query: the response explicitly marks macro expansion and
+name resolution as not performed, and reports whether parser staging is
+present. Comments, strings and unexpanded token-tree templates are not imports.
+A lexing or parsing error returns a nonzero status and an empty imports array
+rather than a potentially incomplete graph. Use `hue symbols FILE --json`
+for resolved, compiler-validated symbols and declaration markers.

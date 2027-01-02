@@ -1,0 +1,59 @@
+struct Metadata { id:u32, spare:u32 }
+enum Shot { Aim(@i32), Pause(i32), Move(@i32), Done(@i32) }
+type Active=Shot[Aim,Move];
+struct Actor { meta:Metadata, shot:Active }
+struct ParentActor { meta:Metadata, shot:Shot }
+
+fn wrap(value:Shot)->Actor req:[value is Shot::Aim || value is Shot::Move] {
+    Actor{meta:Metadata{id:7,spare:9},shot:value}
+}
+fn forward(actor:Actor)->Actor {actor}
+fn parent_wrap(shot:Shot)->ParentActor {ParentActor{meta:Metadata{id:7,spare:9},shot:shot}}
+fn parent_unwrap(actor:ParentActor)->Shot {actor.shot}
+fn read(value:Active)->i32{
+    match value {Shot::Aim(p)=>*p,Shot::Move(p)=>*p}
+}
+fn by_field(actor:Actor)->i32{
+    let meta=actor.meta;
+    let selected=actor.shot;
+    if meta.id==7{return read(selected);}
+    ~selected;
+    0
+}
+fn by_pattern(actor:Actor)->i32{
+    let Actor{shot: selected,meta: marker}=actor;
+    if marker.spare==9{return read(selected);}
+    ~selected;
+    0
+}
+@fn make(flag:bool,n:i32)->Option<Shot>{
+    let p=try_alloc@(n);if p==None{return None;}
+    let owned=p.inner();
+    let full:Shot=if flag{Shot::Aim(owned)}else{Shot::Move(owned)};
+    full
+}
+@fn main()->i32 {
+    let first=make@(true,13);if first==None{return 11;}
+    let whole=parent_wrap(first.inner());
+    let one=parent_unwrap(whole);
+    if one is Shot::Aim || one is Shot::Move {
+        let actor=wrap(one);
+        if by_field(forward(actor))!=13{return 1;}
+    }else{return 2;}
+    let second=make@(false,42);if second==None{return 12;}
+    let two=second.inner();
+    if two is Shot::Aim || two is Shot::Move {
+        let actor=wrap(two);
+        if by_pattern(forward(actor))!=42{return 3;}
+    }else{return 4;}
+    let third=try_alloc@(99);if third==None{return 13;}
+    let discarded=Actor{meta:Metadata{id:0,spare:0},shot:Shot::Move(third.inner())};
+    ~discarded;
+    let fourth=try_alloc@(17);if fourth==None{return 14;}
+    let next=Actor{meta:Metadata{id:7,spare:9},shot:Shot::Aim(fourth.inner())};
+    let mut slot:Actor;
+    slot=next;
+    if by_field(slot)!=17{return 5;}
+    #[assert(size_of::<Active>()==size_of::<Shot>())];
+    0
+}

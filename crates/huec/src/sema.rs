@@ -1144,8 +1144,8 @@ fn record_type(
         if ty == Type::Error {
             return Type::Error;
         }
-        if ty.contains_owning_enum_subset(){
-            errors.push(Diagnostic::error("HUE-T016","Owning enum subsets are currently direct by-value values, not record fields",field.span));
+        if ty.contains_owning_enum_subset() && !direct_owning_subset_field(&ty){
+            errors.push(Diagnostic::error("HUE-T016","An owning enum subset field must be a direct by-value field; nested owner-subset containers are not supported",field.span));
             return Type::Error;
         }
         let direct_prefix_child = matches!(&ty, Type::Record(record) if record.prefix.is_some());
@@ -1215,6 +1215,18 @@ fn record_type(
             ty,
             visibility: field.visibility,
         });
+    }
+    let owning_subset_fields=fields.iter().filter(|field|direct_owning_subset_field(&field.ty)).count();
+    if owning_subset_fields!=0 && (owning_subset_fields!=1
+        ||generic_record||declaration.capacity_param.is_some()||declaration.c_layout||enum_payloads.is_some()||enum_variant.is_some()
+        ||!declaration.invariants.is_empty()||declaration.minimum_align.is_some()
+        ||declaration.name.starts_with(crate::resolve::SCHEDULED_TASK_PREFIX)
+        ||fields.iter().any(|field|!direct_owning_subset_field(&field.ty)
+            && !(field.ty.is_copy()&&enum_copy_payload(&field.ty)&&crate::layout::value(&field.ty).is_some())))
+    {
+        errors.push(Diagnostic::error("HUE-T016",
+            "Owning enum subset fields require one direct by-value field in a concrete ordinary Hue struct; all other fields must be self-contained Copy data",entry.span));
+        return Type::Error;
     }
     let in_place_aggregate = fields
         .iter()
@@ -1339,8 +1351,17 @@ fn record_type(
         scheduled_task,
         cost,
     })));
+    if owning_subset_fields!=0 && !crate::verify::can_transfer_owner(&ty){
+        errors.push(Diagnostic::error("HUE-T016","Owning enum subset record needs a supported native by-value transfer layout",entry.span));
+        return Type::Error;
+    }
     layouts[id] = Some(ty.clone());
     ty
+}
+
+fn direct_owning_subset_field(ty:&Type)->bool{
+    matches!(ty,Type::Record(record) if record.enum_subset().is_some())
+        &&ty.needs_drop()&&crate::verify::can_transfer_owner(ty)
 }
 
 fn enum_copy_payload(ty: &Type) -> bool {
