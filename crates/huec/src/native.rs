@@ -1370,6 +1370,35 @@ fn finish_c_units(
     {
         links.entry("Cocoa.framework".into()).or_insert((LinkKind::Dynamic, program.root, None));
     }
+    // A reached hosted GPU-map provider needs its real native loader/provider
+    // library. Infer exactly the same dynamic selection a caller could declare
+    // with #link, without requiring a global directive or linking unused
+    // modules. Standard-module identity guards against user package spoofing.
+    // Explicit project selections (including a static SDK) retain precedence;
+    // sharing the renderer's foreign C adapter cannot create duplicate links.
+    // External targets keep their independently configured toolchain/linkage.
+    if check.project.target == TargetKind::Hosted
+        && check.project.external_target.is_none()
+        && !check.project.ape
+    {
+        let reached_gpu = |name: &str| work.foreign.keys().any(|&module| {
+            check.project.is_std_module(module)
+                && check.project.qualified_module(module) == name
+        });
+        use crate::target::SourceOs;
+        match check.project.source_os {
+            SourceOs::Windows if reached_gpu("std::gpu::vulkan") => {
+                links.entry("vulkan-1".into()).or_insert((LinkKind::Dynamic, program.root, None));
+            }
+            SourceOs::Linux if reached_gpu("std::gpu::vulkan") => {
+                links.entry("vulkan".into()).or_insert((LinkKind::Dynamic, program.root, None));
+            }
+            _ => {}
+        }
+        if check.project.source_os == SourceOs::Windows && reached_gpu("std::gpu::d3d12") {
+            links.entry("hue_d3d12".into()).or_insert((LinkKind::Dynamic, program.root, None));
+        }
+    }
     if check.project.source_os == crate::target::SourceOs::Macos
         && work.foreign.keys().any(|&module| check.project.is_std_module(module)
             && matches!(check.project.qualified_module(module).as_str(), "std::render::metal" | "std::gpu::metal"))

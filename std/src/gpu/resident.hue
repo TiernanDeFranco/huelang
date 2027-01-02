@@ -2,7 +2,8 @@
 //! Distinct closer protocols protect opaque handles. Children retain the
 //! actual device/queue even after the owner's Device handle is closed.
 //! u16/i16 buffers use native two-byte GPU elements on the verified Apple7+
-//! storage profile. Unsupported devices reject allocation/preparation.
+//! storage profile. u64/i64 use native eight-byte GPU elements on that
+//! conservative profile, with successful native pipeline creation. Unsupported devices reject allocation/preparation.
 #[target(MacOS)]
 use C "native/resident_metal.m";
 pub use std::gpu::{ok,invalid_argument,invalid_state,unsupported,out_of_memory,limit,backend_error,invalid_handle};
@@ -39,6 +40,8 @@ pub fn element_kind<T:Copy>()->u32 {
     #else #if same_type::<T,f32>() { 3 }
     #else #if same_type::<T,u16>() { 4 }
     #else #if same_type::<T,i16>() { 5 }
+    #else #if same_type::<T,u64>() { 6 }
+    #else #if same_type::<T,i64>() { 7 }
     #else { #[assert(false)]; 0 }
 }
 // Internal checked transport boundary: all other numeric tags fail closed.
@@ -106,6 +109,22 @@ trusted ffi fn download_u16(buffer:Buffer,output:&mut [u16])->i32
 trusted ffi fn download_i16(buffer:Buffer,output:&mut [i16])->i32
     symbol:"hue_gpu_resident_download_i16" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
 
+#[target(MacOS)]
+trusted ffi fn upload_u64(buffer:Buffer,input:&[u64])->i32
+    symbol:"hue_gpu_resident_upload_u64" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+
+#[target(MacOS)]
+trusted ffi fn upload_i64(buffer:Buffer,input:&[i64])->i32
+    symbol:"hue_gpu_resident_upload_i64" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+
+#[target(MacOS)]
+trusted ffi fn download_u64(buffer:Buffer,output:&mut [u64])->i32
+    symbol:"hue_gpu_resident_download_u64" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+
+#[target(MacOS)]
+trusted ffi fn download_i64(buffer:Buffer,output:&mut [i64])->i32
+    symbol:"hue_gpu_resident_download_i64" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+
 /// Explicit synchronous upload into the initialized prefix of resident storage.
 #[target(MacOS)]
 pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
@@ -116,6 +135,8 @@ pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
     #else #if same_type::<T,f32>() { upload_f32(buffer,input) }
     #else #if same_type::<T,u16>() { upload_u16(buffer,input) }
     #else #if same_type::<T,i16>() { upload_i16(buffer,input) }
+    #else #if same_type::<T,i64>() { upload_i64(buffer,input) }
+    #else #if same_type::<T,u64>() { upload_u64(buffer,input) }
     #else { #[assert(false)]; invalid_argument() }
 }
 /// Explicit synchronous readback from initialized resident storage only.
@@ -128,6 +149,8 @@ pub fn download<T:Copy>(buffer:Buffer,output:&mut [T])->i32
     #else #if same_type::<T,f32>() { download_f32(buffer,output) }
     #else #if same_type::<T,u16>() { download_u16(buffer,output) }
     #else #if same_type::<T,i16>() { download_i16(buffer,output) }
+    #else #if same_type::<T,i64>() { download_i64(buffer,output) }
+    #else #if same_type::<T,u64>() { download_u64(buffer,output) }
     #else { #[assert(false)]; invalid_argument() }
 }
 

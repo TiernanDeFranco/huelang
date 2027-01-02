@@ -29,13 +29,15 @@ _Static_assert(sizeof(uint32_t)==4 && sizeof(int32_t)==4 && sizeof(float)==4,
                "GPU scalar map requires four-byte native types");
 _Static_assert(sizeof(uint16_t)==2 && sizeof(int16_t)==2,
                "Packed GPU map requires exact two-byte native types");
+_Static_assert(sizeof(uint64_t)==8 && sizeof(int64_t)==8,
+               "Native64 GPU map requires exact eight-byte native types");
 static uint32_t resident_stride(uint32_t kind) {
-    return hue_gpu_map_native16_kind(kind)?2u:hue_gpu_map_valid_kind(kind)?4u:0u;
+    return hue_gpu_map_native64_kind(kind)?8u:hue_gpu_map_native16_kind(kind)?2u:hue_gpu_map_valid_kind(kind)?4u:0u;
 }
 /* Conservative native capability profile for packed storage, not a claim
  * of support for every integrated/discrete Metal GPU. The checked shader
  * pipeline must also be created successfully on this same selected device. */
-static int resident_packed16_supported(ResidentDevice *d) {
+static int resident_extended_supported(ResidentDevice *d) {
     if(@available(macOS 11.0,*))return [d->device supportsFamily:MTLGPUFamilyApple7];
     return 0;
 }
@@ -88,7 +90,7 @@ void *hue_gpu_resident_allocate(void *opaque,uint32_t kind,uint32_t capacity,int
     ResidentDevice *d=opaque;
     uint32_t stride=resident_stride(kind);
     if(!d||d->magic!=RES_DEVICE||!stride||!capacity){*status=RHI_ERROR_INVALID_ARGUMENT;return NULL;}
-    if(stride==2&&!resident_packed16_supported(d)){*status=RHI_ERROR_UNSUPPORTED;return NULL;}
+    if((stride==2||stride==8)&&!resident_extended_supported(d)){*status=RHI_ERROR_UNSUPPORTED;return NULL;}
     if(capacity>HUE_METAL_COMPUTE_ELEMENTS||capacity>d->device.maxBufferLength/stride){*status=RHI_ERROR_LIMIT;return NULL;}
     ResidentBuffer *b=calloc(1,sizeof *b);
     if(!b){*status=RHI_ERROR_OUT_OF_MEMORY;return NULL;}
@@ -126,13 +128,14 @@ void *hue_gpu_resident_prepare(const uint8_t *bytes,uint64_t n,void *opaque,uint
     ResidentDevice *d=opaque;
     if(!d||d->magic!=RES_DEVICE||!bytes||n<36||n>16u*1024u*1024u||(n&3u)||
         !((hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_PACKET&&hue_gpu_map_valid_kind(hue_gpu_map_read_word(bytes+4)))||
-          (hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_PACKED16_PACKET&&hue_gpu_map_native16_kind(hue_gpu_map_read_word(bytes+4))))||
+          (hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_PACKED16_PACKET&&hue_gpu_map_native16_kind(hue_gpu_map_read_word(bytes+4)))||
+          (hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_NATIVE64_PACKET&&hue_gpu_map_native64_kind(hue_gpu_map_read_word(bytes+4))))||
         hue_gpu_map_read_word(bytes+8)!=n-16u||
         hue_gpu_map_read_word(bytes+12)!=width){
         *status=RHI_ERROR_INVALID_ARGUMENT;return NULL;
     }
     uint32_t kind=hue_gpu_map_read_word(bytes+4),stride=resident_stride(kind);
-    if(stride==2&&!resident_packed16_supported(d)){*status=RHI_ERROR_UNSUPPORTED;return NULL;}
+    if((stride==2||stride==8)&&!resident_extended_supported(d)){*status=RHI_ERROR_UNSUPPORTED;return NULL;}
     bytes+=16;n-=16;
     uint32_t *words=malloc((size_t)n);
     if(!words){*status=RHI_ERROR_OUT_OF_MEMORY;return NULL;}
@@ -200,6 +203,8 @@ TRANSFER(i32,int32_t,HUE_GPU_MAP_I32)
 TRANSFER(f32,float,HUE_GPU_MAP_F32)
 TRANSFER(u16,uint16_t,HUE_GPU_MAP_U16)
 TRANSFER(i16,int16_t,HUE_GPU_MAP_I16)
+TRANSFER(u64,uint64_t,HUE_GPU_MAP_U64)
+TRANSFER(i64,int64_t,HUE_GPU_MAP_I64)
 
 int32_t hue_gpu_resident_dispatch(void *kernel,void *input,void *output,uint32_t count){@autoreleasepool{
     ResidentKernel *k=kernel;ResidentBuffer *a=input,*b=output;

@@ -9,7 +9,7 @@ use naga::{BinaryOperator as Op, Block, Expression as E, Handle, Literal, Range,
     ScalarKind, Span, Statement as S, UnaryOperator};
 use super::{compute, text::Source};
 fn checked_profile(module:&naga::Module,source:&Source,element:Element)->Result<naga::valid::ModuleInfo,super::ShaderError>{
-    let caps=if element.native16(){naga::valid::Capabilities::SHADER_INT16}else{naga::valid::Capabilities::empty()};
+    let caps=if element.native16(){naga::valid::Capabilities::SHADER_INT16}else if element.native64(){naga::valid::Capabilities::SHADER_INT64}else{naga::valid::Capabilities::empty()};
     super::checked_profile(module,source,caps)
 }
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ const MAX_NODES:usize=4096;
 fn is_u32(ty:&Type)->bool {matches!(ty,Type::Int(Int{signed:false,bits:32}))}
 fn is_i32(ty:&Type)->bool {matches!(ty,Type::Int(Int{signed:true,bits:32}))}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Element {U32=1,I32=2,F32=3,U16=4,I16=5}
+enum Element {U32=1,I32=2,F32=3,U16=4,I16=5,U64=6,I64=7}
 impl Element {
     fn of(ty:&Type)->Option<Self>{
         if is_u32(ty){Some(Self::U32)}
@@ -26,11 +26,14 @@ impl Element {
         else if *ty==Type::CFloat(32){Some(Self::F32)}
         else if matches!(ty,Type::Int(Int{signed:false,bits:16})){Some(Self::U16)}
         else if matches!(ty,Type::Int(Int{signed:true,bits:16})){Some(Self::I16)}
+        else if matches!(ty,Type::Int(Int{signed:false,bits:64})){Some(Self::U64)}
+        else if matches!(ty,Type::Int(Int{signed:true,bits:64})){Some(Self::I64)}
         else{None}
     }
-    fn wgsl(self)->&'static str {match self{Self::U32=>"u32",Self::I32=>"i32",Self::F32=>"f32",Self::U16=>"u16",Self::I16=>"i16"}}
+    fn wgsl(self)->&'static str {match self{Self::U32=>"u32",Self::I32=>"i32",Self::F32=>"f32",Self::U16=>"u16",Self::I16=>"i16",Self::U64=>"u64",Self::I64=>"i64"}}
     fn native16(self)->bool{matches!(self,Self::U16|Self::I16)}
-    fn unsigned(self)->bool{matches!(self,Self::U16|Self::U32)}
+    fn native64(self)->bool{matches!(self,Self::U64|Self::I64)}
+    fn unsigned(self)->bool{matches!(self,Self::U16|Self::U32|Self::U64)}
 }
 
 struct TypedKernel {
@@ -57,6 +60,9 @@ impl Builder<'_> {
         if Element::of(&value.ty).is_some_and(Element::native16)&&!self.element.native16(){
             return Err("16-bit intermediates require a native16 GPU map".into());
         }
+        if Element::of(&value.ty).is_some_and(Element::native64)&&!self.element.native64(){
+            return Err("64-bit intermediates require a native64 resident GPU map".into());
+        }
         if value.ty==Type::CFloat(32)&&self.element!=Element::F32{
             return Err("Floating intermediates require an f32 GPU map".into());
         }
@@ -71,6 +77,10 @@ impl Builder<'_> {
                 E::Literal(Literal::U16(u16::try_from(*n).map_err(|_|"GPU literal outside u16")?)),Span::UNDEFINED)),
             ExprKind::Int(n) if Element::of(&value.ty)==Some(Element::I16)=>Ok(self.function.expressions.append(
                 E::Literal(Literal::I16(i16::try_from(*n).map_err(|_|"GPU literal outside i16")?)),Span::UNDEFINED)),
+            ExprKind::Int(n) if Element::of(&value.ty)==Some(Element::U64)=>Ok(self.function.expressions.append(
+                E::Literal(Literal::U64(u64::try_from(*n).map_err(|_|"GPU literal outside u64")?)),Span::UNDEFINED)),
+            ExprKind::Int(n) if Element::of(&value.ty)==Some(Element::I64)=>Ok(self.function.expressions.append(
+                E::Literal(Literal::I64(i64::try_from(*n).map_err(|_|"GPU literal outside i64")?)),Span::UNDEFINED)),
             ExprKind::Int(n) if value.ty==Type::CFloat(32)=>{
                 let bits=u32::try_from(*n).map_err(|_|"GPU invalid f32 literal")?;
                 let f=f32::from_bits(bits);
@@ -79,7 +89,7 @@ impl Builder<'_> {
             }
             ExprKind::Bool(n) if value.ty==Type::Bool=>Ok(self.function.expressions.append(
                 E::Literal(Literal::Bool(*n)),Span::UNDEFINED)),
-            ExprKind::Neg(inner) if inner.ty==value.ty&&(is_i32(&value.ty)||Element::of(&value.ty)==Some(Element::I16)||value.ty==Type::CFloat(32))=>{
+            ExprKind::Neg(inner) if inner.ty==value.ty&&(is_i32(&value.ty)||matches!(Element::of(&value.ty),Some(Element::I16|Element::I64))||value.ty==Type::CFloat(32))=>{
                 // Hue represents the signed minimum as the magnitude followed
                 // by unary negation. Emit that valid constant directly instead
                 // of manufacturing an out-of-range positive i32 literal.
@@ -89,6 +99,9 @@ impl Builder<'_> {
                 if Element::of(&value.ty)==Some(Element::I16)&&matches!(inner.kind,ExprKind::Int(32768)){
                     return Ok(self.function.expressions.append(E::Literal(Literal::I16(i16::MIN)),Span::UNDEFINED));
                 }
+                if Element::of(&value.ty)==Some(Element::I64)&&matches!(inner.kind,ExprKind::Int(9223372036854775808)){
+                    return Ok(self.function.expressions.append(E::Literal(Literal::I64(i64::MIN)),Span::UNDEFINED));
+                }
                 let expr=self.expr(out,inner,depth+1)?;
                 Ok(self.emit(out,E::Unary{op:UnaryOperator::Negate,expr}))
             }
@@ -97,7 +110,8 @@ impl Builder<'_> {
                 Ok(self.emit(out,E::Unary{op:UnaryOperator::LogicalNot,expr}))
             }
             ExprKind::IntCast(inner) if (is_u32(&inner.ty)&&is_i32(&value.ty))||(is_i32(&inner.ty)&&is_u32(&value.ty))
-                || (self.element.native16()&&matches!((&inner.ty,&value.ty),(Type::Int(Int{bits:16|32,..}),Type::Int(Int{bits:16|32,..}))))=>{
+                || (self.element.native16()&&matches!((&inner.ty,&value.ty),(Type::Int(Int{bits:16|32,..}),Type::Int(Int{bits:16|32,..}))))
+                || (self.element.native64()&&matches!((&inner.ty,&value.ty),(Type::Int(Int{bits:32|64,..}),Type::Int(Int{bits:32|64,..}))))=>{
                 // The ordinary independent verifier proves representability
                 // before this cast is ever lowered; no truncation or wrapping.
                 let expr=self.expr(out,inner,depth+1)?;
@@ -125,6 +139,15 @@ impl Builder<'_> {
                     return self.multiply16(out,left,right,depth);
                 }
                 self.binary(out,op,left,right,depth)
+            }
+            ExprKind::IntBits(op,left,right) if Element::of(&value.ty)==Some(Element::U64)&&left.ty==value.ty&&right.ty==Type::USIZE&&matches!(op,IntBitsOp::Shl|IntBitsOp::Shr)=>{
+                // Hue's independent proof establishes both the count < 64 and
+                // (for left shift) no lost bits, so this narrowing is exact.
+                let a=self.expr(out,left,depth+1)?;
+                let b=self.expr(out,right,depth+1)?;
+                let b=self.emit(out,E::As{expr:b,kind:ScalarKind::Uint,convert:Some(4)});
+                let op=if *op==IntBitsOp::Shl{Op::ShiftLeft}else{Op::ShiftRight};
+                Ok(self.emit(out,E::Binary{op,left:a,right:b}))
             }
             ExprKind::IntBits(op,left,right) if left.ty==value.ty&&right.ty==value.ty&&Element::of(&value.ty).is_some_and(Element::unsigned)=>{
                 let op=match op {IntBitsOp::WrapAdd=>Op::Add,IntBitsOp::WrapSub=>Op::Subtract,
@@ -234,7 +257,7 @@ fn admit(f:&crate::ir::Function,width:u32)->Result<Element,String>{
         ||f.locals.len()>MAX_NODES||f.blocks.len()>MAX_NODES
         ||!f.locals.iter().all(|p|scalar(&p.ty)&&!p.mutable)
         ||f.effects!=crate::ir::Effects::default()||f.trait_contract.is_some()
-    {return Err("GPU scalar kernel requires independent effect-free (T,u32)->T proof without contracts or calls, where T is u32, i32, f32, u16 or i16".into());}
+    {return Err("GPU scalar kernel requires independent effect-free (T,u32)->T proof without contracts or calls, where T is u32, i32, f32, u16, i16 or native resident u64/i64".into());}
     Ok(element.unwrap())
 }
 
@@ -260,7 +283,8 @@ fn lower_body(f:&crate::ir::Function,width:u32)->Result<TypedKernel,String>{
 }
 fn lower_body_profile(f:&crate::ir::Function,width:u32,packed:bool)->Result<TypedKernel,String>{
     let element=admit(f,width)?;
-    if packed&&!element.native16(){return Err("Packed GPU storage requires native 16-bit integer elements".into());}
+    if packed&&!(element.native16()||element.native64()){return Err("Packed GPU storage requires native 16- or 64-bit integer elements".into());}
+    if element.native64()&&!packed{return Err("Native64 GPU maps require resident prepare_fn and an independently verified effect-free kernel".into());}
 
     // This is a compiler-owned ABI shell. Element and width are closed
     // enums/ranges of the checked signature, never authored source text.
@@ -294,20 +318,21 @@ fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
         checked_profile(&module,&shell,element).map_err(|e|e.to_string())?;
         if packed{
             // Exact Naga native layout: each distinct invocation touches an
-            // independent two-byte scalar element, never a shared packed word.
+            // independent native-width scalar element, never a shared packed word.
             let mut slots=0u8;
             for(_,var)in module.global_variables.iter(){
                 let Some(binding)=var.binding else {continue};
                 let naga::TypeInner::Array{base,stride,size:naga::ArraySize::Dynamic}=&module.types[var.ty].inner
-                    else{return Err("Invalid packed16 storage array".into());};
-                let expected=if element==Element::U16{ScalarKind::Uint}else{ScalarKind::Sint};
-                if binding.group!=0||binding.binding>1||*stride!=2||
-                    !matches!(module.types[*base].inner,naga::TypeInner::Scalar(s) if s.kind==expected&&s.width==2){
-                    return Err("Invalid native two-byte GPU storage stride".into());
+                    else{return Err("Invalid packed scalar storage array".into());};
+                let expected=if element.unsigned(){ScalarKind::Uint}else{ScalarKind::Sint};
+                let bytes=if element.native64(){8}else{2};
+                if binding.group!=0||binding.binding>1||*stride!=u32::from(bytes)||
+                    !matches!(module.types[*base].inner,naga::TypeInner::Scalar(s) if s.kind==expected&&s.width==bytes){
+                    return Err("Invalid native 2- or 8-byte GPU storage stride".into());
                 }
                 slots|=1<<binding.binding;
             }
-            if slots!=3{return Err("Missing packed16 GPU storage bindings".into());}
+            if slots!=3{return Err("Missing native packed GPU storage bindings".into());}
         }
         TypedKernel{module,source:shell,width}
     };
@@ -343,6 +368,9 @@ pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature]
     if element.native16()&&!matches!(backend,super::ShaderBackend::Metal){
         return Err("Typed 16-bit GPU maps currently require the native Metal integer profile".into());
     }
+    if element.native64()&&(!packed||!matches!(backend,super::ShaderBackend::Metal)){
+        return Err("Native64 GPU maps require the native Metal resident effect-free kernel profile".into());
+    }
     let report=crate::verify::verify_in_project(f,signatures,false,&[],crate::verify::HeapPolicy::Missing,true);
     if !report.diagnostics.is_empty()||!report.allocation_assumptions.is_empty()||
         !report.local_trust.is_empty()||!report.unchecked_bounds.is_empty()||
@@ -354,7 +382,7 @@ pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature]
             report.diagnostics.first().map_or("unsupported proof",|d|d.message.as_str())));
     }
     let mut k=lower_body_profile(f,width,packed)?;
-    if element!=Element::F32&&!element.native16() {
+    if element!=Element::F32&&!element.native16()&&!element.native64() {
         super::optimize::specialize(&mut k.module);
     }
     let words=match backend{
@@ -362,19 +390,19 @@ pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature]
         super::ShaderBackend::Metal=>{
             // Preserve prior identity for all old profiles; a packed layout
             // is a distinct native resource contract and cache identity.
-            let typed=if packed{bincode::serialize(&(f.id,&f.locals,&f.blocks,width,element as u32,2u32))}
+            let typed=if packed{bincode::serialize(&(f.id,&f.locals,&f.blocks,width,element as u32,if element.native64(){8u32}else{2u32}))}
                 else{bincode::serialize(&(f.id,&f.locals,&f.blocks,width,element as u32))}.map_err(|e|e.to_string())?;
             let mut hash=blake3::Hasher::new();
             hash.update(b"hue-typed-gpu-map-v2\0");hash.update(env!("HUE_PROOF_BUILD").as_bytes());hash.update(&typed);
             let graph=hash.finalize().to_hex().to_string();
-            super::metal::typed_compute_words(&k.module,&k.source,k.width,&graph,element==Element::F32,element.native16())?
+            super::metal::typed_compute_words(&k.module,&k.source,k.width,&graph,element==Element::F32,element.native16(),element.native64())?
         },
         _=>return Err("Typed Hue GPU kernel backend is unsupported".into()),
     };
     if words.len()<5||words.len()>4*1024*1024-4{return Err("GPU kernel artifact exceeds 16 MiB or is malformed".into());}
     // HGM1 is consumed only by the typed map adapter. It binds exact
     // compiler-derived scalar kind and width to the unchanged native payload.
-    let magic=if packed{0x334d4748u32}else if element.native16(){0x324d4748u32}else{0x314d4748u32};
+    let magic=if element.native64(){0x344d4748u32}else if packed{0x334d4748u32}else if element.native16(){0x324d4748u32}else{0x314d4748u32};
     let header=[magic,element as u32,(words.len()*4) as u32,width];
     Ok(header.into_iter().chain(words).flat_map(u32::to_le_bytes).collect())
 }

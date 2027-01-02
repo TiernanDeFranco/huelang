@@ -110,10 +110,10 @@ impl Pass<'_> {
         match &mut expr.kind {
             E::Comptime(_) | E::ComptimeBlock(_) => self.fold_site(expr),
             E::GpuKernelArtifact(request)=>{
-                // Only native16 resident maps have a different storage ABI;
+                // Extended-width resident maps have a distinct storage ABI;
                 // ordinary 32-bit convenience/resident requests still share.
                 let packed=request.resident&&self.signatures.get(request.function).is_some_and(|s|
-                    matches!(s.ret,crate::ir::Type::Int(crate::ir::Int{bits:16,..})));
+                    matches!(s.ret,crate::ir::Type::Int(crate::ir::Int{bits:16|64,..})));
                 let key=(request.function,request.width,packed);
                 let bytes=if let Some(bytes)=self.gpu_artifacts.get(&key){bytes.clone()}
                     else if self.gpu_artifacts.len()>=32 {Err("GPU artifact budget exceeds 32 kernels".into())}

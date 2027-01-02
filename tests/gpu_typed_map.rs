@@ -276,3 +276,56 @@ fn native16_transport_transactional_mock(){
     assert!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr));
     assert_eq!(Command::new(exe).status().unwrap().code(),Some(0));
 }
+
+#[test]
+fn native64_convenience_path_rejects_without_backend_tools(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    for backend in [ShaderBackend::Vulkan,ShaderBackend::Metal]{
+        let mut s=Session::default();
+        if matches!(backend,ShaderBackend::Metal){s.set_source_os(SourceOs::Macos);}
+        else{s.set_source_os(SourceOs::Linux);}
+        s.set_shader_backend(backend);
+        let c=check(&mut s,&p,&format!("{PREFIX}fn kernel(value:u64,index:u32)->u64{{value}} {MAIN}"));
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("native Metal resident")),"{:#?}",c.diagnostics);
+    }
+}
+
+#[test]
+#[cfg(target_os="macos")]
+fn native64_resident_unproved_operations_reject(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let main="@fn main()->i32{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){return 1;}let k=#resident::prepare_fn[d,kernel,7,&mut s];resident::close_device(d);if k.is_null(){return 2;}resident::close_kernel(k);0}";
+    for body in ["value+1","value.shl(1)","value.shr(64)"]{
+        let c=check(&mut s,&p,&format!("use std::gpu::resident; fn kernel(value:u64,index:u32)->u64{{{body}}} {main}"));
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("independently verify")),"{body}: {:#?}",c.diagnostics);
+    }
+}
+
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires real Apple7+ Metal GPU and installed Apple shader compiler"]
+fn native64_artifact_warm_edit_and_wire_profile(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let source=|k|format!("use std::gpu::resident; fn kernel(value:u64,index:u32)->u64{{value.wrapping_add({k})}} @fn main()->i32{{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){{return 1;}}let k=#resident::prepare_fn[d,kernel,64,&mut s];resident::close_device(d);if k.is_null(){{return 2;}}resident::close_kernel(k);0}}");
+    let bytes=|c:&hue::Check|{
+        let b=artifact_bytes(c);
+        assert_eq!(&b[..4],b"HGM4");
+        assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()),6);
+        assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize,b.len()-16);
+        assert_eq!(&b[16..20],b"HMC1");b
+    };
+    let a=bytes(&check(&mut s,&p,&source(1)));
+    let b=bytes(&check(&mut s,&p,&source(17)));
+    assert_ne!(a,b,"warm native64 shader edit retained stale artifact");
+    assert_eq!(a,bytes(&check(&mut s,&p,&source(1))));
+    let packet=f.0.join("native64.hgm4");fs::write(&packet,&a).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let exe=f.0.join("wire");
+    let r=Command::new("/usr/bin/clang").args(["-O2","-fno-objc-arc"])
+        .arg(root.join("tests/native/gpu_native64_wire.m"))
+        .arg(root.join("std/src/gpu/native/resident_metal.m"))
+        .args(["-framework","Foundation","-framework","Metal","-o"]).arg(&exe).output().unwrap();
+    assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
+    assert_eq!(Command::new(&exe).arg(packet).status().unwrap().code(),Some(0));
+}

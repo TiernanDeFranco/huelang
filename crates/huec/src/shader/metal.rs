@@ -217,11 +217,11 @@ fn write_library_with_fp(msl_text:&str,out:&Path,strict_fp:bool)->Result<(Vec<u8
 }
 
 pub(super) fn compute_artifact(kernel:&compute::LoweredKernel,graph:&str,out:&Path)->Result<Value,String>{
-    compute_artifact_raw(&kernel.module,&kernel.source,kernel.width,graph,out,false,false)
+    compute_artifact_raw(&kernel.module,&kernel.source,kernel.width,graph,out,false,false,false)
 }
-fn compute_artifact_raw(module:&naga::Module,source:&Source,width:u32,graph:&str,out:&Path,strict_fp:bool,native16:bool)->Result<Value,String>{
+fn compute_artifact_raw(module:&naga::Module,source:&Source,width:u32,graph:&str,out:&Path,strict_fp:bool,native16:bool,native64:bool)->Result<Value,String>{
     use naga::proc::{BoundsCheckPolicies,BoundsCheckPolicy::ReadZeroSkipWrite};
-    let caps=if native16{naga::valid::Capabilities::SHADER_INT16}else{naga::valid::Capabilities::empty()};
+    let caps=if native16{naga::valid::Capabilities::SHADER_INT16}else if native64{naga::valid::Capabilities::SHADER_INT64}else{naga::valid::Capabilities::empty()};
     let info=super::checked_profile(module,source,caps).map_err(|e|e.to_string())?;
     let ep=module.entry_points.first().ok_or("missing Metal compute entry")?;
     let mut resources=msl::BindingMap::new();
@@ -310,7 +310,7 @@ fn packet(report:&Value,bytes:&[u8],stage:&str,native:bool)->Result<Vec<u32>,Str
     }
     Ok(words)
 }
-pub(super) fn typed_compute_words(module:&naga::Module,source:&Source,width:u32,graph:&str,strict_fp:bool,native16:bool)->Result<Vec<u32>,String>{
+pub(super) fn typed_compute_words(module:&naga::Module,source:&Source,width:u32,graph:&str,strict_fp:bool,native16:bool,native64:bool)->Result<Vec<u32>,String>{
     let identity=tool_identity()?;
     let stamp=std::time::SystemTime::UNIX_EPOCH.elapsed().map_err(|e|e.to_string())?.as_nanos();
     let work=std::env::temp_dir().join(format!("hue-metal-typed-{}-{stamp}",std::process::id()));
@@ -318,7 +318,7 @@ pub(super) fn typed_compute_words(module:&naga::Module,source:&Source,width:u32,
     let work=Scratch(work);let path=work.0.join("typed.metallib");
     // The graph identity comes from exact current checked Hue IR, not source
     // tokens or the generated CPU implementation.
-    let report=compute_artifact_raw(module,source,width,graph,&path,strict_fp,native16)?;
+    let report=compute_artifact_raw(module,source,width,graph,&path,strict_fp,native16,native64)?;
     let data=fs::read(&path).map_err(|e|e.to_string())?;
     if tool_identity()?!=identity{return Err("Apple shader toolchain changed during typed kernel emission".into());}
     compute_packet(&report,&data)
