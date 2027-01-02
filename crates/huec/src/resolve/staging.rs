@@ -1409,7 +1409,8 @@ impl Expander<'_> {
         if matches!(path.as_slice(),[name] if self.scopes.iter().rev().any(|scope|scope.contains(name))) {
             self.error("HUE-R014","A local value shadows this GPU kernel function",span);return error;
         }
-        Expr{kind:E::GpuKernelArtifact{path:path.clone(),width},span}
+        let resident=self.active.last().is_some_and(|(id,_)|self.project.qualified_module(self.project.macros[*id].module)=="std::gpu::resident");
+        Expr{kind:E::GpuKernelArtifact{path:path.clone(),width,resident},span}
     }
 
     fn ordinary_call(&mut self, path: Vec<String>, args: Vec<TokenTree>,

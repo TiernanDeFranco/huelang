@@ -12,7 +12,7 @@ fn check(session:&mut Session,p:&Path,body:&str)->hue::Check{
 fn vulkan_session()->Session{
     let mut s=Session::default();s.set_source_os(SourceOs::Linux);s.set_shader_backend(ShaderBackend::Vulkan);s
 }
-fn artifact_bytes(c:&hue::Check)->Vec<u8>{
+fn artifact_list(c:&hue::Check)->Vec<Vec<u8>>{
     assert!(c.diagnostics.is_empty(),"{:#?}",c.diagnostics);
     fn visit(e:&hue::ir::Expr,bytes:&mut Vec<Vec<u8>>){
         match &e.kind{
@@ -30,6 +30,10 @@ fn artifact_bytes(c:&hue::Check)->Vec<u8>{
         }
         if let hue::ir::Terminator::Return(e)=&b.end{visit(e,&mut bytes);}
     }
+    bytes
+}
+fn artifact_bytes(c:&hue::Check)->Vec<u8>{
+    let bytes=artifact_list(c);
     assert_eq!(bytes.len(),1,"expected one immutable GPU artifact");
     bytes.into_iter().next().unwrap()
 }
@@ -209,9 +213,37 @@ fn native16_typed_artifacts_and_warm_edit(){
     assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("independently verify")),"{:#?}",c.diagnostics);
     let signed=format!("{PREFIX}fn kernel(value:i16,index:u32)->i16{{if value<32767{{return value+1;}}value}} {MAIN}");
     bytes(&check(&mut s,&p,&signed),5);
-    let resident="use std::gpu::resident; fn kernel(value:u16,index:u32)->u16{value} @fn main()->i32{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){return 1;}let k=#resident::prepare_fn[d,kernel,&mut s];resident::close_device(d);if k.is_null(){return 2;}resident::close_kernel(k);0}";
-    let c=check(&mut s,&p,resident);
-    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("do not yet support resident")),"{:#?}",c.diagnostics);
+    // One function, same width, two sealed preparation profiles in one
+    // session: expanded convenience carrier HGM2 and packed resident HGM3.
+    let both=|limit|format!("use std::gpu; use std::gpu::resident; fn kernel(value:u16,index:u32)->u16{{if value<{limit}{{return value+1;}}value}} @fn main()->i32{{let mut s:i32=0;let a=#gpu::prepare_fn[kernel,64,8,&mut s];if a.is_null(){{return 1;}}gpu::close(a);let d=resident::open@(&mut s);if d.is_null(){{return 2;}}let k=#resident::prepare_fn[d,kernel,64,&mut s];resident::close_device(d);if k.is_null(){{return 3;}}resident::close_kernel(k);0}}");
+    let profile=|c:&hue::Check|{
+        let mut list=artifact_list(c);
+        assert_eq!(list.len(),2);
+        list.sort_by_key(|a|a[..4].to_vec());
+        assert_eq!(&list[0][..4],b"HGM2");assert_eq!(&list[1][..4],b"HGM3");
+        for bytes in &list{
+            assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()),4);
+            assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize,bytes.len()-16);
+            assert_eq!(&bytes[16..20],b"HMC1");
+        }
+        assert_ne!(&list[0][16..],&list[1][16..]);
+        list
+    };
+    let a=profile(&check(&mut s,&p,&both(65535)));
+    let b=profile(&check(&mut s,&p,&both(65534)));
+    assert_ne!(a[0],b[0]);assert_ne!(a[1],b[1]);
+    assert_eq!(a,profile(&check(&mut s,&p,&both(65535))));
+    // Use actual selected Metal device, not a fake profile adapter, to
+    // reject HGM2 and malformed/mislabeled HGM3 while accepting HGM3.
+    let carrier=f.0.join("carrier.hgm2");let packed=f.0.join("packed.hgm3");
+    fs::write(&carrier,&a[0]).unwrap();fs::write(&packed,&a[1]).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let exe=f.0.join("wire");
+    let r=Command::new("/usr/bin/clang").args(["-O2","-fno-objc-arc"])
+        .arg(root.join("tests/native/gpu_packed16_wire.m"))
+        .arg(root.join("std/src/gpu/native/resident_metal.m"))
+        .args(["-framework","Foundation","-framework","Metal","-o"]).arg(&exe).output().unwrap();
+    assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
+    assert_eq!(Command::new(&exe).arg(carrier).arg(packed).status().unwrap().code(),Some(0));
 }
 
 #[test]

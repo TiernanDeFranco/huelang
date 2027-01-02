@@ -4,7 +4,7 @@ Metal on unified-memory Macs is the first resident compute backend. No window,
 swapchain, graphics frame, graphics resource pools, CPU fallback, or runtime
 shader source compiler is used. Ordinary independently verified Hue functions
 with signature (T,u32)->T are compiled to the same native scalar shader ABI
-as gpu::prepare_fn. T is u32, i32 or the supported strict Metal f32 profile.
+as gpu::prepare_fn. T is u32, i32 or the supported strict Metal f32 profile. Native packed u16/i16 resident storage is also supported on the separate Apple7+ profile; see the gpu_packed16_resident example.
 
     use std::gpu::resident;
     fn scale(v:f32,index:u32)->f32 {v*0.5}

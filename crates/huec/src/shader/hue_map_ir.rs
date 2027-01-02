@@ -254,8 +254,13 @@ fn lower(check:&Check,id:usize,width:u32)->Result<compute::LoweredKernel,String>
     Ok(compute::LoweredKernel{module:k.module,source:k.source,width:k.width,cpu})
 }
 
+#[cfg(test)]
 fn lower_body(f:&crate::ir::Function,width:u32)->Result<TypedKernel,String>{
+    lower_body_profile(f,width,false)
+}
+fn lower_body_profile(f:&crate::ir::Function,width:u32,packed:bool)->Result<TypedKernel,String>{
     let element=admit(f,width)?;
+    if packed&&!element.native16(){return Err("Packed GPU storage requires native 16-bit integer elements".into());}
 
     // This is a compiler-owned ABI shell. Element and width are closed
     // enums/ranges of the checked signature, never authored source text.
@@ -269,9 +274,10 @@ fn lower_body(f:&crate::ir::Function,width:u32)->Result<TypedKernel,String>{
     }else{
         let ty=element.wgsl();
         let enable=if element.native16(){"enable wgpu_int16;\n"}else{""};
-        let carrier=match element{Element::U16=>"u32",Element::I16=>"i32",_=>ty};
-        let value=if element.native16(){format!("{ty}(_huesl_input[id.x])")}else{"_huesl_input[id.x]".into()};
-        let result=if element.native16(){format!("{carrier}(hue_gpu_kernel({value}, id.x))")}else{format!("hue_gpu_kernel({value}, id.x)")};
+        let carrier=if packed{ty}else{match element{Element::U16=>"u32",Element::I16=>"i32",_=>ty}};
+        let expand=element.native16()&&!packed;
+        let value=if expand{format!("{ty}(_huesl_input[id.x])")}else{"_huesl_input[id.x]".into()};
+        let result=if expand{format!("{carrier}(hue_gpu_kernel({value}, id.x))")}else{format!("hue_gpu_kernel({value}, id.x)")};
         let shell=Source::file(PathBuf::from("<hue-gpu-map-abi>"),format!(r#"
 {enable}fn hue_gpu_kernel(value:{ty},index:u32)->{ty} {{ return value; }}
 @group(0) @binding(0) var<storage,read> _huesl_input: array<{carrier}>;
@@ -286,6 +292,23 @@ fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
 }}"#));
         let module=naga::front::wgsl::parse_str(&shell.text).map_err(|e|e.to_string())?;
         checked_profile(&module,&shell,element).map_err(|e|e.to_string())?;
+        if packed{
+            // Exact Naga native layout: each distinct invocation touches an
+            // independent two-byte scalar element, never a shared packed word.
+            let mut slots=0u8;
+            for(_,var)in module.global_variables.iter(){
+                let Some(binding)=var.binding else {continue};
+                let naga::TypeInner::Array{base,stride,size:naga::ArraySize::Dynamic}=&module.types[var.ty].inner
+                    else{return Err("Invalid packed16 storage array".into());};
+                let expected=if element==Element::U16{ScalarKind::Uint}else{ScalarKind::Sint};
+                if binding.group!=0||binding.binding>1||*stride!=2||
+                    !matches!(module.types[*base].inner,naga::TypeInner::Scalar(s) if s.kind==expected&&s.width==2){
+                    return Err("Invalid native two-byte GPU storage stride".into());
+                }
+                slots|=1<<binding.binding;
+            }
+            if slots!=3{return Err("Missing packed16 GPU storage bindings".into());}
+        }
         TypedKernel{module,source:shell,width}
     };
     let (_,target)=kernel.module.functions.iter_mut().find(|(_,fun)|fun.name.as_deref()==Some("hue_gpu_kernel"))
@@ -309,7 +332,7 @@ fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
 /// project verification. Kernels are closed no-call bodies, so a strict local
 /// verifier with current signatures needs no callee authority or assumptions.
 pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature],
-    width:u32,backend:&super::ShaderBackend)->Result<Vec<u8>,String>{
+    width:u32,backend:&super::ShaderBackend,packed:bool)->Result<Vec<u8>,String>{
     let element=admit(f,width)?;
     // Metal typed f32 uses the strict native compiler path. Vulkan floating
     // arithmetic needs its own verified FP contract (including contraction
@@ -330,14 +353,17 @@ pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature]
         return Err(format!("GPU kernel must independently verify for every input: {}",
             report.diagnostics.first().map_or("unsupported proof",|d|d.message.as_str())));
     }
-    let mut k=lower_body(f,width)?;
+    let mut k=lower_body_profile(f,width,packed)?;
     if element!=Element::F32&&!element.native16() {
         super::optimize::specialize(&mut k.module);
     }
     let words=match backend{
         super::ShaderBackend::Vulkan=>super::write_stage(k.module,&k.source,naga::ShaderStage::Compute).map_err(|e|e.to_string())?,
         super::ShaderBackend::Metal=>{
-            let typed=bincode::serialize(&(f.id,&f.locals,&f.blocks,width,element as u32)).map_err(|e|e.to_string())?;
+            // Preserve prior identity for all old profiles; a packed layout
+            // is a distinct native resource contract and cache identity.
+            let typed=if packed{bincode::serialize(&(f.id,&f.locals,&f.blocks,width,element as u32,2u32))}
+                else{bincode::serialize(&(f.id,&f.locals,&f.blocks,width,element as u32))}.map_err(|e|e.to_string())?;
             let mut hash=blake3::Hasher::new();
             hash.update(b"hue-typed-gpu-map-v2\0");hash.update(env!("HUE_PROOF_BUILD").as_bytes());hash.update(&typed);
             let graph=hash.finalize().to_hex().to_string();
@@ -348,7 +374,7 @@ pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature]
     if words.len()<5||words.len()>4*1024*1024-4{return Err("GPU kernel artifact exceeds 16 MiB or is malformed".into());}
     // HGM1 is consumed only by the typed map adapter. It binds exact
     // compiler-derived scalar kind and width to the unchanged native payload.
-    let magic=if element.native16(){0x324d4748u32}else{0x314d4748u32};
+    let magic=if packed{0x334d4748u32}else if element.native16(){0x324d4748u32}else{0x314d4748u32};
     let header=[magic,element as u32,(words.len()*4) as u32,width];
     Ok(header.into_iter().chain(words).flat_map(u32::to_le_bytes).collect())
 }

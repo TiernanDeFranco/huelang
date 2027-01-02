@@ -13,6 +13,7 @@ enum HueGpuMapElement {
 };
 #define HUE_GPU_MAP_PACKET 0x314d4748u /* HGM1, little endian */
 #define HUE_GPU_MAP_NATIVE16_PACKET 0x324d4748u /* HGM2, native16 / 4-byte carrier */
+#define HUE_GPU_MAP_PACKED16_PACKET 0x334d4748u /* HGM3, resident native two-byte scalar */
 
 static inline int hue_gpu_map_valid_kind(uint32_t kind) {
     return kind >= HUE_GPU_MAP_U32 && kind <= HUE_GPU_MAP_F32;

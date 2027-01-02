@@ -5259,7 +5259,7 @@ impl<'a> Lower<'a> {
             E::Bool(b) => ex(K::Bool(*b), Type::Bool, e.span),
             E::Char(c) => ex(K::Char(*c), Type::Char, e.span),
             E::AssetBytes { bytes, text } => ex(K::AssetBytes(bytes.clone()), if *text { Type::String } else { byte_view() }, e.span),
-            E::GpuKernelArtifact {path,width}=>{
+            E::GpuKernelArtifact {path,width,resident}=>{
                 if self.proof_depth!=0||self.staged_block||self.proof_module.is_some()
                     ||self.signatures[self.id].type_params!=0||self.project.functions[self.id].bound_instance.is_some(){
                     self.error("HUE-R014","GPU preparation needs an ordinary runtime body",e.span);return error_expr(e.span);
@@ -5279,7 +5279,7 @@ impl<'a> Lower<'a> {
                 // Worklist IDs are check-local; never retain a partially staged body.
                 self.used_staged_specialization=true;
                 self.callees.insert(path.clone(),function);
-                ex(K::GpuKernelArtifact(ir::GpuKernelRequest{function,width:*width}),byte_view(),e.span)
+                ex(K::GpuKernelArtifact(ir::GpuKernelRequest{function,width:*width,resident:*resident}),byte_view(),e.span)
             },
             E::Text(text) => {
                 let ty = match hint {
@@ -8713,22 +8713,10 @@ impl<'a> Lower<'a> {
         let entry=&self.project.functions[id];
         if entry.function.name=="prepare_bytes"&&self.project.is_std_module(entry.module)
             &&matches!(self.project.qualified_module(entry.module).as_str(),"std::gpu::metal"|"std::gpu::vulkan"|"std::gpu::resident")
-            &&(first.is_some()||!args.first().is_some_and(|arg|matches!(arg.kind,E::GpuKernelArtifact{..}))) {
+            &&(first.is_some()||!args.first().is_some_and(|arg|matches!(arg.kind,E::GpuKernelArtifact{resident,..}
+                if resident==(self.project.qualified_module(entry.module)=="std::gpu::resident")))) {
             self.error("HUE-R014","Typed GPU artifact preparation is only available through #gpu::prepare_fn or #gpu::resident::prepare_fn",span);
             return error_expr(span);
-        }
-        // The resident provider owns genuinely four-byte typed storage.
-        // Do not admit the private expanded synchronous-map transport there.
-        if entry.function.name=="prepare_bytes"&&self.project.is_std_module(entry.module)
-            &&self.project.qualified_module(entry.module)=="std::gpu::resident" {
-            if let Some(ast::Expr{kind:E::GpuKernelArtifact{path,..},..})=args.first(){
-                if let Ok(kernel)=self.project.lookup_gpu_function(self.project.functions[self.id].module,path){
-                    if matches!(self.signatures[kernel].ret,Type::Int(ir::Int{bits:16,..})){
-                        self.error("HUE-R014","Native 16-bit GPU maps do not yet support resident buffers",span);
-                        return error_expr(span);
-                    }
-                }
-            }
         }
         let signature = &self.signatures[id];
         let offset = usize::from(first.is_some());

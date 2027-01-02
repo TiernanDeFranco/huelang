@@ -38,7 +38,7 @@ struct Pass<'a> {
     previous: StageCache,
     current: StageCache,
     errors: &'a mut Vec<Diagnostic>,
-    gpu_artifacts: HashMap<(usize,u32),Result<Arc<[u8]>,String>>,
+    gpu_artifacts: HashMap<(usize,u32,bool),Result<Arc<[u8]>,String>>,
 }
 
 pub(crate) fn fold_staged(
@@ -110,13 +110,17 @@ impl Pass<'_> {
         match &mut expr.kind {
             E::Comptime(_) | E::ComptimeBlock(_) => self.fold_site(expr),
             E::GpuKernelArtifact(request)=>{
-                let key=(request.function,request.width);
+                // Only native16 resident maps have a different storage ABI;
+                // ordinary 32-bit convenience/resident requests still share.
+                let packed=request.resident&&self.signatures.get(request.function).is_some_and(|s|
+                    matches!(s.ret,crate::ir::Type::Int(crate::ir::Int{bits:16,..})));
+                let key=(request.function,request.width,packed);
                 let bytes=if let Some(bytes)=self.gpu_artifacts.get(&key){bytes.clone()}
                     else if self.gpu_artifacts.len()>=32 {Err("GPU artifact budget exceeds 32 kernels".into())}
                     else {
                         let result=self.functions.get(request.function).filter(|f|f.id==request.function)
                             .ok_or_else(||"GPU kernel identity missing".to_string())
-                            .and_then(|f|crate::shader::hue_map_ir::artifact(f,self.signatures,request.width,&self.project.shader_backend))
+                            .and_then(|f|crate::shader::hue_map_ir::artifact(f,self.signatures,request.width,&self.project.shader_backend,packed))
                             .and_then(|bytes|{
                                 let total=self.gpu_artifacts.values().filter_map(|x|x.as_ref().ok()).map(|x|x.len()).sum::<usize>();
                                 if bytes.len()>(64*1024*1024usize).saturating_sub(total){

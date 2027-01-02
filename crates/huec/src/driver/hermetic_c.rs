@@ -1,6 +1,6 @@
 use super::{ForeignFlags, Options, Sources, Toolchain, Unit, Workspace, plain_metadata, tool_path};
 use serde_json::{Value,json};
-use std::{collections::{BTreeMap,BTreeSet},fs::{self,File,OpenOptions,FileTimes},io::{Read,Write},os::windows::{fs::OpenOptionsExt,io::AsRawHandle},path::{Path,PathBuf},sync::OnceLock,time::{UNIX_EPOCH,Duration}};
+use std::{collections::{BTreeMap,BTreeSet},fs::{self,File,OpenOptions,FileTimes},io::{Read,Write},os::windows::{fs::OpenOptionsExt,io::AsRawHandle},path::{Path,PathBuf},sync::{OnceLock,atomic::{AtomicUsize,Ordering}},time::{UNIX_EPOCH,Duration}};
 const MAX_FILES:usize=8192;
 const MAX_BYTES:usize=256*1024*1024;
 const MAX_FILE:usize=32*1024*1024;
@@ -70,21 +70,58 @@ impl Reserved{
  }
 }
 struct Entry{virtual_name:String,physical:Option<String>,length:u64,digest:[u8;32],modified:u128}
-struct Capture{reserved:Reserved,entries:BTreeMap<String,Entry>,seen:BTreeSet<String>,bytes:usize,source_locks:Vec<File>,dir_locks:BTreeMap<String,File>,dirs:Vec<(PathBuf,Vec<std::ffi::OsString>)>}
+struct Pending{physical:PathBuf,virtual_name:String}
+struct Captured{key:String,entry:Entry,lock:File}
+fn capture_file(key:&str,p:&Pending,bytes:&AtomicUsize)->Result<Captured,String>{
+ // Actual opened handles keep the same final-path, type, link and share
+ // checks as before. Reserve the exact locked lengths before reading;
+ // workers cannot exceed the global namespace byte bound in aggregate.
+ let mut f=open_input(&p.physical)?;let meta=f.metadata().map_err(|e|e.to_string())?;let n=usize::try_from(meta.len()).map_err(|_|"hermetic C file exceeds byte budget")?;
+ if n>MAX_FILE||bytes.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|used|used.checked_add(n).filter(|total|*total<=MAX_BYTES)).is_err(){return Err("hermetic C input snapshot exceeds bounded file/byte budget".into())}
+ let modified=meta.modified().map_err(|e|e.to_string())?.duration_since(UNIX_EPOCH).map_err(|_|"unsupported hermetic timestamp")?.as_nanos();let mut h=blake3::Hasher::new();let mut b=[0u8;64*1024];let mut count=0usize;loop{let got=f.read(&mut b).map_err(|e|e.to_string())?;if got==0{break;}count+=got;if count>n{return Err("hermetic input changed while reading".into())}h.update(&b[..got]);}if count!=n{return Err("hermetic input changed while reading".into())}
+ Ok(Captured{key:key.to_owned(),entry:Entry{virtual_name:p.virtual_name.clone(),physical:Some(name(&p.physical)?),length:n as u64,digest:*h.finalize().as_bytes(),modified},lock:f})
+}
+fn capture_chunk(chunk:&[(String,Pending)],bytes:&AtomicUsize)->Result<Vec<Captured>,String>{
+ chunk.iter().map(|(key,p)|capture_file(key,p,bytes)).collect()
+}
+struct Capture{reserved:Reserved,entries:BTreeMap<String,Entry>,pending:BTreeMap<String,Pending>,seen:BTreeSet<String>,source_locks:Vec<File>,dir_locks:BTreeMap<String,File>,dirs:Vec<(PathBuf,Vec<std::ffi::OsString>)>}
 impl Capture{
  fn lock_ancestors(&mut self,path:&Path)->Result<(),String>{for a in path.ancestors(){if a.as_os_str().is_empty(){continue;}let k=name(a)?.to_ascii_lowercase();if !self.dir_locks.contains_key(&k){self.dir_locks.insert(k,open_dir(a)?);}}Ok(())}
  fn file(&mut self,physical:&Path,virtual_name:String)->Result<(),String>{
-  let k=virtual_name.to_ascii_lowercase();if let Some(e)=self.entries.get(&k){if e.virtual_name!=virtual_name||e.physical.as_deref()!=Some(name(physical)?.as_str()){return Err("case-insensitive hermetic path alias".into())}return Ok(())}
-  // The recursive directory walk already locks and validates every actual
-  // parent. Check the same opened file's final path and stream the bytes.
-  let p=physical;let mut f=open_input(p)?;let meta=f.metadata().map_err(|e|e.to_string())?;let n=meta.len() as usize;
-  if n>MAX_FILE||self.bytes.saturating_add(n)>MAX_BYTES||self.entries.len()>=MAX_FILES{return Err("hermetic C input snapshot exceeds bounded file/byte budget".into())}
-  let modified=meta.modified().map_err(|e|e.to_string())?.duration_since(UNIX_EPOCH).map_err(|_|"unsupported hermetic timestamp")?.as_nanos();let mut h=blake3::Hasher::new();let mut b=[0u8;64*1024];let mut count=0usize;loop{let got=f.read(&mut b).map_err(|e|e.to_string())?;if got==0{break;}count+=got;if count>n{return Err("hermetic input changed while reading".into())}h.update(&b[..got]);}if count!=n{return Err("hermetic input changed while reading".into())}
-  self.source_locks.push(f);self.bytes+=n;self.entries.insert(k,Entry{virtual_name,physical:Some(name(p)?),length:n as u64,digest:*h.finalize().as_bytes(),modified});Ok(())
+  let key=virtual_name.to_ascii_lowercase();if let Some(e)=self.pending.get(&key){if e.virtual_name!=virtual_name||name(&e.physical)?!=name(physical)?{return Err("case-insensitive hermetic path alias".into())}return Ok(())}
+  if self.entries.contains_key(&key){return Err("case-insensitive hermetic file/directory alias".into())}
+  if self.entries.len()+self.pending.len()>=MAX_FILES{return Err("hermetic C namespace exceeds entry budget".into())}
+  self.pending.insert(key,Pending{physical:physical.to_owned(),virtual_name});Ok(())
+ }
+ fn finish_files(&mut self,jobs:usize)->Result<(),String>{
+  let pending=std::mem::take(&mut self.pending).into_iter().collect::<Vec<_>>();
+  if pending.is_empty(){return Ok(())}
+  // All directory handles remain locked throughout this phase. Actual file
+  // handles remain locked until after C, and the original membership reread
+  // follows after every worker joins. Never publish a partial snapshot.
+  let bytes=AtomicUsize::new(0);let workers=jobs.clamp(1,4).min(pending.len());let width=pending.len().div_ceil(workers);
+  let captured=std::thread::scope(|scope|->Result<Vec<Captured>,String>{
+   let mut chunks=pending.chunks(width);let first=chunks.next().ok_or("missing hermetic capture chunk")?;let mut slots=Vec::new();
+   for chunk in chunks{
+    let bytes=&bytes;
+    match std::thread::Builder::new().spawn_scoped(scope,move||capture_chunk(chunk,bytes)){
+     Ok(handle)=>slots.push(Ok(handle)),
+     Err(_)=>slots.push(Err(capture_chunk(chunk,bytes))),
+    }
+   }
+   let mut results=vec![capture_chunk(first,&bytes)];
+   // Always join every worker, including after a failed chunk; report an
+   // error without allowing a scoped-thread panic to bypass diagnostics.
+   for slot in slots{results.push(match slot{Ok(handle)=>handle.join().map_err(|_|"hermetic C capture worker failed".to_owned()).and_then(|result|result),Err(result)=>result});}
+   // Join and merge in stable namespace order, never completion order.
+   let mut output=Vec::new();for result in results{output.extend(result?);}Ok(output)
+  })?;
+  for c in captured{if self.entries.insert(c.key,c.entry).is_some(){return Err("case-insensitive hermetic file/directory alias".into())}self.source_locks.push(c.lock);}
+  Ok(())
  }
  fn dir(&mut self,path:&Path)->Result<(),String>{
   let p=checked(path)?;let virtual_name=name(&p)?;let key=virtual_name.to_ascii_lowercase();if self.reserved.contains_key(&key){return Err("C input root overlaps this build reserved output/workspace".into())}if !self.seen.insert(key.clone()){if self.entries.get(&key).is_some_and(|e|e.virtual_name!=virtual_name){return Err("case-insensitive hermetic directory alias".into())}return Ok(())}
-  self.lock_ancestors(&p)?;if self.entries.len()>=MAX_FILES{return Err("hermetic C namespace exceeds entry budget".into())}self.entries.insert(key,Entry{virtual_name,physical:None,length:0,digest:[0;32],modified:0});
+  self.lock_ancestors(&p)?;if self.entries.len()+self.pending.len()>=MAX_FILES{return Err("hermetic C namespace exceeds entry budget".into())}if self.pending.contains_key(&key){return Err("case-insensitive hermetic file/directory alias".into())}self.entries.insert(key,Entry{virtual_name,physical:None,length:0,digest:[0;32],modified:0});
   let mut children=Vec::new();for child in fs::read_dir(&p).map_err(|e|e.to_string())?{let child=child.map_err(|e|e.to_string())?;if self.reserved.include_child(&child.path())?{children.push(child)}}children.sort_by_key(|x|x.file_name());self.dirs.push((p.clone(),children.iter().map(|x|x.file_name()).collect()));
   for child in children{let q=child.path();let m=plain_metadata(&q).map_err(|e|e.to_string())?;if m.is_dir(){self.dir(&q)?}else if m.is_file(){self.file(&q,name(&q)?)?}else{return Err("unsupported hermetic namespace entry".into())}}Ok(())
  }
@@ -102,7 +139,7 @@ impl Snapshot{
   // Workspace::open already verified the OWNER byte marker and keeps this
   // exact handle locked. Confirm its physical path and non-link identity.
   verify_handle(&work._root_lock,&workspace_root.join("owner"),false)?;
-  let mut c=Capture{reserved:Reserved{workspace:name(&workspace_root)?.to_ascii_lowercase(),outputs:BTreeSet::new()},entries:BTreeMap::new(),seen:BTreeSet::new(),bytes:0,source_locks:Vec::new(),dir_locks:BTreeMap::new(),dirs:Vec::new()};let mut roots=BTreeSet::new();
+  let mut c=Capture{reserved:Reserved{workspace:name(&workspace_root)?.to_ascii_lowercase(),outputs:BTreeSet::new()},entries:BTreeMap::new(),pending:BTreeMap::new(),seen:BTreeSet::new(),source_locks:Vec::new(),dir_locks:BTreeMap::new(),dirs:Vec::new()};let mut roots=BTreeSet::new();
   c.lock_ancestors(&workspace_root)?;
   let mut reserved_files=BTreeMap::new();
   for p in outputs{
@@ -139,6 +176,7 @@ impl Snapshot{
     // generated bytes' virtual identity stable across repeated runs.
     let f=OpenOptions::new().write(true).open(&p).map_err(|e|e.to_string())?;f.set_times(FileTimes::new().set_modified(UNIX_EPOCH+Duration::from_secs(FIXED_TIME))).map_err(|e|e.to_string())?;drop(f);c.file(&p,name(&virtual_scratch.join(e.file_name()))?)?;
   }}
+  c.finish_files(options.jobs.unwrap_or_else(||std::thread::available_parallelism().map_or(1,usize::from)))?;
   for (dir,prior) in &c.dirs{let mut now=Vec::new();for e in fs::read_dir(dir).map_err(|e|e.to_string())?{let e=e.map_err(|e|e.to_string())?;if c.reserved.include_child(&e.path())?{now.push(e.file_name())}}now.sort();if &now!=prior{return Err("hermetic input namespace changed during capture".into())}}
   // If an initially absent reserved output appeared during capture, fail
   // rather than silently admitting a new/unverified alias. No lookup in the

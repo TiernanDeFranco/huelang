@@ -80,3 +80,20 @@ fn resident_mac_only_target_rejects_ordinary_calls(){
     let c=session.check(&src,hue::Settings::default());
     assert!(!c.diagnostics.is_empty(),"unsupported resident target accepted");
 }
+
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires real unified-memory Apple7+ Metal GPU and Apple shader compiler"]
+fn packed16_resident_exhaustive_sourcefree_both_profiles(){
+    let f=Scratch::new();let cli=cli();
+    let source=Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/gpu_packed16_resident/main.hue");
+    let relocated=f.0.join("relocated");fs::create_dir(&relocated).unwrap();
+    for release in [false,true]{
+        let exe=f.0.join(if release{"packed-release"}else{"packed-dev"});
+        let mut cmd=Command::new(&cli);cmd.arg("build").arg(&source).args(["--clean","--jobs","2","--backend","c","--out"]).arg(&exe);
+        if release{cmd.arg("--release");}
+        let r=cmd.output().unwrap();assert!(r.status.success(),"{}\n{}",String::from_utf8_lossy(&r.stdout),String::from_utf8_lossy(&r.stderr));
+        let dest=relocated.join(exe.file_name().unwrap());fs::copy(exe,&dest).unwrap();
+        assert_eq!(Command::new(dest).current_dir(&relocated).status().unwrap().code(),Some(0));
+    }
+}

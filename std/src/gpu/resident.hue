@@ -1,6 +1,8 @@
 //! Explicit persistent scalar GPU computation, currently native Metal.
 //! Distinct closer protocols protect opaque handles. Children retain the
 //! actual device/queue even after the owner's Device handle is closed.
+//! u16/i16 buffers use native two-byte GPU elements on the verified Apple7+
+//! storage profile. Unsupported devices reject allocation/preparation.
 #[target(MacOS)]
 use C "native/resident_metal.m";
 pub use std::gpu::{ok,invalid_argument,invalid_state,unsupported,out_of_memory,limit,backend_error,invalid_handle};
@@ -23,12 +25,20 @@ pub trusted ffi fn close_buffer(buffer:Buffer)
 pub trusted ffi fn close_kernel(kernel:Kernel)
     symbol:"hue_gpu_resident_close_kernel" effects:[Release(kernel)];
 
+/// Actual native Metal buffer byte length (logical storage, not an estimate
+/// of physical VRAM allocation). The caller retains the buffer owner.
+#[target(MacOS)]
+pub trusted ffi fn storage_bytes(buffer:Buffer)->u64
+    symbol:"hue_gpu_resident_storage_bytes" effects:[BorrowHandle(buffer,close_buffer)];
+
 /// Compile-time closed scalar layout. Used by the allocation macro, not a
 /// width-equivalent custom record or a representation guessed at runtime.
 pub fn element_kind<T:Copy>()->u32 {
     #if same_type::<T,u32>() { 1 }
     #else #if same_type::<T,i32>() { 2 }
     #else #if same_type::<T,f32>() { 3 }
+    #else #if same_type::<T,u16>() { 4 }
+    #else #if same_type::<T,i16>() { 5 }
     #else { #[assert(false)]; 0 }
 }
 // Internal checked transport boundary: all other numeric tags fail closed.
@@ -83,6 +93,19 @@ trusted ffi fn download_i32(buffer:Buffer,output:&mut [i32])->i32
 trusted ffi fn download_f32(buffer:Buffer,output:&mut [f32])->i32
     symbol:"hue_gpu_resident_download_f32" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
 
+#[target(MacOS)]
+trusted ffi fn upload_u16(buffer:Buffer,input:&[u16])->i32
+    symbol:"hue_gpu_resident_upload_u16" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+#[target(MacOS)]
+trusted ffi fn upload_i16(buffer:Buffer,input:&[i16])->i32
+    symbol:"hue_gpu_resident_upload_i16" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+#[target(MacOS)]
+trusted ffi fn download_u16(buffer:Buffer,output:&mut [u16])->i32
+    symbol:"hue_gpu_resident_download_u16" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+#[target(MacOS)]
+trusted ffi fn download_i16(buffer:Buffer,output:&mut [i16])->i32
+    symbol:"hue_gpu_resident_download_i16" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+
 /// Explicit synchronous upload into the initialized prefix of resident storage.
 #[target(MacOS)]
 pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
@@ -91,6 +114,8 @@ pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
     #if same_type::<T,u32>() { upload_u32(buffer,input) }
     #else #if same_type::<T,i32>() { upload_i32(buffer,input) }
     #else #if same_type::<T,f32>() { upload_f32(buffer,input) }
+    #else #if same_type::<T,u16>() { upload_u16(buffer,input) }
+    #else #if same_type::<T,i16>() { upload_i16(buffer,input) }
     #else { #[assert(false)]; invalid_argument() }
 }
 /// Explicit synchronous readback from initialized resident storage only.
@@ -101,6 +126,8 @@ pub fn download<T:Copy>(buffer:Buffer,output:&mut [T])->i32
     #if same_type::<T,u32>() { download_u32(buffer,output) }
     #else #if same_type::<T,i32>() { download_i32(buffer,output) }
     #else #if same_type::<T,f32>() { download_f32(buffer,output) }
+    #else #if same_type::<T,u16>() { download_u16(buffer,output) }
+    #else #if same_type::<T,i16>() { download_i16(buffer,output) }
     #else { #[assert(false)]; invalid_argument() }
 }
 

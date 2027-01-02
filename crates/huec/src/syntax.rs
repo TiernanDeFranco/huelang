@@ -1502,7 +1502,7 @@ pub enum ExprKind {
     /// Resolved, declared build input. Never parsed as per-byte tokens.
     AssetBytes { bytes: std::sync::Arc<[u8]>, text: bool },
     /// Internal staged query produced only by the shipped GPU prepare macro.
-    GpuKernelArtifact { path: Vec<String>, width: u32 },
+    GpuKernelArtifact { path: Vec<String>, width: u32, resident: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
