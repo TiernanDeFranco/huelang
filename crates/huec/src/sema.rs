@@ -401,6 +401,7 @@ pub(crate) fn lower_cached(
                 generated_thread_copy: matches!(f.origin, ast::FunctionOrigin::ThreadCopyBridge(_)),
                 provider_allocation: if provider_candidates.contains(&id) {ir::ProviderAllocation::Candidate} else {ir::ProviderAllocation::None},
                 trait_handle_contract: ir::TraitHandleContract::None,
+                trait_memory_contract: ir::TraitMemoryContract::None,
                 unavailable_effect_closers: Vec::new(),
                 name: f.name.clone(),
                 foreign: None,
@@ -639,6 +640,7 @@ pub(crate) fn lower_cached(
             });
             let frame_error_start = errors.len();
             let mut matched_trait_handle = false;
+            let mut declared_empty_memory = false;
             let mut permission_frame = entry.function.permissions.as_deref().map(|clause| {
                 let mut frame = frames::lower_permissions(
                     project,
@@ -670,6 +672,7 @@ pub(crate) fn lower_cached(
                 let declared=project.traits.iter().find_map(|t|t.declaration.methods.iter()
                     .find(|m|m.span==span).map(|m|(t.module,&m.function)));
                 if let Some((module,method))=declared {
+                    declared_empty_memory=crate::traits::empty_trait_memory_clause(method);
                     let expected=method.permissions.as_deref().map(|clause|{
                         let mut params=signatures[id].params.clone();
                         for (actual,formal) in params.iter_mut().zip(&method.params) {
@@ -716,14 +719,25 @@ pub(crate) fn lower_cached(
             } else {
                 ir::TraitHandleContract::None
             };
-            (requires, ensures, permission_frame, trait_handle_contract)
+            (requires, ensures, permission_frame, trait_handle_contract,declared_empty_memory,errors.len()==frame_error_start)
         })
         .collect();
-    for (signature, (requires, ensures, permission_frame, trait_handle_contract)) in signatures.iter_mut().zip(contracts) {
+    for (id,(signature, (requires, ensures, permission_frame, trait_handle_contract,declared_empty_memory,frame_valid))) in signatures.iter_mut().zip(contracts).enumerate() {
         signature.requires = requires;
         signature.ensures = ensures;
         signature.permission_frame = permission_frame;
         signature.trait_handle_contract = trait_handle_contract;
+        if declared_empty_memory {
+            if frame_valid && signature.empty_trait_memory_shape()
+                && project.functions[id].trait_contract.is_some()
+                && project.functions[id].function.kind==ast::FunctionKind::Runtime
+            {
+                signature.trait_memory_contract=ir::TraitMemoryContract::Matched;
+            } else {
+                errors.push(Diagnostic::error("HUE-R009",
+                    "An empty trait memory contract requires an exact ordinary closed Copy projection and empty declared frame",signature.declaration));
+            }
+        }
     }
     validate_c_handles(project, &mut signatures, &mut errors);
     provider_effects::validate(project,&signatures,&mut errors);
@@ -731,6 +745,7 @@ pub(crate) fn lower_cached(
     if !errors.is_empty() {
         for signature in &mut signatures {
             signature.trait_handle_contract = ir::TraitHandleContract::None;
+            signature.trait_memory_contract = ir::TraitMemoryContract::None;
         }
     }
     let specializations = RefCell::new(staged_generics::Instances::new(project, &signatures));
@@ -5869,6 +5884,7 @@ impl<'a> Lower<'a> {
             generated_thread_copy: false,
             provider_allocation:ir::ProviderAllocation::None,
             trait_handle_contract: ir::TraitHandleContract::None,
+            trait_memory_contract: ir::TraitMemoryContract::None,
             unavailable_effect_closers: Vec::new(),
             name: "trusted C".into(),
             type_params: 0,
@@ -10383,6 +10399,7 @@ impl Lower<'_> {
                 generated_thread_copy: false,
                 provider_allocation:ir::ProviderAllocation::None,
                 trait_handle_contract: ir::TraitHandleContract::None,
+                trait_memory_contract: ir::TraitMemoryContract::None,
                 unavailable_effect_closers: Vec::new(),
                 name: "<compile-time block>".into(),
                 type_params: 0,

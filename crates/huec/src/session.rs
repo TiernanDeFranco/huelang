@@ -867,6 +867,9 @@ impl Session {
             if signature.trait_handle_contract == crate::ir::TraitHandleContract::Verified {
                 signature.trait_handle_contract = crate::ir::TraitHandleContract::None;
             }
+            if signature.trait_memory_contract == crate::ir::TraitMemoryContract::Verified {
+                signature.trait_memory_contract = crate::ir::TraitMemoryContract::None;
+            }
         }
         let heap = Arc::new(HeapConfiguration {
             target: project.target,
@@ -1212,6 +1215,19 @@ impl Session {
                             // obligation, not implementation-specific effects.
                             signatures[id].trait_handle_contract = crate::ir::TraitHandleContract::Verified;
                         }
+                        // complete_group rejects an explicit empty projection
+                        // unless its entire current proof qualifies. Publish
+                        // only now, never in a source or restored body.
+                        if signatures[id].trait_memory_contract==crate::ir::TraitMemoryContract::Matched
+                            && functions[id].signature.trait_memory_contract==crate::ir::TraitMemoryContract::Matched
+                            && functions[id].trait_contract.is_some()
+                            && signatures[id].permission_frame==functions[id].signature.permission_frame
+                            && signatures[id].empty_trait_memory_shape()
+                            && group.len()==1 && !functions[id].callees.contains(&id)
+                            && summary.independently_verified()
+                        {
+                            signatures[id].trait_memory_contract=crate::ir::TraitMemoryContract::Verified;
+                        }
                         if signatures[id].provider_allocation==crate::ir::ProviderAllocation::Candidate
                             && signatures[id].body_allocation==crate::syntax::AllocationEffect::Free
                             && summary.independently_verified() && !summary.effects.may_allocate
@@ -1226,7 +1242,11 @@ impl Session {
                             && !summary.effects.may_allocate
                             && !summary.effects.may_deallocate
                             && report.static_effects.is_empty();
-                        if !project.statics.is_empty() && persistent::trusted(summary) {
+                        // Certified empty interfaces need a definite summary even
+                        // in programs without statics; absence remains unknown.
+                        if (!project.statics.is_empty()
+                            || signatures[id].trait_memory_contract==crate::ir::TraitMemoryContract::Verified)
+                            && persistent::trusted(summary) {
                             signatures[id].static_effects =
                                 Some(Arc::new(report.static_effects.clone()));
                         }
@@ -2070,6 +2090,7 @@ fn same_call_contract(cached: &Signature, current: &Signature) -> bool {
         && cached.generated_thread_copy == current.generated_thread_copy
         && cached.provider_allocation == current.provider_allocation
         && cached.trait_handle_contract == current.trait_handle_contract
+        && cached.trait_memory_contract == current.trait_memory_contract
         && cached.unavailable_effect_closers == current.unavailable_effect_closers
         && cached.body_allocation == current.body_allocation
         && cached.type_params == current.type_params

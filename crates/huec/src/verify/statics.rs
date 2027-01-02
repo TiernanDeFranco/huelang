@@ -168,7 +168,7 @@ impl Checker<'_> {
                 let mut related = vec![
                     Related {
                         span: frame.span,
-                        message: "Timer effect limit established here".into(),
+                        message: (if self.trait_memory_frame {"Empty trait effect limit established here"}else{"Timer effect limit established here"}).into(),
                     },
                     Related {
                         span: definition.span,
@@ -185,12 +185,12 @@ impl Checker<'_> {
                     state,
                     "HUE-M097",
                     span,
-                    "Timer expression accesses static storage",
+                    if self.trait_memory_frame {"Empty-effect trait projection accesses static storage"}else{"Timer expression accesses static storage"},
                     callee.is_none(),
                     format!("{operation}({})", definition.name),
-                    "a timer expression without static accesses",
+                    if self.trait_memory_frame {"an ordinary Copy projection without static accesses"}else{"a timer expression without static accesses"},
                     "This operation accesses process-lifetime storage.",
-                    "Read the static before constructing the task and pass the value as a scalar argument.",
+                    if self.trait_memory_frame {"Use copied input values instead of static storage."}else{"Read the static before constructing the task and pass the value as a scalar argument."},
                     related,
                 );
                 return Err(());

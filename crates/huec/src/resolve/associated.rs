@@ -613,6 +613,36 @@ pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::Val
     }).collect();
     for (module, span, visibility, mut item) in std::mem::take(&mut loader.impls) {
         if !normalize_header_impl(loader,module,span,&mut item) { continue; }
+        if let Some((path,_))=traits::trait_reference(&item.trait_ty)
+            && let Ok((Target::Trait(id),_))=loader.project.lookup(module,path)
+        {
+            let declaration=&loader.project.traits[id].declaration;
+            let mut invalid=false;
+            for method in &item.methods {
+                let f=&method.function;
+                let required=declaration.methods.iter().find(|m|m.function.name==f.name);
+                let declared_empty=required.is_some_and(|m|traits::empty_trait_memory_clause(&m.function));
+                let explicit_empty=traits::empty_trait_memory_clause(f);
+                if explicit_empty&&!declared_empty
+                    || declared_empty && (!traits::empty_trait_memory_projection_shape(f)
+                        || f.permissions.is_some()&&!explicit_empty)
+                {
+                    loader.diagnostics.push(Diagnostic::error("HUE-R009",
+                        "A trait projection implementation must preserve its explicitly declared empty memory effects",method.span));
+                    invalid=true;
+                }
+            }
+            for required in &declaration.methods {
+                if traits::empty_trait_memory_clause(&required.function)
+                    && !item.methods.iter().any(|method|method.function.name==required.function.name)
+                {
+                    loader.diagnostics.push(Diagnostic::error("HUE-R009",
+                        "A declared empty-effect trait projection must have an implementation",span));
+                    invalid=true;
+                }
+            }
+            if invalid {continue;}
+        }
         let maybe_trait = traits::trait_reference(&item.trait_ty)
             .and_then(|(path, _)| associated(&loader.project, module, path));
         let Some(def) = &item.associated else {

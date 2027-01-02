@@ -2440,6 +2440,7 @@ fn verify_project_body(
         declaration: function.signature.declaration,
         locals: &function.locals,
         permission_frame: function.signature.permission_frame.as_deref(),
+        trait_memory_frame:function.signature.trait_memory_contract==crate::ir::TraitMemoryContract::Matched,
         write_limits: Vec::new(),
         write_paths: option_writes::Paths::new(function),
         report: Report::default(),
@@ -2529,6 +2530,7 @@ struct Checker<'a> {
     // The compiler requires timer expressions to have no external effects.
     // Access authority is checked independently by the storage model.
     permission_frame: Option<&'a PermissionFrame>,
+    trait_memory_frame: bool,
     write_limits: Vec<slice_writes::Limit>,
     write_paths: Option<Box<option_writes::Paths>>,
     report: Report,
@@ -9118,6 +9120,18 @@ impl Checker<'_> {
         let declared = signature
             .declared_ensures
             .filter(|_| self.declared_interfaces);
+        // The declared interface can supply only its explicit empty
+        // external-memory guarantee. Require the current selected ordinary
+        // method's ephemeral certificate plus its matching typed frame and
+        // completed proof, never a concrete callee footprint as authority.
+        let declared_empty_memory=declared.is_some()&&direct&&types.is_empty()
+            && allocation==AllocationEffect::Free
+            && signature.trait_memory_contract==crate::ir::TraitMemoryContract::Verified
+            && self.verified_callees.get(id)==Some(&true)
+            && signature.empty_trait_memory_shape()
+            && signature.call_write_footprint.as_ref().is_some_and(|f|f.as_ref()==&WriteFootprint::default())
+            && signature.call_permissions.as_ref().is_some_and(|p|!p.deallocates&&p.reads.is_empty())
+            && signature.static_effects.as_ref().is_some_and(|effects|effects.is_empty());
         let (ensures, call_memory) = if let Some(count) = declared {
             (&signature.ensures[..count], None)
         } else {
@@ -9526,7 +9540,9 @@ impl Checker<'_> {
         } else {
             Vec::new()
         };
-        self.record_call_reads(state, signature, &arguments, declared.is_some(), span)?;
+        if !declared_empty_memory {
+            self.record_call_reads(state, signature, &arguments, declared.is_some(), span)?;
+        }
         let scalar_update = call_memory.and_then(|summary| summary.scalar_update);
         let update_operand = scalar_update.map(|update| arguments[update.operand].clone());
         let mut result = unknown(&signature.ret);
@@ -9759,7 +9775,9 @@ impl Checker<'_> {
                 }
             }
         }
-        self.apply_static_call(state, signature, declared.is_some(), span)?;
+        if !declared_empty_memory {
+            self.apply_static_call(state, signature, declared.is_some(), span)?;
+        }
         for &root in &transferring {
             if state.roots[root].may_alias_external {
                 // Consumption invalidates caller-visible views into the complete
@@ -9815,7 +9833,7 @@ impl Checker<'_> {
             );
             return Err(());
         }
-        if footprint.is_none() {
+        if footprint.is_none()&&!declared_empty_memory {
             self.opaque_write(
                 state,
                 span,
@@ -13442,6 +13460,75 @@ mod tests {
         assert_eq!(n,1);
         let rejected=super::verify_against_interfaces(&body,&signatures,false,&verified,super::HeapPolicy::Hosted,true);
         assert!(rejected.diagnostics.iter().any(|d|d.code=="HUE-M090"),"{:?}",rejected.diagnostics);
+    }
+
+    #[test]
+    fn empty_trait_memory_interface_needs_current_exact_certificate() {
+        let checked=check(r#"
+            struct ID{raw:u64}
+            struct Selector{unused:u8}
+            trait AsID{fn id(self)->u64 effects:[];}
+            impl AsID for ID{fn id(self)->u64{self.raw}}
+            impl Selector{fn take<I:AsID>(self,id:I)->bool{
+                let bytes:[u8;1]=[65];let text=bytes[0..1].to_string()??"";
+                let raw=id.id();raw==7&&text=="A"
+            }}
+            fn main()->i32{let s=Selector{unused:0};if s.take(ID{raw:7}){0}else{1}}
+        "#,false);
+        assert!(checked.diagnostics.is_empty(),"{:?}",checked.diagnostics);
+        let mut signatures=checked.functions.iter().map(|f|f.signature.clone()).collect::<Vec<_>>();
+        let method=checked.functions.iter().position(|f|f.trait_contract.is_some()).unwrap();
+        let outer=checked.functions.iter().position(|f|f.signature.name.contains("::take::<")).unwrap();
+        let body=&checked.functions[outer];
+        let verified=vec![true;signatures.len()];
+        use crate::ir::TraitMemoryContract as M;
+        assert_eq!(signatures[method].trait_memory_contract,M::Matched);
+        let check_with=|body:&crate::ir::Function,signatures:&[crate::ir::Signature],proved:&[bool]|
+            super::verify_against_interfaces(body,signatures,false,proved,super::HeapPolicy::Hosted,true);
+        let reject=|result:super::Report| assert!(result.diagnostics.iter().any(|d|d.code=="HUE-M003"),"{:?}",result.diagnostics);
+        reject(check_with(body,&signatures,&verified));
+        signatures[method].trait_memory_contract=M::Verified;
+        reject(check_with(body,&signatures,&verified));
+        signatures[method].call_write_footprint=Some(std::sync::Arc::default());
+        signatures[method].call_permissions=Some(std::sync::Arc::new(crate::ir::CallPermissions{reads:Default::default(),deallocates:false}));
+        // Even projects without statics require an explicit current empty summary.
+        reject(check_with(body,&signatures,&verified));
+        signatures[method].static_effects=Some(std::sync::Arc::default());
+        let mut missing=verified.clone();missing[method]=false;
+        reject(check_with(body,&signatures,&missing));
+        assert!(check_with(body,&signatures,&verified).diagnostics.is_empty());
+        let mut wrong=signatures.clone();
+        wrong[method].permission_frame.as_mut().unwrap().allocates=true;
+        reject(check_with(body,&wrong,&verified));
+        wrong=signatures.clone();
+        wrong[method].call_write_footprint=Some(std::sync::Arc::new(crate::ir::WriteFootprint{unknown:true,..Default::default()}));
+        reject(check_with(body,&wrong,&verified));
+        // A function value is not the selected direct static interface.
+        fn indirect(e:&mut crate::ir::Expr,id:usize,signature:&crate::ir::Signature,n:&mut usize) {
+            use crate::ir::{ExprKind as E,Type};
+            if let E::Call(callee,args,allocation,types)=&e.kind && *callee==id && types.is_empty() {
+                let function=crate::ir::Expr{span:e.span,kind:E::FunctionRef(id),ty:Type::Function{
+                    params:signature.params.iter().map(|p|p.ty.clone()).collect(),
+                    ret:Box::new(signature.ret.clone()),allocation:*allocation,
+                }};
+                e.kind=E::CallIndirect(Box::new(function),args.clone(),*allocation);
+                *n+=1;return;
+            }
+            crate::ir::runtime_children_mut(e,|child|{indirect(child,id,signature,n);Ok::<(),()>(())}).unwrap();
+        }
+        let mut indirect_body=(**body).clone();let mut n=0;
+        for block in &mut indirect_body.blocks {
+            for instruction in &mut block.instructions {
+                if let crate::ir::InstrKind::Live(_,Some(e))|crate::ir::InstrKind::Eval(e)=&mut instruction.kind {
+                    indirect(e,method,&signatures[method],&mut n);
+                }
+            }
+            if let crate::ir::Terminator::Return(e)=&mut block.end {
+                indirect(e,method,&signatures[method],&mut n);
+            }
+        }
+        assert_eq!(n,1);
+        assert!(!check_with(&indirect_body,&signatures,&verified).diagnostics.is_empty());
     }
 
     #[test]

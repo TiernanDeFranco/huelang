@@ -1736,11 +1736,22 @@ pub(crate) enum TraitHandleContract {
     Verified,
 }
 
+/// The current typed implementation matches an explicitly empty trait
+/// memory frame. Only the proof scheduler may publish Verified.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum TraitMemoryContract {
+    #[default]
+    None,
+    Matched,
+    Verified,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Signature {
     pub(crate) generated_thread_copy: bool,
     pub(crate) provider_allocation: ProviderAllocation,
     pub(crate) trait_handle_contract: TraitHandleContract,
+    pub(crate) trait_memory_contract: TraitMemoryContract,
     /// A typed signature-only reachability dependency. When a selected
     /// BorrowHandle closer is unavailable, no permission frame is installed
     /// and this function cannot supply a proof or executable definition.
@@ -1922,6 +1933,35 @@ pub struct PermissionFrame {
     /// this drain may execute and release. This grants no callback/handle.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) queue_drain: Option<usize>,
+}
+
+impl PermissionFrame {
+    pub(crate) fn empty_trait_memory(&self)->bool {
+        // Exhaustive: any added permission must be considered here.
+        let Self {span:_,reads,writes,static_reads,static_writes,allocates,deallocates,
+            callbacks,spawned_callbacks,spawned_partitions,lent_callbacks,started_callbacks,
+            dispatched_callbacks,handle,handle_borrows,registry,queue_drain}=self;
+        reads.is_empty()&&writes.is_empty()&&static_reads.is_empty()&&static_writes.is_empty()
+            && !*allocates&&!*deallocates&&callbacks.is_empty()&&spawned_callbacks.is_empty()
+            && spawned_partitions.is_empty()&&lent_callbacks.is_empty()&&started_callbacks.is_empty()
+            && dispatched_callbacks.is_empty()&&handle.is_none()&&handle_borrows.is_empty()
+            && registry.is_none()&&queue_drain.is_none()
+    }
+}
+
+impl Signature {
+    pub(crate) fn empty_trait_memory_shape(&self)->bool {
+        let closed=|ty:&Type|crate::generics::supported_argument(ty)
+            && crate::generics::substitute(ty,&|_|None).is_some();
+        self.type_params==0 && self.foreign.is_none() && self.ffi.is_none()
+            && self.allocation==crate::syntax::AllocationEffect::Free
+            && self.body_allocation==crate::syntax::AllocationEffect::Free
+            && self.unavailable_effect_closers.is_empty()
+            && self.declared_ensures.is_some()
+            && self.params.len()==1 && self.params[0].name=="self" && !self.params[0].mutable
+            && closed(&self.params[0].ty)&&closed(&self.ret)
+            && self.permission_frame.as_ref().is_some_and(|frame|frame.empty_trait_memory())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]

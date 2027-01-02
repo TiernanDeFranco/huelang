@@ -4108,7 +4108,14 @@ impl<'a> Parser<'a> {
                     p.expect(Semi,"`;` after unavailable provider method")?;
                     return Ok(Member::Unavailable(ProviderUnavailableMethod{name,span:p.finish(start)}));
                 }
-                if !p.at(Use) { return p.method(FunctionContext::Impl).map(Member::Method); }
+                if !p.at(Use) {
+                    let method=p.method(FunctionContext::Impl)?;
+                    if method.function.permissions.as_ref().is_some_and(|clause|clause.entries.is_empty()) {
+                        p.error(method.span,"An empty effects list requires a declared trait projection, not an inherent method");
+                        return Err(());
+                    }
+                    return Ok(Member::Method(method));
+                }
                 let start=p.bump().span;
                 let path=p.path()?;
                 if !p.eat(As) {
@@ -4730,7 +4737,12 @@ impl<'a> Parser<'a> {
                 }
                 let entries = self.effect_entries()?;
                 let span = self.finish(start);
-                if !trusted && kind!=FunctionContext::Provider && !entries.iter().any(|entry| {
+                let empty_trait_projection = entries.is_empty()
+                    && matches!(kind,FunctionContext::Trait|FunctionContext::Impl)
+                    && allocation == AllocationEffect::Free && generics.is_empty()
+                    && params.len()==1 && params[0].name=="self" && !params[0].mutable
+                    && matches!(&params[0].ty.kind,TypeKind::Named(path) if path.as_slice()==["Self"]);
+                if !trusted && kind!=FunctionContext::Provider && !empty_trait_projection && !entries.iter().any(|entry| {
                     matches!(&entry.kind, ExprKind::Call(callee, _, _)
                         if matches!(&callee.kind, ExprKind::Path(path) if path.len()==1 && path[0]=="BorrowHandle"))
                 }) {

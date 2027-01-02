@@ -288,6 +288,7 @@ impl Pass<'_> {
             declaration: expr.span,
             locals: &[],
             permission_frame: None,
+            trait_memory_frame:false,
             write_limits: Vec::new(),
             write_paths: None,
             report: Default::default(),

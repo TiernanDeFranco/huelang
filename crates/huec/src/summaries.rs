@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::{BTreeSet,VecDeque}, sync::Arc};
 
 use serde::Serialize;
 
@@ -140,6 +140,40 @@ impl Summaries {
         }
     }
 
+    // The initial empty projection contract deliberately admits only
+    // ordinary Copy computation, including ordinary independently checked
+    // Copy-generic helpers. No hypothetical unmaterialized witness is used.
+    fn empty_memory_closure(&self,root:usize,functions:&[Arc<Function>])->bool {
+        let mut active=BTreeSet::new();
+        let mut done=BTreeSet::new();
+        let mut work=vec![(root,false)];
+        while let Some((id,exit))=work.pop() {
+            if exit {
+                active.remove(&id);
+                done.insert(id);
+                continue;
+            }
+            if done.contains(&id){continue;}
+            if !active.insert(id){return false;}
+            let Some(function)=functions.get(id)else{return false;};
+            let signature=&function.signature;
+            if signature.foreign.is_some()||signature.ffi.is_some()
+                || signature.allocation!=crate::syntax::AllocationEffect::Free
+                || signature.body_allocation!=crate::syntax::AllocationEffect::Free
+                || function.has_staging||!function.address_taken.is_empty()
+                || function.effects!=Effects::default()
+                || !signature.params.iter().chain(&function.locals)
+                    .all(|local|crate::generics::supported_argument(&local.ty))
+                || !crate::generics::supported_argument(&signature.ret)
+                || id!=root&&!self.completed.get(id).and_then(|s|*s)
+                    .is_some_and(|summary|summary.independently_verified()&&summary.effects==Effects::default())
+            {return false;}
+            work.push((id,true));
+            work.extend(function.callees.iter().rev().map(|&callee|(callee,false)));
+        }
+        true
+    }
+
     /// Propagate actual reached call outcomes inside the SCC, with outgoing
     /// edges already resolved by the scheduler.
     pub fn complete_group(
@@ -173,6 +207,33 @@ impl Summaries {
                         .binary_search(&call.callee)
                         .expect("internal call target");
                     callers[index].push(member);
+                }
+            }
+            if function.signature.trait_memory_contract==crate::ir::TraitMemoryContract::Matched {
+                // A declaration is an obligation even if nobody calls this
+                // materialized method. Reject before publishing its verdict.
+                let certified=members.len()==1&&!function.callees.contains(&id)
+                    && function.trait_contract.is_some() && function.signature.empty_trait_memory_shape()
+                    && verdict.status==VerificationStatus::Verified
+                    && !verdict.assumes_allocation_success&&!verdict.assumes_foreign_contracts&&!verdict.assumes_local_trust
+                    && verdict.heap==HeapEffects::default()
+                    && report.diagnostics.is_empty()&&report.unchecked_bounds.is_empty()
+                    && report.trusted_c.is_empty()&&report.static_effects.is_empty()
+                    && report.read_footprint.is_empty()&&report.write_footprint==Default::default()
+                    && report.text_return.is_none()&&report.slice_return.is_none()
+                    && function.signature.permission_frame.as_ref().is_some_and(|frame|
+                        report.proven_sites.iter().any(|site|site.code=="HUE-M097"&&site.span==frame.span))
+                    && self.empty_memory_closure(id,functions);
+                if !certified {
+                    let span=function.signature.permission_frame.as_ref().map_or(function.signature.declaration,|frame|frame.span);
+                    if report.diagnostics.is_empty() {
+                        let mut error=Diagnostic::error("HUE-M097","An empty trait memory effect contract requires a completed independent nonrecursive Copy projection proof",span);
+                        error.status=Some("UNPROVEN".into());
+                        error.help.push("Use ordinary Copy computation and independently verified helpers; external, unknown, trusted, recursive or pointer-bearing effects cannot satisfy this contract.".into());
+                        Arc::make_mut(reports[id].as_mut().expect("group report")).diagnostics.push(error);
+                    }
+                    verdict.status=VerificationStatus::Rejected;
+                    verdict.origin=Some(span);
                 }
             }
             verdicts.push(verdict);

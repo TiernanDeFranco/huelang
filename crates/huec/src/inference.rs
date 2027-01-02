@@ -661,6 +661,7 @@ mod requirement_tests {
                 generated_thread_copy: false,
                 provider_allocation:crate::ir::ProviderAllocation::None,
                 trait_handle_contract: crate::ir::TraitHandleContract::None,
+            trait_memory_contract: crate::ir::TraitMemoryContract::None,
                 unavailable_effect_closers: Vec::new(),
                 type_params: 0,
                 foreign: None,

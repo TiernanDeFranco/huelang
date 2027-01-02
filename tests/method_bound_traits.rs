@@ -756,3 +756,109 @@ fn typed_bound_replay_warm_changes_exact_identity_and_wrong_type_is_not_authoriz
     assert!(warm.diagnostics.iter().any(|d|d.code=="HUE-T015"),"{:#?}",warm.diagnostics);assert_eq!(warm.diagnostics,cold.diagnostics);
     fs::write(&path,DEMAND_PAIR).unwrap();assert!(session.check(&path,Settings::default()).diagnostics.is_empty());let _=fs::remove_file(&path);let _=fs::remove_dir(&directory);
 }
+
+
+
+// Empty trait memory effects are an explicit checked interface, not a
+// concrete-call footprint in the declaration-only proof.
+const EMPTY_TRAIT_MEMORY:&str=r###"
+struct ID{raw:u64}
+struct Marker{unused:u8}
+struct Ref<T>{id:ID}
+struct World{token:u64}
+impl<T> Ref<T>{fn id(self)->ID{self.id}}
+trait AsID{fn as_id(self)->ID effects:[];}
+impl AsID for ID{fn as_id(self)->ID{self}}
+impl<T> AsID for Ref<T>{fn as_id(self)->ID{self.id()}}
+impl World{
+ fn accepts<I:AsID>(self,id:I)->bool{
+    let data:[u8;1]=[65];
+    let text=data[0..1].to_string()??"";
+    let raw=id.as_id();
+    self.token==1&&raw.raw==7&&text=="A"
+ }
+}
+fn main()->i32{
+ let raw=ID{raw:7};let typed:Ref<Marker>=Ref{id:raw};let w=World{token:1};
+ if w.accepts(raw)&&w.accepts(typed){0}else{1}
+}
+"###;
+
+#[test]
+fn empty_trait_memory_contract_preserves_validated_text_across_projection(){
+    for source in [EMPTY_TRAIT_MEMORY.to_owned(),
+        EMPTY_TRAIT_MEMORY.replace("fn as_id(self)->ID{","fn as_id(self)->ID effects:[]{")]
+    {
+        let checked=check(&source);
+        assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+        let methods=checked.functions.iter().filter(|f|f.signature.name.contains("::accepts::<")).collect::<Vec<_>>();
+        assert_eq!(methods.len(),2);
+        assert!(methods.iter().all(|f|checked.summaries[f.id].independently_verified()));
+    }
+    let opaque=check(&EMPTY_TRAIT_MEMORY.replace(" effects:[]",""));
+    assert!(opaque.diagnostics.iter().any(|d|d.code=="HUE-M003"),"{:#?}",opaque.diagnostics);
+}
+
+#[test]
+fn empty_trait_memory_contract_rejects_false_and_transitive_effects_even_unused(){
+    let prefix=EMPTY_TRAIT_MEMORY.split("impl World").next().unwrap().to_owned();
+    for source in [
+        format!("static mut flag:u64=7; {} fn main()->i32{{0}}",
+            prefix.replace("fn as_id(self)->ID{self}","fn as_id(self)->ID{ID{raw:flag}}")),
+        format!("static mut flag:u64=7; {} fn main()->i32{{0}}",
+            prefix.replace("fn as_id(self)->ID{self}","fn as_id(self)->ID{flag=1;self}")),
+        format!("static mut flag:u64=7; fn helper(id:ID)->ID{{flag=1;id}} {} fn main()->i32{{0}}",
+            prefix.replace("fn as_id(self)->ID{self}","fn as_id(self)->ID{helper(self)}")),
+        format!("trusted ffi fn native_id()->u64 effects:[]; {} fn main()->i32{{0}}",
+            prefix.replace("fn as_id(self)->ID{self}","fn as_id(self)->ID{ID{raw:native_id()}}")),
+        format!("{} fn main()->i32{{0}}",
+            prefix.replace("fn as_id(self)->ID{self}",r#"fn as_id(self)->ID{let raw=self.raw;#[trust(raw==7,reason="fixture")];self}"#)),
+        format!("{} fn main()->i32{{0}}",
+            prefix.replace("fn as_id(self)->ID{self}","fn as_id(self)->ID{self.as_id()}")),
+    ] {
+        let checked=check(&source);
+        assert!(checked.diagnostics.iter().any(|d|d.code=="HUE-M097"),"{source}
+{:#?}",checked.diagnostics);
+    }
+}
+
+#[test]
+fn empty_trait_memory_contract_rejects_unsupported_declarations(){
+    for (source,code) in [
+        ("fn f()->i32 effects:[]{0} fn main()->i32{0}","HUE-P001"),
+        ("struct ID{raw:u64} impl ID{fn id(self)->ID effects:[]{self}} fn main()->i32{0}","HUE-P001"),
+        ("trait A{fn id(&self)->u64 effects:[];} fn main()->i32{0}","HUE-P001"),
+        ("trait A{@fn id(self)->u64 effects:[];} fn main()->i32{0}","HUE-P001"),
+        ("trait A{fn id(self)->@u64 effects:[];} fn main()->i32{0}","HUE-R009"),
+        ("struct ID{raw:u64} struct Ref<T>{id:ID} trait A{fn id(self)->ID;} impl<T> A for Ref<T>{fn id(self)->ID effects:[]{self.id}} fn main()->i32{0}","HUE-R009"),
+        ("struct ID{raw:u64} struct Ref<T>{id:ID} trait A{fn id(self)->ID effects:[];} impl<T> A for Ref<T>{} fn main()->i32{0}","HUE-R009"),
+    ] {
+        let checked=check(source);
+        assert!(checked.diagnostics.iter().any(|d|d.code==code),"{source}
+{:#?}",checked.diagnostics);
+    }
+}
+
+#[test]
+fn empty_trait_memory_contract_warm_edits_recheck_witness_and_effect(){
+    let directory=std::env::temp_dir().join(format!("hue-empty-trait-memory-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    fs::create_dir_all(&directory).unwrap();let path=directory.join("main.hue");
+    let mut session=Session::default();
+    for (source,expected) in [
+        (EMPTY_TRAIT_MEMORY.to_owned(),None),
+        (EMPTY_TRAIT_MEMORY.replace(" effects:[]",""),Some("HUE-M003")),
+        (format!("static mut flag:u64=7; {}",EMPTY_TRAIT_MEMORY.replace("fn id(self)->ID{self.id}","fn id(self)->ID{flag=1;self.id}")),Some("HUE-M097")),
+        (EMPTY_TRAIT_MEMORY.to_owned(),None)
+    ] {
+        fs::write(&path,&source).unwrap();
+        let warm=session.check(&path,Settings::default());
+        let cold=Session::one_shot().check(&path,Settings::default());
+        assert_eq!(warm.diagnostics,cold.diagnostics);
+        if let Some(code)=expected {
+            assert!(warm.diagnostics.iter().any(|d|d.code==code),"{:#?}",warm.diagnostics);
+        } else {
+            assert!(warm.diagnostics.is_empty(),"{:#?}",warm.diagnostics);
+        }
+    }
+    let _=fs::remove_file(&path);let _=fs::remove_dir(&directory);
+}

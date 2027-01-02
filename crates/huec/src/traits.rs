@@ -433,6 +433,24 @@ pub(crate) fn method_bound_body(f:&Function)->bool {
 
 const METHOD_PARAMETER_KEY: &str = "<method-type-0>";
 
+pub(crate) fn empty_trait_memory_clause(f:&Function)->bool {
+    f.permissions.as_ref().is_some_and(|clause|clause.entries.is_empty())
+}
+
+pub(crate) fn empty_trait_memory_projection_shape(f:&Function)->bool {
+    f.kind==FunctionKind::Runtime && f.allocation==AllocationEffect::Free
+        && f.async_contract.is_none() && f.foreign.is_none() && f.ffi.is_none()
+        && f.generics.is_empty() && f.value_params.is_empty()
+        && f.trait_bound.is_none() && f.second_trait_bound.is_none()
+        && f.params.len()==1 && f.params[0].name=="self" && !f.params[0].mutable
+        && matches!(&f.params[0].ty.kind,T::Named(path) if path.as_slice()==["Self"])
+        && f.ret.as_ref().is_none_or(|ty| match &ty.kind {
+            T::Named(path)=>!matches!(path.as_slice(),[name] if matches!(name.as_str(),"string"|"str"|"CStr")),
+            T::Generic(..)|T::CapacityGeneric(..)=>true,
+            _=>false,
+        })
+}
+
 pub(crate) fn validate_declaration(
     declaration: &TraitDecl,
     span: Span,
@@ -458,6 +476,13 @@ pub(crate) fn validate_declaration(
     let models = models(declaration, 0);
     for method in &declaration.methods {
         let f = &method.function;
+        if empty_trait_memory_clause(f) && (!empty_trait_memory_projection_shape(f)
+            || !declaration.generics.is_empty() || declaration.associated_names().next().is_some()
+            || method.has_body)
+        {
+            diagnostics.push(Diagnostic::error("HUE-R009",
+                "An empty trait effects list requires a parameter-free interface with an allocation-free by-value self projection and concrete Copy result",method.span));
+        }
         if !methods.insert(f.name.as_str()) {
             diagnostics.push(Diagnostic::error(
                 "HUE-R009",
