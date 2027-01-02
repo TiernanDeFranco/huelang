@@ -862,3 +862,84 @@ fn empty_trait_memory_contract_warm_edits_recheck_witness_and_effect(){
     }
     let _=fs::remove_file(&path);let _=fs::remove_dir(&directory);
 }
+
+// A concrete borrowed string parameter does not generalize the witness
+// domain. Its provenance survives only an independently verified effect.
+const INHERENT_FIXED_TEXT:&str=r###"struct NodeID{raw:u64}
+struct Marker{unused:u8}
+struct NodeRef<T>{id:NodeID}
+struct World{token:u64}
+struct Node{token:u64,handle:u64}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+trait AsNodeID{fn as_node_id(self)->NodeID effects:[];}
+impl AsNodeID for NodeID{fn as_node_id(self)->NodeID{self}}
+impl<T> AsNodeID for NodeRef<T>{fn as_node_id(self)->NodeID{self.id()}}
+impl World{
+ fn child_named<I:AsNodeID>(self,parent:I,name:string)->Option<Node>{
+    let raw=parent.as_node_id();
+    if self.token==1&&raw.raw==7&&name=="child"{Option::Some(Node{token:self.token,handle:9})}else{None}
+ }
+}
+fn main()->i32{
+ let raw=NodeID{raw:7};let typed:NodeRef<Marker>=NodeRef{id:raw};let world=World{token:1};
+ let bytes:[u8;5]=[99,104,105,108,100];
+ let name=bytes[0..5].to_string()??"";
+ let a=world.child_named(raw,name);let b=world.child_named(typed,name);
+ let absent=world.child_named(typed,"other");
+ if a==None||b==None||absent!=None{return 1;}
+ let aa=a.inner();let bb=b.inner();
+ if aa.handle==9&&bb.token==1&&name=="child"{0}else{2}
+}
+"###;
+#[test]
+fn inherent_bound_method_fixed_text_preserves_validated_backing() {
+    let checked=check(INHERENT_FIXED_TEXT);
+    assert!(checked.diagnostics.is_empty(),"{:#?}",checked.diagnostics);
+    let methods=checked.functions.iter().filter(|f|f.signature.name.contains("::child_named::<")).collect::<Vec<_>>();
+    assert_eq!(methods.len(),2);
+    assert!(methods.iter().all(|f|checked.summaries[f.id].independently_verified()));
+    let omitted=check(&INHERENT_FIXED_TEXT.replace(" effects:[]",""));
+    assert!(omitted.diagnostics.iter().any(|d|d.code=="HUE-M003"),"{:#?}",omitted.diagnostics);
+}
+#[test]
+fn inherent_bound_method_fixed_text_refuses_stale_and_false_effects() {
+    let mutated=INHERENT_FIXED_TEXT.replace("let bytes:[u8;5]","let mut bytes:[u8;5]")
+        .replace("let a=world.child_named(raw,name);","bytes[0]=255; let a=world.child_named(raw,name);");
+    let stale=check(&mutated);
+    assert!(stale.diagnostics.iter().any(|d|d.code=="HUE-M003"),"{:#?}",stale.diagnostics);
+    let released=INHERENT_FIXED_TEXT.replace("fn main()->i32{","use std::string::String; @fn main()->i32{")
+        .replace("let bytes:[u8;5]=[99,104,105,108,100];\n let name=bytes[0..5].to_string()??\"\";","let made=String::from@(\"child\");if made==None{return 5;}let owner=made.inner();let name=owner.as_string();~owner;");
+    assert_ne!(released,INHERENT_FIXED_TEXT);
+    let bad=check(&released);
+    assert!(bad.diagnostics.iter().any(|d|d.code=="HUE-M003"),"{:#?}",bad.diagnostics);
+    let false_effect=format!("static mut flag:u64=0; {}",INHERENT_FIXED_TEXT.replace("fn id(self)->NodeID{self.id}","fn id(self)->NodeID{flag=1;self.id}"));
+    let bad=check(&false_effect);
+    assert!(bad.diagnostics.iter().any(|d|d.code=="HUE-M097"),"{:#?}",bad.diagnostics);
+}
+#[test]
+fn inherent_bound_method_fixed_text_does_not_generalize_signature_domains() {
+    // Keep borrowed return, arbitrary pointer inputs, raw string, and trait
+    // method signatures outside this narrow inherent selector admission.
+    for source in [
+        r#"struct W{token:u64} trait A{fn id(self)->u64 effects:[];} impl A for u64{fn id(self)->u64{self}}
+           impl W{fn leak<I:A>(self,id:I,name:string)->string{let n=id.id();name}}
+           fn main(){let w=W{token:1}; let text=w.leak(u64(7),"x");}"#,
+        r#"struct W{token:u64} trait A{fn id(self)->u64 effects:[];} impl A for u64{fn id(self)->u64{self}}
+           impl W{fn f<I:A>(self,id:I,p:&u64)->bool{let n=id.id();*p==n}}
+           fn main(){let w=W{token:1};let n:u64=7;let yes=w.f(n,&n);}"#,
+        r#"struct W{token:u64} trait A{fn id(self)->u64 effects:[];} impl A for u64{fn id(self)->u64{self}}
+           trait B{fn f<I:A>(self,id:I,name:string)->bool;}
+           impl B for W{fn f<I:A>(self,id:I,name:string)->bool{let n=id.id();n==7&&name=="x"}}
+           fn main(){let w=W{token:1};let yes=w.f(u64(7),"x");}"#,
+        r#"struct W{token:u64} trait A{fn id(self)->u64 effects:[];} impl A for u64{fn id(self)->u64{self}}
+           impl W{fn f<I:A>(self,id:I,name:Option<string>)->bool{let n=id.id();n==7&&name!=None}}
+           fn main(){let w=W{token:1};let yes=w.f(u64(7),Option::Some("x"));}"#,
+        r#"struct W{token:u64} trait A{fn id(self)->u64 effects:[];} impl A for u64{fn id(self)->u64{self}}
+           impl W{fn f<I:A>(self,id:I,name:string)->bool{let n=id.id();n==7&&name=="x"}}
+           fn main(){let w=W{token:1};let yes=w.f("not-an-ID","x");}"#,
+    ] {
+        let bad=check(source);
+        assert!(!bad.diagnostics.is_empty(),"{source}");
+        assert!(bad.diagnostics.iter().any(|d|matches!(d.code.as_str(),"HUE-T015"|"HUE-R009"|"HUE-M004"|"HUE-M003"|"HUE-M012")),"{source}\n{:#?}",bad.diagnostics);
+    }
+}

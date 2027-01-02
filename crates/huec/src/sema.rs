@@ -1669,7 +1669,17 @@ fn bound_method_instance(project: &Project, signatures:&[Signature], caller:usiz
             let slot=project.bound_methods[template].input_index;
             sig.type_params==0 && sig.params.len()==project.bound_methods[template].arity
                 && &sig.params[0].ty==receiver && sig.params.get(slot).is_some_and(|p|&p.ty==input)
-                && sig.params.iter().all(|p|generics::supported_argument(&p.ty))
+                // A fixed validated UTF-8 view is not a generic Copy argument.
+                // Inherent methods may carry it in a non-witness slot, where
+                // ordinary entry/call text provenance and the actual abstract
+                // trait effects still govern every read. Do not admit pointers,
+                // owners, text containers, trait method signatures or new
+                // borrowing return channels through generic selection.
+                && sig.params.iter().enumerate().all(|(index,p)|
+                    generics::supported_argument(&p.ty) ||
+                    (index!=0 && index!=slot && p.ty==Type::String
+                        && matches!(project.bound_methods[template].outer,crate::resolve::BoundMethodOwner::Inherent{..})
+                        && generics::supported_argument(&sig.ret)))
                 && forwarding.is_none_or(|wit|project.functions[id].bound_instance.as_ref().is_some_and(|instance|instance.implementation==wit))
         }),forwarding)
 }
