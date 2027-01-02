@@ -478,3 +478,62 @@ fn f16_bits_artifact_warm_edit_and_nominal_wire_profile(){
     assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
     assert_eq!(Command::new(&exe).arg(packet).status().unwrap().code(),Some(0));
 }
+
+#[test]
+#[cfg(target_os="macos")]
+fn wide128_nominal_wrong_profile_and_call_refusals(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let main="@fn main()->i32{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){return 1;}let k=#resident::prepare_wide128_fn[d,kernel,7,&mut s];resident::close_device(d);if k.is_null(){return 2;}resident::close_kernel(k);0}";
+    for (kernel,why) in [
+        ("#[abi(C)] struct Lookalike{lo:u64,hi:u64} fn kernel(v:Lookalike,index:u32)->Lookalike{v}","exact nominal"),
+        ("fn kernel(v:u64,index:u32)->u64{v}","exact nominal"),
+        ("fn kernel(v:f128,index:u32)->f128{v}","exact nominal"),
+        ("fn kernel(v:u128,index:u32)->u128{v.wrapping_add(v)}","without contracts or calls"),
+        ("fn kernel(v:u128,index:u32)->u128{v+v}","without contracts or calls"),
+        ("fn kernel(v:i128,index:u32)->i128{v-v}","without contracts or calls"),
+        ("fn kernel(v:u128,index:u32)->u128{v*v}","without contracts or calls"),
+        ("fn kernel(v:u128,index:u32)->u128{v/v}","without contracts or calls"),
+        ("use std::num; fn kernel(v:u128,index:u32)->u128{num::U128{lo:v.lo+1,hi:v.hi}}","independently verify"),
+    ]{
+        let c=check(&mut s,&p,&format!("use std::gpu::resident; {kernel} {main}"));
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains(why)),"{kernel}: {:#?}",c.diagnostics);
+    }
+    let ordinary=main.replace("prepare_wide128_fn","prepare_fn");
+    let c=check(&mut s,&p,&format!("use std::gpu::resident; fn kernel(v:u128,index:u32)->u128{{v}} {ordinary}"));
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("prepare_wide128_fn")),"{:#?}",c.diagnostics);
+}
+#[test]
+fn wide128_unsupported_backend_rejects(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Linux);s.set_shader_backend(ShaderBackend::Vulkan);
+    let c=check(&mut s,&p,"use std::gpu::resident; fn kernel(v:u128,i:u32)->u128{v} @fn main()->i32{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){return 1;}let k=#resident::prepare_wide128_fn[d,kernel,7,&mut s];resident::close_device(d);if k.is_null(){return 2;}resident::close_kernel(k);0}");
+    assert!(!c.diagnostics.is_empty());
+}
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires real Apple7+ Metal GPU and installed Apple shader compiler"]
+fn wide128_artifact_edit_and_nominal_wire(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let source=|body|format!("use std::num; use std::gpu::resident; fn kernel(value:u128,index:u32)->u128{{{body}}} @fn main()->i32{{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){{return 1;}}let k=#resident::prepare_wide128_fn[d,kernel,64,&mut s];resident::close_device(d);if k.is_null(){{return 2;}}resident::close_kernel(k);0}}");
+    let bytes=|c:&hue::Check|{
+        let b=artifact_bytes(c);assert_eq!(&b[..4],b"HGM7");
+        assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()),11);
+        assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize,b.len()-16);
+        assert_eq!(&b[16..20],b"HMC1");b
+    };
+    let a=bytes(&check(&mut s,&p,&source("num::U128{lo:value.lo.bit_xor(1),hi:value.hi}")));
+    let b=bytes(&check(&mut s,&p,&source("value")));
+    assert_ne!(a,b);assert_eq!(a,bytes(&check(&mut s,&p,&source("num::U128{lo:value.lo.bit_xor(1),hi:value.hi}"))));
+    let wrong=source("value").replace("prepare_wide128_fn","prepare_fn");
+    let c=check(&mut s,&p,&wrong);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("prepare_wide128_fn")));
+    let packet=f.0.join("wide128.hgm7");fs::write(&packet,&a).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let exe=f.0.join("wire");
+    let r=Command::new("/usr/bin/clang").args(["-O2","-fno-objc-arc"])
+        .arg(root.join("tests/native/gpu_wide128_wire.m"))
+        .args(["-framework","Foundation","-framework","Metal","-o"]).arg(&exe).output().unwrap();
+    assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
+    assert_eq!(Command::new(&exe).arg(packet).status().unwrap().code(),Some(0));
+}

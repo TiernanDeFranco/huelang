@@ -3,6 +3,7 @@
 mod compute;
 pub(crate) mod hue_map_ir;
 mod f16_bits;
+mod wide128;
 mod compact_builtin;
 mod constants;
 mod draw;

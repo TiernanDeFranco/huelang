@@ -1387,10 +1387,10 @@ impl Expander<'_> {
             let m=&self.project.macros[*id];
             self.project.is_std_module(m.module)&&matches!(self.project.qualified_module(m.module).as_str(),"std::gpu"|"std::gpu::resident")
                 &&matches!(&m.kind,MacroKind::Pattern(d) if d.name=="prepare_fn" ||
-                    (matches!(d.name.as_str(),"prepare_packed8_fn"|"prepare_f16_bits_fn")&&self.project.qualified_module(m.module)=="std::gpu::resident"))
+                    (matches!(d.name.as_str(),"prepare_packed8_fn"|"prepare_f16_bits_fn"|"prepare_wide128_fn")&&self.project.qualified_module(m.module)=="std::gpu::resident"))
         });
         if !allowed {
-            self.error("HUE-R014","GPU kernel query belongs to std::gpu::prepare_fn or std::gpu::resident::prepare_fn / prepare_packed8_fn / prepare_f16_bits_fn",span);return error;
+            self.error("HUE-R014","GPU kernel query belongs to std::gpu::prepare_fn or std::gpu::resident::prepare_fn / prepare_packed8_fn / prepare_f16_bits_fn / prepare_wide128_fn",span);return error;
         }
         let (Some(first),Some(last))=(tokens.first(),tokens.last()) else {
             self.error("HUE-R014","GPU prepare_fn expects a named ordinary function and literal workgroup size",span);return error;
@@ -1413,7 +1413,8 @@ impl Expander<'_> {
         let resident=self.active.last().is_some_and(|(id,_)|self.project.qualified_module(self.project.macros[*id].module)=="std::gpu::resident");
         let packed8=resident&&self.active.last().is_some_and(|(id,_)|matches!(&self.project.macros[*id].kind,MacroKind::Pattern(d) if d.name=="prepare_packed8_fn"));
         let f16_bits=resident&&self.active.last().is_some_and(|(id,_)|matches!(&self.project.macros[*id].kind,MacroKind::Pattern(d) if d.name=="prepare_f16_bits_fn"));
-        Expr{kind:E::GpuKernelArtifact{path:path.clone(),width,resident,packed8,f16_bits},span}
+        let wide128=resident&&self.active.last().is_some_and(|(id,_)|matches!(&self.project.macros[*id].kind,MacroKind::Pattern(d) if d.name=="prepare_wide128_fn"));
+        Expr{kind:E::GpuKernelArtifact{path:path.clone(),width,resident,packed8,f16_bits,wide128},span}
     }
 
     fn ordinary_call(&mut self, path: Vec<String>, args: Vec<TokenTree>,

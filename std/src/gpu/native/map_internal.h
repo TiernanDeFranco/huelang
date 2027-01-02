@@ -14,7 +14,9 @@ enum HueGpuMapElement {
     HUE_GPU_MAP_I64 = 7,
     HUE_GPU_MAP_U8 = 8,
     HUE_GPU_MAP_I8 = 9,
-    HUE_GPU_MAP_F16_BITS = 10
+    HUE_GPU_MAP_F16_BITS = 10,
+    HUE_GPU_MAP_U128 = 11,
+    HUE_GPU_MAP_I128 = 12
 };
 #define HUE_GPU_MAP_PACKET 0x314d4748u /* HGM1, little endian */
 #define HUE_GPU_MAP_NATIVE16_PACKET 0x324d4748u /* HGM2, native16 / 4-byte carrier */
@@ -25,6 +27,12 @@ enum HueGpuMapElement {
 #define HUE_GPU_MAP_PACKED8_PACKET 0x354d4748u /* HGM5, widened byte arithmetic / packed word resident storage */
 
 #define HUE_GPU_MAP_F16_BITS_PACKET 0x364d4748u /* HGM6, nominal F16 raw-bit storage / exact sign flip */
+
+ #define HUE_GPU_MAP_WIDE128_PACKET 0x374d4748u /* HGM7, two-u64 emulated integer storage */
+
+static inline int hue_gpu_map_wide128_kind(uint32_t kind) {
+    return kind == HUE_GPU_MAP_U128 || kind == HUE_GPU_MAP_I128;
+}
 
 static inline int hue_gpu_map_valid_kind(uint32_t kind) {
     return kind >= HUE_GPU_MAP_U32 && kind <= HUE_GPU_MAP_F32;

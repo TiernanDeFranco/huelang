@@ -1,0 +1,5 @@
+# Explicit emulated 128-bit resident integer map (Metal)
+
+`#resident::prepare_wide128_fn[d,ordinary_fn,7,&mut status]` prepares a verified ordinary `(u128,u32)->u128` or `(i128,u32)->i128` kernel. The exact standard repr(C) values use two native 64-bit unsigned limbs, 16 bytes per element. Arithmetic is explicitly composed from independently verified limb operations; **not native 128-bit GPU arithmetic**. No arbitrary record or host method calls, including the standard wide wrapping methods, are admitted yet. Checked operators, divide/multiply at wide type or arbitrary method calls are rejected. One invocation exclusively owns each 16-byte element. No automatic CPU fallback.
+
+This example verifies all 65,537 edge/random elements after three resident dispatches for each wide type, raw identity, byte-exact storage, cross-device and same-width wrong-kind refusal, initialized-prefix and suffix, and disjointness. Independent C unsigned __int128 oracle tests full width without sharing kernel arithmetic. Apple7+ Metal only, dev and release builds; no hidden intermediate host transfer.

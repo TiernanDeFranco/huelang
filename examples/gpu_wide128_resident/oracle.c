@@ -1,0 +1,7 @@
+#include "oracle.h"
+int32_t fill_bits(Wide *out,uint64_t n){if(n!=65537)return 0;fill(out,(uint32_t)n);return 1;}
+int32_t check_bits(const Wide *out,uint64_t n){if(n!=65537)return 0;Wide *v=malloc(n*sizeof *v);if(!v)return 0;fill(v,(uint32_t)n);for(uint32_t i=0;i<n;i++){Big x=unpack(v[i]);for(unsigned j=0;j<3;j++)x=expected(x,i);if(unpack(out[i])!=x){fprintf(stderr,"unsigned mismatch %u\n",i);free(v);return 0;}}free(v);return 1;}
+int32_t check_identity(const Wide *out,uint64_t n){if(n!=65537)return 0;Wide *v=malloc(n*sizeof *v);if(!v)return 0;fill(v,(uint32_t)n);int32_t ok=!memcmp(out,v,n*sizeof *v);free(v);return ok;}
+int32_t check_partial(const Wide *out,uint64_t n,uint32_t count){if(n!=65537||count>n)return 0;Wide *v=malloc(n*sizeof *v);if(!v)return 0;fill(v,(uint32_t)n);Big sentinel=unpack((Wide){UINT64_C(0x5555555555555555),UINT64_C(0x5555555555555555)});for(uint32_t i=0;i<n;i++){Big x=i<count?expected(unpack(v[i]),i):sentinel;if(unpack(out[i])!=x){fprintf(stderr,"partial mismatch %u count %u\n",i,count);free(v);return 0;}}free(v);return 1;}
+int32_t fill_signed(Signed *out,uint64_t n){if(n!=65537)return 0;Wide *v=malloc(n*sizeof *v);if(!v)return 0;fill(v,(uint32_t)n);memcpy(out,v,n*sizeof *v);free(v);return 1;}
+int32_t check_signed(const Signed *out,uint64_t n){if(n!=65537)return 0;Wide *v=malloc(n*sizeof *v);if(!v)return 0;fill(v,(uint32_t)n);for(uint32_t i=0;i<n;i++){Big x=unpack(v[i]);for(unsigned j=0;j<3;j++)x=(x^((Big)1<<127))+1;if(unpack(out[i].bits)!=x){fprintf(stderr,"signed mismatch %u\n",i);free(v);return 0;}}free(v);return 1;}

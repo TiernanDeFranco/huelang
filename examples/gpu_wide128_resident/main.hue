@@ -1,0 +1,129 @@
+use std::gpu::resident;
+use std::num;
+use C "oracle.c";
+trusted ffi fn fill_bits(out:&mut [u128])->i32 effects:[Write(out)];
+trusted ffi fn check_bits(out:&[u128])->i32 effects:[Read(out)];
+trusted ffi fn check_identity(out:&[u128])->i32 effects:[Read(out)];
+trusted ffi fn fill_signed(out:&mut [i128])->i32 effects:[Write(out)];
+trusted ffi fn check_signed(out:&[i128])->i32 effects:[Read(out)];
+trusted ffi fn check_partial(out:&[u128],count:u32)->i32 effects:[Read(out)];
+fn identity(value:u128,index:u32)->u128 {value}
+fn step(value:u128,index:u32)->u128 {
+    let delta_lo:u64=18446744073709551615-u64(index);
+    let delta_hi:u64=9223372036854775809+u64(index);
+    let lo=value.lo.wrapping_add(delta_lo);
+    let hi=value.hi.wrapping_add(delta_hi);
+    let b_lo=lo.bit_xor(2459565876494606882);
+    let result_lo=b_lo.wrapping_sub(12297829382473034410);
+    if lo<value.lo {
+        let b_hi=hi.wrapping_add(1).bit_xor(12297829382473034410);
+        if b_lo<12297829382473034410{return num::U128{lo:result_lo,hi:b_hi.wrapping_sub(2)};}
+        return num::U128{lo:result_lo,hi:b_hi.wrapping_sub(1)};
+    }
+    let b_hi=hi.bit_xor(12297829382473034410);
+    if b_lo<12297829382473034410{return num::U128{lo:result_lo,hi:b_hi.wrapping_sub(2)};}
+    num::U128{lo:result_lo,hi:b_hi.wrapping_sub(1)}
+}
+fn signed_step(value:i128,index:u32)->i128{
+    let lo=value.bits.lo.wrapping_add(1);
+    let hi=value.bits.hi.bit_xor(9223372036854775808);
+    if lo==0{return num::I128{bits:num::U128{lo,hi:hi.wrapping_add(1)}};}
+    num::I128{bits:num::U128{lo,hi}}
+}
+fn work(id:resident::Kernel,k:resident::Kernel,a:resident::Buffer,b:resident::Buffer,
+    wrong:resident::Buffer,other:resident::Buffer,values:&mut [u128],partial:&mut [u128])->i32
+    req:[Disjoint(values,values.len(),partial,partial.len())]
+    effects:[BorrowHandle(id,resident::close_kernel),BorrowHandle(k,resident::close_kernel),
+    BorrowHandle(a,resident::close_buffer),BorrowHandle(b,resident::close_buffer),
+    BorrowHandle(wrong,resident::close_buffer),BorrowHandle(other,resident::close_buffer),
+    Read(values),Write(values),Read(partial),Write(partial)]
+{
+    if resident::storage_bytes(a)!=1048592||resident::storage_bytes(b)!=1048592||
+       resident::storage_bytes(wrong)!=112||resident::storage_bytes(other)!=112{return 10;}
+    let sentinel=num::U128{lo:6148914691236517205,hi:6148914691236517205};
+    let mut small:[u128;3]=[sentinel,sentinel,sentinel];
+    let wrong_type:[i128;3]=[1,2,3];
+    if resident::download(a,&mut small)!=resident::invalid_state(){return 11;}
+    for i in 0..3{if small[i].lo!=6148914691236517205||small[i].hi!=6148914691236517205{return 12;}}
+    if resident::upload(wrong,&wrong_type)!=resident::ok(){return 13;}
+    if resident::upload(other,&small)!=resident::ok(){return 14;}
+    if resident::upload(b,partial)!=resident::ok(){return 15;}
+    if resident::dispatch(k,a,b,3)!=resident::invalid_state(){return 16;}
+    if resident::dispatch(k,a,b,65538)!=resident::limit(){return 17;}
+    if resident::upload(a,&wrong_type)!=resident::invalid_argument(){return 18;}
+    if resident::download(wrong,&mut small)!=resident::invalid_argument(){return 19;}
+    if resident::upload(a,&small)!=resident::ok(){return 20;}
+    if resident::dispatch(k,a,b,4)!=resident::invalid_state(){return 21;}
+    if resident::dispatch(k,a,a,3)!=resident::invalid_argument(){return 22;}
+    if resident::dispatch(k,a,wrong,3)!=resident::invalid_argument(){return 23;}
+    if resident::dispatch(k,a,other,3)!=resident::invalid_argument(){return 24;}
+    if resident::download(b,&mut small)!=resident::ok(){return 25;}
+    for i in 0..3{if small[i].lo!=6148914691236517205||small[i].hi!=6148914691236517205{return 26;}}
+    if resident::upload(a,values)!=resident::ok(){return 27;}
+    let counts:[u32;6]=[0,1,3,4,5,65537];
+    for i in 0..6{
+        if resident::dispatch(k,a,b,counts[i])!=resident::ok(){return 28;}
+        if resident::download(b,partial)!=resident::ok(){return 29;}
+        if check_partial(partial,counts[i])!=1{return 30;}
+    }
+    // Prove raw nominal identity independently, then repeat three actual
+    // arithmetic dispatches with no host transfer between them.
+    if resident::dispatch(id,a,b,65537)!=resident::ok(){return 38;}
+    if resident::download(b,partial)!=resident::ok(){return 39;}
+    if check_identity(partial)!=1{return 40;}
+    if resident::dispatch(k,a,b,65537)!=resident::ok(){return 31;}
+    if resident::dispatch(k,b,a,65537)!=resident::ok(){return 32;}
+    if resident::dispatch(k,a,b,65537)!=resident::ok(){return 33;}
+    if resident::download(b,values)!=resident::ok(){return 34;}
+    if check_bits(values)!=1{return 35;}
+    0
+}
+@fn unsigned_run()->i32 {
+    let zero=num::U128{lo:0,hi:0};
+    let v=try_filled_array@(65537,zero);if v==None{return 1;}let mut v=v.inner();
+    if fill_bits(&mut v)!=1{return 2;}
+    let p=try_filled_array@(65537,num::U128{lo:6148914691236517205,hi:6148914691236517205});if p==None{return 3;}let mut p=p.inner();
+    let mut s:i32=0;
+    let d=resident::open@(&mut s);if d.is_null(){return 4;}
+    let d2=resident::open@(&mut s);if d2.is_null(){resident::close_device(d);return 5;}
+    let id=#resident::prepare_wide128_fn[d,identity,7,&mut s];if id.is_null(){resident::close_device(d2);resident::close_device(d);return 6;}
+    let k=#resident::prepare_wide128_fn[d,step,7,&mut s];if k.is_null(){resident::close_kernel(id);resident::close_device(d2);resident::close_device(d);return 7;}
+    let a=#resident::allocate[u128,d,65537,&mut s];if a.is_null(){resident::close_kernel(k);resident::close_kernel(id);resident::close_device(d2);resident::close_device(d);return 8;}
+    let b=#resident::allocate[u128,d,65537,&mut s];if b.is_null(){resident::close_buffer(a);resident::close_kernel(k);resident::close_kernel(id);resident::close_device(d2);resident::close_device(d);return 9;}
+    let wrong=#resident::allocate[i128,d,7,&mut s];if wrong.is_null(){resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);resident::close_kernel(id);resident::close_device(d2);resident::close_device(d);return 36;}
+    let other=#resident::allocate[u128,d2,7,&mut s];if other.is_null(){resident::close_buffer(wrong);resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);resident::close_kernel(id);resident::close_device(d2);resident::close_device(d);return 37;}
+    resident::close_device(d2);resident::close_device(d);
+    let rc=work(id,k,a,b,wrong,other,&mut v,&mut p);
+    resident::close_buffer(other);resident::close_buffer(wrong);resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);resident::close_kernel(id);
+    rc
+}
+
+fn signed_work(k:resident::Kernel,a:resident::Buffer,b:resident::Buffer,v:&mut [i128])->i32
+    effects:[BorrowHandle(k,resident::close_kernel),BorrowHandle(a,resident::close_buffer),BorrowHandle(b,resident::close_buffer),Read(v),Write(v)]
+{
+    if resident::storage_bytes(a)!=1048592||resident::storage_bytes(b)!=1048592{return 50;}
+    if resident::upload(a,v)!=resident::ok(){return 51;}
+    if resident::dispatch(k,a,b,65537)!=resident::ok(){return 52;}
+    if resident::dispatch(k,b,a,65537)!=resident::ok(){return 53;}
+    if resident::dispatch(k,a,b,65537)!=resident::ok(){return 54;}
+    if resident::download(b,v)!=resident::ok(){return 55;}
+    if check_signed(v)!=1{return 56;}
+    0
+}
+@fn signed_run()->i32 {
+    let zero:i128=0;let v=try_filled_array@(65537,zero);if v==None{return 60;}let mut v=v.inner();
+    if fill_signed(&mut v)!=1{return 61;}
+    let mut s:i32=0;
+    let d=resident::open@(&mut s);if d.is_null(){return 62;}
+    let k=#resident::prepare_wide128_fn[d,signed_step,7,&mut s];if k.is_null(){resident::close_device(d);return 63;}
+    let a=#resident::allocate[i128,d,65537,&mut s];if a.is_null(){resident::close_kernel(k);resident::close_device(d);return 64;}
+    let b=#resident::allocate[i128,d,65537,&mut s];if b.is_null(){resident::close_buffer(a);resident::close_kernel(k);resident::close_device(d);return 65;}
+    resident::close_device(d);
+    let rc=signed_work(k,a,b,&mut v);
+    resident::close_buffer(b);resident::close_buffer(a);resident::close_kernel(k);
+    rc
+}
+@fn main()->i32 {
+    let s=unsigned_run@();if s!=0{return s;}
+    signed_run@()
+}
