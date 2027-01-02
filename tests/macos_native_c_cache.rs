@@ -557,6 +557,45 @@ fn copy_source_tree(from: &Path, to: &Path) {
     }
 }
 
+// The Apple cache intentionally admits only sufficiently large eligible C
+// workloads. Metal source bytes do not count toward the 256 KiB threshold,
+// and compact literal lowering can put these fixtures below it. Use a real, runtime-checked C data workload
+// alongside each unchanged GPU oracle; this is not padding or an override.
+fn add_eligible_c_workload(project: &Path) {
+    use std::fmt::Write as _;
+    let src = project.join("src");
+    let mut c = String::from("#include <stdint.h>\nstatic const uint32_t words[40000]={\n");
+    let mut expected = 0u32;
+    for i in 0..40000u32 {
+        let value = i.wrapping_mul(2654435761).wrapping_add(0x4d3c2b1a);
+        expected = expected.wrapping_add(value);
+        write!(&mut c, "{value}u,").unwrap();
+        if i % 16 == 15 {
+            c.push('\n');
+        }
+    }
+    writeln!(&mut c, "}};\nint cache_workload_probe(void){{uint32_t sum=0;for(unsigned i=0;i<40000;i++)sum+=words[i];return sum=={expected}u?0:99;}}").unwrap();
+    assert!(c.len() > 256 * 1024);
+    fs::write(src.join("cache_workload.c"), c).unwrap();
+    let main = src.join("main.hue");
+    let original = fs::read_to_string(&main).unwrap();
+    let signature = if original.contains("@fn main()->i32 {") {
+        "@fn main()->i32 {"
+    } else {
+        "@fn main() -> i32 {"
+    };
+    assert_eq!(original.matches(signature).count(), 1);
+    let mut source = original.replacen(
+        signature,
+        &format!("{signature}\n    let cache_status=cache_workload_probe();if cache_status!=0{{return cache_status;}}"),
+        1,
+    );
+    // Keep the original leading module documentation attached to its module.
+    let at = source.find('\n').unwrap() + 1;
+    source.insert_str(at, "use C \"cache_workload.c\";\ntrusted ffi fn cache_workload_probe()->i32 effects: [];\n");
+    fs::write(main, source).unwrap();
+}
+
 #[test]
 #[ignore = "requires stock Apple Silicon native C and Metal SDK (offscreen only)"]
 fn apple_objc_cache_real_metal_outputs() {
@@ -564,17 +603,18 @@ fn apple_objc_cache_real_metal_outputs() {
     let scratch = Scratch::new();
     let cli = cli();
     for (name, expected_units) in [
-        ("render_metal_compute", 9),
-        ("render_metal_hdr", 7),
-        ("render_metal_indexed", 7),
+        ("render_metal_compute", 10),
+        ("render_metal_hdr", 8),
+        ("render_metal_indexed", 8),
     ] {
         let original = root.join("examples").join(name);
         let project = scratch.0.join(name);
         fs::create_dir(&project).unwrap();
         fs::copy(original.join("hue.toml"), project.join("hue.toml")).unwrap();
         copy_source_tree(&original.join("src"), &project.join("src"));
+        add_eligible_c_workload(&project);
         let cache = scratch.0.join(format!("{name}-cache"));
-        let flags = ["--release", "--shader-backend", "metal"];
+        let flags = ["--release", "--shader-backend", "metal", "--c-cache"];
         let cold = build(
             &cli,
             root,
