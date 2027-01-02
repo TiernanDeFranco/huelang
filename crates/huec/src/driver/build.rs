@@ -496,7 +496,7 @@ pub(super) fn run(
             });
             phases["retain_unused_verified"] = json!(options.optimizations.retain_unused_verified);
             if let Some(t)=&built.c_phase_timing {
-                phases["c_phase_timings"]=json!({"input_stage_wall_ms":t.input_stage_wall_ms,"cache_identity_wall_ms":t.cache_identity_wall_ms,"worker_wall_ms":t.worker_wall_ms,"preprocess_worker_elapsed_sum_ms":t.preprocess_sum_ms,"cache_lookup_worker_elapsed_sum_ms":t.cache_lookup_sum_ms,"compile_worker_elapsed_sum_ms":t.compile_sum_ms,"cache_publish_worker_elapsed_sum_ms":t.cache_publish_sum_ms,"integrated_preprocess_compile_calls":t.integrated_compile_calls,"hermetic_preprocess_hits":t.hermetic_hits,"hermetic_asm_fallbacks":t.hermetic_fallbacks});
+                phases["c_phase_timings"]=json!({"input_stage_wall_ms":t.input_stage_wall_ms,"cache_identity_wall_ms":t.cache_identity_wall_ms,"worker_wall_ms":t.worker_wall_ms,"hermetic_verify_wall_ms":t.hermetic_verify_wall_ms,"hermetic_reference_publish_wall_ms":t.hermetic_reference_publish_wall_ms,"preprocess_worker_elapsed_sum_ms":t.preprocess_sum_ms,"cache_lookup_worker_elapsed_sum_ms":t.cache_lookup_sum_ms,"compile_worker_elapsed_sum_ms":t.compile_sum_ms,"cache_publish_worker_elapsed_sum_ms":t.cache_publish_sum_ms,"integrated_preprocess_compile_calls":t.integrated_compile_calls,"hermetic_preprocess_hits":t.hermetic_hits,"hermetic_asm_fallbacks":t.hermetic_fallbacks});
             }
             phases["native_body_copy_workers"] = json!(native_body_copy_workers);
             phases["object_cache_key_ms"] = json!(object_cache_times.0);
@@ -1155,6 +1155,8 @@ struct CPhaseTiming {
     input_stage_wall_ms:f64,
     cache_identity_wall_ms:f64,
     worker_wall_ms:f64,
+    hermetic_verify_wall_ms:f64,
+    hermetic_reference_publish_wall_ms:f64,
     preprocess_sum_ms:f64,
     cache_lookup_sum_ms:f64,
     compile_sum_ms:f64,
@@ -1548,17 +1550,22 @@ fn compile(
         compile_unit((index, &units[index]))
     })?;
     let worker_wall_ms=optional_elapsed(worker_started);
-    #[cfg(windows)]if hermetic.is_some(){
+    #[cfg(not(windows))]let (hermetic_verify_wall_ms,hermetic_reference_publish_wall_ms)=(0.,0.);
+    #[cfg(windows)]let (hermetic_verify_wall_ms,hermetic_reference_publish_wall_ms)=if hermetic.is_some(){
         let cache=object_cache.as_ref().ok_or("hermetic C cache unavailable")?;
+        let verify=options.detailed_timings.then(Instant::now);
         cache.verify_compiler(Path::new(&toolchain.as_ref().expect("hermetic C tools").driver),jobs).map_err(|e|e.to_string())?;
-        for result in &results{if let Some((fast,key))=&result.fast_record{cache.store_fast(fast,key).map_err(|e|e.to_string())?;}}
-    }
+        let verify_ms=optional_elapsed(verify);
+        let publish=options.detailed_timings.then(Instant::now);
+        cache.store_fast_batch(results.iter().filter_map(|r|r.fast_record.as_ref().map(|(fast,key)|(fast.as_str(),key.as_str())))).map_err(|e|e.to_string())?;
+        (verify_ms,optional_elapsed(publish))
+    }else{(0.,0.)};
     // All actual C reads and cache-reference publication are complete. The
     // ordinary linker must be free to create/rename its private output.
     drop(hermetic);
     let c_cache_hits=results.iter().filter(|result|result.hit).count();
     let c_phase_timing=options.detailed_timings.then(||{
-        let mut t=CPhaseTiming{input_stage_wall_ms,cache_identity_wall_ms,worker_wall_ms,..Default::default()};
+        let mut t=CPhaseTiming{input_stage_wall_ms,cache_identity_wall_ms,worker_wall_ms,hermetic_verify_wall_ms,hermetic_reference_publish_wall_ms,..Default::default()};
         for result in &results {
             t.preprocess_sum_ms+=result.preprocess_ms;t.cache_lookup_sum_ms+=result.cache_lookup_ms;
             t.compile_sum_ms+=result.compile_ms;t.cache_publish_sum_ms+=result.cache_publish_ms;

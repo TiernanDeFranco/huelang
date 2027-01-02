@@ -4,6 +4,8 @@
 //! u16/i16 buffers use native two-byte GPU elements on the verified Apple7+
 //! storage profile. u64/i64 use native eight-byte GPU elements on that
 //! conservative profile, with successful native pipeline creation. Unsupported devices reject allocation/preparation.
+//! u8/i8 require the explicit prepare_packed8_fn macro: four logical bytes
+//! share one physical u32 word, with widened 32-bit arithmetic, not native int8.
 #[target(MacOS)]
 use C "native/resident_metal.m";
 pub use std::gpu::{ok,invalid_argument,invalid_state,unsupported,out_of_memory,limit,backend_error,invalid_handle};
@@ -26,7 +28,7 @@ pub trusted ffi fn close_buffer(buffer:Buffer)
 pub trusted ffi fn close_kernel(kernel:Kernel)
     symbol:"hue_gpu_resident_close_kernel" effects:[Release(kernel)];
 
-/// Actual native Metal buffer byte length (logical storage, not an estimate
+/// Actual native Metal buffer byte length (packed8 includes final word padding, not an estimate
 /// of physical VRAM allocation). The caller retains the buffer owner.
 #[target(MacOS)]
 pub trusted ffi fn storage_bytes(buffer:Buffer)->u64
@@ -42,6 +44,8 @@ pub fn element_kind<T:Copy>()->u32 {
     #else #if same_type::<T,i16>() { 5 }
     #else #if same_type::<T,u64>() { 6 }
     #else #if same_type::<T,i64>() { 7 }
+    #else #if same_type::<T,u8>() { 8 }
+    #else #if same_type::<T,i8>() { 9 }
     #else { #[assert(false)]; 0 }
 }
 // Internal checked transport boundary: all other numeric tags fail closed.
@@ -68,6 +72,21 @@ pub trusted ffi @fn prepare_bytes(bytes:&[u8],device:Device,width:u32,status:&mu
 pub macro prepare_fn {
     ($device:expr,$function:expr,$status:expr) => {
         #std::gpu::resident::prepare_fn[$device,$function,64,$status]
+    };
+    ($device:expr,$function:expr,$width:expr,$status:expr) => { {
+        #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
+            std::gpu::resident::prepare_bytes@(#std::gpu::kernel_bytes[$function,$width],$device,$width,$status)
+        } #else {
+            #[assert(false)];
+        }
+    } }
+}
+/// Explicit opt-in to packed byte storage and verified widened 32-bit
+/// arithmetic. A workgroup width counts physical words (four logical
+/// elements per invocation). No native int8 arithmetic is claimed.
+pub macro prepare_packed8_fn {
+    ($device:expr,$function:expr,$status:expr) => {
+        #std::gpu::resident::prepare_packed8_fn[$device,$function,64,$status]
     };
     ($device:expr,$function:expr,$width:expr,$status:expr) => { {
         #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
@@ -125,6 +144,22 @@ trusted ffi fn download_u64(buffer:Buffer,output:&mut [u64])->i32
 trusted ffi fn download_i64(buffer:Buffer,output:&mut [i64])->i32
     symbol:"hue_gpu_resident_download_i64" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
 
+#[target(MacOS)]
+trusted ffi fn upload_u8(buffer:Buffer,input:&[u8])->i32
+    symbol:"hue_gpu_resident_upload_u8" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+
+#[target(MacOS)]
+trusted ffi fn upload_i8(buffer:Buffer,input:&[i8])->i32
+    symbol:"hue_gpu_resident_upload_i8" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+
+#[target(MacOS)]
+trusted ffi fn download_u8(buffer:Buffer,output:&mut [u8])->i32
+    symbol:"hue_gpu_resident_download_u8" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+
+#[target(MacOS)]
+trusted ffi fn download_i8(buffer:Buffer,output:&mut [i8])->i32
+    symbol:"hue_gpu_resident_download_i8" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+
 /// Explicit synchronous upload into the initialized prefix of resident storage.
 #[target(MacOS)]
 pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
@@ -137,6 +172,8 @@ pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
     #else #if same_type::<T,i16>() { upload_i16(buffer,input) }
     #else #if same_type::<T,i64>() { upload_i64(buffer,input) }
     #else #if same_type::<T,u64>() { upload_u64(buffer,input) }
+    #else #if same_type::<T,i8>() { upload_i8(buffer,input) }
+    #else #if same_type::<T,u8>() { upload_u8(buffer,input) }
     #else { #[assert(false)]; invalid_argument() }
 }
 /// Explicit synchronous readback from initialized resident storage only.
@@ -151,6 +188,8 @@ pub fn download<T:Copy>(buffer:Buffer,output:&mut [T])->i32
     #else #if same_type::<T,i16>() { download_i16(buffer,output) }
     #else #if same_type::<T,i64>() { download_i64(buffer,output) }
     #else #if same_type::<T,u64>() { download_u64(buffer,output) }
+    #else #if same_type::<T,i8>() { download_i8(buffer,output) }
+    #else #if same_type::<T,u8>() { download_u8(buffer,output) }
     #else { #[assert(false)]; invalid_argument() }
 }
 

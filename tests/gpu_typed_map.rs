@@ -329,3 +329,68 @@ fn native64_artifact_warm_edit_and_wire_profile(){
     assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
     assert_eq!(Command::new(&exe).arg(packet).status().unwrap().code(),Some(0));
 }
+
+#[test]
+fn packed8_explicit_profile_is_required_and_convenience_rejects(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    for backend in [ShaderBackend::Vulkan,ShaderBackend::Metal]{
+        let mut s=Session::default();
+        if matches!(backend,ShaderBackend::Metal){s.set_source_os(SourceOs::Macos);}
+        else{s.set_source_os(SourceOs::Linux);}
+        s.set_shader_backend(backend);
+        let c=check(&mut s,&p,&format!("{PREFIX}fn kernel(value:u8,index:u32)->u8{{value}} {MAIN}"));
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("prepare_packed8_fn")),"{:#?}",c.diagnostics);
+    }
+}
+
+#[test]
+#[cfg(target_os="macos")]
+fn packed8_guarded_proof_and_wrong_profile_refusals(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let main="@fn main()->i32{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){return 1;}let k=#resident::prepare_packed8_fn[d,kernel,7,&mut s];resident::close_device(d);if k.is_null(){return 2;}resident::close_kernel(k);0}";
+    for (kernel,why) in [
+        ("fn kernel(value:u8,index:u32)->u8{value+1}","independently verify"),
+        ("fn kernel(value:u8,index:u32)->u8{value.shl(1)}","independently verify"),
+        ("fn kernel(value:u8,index:u32)->u8{value.shr(8)}","independently verify"),
+        ("fn kernel(value:i8,index:u32)->i8{-value}","independently verify"),
+        ("fn kernel(value:u32,index:u32)->u32{value}","prepare_packed8_fn"),
+        ("fn kernel(value:f16,index:u32)->f16{value}","effect-free"),
+    ]{
+        let c=check(&mut s,&p,&format!("use std::gpu::resident; {kernel} {main}"));
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains(why)),"{kernel}: {:#?}",c.diagnostics);
+    }
+    let ordinary=main.replace("prepare_packed8_fn","prepare_fn");
+    let c=check(&mut s,&p,&format!("use std::gpu::resident; fn kernel(value:u8,index:u32)->u8{{value}} {ordinary}"));
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("prepare_packed8_fn")),"{:#?}",c.diagnostics);
+}
+
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires real Apple7+ Metal GPU and installed Apple shader compiler"]
+fn packed8_artifact_warm_edit_and_physical_wire_profile(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let source=|k|format!("use std::gpu::resident; fn kernel(value:u8,index:u32)->u8{{value.wrapping_add({k})}} @fn main()->i32{{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){{return 1;}}let k=#resident::prepare_packed8_fn[d,kernel,64,&mut s];resident::close_device(d);if k.is_null(){{return 2;}}resident::close_kernel(k);0}}");
+    let bytes=|c:&hue::Check|{
+        let b=artifact_bytes(c);assert_eq!(&b[..4],b"HGM5");
+        assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()),8);
+        assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize,b.len()-16);
+        assert_eq!(&b[16..20],b"HMC1");b
+    };
+    let a=bytes(&check(&mut s,&p,&source(1)));
+    let b=bytes(&check(&mut s,&p,&source(17)));
+    assert_ne!(a,b);assert_eq!(a,bytes(&check(&mut s,&p,&source(1))));
+    // Same function, same width in one session must not reuse the opt-in
+    // artifact through the ordinary preparation profile.
+    let wrong=source(1).replace("prepare_packed8_fn","prepare_fn");
+    let c=check(&mut s,&p,&wrong);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("prepare_packed8_fn")));
+    let packet=f.0.join("packed8.hgm5");fs::write(&packet,&a).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let exe=f.0.join("wire");
+    let r=Command::new("/usr/bin/clang").args(["-O2","-fno-objc-arc"])
+        .arg(root.join("tests/native/gpu_packed8_wire.m"))
+        .args(["-framework","Foundation","-framework","Metal","-o"]).arg(&exe).output().unwrap();
+    assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
+    assert_eq!(Command::new(&exe).arg(packet).status().unwrap().code(),Some(0));
+}

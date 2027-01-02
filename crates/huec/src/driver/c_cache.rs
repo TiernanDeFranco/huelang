@@ -280,12 +280,58 @@ impl ObjectCache {
         self.checked(std::str::from_utf8(&b[32..]).map_err(io::Error::other)?,Some(output))
     }
     #[cfg(windows)]
-    pub(super) fn store_fast(&self,fast:&str,key:&str)->io::Result<()>{
-        let _lock=self.lock(false)?;if !self.checked(key,None)?{return Ok(())}let p=self.root.join(format!("{fast}.cref"));let mut h=blake3::Hasher::new();h.update(fast.as_bytes());h.update(key.as_bytes());let mut bytes=Vec::with_capacity(96);bytes.extend_from_slice(h.finalize().as_bytes());bytes.extend_from_slice(key.as_bytes());
-        if let Ok(m)=plain_metadata(&p){if !m.is_file(){return Err(io::Error::other("invalid hermetic cache reference"))}if m.len()==96&&fs::read(&p)?==bytes{return Ok(())}fs::remove_file(&p)?;}
-        let mut entries=Vec::new();for e in fs::read_dir(&self.root)?{let e=e?;let name=e.file_name();if name.to_str().and_then(|x|x.strip_suffix(".cref")).is_some_and(|k|k.len()==64&&k.bytes().all(|c|c.is_ascii_hexdigit())){let m=plain_metadata(&e.path())?;if m.is_file(){entries.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH),e.path()));}}}
-        entries.sort();while entries.len()>=2048{let (_,p)=entries.remove(0);fs::remove_file(p)?;}
-        let stage=self.root.join(cache_stage::name(fast,std::process::id(),SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()));let mut f=OpenOptions::new().write(true).create_new(true).open(&stage)?;let result=f.write_all(&bytes).and_then(|()|f.sync_all());drop(f);let result=result.and_then(|()|fs::rename(&stage,&p));if result.is_err(){let _=fs::remove_file(&stage);}result
+    pub(super) fn store_fast_batch<'a>(&self, records: impl Iterator<Item=(&'a str,&'a str)>) -> io::Result<()> {
+        // Fast-reference publication is already ordered by native unit index.
+        // Keep the existing per-key object verification, fsync and atomic
+        // rename, but share the exclusive cache lock and a single bounded
+        // reference inventory across this ordered batch. Hot hits publish none.
+        let mut records=records.peekable();
+        if records.peek().is_none(){return Ok(())}
+        let _lock=self.lock(false)?;
+        let mut inventory:Option<std::collections::BTreeSet<(SystemTime,PathBuf)>>=None;
+        for (fast,key) in records {
+            if !self.checked(key,None)?{continue;}
+            let p=self.root.join(format!("{fast}.cref"));
+            let mut h=blake3::Hasher::new();h.update(fast.as_bytes());h.update(key.as_bytes());
+            let mut bytes=Vec::with_capacity(96);bytes.extend_from_slice(h.finalize().as_bytes());bytes.extend_from_slice(key.as_bytes());
+            if let Ok(m)=plain_metadata(&p){
+                if !m.is_file(){return Err(io::Error::other("invalid hermetic cache reference"))}
+                if m.len()==96&&fs::read(&p)?==bytes{continue;}
+                fs::remove_file(&p)?;
+                // Windows may resolve a lower-case generated key through an
+                // existing differently cased name. On either case-sensitive
+                // or case-insensitive directories, rescan after such an alias
+                // rather than keep a stale path or drop a distinct real entry.
+                let alias=inventory.as_ref().is_some_and(|entries|entries.iter().any(|(_,path)|path!=&p&&path.file_name().and_then(|n|n.to_str()).zip(p.file_name().and_then(|n|n.to_str())).is_some_and(|(a,b)|a.eq_ignore_ascii_case(b))));
+                if alias{inventory=None;}
+                else if let Some(entries)=inventory.as_mut(){entries.retain(|(_,path)|path!=&p);}
+            }
+            if inventory.is_none(){
+                let mut entries=std::collections::BTreeSet::new();
+                for e in fs::read_dir(&self.root)?{
+                    let e=e?;let name=e.file_name();
+                    if name.to_str().and_then(|x|x.strip_suffix(".cref")).is_some_and(|k|k.len()==64&&k.bytes().all(|c|c.is_ascii_hexdigit())){
+                        let m=plain_metadata(&e.path())?;
+                        if m.is_file(){entries.insert((m.modified().unwrap_or(SystemTime::UNIX_EPOCH),e.path()));}
+                    }
+                }
+                inventory=Some(entries);
+            }
+            let entries=inventory.as_mut().expect("initialized reference inventory");
+            // As before, evict oldest (timestamp, path) first. Newly published
+            // entries participate using their actual file timestamp; existing
+            // identical references keep their original timestamp and order.
+            while entries.len()>=2048{
+                let (_,old)=entries.pop_first().expect("reference cache over cap");fs::remove_file(old)?;
+            }
+            let stage=self.root.join(cache_stage::name(fast,std::process::id(),SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()));
+            let mut f=OpenOptions::new().write(true).create_new(true).open(&stage)?;
+            let result=f.write_all(&bytes).and_then(|()|f.sync_all());drop(f);
+            let result=result.and_then(|()|fs::rename(&stage,&p));if result.is_err(){let _=fs::remove_file(&stage);}result?;
+            let m=plain_metadata(&p)?;if !m.is_file(){return Err(io::Error::other("invalid published hermetic cache reference"))}
+            entries.insert((m.modified().unwrap_or(SystemTime::UNIX_EPOCH),p));
+        }
+        Ok(())
     }
     fn path(&self, key: &str) -> PathBuf {
         self.root.join(format!("{key}.cobj"))
@@ -618,6 +664,50 @@ mod tests {
         assert_eq!(fs::read(&restored).unwrap(), b"first object");
         assert!(first.restore(&right_key, &restored).unwrap());
         assert_eq!(fs::read(&restored).unwrap(), b"second object");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn ordered_fast_reference_batch_preserves_cap_checks_and_concurrent_readers(){
+        let nonce=SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("hue-fast-reference-batch-{}-{nonce}",std::process::id()));
+        fs::create_dir(&root).unwrap();let driver=root.join("clang.exe");fs::write(&driver,b"fixture driver").unwrap();
+        let cache=ObjectCache::open_shared(&root,&driver,1).unwrap();let peer=ObjectCache::open_shared(&root,&driver,1).unwrap();
+        let object=root.join("input.o");let original=b"actual ordinary object bytes";fs::write(&object,original).unwrap();
+        let key=cache.key(&object,true,true,hue::native::TargetCpu::Baseline).unwrap();cache.store(&key,&object,&root.join("unused.tmp")).unwrap();
+        let fast=|i:usize|format!("{i:064x}");let ref_path=|i|cache.root.join(format!("{}.cref",fast(i)));
+        let old_time=SystemTime::UNIX_EPOCH+std::time::Duration::from_secs(946684800);
+        // Fill the precise prior cap with real checksum-valid references of
+        // the same timestamp. Lexical path is the required eviction tie-break.
+        for i in 0..2048{
+            let k=fast(i);let mut h=blake3::Hasher::new();h.update(k.as_bytes());h.update(key.as_bytes());
+            let mut bytes=Vec::from(h.finalize().as_bytes().as_slice());bytes.extend_from_slice(key.as_bytes());
+            fs::write(ref_path(i),bytes).unwrap();OpenOptions::new().write(true).open(ref_path(i)).unwrap().set_times(fs::FileTimes::new().set_modified(old_time)).unwrap();
+        }
+        // Same bytes skip publication without touching timestamp; bad/missing
+        // object keys cannot publish, while corrupt references are repaired.
+        let duplicate=fast(100);let first=fast(4096);let second=fast(4097);let bad=fast(4098);let missing="f".repeat(64);
+        fs::write(ref_path(200),b"corrupt reference").unwrap();let repair=fast(200);
+        let reader=fast(1000);let restored=root.join("reader.o");
+        std::thread::scope(|scope|{
+            let writer=scope.spawn(||cache.store_fast_batch([(duplicate.as_str(),key.as_str()),(repair.as_str(),key.as_str()),(bad.as_str(),missing.as_str()),(first.as_str(),key.as_str()),(second.as_str(),key.as_str()),(first.as_str(),key.as_str())].into_iter()));
+            let observer=scope.spawn(||{for _ in 0..4{assert!(peer.restore_fast(&reader,&restored).unwrap());assert_eq!(fs::read(&restored).unwrap(),original);}});
+            writer.join().unwrap().unwrap();observer.join().unwrap();
+        });
+        assert_eq!(fs::metadata(ref_path(100)).unwrap().modified().unwrap(),old_time);
+        assert!(!ref_path(0).exists()&&!ref_path(1).exists()&&ref_path(2).exists());assert!(!ref_path(4098).exists());
+        for auth in [&repair,&first,&second]{assert!(cache.restore_fast(auth,&restored).unwrap());assert_eq!(fs::read(&restored).unwrap(),original);}
+        let count_refs=||fs::read_dir(&cache.root).unwrap().filter_map(Result::ok).filter(|e|e.path().extension().and_then(|s|s.to_str())==Some("cref")).count();
+        assert_eq!(count_refs(),2048);
+        // Existing uppercase aliases are valid inventory names. Populate a
+        // new batch inventory before replacing through the generated lowercase
+        // spelling; the old exact path must not survive as a phantom entry.
+        let mixed=fast(0xabcdef);let uppercase=cache.root.join(format!("{}.cref",mixed.to_ascii_uppercase()));
+        fs::write(&uppercase,b"corrupt uppercase reference").unwrap();
+        let lower=cache.root.join(format!("{mixed}.cref"));assert!(lower.exists(),"fixture requires the ordinary Windows case-insensitive cache directory");
+        let third=fast(4099);cache.store_fast_batch([(third.as_str(),key.as_str()),(mixed.as_str(),key.as_str())].into_iter()).unwrap();
+        assert!(!ref_path(2).exists()&&!ref_path(3).exists()&&ref_path(4).exists());assert_eq!(count_refs(),2048);
+        assert!(cache.restore_fast(&mixed,&restored).unwrap());assert_eq!(fs::read(&restored).unwrap(),original);
         fs::remove_dir_all(root).unwrap();
     }
 }

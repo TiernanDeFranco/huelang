@@ -1369,7 +1369,7 @@ pub enum ExprKind {
 }
 
 #[derive(Clone,Debug,PartialEq,Eq,Hash)]
-pub struct GpuKernelRequest {pub function:usize,pub width:u32,pub resident:bool}
+pub struct GpuKernelRequest {pub function:usize,pub width:u32,pub resident:bool,pub packed8:bool}
 
 /// Runtime operands only. Proof expressions carry additional children that
 /// must stay out of native lowering and optimization.
