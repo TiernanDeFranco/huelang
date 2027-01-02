@@ -91,6 +91,8 @@ enum CallPath {
         receiver: Box<Type>,
     },
     Witness(String),
+    WitnessLocal { index:usize, method:String },
+    BoundPair { path:Vec<String>, first:Box<Type>, second:Box<Type>, first_impl:usize, second_impl:usize },
     Dot {
         method: String,
         receiver: Box<Type>,
@@ -119,7 +121,7 @@ enum CallPath {
     },
     MethodBound {
         method: String, receiver: Box<Type>, input: Box<Type>,
-        outer: usize, inner: usize,
+        outer: crate::resolve::BoundMethodOwner, inner: usize, input_index: usize, forwarded_local:Option<usize>,
     },
 }
 
@@ -136,15 +138,22 @@ impl CallPath {
                 project.lookup_function(module, &selected).ok()
             }
             Self::Trait(path) => project.lookup_explicit_trait_method(module, path).ok(),
-            Self::MethodBound {method,receiver,input,outer,inner} => {
+            Self::MethodBound {method,receiver,input,outer,inner,input_index,forwarded_local} => {
                 if !matches!(variant_methods::inherent_target(project,signatures,module,caller,receiver,method),Ok(None)){
                     return None;
                 }
                 let Some(crate::resolve::DotSelection::Bound(template))=dot_selection(project,signatures,caller,receiver,method).ok()? else{return None;};
-                let selected=bound_method_instance(project,signatures,caller,template,receiver,input).ok()??;
+                let forward=match forwarded_local {
+                    Some(local)=>{
+                        let witness=entry.bound_instance.as_ref()?.secondary.as_ref()?;
+                        if witness.method_input!=Some(*local) || &signatures[caller].params.get(*local)?.ty!=input.as_ref(){return None;}
+                        Some(witness.implementation)
+                    },None=>None,
+                };
+                let selected=bound_method_instance(project,signatures,caller,template,receiver,input,forward).ok()??;
                 let current=&project.bound_methods[template];
                 let witness=project.functions[selected].bound_instance.as_ref()?;
-                (current.outer==*outer && witness.implementation==*inner).then_some(selected)
+                (current.outer==*outer && current.input_index==*input_index && witness.implementation==*inner).then_some(selected)
             }
             Self::AssociatedRecord {path,permutation,actual} => {
                 let (id,current)=project.inherent_generic_associated(module,caller,path,actual).ok()?;
@@ -153,6 +162,17 @@ impl CallPath {
             Self::Bound { path, receiver } => {
                 let template = project.lookup_bound_function(module, path)?;
                 bound_call_target(project, signatures, caller, template, receiver).ok()?
+            }
+            Self::BoundPair {path,first,second,first_impl,second_impl}=>{
+                let template=project.lookup_bound_function(module,path)?;
+                let id=bound_pair_target(project,signatures,caller,template,first,second).ok()??;
+                let a=project.functions[id].bound_instance.as_ref()?;let b=a.secondary.as_ref()?;
+                (a.implementation==*first_impl && b.implementation==*second_impl).then_some(id)
+            }
+            Self::WitnessLocal {index,method}=>{
+                let a=entry.bound_instance.as_ref()?;let b=a.secondary.as_ref()?;
+                let witness=if a.method_input==Some(*index){a.as_ref()}else if b.method_input==Some(*index){b.as_ref()}else{return None;};
+                witness.methods.get(method).copied().filter(|&id|project.method_denial(module,id).is_none())
             }
             Self::Witness(method) => entry
                 .bound_instance
@@ -276,7 +296,7 @@ pub(crate) fn lower_cached(
     for template in project
         .bound_functions
         .iter()
-        .filter(|template| template.instances.is_empty())
+        .filter(|template| template.instances.is_empty() && template.pair_instances.is_empty())
     {
         let f = &template.function;
         let mut dependencies = BTreeMap::new();
@@ -324,6 +344,8 @@ pub(crate) fn lower_cached(
                     &mut BTreeMap::new(),
                 )
             });
+            let second_receiver=entry.bound_instance.as_ref().and_then(|instance|instance.secondary.as_ref()).map(|instance|
+                resolved_type(&instance.receiver,&mut errors,project,instance.receiver_module,&records,&[],&mut BTreeMap::new()));
             let function_type = |ty: &ast::Type, errors: &mut Vec<Diagnostic>| {
                 let resolved = resolved_type(
                     ty,
@@ -334,7 +356,7 @@ pub(crate) fn lower_cached(
                     &f.generics,
                     &mut BTreeMap::new(),
                 );
-                substitute_bound_receiver(resolved, bound_receiver.as_ref())
+                substitute_bound_receiver(substitute_bound_receiver(resolved, bound_receiver.as_ref()),second_receiver.as_ref())
             };
             if !f.ensures.is_empty()
                 && let Some(parameter) = f.params.iter().find(|p| p.name == "result")
@@ -347,7 +369,7 @@ pub(crate) fn lower_cached(
             }
             let mut names = BTreeSet::new();
             for (index, name) in f.generics.iter().enumerate() {
-                if (bound_receiver.is_none() || index != 0) && !f.copy_generics.contains(name) {
+                if !(index==0&&bound_receiver.is_some() || index==1&&second_receiver.is_some()) && !f.copy_generics.contains(name) {
                     errors.push(Diagnostic::error(
                         "HUE-T015",
                         format!("type parameter '{name}' needs a Copy bound in this frontend"),
@@ -373,7 +395,7 @@ pub(crate) fn lower_cached(
                 name: f.name.clone(),
                 foreign: None,
                 ffi: None,
-                type_params: f.generics.len().saturating_sub(usize::from(bound_receiver.is_some())),
+                type_params: f.generics.len().saturating_sub(usize::from(bound_receiver.is_some())+usize::from(second_receiver.is_some())),
                 allocation: entry.trait_allocation.unwrap_or(f.allocation),
                 body_allocation: f.allocation,
                 declaration: f.header,
@@ -1574,7 +1596,7 @@ fn dot_call_target(project: &Project, signatures: &[Signature], caller: usize,
 }
 
 fn bound_method_instance(project: &Project, signatures:&[Signature], caller:usize,
-    template:usize, receiver:&Type, input:&Type)->Result<Option<usize>,TraitLookupError>{
+    template:usize, receiver:&Type, input:&Type, forwarding:Option<usize>)->Result<Option<usize>,TraitLookupError>{
     if !generics::supported_argument(input) || !generics::supported_argument(receiver){return Ok(None);}
     let Some(key)=crate::traits::typed_type_key(input) else{return Ok(None);};
     let Some(candidates)=project.bound_methods[template].instances.get(&key) else{return Ok(None);};
@@ -1583,8 +1605,25 @@ fn bound_method_instance(project: &Project, signatures:&[Signature], caller:usiz
     project.choose_bound_instance(project.functions[caller].module,
         candidates.iter().copied().filter(|&id|{
             let sig=&signatures[id];
-            sig.type_params==0 && sig.params.len()==2 && &sig.params[0].ty==receiver && &sig.params[1].ty==input
-        }),None)
+            let slot=project.bound_methods[template].input_index;
+            sig.type_params==0 && sig.params.len()==project.bound_methods[template].arity
+                && &sig.params[0].ty==receiver && sig.params.get(slot).is_some_and(|p|&p.ty==input)
+                && sig.params.iter().all(|p|generics::supported_argument(&p.ty))
+                && forwarding.is_none_or(|wit|project.functions[id].bound_instance.as_ref().is_some_and(|instance|instance.implementation==wit))
+        }),forwarding)
+}
+
+fn bound_pair_target(project:&Project,signatures:&[Signature],caller:usize,template:&BoundFunction,
+    first:&Type,second:&Type)->Result<Option<usize>,TraitLookupError> {
+    let closed=|ty:&Type|generics::supported_argument(ty)&&generics::substitute(ty,&|_|None).is_some();
+    if project.functions[caller].bound_instance.is_some() || !closed(first)||!closed(second){return Ok(None);}
+    let (Some(a),Some(b))=(crate::traits::typed_type_key(first),crate::traits::typed_type_key(second)) else{return Ok(None);};
+    let Some(slot)=template.pair_input else{return Ok(None);};
+    let Some(candidates)=template.pair_instances.get(&(a,b)) else{return Ok(None);};
+    project.choose_bound_pair(project.functions[caller].module,candidates.iter().copied().filter(|&id| {
+        let sig=&signatures[id];sig.type_params==0&&sig.params.len()==template.function.params.len()
+            && &sig.params[0].ty==first && &sig.params[slot].ty==second && sig.params.iter().all(|p|closed(&p.ty))
+    }))
 }
 
 fn bound_call_target(
@@ -1634,6 +1673,7 @@ fn bound_call_target(
         caller
             .bound_instance
             .as_ref()
+            .filter(|instance|instance.secondary.is_none())
             .map(|instance| instance.implementation),
     )
 }
@@ -3131,6 +3171,14 @@ struct Lower<'a> {
 }
 
 impl<'a> Lower<'a> {
+    fn paired_local_witness(&self,index:usize)->Option<&crate::resolve::BoundInstance> {
+        let a=self.project.functions[self.id].bound_instance.as_ref()?;let b=a.secondary.as_ref()?;
+        if a.method_input==Some(index){Some(a)}else if b.method_input==Some(index){Some(b)}else{None}
+    }
+    fn second_bound_receiver(&self)->Option<&Type> {
+        let slot=self.project.functions[self.id].bound_instance.as_ref()?.secondary.as_ref()?.method_input?;
+        Some(&self.signatures[self.id].params.get(slot)?.ty)
+    }
     fn bound_receiver(&self) -> Option<&Type> {
         self.project
             .functions
@@ -3286,7 +3334,7 @@ impl<'a> Lower<'a> {
                 Some(resolved)
             })
         };
-        let resolved = substitute_bound_receiver(resolved, self.bound_receiver());
+        let resolved = substitute_bound_receiver(substitute_bound_receiver(resolved, self.bound_receiver()),self.second_bound_receiver());
         if self.type_arguments.is_empty() {
             resolved
         } else {
@@ -6224,6 +6272,10 @@ impl<'a> Lower<'a> {
                     .map(|field| field.ty.clone())
             }
             E::Method(receiver, name, _, _) => {
+                if let E::Path(path)=&receiver.kind && let Some(index)=self.path_local(path)
+                    && let Some(witness)=self.paired_local_witness(index) && let Some(id)=witness.methods.get(name) {
+                    return Some(self.signatures[*id].ret.clone());
+                }
                 if let Some(witness)=self.project.functions[self.id].bound_instance.as_ref()
                     && let Some(index)=witness.method_input
                     && matches!(&receiver.kind,E::Path(path) if self.path_local(path)==Some(index))
@@ -6977,6 +7029,7 @@ impl<'a> Lower<'a> {
             return self.direct_call_with_first(id, first, rest, marker, span);
         }
         if let Some(template) = project.lookup_bound_function(module, path) {
+            if template.function.second_trait_bound.is_some(){return self.bound_pair_call(template,path,args,marker,span);}
             let Some((first, rest)) = args.split_first() else {
                 self.error(
                     "HUE-T008",
@@ -8459,6 +8512,40 @@ impl<'a> Lower<'a> {
         self.direct_call_with_first(id, None, args, marker, span)
     }
 
+    fn bound_pair_call(&mut self,template:&BoundFunction,path:&[String],args:&[ast::Expr],marker:AllocationEffect,span:Span)->Expr {
+        if self.proof_depth!=0 || self.project.functions[self.id].bound_instance.is_some(){
+            self.error("HUE-T015","two-bound calls require a concrete ordinary runtime caller",span);return error_expr(span);
+        }
+        let Some(slot)=template.pair_input else{return error_expr(span);};
+        let arity=template.function.params.len();
+        if args.len()!=arity{self.error("HUE-T008",format!("expected {arity} argument(s)"),span);return error_expr(span);}
+        let mut candidates=template.pair_instances.values().flatten().map(|&id|&self.signatures[id]).filter(|sig|sig.type_params==0&&sig.params.len()==arity);
+        let Some(rep)=candidates.next() else{
+            // This is a rejected provisional lowering, not executable code.
+            // The final replay rechecks all arguments in normal authored order.
+            let first=self.expression(&args[0],None);let second=self.expression(&args[slot],None);
+            self.project.request_bound_pair(self.id,template,&first.ty,&second.ty);
+            self.error("HUE-T015","no matching pair of visible trait implementations",span);return error_expr(span);
+        };
+        let hints=rep.params.iter().map(|p|p.ty.clone()).collect::<Vec<_>>();
+        if candidates.any(|sig|sig.params.iter().enumerate().any(|(i,p)|i!=0&&i!=slot&&p.ty!=hints[i])){
+            self.error("HUE-T015","two-bound non-witness signature depends on a selected input",span);return error_expr(span);
+        }
+        let mut values=Vec::with_capacity(arity);
+        for (i,arg) in args.iter().enumerate(){let value=self.expression(arg,(i!=0&&i!=slot).then_some(&hints[i]));if value.ty==Type::Error{return error_expr(span);}values.push(value);}
+        let first=values[0].ty.clone();let second=values[slot].ty.clone();
+        let id=match bound_pair_target(self.project,self.signatures,self.id,template,&first,&second){
+            Ok(Some(id))=>id,
+            Ok(None)=>{self.project.request_bound_pair(self.id,template,&first,&second);self.error("HUE-T015",format!("no matching pair of visible trait implementations for {first} and {second}"),span);return error_expr(span);},
+            Err(error)=>{self.errors.push(self.project.trait_error(error,span));return error_expr(span);}
+        };
+        let sig=&self.signatures[id];if sig.params.iter().zip(&values).any(|(p,v)|p.ty!=v.ty){self.error("HUE-T004","two-bound argument does not match the selected concrete signature",span);return error_expr(span);}
+        let a=self.project.functions[id].bound_instance.as_ref().expect("pair");let b=a.secondary.as_ref().expect("second witness");
+        self.scoped_callees.push((CallPath::BoundPair{path:path.to_vec(),first:Box::new(first),second:Box::new(second),first_impl:a.implementation,second_impl:b.implementation},id));
+        self.check_call_marker(marker,sig.allocation,span,Some(sig.declaration));
+        ex(K::Call(id,values,sig.allocation,Vec::new()),sig.ret.clone(),span)
+    }
+
     fn direct_call_with_first(
         &mut self,
         id: usize,
@@ -9407,6 +9494,69 @@ impl<'a> Lower<'a> {
         self.errors.push(error);
     }
 
+    fn lower_bound_method_call(&mut self,template:usize,value:Expr,name:&str,args:&[ast::Expr],marker:AllocationEffect,span:Span,forwarded:Option<(usize,usize,usize)>)->Expr {
+        if self.proof_depth!=0 {
+            self.error("HUE-T012","a proof expression cannot execute a runtime method; use a pure specification",span);
+            return error_expr(span);
+        }
+        let selected=&self.project.bound_methods[template];
+        let input_index=selected.input_index;
+        if args.len()+1!=selected.arity {
+            self.error("HUE-T008",format!("expected {} argument(s) after self",selected.arity-1),span);
+            return error_expr(span);
+        }
+        // All non-witness inputs share exact types across viable concrete
+        // signatures. Do not infer a bound input from any representative.
+        let mut candidates=selected.instances.values().flatten().map(|&id|&self.signatures[id])
+            .filter(|sig|sig.type_params==0 && sig.params.len()==selected.arity && sig.params[0].ty==value.ty);
+        let Some(first)=candidates.next() else {
+            if forwarded.is_none(){let input=self.expression(&args[input_index-1],None);self.project.request_bound_witness(template,&input.ty);}
+            self.error("HUE-T015",format!("method '{name}' requires a visible verified trait implementation"),span);
+            return error_expr(span);
+        };
+        let hints=first.params.iter().map(|p|p.ty.clone()).collect::<Vec<_>>();
+        if candidates.any(|sig|sig.params.iter().enumerate().any(|(i,p)|i!=input_index && p.ty!=hints[i]) || sig.ret!=first.ret) {
+            self.error("HUE-T015","method-bound non-witness signature depends on the selected input",span);
+            return error_expr(span);
+        }
+        let outer=selected.outer;
+        let receiver=value.ty.clone();
+        let mut lowered=vec![value];
+        for (offset,argument) in args.iter().enumerate() {
+            let i=offset+1;
+            let value=self.expression(argument,(i!=input_index).then_some(&hints[i]));
+            if value.ty==Type::Error{return error_expr(span);}
+            lowered.push(value);
+        }
+        let input=lowered[input_index].ty.clone();
+        let forwarding=match forwarded {
+            Some((position,local,implementation)) if position==input_index && matches!(&lowered[input_index].kind,K::Local(index) if *index==local)=>Some(implementation),
+            Some(_)=>{self.error("HUE-T015","forwarded bound value must occupy the selected method-bound input slot",span);return error_expr(span);},
+            None=>None,
+        };
+        let id=match bound_method_instance(self.project,self.signatures,self.id,template,&receiver,&input,forwarding) {
+            Ok(Some(id))=>id,
+            Ok(None)=>{
+                if forwarded.is_none(){self.project.request_bound_witness(template,&input);}
+                self.error("HUE-T015",format!("method '{name}' requires a visible verified trait implementation for {}",input),args[input_index-1].span);
+                return error_expr(span);
+            }
+            Err(error)=>{self.errors.push(self.project.trait_error(error,span));return error_expr(span);}
+        };
+        let signature=&self.signatures[id];
+        if signature.params.iter().zip(&lowered).any(|(p,v)|p.ty!=v.ty) {
+            self.error("HUE-T004","method-bound argument does not match the selected concrete signature",span);
+            return error_expr(span);
+        }
+        let allocation=signature.allocation;
+        let result=signature.ret.clone();
+        self.check_call_marker(marker,allocation,span,Some(self.project.functions[id].trait_contract.unwrap_or(signature.declaration)));
+        let inner=self.project.functions[id].bound_instance.as_ref().expect("bound method instance").implementation;
+        self.scoped_callees.push((CallPath::MethodBound{method:name.into(),receiver:Box::new(receiver),
+            input:Box::new(input),outer,inner,input_index,forwarded_local:forwarded.map(|(_,local,_)|local)},id));
+        return ex(K::Call(id,lowered,allocation,Vec::new()),result,span);
+    }
+
     fn method(
         &mut self,
         receiver: &ast::Expr,
@@ -9425,6 +9575,36 @@ impl<'a> Lower<'a> {
         if Self::staged_place_base(receiver) && addressable(&value) {
             self.error("HUE-T005", "a nested #if selects a value, not an implicit receiver place; bind the value or use an explicit reference", receiver.span);
             return error_expr(receiver.span);
+        }
+        if let Some(pair)=self.project.functions[self.id].bound_instance.as_ref().filter(|a|a.secondary.is_some()) {
+            let mut forwarded=None;
+            for (i,arg) in args.iter().enumerate(){
+                if let E::Path(path)=&arg.kind && let Some(local)=self.path_local(path) && self.paired_local_witness(local).is_some(){
+                    let second=pair.secondary.as_ref().expect("pair");
+                    if second.method_input!=Some(local)||forwarded.is_some(){self.error("HUE-T015","only one exact second bound input may be forwarded",span);return error_expr(span);}
+                    forwarded=Some((i+1,local,second.implementation));
+                }
+            }
+            if let Some(forwarded)=forwarded {
+                if matches!(&value.kind,K::Local(index) if self.paired_local_witness(*index).is_some()) {
+                    self.error("HUE-T015","a bound receiver cannot forward another generic input through its concrete methods",span);return error_expr(span);
+                }
+                if !matches!(variant_methods::inherent_target(self.project,self.signatures,self.proof_scope_module(),self.id,&value.ty,name),Ok(None)) {
+                    self.error("HUE-T015","bound input forwarding requires an exact method-bound target, not an ordinary method",span);return error_expr(span);
+                }
+                match dot_selection(self.project,self.signatures,self.id,&value.ty,name) {
+                    Ok(Some(crate::resolve::DotSelection::Bound(template))) if self.project.bound_methods[template].input_index==forwarded.0=>{
+                        return self.lower_bound_method_call(template,value,name,args,marker,span,Some(forwarded));
+                    }
+                    _=>{self.error("HUE-T015","bound input forwarding requires the exact selected method interface",span);return error_expr(span);}
+                }
+            }
+            if let K::Local(index)=&value.kind && let Some(witness)=self.paired_local_witness(*index) {
+                let Some(id)=witness.methods.get(name).copied() else{self.error("HUE-T002",format!("method '{name}' is not declared by the selected input interface"),span);return error_expr(span);};
+                if let Some(reason)=self.project.method_denial(self.proof_scope_module(),id){self.error("HUE-T002",format!("method '{name}' {reason}"),span);return error_expr(span);}
+                self.scoped_callees.push((CallPath::WitnessLocal{index:*index,method:name.into()},id));
+                return self.direct_call_with_first(id,Some(value),args,marker,span);
+            }
         }
         if let Some(witness)=self.project.functions[self.id].bound_instance.as_ref()
             && let Some(index)=witness.method_input
@@ -9634,32 +9814,7 @@ impl<'a> Lower<'a> {
         }
         match dot_selection(self.project, self.signatures, self.id, &value.ty, name) {
             Ok(Some(crate::resolve::DotSelection::Bound(template))) => {
-                if self.proof_depth!=0 {
-                    self.error("HUE-T012","a proof expression cannot execute a runtime method; use a pure specification",span);
-                    return error_expr(span);
-                }
-                let [argument]=args else{
-                    self.error("HUE-T008","method-bound call takes exactly one input after self",span);
-                    return error_expr(span);
-                };
-                let input=self.expression(argument,None);
-                if input.ty==Type::Error{return error_expr(span);}
-                let id=match bound_method_instance(self.project,self.signatures,self.id,template,&value.ty,&input.ty) {
-                    Ok(Some(id))=>id,
-                    Ok(None)=>{
-                        self.error("HUE-T015",format!("method '{name}' requires a visible verified trait implementation for {}",input.ty),argument.span);
-                        return error_expr(span);
-                    }
-                    Err(error)=>{self.errors.push(self.project.trait_error(error,span));return error_expr(span);}
-                };
-                let allocation=self.signatures[id].allocation;
-                let result=self.signatures[id].ret.clone();
-                self.check_call_marker(marker,allocation,span,self.project.functions[id].trait_contract);
-                let selected=&self.project.bound_methods[template];
-                let inner=self.project.functions[id].bound_instance.as_ref().expect("bound method instance").implementation;
-                self.scoped_callees.push((CallPath::MethodBound{method:name.into(),receiver:Box::new(value.ty.clone()),
-                    input:Box::new(input.ty.clone()),outer:selected.outer,inner},id));
-                return ex(K::Call(id,vec![value,input],allocation,Vec::new()),result,span);
+                return self.lower_bound_method_call(template,value,name,args,marker,span,None);
             }
             Ok(Some(crate::resolve::DotSelection::Ordinary(id))) => {
                 self.scoped_callees.push((

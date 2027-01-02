@@ -552,6 +552,7 @@ impl Session {
                 if requested.is_empty() {
                     break result;
                 }
+                let bound_demand=requested.iter().any(|request|request.is_bound_demand());
                 let old = value_requests.len();
                 value_requests.extend(requested);
                 replay_count += 1;
@@ -559,7 +560,7 @@ impl Session {
                     if let Some(d)=result.2.first() {
                         diagnostics.push(Diagnostic::error(
                             "HUE-T015",
-                            "inferred value specialization cannot progress or exceeds the 256 instance / 32 replay budget",
+                            if bound_demand {"inferred bound specialization cannot progress or exceeds the 256 instance / 32 replay budget"} else {"inferred value specialization cannot progress or exceeds the 256 instance / 32 replay budget"},
                             d.span,
                         ));
                     }

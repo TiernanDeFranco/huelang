@@ -1105,6 +1105,7 @@ pub struct Function {
     pub copy_generics: Vec<String>,
     pub value_params: Vec<String>,
     pub trait_bound: Option<Type>,
+    pub second_trait_bound: Option<Type>,
     pub ffi: Option<FfiInterface>,
     pub foreign: Option<ForeignDeclaration>,
     pub params: Vec<Param>,
@@ -3754,7 +3755,8 @@ impl<'a> Parser<'a> {
         use TokenKind::*;
         self.bump();
         let start = self.peek().span;
-        let (generics, copy_bounds, trait_bound, values) = self.function_generics()?;
+        let (generics, copy_bounds, trait_bound, second_trait_bound, values) = self.function_generics()?;
+        if let Some(bound)=second_trait_bound {self.error(bound.span,"Two independent interface bounds currently require an ordinary function");return Err(());}
         if values.len()>1 {
             self.error(start,"An implementation accepts at most one capacity parameter"); return Err(());
         }
@@ -3944,11 +3946,12 @@ impl<'a> Parser<'a> {
 
     fn function_generics(
         &mut self,
-    ) -> Parse<(Vec<String>, Vec<String>, Option<Type>, Vec<String>)> {
+    ) -> Parse<(Vec<String>, Vec<String>, Option<Type>, Option<Type>, Vec<String>)> {
         use TokenKind::*;
         let mut names = Vec::new();
         let mut copy_bounds = Vec::new();
         let mut trait_bound = Option::None;
+        let mut second_trait_bound = Option::None;
         let mut values = Vec::new();
         if self.eat(Lt) {
             while !self.at(Semi) {
@@ -3963,14 +3966,13 @@ impl<'a> Parser<'a> {
                             "Expected a trait path with optional type arguments",
                         );
                         return Err(());
-                    } else if !names.is_empty() {
-                        self.error(
-                            bound.span,
-                            "An interface bound must be on the first type parameter; later parameters currently require Copy",
-                        );
-                        return Err(());
-                    } else {
+                    } else if names.is_empty() {
                         trait_bound = Some(bound);
+                    } else if names.len()==1 && trait_bound.is_some() {
+                        second_trait_bound=Some(bound);
+                    } else {
+                        self.error(bound.span,"An interface bound must be first, or second in a function with two independent interface bounds");
+                        return Err(());
                     }
                 }
                 names.push(name);
@@ -4000,7 +4002,7 @@ impl<'a> Parser<'a> {
             }
             self.type_gt()?;
         }
-        Ok((names, copy_bounds, trait_bound, values))
+        Ok((names, copy_bounds, trait_bound, second_trait_bound, values))
     }
 
     fn ffi_block(&mut self, library: Option<String>, trusted: bool) -> Parse<Vec<Item>> {
@@ -4325,7 +4327,13 @@ impl<'a> Parser<'a> {
                 HighlightKind::Function
             },
         )?;
-        let (generics, copy_generics, trait_bound, value_params) = self.function_generics()?;
+        let (generics, copy_generics, trait_bound, second_trait_bound, value_params) = self.function_generics()?;
+        if let Some(bound)=&second_trait_bound {
+            if kind!=FunctionContext::Free || proof || async_contract.is_some() || ffi.is_some()
+                || generics.len()!=2 || !copy_generics.is_empty() || !value_params.is_empty() || generics[0]==generics[1] {
+                self.error(bound.span,"Two independent interface bounds require exactly two distinct type parameters on an ordinary synchronous function");return Err(());
+            }
+        }
         if !value_params.is_empty()
             && (kind != FunctionContext::Free
                 || proof
@@ -4650,6 +4658,7 @@ impl<'a> Parser<'a> {
                 copy_generics,
                 value_params,
                 trait_bound,
+                second_trait_bound,
                 ffi,
                 foreign,
                 params,
@@ -6246,7 +6255,7 @@ impl<'a> Parser<'a> {
                 origin: FunctionOrigin::ThreadWorker(id),
                 name: worker.clone(), kind: FunctionKind::Runtime, allocation: AllocationEffect::Free,
                 header, generics: vec![], copy_generics: vec![], value_params: vec![],
-                trait_bound: None, ffi: None, foreign: None,
+                trait_bound: None, second_trait_bound: None, ffi: None, foreign: None,
                 params: vec![param.clone()],
                 ret: Some(ty), requires: vec![], ensures: vec![], permissions: None,
                 cost: None, async_contract: None, runtime_requirement: None, body: Arc::new(body),
@@ -6284,7 +6293,7 @@ impl<'a> Parser<'a> {
             kind: ItemKind::Function(Function {
                 origin: FunctionOrigin::ThreadCopyBridge(id),
                 name: bridge.clone(), kind: FunctionKind::Runtime, allocation: AllocationEffect::Free,
-                header, generics: vec![], copy_generics: vec![], value_params: vec![], trait_bound: None,
+                header, generics: vec![], copy_generics: vec![], value_params: vec![], trait_bound: None, second_trait_bound: None,
                 ffi: Some(FfiInterface { symbol:Some("hue_std_thread_dispatch_copy".into()), ..Default::default() }),
                 foreign: Some(ForeignDeclaration { trust: None, contract:true }),
                 params: vec![formal("key",named("u64")),formal("block",function),formal("input",param.ty),formal("size",named("usize"))],
@@ -7304,12 +7313,16 @@ mod tests {
         assert_eq!(function(3).copy_generics, ["U"]);
         assert!(function(3).trait_bound.is_some());
 
-        for source in ["fn f<T: Read, U: Write>() {}", "fn f<T: Copy, U: Read>() {}"] {
+        let (pair,diagnostics)=parse(0,"fn f<T: Read,U: Write>(a:T,b:U) {}\n");
+        assert!(diagnostics.is_empty(),"{diagnostics:?}");
+        let ItemKind::Function(pair)=&pair.items[0].kind else{panic!("pair function");};
+        assert!(pair.trait_bound.is_some()&&pair.second_trait_bound.is_some());
+        for source in ["fn f<T: Read, U: Write,V: Other>() {}", "fn f<T: Copy, U: Read>() {}"] {
             let (_, diagnostics) = parse(0, source);
             assert!(
                 diagnostics
                     .iter()
-                    .any(|diag| diag.message.contains("first type parameter"))
+                    .any(|diag| diag.message.contains("interface bound must be first"))
             );
         }
     }

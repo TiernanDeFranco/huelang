@@ -184,6 +184,21 @@ impl Project {
         }
     }
 
+    pub(crate) fn choose_bound_pair(&self,from:usize,candidates:impl Iterator<Item=usize>)->Result<Option<usize>,LookupError> {
+        let mut pairs=Vec::new();let mut left=BTreeSet::new();let mut right=BTreeSet::new();
+        for id in candidates {
+            let Some(a)=self.functions[id].bound_instance.as_ref() else{continue;};let Some(b)=a.secondary.as_ref() else{continue;};
+            // Both exact interfaces must be independently visible at the call site.
+            if self.implementation_visible(from,a.implementation,None)&&self.implementation_visible(from,b.implementation,None){
+                left.insert(a.implementation);right.insert(b.implementation);pairs.push(id);
+            }
+        }
+        if left.len()>1{return Err(self.ambiguous("first generic trait bound",left.into_iter().collect()));}
+        if right.len()>1{return Err(self.ambiguous("second generic trait bound",right.into_iter().collect()));}
+        if pairs.len()>1{return Err("ambiguous concrete two-bound function".to_owned().into());}
+        Ok(pairs.pop())
+    }
+
     pub(crate) fn lookup_dot_method(
         &self,
         from: usize,
@@ -247,7 +262,17 @@ impl Project {
         &self, from: usize, receiver: &str, trait_filter: Option<usize>, method: &str,
         matches_receiver: impl Fn(usize) -> bool, by_value: bool,
     ) -> Result<Option<DotSelection>, LookupError> {
-        if !by_value || !self.bound_methods.iter().any(|template|template.receiver_key==receiver && template.name==method) {
+        if trait_filter.is_none() {
+            if let Some((index,template))=self.bound_methods.iter().enumerate().find(|(_,template)|
+                matches!(template.outer,super::BoundMethodOwner::Inherent{..}) && template.receiver_key==receiver && template.name==method) {
+                if !by_value { return Err(format!("method '{method}' requires a concrete by-value receiver").into()); }
+                if !self.visible(from,template.owner,template.visibility) {
+                    return Err(format!("method '{method}' {}",template.visibility.denial()).into());
+                }
+                return Ok(Some(DotSelection::Bound(index)));
+            }
+        }
+        if !by_value || !self.bound_methods.iter().any(|template|matches!(template.outer,super::BoundMethodOwner::Trait(_)) && template.receiver_key==receiver && template.name==method) {
             return self.lookup_dot_method(from,receiver,trait_filter,method,matches_receiver)
                 .map(|choice|choice.map(DotSelection::Ordinary));
         }
@@ -255,8 +280,10 @@ impl Project {
             .into_iter().flatten().filter_map(|&(id,function)|
                 matches_receiver(function).then_some((id,DotSelection::Ordinary(function))));
         let bounded=self.bound_methods.iter().enumerate().filter_map(|(index,template)|
-            (by_value && template.receiver_key==receiver && template.name==method)
-                .then_some((template.outer,DotSelection::Bound(index))));
+            match template.outer {
+                super::BoundMethodOwner::Trait(id) if by_value && template.receiver_key==receiver && template.name==method=>Some((id,DotSelection::Bound(index))),
+                _=>None,
+            });
         let eligible=ordinary.chain(bounded).filter(|&(id,_)|
             trait_filter.is_none_or(|trait_id|self.implementation_trait(id)==trait_id)
                 && self.implementation_visible(from,id,None)).collect::<Vec<_>>();

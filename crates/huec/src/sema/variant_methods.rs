@@ -80,7 +80,7 @@ pub(super) fn inherent_target(
     }
     if !bounded.is_empty() {
         if visible.is_some(){return Err(format!("ambiguous inherent method '{method}' on {receiver}"));}
-        let forwarded=project.functions[caller].bound_instance.as_ref().map(|instance|instance.implementation);
+        let forwarded=project.functions[caller].bound_instance.as_ref().filter(|instance|instance.secondary.is_none()).map(|instance|instance.implementation);
         let selected=project.choose_bound_instance(module,bounded.iter().map(|c|c.id),forwarded)
             .map_err(|_|format!("ambiguous trait implementation for inherent method '{method}' on {receiver}"))?;
         if let Some(id)=selected{return Ok(bounded.into_iter().find(|c|c.id==id));}

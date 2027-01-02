@@ -242,7 +242,7 @@ impl Project {
             return Err(format!("record has no matching associated function or visible trait witness '{}'",path.method));
         }
         let method=if visible.iter().all(|m|self.functions[m.function].bound_instance.is_some()) {
-            let forward=self.functions[caller].bound_instance.as_ref().map(|i|i.implementation);
+            let forward=self.functions[caller].bound_instance.as_ref().filter(|i|i.secondary.is_none()).map(|i|i.implementation);
             let selected=self.choose_bound_instance(module,visible.iter().map(|m|m.function),forward)
                 .map_err(|_|format!("ambiguous associated trait witness '{}'",path.method))?
                 .ok_or_else(||format!("no visible trait witness for associated function '{}'",path.method))?;
@@ -474,12 +474,6 @@ impl Loader<'_> {
         let label = head.display(&name, &generics);
         for method in methods {
             let mut function = method.function;
-            if function.trait_bound.is_some() {
-                self.diagnostics.push(Diagnostic::error("HUE-R009",
-                    "an inherent method-level interface bound requires generic method dispatch; use a concrete trait method for now",
-                    function.header));
-                continue;
-            }
             if !method.has_body || function.kind != FunctionKind::Runtime {
                 self.diagnostics.push(Diagnostic::error(
                     "HUE-R009",
@@ -532,20 +526,17 @@ impl Loader<'_> {
                 continue;
             }
             let key=(name.clone(),function.name.clone());
+            if self.project.bound_methods.iter().any(|template|matches!(template.outer,super::BoundMethodOwner::Inherent{record,..} if record==head.record) && template.name==function.name) {
+                self.diagnostics.push(Diagnostic::error("HUE-R009",format!("overlapping inherent method '{}' for {label}",function.name),method.span));
+                continue;
+            }
             if let Some(previous)=self.project.inherent_methods.bound.get(&key).and_then(|entries|entries.iter().find(|entry|entry.head.overlaps(&head))) {
                 let mut diagnostic=Diagnostic::error("HUE-R009",format!("overlapping inherent method '{}' for {label}",function.name),method.span);
                 diagnostic.related.push(Related{span:previous.span,message:"first overlapping bounded method declared here".into()});
                 self.diagnostics.push(diagnostic);continue;
             }
-            let methods = self
-                .project
-                .inherent_methods
-                .by_receiver
-                .entry(name.clone())
-                .or_default()
-                .entry(function.name.clone())
-                .or_default();
-            if let Some(previous) = methods.iter().find(|method| method.head.overlaps(&head)) {
+            if let Some(previous) = self.project.inherent_methods.by_receiver.get(&name)
+                .and_then(|methods|methods.get(&function.name)).into_iter().flatten().find(|method| method.head.overlaps(&head)) {
                 let mut diagnostic = Diagnostic::error(
                     "HUE-R009",
                     format!(
@@ -567,19 +558,40 @@ impl Loader<'_> {
                 visibility = visibility.min(block_visibility);
             }
             traits::substitute_inherent_self(&mut function, &target);
+            if let Some(bound)=function.trait_bound.as_ref() {
+                let valid=(!associated && generics.is_empty() && trait_bound.is_none() && head.args.is_empty() && matches!(&target.kind,TypeKind::Named(_)))
+                    .then(|| traits::method_bound_input(&function)).flatten()
+                    .filter(|_|traits::method_bound_body(&function));
+                let bound=self.project.method_bound_trait(module,bound);
+                let (Some(input_index),Some(bound))=(valid,bound) else {
+                    self.diagnostics.push(Diagnostic::error("HUE-R009","bounded inherent method needs a concrete by-value receiver, a single direct input and parameter-free interface bound",method.span));
+                    continue;
+                };
+                let template=self.project.bound_methods.len();
+                self.project.bound_methods.push(super::BoundMethodTemplate{
+                    outer:super::BoundMethodOwner::Inherent{record:head.record,module},receiver_key:name.clone(),name:key.1.clone(),
+                    input_index,bound,arity:function.params.len(),owner:module,visibility,instances:BTreeMap::new(),
+                });
+                function.name=format!("impl({label})::{}",function.name);
+                self.pending_inherent_method_bounds.push(super::PendingBoundMethod{
+                    template,module,function,span:method.span,trait_contract:None,trait_allocation:None,trait_ensures:None,declared:Some(declared),bound,
+                });
+                continue;
+            }
             function.generics.splice(0..0, generics.iter().cloned());
             function.copy_generics.splice(0..0,generics.iter().skip(usize::from(trait_bound.is_some())).cloned());
             function.name = format!("impl({label})::{}", function.name);
             if let Some(bound)=&trait_bound {
+                self.project.inherent_methods.by_receiver.entry(name.clone()).or_default().entry(key.1.clone()).or_default();
                 function.trait_bound=Some(bound.clone());
                 let template=self.project.bound_functions.len();
-                self.project.bound_functions.push(BoundFunction{module,function,span:method.span,instances:BTreeMap::new(),explicit_receiver:associated});
+                self.project.bound_functions.push(BoundFunction{module,function,span:method.span,instances:BTreeMap::new(),explicit_receiver:associated,pair_instances:BTreeMap::new(),pair_input:None,pair_traits:None,pair_demands:Default::default(),pair_unknown_demand:false});
                 self.project.inherent_methods.bound.entry(key).or_default().push(BoundMethod{head:head.clone(),template,module,visibility,declared,span:method.span,associated});
                 continue;
             }
             let id = self.project.functions.len();
             self.project.declared_method_visibility.insert(id, declared);
-            methods.push(Method {
+            self.project.inherent_methods.by_receiver.entry(name.clone()).or_default().entry(key.1).or_default().push(Method {
                 head: head.clone(),
                 function: id,
                 associated,

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -80,6 +80,11 @@ pub(crate) struct BoundFunction {
     pub(crate) span: Span,
     pub(crate) instances: BTreeMap<String, Vec<usize>>,
     pub(crate) explicit_receiver: bool,
+    pub(crate) pair_instances: BTreeMap<(String,String),Vec<usize>>,
+    pub(crate) pair_input: Option<usize>,
+    pair_traits:Option<(usize,usize)>,
+    pair_demands: BTreeSet<(String,String)>,
+    pair_unknown_demand: bool,
 }
 
 /// A receiver may carry the bound type as a direct argument of one nominal
@@ -108,6 +113,7 @@ pub(crate) struct BoundInstance {
     pub(crate) implementation: usize,
     /// Only method-bound specialization selects a non-first argument.
     pub(crate) method_input: Option<usize>,
+    pub(crate) secondary: Option<Box<BoundInstance>>,
 }
 
 struct ResolvedImpl {
@@ -120,21 +126,27 @@ struct ResolvedImpl {
 /// chosen only after selecting the unique visible outer implementation.
 #[derive(Debug)]
 pub(crate) struct BoundMethodTemplate {
-    pub(crate) outer: usize,
+    pub(crate) outer: BoundMethodOwner,
+    pub(crate) input_index: usize,
+    bound:usize,
+    pub(crate) arity: usize,
     pub(crate) receiver_key: String,
     pub(crate) name: String,
     pub(crate) visibility: Visibility,
     pub(crate) owner: usize,
     pub(crate) instances: BTreeMap<String, Vec<usize>>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum BoundMethodOwner { Trait(usize), Inherent { record: usize, module: usize } }
 struct PendingBoundMethod {
     template: usize,
     module: usize,
     function: Function,
     span: Span,
-    trait_contract: Span,
-    trait_allocation: syntax::AllocationEffect,
-    trait_ensures: usize,
+    trait_contract: Option<Span>,
+    trait_allocation: Option<syntax::AllocationEffect>,
+    trait_ensures: Option<usize>,
+    declared: Option<Visibility>,
     bound: usize,
 }
 
@@ -220,6 +232,8 @@ pub struct Project {
     pub(crate) bound_functions: Vec<BoundFunction>,
     value_functions: Vec<value_generics::Template>,
     value_requests: std::sync::Mutex<std::collections::BTreeSet<ValueRequest>>,
+    open_bound_traits:BTreeSet<usize>,
+    attempted_bound_demands:BTreeSet<associated::Demand>,
     pub(crate) proofs: Vec<ProofEntry>,
     pub(crate) records: Vec<RecordEntry>,
     pub(crate) capacity_records: BTreeMap<(usize, usize), usize>,
@@ -1562,6 +1576,7 @@ pub(crate) fn load_cached_with_externs(
         manifest_target,
         impls: Vec::new(),
         inherent_impls: Vec::new(),
+        pending_inherent_method_bounds: Vec::new(),
         impl_uses: Vec::new(),
         attributes: Vec::new(),
         declaration_macros: Vec::new(),
@@ -1725,7 +1740,7 @@ pub(crate) fn load_cached_with_externs(
             capacity_records::specialize(&mut loader);
             staging::specialize_inline_strings(&mut loader);
             loader.resolve_inherent_impls(options.value_requests);
-            associated::lower(&mut loader);
+            associated::lower(&mut loader,options.value_requests);
             for declaration in &loader.project.traits {
                 traits::validate_declaration(
                     &declaration.declaration,
@@ -1864,6 +1879,20 @@ fn standard_override_entry(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+impl Project {
+    fn method_bound_trait(&self,module:usize,bound:&syntax::Type)->Option<usize> {
+        let (path,args)=traits::trait_reference(bound)?;
+        if !args.is_empty(){return None;}
+        match self.lookup(module,path).ok()?.0 {
+            Target::Trait(id) if self.traits[id].declaration.generics.is_empty()
+                && self.traits[id].declaration.associated.is_none()
+                && !traits::has_concrete_model_contracts(&self.traits[id].declaration)
+                && self.traits[id].declaration.methods.iter().all(|method|method.function.generics.is_empty()) => Some(id),
+            _=>None,
+        }
+    }
+}
+
 struct Loader<'a> {
     header_dirs: Vec<PathBuf>,
     project: Project,
@@ -1881,6 +1910,7 @@ struct Loader<'a> {
     manifest_target: Option<TargetKind>,
     impls: Vec<(usize, Span, Visibility, ImplDecl)>,
     inherent_impls: Vec<(usize, Visibility, InherentImplDecl)>,
+    pending_inherent_method_bounds: Vec<PendingBoundMethod>,
     impl_uses: Vec<(usize, Span, syntax::Type, syntax::Type)>,
     attributes: Vec<(usize, Option<usize>, Option<usize>, Attribute)>,
     declaration_macros: Vec<(usize, Attribute)>,
@@ -2765,10 +2795,12 @@ impl Loader<'_> {
                             Target::BoundFunction(_) => {
                                 self.project.bound_functions.push(BoundFunction {
                                     module,
+                                    pair_input:if function.second_trait_bound.is_some(){traits::pair_bound_inputs(&function)}else{None},
                                     function,
                                     span,
                                     instances: BTreeMap::new(),
                                     explicit_receiver: false,
+                                    pair_instances:BTreeMap::new(),pair_traits:None,pair_demands:BTreeSet::new(),pair_unknown_demand:false,
                                 })
                             }
                             _ => self.project.functions.push(FunctionEntry {
@@ -3632,8 +3664,8 @@ impl Loader<'_> {
         let mut coherence = coherence::Coherence::default();
         let mut lexical = BTreeMap::<usize, coherence::Coherence>::new();
         let mut instances = BTreeMap::<(usize, Vec<String>), Vec<ResolvedImpl>>::new();
-        let mut pending_methods = Vec::new();
-        let need_instances = !self.project.bound_functions.is_empty()
+        let mut pending_methods = std::mem::take(&mut self.pending_inherent_method_bounds);
+        let need_instances = !pending_methods.is_empty() || !self.project.bound_functions.is_empty()
             || self.project.traits.iter().any(|entry| entry.declaration.methods.iter()
                 .any(|method| method.function.trait_bound.is_some()));
         let implementations: Vec<_> = std::mem::take(&mut self.impls)
@@ -3844,20 +3876,8 @@ impl Loader<'_> {
                     ));
                 }
                 if function.trait_bound.is_some() {
-                    let bound_id = |module, bound: &syntax::Type| {
-                        let (path,args)=traits::trait_reference(bound)?;
-                        if !args.is_empty(){return None;}
-                        match self.project.lookup(module,path).ok()?.0 {
-                            Target::Trait(id) if self.project.traits[id].declaration.generics.is_empty()
-                                && self.project.traits[id].declaration.associated.is_none()
-                                && !traits::has_concrete_model_contracts(&self.project.traits[id].declaration)
-                                && self.project.traits[id].declaration.methods.iter()
-                                    .all(|method| method.function.generics.is_empty()) => Some(id),
-                            _=>None,
-                        }
-                    };
-                    let expected=declared.function.trait_bound.as_ref().and_then(|bound|bound_id(trait_entry.module,bound));
-                    let actual=function.trait_bound.as_ref().and_then(|bound|bound_id(module,bound));
+                    let expected=declared.function.trait_bound.as_ref().and_then(|bound|self.project.method_bound_trait(trait_entry.module,bound));
+                    let actual=function.trait_bound.as_ref().and_then(|bound|self.project.method_bound_trait(module,bound));
                     if expected.is_none() || expected!=actual
                         || traits::method_bound_input(&function).is_none()
                         || !matches!(&implementation.target.kind,syntax::TypeKind::Named(_) | syntax::TypeKind::Generic(..) | syntax::TypeKind::CapacityGeneric(..))
@@ -3869,12 +3889,13 @@ impl Loader<'_> {
                     }
                     let template=self.project.bound_methods.len();
                     self.project.bound_methods.push(BoundMethodTemplate{
-                        outer:impl_id,receiver_key:target_key.clone(),name:name.clone(),
+                        outer:BoundMethodOwner::Trait(impl_id),receiver_key:target_key.clone(),name:name.clone(),
+                        input_index:traits::method_bound_input(&function).expect("checked method shape"),bound:actual.expect("checked bound"),arity:function.params.len(),
                         owner:trait_entry.module,visibility:trait_visibility,instances:BTreeMap::new(),
                     });
                     pending_methods.push(PendingBoundMethod{
-                        template,module,function,span,trait_contract,trait_allocation,
-                        trait_ensures:declared.function.ensures.len(),bound:actual.expect("checked bound"),
+                        template,module,function,span,trait_contract:Some(trait_contract),trait_allocation:Some(trait_allocation),
+                        trait_ensures:Some(declared.function.ensures.len()),declared:None,bound:actual.expect("checked bound"),
                     });
                     continue;
                 }
@@ -3950,7 +3971,7 @@ impl Loader<'_> {
                             receiver_module: module,
                             methods,
                             implementation: impl_id,
-                            method_input: None,
+                            method_input: None, secondary:None,
                         },
                     });
             }
@@ -3984,17 +4005,18 @@ impl Loader<'_> {
                 }
                 let mut function=method.function.clone();
                 let mut witness=choice.instance.clone();
-                witness.method_input=Some(1);
+                witness.method_input=Some(self.project.bound_methods[method.template].input_index);
                 // Unique identity includes the outer method and the exact
                 // selected inner implementation, not just its receiver.
                 function.name=format!("{}::<{}>@{}",function.name,choice.receiver_key,
                     self.project.qualified_module(self.project.scoped.implementations[witness.implementation].module));
                 let id=self.project.functions.len();
                 self.project.method_visibility.insert(id,(owner,visibility));
+                if let Some(declared)=method.declared { self.project.declared_method_visibility.insert(id,declared); }
                 self.project.functions.push(FunctionEntry{
                     module:method.module,function,span:method.span,visibility:Visibility::Private,
-                    trait_contract:Some(method.trait_contract),trait_allocation:Some(method.trait_allocation),
-                    trait_ensures:Some(method.trait_ensures),bound_instance:Some(Box::new(witness)),
+                    trait_contract:method.trait_contract,trait_allocation:method.trait_allocation,
+                    trait_ensures:method.trait_ensures,bound_instance:Some(Box::new(witness)),
                 });
                 self.project.bound_methods[method.template].instances.entry(choice.receiver_key.clone()).or_default().push(id);
                 count+=1;
@@ -4009,6 +4031,10 @@ impl Loader<'_> {
         for index in 0..self.project.bound_functions.len() {
             let template = self.project.bound_functions[index].clone();
             let function = &template.function;
+            if function.second_trait_bound.is_some() {
+                self.resolve_bound_pair(index,&template,implementations);
+                continue;
+            }
             let bound = function
                 .trait_bound
                 .as_ref()
@@ -4191,6 +4217,55 @@ impl Loader<'_> {
                     .or_default()
                     .push(start + offset);
             }
+        }
+    }
+
+    fn resolve_bound_pair(&mut self,index:usize,template:&BoundFunction,
+        implementations:&BTreeMap<(usize,Vec<String>),Vec<ResolvedImpl>>) {
+        let f=&template.function;
+        let first=f.trait_bound.as_ref().and_then(traits::trait_reference).and_then(|(path,args)| {
+            if !args.is_empty(){return None;}
+            let (Target::Trait(id),_)=self.project.lookup(template.module,path).ok()? else{return None;};
+            let decl=&self.project.traits[id].declaration;
+            (decl.generics.len()==decl.associated_names().count() && !traits::has_concrete_model_contracts(decl)
+                && decl.methods.iter().all(|m|m.function.generics.is_empty())).then_some(id)
+        });
+        let second=f.second_trait_bound.as_ref().and_then(|bound|self.project.method_bound_trait(template.module,bound));
+        let (Some(slot),Some(first),Some(second))=(template.pair_input.filter(|&slot|traits::pair_bound_inputs(f)==Some(slot)),first,second) else {
+            self.diagnostics.push(Diagnostic::error("HUE-R009","two-bound function needs independent direct by-value inputs, parameter-free interfaces, and only checked direct interface methods or second-input forwarding",f.header));return;
+        };
+        self.project.bound_functions[index].pair_traits=Some((first,second));
+        let mut left=BTreeMap::<&str,Vec<&ResolvedImpl>>::new();
+        for a in implementations.iter().filter(|((id,_),_)|*id==first).flat_map(|(_,entries)|entries){left.entry(&a.receiver_key).or_default().push(a);}
+        let mut right=BTreeMap::<&str,Vec<&ResolvedImpl>>::new();
+        for b in implementations.get(&(second,Vec::new())).into_iter().flatten(){right.entry(&b.receiver_key).or_default().push(b);}
+        // Exact discovered receiver pairs do not enumerate unrelated products.
+        // For unknown demand, enumerate at most 257 candidate pairs and refuse
+        // before publishing a partial set of specializations.
+        let mut pairs:Vec<(&ResolvedImpl,&ResolvedImpl)>=Vec::new();
+        if !template.pair_unknown_demand && !template.pair_demands.is_empty(){
+            'demand: for (a,b) in &template.pair_demands {
+                for a in left.get(a.as_str()).into_iter().flatten(){for b in right.get(b.as_str()).into_iter().flatten(){pairs.push((*a,*b));if pairs.len()>256{break 'demand;}}}
+            }
+        }else{
+            'fallback: for a in left.values().flatten(){for b in right.values().flatten(){pairs.push((*a,*b));if pairs.len()>256{break 'fallback;}}}
+        }
+        let existing=self.project.bound_functions.iter().flat_map(|f|f.pair_instances.values()).map(Vec::len).fold(0usize,usize::saturating_add);
+        if pairs.len().saturating_add(existing)>256{self.diagnostics.push(Diagnostic::error("HUE-R009","two-bound specialization exceeds the 256 instance budget",f.header));return;}
+        for (a,b) in pairs {
+            let mut function=f.clone();
+            if let Some(output)=&a.associated_output {
+                associated::lower_bound_projection(&mut self.project,template.module,&mut function,first,&f.generics[0],a.instance.receiver_module,&a.receiver_key,output);
+            }
+            let mut primary=a.instance.clone();primary.method_input=Some(0);
+            let mut secondary=b.instance.clone();secondary.method_input=Some(slot);primary.secondary=Some(Box::new(secondary));
+            let ap=self.project.scoped.implementations[primary.implementation].module;
+            let bp=self.project.scoped.implementations[b.instance.implementation].module;
+            function.name=format!("{}::{}::<{},{}>@{},{}",self.project.qualified_module(template.module),f.name,a.receiver_key,b.receiver_key,self.project.qualified_module(ap),self.project.qualified_module(bp));
+            let id=self.project.functions.len();
+            self.project.functions.push(FunctionEntry{module:template.module,function,span:template.span,visibility:Visibility::Private,
+                trait_contract:None,trait_allocation:None,trait_ensures:None,bound_instance:Some(Box::new(primary))});
+            self.project.bound_functions[index].pair_instances.entry((a.receiver_key.clone(),b.receiver_key.clone())).or_default().push(id);
         }
     }
 

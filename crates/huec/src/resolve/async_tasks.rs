@@ -565,7 +565,7 @@ impl Generated {
             generics: Vec::new(),
             copy_generics: Vec::new(),
             value_params: Vec::new(),
-            trait_bound: None,
+            trait_bound: None, second_trait_bound: None,
             ffi: None,
             foreign: None,
             requires: Vec::new(),

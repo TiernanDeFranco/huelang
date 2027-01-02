@@ -718,7 +718,7 @@ impl Expander<'_> {
             origin: syntax::FunctionOrigin::Authored,
             name: name.clone(), kind: syntax::FunctionKind::Runtime, allocation: syntax::AllocationEffect::Free,
             header: span, generics: Vec::new(), copy_generics: Vec::new(), value_params: Vec::new(),
-            trait_bound: None, ffi: None, foreign: None, params: arguments, ret: Some(interface.ret.clone()),
+            trait_bound: None, second_trait_bound: None, ffi: None, foreign: None, params: arguments, ret: Some(interface.ret.clone()),
             requires: vec![requirement], ensures: Vec::new(), permissions: None, cost: None,
             async_contract: None, runtime_requirement: None, body: Arc::new(block),
         };

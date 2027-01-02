@@ -13,11 +13,16 @@ pub(crate) struct Request {
     qualified: String,
     name: String,
     values: Vec<usize>,
+    pub(super) bound:Option<associated::Demand>,
 }
 
 impl Request {
+    pub(crate) fn is_bound_demand(&self)->bool{self.bound.is_some()}
+    pub(super) fn bound(demand:associated::Demand)->Self {
+        Self{module:PathBuf::new(),qualified:String::new(),name:String::new(),values:Vec::new(),bound:Some(demand)}
+    }
     pub(super) fn capacity_method(module:PathBuf,qualified:String,receiver:&str,method:&str,capacity:usize)->Self{
-        Self{module,qualified,name:format!("@capacity_method:{receiver}::{method}"),values:vec![capacity]}
+        Self{module,qualified,name:format!("@capacity_method:{receiver}::{method}"),values:vec![capacity],bound:None}
     }
 }
 
@@ -261,6 +266,7 @@ impl Project {
             qualified: self.qualified_module(entry.module),
             name: entry.function.name.clone(),
             values,
+            bound:None,
         };
         self.value_requests
             .lock()
@@ -289,7 +295,7 @@ pub(super) fn seed_requests(
     for template in &loader.project.value_functions {
         let entry = &template.entry;
         for request in requests {
-            if request.module == loader.project.modules[entry.module].path
+            if request.bound.is_none() && request.module == loader.project.modules[entry.module].path
                 && request.qualified == loader.project.qualified_module(entry.module)
                 && request.name == entry.function.name
                 && !template.instances.contains_key(&request.values)

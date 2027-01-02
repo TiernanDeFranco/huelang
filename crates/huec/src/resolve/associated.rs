@@ -9,12 +9,103 @@ use crate::{
     },
     traits::{self, Node},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet},path::PathBuf};
 
 type Impl = (usize, Span, Visibility, ImplDecl);
 type Key = (usize, String);
 type Bindings = BTreeMap<String, Type>;
 type LocalTypes = BTreeMap<String, Option<Type>>;
+
+/// A compiler-owned semantic demand carries only stable nominal identities.
+/// It cannot authorize an implementation, suppress a visibility check, or
+/// create an executable function outside ordinary resolver/sema verification.
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub(super) struct DeclKey { file:PathBuf, owner:String, name:String }
+impl DeclKey {
+    fn new(p:&Project,module:usize,name:&str)->Self {Self{file:p.modules[module].path.clone(),owner:p.qualified_module(module),name:name.into()}}
+    fn module(&self,p:&Project)->Option<usize>{
+        let mut matches=p.modules.iter().enumerate().filter(|(id,m)|m.path==self.file&&p.qualified_module(*id)==self.owner).map(|(id,_)|id);
+        let first=matches.next()?;matches.next().is_none().then_some(first)
+    }
+    fn trait_id(&self,p:&Project)->Option<usize>{
+        let module=self.module(p)?;let mut matches=p.traits.iter().enumerate().filter(|(_,t)|t.module==module&&t.declaration.name==self.name).map(|(id,_)|id);
+        let first=matches.next()?;matches.next().is_none().then_some(first)
+    }
+    fn pair_index(&self,p:&Project)->Option<usize>{
+        let module=self.module(p)?;let mut matches=p.bound_functions.iter().enumerate().filter(|(_,f)|f.module==module&&f.function.name==self.name&&f.pair_input.is_some()).map(|(id,_)|id);
+        let first=matches.next()?;matches.next().is_none().then_some(first)
+    }
+}
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub(super) enum DemandType { Unit,Scalar(String),Record(DeclKey,Vec<DemandType>),Option(Box<DemandType>),Inline(Box<DemandType>,usize),Tuple(Vec<DemandType>) }
+impl DemandType {
+    fn from_typed(p:&Project,ty:&crate::ir::Type)->Option<Self>{
+        if !crate::generics::supported_argument(ty)||crate::generics::substitute(ty,&|_|None).is_none(){return None;}
+        fn walk(p:&Project,ty:&crate::ir::Type,depth:usize,nodes:&mut usize)->Option<DemandType>{
+            use crate::ir::Type as I;
+            *nodes+=1;if depth>32||*nodes>128{return None;}
+            Some(match ty {
+                I::Unit=>DemandType::Unit,
+                I::Int(_)|I::Bool|I::Char|I::CFloat(32|64)=>{
+                    let key=traits::typed_type_key(ty)?;if !traits::is_named_concrete(&key){return None;}DemandType::Scalar(key)
+                }
+                I::Record(record) if record.tuple=>DemandType::Tuple(record.fields.iter().map(|f|walk(p,&f.ty,depth+1,nodes)).collect::<Option<Vec<_>>>()?),
+                I::Record(record)=>{
+                    let mut matches=p.records.iter().filter(|entry| entry.module==record.module && format!("{}::{}",p.qualified_module(entry.module),entry.declaration.name)==record.name);
+                    let entry=matches.next()?;if matches.next().is_some()||entry.declaration.generics.len()!=record.type_args.len()||entry.declaration.capacity_param.is_some(){return None;}
+                    let key=DeclKey::new(p,entry.module,&entry.declaration.name);
+                    DemandType::Record(key,record.type_args.iter().map(|t|walk(p,t,depth+1,nodes)).collect::<Option<Vec<_>>>()?)
+                }
+                I::Option(t)=>DemandType::Option(Box::new(walk(p,t,depth+1,nodes)?)),
+                I::Inline(t,n)=>DemandType::Inline(Box::new(walk(p,t,depth+1,nodes)?),*n),
+                _=>return None,
+            })
+        }
+        walk(p,ty,0,&mut 0)
+    }
+    fn syntax(&self,p:&mut Project,module:usize,span:Span)->Option<Type>{
+        let kind=match self {
+            Self::Unit=>T::Unit,
+            Self::Scalar(name) if traits::is_named_concrete(name)=>T::Named(vec![name.clone()]),
+            Self::Scalar(_)=>return None,
+            Self::Record(key,args)=>{
+                let owner=key.module(p)?;let mut matches=p.records.iter().enumerate().filter(|(_,entry)|entry.module==owner&&entry.declaration.name==key.name);
+                let (id,entry)=matches.next()?;if matches.next().is_some()||entry.declaration.generics.len()!=args.len()||entry.declaration.capacity_param.is_some(){return None;}
+                let name=bind_record(p,module,id);let types=args.iter().map(|ty|ty.syntax(p,module,span)).collect::<Option<Vec<_>>>()?;
+                if types.is_empty(){T::Named(vec![name])}else{T::Generic(vec![name],types)}
+            }
+            Self::Option(ty)=>T::Option(Box::new(ty.syntax(p,module,span)?)),
+            Self::Inline(ty,n)=>T::InlineArray(Box::new(ty.syntax(p,module,span)?),*n),
+            Self::Tuple(types)=>T::Tuple(types.iter().map(|ty|ty.syntax(p,module,span)).collect::<Option<Vec<_>>>()?),
+        };Some(Type{kind,span})
+    }
+}
+#[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
+pub(super) enum Demand { Witness(DeclKey,DemandType),Pair(DeclKey,DemandType,DemandType) }
+impl Project {
+    fn queue_bound_demand(&self,demand:Demand){
+        if !self.attempted_bound_demands.contains(&demand){self.value_requests.lock().expect("specialization worklist").insert(super::ValueRequest::bound(demand));}
+    }
+    pub(crate) fn request_bound_witness(&self,template:usize,input:&crate::ir::Type){
+        let Some(template)=self.bound_methods.get(template) else{return;};
+        let Some(receiver)=traits::typed_type_key(input) else{return;};
+        if template.instances.contains_key(&receiver)||!self.open_bound_traits.contains(&template.bound){return;}
+        let Some(ty)=DemandType::from_typed(self,input) else{return;};let entry=&self.traits[template.bound];
+        self.queue_bound_demand(Demand::Witness(DeclKey::new(self,entry.module,&entry.declaration.name),ty));
+    }
+    pub(crate) fn request_bound_pair(&self,caller:usize,template:&super::BoundFunction,first:&crate::ir::Type,second:&crate::ir::Type){
+        let (Some(a),Some(b))=(traits::typed_type_key(first),traits::typed_type_key(second)) else{return;};
+        if template.pair_instances.contains_key(&(a.clone(),b.clone())){return;}
+        let Some((at,bt))=template.pair_traits else{return;};let from=self.functions[caller].module;
+        // Missing exact type pairs only. Existing but invisible candidates do
+        // not gain visibility by requesting a replay.
+        let possible=|trait_id,receiver:&str|self.open_bound_traits.contains(&trait_id)||self.scoped.implementations.iter().enumerate().any(|(id,imp)|imp.key.trait_id==trait_id&&imp.key.receiver==receiver&&self.implementation_visible(from,id,None));
+        if !possible(at,&a)||!possible(bt,&b){return;}
+        let (Some(a),Some(b))=(DemandType::from_typed(self,first),DemandType::from_typed(self,second)) else{return;};
+        self.queue_bound_demand(Demand::Pair(DeclKey::new(self,template.module,&template.function.name),a,b));
+    }
+}
+
 
 #[derive(Default)]
 struct Specializations {
@@ -30,7 +121,7 @@ struct Specializations {
     layout_path: String,
 }
 
-pub(super) fn lower(loader: &mut Loader<'_>) {
+pub(super) fn lower(loader: &mut Loader<'_>,requests:Option<&BTreeSet<super::ValueRequest>>) {
     if !loader
         .impls
         .iter()
@@ -40,11 +131,12 @@ pub(super) fn lower(loader: &mut Loader<'_>) {
             .traits
             .iter()
             .any(|t| t.declaration.associated.is_some())
+        && !loader.project.bound_functions.iter().any(|f|f.function.second_trait_bound.is_some())
     {
         return;
     }
     let mut state = Specializations {
-        method_bounds: loader.project.traits.iter().any(|entry| entry.declaration.methods.iter()
+        method_bounds: !loader.pending_inherent_method_bounds.is_empty() || loader.project.traits.iter().any(|entry| entry.declaration.methods.iter()
             .any(|method| method.function.trait_bound.is_some())),
         ..Specializations::default()
     };
@@ -172,6 +264,31 @@ pub(super) fn lower(loader: &mut Loader<'_>) {
     for (id, module, ty, span) in concrete {
         state.project(loader, module, id, ty, span);
     }
+    loader.project.open_bound_traits=state.patterns.iter().filter_map(|(id,items)|items.iter().any(|item|item.3.is_open_pattern()).then_some(*id)).collect();
+    if let Some(requests)=requests {
+        for demand in requests.iter().filter_map(|request|request.bound.as_ref()){
+            loader.project.attempted_bound_demands.insert(demand.clone());
+            match demand {
+                Demand::Witness(key,ty)=>{
+                    let Some(id)=key.trait_id(&loader.project) else{continue;};
+                    if !loader.project.open_bound_traits.contains(&id){continue;}
+                    let entry=&loader.project.traits[id];let (module,span)=(entry.module,entry.span);
+                    if let Some(ty)=ty.syntax(&mut loader.project,module,span){state.demand_trait(loader,module,id,ty,span);}
+                }
+                Demand::Pair(key,a,b)=>{
+                    let Some(index)=key.pair_index(&loader.project) else{continue;};
+                    let template=&loader.project.bound_functions[index];let f=&template.function;let (module,span)=(template.module,template.span);
+                    let resolve=|bound:&Type|traits::trait_reference(bound).and_then(|(path,args)|if args.is_empty(){match loader.project.lookup(module,path).ok()?.0{Target::Trait(id)=>Some(id),_=>None}}else{None});
+                    let (Some(at),Some(bt))=(f.trait_bound.as_ref().and_then(resolve),f.second_trait_bound.as_ref().and_then(resolve)) else{continue;};
+                    let (Some(a),Some(b))=(a.syntax(&mut loader.project,module,span),b.syntax(&mut loader.project,module,span)) else{continue;};
+                    let (Some(ak),Some(bk))=(self::key(&loader.project,module,&a),self::key(&loader.project,module,&b)) else{continue;};
+                    loader.project.bound_functions[index].pair_demands.insert((ak,bk));
+                    state.demand_trait(loader,module,at,a,span);state.demand_trait(loader,module,bt,b,span);
+                }
+            }
+        }
+    }
+
     for i in 0..loader.project.type_aliases.len() {
         let (module, _, mut ty) = loader.project.type_aliases[i].clone();
         traits::visit_type(&mut ty, &mut |n| state.rewrite(loader, module, n));
@@ -195,6 +312,7 @@ pub(super) fn lower(loader: &mut Loader<'_>) {
     // cross-package visibility can now be resolved without speculative typing.
     loader.project.functions = functions;
     if state.patterns.values().flatten().any(|item| item.3.is_open_pattern())
+        || loader.project.bound_functions.iter().any(|f|f.function.second_trait_bound.is_some())
     {
         for index in 0..loader.project.functions.len() {
             let entry=loader.project.functions[index].clone();
@@ -681,6 +799,7 @@ impl Specializations {
 
     fn discover_call(&mut self, loader: &mut Loader<'_>, module: usize, expr: &crate::syntax::Expr, locals: &LocalTypes) {
         if let E::Call(callee,_,_)=&expr.kind{self.discover_explicit_inherent(loader,module,callee);}
+        if self.discover_pair_call(loader,module,expr,locals){return;}
         let Some((_,id,ty))=self.bound_receiver(loader,module,expr,locals) else{return;};
         // Already materialized concrete and generic implementations are
         // reused by local return-shape propagation and normal type checking.
@@ -693,6 +812,28 @@ impl Specializations {
                 && args.len()==params.len() && capacity_matches(&loader.project,module,&item.3.target,&ty,capacity)
         })) { return; }
         self.project(loader,module,id,ty,expr.span);
+    }
+
+    fn discover_pair_call(&mut self,loader:&mut Loader<'_>,module:usize,expr:&crate::syntax::Expr,locals:&LocalTypes)->bool {
+        let E::Call(callee,args,_)=&expr.kind else{return false;};let E::Path(path)=&callee.kind else{return false;};
+        if path.len()==1 && locals.contains_key(&path[0]){return false;}
+        let Ok((Target::BoundFunction(index),_))=loader.project.lookup(module,path) else{return false;};
+        let template=&loader.project.bound_functions[index];let f=&template.function;
+        if f.second_trait_bound.is_none(){return false;}
+        let Some(slot)=template.pair_input else{return true;};
+        let bound_id=|ty:&Type|traits::trait_reference(ty).and_then(|(p,a)|if a.is_empty(){match loader.project.lookup(template.module,p).ok()?.0 {Target::Trait(id)=>Some(id),_=>None}}else{None});
+        let Some(first)=f.trait_bound.as_ref().and_then(bound_id) else{return true;};
+        let Some(second)=f.second_trait_bound.as_ref().and_then(bound_id) else{return true;};
+        let known=[args.first().and_then(|a|self.local_type(loader,module,a,locals)),args.get(slot).and_then(|a| self.local_type(loader,module,a,locals))];
+        let [a,b]=known;
+        let a=a.map(|ty|rebind(&mut loader.project,module,module,ty));let b=b.map(|ty|rebind(&mut loader.project,module,module,ty));
+        if let Some(ty)=a.clone(){self.demand_trait(loader,module,first,ty,expr.span);}
+        if let Some(ty)=b.clone(){self.demand_trait(loader,module,second,ty,expr.span);}
+        let (Some(a),Some(b))=(a,b) else {loader.project.bound_functions[index].pair_unknown_demand=true;return true;};
+        if let (Some(ak),Some(bk))=(key(&loader.project,module,&a),key(&loader.project,module,&b)) {
+            loader.project.bound_functions[index].pair_demands.insert((ak,bk));
+        }else{loader.project.bound_functions[index].pair_unknown_demand=true;}
+        true
     }
 
     // The receiver type is already concrete in this source scope. Discover
@@ -720,25 +861,33 @@ impl Specializations {
     fn discover_method_bound(&mut self,loader:&mut Loader<'_>,module:usize,
         receiver:&crate::syntax::Expr,name:&str,args:&[crate::syntax::Expr],
         locals:&LocalTypes,span:Span) {
-        let [input]=args else{return;};
         let Some(receiver)=self.local_type(loader,module,receiver,locals) else{return;};
         if matches!(receiver.kind,T::Pointer{..}){return;}
         let receiver=rebind(&mut loader.project,module,module,receiver);
         let Some(receiver_key)=key(&loader.project,module,&receiver) else{return;};
-        let Some(input)=self.local_type(loader,module,input,locals) else{return;};
         let mut bounds=BTreeSet::new();
         for (owner,_,_,item) in &loader.impls {
             if key(&loader.project,*owner,&item.target).as_ref()!=Some(&receiver_key){continue;}
             for method in &item.methods {
                 let f=&method.function;
-                if f.name!=name || traits::method_bound_input(f).is_none(){continue;}
+                if f.name!=name || f.params.len()!=args.len()+1 {continue;}
+                let Some(index)=traits::method_bound_input(f) else{continue;};
                 let Some((path,args))=f.trait_bound.as_ref().and_then(traits::trait_reference) else{continue;};
                 if !args.is_empty(){continue;}
                 let Ok((Target::Trait(id),_))=loader.project.lookup(*owner,path) else{continue;};
-                if self.patterns.contains_key(&id){bounds.insert(id);}
+                if self.patterns.contains_key(&id){bounds.insert((id,index));}
             }
         }
-        for id in bounds{self.demand_trait(loader,module,id,input.clone(),span);}
+        for pending in &loader.pending_inherent_method_bounds {
+            let template=&loader.project.bound_methods[pending.template];
+            if template.receiver_key==receiver_key && template.name==name && template.arity==args.len()+1 && self.patterns.contains_key(&pending.bound) {
+                bounds.insert((pending.bound,template.input_index));
+            }
+        }
+        for (id,index) in bounds {
+            let Some(input)=args.get(index-1).and_then(|input|self.local_type(loader,module,input,locals)) else{continue;};
+            self.demand_trait(loader,module,id,input,span);
+        }
     }
 
     fn reflected_type(&self,mut ty:Type)->Type {

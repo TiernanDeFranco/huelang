@@ -38,6 +38,7 @@ pub(super) fn call_target(
         matches!(signature.params.as_slice(), [param] if &param.ty == receiver)
     };
     if let Some(witness) = &entry.bound_instance
+        && witness.secondary.is_none()
         && project.implementation_trait(witness.implementation) == trait_id
         && let Some(&id) = witness.methods.get(method)
         && matches_receiver(id)

@@ -258,10 +258,70 @@ pub(crate) fn typed_type_key(ty: &crate::ir::Type) -> Option<String> {
 
 /// First static method-bound subset: one interface-bound parameter, one
 /// direct by-value input after a by-value receiver, no dependent result type.
+/// Two independent value witnesses: first runtime parameter and one unique
+/// later runtime parameter. The first may name its selected associated output.
+/// No abstract references, owners, aliases, layout-dependent code or implicit
+/// forwarding of generic authority into ordinary calls.
+pub(crate) fn pair_bound_inputs(f:&Function)->Option<usize> {
+    let [first,second]=f.generics.as_slice() else{return None;};
+    if f.kind!=FunctionKind::Runtime || f.trait_bound.is_none() || f.second_trait_bound.is_none()
+        || !f.copy_generics.is_empty() || !f.value_params.is_empty() || f.async_contract.is_some()
+        || f.ffi.is_some() || f.foreign.is_some() || f.permissions.is_some() || f.cost.is_some()
+        || f.runtime_requirement.is_some() || first==second
+        || [first,second].iter().any(|n|is_named_concrete(n)||matches!(n.as_str(),"Self"|"Option")){return None;}
+    let direct=|p:&crate::syntax::Param,n:&String|matches!(&p.ty.kind,T::Named(path) if path.as_slice()==[n.as_str()]);
+    let (initial,rest)=f.params.split_first()?;
+    if initial.mutable || !direct(initial,first){return None;}
+    let mut inputs=rest.iter().enumerate().filter(|(_,p)|direct(p,second));
+    let (offset,input)=inputs.next()?;let index=offset+1;
+    if input.mutable||inputs.next().is_some(){return None;}
+    let generic_path=|ty:&Type|match &ty.kind {
+        T::Named(path)|T::Generic(path,..)|T::CapacityGeneric(path,..)|T::CapacityExpression(path,..)=>path.first().is_some_and(|n|n==first||n==second),
+        _=>false,
+    };
+    let mut invalid=false;
+    for mut ty in f.params.iter().enumerate().filter(|(i,_)|*i!=0&&*i!=index).map(|(_,p)|p.ty.clone()) {
+        visit_type(&mut ty,&mut |n|match n{Node::Ty(t) if generic_path(t)=>invalid=true,Node::Expr(_)=>invalid=true,_=>{}});
+    }
+    if let Some(mut ty)=f.ret.clone(){
+        visit_type(&mut ty,&mut |n|match n {
+            Node::Ty(t) if generic_path(t) && !matches!(&t.kind,T::Named(path) if path.len()==2&&path.first()==Some(first))=>invalid=true,
+            Node::Expr(_)=>invalid=true,_=>{},
+        });
+    }
+    let names=[initial.name.as_str(),input.name.as_str()];
+    let path_slot=|e:&Expr|match &e.kind{E::Path(path) if path.len()==1=>names.iter().position(|name|*name==path[0]),_=>None};
+    for mut clause in f.requires.iter().chain(&f.ensures).cloned(){
+        visit_expr(&mut clause,&mut |n|match n{Node::Ty(t) if generic_path(t)=>invalid=true,Node::Expr(e) if path_slot(e).is_some()=>invalid=true,_=>{}});
+    }
+    let mut use_count=[0usize;2];let mut allowed=[0usize;2];let mut body=f.body.as_ref().clone();
+    visit_block(&mut body,&mut |n|match n {
+        Node::Ty(t) if generic_path(t)=>invalid=true,
+        Node::Expr(e)=>{
+            if matches!(&e.kind,E::StageInvoke{..}|E::Comptime(_)|E::ComptimeBlock(_)|E::If{staged:true,..}|E::FieldsOf(_)|E::Layout(..)|E::ArrowClosure{..}|E::InlineC(_)|E::Quote(_)|E::RepeatLocal(..)|E::Await(_))
+                || matches!(&e.kind,E::MixedValuePath{..}|E::ValuePath{..}) && !independent_type_specialization(e,&[first.as_str(),second.as_str()]){invalid=true;}
+            if matches!(&e.kind,E::Path(path)|E::Record(path,_)|E::IsVariant(_,path) if path.first().is_some_and(|n|n==first||n==second)) || matches!(&e.kind,E::TraitMethodPath(_)){invalid=true;}
+            if let Some(slot)=path_slot(e){use_count[slot]+=1;}
+            if let E::Method(receiver,_,arguments,_)=&e.kind {
+                if let Some(slot)=path_slot(receiver){allowed[slot]+=1;}
+                // Only the second bound value may be forwarded, and sema
+                // must match its original local to the exact selected method slot.
+                for arg in arguments {if path_slot(arg)==Some(1){allowed[1]+=1;}}
+            }
+        },_=>{},
+    });
+    (!invalid&&use_count==allowed).then_some(index)
+}
+
 pub(crate) fn method_bound_input(f: &Function) -> Option<usize> {
     let [parameter] = f.generics.as_slice() else { return None; };
-    let [receiver, input] = f.params.as_slice() else { return None; };
-    if f.kind != FunctionKind::Runtime || f.trait_bound.is_none()
+    let (receiver, rest) = f.params.split_first()?;
+    let direct = |p: &crate::syntax::Param| matches!(&p.ty.kind, T::Named(path) if path.as_slice() == [parameter.as_str()]);
+    let mut inputs = rest.iter().enumerate().filter(|(_, p)| direct(p));
+    let (offset, input) = inputs.next()?;
+    if inputs.next().is_some() { return None; }
+    let index=offset+1;
+    if f.kind != FunctionKind::Runtime || f.trait_bound.is_none() || f.second_trait_bound.is_some()
         || !f.copy_generics.is_empty() || !f.value_params.is_empty()
         || f.async_contract.is_some() || f.foreign.is_some() || f.ffi.is_some()
         || receiver.name != "self" || receiver.mutable || input.mutable
@@ -270,9 +330,12 @@ pub(crate) fn method_bound_input(f: &Function) -> Option<usize> {
         || is_named_concrete(parameter) || matches!(parameter.as_str(),"Self"|"Option")
     { return None; }
     let mut dependent = false;
-    if let Some(mut ret) = f.ret.clone() {
-        visit_type(&mut ret, &mut |node| if let Node::Ty(ty) = node {
-            if matches!(&ty.kind,T::Named(path) if path.first()==Some(parameter)) { dependent=true; }
+    for mut ty in f.ret.iter().cloned().chain(f.params.iter().enumerate().filter(|(i,_)|*i!=index).map(|(_,p)|p.ty.clone())) {
+        visit_type(&mut ty, &mut |node| match node {
+            Node::Ty(ty) if matches!(&ty.kind,T::Named(path)|T::Generic(path,..)|T::CapacityGeneric(path,..)|T::CapacityExpression(path,..) if path.first()==Some(parameter))=>dependent=true,
+            // Type-level runtime expressions are outside this fixed-layout slice.
+            Node::Expr(_)=>dependent=true,
+            _=>{},
         });
     }
     // The first slice does not claim an abstract predicate domain for the
@@ -287,10 +350,40 @@ pub(crate) fn method_bound_input(f: &Function) -> Option<usize> {
             _=>{}
         });
     }
-    (!dependent && !input_contract).then_some(1)
+    (!dependent && !input_contract).then_some(index)
 }
 
-fn method_bound_body(f:&Function)->bool {
+// An explicit ordinary type-only function specialization is independent of
+// the bound input only if neither its callee path nor any nested type refers
+// to a bound parameter. Values, member selectors and type-level expressions
+// stay outside the direct static bound-body subset. Sema still resolves the
+// concrete types and verifies the actual ordinary generic call.
+fn independent_type_specialization(expr:&Expr,parameters:&[&str])->bool {
+    // The parser initially represents bare nonprimitive identifiers as an
+    // ambiguous ValuePath. Match the existing sema::call reinterpretation
+    // exactly; this does not make arbitrary compile-time values permissible.
+    let (path,types)=match &expr.kind {
+        E::ValuePath{path,arguments}=>{
+            let Some(types)=crate::syntax::bare_type_arguments(arguments) else{return false;};
+            (path,types)
+        }
+        E::MixedValuePath{path,types,arguments,member,method_types}
+            if arguments.is_empty() && member.is_none() && method_types.is_empty()=> (path,types.clone()),
+        _=>return false,
+    };
+    if types.is_empty() || path.first().is_some_and(|n|parameters.contains(&n.as_str()))
+        || path.iter().any(|part|crate::syntax::value_arguments(part).is_some()){return false;}
+    let mut independent=true;
+    for mut ty in types {
+        visit_type(&mut ty,&mut |node|match node {
+            Node::Ty(t) if matches!(&t.kind,T::Named(path)|T::Generic(path,..)|T::CapacityGeneric(path,..)|T::CapacityExpression(path,..) if path.first().is_some_and(|n|parameters.contains(&n.as_str())))=>independent=false,
+            Node::Expr(_)=>independent=false,_=>{},
+        });
+    }
+    independent
+}
+
+pub(crate) fn method_bound_body(f:&Function)->bool {
     let Some(index)=method_bound_input(f) else{return false;};
     let name=&f.params[index].name;
     let parameter=&f.generics[0];
@@ -303,14 +396,14 @@ fn method_bound_body(f:&Function)->bool {
         Node::Expr(expr)=>{
             if matches!(&expr.kind,E::StageInvoke{..}|E::Comptime(_)|E::ComptimeBlock(_)
                 |E::If{staged:true,..}|E::FieldsOf(_)|E::Layout(..)|E::ArrowClosure{..}
-                |E::InlineC(_)|E::Quote(_)|E::RepeatLocal(..)|E::ValuePath{..}
-                |E::MixedValuePath{..}|E::Await(_))
+                |E::InlineC(_)|E::Quote(_)|E::RepeatLocal(..)|E::Await(_))
+                || matches!(&expr.kind,E::MixedValuePath{..}|E::ValuePath{..}) && !independent_type_specialization(expr,&[parameter.as_str()])
             {dependent_type=true;}
             if path_is_input(expr){uses+=1;}
             if matches!(&expr.kind,E::Method(receiver,_,_,_) if path_is_input(receiver)){projections+=1;}
         }
         Node::Ty(ty)=>{
-            if matches!(&ty.kind,T::Named(path) if path.first()==Some(parameter)){dependent_type=true;}
+            if matches!(&ty.kind,T::Named(path)|T::Generic(path,..)|T::CapacityGeneric(path,..)|T::CapacityExpression(path,..) if path.first()==Some(parameter)){dependent_type=true;}
         }
     });
     // The first slice projects through a bound method on the original
@@ -825,7 +918,7 @@ pub(crate) fn visit_function(f: &mut Function, mut visit: impl FnMut(Node<'_>)) 
         .iter_mut()
         .map(|p| &mut p.ty)
         .chain(f.ret.iter_mut())
-        .chain(f.trait_bound.iter_mut())
+        .chain(f.trait_bound.iter_mut()).chain(f.second_trait_bound.iter_mut())
     {
         visit_type(t, &mut visit);
     }
