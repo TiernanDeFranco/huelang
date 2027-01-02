@@ -1,7 +1,10 @@
 use std::{
     collections::BTreeSet,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -103,11 +106,73 @@ pub(super) fn run<T: Send>(
         .collect()
 }
 
+/// Run independent indexed jobs without waiting for a slow peer in a batch.
+/// Name/output ordering and error priority follow the original input indices.
+/// Once a worker reports an error, stop taking new work; already claimed jobs
+/// are joined before returning, so the caller cannot publish partial output.
+pub(super) fn run_indexed<T: Send, E: Send>(
+    count: usize,
+    jobs: usize,
+    build: impl Fn(usize) -> Result<T, E> + Sync,
+) -> Result<Vec<T>, E> {
+    assert!(jobs > 0);
+    let workers = count.min(jobs);
+    if workers <= 1 {
+        return (0..count).map(build).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let completed = thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let next = &next;
+                let failed = &failed;
+                let build = &build;
+                scope.spawn(move || {
+                    let mut completed = Vec::new();
+                    while !failed.load(Ordering::Acquire) {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        if index >= count {
+                            break;
+                        }
+                        // A claimed index must complete even if a later index
+                        // has failed: every lower-index failure stays observable.
+                        let result = build(index);
+                        if result.is_err() {
+                            failed.store(true, Ordering::Release);
+                        }
+                        completed.push((index, result));
+                    }
+                    completed
+                })
+            })
+            .collect();
+        let mut completed = Vec::with_capacity(count);
+        for handle in handles {
+            completed.extend(handle.join().expect("indexed worker completed"));
+        }
+        completed
+    });
+    let mut completed = completed;
+    completed.sort_unstable_by_key(|(index, _)| *index);
+    let result: Result<Vec<_>, _> = completed
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect();
+    if let Ok(values) = &result {
+        assert_eq!(values.len(), count, "all successful jobs completed");
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, run};
+    use super::{Outcome, run, run_indexed};
     use std::{
-        sync::{Mutex, mpsc},
+        sync::{
+            Barrier, Mutex, mpsc,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::Duration,
     };
 
@@ -159,4 +224,58 @@ mod tests {
             ]
         ));
     }
+    #[test]
+    fn indexed_worker_reuses_idle_slot_before_slow_job_finishes() {
+        let (unblock, blocked) = mpsc::channel();
+        let blocked = Mutex::new(blocked);
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let result = run_indexed(4, 2, |index| {
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            match index {
+                0 => blocked
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap(),
+                2 => unblock.send(()).unwrap(),
+                _ => {}
+            }
+            active.fetch_sub(1, Ordering::SeqCst);
+            Ok::<_, usize>(index)
+        });
+        assert_eq!(result, Ok(vec![0, 1, 2, 3]));
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn indexed_worker_joins_started_jobs_and_reports_earliest_error() {
+        let barrier = Barrier::new(2);
+        let started = AtomicUsize::new(0);
+        let finished = AtomicUsize::new(0);
+        let result = run_indexed(8, 2, |index| {
+            started.fetch_add(1, Ordering::SeqCst);
+            assert!(index < 2, "no new jobs after either failure");
+            barrier.wait();
+            finished.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(index)
+        });
+        assert_eq!(result, Err(0));
+        assert_eq!(started.load(Ordering::SeqCst), 2);
+        assert_eq!(finished.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn indexed_worker_serial_and_empty_work_keep_exact_order() {
+        assert_eq!(run_indexed(0, 4, |_| Ok::<_, ()>(1)), Ok(vec![]));
+        let seen = Mutex::new(Vec::new());
+        let result = run_indexed(5, 1, |index| {
+            seen.lock().unwrap().push(index);
+            if index == 2 { Err(index) } else { Ok(index) }
+        });
+        assert_eq!(result, Err(2));
+        assert_eq!(seen.into_inner().unwrap(), vec![0, 1, 2]);
+    }
+
 }

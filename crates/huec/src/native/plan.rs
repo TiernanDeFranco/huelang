@@ -566,6 +566,64 @@ fn parallel_body_copies(
     });
     Some((copies, check.functions.len().div_ceil(chunk)))
 }
+// This is deliberately narrower than "emit every checked declaration":
+// generics without runtime types, provider/foreign entries, ownership,
+// unverifiable/trusted effects and unknown layouts are never manufactured as
+// machine-code roots. Keep the existing native closure and all local
+// optimizations. The extra roots are only for whole-function DCE measurement.
+fn retention_type(ty:&Type)->bool {
+    match ty {
+        Type::Unit|Type::Bool|Type::Char|Type::Str|Type::String|Type::Int(_)|Type::CFloat(32|64)=>true,
+        Type::Inline(k,_)|Type::Option(k)|Type::Slice(k)=>retention_type(k),
+        Type::Ptr{mutable:false,inner}=>retention_type(inner),
+        Type::Record(r)=>!r.in_place() && ty.is_copy()
+            && r.type_args.iter().all(retention_type)
+            && r.fields.iter().all(|f|retention_type(&f.ty)),
+        _=>false,
+    }
+}
+fn benchmark_retention_roots(check:&Check)->Vec<usize> {
+    let n=check.functions.len();
+    let mut allowed=vec![false;n];
+    let mut reverse=vec![Vec::new();n];
+    let mut queue=std::collections::VecDeque::new();
+    for f in &check.functions {
+        let id=f.id;
+        let sig=&f.signature;
+        let summary=check.summaries[id];
+        let report=&check.reports[id];
+        allowed[id]=summary.independently_verified()
+            && !summary.effects.may_allocate && !summary.effects.may_resize
+            && !summary.effects.may_deallocate && !summary.effects.may_invalidate_heap
+            && !report.unknown_static_effects() && report.static_reads().next().is_none()
+            && report.static_writes().next().is_none()
+            && report.trusted_c.is_empty() && report.local_trust.is_empty()
+            && report.unchecked_bounds.is_empty()
+            && sig.foreign.is_none() && sig.ffi.is_none() && sig.type_params==0
+            && sig.body_allocation==AllocationEffect::Free
+            && check.project.functions[id].function.kind==crate::syntax::FunctionKind::Runtime
+            && !f.blocks.is_empty()
+            && !check.project.simd_adds.contains_key(&id)
+            && sig.unavailable_effect_closers.is_empty()
+            && retention_type(&sig.ret)
+            && sig.params.iter().all(|p|retention_type(&p.ty))
+            && f.locals.iter().all(|l|retention_type(&l.ty))
+            && check.project.unavailable_provider_message(id).is_none();
+        for dep in f.callees.iter().chain(&f.address_taken).copied(){
+            if dep<n {reverse[dep].push(id);}else{allowed[id]=false;}
+        }
+        if !allowed[id]{queue.push_back(id);}
+    }
+    // Entire syntactic call/address closure must be eligible. This may
+    // conservatively omit dead references or verified generic instantiations;
+    // it never introduces a missing/foreign runtime body just to benchmark.
+    while let Some(id)=queue.pop_front(){
+        for &caller in &reverse[id]{
+            if std::mem::replace(&mut allowed[caller],false){queue.push_back(caller);}
+        }
+    }
+    allowed.iter().enumerate().filter_map(|(id,&yes)|yes.then_some(id)).collect()
+}
 pub(super) fn prepare(
     check: &Check,
     root: Span,
@@ -630,6 +688,17 @@ pub(super) fn prepare(
                     skip_entry_guard: false,
                 },
             ));
+        }
+    }
+    if optimizations.retain_unused_verified {
+        if entry.is_none() || check.project.target!=crate::resolve::TargetKind::Hosted
+            || check.project.ape || check.project.firmware.is_some() || check.project.external_target.is_some() {
+            return Err(unsupported(root,"benchmark retention requires an ordinary hosted executable"));
+        }
+        for id in benchmark_retention_roots(check) {
+            if !std::mem::replace(&mut originals[id],true){
+                pending.push((id,Instance{template:id,types:Vec::new(),allocator:ordinary_allocator,skip_entry_guard:false}));
+            }
         }
     }
     // Prepare independent ordinary bodies concurrently for dense closures.

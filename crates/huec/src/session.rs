@@ -41,6 +41,13 @@ pub struct Settings {
 pub struct Timings {
     pub load: Duration,
     pub std_discovery: Duration,
+    pub c_header: Duration,
+    pub syntax_cache: Duration,
+    pub macro_expansion_scope: Duration,
+    pub generic_specialization_scope: Duration,
+    pub resolution_replay_wall: Duration,
+    pub resolution_replay_count: usize,
+    pub sema_lower_wall: Duration,
     pub cache: Duration,
     pub diagnostics: Duration,
     pub lex: Duration,
@@ -224,6 +231,7 @@ pub struct Session {
     shared_proof_cache: bool,
     proof_cache_budget: Option<usize>,
     verification_jobs: Option<usize>,
+    detailed_timings: bool,
     one_shot: bool,
     explain_cache: bool,
     compiler_events: Option<EventSink>,
@@ -244,6 +252,8 @@ struct Cached {
 }
 
 impl Session {
+    /// Optional extra phase measurements; never changes verification or cache authority.
+    pub fn set_detailed_timings(&mut self, enabled:bool) {self.detailed_timings=enabled;}
     /// Observe a compilation in phase order. Callbacks are synchronous and
     /// read-only. They see the same typed functions that the verifier receives.
     pub fn set_compiler_events(
@@ -515,11 +525,16 @@ impl Session {
                 external_target: self.external_target.as_ref(),
                 shader_backend: Some(&self.shader_backend),
                 native_shader_default: self.native_shader_default,
+                detailed_timings: self.detailed_timings,
             },
         );
         let mut timings = Timings {
             load: project.load_time,
             std_discovery: project.std_discovery_time,
+            c_header:project.c_header_time,
+            syntax_cache:project.syntax_cache_time,
+            macro_expansion_scope:project.macro_expansion_scope_time,
+            generic_specialization_scope:project.generic_specialization_scope_time,
             lex: project.lex_time,
             parse: project.parse_time,
             resolve: project.resolution_time,
@@ -539,6 +554,7 @@ impl Session {
             let mut replay_count = 0usize;
             let mut replay_time = Duration::ZERO;
             let (signatures, lowered, errors, hits, staged) = loop {
+                let lower_started=self.detailed_timings.then(Instant::now);
                 let result = sema::lower_cached(
                     &project,
                     &mut self.typed,
@@ -548,6 +564,7 @@ impl Session {
                         std::thread::available_parallelism().map_or(1, usize::from),
                     ),
                 );
+                if let Some(started)=lower_started {timings.sema_lower_wall+=started.elapsed();}
                 let requested = project.take_value_requests();
                 if requested.is_empty() {
                     break result;
@@ -584,9 +601,21 @@ impl Session {
                         external_target: self.external_target.as_ref(),
                 shader_backend: Some(&self.shader_backend),
                 native_shader_default: self.native_shader_default,
+                detailed_timings: self.detailed_timings,
                     },
                 );
                 replay_time += replay_started.elapsed();
+                timings.resolution_replay_wall=replay_time;
+                timings.resolution_replay_count=replay_count;
+                timings.load += new_project.load_time;
+                timings.std_discovery += new_project.std_discovery_time;
+                timings.c_header += new_project.c_header_time;
+                timings.syntax_cache += new_project.syntax_cache_time;
+                timings.macro_expansion_scope += new_project.macro_expansion_scope_time;
+                timings.generic_specialization_scope += new_project.generic_specialization_scope_time;
+                timings.lex += new_project.lex_time;
+                timings.parse += new_project.parse_time;
+                timings.resolve += new_project.resolution_time;
                 if !new_diagnostics.is_empty() {
                     // Retain diagnostic span identities from the replay while
                     // preventing all partial IR from entering verification.
@@ -595,11 +624,6 @@ impl Session {
                     diagnostics.extend(new_diagnostics);
                     break (Vec::new(), Vec::new(), Vec::new(), 0, sema::empty_staged_metadata());
                 }
-                timings.load += new_project.load_time;
-                timings.std_discovery += new_project.std_discovery_time;
-                timings.lex += new_project.lex_time;
-                timings.parse += new_project.parse_time;
-                timings.resolve += new_project.resolution_time;
                 project = new_project;
                 sources = new_sources;
             };

@@ -14,7 +14,6 @@ path = "crates/huec/src/main.rs"
 
 [dependencies]
 bincode = "1.3"
-blake3 = { version = "1.8", features = ["pure"] }
 lz4_flex = { version = "0.13.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 cranelift-codegen = { version = "0.138", default-features = false, features = ["std", "x86", "incremental-cache"] }
 cranelift-frontend = "0.138"
@@ -30,6 +29,14 @@ png = "=0.18.1"
 target-lexicon = "0.13"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 unicode-ident = "1"
+
+# Apple Silicon has mandatory NEON and a native Xcode C compiler for the
+# compiler build. Keep the established pure Rust feature on every other target.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+blake3 = "1.8"
+
+[target.'cfg(not(all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+blake3 = { version = "1.8", features = ["pure"] }
 
 [dev-dependencies]
 object = { version = "0.40", default-features = false, features = ["write"] }

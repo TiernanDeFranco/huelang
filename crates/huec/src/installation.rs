@@ -3,13 +3,56 @@ use std::{env, path::PathBuf};
 #[cfg(windows)]
 pub const WINDOWS_C_TARGET: &str = "x86_64-w64-windows-gnu";
 
-pub(crate) fn portable_root() -> Option<PathBuf> {
-    let executable = env::current_exe().ok()?;
-    let directory = executable.parent()?;
-    directory
-        .join("hue-portable.json")
-        .is_file()
-        .then(|| directory.to_owned())
+/// The actual running executable, not an invocation alias. On Darwin
+/// _NSGetExecutablePath may report a managed symlink whose target can switch
+/// while this process is still running. The kernel's proc_pidpath identifies
+/// the already-executing vnode instead. A failed query must not select the
+/// embedded source checkout for an otherwise portable installation.
+pub fn executable_path() -> Result<PathBuf, String> {
+    static PATH: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    PATH.get_or_init(running_executable_path).clone()
+}
+
+#[cfg(target_os="macos")]
+fn running_executable_path() -> Result<PathBuf,String> {
+    use std::os::unix::ffi::OsStrExt;
+    #[link(name="proc")]
+    unsafe extern "C" { fn proc_pidpath(pid:i32, buffer:*mut std::ffi::c_void, buffersize:u32)->i32; }
+    // PROC_PIDPATHINFO_MAXSIZE (4 * MAXPATHLEN), as declared by libproc.
+    let mut bytes=[0u8;4096];
+    let pid=i32::try_from(std::process::id()).map_err(|_|"invalid process ID")?;
+    let count=unsafe{proc_pidpath(pid,bytes.as_mut_ptr().cast(),bytes.len() as u32)};
+    let end=bytes.iter().position(|&b|b==0).ok_or("unterminated executable path")?;
+    if count<=0 || end==0 || !(end==count as usize || end+1==count as usize) {
+        return Err("cannot identify running Hue executable with proc_pidpath".into());
+    }
+    let path=PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..end]));
+    if !path.is_absolute(){return Err("kernel returned nonabsolute Hue executable path".into())}
+    Ok(path)
+}
+
+#[cfg(not(target_os="macos"))]
+fn running_executable_path() -> Result<PathBuf,String> {
+    env::current_exe().map_err(|e|format!("cannot identify running Hue executable: {e}"))
+}
+
+pub(crate) fn portable_root() -> Result<Option<PathBuf>,String> {
+    let executable=executable_path()?;
+    let directory=executable.parent().ok_or("Hue executable has no parent directory")?;
+    let marker=directory.join("hue-portable.json");
+    match std::fs::metadata(&marker){
+        Ok(m) if m.is_file()=>Ok(Some(directory.to_owned())),
+        Ok(_)=>Err("bundled standard-library manifest is not a file".into()),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=> {
+            // A broken symlink at the manifest path is not an absent manifest.
+            match std::fs::symlink_metadata(&marker){
+                Ok(_)=>Err("bundled standard-library manifest is unreadable".into()),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+                Err(e)=>Err(format!("cannot inspect bundled standard-library manifest: {e}")),
+            }
+        },
+        Err(e)=>Err(format!("cannot inspect bundled standard-library manifest: {e}")),
+    }
 }
 
 /// Only the compiler's own content ID can select a versioned directory.
@@ -40,7 +83,7 @@ pub(crate) fn portable_std(root: &std::path::Path) -> Result<PathBuf, String> {
 /// The installed std search order is shared by the resolver and CLI.
 /// A development binary using source-tree std keeps local caching.
 pub(crate) fn installed_std() -> Option<PathBuf> {
-    let executable = env::current_exe().ok()?;
+    let executable = executable_path().ok()?;
     executable
         .parent()?
         .ancestors()
@@ -51,9 +94,14 @@ pub(crate) fn installed_std() -> Option<PathBuf> {
 
 /// Return a location only. The cache writer creates it on first use.
 pub fn installed_cache_root() -> Option<PathBuf> {
-    if portable_root().is_none() {
+    if portable_root().ok()?.is_none() {
         installed_std()?;
     }
+    user_cache_root()
+}
+
+/// The cache stays independent of installed payloads and source checkouts.
+pub fn user_cache_root() -> Option<PathBuf> {
     user_cache(env::consts::OS, |name| env::var_os(name).map(PathBuf::from))
 }
 
@@ -100,8 +148,7 @@ pub fn bundled_native_tools() -> Result<PathBuf, String> {
     if !cfg!(target_arch = "x86_64") {
         return Err("The portable Hue native build currently requires Windows x64.".into());
     }
-    let executable = env::current_exe()
-        .map_err(|error| format!("Cannot locate the Hue installation: {error}"))?;
+    let executable = executable_path()?;
     let tools = executable
         .parent()
         .ok_or("Cannot locate the Hue installation directory")?
@@ -128,7 +175,7 @@ pub fn configure_native_tool(command: &mut std::process::Command, tools: &std::p
 /// alone, since they may require their vendor-provided environment.
 #[cfg(windows)]
 pub fn configure_if_bundled_native_tool(command: &mut std::process::Command) {
-    if portable_root().is_none() {
+    if !portable_root().is_ok_and(|root|root.is_some()) {
         return;
     }
     let Ok(tools) = bundled_native_tools() else { return; };

@@ -311,5 +311,6 @@ pub(super) fn compile(
         toolchain: "external",
         linker: tools.linker.program.clone(),
         c_cache_hits: 0,
+        c_phase_timing:None,
     })
 }

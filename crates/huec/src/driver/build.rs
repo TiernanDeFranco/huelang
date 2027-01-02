@@ -96,6 +96,7 @@ pub(super) struct Options {
     pub linker: Option<OsString>,
     pub release: bool,
     pub jobs: Option<usize>,
+    pub detailed_timings: bool,
     pub c_includes: Vec<PathBuf>,
     pub c_library_paths: Vec<PathBuf>,
     pub c_defines: Vec<OsString>,
@@ -484,6 +485,10 @@ pub(super) fn run(
                 "target_cpu": if options.optimizations.target_cpu==native::TargetCpu::Native {"native"}else{"baseline"},
                 "cpu_features": options.optimizations.target_cpu.features().into_iter().map(|(feature,_)|feature).collect::<Vec<_>>(),
             });
+            phases["retain_unused_verified"] = json!(options.optimizations.retain_unused_verified);
+            if let Some(t)=&built.c_phase_timing {
+                phases["c_phase_timings"]=json!({"input_stage_wall_ms":t.input_stage_wall_ms,"cache_identity_wall_ms":t.cache_identity_wall_ms,"worker_wall_ms":t.worker_wall_ms,"preprocess_worker_elapsed_sum_ms":t.preprocess_sum_ms,"cache_lookup_worker_elapsed_sum_ms":t.cache_lookup_sum_ms,"compile_worker_elapsed_sum_ms":t.compile_sum_ms,"cache_publish_worker_elapsed_sum_ms":t.cache_publish_sum_ms,"integrated_preprocess_compile_calls":t.integrated_compile_calls});
+            }
             phases["native_body_copy_workers"] = json!(native_body_copy_workers);
             phases["object_cache_key_ms"] = json!(object_cache_times.0);
             phases["object_cache_lookup_ms"] = json!(object_cache_times.1);
@@ -1132,6 +1137,29 @@ impl Drop for Workspace {
     }
 }
 
+/// Optional measurements. Worker sums are elapsed-time sums, not CPU time or
+/// disjoint wall phases; multiple C workers can overlap.
+#[derive(Default)]
+struct CPhaseTiming {
+    input_stage_wall_ms:f64,
+    cache_identity_wall_ms:f64,
+    worker_wall_ms:f64,
+    preprocess_sum_ms:f64,
+    cache_lookup_sum_ms:f64,
+    compile_sum_ms:f64,
+    cache_publish_sum_ms:f64,
+    integrated_compile_calls:usize,
+}
+#[derive(Default)]
+struct CUnitTiming {
+    hit:bool,
+    preprocess_ms:f64,
+    cache_lookup_ms:f64,
+    compile_ms:f64,
+    cache_publish_ms:f64,
+    integrated_compile:bool,
+}
+fn optional_elapsed(start:Option<Instant>)->f64 {start.map_or(0.,|s|super::ms(s.elapsed()))}
 struct Built {
     c_compile_ms: f64,
     c_compile_invocations: usize,
@@ -1146,6 +1174,7 @@ struct Built {
     toolchain: &'static str,
     linker: String,
     c_cache_hits: usize,
+    c_phase_timing: Option<CPhaseTiming>,
 }
 
 struct BuildFailure {
@@ -1408,6 +1437,8 @@ fn compile(
             &outputs,
         )?;
     }
+    let input_stage_wall_ms=if options.detailed_timings {super::ms(write.elapsed())}else{0.};
+    let identity_started=options.detailed_timings.then(Instant::now);
     // Central native object caching requires an identified toolchain.
     let jobs = options
         .jobs
@@ -1466,6 +1497,7 @@ fn compile(
         if shared_apple && apple_objc_unit(unit) {apple_objc_objects.as_ref()}
         else {object_cache.as_ref().filter(|_|shared_windows || (shared_apple && apple_cache_unit(unit)) || (!shared_apple && unit.foreign.is_some()))}
     };
+    let cache_identity_wall_ms=optional_elapsed(identity_started);
     let compile_unit = |(index, unit): (usize, &Unit)| {
         codegen(
             toolchain.as_ref().expect("tools for C units"),
@@ -1482,26 +1514,21 @@ fn compile(
             origin: unit.foreign,
         })
     };
-    let mut c_cache_hits = 0;
-    for (batch, group) in units.chunks(jobs).enumerate() {
-        if let [unit] = group {
-            c_cache_hits += usize::from(compile_unit((batch * jobs, unit))?);
-            continue;
+    let worker_started=options.detailed_timings.then(Instant::now);
+    let results=super::schedule::run_indexed(units.len(), jobs, |index| {
+        compile_unit((index, &units[index]))
+    })?;
+    let worker_wall_ms=optional_elapsed(worker_started);
+    let c_cache_hits=results.iter().filter(|result|result.hit).count();
+    let c_phase_timing=options.detailed_timings.then(||{
+        let mut t=CPhaseTiming{input_stage_wall_ms,cache_identity_wall_ms,worker_wall_ms,..Default::default()};
+        for result in &results {
+            t.preprocess_sum_ms+=result.preprocess_ms;t.cache_lookup_sum_ms+=result.cache_lookup_ms;
+            t.compile_sum_ms+=result.compile_ms;t.cache_publish_sum_ms+=result.cache_publish_ms;
+            t.integrated_compile_calls+=usize::from(result.integrated_compile);
         }
-        thread::scope(|scope| {
-            let commands: Vec<_> = group
-                .iter()
-                .enumerate()
-                .map(|(offset, unit)| {
-                    scope.spawn(move || compile_unit((batch * jobs + offset, unit)))
-                })
-                .collect();
-            for child in commands {
-                c_cache_hits += usize::from(child.join().expect("C compiler driver completed")?);
-            }
-            Ok::<_, BuildFailure>(())
-        })?;
-    }
+        t
+    });
     if let Some(tools)=&toolchain {tools.check_apple_cache_identity()?;}
     let c_compile_ms = if units.is_empty() {
         0.0
@@ -1634,6 +1661,7 @@ fn compile(
         toolchain: toolchain.as_ref().map_or("none", Toolchain::name),
         linker,
         c_cache_hits,
+        c_phase_timing,
     })
 }
 
@@ -1826,7 +1854,8 @@ fn codegen(
     options: &Options,
     flags: &ForeignFlags,
     cache: Option<&c_cache::ObjectCache>,
-) -> Result<bool, String> {
+) -> Result<CUnitTiming, String> {
+    let mut timing=CUnitTiming::default();
     let input = if let Some(cache) = cache {
         toolchain.check_apple_cache_identity()?;
         let objc=cfg!(all(target_os="macos",target_arch="aarch64")) && apple_objc_unit(unit);
@@ -1843,13 +1872,20 @@ fn codegen(
         if let Some(origin) = unit.foreign {
             configure_c_flags(&mut preprocess, dir, sources, origin, options, flags);
         }
+        let started=options.detailed_timings.then(Instant::now);
         invoke(preprocess, toolchain.name(), "C preprocessing")?;
+        timing.preprocess_ms=optional_elapsed(started);
+        let lookup_started=options.detailed_timings.then(Instant::now);
         toolchain.check_apple_cache_identity()?;
-        match cache.key(&absolute, options.release, unit.foreign.is_some(),options.optimizations.target_cpu) {
+        #[cfg(all(target_os="macos",target_arch="aarch64"))]
+        let closed=apple_c_cache::closed_c_asm(&absolute);
+        #[cfg(not(all(target_os="macos",target_arch="aarch64")))]
+        let closed=true;
+        let found=if !closed { None } else { match cache.key(&absolute, options.release, unit.foreign.is_some(),options.optimizations.target_cpu) {
             Ok(key) => {
                 let output = dir.join(object_name(index));
                 match cache.restore(&key, &output) {
-                    Ok(true) => return Ok(true),
+                    Ok(true) => {timing.hit=true;timing.cache_lookup_ms=optional_elapsed(lookup_started);return Ok(timing);},
                     Ok(false) => Some((key, path)),
                     Err(_) if options.shared_cache.is_some() => None,
                     Err(error) => return Err(error.to_string()),
@@ -1857,10 +1893,12 @@ fn codegen(
             }
             Err(_) if options.shared_cache.is_some() => None,
             Err(error) => return Err(error.to_string()),
-        }
+        }};
+        timing.cache_lookup_ms=optional_elapsed(lookup_started);found
     } else {
         None
     };
+    timing.integrated_compile=input.is_none();
     let mut codegen = toolchain.command(dir);
     codegen.args(["-std=c11", "-c"]);
     if input.is_some() && cfg!(all(target_os="macos",target_arch="aarch64")) && apple_objc_unit(unit) {codegen.args(["-x","objective-c-cpp-output"]);}
@@ -1879,8 +1917,11 @@ fn codegen(
     if unit.foreign.is_some() && cfg!(any(windows, target_os = "linux")) {
         codegen.args(["-ffunction-sections", "-fdata-sections"]);
     }
+    let started=options.detailed_timings.then(Instant::now);
     invoke(codegen, toolchain.name(), "code generation")?;
+    timing.compile_ms=optional_elapsed(started);
     if let (Some(cache), Some((key, preprocessed))) = (cache, input) {
+        let started=options.detailed_timings.then(Instant::now);
         toolchain.check_apple_cache_identity()?;
         if let Err(error) =
             cache.store(&key, &dir.join(object_name(index)), &dir.join(preprocessed))
@@ -1888,8 +1929,9 @@ fn codegen(
         {
             return Err(error.to_string());
         }
+        timing.cache_publish_ms=optional_elapsed(started);
     }
-    Ok(false)
+    Ok(timing)
 }
 
 fn configure_cpu(command:&mut Command,cpu:native::TargetCpu,generated:bool){

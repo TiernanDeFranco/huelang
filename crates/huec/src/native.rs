@@ -113,6 +113,9 @@ pub struct Optimizations {
     pub target_cpu: TargetCpu,
     /// Promote local storage whose address is unobservable.
     pub storage_elision: bool,
+    /// Benchmark only: keep unused ordinary independent concrete functions.
+    /// The native plan still optimizes and validates every retained body.
+    pub retain_unused_verified: bool,
     /// Opt-in audit build. Never changes the verifier's assumptions.
     pub instrument_trust: bool,
 }
@@ -122,6 +125,7 @@ impl Default for Optimizations {
         Self {
             target_cpu: TargetCpu::Baseline,
             storage_elision: true,
+            retain_unused_verified: false,
             instrument_trust: false,
         }
     }

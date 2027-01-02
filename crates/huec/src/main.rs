@@ -34,6 +34,8 @@ mod schedule;
 mod shader;
 #[path = "driver/size.rs"]
 mod size;
+#[path = "driver/installed_toolchain.rs"]
+mod installed_toolchain;
 #[path = "driver/toolchain.rs"]
 mod toolchain;
 
@@ -55,6 +57,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
        hue size FILE [--compare FILE] [--map FILE] [--compare-map FILE] [--top N] [--json]
        hue lib <build|pack|inspect|extract> [options] (see hue lib --help)
        hue lock [project-or-hue.toml] [--json]
+       hue toolchain <status|install|update> [PORTABLE_DIR] [--data-root DIR] [--json]
        hue cache <stats|prune> FILE [--json]
        hue cache <inventory|audit> [DIR] [--json]
        hue bindgen <header.h> [--abi sysv64|win64|aapcs64|apple_arm64] [--ast ast.json] [--json]
@@ -104,6 +107,7 @@ Usage: hue <check|verify|expand|ir|symbols|doc> [project-or-package] [options]
   --optimized                  Show verified, optimized Hue IR (ir only)
   --cranelift                  Show lowered Cranelift IR (ir only)
   --no-storage-elision         Keep eligible local addresses in native IR for comparison
+  --retain-unused-verified     Benchmark whole-function retention (hosted executable only)
   --assume-allocation-success  Verify allocation's normal path under this build assumption
   --audit                      Emit a verification trust and assumption audit (verify only)
   --audit-baseline FILE        Reject new or changed trust and expanded dependencies
@@ -162,6 +166,9 @@ fn run() -> Result<bool, String> {
     }
     if command == "bindgen" {
         return run_bindgen(args);
+    }
+    if command == "toolchain" {
+        return installed_toolchain::run(args);
     }
     if command == "cache" {
         return run_cache(args);
@@ -306,6 +313,7 @@ fn run() -> Result<bool, String> {
             Some("--optimized") => optimized_ir = true,
             Some("--cranelift") => cranelift_ir = true,
             Some("--no-storage-elision") => native.optimizations.storage_elision = false,
+            Some("--retain-unused-verified") => native.optimizations.retain_unused_verified = true,
             Some("--target-cpu")=>{
                 native.optimizations.target_cpu=match args.next().as_deref().and_then(std::ffi::OsStr::to_str){
                     Some("baseline")=>hue::native::TargetCpu::Baseline,
@@ -726,6 +734,9 @@ fn run() -> Result<bool, String> {
     }
     if native.optimizations.instrument_trust && !(building || command == "ir" && cranelift_ir) {
         return Err("--instrument-trust requires build, run or ir --cranelift".into());
+    }
+    if native.optimizations.retain_unused_verified && !building {
+        return Err("--retain-unused-verified requires a hosted executable build or run".into());
     }
     if !native.optimizations.storage_elision
         && !building
@@ -1357,7 +1368,7 @@ fn run_target(
     request: &TargetCommand<'_>,
     path: &Path,
     target: Option<&package::Target>,
-    native: build::Options,
+    mut native: build::Options,
     proof_cache: Option<PathBuf>,
     package_time: std::time::Duration,
     build_report: Option<&mut Value>,
@@ -1390,6 +1401,7 @@ fn run_target(
         repeat,
         settings,
     } = *request;
+    native.detailed_timings=timings;
     let packages = target.map(|target| &target.packages);
     // Apply the same policy to fresh checks, cache hits and proposed lint edits.
     // Library analysis validates the in-memory header and contract table without
@@ -1460,6 +1472,7 @@ fn run_target(
         if clean {
             session = Session::one_shot();
         }
+        session.set_detailed_timings(timings);
         if let Some(jobs) = native.jobs {
             session.set_verification_jobs(jobs);
         }
@@ -2211,8 +2224,8 @@ fn c_header_diagnostics(result: &Check) -> Value {
 
 fn measure(result: &Check) -> Value {
     let t = result.timings;
-    json!({"load_ms":ms(t.load),"c_header_ms":ms(result.project.c_header_time),"std_discovery_ms":ms(t.std_discovery),"cache_ms":ms(t.cache),"diagnostics_ms":ms(t.diagnostics),"lex_ms":ms(t.lex),"parse_ms":ms(t.parse),"syntax_cache_ms":ms(result.project.syntax_cache_time),"persistent_parse_hits":result.project.persistent_parse_hits,"resolve_ms":ms(t.resolve),
-        "type_ms":ms(t.types),"body_lowering_workers":result.body_lowering_workers,"verify_ms":ms(t.verify),"cache_hits":result.cache.hits,"cache_misses":result.cache.misses,"parse_cache_hits":result.project.parse_cache_hits,"parse_cache_misses":result.project.parse_cache_misses,"type_cache_hits":result.type_cache.hits,"persistent_type_hits":result.persistent_type_hits,"type_cache_misses":result.type_cache.misses,"expansion_cache_hits":result.project.expansion_cache_hits,"persistent_expansion_hits":result.project.persistent_expansion_hits,"expansion_cache_misses":result.project.expansion_cache_misses,"std_verify_hits":result.std_cache.hits,"std_verify_misses":result.std_cache.misses,"std_portable_hits":result.std_portable_hits,"persistent_cache":result.persistent_cache})
+    json!({"load_ms":ms(t.load),"c_header_ms":ms(t.c_header),"std_discovery_ms":ms(t.std_discovery),"cache_ms":ms(t.cache),"diagnostics_ms":ms(t.diagnostics),"lex_ms":ms(t.lex),"parse_ms":ms(t.parse),"syntax_cache_ms":ms(t.syntax_cache),"persistent_parse_hits":result.project.persistent_parse_hits,"resolve_ms":ms(t.resolve),
+        "macro_expansion_scope_ms":ms(t.macro_expansion_scope),"generic_specialization_scope_ms":ms(t.generic_specialization_scope),"resolution_replay_wall_ms":ms(t.resolution_replay_wall),"resolution_replay_count":t.resolution_replay_count,"sema_lower_wall_ms":ms(t.sema_lower_wall),"type_ms":ms(t.types),"body_lowering_workers":result.body_lowering_workers,"verify_ms":ms(t.verify),"cache_hits":result.cache.hits,"cache_misses":result.cache.misses,"parse_cache_hits":result.project.parse_cache_hits,"parse_cache_misses":result.project.parse_cache_misses,"type_cache_hits":result.type_cache.hits,"persistent_type_hits":result.persistent_type_hits,"type_cache_misses":result.type_cache.misses,"expansion_cache_hits":result.project.expansion_cache_hits,"persistent_expansion_hits":result.project.persistent_expansion_hits,"expansion_cache_misses":result.project.expansion_cache_misses,"std_verify_hits":result.std_cache.hits,"std_verify_misses":result.std_cache.misses,"std_portable_hits":result.std_portable_hits,"persistent_cache":result.persistent_cache})
 }
 
 fn cache_output(result: &Check, mode: &str) -> Value {

@@ -4,6 +4,41 @@
 
 The entry file's `main` function must take no arguments and have no caller preconditions. A return of `()` maps to host status zero. An `i32` result becomes the host exit status according to the platform's process rules. Windows x64 uses the tools distributed inside the [portable package](PORTABLE_WINDOWS.md). On Unix, the default host C compiler and link driver is `cc`; `--cc` or `HUE_CC` can select another C11 toolchain.
 
+## Install and update a complete local toolchain
+
+A portable Hue distribution contains the compiler, its exact versioned std
+snapshot, and the native tools/target packs supplied for that host. It is
+independent of the Hue source checkout and of the per-user build cache.
+
+```sh
+hue toolchain install /path/to/extracted-portable-package
+hue toolchain status
+hue toolchain update /path/to/new-extracted-package
+```
+
+The default installed data root is `~/Library/Application Support/Hue` on
+macOS, `%LOCALAPPDATA%/Hue` on Windows and `$XDG_DATA_HOME/hue` (or
+`~/.local/share/hue`) on Linux. Use an absolute `--data-root DIR` on each
+command to place the installation on another volume. Install/update verify
+the complete local package, require its compiler/std identity and host
+match, run a fresh native C smoke test without a source checkout, and
+activate only a verified version. Previous versions remain available;
+reinstalling an identical package reuses its existing payload. Updating
+to an explicitly selected older complete package also works.
+
+Add the reported managed `bin` directory to PATH yourself if desired
+(`hue` on Unix, `hue.cmd` on Windows). Hue does not modify PATH or an
+existing unrelated command. The managed command switches compiler, std,
+and bundled tools together. The build cache stays in the separate
+[per-user cache](BUILD_CACHE.md), including if the installation data path
+changes. Windows requires the distributed LLVM/MinGW C tools; macOS
+uses the locally installed Apple C compiler and SDK. No proprietary SDK
+is downloaded or copied into the installed package.
+
+Install only a local package you trust: its byte inventory is checked
+for integrity, but local installation is not a code-signing or remote
+authenticity service. This command does not contact a download service.
+
 ## C and C++ SDK projects
 
 Use [external toolchain targets](EXTERNAL_TARGETS.md) for hosted x86-64
@@ -40,7 +75,7 @@ hue build examples/c_imports --backend cranelift --out opacity.exe
 
 The direct backend targets Windows x64 and Linux x86-64. On Windows, Cranelift writes a PE/COFF object and the driver invokes the bundled LLD with the packaged C startup objects and libraries. Pure Hue builds write no C source and launch no Clang process. Mixed builds compile the foreign units with Clang and link them with the direct object. Linux linking uses the host C driver. Module and foreign-interface trust policies apply to both backends.
 
-Native emission follows calls, reachable static reads, callbacks and required trait witnesses from the verified entry and native FFI exports. Proof-only code and proven infeasible edges add no dependencies. Generic calls share a body when their type arguments occur only in proofs or in an exact variant's parent identity. Payload types, private calling conventions, cleanup and calls whose dispatch depends on a type remain part of specialization. Small immutable scalar statics can become immediates because Hue exposes only their values. [Native size audit](../benchmarks/NATIVE_SIZE.md)
+Native emission follows calls, reachable static reads, callbacks and required trait witnesses from the verified entry and native FFI exports. For an explicit hosted executable DCE benchmark, `--retain-unused-verified` additionally emits eligible independently verified, monomorphic, ordinary functions with closed runtime layouts, including eligible loaded std functions. It does not invent instantiations of open generics, permit unavailable/trusted/foreign-only code, or disable verifier, local/CFG optimizations or native linker elimination. Compare `--timings --json` phase times and emitted function count against the same build without the flag; this is a conservative whole-function retention benchmark, not an executable containing every possible std instantiation. Proof-only code and proven infeasible edges add no dependencies. Generic calls share a body when their type arguments occur only in proofs or in an exact variant's parent identity. Payload types, private calling conventions, cleanup and calls whose dispatch depends on a type remain part of specialization. Small immutable scalar statics can become immediates because Hue exposes only their values. [Native size audit](../benchmarks/NATIVE_SIZE.md)
 
 Cranelift uses SSA for scalar locals and two SSA values for a slice address and length. Aggregate value arguments use caller-owned copies in the private Hue ABI. Other stack slots provide address identity or hold aggregates. Raw pointers and references use the same address representation, with permission and lifetime checked before emission. Lowering assigns no exclusive-pointer or disjoint-memory assumptions to Hue references.
 

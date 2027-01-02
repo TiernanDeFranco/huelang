@@ -45,6 +45,9 @@ fn build(
     cmd.current_dir(project)
         .env_remove("DYLD_LIBRARY_PATH")
         .env_remove("DYLD_FALLBACK_LIBRARY_PATH")
+        .env_remove("SDKROOT")
+        .env_remove("CPATH")
+        .env_remove("LIBRARY_PATH")
         .env("HUE_STD_PATH", root.join("std"))
         .arg("build")
         .arg(if project.join("main.hue").is_file() {
@@ -366,12 +369,15 @@ fn apple_c_object_cache_hits_and_invalidates() {
         root,
         &b,
         &cache,
-        "SDK override bypass",
+        "exact stock SDK override distinct identity",
         &["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],
         &[("SDKROOT", &sdk)],
     );
     assert_eq!(hits(&override_sdk), 0);
     run(&b, 14);
+    let stock_sdk_warm = build(&cli,root,&b,&cache,"exact stock SDKROOT warm",&["--c-define", "HUE_MAC_CACHE_TEST_BIAS_89=5"],&[("SDKROOT", &sdk)]);
+    assert_eq!(hits(&stock_sdk_warm), all);
+    run(&b,14);
     let loader_override = build(
         &cli,
         root,

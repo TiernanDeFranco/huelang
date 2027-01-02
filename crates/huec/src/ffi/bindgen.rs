@@ -208,7 +208,7 @@ fn parser_command(
         return Ok((command, &external.triple));
     }
     #[cfg(windows)]
-    if crate::installation::portable_root().is_some()
+    if crate::installation::portable_root()?.is_some()
         || firmware.is_some()
             && options.clang.is_none()
             && crate::installation::bundled_native_tools().is_ok()

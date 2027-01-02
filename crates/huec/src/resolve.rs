@@ -252,6 +252,9 @@ pub struct Project {
     pub syntax_cache_time: Duration,
     pub persistent_parse_hits: usize,
     pub resolution_time: Duration,
+    /// Optional inclusive orchestration scopes; may contain generated parsing.
+    pub macro_expansion_scope_time: Duration,
+    pub generic_specialization_scope_time: Duration,
     pub load_time: Duration,
     pub std_discovery_time: Duration,
     pub c_header_time: Duration,
@@ -1502,6 +1505,7 @@ pub(crate) struct LoadOptions<'a> {
     pub external_target: Option<&'a ExternalTarget>,
     pub shader_backend: Option<&'a crate::shader::ShaderBackend>,
     pub native_shader_default: bool,
+    pub detailed_timings: bool,
 }
 
 pub(crate) fn load_cached_with_externs(
@@ -1697,6 +1701,13 @@ pub(crate) fn load_cached_with_externs(
                 );
                 loader.project.c_header_time = headers.elapsed();
             }
+            macro_rules! measure_scope {
+                ($field:ident, $call:expr) => {{
+                    let started=options.detailed_timings.then(Instant::now);
+                    $call;
+                    if let Some(started)=started {loader.project.$field+=started.elapsed();}
+                }};
+            }
             loader.resolve_syntax_globs();
             loader.resolve_package_globs();
             if !loader.project.macro_role_alternates.is_empty() && loader.diagnostics.is_empty() {
@@ -1705,25 +1716,25 @@ pub(crate) fn load_cached_with_externs(
             }
             if !loader.declaration_macros.is_empty() && loader.diagnostics.is_empty() {
                 loader.resolve_imports(false);
-                staging::expand_declaration_macros(&mut loader);
+                measure_scope!(macro_expansion_scope_time, staging::expand_declaration_macros(&mut loader));
                 loader.discover_paths();
             }
-            value_generics::seed_requests(&mut loader, options.value_requests);
+            measure_scope!(generic_specialization_scope_time, value_generics::seed_requests(&mut loader, options.value_requests));
             if (!loader.attributes.is_empty() || !loader.capacity_uses.is_empty()
                 || loader.project.records.iter().any(|record| record.declaration.fields.iter().any(|field| field.default.is_some())))
                 && loader.diagnostics.is_empty()
             {
                 loader.resolve_imports(false);
-                value_generics::specialize(&mut loader);
-                capacity_records::specialize(&mut loader);
-                staging::specialize_inline_strings(&mut loader);
-                staging::expand_record_attributes(&mut loader);
+                measure_scope!(generic_specialization_scope_time, value_generics::specialize(&mut loader));
+                measure_scope!(generic_specialization_scope_time, capacity_records::specialize(&mut loader));
+                measure_scope!(generic_specialization_scope_time, staging::specialize_inline_strings(&mut loader));
+                measure_scope!(macro_expansion_scope_time, staging::expand_record_attributes(&mut loader));
                 loader.discover_paths();
                 if !loader.capacity_uses.is_empty() && loader.diagnostics.is_empty() {
                     loader.resolve_imports(false);
-                    value_generics::specialize(&mut loader);
-                    capacity_records::specialize(&mut loader);
-                    staging::specialize_inline_strings(&mut loader);
+                    measure_scope!(generic_specialization_scope_time, value_generics::specialize(&mut loader));
+                    measure_scope!(generic_specialization_scope_time, capacity_records::specialize(&mut loader));
+                    measure_scope!(generic_specialization_scope_time, staging::specialize_inline_strings(&mut loader));
                 }
             }
             loader.resolve_imports(false);
@@ -1733,14 +1744,14 @@ pub(crate) fn load_cached_with_externs(
             loader.record_qualified_dependencies();
             loader.validate_allocator_scopes();
             loader.validate_application_icon();
-            loader.resolve_inherent_impls(options.value_requests);
-            staging::expand_project(&mut loader);
-            value_generics::seed_requests(&mut loader, options.value_requests);
-            value_generics::specialize(&mut loader);
-            capacity_records::specialize(&mut loader);
-            staging::specialize_inline_strings(&mut loader);
-            loader.resolve_inherent_impls(options.value_requests);
-            associated::lower(&mut loader,options.value_requests);
+            measure_scope!(generic_specialization_scope_time, loader.resolve_inherent_impls(options.value_requests));
+            measure_scope!(macro_expansion_scope_time, staging::expand_project(&mut loader));
+            measure_scope!(generic_specialization_scope_time, value_generics::seed_requests(&mut loader, options.value_requests));
+            measure_scope!(generic_specialization_scope_time, value_generics::specialize(&mut loader));
+            measure_scope!(generic_specialization_scope_time, capacity_records::specialize(&mut loader));
+            measure_scope!(generic_specialization_scope_time, staging::specialize_inline_strings(&mut loader));
+            measure_scope!(generic_specialization_scope_time, loader.resolve_inherent_impls(options.value_requests));
+            measure_scope!(generic_specialization_scope_time, associated::lower(&mut loader,options.value_requests));
             for declaration in &loader.project.traits {
                 traits::validate_declaration(
                     &declaration.declaration,
@@ -1832,7 +1843,7 @@ pub fn conventional_entry(
 }
 
 fn standard_entry() -> Result<PathBuf, String> {
-    if let Some(root) = crate::installation::portable_root() {
+    if let Some(root) = crate::installation::portable_root()? {
         let entry = crate::installation::portable_std(&root)?;
         return if entry.is_file() {
             Ok(entry)
@@ -2030,7 +2041,8 @@ impl Loader<'_> {
         // full-library regression. An arbitrary replacement may define global
         // implementations in unrelated files, so retain its original discovery.
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("std/src");
-        let shipped = crate::installation::portable_root().is_some()
+        let portable=crate::installation::portable_root().is_ok_and(|root|root.is_some());
+        let shipped = portable
             || (path.file_name().is_some_and(|file| file == "lib.hue")
                 && (dir == checkout
                     || dir
@@ -2042,7 +2054,7 @@ impl Loader<'_> {
         let library = self.mount_package("std".into(), path, &dir);
         self.project.std_root = Some(library);
         self.project.distributed_std = shipped
-            && (crate::installation::portable_root().is_some()
+            && (portable
                 || std::env::var_os("HUE_STD_PATH").is_none());
         self.read_module(library, Some(span));
         if shipped {
@@ -4702,7 +4714,7 @@ mod tests {
                 LoadOptions {
                     value_requests: None, syntax_cache: None, os: SourceOs::default(),
                     c_headers: Some(&HeaderOptions::default()), firmware: None,
-                    external_target: None, shader_backend: None, native_shader_default: false,
+                    external_target: None, shader_backend: None, native_shader_default: false, detailed_timings: false,
                 },
             );
             assert!(

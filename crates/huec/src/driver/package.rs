@@ -1400,7 +1400,7 @@ pub(super) fn named_target(project: &Path, name: &str) -> Result<PathBuf, Error>
     }
     // Only explicitly selected installed targets are loaded. Project overrides
     // win, and the compiler's installation (not PATH/CWD) supplies the registry.
-    let registry = std::env::current_exe().ok().and_then(|exe| {
+    let registry = hue::installation::executable_path().ok().and_then(|exe| {
         exe.parent().map(|dir| dir.join("libexec").join("targets"))
     });
     if let Some(registry) = registry {

@@ -229,5 +229,6 @@ pub(super) fn compile(
         toolchain: "cosmopolitan-x86_64",
         linker: DRIVER.into(),
         c_cache_hits: 0,
+        c_phase_timing:None,
     })
 }
