@@ -472,3 +472,27 @@ present. Comments, strings and unexpanded token-tree templates are not imports.
 A lexing or parsing error returns a nonzero status and an empty imports array
 rather than a potentially incomplete graph. Use `hue symbols FILE --json`
 for resolved, compiler-validated symbols and declaration markers.
+
+#### Batch authored imports
+
+`hue imports --files-list LIST.json --json` accepts an explicit UTF-8 JSON array
+of 1 to 4096 source path strings. Relative paths are interpreted against the
+invocation's working directory, not against the list file's directory.
+No globbing, directory scanning or dependent package loading occurs. All
+entries must be readable regular `.hue` files, with valid UTF-8 contents and
+distinct canonical paths. On Windows case-folded canonical collisions are
+also refused. A symlink alias to an already listed source is a duplicate.
+
+The result is schema 1 `{"schema":1,"ok":true,"files":[...],"diagnostics":[]}`.
+Each file row is the ordinary single-file import report, in the supplied order,
+plus `canonical_source` and lowercase hexadecimal `content_sha256`: the SHA-256
+of the exact bytes decoded and passed to the parser, without a second file
+read or line-ending normalization. Each file projects independently using
+the shared standalone target selection and its own root directives.
+
+Batch failure is atomic and fail-fast: `ok:false`, `files:[]`, the first
+failing diagnostic (with a zero-based input index for source-specific errors),
+and exit status 1. No partial successful graph is emitted. The input list
+is limited to 4 MiB, each source to 2 MiB, total source bytes to 128 MiB,
+and aggregate encoded metadata to 64 MiB. Exceeding a limit is an explicit
+error, not a truncated graph. The single-file command is unchanged.

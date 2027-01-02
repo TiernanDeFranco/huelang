@@ -109,10 +109,12 @@ fn shared_narrowing_preserves_owner_and_checks_variant_liveness() {
     }
 }
 #[test]
-fn unimplemented_unit_variant_boundary_stays_rejected() {
+fn unit_variant_boundary_transfers_but_shared_parent_reference_stays_rejected() {
     let f = Fixture::new();
     let check = f.check("enum E{Empty,Heap(@i32)} fn pass(value:E)->E {value} fn main(){}");
-    assert!(!check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    assert!(check.diagnostics.is_empty(), "{:#?}", check.diagnostics);
+    let rejected = f.check("enum E{Empty,Heap(@i32)} fn inspect(value:&E){} fn main(){}");
+    assert!(rejected.diagnostics.iter().any(|d| d.code == "HUE-M090"), "{:#?}", rejected.diagnostics);
 }
 const PROBE: &str = r#"
 #include <assert.h>

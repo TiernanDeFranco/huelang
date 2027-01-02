@@ -1836,7 +1836,8 @@ fn check_ffi_definition(
     errors: &mut Vec<Diagnostic>,
 ) {
     let interface = function.ffi.as_ref().expect("typed FFI definition");
-    if signature.ret.contains_enum_subset()||signature.params.iter().any(|p|p.ty.contains_enum_subset()){
+    if signature.ret.contains_enum_subset()||signature.ret.contains_mixed_owner_enum()
+        ||signature.params.iter().any(|p|p.ty.contains_enum_subset()||p.ty.contains_mixed_owner_enum()){
         errors.push(Diagnostic::error("HUE-F002","Enum subset values cannot cross a native FFI boundary",function.header));
         return;
     }
@@ -1907,7 +1908,8 @@ fn check_foreign_declaration(
     abi: CAbi,
     errors: &mut Vec<Diagnostic>,
 ) -> ForeignSignature {
-    if signature.ret.contains_enum_subset()||signature.params.iter().any(|p|p.ty.contains_enum_subset()){
+    if signature.ret.contains_enum_subset()||signature.ret.contains_mixed_owner_enum()
+        ||signature.params.iter().any(|p|p.ty.contains_enum_subset()||p.ty.contains_mixed_owner_enum()){
         errors.push(Diagnostic::error("HUE-F002","Enum subset values cannot cross a native FFI boundary",function.header));
     }
     if declaration.contract {
@@ -2464,7 +2466,7 @@ fn type_in_context(
             if variants.len()==payloads.len(){return parent;}
             if !(parent.is_copy()&&enum_copy_payload(&parent))
                 && !(parent.needs_drop()&&crate::verify::can_transfer_owner(&parent)){
-                errors.push(Diagnostic::error("HUE-T016","Proper enum subsets require a self-contained Copy parent or an owning parent with existing verified by-value transfer support (all variants data-bearing)",ty.span));return Type::Error;
+                errors.push(Diagnostic::error("HUE-T016","Proper enum subsets require a self-contained Copy parent or a supported closed owning parent with verified by-value transfer",ty.span));return Type::Error;
             }
             let mask=variants.keys().fold(0u128,|mask,&tag|mask|(1u128<<tag));
             let names=variants.into_values().map(|(name,_)|name).collect();
@@ -2852,7 +2854,7 @@ fn type_in_context(
                 ret: Box::new(type_of(ret, errors, false, abi, lookup)),
                 allocation: *allocation,
             };
-            if function.contains_owning_enum_subset(){
+            if function.contains_owning_enum_subset()||function.contains_mixed_owner_enum(){
                 errors.push(Diagnostic::error("HUE-T016","Owning enum subsets require direct verified calls",ty.span));
                 return Type::Error;
             }
@@ -6012,7 +6014,8 @@ impl<'a> Lower<'a> {
 
     fn function_ref(&mut self, id: usize, span: Span) -> Expr {
         let signature = &self.signatures[id];
-        if signature.ret.contains_owning_enum_subset()||signature.params.iter().any(|p|p.ty.contains_owning_enum_subset()){
+        if signature.ret.contains_owning_enum_subset()||signature.ret.contains_mixed_owner_enum()
+            ||signature.params.iter().any(|p|p.ty.contains_owning_enum_subset()||p.ty.contains_mixed_owner_enum()){
             self.error("HUE-T016","Functions transferring owning enum subsets require a direct verified call",span);
             return error_expr(span);
         }

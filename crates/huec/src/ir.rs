@@ -557,6 +557,21 @@ impl Type {
             _=>false,
         }
     }
+    /// Detect mixed unit/owning sums newly admitted to the closed by-value lane.
+    /// Retain the full original parent's drop semantics, including in subsets.
+    pub(crate) fn contains_mixed_owner_enum(&self)->bool {
+        match self {
+            Self::Record(r)=>(self.needs_drop() && r.enum_payloads.as_ref().is_some_and(|v|v.iter().any(Option::is_none)))
+                ||r.fields.iter().any(|f|f.ty.contains_mixed_owner_enum())
+                ||r.type_args.iter().any(Self::contains_mixed_owner_enum),
+            Self::Inline(t,_)|Self::Option(t)|Self::HeapArray(t)|Self::Owner(t)|Self::Slice(t)
+            |Self::SlotMap(t,_)|Self::HashMap(t)|Self::DataArray(t,_)|Self::Simd(t,_)|Self::SimdMask(t,_)
+            |Self::Shared(t,_)|Self::Watch(t,_)|Self::Ptr{inner:t,..}|Self::RawPtr{inner:t,..}=>t.contains_mixed_owner_enum(),
+            Self::Function{params,ret,..}=>params.iter().any(Self::contains_mixed_owner_enum)||ret.contains_mixed_owner_enum(),
+            _=>false,
+        }
+    }
+
     pub fn is_copy(&self) -> bool {
         match self {
             Self::Record(record) => {

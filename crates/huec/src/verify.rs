@@ -1866,6 +1866,32 @@ fn unknown(ty: &Type) -> Option<Value> {
         _ => None,
     }
 }
+// Unit alternatives have no payload slot, unlike a Copy payload record.
+// Check the exact original mapping before admitting the new mixed profile.
+fn mixed_owner_sum_profile(record:&crate::ir::Record)->bool{
+    let Some(variants)=&record.enum_payloads else{return false;};
+    if variants.is_empty()||variants.len()>128||!variants.iter().any(Option::is_none)
+        ||record.enum_variant.is_some()||!record.type_args.is_empty()||record.c_layout.is_some()
+        ||record.native_layout().is_none()||record.prefix.is_some()||record.scheduled_task
+        ||!record.invariants.is_empty()||record.minimum_align.is_some()
+        ||!matches!(record.fields.first().map(|f|&f.ty),Some(Type::Int(_)))
+        ||!record.fields.iter().skip(1).any(|f|f.ty.needs_drop())
+        ||record.fields.iter().any(|f|f.ty.contains_mixed_owner_enum()){
+        return false;
+    }
+    let mut seen=vec![false;record.fields.len()];
+    seen[0]=true;
+    for index in variants.iter().flatten().copied(){
+        let Some(slot)=seen.get_mut(index) else{return false;};
+        if *slot{return false;} *slot=true;
+    }
+    seen.into_iter().all(|s|s)
+}
+
+fn direct_mixed_owner_sum(ty:&Type)->bool{
+    matches!(ty,Type::Record(record) if mixed_owner_sum_profile(record))
+}
+
 pub(crate) fn can_transfer_owner(ty: &Type) -> bool {
     if matches!(ty, Type::HeapArray(item) if item.is_copy() && item.growable_element() && unknown(item).is_some()) {
         return true;
@@ -1879,14 +1905,28 @@ pub(crate) fn can_transfer_owner(ty: &Type) -> bool {
     if let Type::Record(record) = ty
         && ty.needs_drop()
         && record.native_layout().is_some()
-        && record.enum_payloads.as_ref().is_none_or(|variants| variants.iter().all(Option::is_some))
+        && record.enum_payloads.as_ref().is_none_or(|variants| variants.iter().all(Option::is_some)||mixed_owner_sum_profile(record))
     {
+        if record.fields.iter().any(|f|f.ty.contains_mixed_owner_enum()){
+            // The only new product boundary is a single direct mixed sum and
+            // plain closed Copy siblings. Do not transitively admit containers,
+            // generic products, nested sums, or another independent owner.
+            if record.is_enum_type()||!record.type_args.is_empty()||record.c_layout.is_some()
+                ||record.prefix.is_some()||record.scheduled_task||record.tuple
+                ||!record.invariants.is_empty()||record.minimum_align.is_some()
+                ||record.fields.iter().filter(|f|direct_mixed_owner_sum(&f.ty)).count()!=1
+                ||record.fields.iter().any(|f|!direct_mixed_owner_sum(&f.ty)
+                    && !(f.ty.is_copy()&&f.ty.heap_payload()&&unknown(&f.ty).is_some())){
+                return false;
+            }
+        }
         return record.fields.iter().all(|field| {
             can_transfer_owner(&field.ty) || field.ty.is_copy() && unknown(&field.ty).is_some()
         });
     }
     if let Type::Option(payload) = ty {
-        return can_transfer_owner(payload) && crate::layout::value(ty).is_some();
+        return (!payload.contains_mixed_owner_enum()||direct_mixed_owner_sum(payload))
+            && can_transfer_owner(payload) && crate::layout::value(ty).is_some();
     }
     let Type::Owner(inner) = ty else {
         return false;
@@ -1983,7 +2023,7 @@ fn boundary_value(state: &mut State, ty: &Type, span: Span) -> Option<Value> {
                     }
                     for (case,field) in variants.iter().enumerate(){
                         if !record.allows_enum_tag(case){continue;}
-                        let index=(*field)?;
+                        let Some(index)=*field else{continue;};
                         fields[index]=boundary_value(state,&record.fields[index].ty,span)?;
                         if variants.len()<=128 && let Some(snapshot)=snapshot{
                             let mut roots=Vec::new();
@@ -2034,6 +2074,8 @@ fn closed_borrowable_record(ty:&Type)->bool {
     }
 }
 fn borrowable_owning_value(ty: &Type) -> bool {
+    // Mixed sums add only a by-value transfer lane, not borrowed owner entry.
+    if ty.contains_mixed_owner_enum(){return false;}
     // Ordinary closed owning records and owned UTF-8 can use the same
     // read-only, externally aliased backing model as existing owning enums.
     matches!(ty,Type::OwnedString)
@@ -2094,7 +2136,12 @@ fn retire_excluded_enum_payloads(
     let mut retired=Vec::new();
     let mut cleared=Vec::new();
     for (case,field) in variants.iter().enumerate(){
-        let Some(index)=*field else{return false;};
+        let Some(index)=*field else{
+            // The only newly valid absent slot is an actual unit variant in
+            // the checked mixed profile. No hypothetical root exists for it.
+            if !mixed_owner_sum_profile(record){return false;}
+            continue;
+        };
         if index==0{return false;}
         let Some(payload)=fields.get(index) else{return false;};
         let first=roots.len();
@@ -2139,6 +2186,48 @@ mod owning_subset_provenance_tests {
         let set=crate::ir::EnumSubset{mask:0b101,names:vec!["Left".into(),"Right".into()]};
         let fields=vec![tag,Value::Owned(kept),Value::Owned(excluded),Value::Int(Number::exact(3))];
         (state,record,set,fields,kept,excluded)
+    }
+    fn mixed_fixture(variants:Vec<Option<usize>>)->crate::ir::Record {
+        let mk=|name:&str,ty|crate::ir::RecordField{name:name.into(),ty,visibility:crate::syntax::Visibility::Export,forward:false};
+        let fields=vec![mk("<discriminant>",Type::I32),mk("left",Type::Owner(Box::new(Type::I32))),
+            mk("right",Type::Owner(Box::new(Type::I32)))];
+        let private_layout=crate::layout::sum(&fields);
+        crate::ir::Record::new(crate::ir::RecordDefinition{
+            module:0,name:"mixed".into(),invariants:vec![],prefix:None,fields,
+            unit_enum:false,enum_payloads:Some(variants),enum_variant:None,
+            type_args:vec![],tuple:false,scheduled_task:false,c_layout:None,private_layout,minimum_align:None,cost:3,
+        })
+    }
+    #[test]
+    fn mixed_unit_boundaries_and_retirement_have_no_synthetic_unit_root(){
+        let record=mixed_fixture(vec![Some(1),None,Some(2),None]);
+        let set=crate::ir::EnumSubset{mask:0b1010,names:vec!["Pause".into(),"Done".into()]};
+        assert!(mixed_owner_sum_profile(&record));
+        let mut state=State::new(0);
+        let ty=Type::Record(std::sync::Arc::new(record.clone()));
+        let Value::Record(mut fields)=boundary_value(&mut state,&ty,Span::default()).unwrap() else{unreachable!()};
+        assert_eq!(fields.len(),3);
+        assert_eq!(state.enum_boundary_origins.len(),2);
+        assert!(state.enum_boundary_origins.iter().all(|(_,_,tag)|*tag==0||*tag==2));
+        let Value::Int(tag)=&fields[0] else{unreachable!()};
+        state.variant_facts.set(tag.symbol.as_ref().unwrap(),set.mask);
+        assert!(retire_excluded_enum_payloads(&mut state,&record,&set,&mut fields,Span::default()));
+        assert!(matches!(fields[1],Value::Unit)&&matches!(fields[2],Value::Unit));
+        let mut roots=Vec::new();assert!(owned_roots(&state,&Value::Record(fields),&mut roots));assert!(roots.is_empty());
+        let refined=Type::Record(std::sync::Arc::new(record.with_enum_subset(set)));
+        let mut state=State::new(0);
+        let Value::Record(fields)=boundary_value(&mut state,&refined,Span::default()).unwrap()else{unreachable!()};
+        assert!(matches!(fields[1],Value::Unit)&&matches!(fields[2],Value::Unit));
+        assert!(state.enum_boundary_origins.is_empty());
+    }
+    #[test]
+    fn malformed_mixed_unit_slot_maps_are_not_transferable(){
+        for variants in [vec![Some(1),None,Some(1)],vec![Some(0),None,Some(2)],
+            vec![Some(1),None,Some(3)],vec![Some(1),None],vec![None,None]]{
+            let record=mixed_fixture(variants);
+            assert!(!mixed_owner_sum_profile(&record));
+            assert!(!can_transfer_owner(&Type::Record(std::sync::Arc::new(record))));
+        }
     }
     #[test]
     fn retire_only_the_exact_hypothetical_root_after_checked_tag(){
@@ -2703,6 +2792,14 @@ impl Checker<'_> {
                     if record.enum_payloads.as_ref().is_some_and(Vec::is_empty))
             })
         {
+            return;
+        }
+        if (function.signature.ret.contains_mixed_owner_enum()
+            ||function.signature.params.iter().any(|p|p.ty.contains_mixed_owner_enum()))
+            && (function.signature.type_params!=0||function.trait_contract.is_some()
+                ||function.signature.foreign.is_some()||function.signature.ffi.is_some()){
+            self.unsupported(&State::new(0),function.signature.declaration,
+                "Mixed owning enum transfers require a concrete ordinary by-value function");
             return;
         }
         let mut initial = State::new(function.locals.len());
@@ -8887,6 +8984,12 @@ impl Checker<'_> {
             instantiated = crate::generics::instantiate(signature, types);
             &instantiated
         };
+        if (signature.ret.contains_mixed_owner_enum()
+            ||signature.params.iter().any(|p|p.ty.contains_mixed_owner_enum()))
+            && (!direct||!types.is_empty()||signature.type_params!=0||signature.ffi.is_some()){
+            self.unsupported(state,span,"Mixed owning enum transfers require direct concrete ordinary calls");
+            return Err(());
+        }
         // A generic proof can rely on the selected method's interface. Extra
         // facts proved for this particular implementation would not hold for
         // every implementation of that interface.

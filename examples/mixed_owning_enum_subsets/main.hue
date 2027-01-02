@@ -1,0 +1,89 @@
+struct Metadata { id:u32, spare:u32 }
+enum Shot { Aim(@i32), Pause(i32), Move(@i32), Done }
+type Active=Shot[Aim,Move];
+type Ready=Shot[Aim,Done];
+struct Actor { meta:Metadata, shot:Active }
+struct ParentActor { meta:Metadata, shot:Shot }
+
+fn wrap(value:Shot)->Actor req:[value is Shot::Aim || value is Shot::Move] {
+    Actor{meta:Metadata{id:7,spare:9},shot:value}
+}
+fn forward(actor:Actor)->Actor {actor}
+fn full(value:Active)->Shot {value}
+fn ready(value:Shot)->Ready req:[value is Shot::Aim || value is Shot::Done] {value}
+fn forward_ready(value:Ready)->Ready {value}
+fn empty()->Shot {Shot::Done}
+fn read_ready(value:Ready)->i32{
+    match value { Shot::Aim(p)=>*p, Shot::Done=>0 }
+}
+fn read_parent(value:Shot)->i32 {
+    match value { Shot::Aim(p)=>*p, Shot::Pause(n)=>n, Shot::Move(p)=>*p, Shot::Done=>0 }
+}
+fn unit_path()->i32 {
+    let unit=empty();
+    if unit is Shot::Done {
+        let observed:Shot::Done=unit;
+        return read_ready(forward_ready(ready(unit)));
+    }
+    read_parent(unit)
+}
+fn parent_wrap(shot:Shot)->ParentActor {ParentActor{meta:Metadata{id:7,spare:9},shot:shot}}
+fn parent_unwrap(actor:ParentActor)->Shot {actor.shot}
+fn read(value:Active)->i32{
+    match value {Shot::Aim(p)=>*p,Shot::Move(p)=>*p}
+}
+fn by_field(actor:Actor)->i32{
+    let meta=actor.meta;
+    let selected=actor.shot;
+    if meta.id==7{return read(selected);}
+    ~selected;
+    0
+}
+fn by_pattern(actor:Actor)->i32{
+    let Actor{shot: selected,meta: marker}=actor;
+    if marker.spare==9{return read(selected);}
+    ~selected;
+    0
+}
+@fn make(flag:bool,n:i32)->Option<Shot>{
+    let p=try_alloc@(n);if p==None{return None;}
+    let owned=p.inner();
+    let full:Shot=if flag{Shot::Aim(owned)}else{Shot::Move(owned)};
+    full
+}
+@fn main()->i32 {
+    if unit_path()!=0{return 6;}
+    let first=make@(true,13);if first==None{return 11;}
+    let whole=parent_wrap(first.inner());
+    let one=parent_unwrap(whole);
+    if one is Shot::Aim || one is Shot::Move {
+        let active:Active=one;
+        // Both alternatives remain legal when widened to the original sum.
+        let again=full(active);
+        if !(again is Shot::Aim || again is Shot::Move){return 7;}
+        let actor=wrap(again);
+        if by_field(forward(actor))!=13{return 1;}
+    }else{return 2;}
+    let second=make@(false,42);if second==None{return 12;}
+    let two=second.inner();
+    if two is Shot::Aim || two is Shot::Move {
+        let actor=wrap(two);
+        if by_pattern(forward(actor))!=42{return 3;}
+    }else{return 4;}
+    let third=try_alloc@(99);if third==None{return 13;}
+    let discarded=Actor{meta:Metadata{id:0,spare:0},shot:Shot::Move(third.inner())};
+    ~discarded;
+    let fourth=try_alloc@(17);if fourth==None{return 14;}
+    let next=Actor{meta:Metadata{id:7,spare:9},shot:Shot::Aim(fourth.inner())};
+    let mut slot:Actor;
+    slot=next;
+    if by_field(slot)!=17{return 5;}
+    let fifth=try_alloc@(23);if fifth==None{return 15;}
+    let with_owner:Ready=Shot::Aim(fifth.inner());
+    if read_ready(forward_ready(with_owner))!=23{return 8;}
+    let ready_unit:Ready=Shot::Done;
+    if read_ready(forward_ready(ready_unit))!=0{return 9;}
+    #[assert(size_of::<Active>()==size_of::<Shot>())];
+    #[assert(size_of::<Ready>()==size_of::<Shot>())];
+    0
+}

@@ -17,7 +17,7 @@ use crate::traits;
 
 mod adt_impls;
 mod authored_imports;
-pub use authored_imports::authored_imports;
+pub use authored_imports::{authored_imports, authored_imports_bounded};
 mod associated;
 mod async_tasks;
 mod value_generics;

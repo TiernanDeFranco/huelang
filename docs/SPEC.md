@@ -226,7 +226,12 @@ inaccessible variants are rejected. See [enum subsets](../examples/enum_subsets/
 Proper subsets support self-contained Copy enums with at most 128 declared
 variants, including concrete generic enum payloads. A direct by-value
 owning subset is supported when its parent already has a verified owning
-transfer layout (all declared variants carry data). It remains non-Copy
+transfer layout. A concrete mixed owning parent may also contain genuine
+unit variants, which have no payload slot and require no native free. The
+mixed profile supports direct ordinary by-value transfer, a single direct
+mixed field with plain Copy siblings, and Option of a direct mixed sum.
+Generic/trait and shared-reference entry are not admitted by this extension.
+It remains non-Copy
 whenever the parent is non-Copy, even if only Copy payload alternatives
 are selected. Narrowing consumes the source; widening preserves its sole
 release responsibility. Match and consuming by-value methods operate on
@@ -244,8 +249,8 @@ field, nested owning subset container, generic or C-layout struct is
 admitted. Owning proper subsets still exclude array storage, heap boxing,
 shared handles and indirect calls. Narrow to
 an existing exact variant or explicitly widen to the parent before using
-its existing borrowing operations. Owner parents containing unit variants
-remain outside the existing by-value boundary profile.
+its existing borrowing operations where supported. Mixed owning parents
+remain by-value only at ordinary verified boundaries.
 Existing exact variants and whole enums retain their established behavior.
 This is not a compact storage optimization.
 

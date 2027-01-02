@@ -13,6 +13,25 @@ pub fn authored_imports(
     external: Option<&ExternalTarget>, firmware: Option<FirmwareTarget>,
     shader: Option<&ShaderBackend>,
 ) -> (Value, Vec<Diagnostic>) {
+    authored_imports_impl(sources, file, os, external, firmware, shader, None)
+}
+
+/// Batch clients may bound encoded metadata without truncating a successful
+/// authored graph. Ordinary single-file parsing retains its existing behavior.
+pub fn authored_imports_bounded(
+    sources: &Sources, file: usize, os: SourceOs,
+    external: Option<&ExternalTarget>, firmware: Option<FirmwareTarget>,
+    shader: Option<&ShaderBackend>, max_metadata_bytes: usize,
+) -> (Value, Vec<Diagnostic>) {
+    authored_imports_impl(sources, file, os, external, firmware, shader, Some(max_metadata_bytes))
+}
+
+fn authored_imports_impl(
+    sources: &Sources, file: usize, os: SourceOs,
+    external: Option<&ExternalTarget>, firmware: Option<FirmwareTarget>,
+    shader: Option<&ShaderBackend>, mut remaining: Option<usize>,
+) -> (Value, Vec<Diagnostic>) {
+    let bounded = remaining.is_some();
     let target = firmware.map(|_| TargetKind::Freestanding)
         .or(external.map(|t| t.environment));
     let default_metal = shader.is_none()
@@ -35,11 +54,18 @@ pub fn authored_imports(
     let mut imports = Vec::new();
     if diagnostics.is_empty() {
         for item in &parsed.body.items {
-            collect(item, &parsed.authored_scoped_imports, sources, &mut imports);
+            if !collect(item, &parsed.authored_scoped_imports, sources, &mut imports, &mut remaining) {
+                imports.clear();
+                diagnostics.push(Diagnostic::error("HUE-I002", "Authored import metadata exceeds the batch output budget", item.span));
+                break;
+            }
         }
         imports.sort_by_key(|(start, end, _)| (*start, *end));
     }
     let complete = diagnostics.is_empty();
+    // Batch failure is atomic and fail-fast; one diagnostic is sufficient,
+    // and avoids repeating arbitrarily long source lines for every error.
+    if bounded { diagnostics.truncate(1); }
     (json!({
         "schema": 1,
         "ok": complete,
@@ -62,7 +88,7 @@ pub fn authored_imports(
 
 type Scoped = BTreeMap<(usize,usize), (Vec<String>, Option<String>)>;
 
-fn collect(item: &Item, scoped: &Scoped, sources: &Sources, out: &mut Vec<(usize,usize,Value)>) {
+fn collect(item: &Item, scoped: &Scoped, sources: &Sources, out: &mut Vec<(usize,usize,Value)>, remaining: &mut Option<usize>) -> bool {
     let span = item.span;
     let key = (span.start, span.end);
     let mut entry = match &item.kind {
@@ -94,14 +120,21 @@ fn collect(item: &Item, scoped: &Scoped, sources: &Sources, out: &mut Vec<(usize
                 "namespace_candidates":["implementation"]})
         }
         ItemKind::UseGroup(items) | ItemKind::Ffi(items) => {
-            for i in items { collect(i, scoped, sources, out); }
-            return;
+            return items.iter().all(|i| collect(i, scoped, sources, out, remaining));
         }
-        ItemKind::Attributed { item, .. } => { collect(item, scoped, sources, out); return; }
-        _ => return,
+        ItemKind::Attributed { item, .. } => return collect(item, scoped, sources, out, remaining),
+        _ => return true,
     };
     entry["visibility"] = json!(item.visibility);
     entry["span"] = json!({"start":span.start,"end":span.end});
     entry["location"] = sources.location(span);
+    if let Some(bytes) = remaining.as_mut() {
+        // Include the array separator in the upper bound. Check before
+        // retaining the entry (source-line text may be repeated).
+        let cost = serde_json::to_vec(&entry).expect("serialize import").len().saturating_add(1);
+        if cost > *bytes { return false; }
+        *bytes -= cost;
+    }
     out.push((span.start, span.end, entry));
+    true
 }

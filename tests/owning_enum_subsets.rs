@@ -56,7 +56,7 @@ fn narrowing_does_not_forge_ownership_or_allow_stale_access(){
         ("fn f()->Active{trusted C()->Active effects:[]{return 0;}}","HUE-F002"),
         ("impl E::Left{fn get(&self)->i32{*self.0}} impl E::Right{fn get(&self)->i32{*self.0}} fn f(v:Active)->i32{v.get()}","HUE-T005"),
         ("impl E{fn get(&self)->i32{0}} fn f(v:Active)->i32{v.get()}","HUE-T005"),
-        ("enum UnitOwner{First(@i32),Second(@i32),End} fn f(v:UnitOwner[First,Second]){}","HUE-T016"),
+        ("enum UnitOwner{First(@i32),Second(@i32),End} fn f(v:&UnitOwner[First,Second]){}","HUE-T016"),
     ]{
         let c=p.check(&mut s,&format!("{PREFIX}{source}"));
         assert!(c.diagnostics.iter().any(|d|d.code==expected),"{source}: expected {expected}: {:#?}",c.diagnostics);
