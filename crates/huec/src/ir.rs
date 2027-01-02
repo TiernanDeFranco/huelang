@@ -557,6 +557,40 @@ impl Type {
             _=>false,
         }
     }
+    // Initial shared-reference lane: concrete ordinary Copy sum with the
+    // original closed payload layout. Never admit a pointer/owner payload.
+    pub(crate) fn direct_copy_subset(&self)->Option<&Record>{
+        let Self::Record(r)=self else{return None;};
+        let set=r.enum_subset()?;let variants=r.enum_payloads.as_ref()?;
+        if !self.is_copy()||r.type_args.len()!=0||r.native_layout().is_none()
+            ||r.c_layout.is_some()||r.prefix.is_some()||!r.invariants.is_empty()
+            ||r.scheduled_task||r.enum_variant.is_some()||variants.len()>128||variants.is_empty()
+            ||set.mask==0||set.mask.count_ones()<2||set.mask.count_ones() as usize>=variants.len()
+            ||set.mask.leading_zeros()<128-variants.len() as u32
+            ||!matches!(r.fields.first().map(|f|&f.ty),Some(Self::Int(_)))
+            ||!r.fields.iter().all(|f|f.ty.is_copy()&&f.ty.heap_payload()){
+            return None;
+        }
+        Some(r)
+    }
+
+    pub(crate) fn shared_copy_subset_pointee(&self)->Option<&Type>{
+        let Self::Ptr{mutable:false,inner}=self else{return None;};
+        inner.direct_copy_subset()?;Some(inner)
+    }
+
+    pub(crate) fn contains_subset_reference(&self)->bool{
+        match self {
+            Self::Ptr{inner,..}|Self::RawPtr{inner,..}=>inner.contains_enum_subset()||inner.contains_subset_reference(),
+            Self::Record(r)=>r.fields.iter().any(|f|f.ty.contains_subset_reference())||r.type_args.iter().any(Self::contains_subset_reference),
+            Self::Inline(t,_)|Self::Option(t)|Self::HeapArray(t)|Self::Owner(t)|Self::Slice(t)
+            |Self::SlotMap(t,_)|Self::HashMap(t)|Self::DataArray(t,_)|Self::Simd(t,_)|Self::SimdMask(t,_)
+            |Self::Shared(t,_)|Self::Watch(t,_)=>t.contains_subset_reference(),
+            Self::Function{params,ret,..}=>params.iter().any(Self::contains_subset_reference)||ret.contains_subset_reference(),
+            _=>false,
+        }
+    }
+
     /// Detect mixed unit/owning sums newly admitted to the closed by-value lane.
     /// Retain the full original parent's drop semantics, including in subsets.
     pub(crate) fn contains_mixed_owner_enum(&self)->bool {

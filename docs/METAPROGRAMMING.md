@@ -125,7 +125,7 @@ fn points<T: Copy>(item: T) -> i32 {
 }
 ```
 
-This prevents selecting a branch for a same-named field with a different type. A type alias compares equal to its resolved type; different nominal records with identical layouts do not. Both type operands participate in generic specialization and cache dependency tracking. Invalid type operands are errors, even when the field is absent. This is not a cast: the selected branch still undergoes normal type, visibility and proof checks.
+This prevents selecting a branch for a same-named field with a different type. A type alias compares equal to its resolved type; different nominal records with identical layouts do not. Both type operands participate in generic specialization and cache dependency tracking. Invalid type operands are errors, even when the field is absent. This is not a cast: the selected branch still undergoes normal type, visibility and proof checks. Pattern macros may write the reserved unqualified layout-query head directly, for example `#if same_type::<$state,Expected>()`. The captured type resolves at the invocation and the template-written type follows definition-site qualification and ordinary visibility. For a dependency type in a same-module macro, define a type alias outside the macro (such as `type Expected = dep::state::State;`). The alias retains its resolved nominal identity; the query does not compare type names or layout strings. Ordinary calls and qualified names are not converted into layout queries.
 
 `implements::<T>(Trait<Args>)` queries the exact concrete receiver and explicit trait arguments using normal scoped implementation selection. It folds to a Boolean constant, without runtime dispatch. For example, where `Marker<i32>` is a declared trait:
 

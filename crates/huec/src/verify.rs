@@ -493,6 +493,9 @@ struct State {
     // checks have no entries. Only boundary materialization supplies it;
     // constructed allocations never acquire an inactive-alternative claim.
     enum_boundary_origins: Vec<(usize,usize,usize)>,
+    // Sparse checked nominal root authority, never serialized. A matching
+    // physical layout or a legal tag alone cannot authorize pointer retyping.
+    subset_ref_roots: Option<Box<Vec<(usize,Type)>>>,
     feasible: bool,
     reads: Vec<SliceRead>,
     // Immutable coordinates for pre-state copies, separate from current reads.
@@ -636,6 +639,7 @@ impl State {
             ranges: Vec::new(),
             variant_facts: variant_facts::VariantFacts::default(),
             enum_boundary_origins: Vec::new(),
+            subset_ref_roots: None,
             feasible: true,
             reads: Vec::new(),
             entry_reads: Vec::new(),
@@ -1207,6 +1211,13 @@ impl State {
             let (Some(next_root),Some(next_snapshot))=(remap[*root],remap[*snapshot]) else{return false;};
             *root=next_root;*snapshot=next_snapshot;true
         });
+        if let Some(roots)=&mut self.subset_ref_roots{
+            roots.retain_mut(|(root,_)|{
+                let Some(next)=remap.get(*root).copied().flatten() else{return false;};
+                *root=next;true
+            });
+            if roots.is_empty(){self.subset_ref_roots=None;}
+        }
         if let Some(terms) = &mut self.arithmetic_terms {
             terms.retain_mut(|term| {
                 term.key.guard_survives_compaction()
@@ -1819,6 +1830,50 @@ fn builtin_option_variant_record(record: &crate::ir::Record) -> bool {
         .is_some_and(|(parent, _)| parent == "<builtin Option>")
 }
 
+fn subset_reference_root(state:&State,place:&Place,ty:&Type)->bool{
+    let Some(record)=ty.direct_copy_subset() else{return false;};
+    let Some(set)=record.enum_subset() else{return false;};
+    if !place.selectors.is_empty()||place.window.is_some()
+        ||state.subset_ref_roots.as_ref().is_none_or(|roots|!roots.iter().any(|(id,actual)|*id==place.root&&actual==ty)){
+        return false;
+    }
+    let Some(storage)=state.roots.get(place.root) else{return false;};
+    let Contents::Live(Value::Record(fields))=&storage.contents else{return false;};
+    if fields.len()!=record.fields.len(){return false;}
+    let Some(Value::Int(tag))=fields.first() else{return false;};
+    state.variant_facts.possible(state.narrowed(tag)).is_some_and(|mask|mask!=0&&mask&!set.mask==0)
+}
+
+// Only at typed entry, where caller must establish membership independently.
+fn seed_copy_subset_entry(state:&mut State,ty:&Type,value:&mut Value,span:Span)->bool{
+    let Some(record)=ty.direct_copy_subset() else{return false;};
+    let Value::Record(fields)=value else{return false;};
+    if fields.len()!=record.fields.len(){return false;}
+    let Some(tag@Value::Int(_))=fields.first_mut() else{return false;};
+    state.track_number(span,tag);
+    let Value::Int(number)=tag else{unreachable!()};
+    let set=record.enum_subset().expect("direct subset");
+    let Some(symbol)=&number.symbol else{return false;};
+    state.variant_facts.set(symbol,set.mask);
+    let (min,max)=variant_facts::bounds(set.mask);
+    state.narrow(number,min,max)
+}
+
+fn register_subset_reference_root(state:&mut State,root:usize,ty:&Type)->bool{
+    let roots=state.subset_ref_roots.get_or_insert_with(||Box::new(Vec::new()));
+    if let Some((_,actual))=roots.iter().find(|(id,_)|*id==root){return actual==ty;}
+    roots.push((root,ty.clone()));true
+}
+
+fn subset_reference_interface(signature:&Signature)->bool{
+    let scalar=|t:&Type|matches!(t,Type::Bool|Type::Char|Type::Int(_)|Type::CFloat(_)|Type::Unit);
+    signature.type_params==0&&signature.foreign.is_none()&&signature.ffi.is_none()
+        &&signature.allocation==AllocationEffect::Free&&signature.body_allocation==AllocationEffect::Free
+        &&scalar(&signature.ret)
+        &&signature.params.iter().filter(|p|p.ty.shared_copy_subset_pointee().is_some()).count()==1
+        &&signature.params.iter().all(|p|scalar(&p.ty)||p.ty.shared_copy_subset_pointee().is_some())
+}
+
 fn absent_option_record(record: &crate::ir::Record) -> bool {
     builtin_option_variant_record(record) && record.fields[0].name == "<absent option>"
 }
@@ -2376,6 +2431,7 @@ fn verify_project_body(
         verified_callees,
         declared_interfaces,
         concrete_body:function.signature.type_params==0,
+        subset_read_helper:function.signature.params.iter().any(|p|p.ty.contains_subset_reference()),
         track_statics,
         assume_allocation_success,
         heap,
@@ -2397,6 +2453,16 @@ fn verify_project_body(
         stage: None,
     };
     checker.function(function);
+    if checker.subset_read_helper&&checker.report.diagnostics.is_empty()
+        && (!checker.report.allocation_assumptions.is_empty()||!checker.report.local_trust.is_empty()
+            ||!checker.report.unchecked_bounds.is_empty()||checker.report.assumes_foreign_contracts
+            ||checker.report.allocation_origin.is_some()||checker.report.reached_allocating_call
+            ||checker.report.reached_resize||checker.report.reached_deallocation
+            ||!checker.report.static_effects.is_empty()||!checker.report.write_footprint.is_empty()
+            ||checker.report.read_footprint.unknown){
+        checker.unsupported(&State::new(0),function.signature.declaration,
+            "Shared enum subset readers require an independent read-only proof");
+    }
     if checker.report.diagnostics.is_empty() {
         if let Some(observer) = checker.range_observer.take() {
             checker.report.arithmetic_ranges = observer.finish();
@@ -2452,6 +2518,7 @@ struct Checker<'a> {
     verified_callees: &'a [bool],
     declared_interfaces: bool,
     concrete_body:bool,
+    subset_read_helper:bool,
     track_statics: bool,
     assume_allocation_success: bool,
     heap: HeapPolicy,
@@ -2802,6 +2869,15 @@ impl Checker<'_> {
                 "Mixed owning enum transfers require a concrete ordinary by-value function");
             return;
         }
+        if function.signature.ret.contains_subset_reference()
+            ||function.locals.iter().any(|p|p.ty.contains_subset_reference()&&p.ty.shared_copy_subset_pointee().is_none())
+            ||function.locals.iter().any(|p|p.ty.contains_subset_reference())
+                && (function.signature.type_params!=0||function.trait_contract.is_some())
+            ||self.subset_read_helper&&(!subset_reference_interface(&function.signature)||function.trait_contract.is_some()){
+            self.unsupported(&State::new(0),function.signature.declaration,
+                "Shared enum subset references require direct concrete read-only scalar interfaces and cannot escape or be stored");
+            return;
+        }
         let mut initial = State::new(function.locals.len());
         initial.statics.program_entry = function.signature.starts_program;
         if function
@@ -2971,8 +3047,15 @@ impl Checker<'_> {
                             }
                         },
                     };
+                    if parameter.ty.shared_copy_subset_pointee().is_some()
+                        && !seed_copy_subset_entry(&mut initial,inner,&mut contents,parameter.span){
+                        self.unsupported(&initial,parameter.span,"Invalid typed shared enum subset entry");return;
+                    }
                     initial.track_number(parameter.span, &mut contents);
                     let target = initial.allocate(parameter.span, Contents::Live(contents));
+                    if parameter.ty.shared_copy_subset_pointee().is_some(){
+                        assert!(register_subset_reference_root(&mut initial,target,inner));
+                    }
                     // A read-only borrowed string's heap address may escape as a view,
                     // but its lifetime is tied to the entire caller-owned enum.
                     for root in borrowed_backing {
@@ -3043,6 +3126,11 @@ impl Checker<'_> {
                     }
                 },
             };
+            let mut value=value;
+            if parameter.ty.direct_copy_subset().is_some()
+                && !seed_copy_subset_entry(&mut initial,&parameter.ty,&mut value,parameter.span){
+                self.unsupported(&initial,parameter.span,"Invalid typed enum subset entry");return;
+            }
             initial.bind(id, parameter.span, Contents::Live(value));
             invariants::entry(&mut initial, id, &parameter.ty);
         }
@@ -3957,6 +4045,11 @@ impl Checker<'_> {
         };
         self.check_pointer_permission(state, &pointer, writing, span)?;
         self.live_storage(state, &pointer.place, span, Some(pointer.created))?;
+        if let Some(ty)=base.ty.shared_copy_subset_pointee(){
+            if writing||pointer.mutable||!subset_reference_root(state,&pointer.place,ty){
+                self.unsupported(state,span,"Shared enum subset dereference needs its live exact storage and current allowed tag");return Err(());
+            }
+        }
         Ok(pointer.place)
     }
 
@@ -6888,6 +6981,9 @@ impl Checker<'_> {
         }
     }
     fn eval(&mut self, state: &mut State, expr: &Expr) -> Checked<Value> {
+        if expr.ty.contains_subset_reference()&&expr.ty.shared_copy_subset_pointee().is_none(){
+            self.unsupported(state,expr.span,"Shared enum subset references cannot be stored or embedded");return Err(());
+        }
         let mut value=self.eval_inner(state,expr)?;
         // A valid statically typed subset at a by-value boundary supplies
         // its exact discriminant domain. The only new nontrivial conversion
@@ -7414,7 +7510,19 @@ impl Checker<'_> {
                     }
                     _ => None,
                 };
+                let subset_local=if let ExprKind::Local(id)=place.kind{
+                    self.locals.get(id).filter(|local|local.ty==*place_ty).map(|_|id)
+                }else{None};
+                let subset_reborrow=matches!(&place.kind,ExprKind::Deref(base) if base.ty.shared_copy_subset_pointee()==Some(place_ty));
                 let mut place = self.place(state, place, *mutable)?;
+                if let Some(ty)=expr.ty.shared_copy_subset_pointee(){
+                    let local=subset_local.is_some_and(|id|state.locals.get(id)==Some(&Some(place.root)));
+                    if *raw||*mutable||!place.selectors.is_empty()||place.window.is_some()||!(local||subset_reborrow)
+                        ||ty!=place_ty||local&&!register_subset_reference_root(state,place.root,ty)
+                        ||!subset_reference_root(state,&place,ty){
+                        self.unsupported(state,at,"Shared enum subset borrow needs its live exact storage and current allowed tag");return Err(());
+                    }
+                }
                 if place.variant_guard().is_some() && (*raw || *mutable) {
                     self.unsupported(state, at, "An active-variant projection supports shared typed references only.");
                     return Err(());
@@ -8970,6 +9078,17 @@ impl Checker<'_> {
         direct:bool,
     ) -> Checked<Value> {
         let signature = &self.signatures[id];
+        let subset_call=signature.params.iter().any(|p|p.ty.contains_subset_reference());
+        if (self.subset_read_helper||subset_call)
+            && (!direct||!types.is_empty()||signature.type_params!=0||signature.foreign.is_some()||signature.ffi.is_some()
+                ||!self.verified_callees.get(id).copied().unwrap_or(false)||!signature.dispatch_ready
+                ||signature.call_write_footprint.as_ref().is_none_or(|w|!w.is_empty())
+                ||signature.call_permissions.as_ref().is_none_or(|p|p.deallocates||p.reads.unknown)
+                ||self.subset_read_helper&&!subset_call
+                ||subset_call&&!subset_reference_interface(signature)){
+            self.reached_calls.insert((span.file,span.start,span.end,id));
+            self.unsupported(state,span,"Shared enum subset calls need a completed independent direct read-only callee");return Err(());
+        }
         if let Some(foreign) = signature.foreign {
             if state.active_native_loan().is_some_and(|h| h.closer != id) {
                 self.unsupported(state, span, "A scoped native loan must end before invoking another foreign function.");
@@ -8989,6 +9108,9 @@ impl Checker<'_> {
             && (!direct||!types.is_empty()||signature.type_params!=0||signature.ffi.is_some()){
             self.unsupported(state,span,"Mixed owning enum transfers require direct concrete ordinary calls");
             return Err(());
+        }
+        if signature.params.iter().any(|p|p.ty.contains_subset_reference())&&!types.is_empty(){
+            self.unsupported(state,span,"Shared enum subset references cannot cross generic calls");return Err(());
         }
         // A generic proof can rely on the selected method's interface. Extra
         // facts proved for this particular implementation would not hold for
@@ -9236,6 +9358,10 @@ impl Checker<'_> {
                     return Err(());
                 }
                 self.live_storage(state, &pointer.place, argument.span, Some(pointer.created))?;
+                if parameter.ty.shared_copy_subset_pointee().is_some()
+                    && (argument.ty!=parameter.ty||pointer.mutable||!subset_reference_root(state,&pointer.place,inner)){
+                    self.unsupported(state,argument.span,"Shared enum subset call needs its live exact storage and current allowed tag");return Err(());
+                }
                 if matches!(inner.as_ref(), Type::Slice(_)) {
                     let target = self.inspect_place(state, &pointer.place, inner, argument.span)?;
                     if !matches!(target, Value::Array(_) | Value::AbstractArray(_)) {
@@ -13546,3 +13672,6 @@ mod tests {
         assert_eq!(error.message, "Compile-time assertion cannot be proven");
     }
 }
+
+#[cfg(test)]
+mod subset_reference_tests;

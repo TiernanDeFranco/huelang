@@ -1038,6 +1038,17 @@ impl Output<'_> {
                     let next = emitted.get(index + 1).and_then(emitted_kind);
                     let leads_path = next == Some(K::PathSep);
                     let field_label = next == Some(K::Colon);
+                    // A parser-reserved unqualified layout-query head is not
+                    // a module symbol. Preserve the exact ::< syntax; all
+                    // type arguments continue to use normal template hygiene.
+                    if *current == K::Ident && !follows_path
+                        && leads_path && emitted.get(index + 2).and_then(emitted_kind) == Some(K::Lt)
+                        && syntax::is_layout_query_name(text)
+                    {
+                        self.token(text, *span, true)?;
+                        index += 1;
+                        continue;
+                    }
                     // Preserve exactly the parser's reserved unqualified target-query
                     // calls. Qualified names and ordinary uses remain hygienic.
                     if *current == K::Ident && !follows_path

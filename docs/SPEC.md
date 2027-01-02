@@ -238,9 +238,16 @@ release responsibility. Match and consuming by-value methods operate on
 the selected original tags, and destruction releases only the active
 payload. The builtin Option transfer wrapper is supported.
 
-Subset references/raw pointers, native FFI, arbitrary generic arguments
-that are themselves subsets, and new trait witness synthesis remain
-unsupported. A concrete ordinary Hue struct may store one direct owning
+A concrete plain Copy proper subset supports a checked shared reference
+to a direct local binding, and an exact same-type shared reborrow. A direct
+ordinary non-generic reader may take one such reference with scalar
+arguments and a scalar or Unit result. The caller and each read independently
+establish current membership and live nominal storage; a tag retarget on
+the same binding invalidates the former variant proof. The reference uses
+the existing parent layout and no added discriminant. Mutable subset refs,
+owning subset refs, pointer retyping, reference storage/return, raw pointers,
+native FFI, arbitrary generic arguments that are themselves subsets, and
+new trait witness synthesis remain unsupported. A concrete ordinary Hue struct may store one direct owning
 proper subset field together with self-contained Copy metadata. Moving that
 sole owning field consumes the whole containing struct, using existing
 single-owner transfer rules. Its physical field uses the same parent

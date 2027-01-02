@@ -48,6 +48,8 @@ fn canonical_set_and_checked_noncontiguous_narrowing(){
 #[test]
 fn invalid_members_narrowing_and_alias_invalidation_fail_closed(){
     let p=Project::new();let mut s=Session::default();
+    let admitted=p.check(&mut s,&format!("{PREFIX}fn f(v:&Data[Read,Write])->i32{{0}}"));
+    assert!(admitted.diagnostics.is_empty(),"{:#?}",admitted.diagnostics);
     for (body,code) in [
         ("fn f(v:Data)->Data[Read,Write]{v}","HUE-M099"),
         ("fn f(v:Data[Read,End,Write])->Data[Read,Write]{v}","HUE-M099"),
@@ -61,7 +63,7 @@ fn invalid_members_narrowing_and_alias_invalidation_fail_closed(){
         ("enum Other{Read(i32),End,Write{value:i32},Idle} fn f(v:Other[Read,Write])->Data[Read,Write]{v}","HUE-T004"),
         ("fn f(mut v:Data)->Data[Read,Write]{if v is Data::Read || v is Data::Write{let alias=&mut v;*alias=Data::Idle;let bad:Data[Read,Write]=v;return bad;}Data::Read(0)}","HUE-M099"),
         ("enum Owned{A(@String),B(@String),C} fn f(v:Owned[A,B]){}","HUE-T016"),
-        ("fn f(v:&Data[Read,Write])->i32{0}","HUE-T016"),
+        ("fn f(v:&mut Data[Read,Write])->i32{0}","HUE-T016"),
         ("trusted ffi fn forge()->Data[Read,Write] effects:[];","HUE-F002"),
         ("fn f()->Data[Read,Write]{trusted C()->Data[Read,Write] effects:[]{return 0;}}","HUE-F002"),
     ]{

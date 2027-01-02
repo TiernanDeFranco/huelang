@@ -1,0 +1,18 @@
+enum Mode { Aim(i32), Idle, Move(i32), Done }
+type Active=Mode[Aim,Move];
+fn read(p:&Active)->i32 {match *p {Mode::Aim(n)=>n,Mode::Move(n)=>n}}
+fn forward(p:&Mode[Move,Aim])->i32 {read(&*p)}
+fn by_value(a:Active)->i32 {read(&a)}
+fn main()->i32 {
+    let mut a:Active=Mode::Aim(7);
+    let p=&a;
+    if forward(p)!=7{return 1;}
+    if by_value(a)!=7{return 2;}
+    a=Mode::Move(42);
+    if !(*p is Mode::Move){return 3;}
+    let now:Mode::Move=*p;
+    if now.0!=42{return 4;}
+    if read(p)!=42{return 5;}
+    #[assert(size_of::<Active>()==size_of::<Mode>())];
+    0
+}

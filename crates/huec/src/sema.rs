@@ -440,6 +440,12 @@ pub(crate) fn lower_cached(
                     .trait_ensures
                     .or_else(|| entry.bound_instance.as_ref().map(|_| f.ensures.len())),
             };
+            if (signature.ret.contains_subset_reference()||signature.params.iter().any(|p|p.ty.contains_subset_reference()))
+                && (!f.generics.is_empty()||!f.value_params.is_empty()||entry.bound_instance.is_some()
+                    ||entry.trait_contract.is_some()||f.trait_bound.is_some()||f.second_trait_bound.is_some()
+                    ||f.origin!=ast::FunctionOrigin::Authored||f.ffi.is_some()||f.foreign.is_some()){
+                errors.push(Diagnostic::error("HUE-T016","Shared enum subset references require an ordinary monomorphic Hue function",f.header));
+            }
             // The generated bridge uses inline storage through 128 bytes
             // (INLINE_BLOCK_BYTES in std/thread/channel.c). Larger copies
             // must participate in Hue's ordinary allocation effect checks.
@@ -1142,6 +1148,10 @@ fn record_type(
             },
         );
         if ty == Type::Error {
+            return Type::Error;
+        }
+        if ty.contains_subset_reference(){
+            errors.push(Diagnostic::error("HUE-T016","Shared enum subset references cannot be stored in records",field.span));
             return Type::Error;
         }
         if ty.contains_owning_enum_subset() && !direct_owning_subset_field(&ty){
@@ -2854,7 +2864,7 @@ fn type_in_context(
                 ret: Box::new(type_of(ret, errors, false, abi, lookup)),
                 allocation: *allocation,
             };
-            if function.contains_owning_enum_subset()||function.contains_mixed_owner_enum(){
+            if function.contains_owning_enum_subset()||function.contains_mixed_owner_enum()||function.contains_subset_reference(){
                 errors.push(Diagnostic::error("HUE-T016","Owning enum subsets require direct verified calls",ty.span));
                 return Type::Error;
             }
@@ -2976,7 +2986,7 @@ fn type_in_context(
         }
         A::RawPointer { mutable, inner } => {
             let pointee = type_of(inner, errors, true, abi, lookup);
-            if pointee.contains_enum_subset(){
+            if pointee.contains_enum_subset()||pointee.contains_subset_reference(){
                 errors.push(Diagnostic::error("HUE-T016","Enum subset storage is currently by-value only; do not expose it through a raw pointer",ty.span));return Type::Error;
             }
             if existential::unsupported_position(
@@ -3006,8 +3016,9 @@ fn type_in_context(
         A::Pointer { mutable, inner } => {
             let direct_reference = !mutable && matches!(&inner.kind, A::Named(_));
             let inner = type_in_context(inner, errors, true, direct_reference, abi, lookup);
-            if inner.contains_enum_subset(){
-                errors.push(Diagnostic::error("HUE-T016","Enum subset storage is currently by-value only; copy the subset rather than taking a reference",ty.span));return Type::Error;
+            if inner.contains_subset_reference()
+                ||inner.contains_enum_subset() && (*mutable||inner.direct_copy_subset().is_none()){
+                errors.push(Diagnostic::error("HUE-T016","Only direct shared references to closed Copy enum subsets are supported",ty.span));return Type::Error;
             }
             if direct_reference && matches!(inner, Type::TraitRef(_)) {
                 return inner;
@@ -5000,6 +5011,10 @@ impl<'a> Lower<'a> {
         if &value.ty == expected || value.ty == Type::Error || *expected == Type::Error {
             return value;
         }
+        if value.ty.contains_subset_reference()||expected.contains_subset_reference(){
+            self.error("HUE-T016","Shared enum subset references cannot be retyped or embedded",value.span);
+            return error_expr(value.span);
+        }
         if let Type::TraitRef(object) = expected {
             return self.pack_trait_reference(value, object);
         }
@@ -6014,8 +6029,8 @@ impl<'a> Lower<'a> {
 
     fn function_ref(&mut self, id: usize, span: Span) -> Expr {
         let signature = &self.signatures[id];
-        if signature.ret.contains_owning_enum_subset()||signature.ret.contains_mixed_owner_enum()
-            ||signature.params.iter().any(|p|p.ty.contains_owning_enum_subset()||p.ty.contains_mixed_owner_enum()){
+        if signature.ret.contains_owning_enum_subset()||signature.ret.contains_mixed_owner_enum()||signature.ret.contains_subset_reference()
+            ||signature.params.iter().any(|p|p.ty.contains_owning_enum_subset()||p.ty.contains_mixed_owner_enum()||p.ty.contains_subset_reference()){
             self.error("HUE-T016","Functions transferring owning enum subsets require a direct verified call",span);
             return error_expr(span);
         }
@@ -6608,8 +6623,10 @@ impl<'a> Lower<'a> {
                     );
                     return error_expr(span);
                 }
-                if place.ty.contains_enum_subset(){
-                    self.error("HUE-T016","Enum subset storage is currently by-value only; copy the subset rather than taking a reference",span);
+                if place.ty.contains_subset_reference()
+                    ||place.ty.contains_enum_subset() && (raw||mutable||place.ty.direct_copy_subset().is_none()
+                        ||!matches!(&place.kind,K::Local(_) | K::Deref(_))){
+                    self.error("HUE-T016","Only direct shared local enum subset references and same-type reborrows are supported",span);
                     return error_expr(span);
                 }
                 let pointee = match &place.ty {

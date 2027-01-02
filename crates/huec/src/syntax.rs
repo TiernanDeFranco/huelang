@@ -1543,6 +1543,16 @@ pub enum LayoutQuery {
     Implements(Box<Type>),
 }
 
+/// Reserved heads of unqualified layout-query syntax. Pattern templates
+/// share this parser classification, not ordinary function-name resolution.
+pub(crate) fn is_layout_query_name(name: &str) -> bool {
+    matches!(name, "size_of" | "align_of" | "offset_of" | "field_count" | "is_copy"
+        | "needs_drop" | "has_native_layout" | "has_field" | "same_type" | "field_is"
+        | "is_array" | "array_len" | "array_element_is" | "is_simd" | "is_simd_mask"
+        | "simd_lanes" | "simd_lane_is" | "is_integer" | "is_signed_integer"
+        | "is_float" | "implements")
+}
+
 impl LayoutQuery {
     pub(crate) fn is_predicate(&self) -> bool {
         matches!(self, Self::IsCopy | Self::NeedsDrop | Self::HasNativeLayout | Self::HasField(..) | Self::SameType(..) | Self::FieldIs(..) | Self::IsArray | Self::ArrayElementIs(..) | Self::IsSimd | Self::IsSimdMask | Self::SimdLaneIs(..) | Self::IsInteger | Self::IsSignedInteger | Self::IsFloat | Self::TargetHosted | Self::TargetOs(..) | Self::TargetArch(..) | Self::TargetAbi(..) | Self::TargetFeature(..) | Self::TargetShaderBackend(..) | Self::Implements(..))
@@ -6674,7 +6684,7 @@ impl<'a> Parser<'a> {
                     self.mark(name_span,HighlightKind::Function);
                     self.target_property_query(&path[0],name_span)?
                 } else if self.eat(PathSep) {
-                    if matches!(path.as_slice(), [name] if matches!(name.as_str(), "size_of" | "align_of" | "offset_of" | "field_count" | "is_copy" | "needs_drop" | "has_native_layout" | "has_field" | "same_type" | "field_is" | "is_array" | "array_len" | "array_element_is" | "is_simd" | "is_simd_mask" | "simd_lanes" | "simd_lane_is" | "is_integer" | "is_signed_integer" | "is_float" | "implements"))
+                    if matches!(path.as_slice(), [name] if is_layout_query_name(name))
                     {
                         self.mark(name_span, HighlightKind::Function);
                         self.layout_query(&path[0])?

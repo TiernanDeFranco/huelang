@@ -279,6 +279,7 @@ impl Pass<'_> {
             verified_callees: &[],
             declared_interfaces: false,
             concrete_body: false,
+            subset_read_helper: false,
             track_statics: false,
             assume_allocation_success: false,
             heap: HeapPolicy::Hosted,
