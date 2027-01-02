@@ -214,3 +214,549 @@ fn main()->i32 {
         assert!(!result.diagnostics.is_empty(), "Accepted non-independent helper: {bad}");
     }
 }
+
+
+// Exact source shapes from the installed pre-change native-loan audit.
+// Nominal by-value records are not borrowed C objects. Only the independently
+// proved direct monomorphic body may use the additional closed value shape.
+#[test]
+fn native_scoped_loan_closed_nominal_values() {
+    let cases = [
+        ("01-exact-nominal-by-value", true, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(m.id());
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("02-prebind-positive", true, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let raw=m.id();let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(raw);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("03-direct-field-positive", true, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("04-nominal-arg-only", true, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn arg_only(value:NodeID)->u64{value.raw}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=arg_only(m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("05-nominal-return-only", true, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn make(value:u64)->NodeID{NodeID{raw:value}}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(make(42));
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("06-c-layout-control", true, r###"#[abi(C)]
+struct NodeID{raw:u64}
+#[abi(C)]
+struct NodeRef{id:NodeID}
+struct Marker{unused:u8}
+impl NodeRef{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn main()->i32{
+ let m:NodeRef=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(m.id());
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("07-c-abi-reference-positive", true, r###"#[abi(C)]
+struct State{hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn update(value:&mut State,n:u64){value.hits=n;}
+fn main()->i32{let loan=open_state(1);if loan.is_null(){return 1;}let state=loan.as_mut();update(state,42);close_state(loan);0}
+"###),
+        ("08-ordinary-reference-control", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn read(value:&NodeID)->u64{value.raw}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=read(&m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("09-pointer-bearing-value-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+struct PointerBox{p:^u64}
+fn read_box(value:PointerBox)->u64{0}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let n:u64=42;let b=PointerBox{p:^n};let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=read_box(b);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("10-owned-value-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+struct OwnerBox{p:@u64}
+fn read_box(value:&OwnerBox)->u64{*value.p}
+@fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let initial:u64=42;let pending=try_alloc@(initial);if pending==None{return 2;}let b=OwnerBox{p:pending.inner()};let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=read_box(&b);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("11-foreign-helper-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+trusted ffi fn read_world()->u64 effects:[];
+fn helper(value:NodeID)->u64{read_world()}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=helper(m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("12-local-trust-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn helper(value:NodeID)->u64{let raw=value.raw;#[trust(raw<100,reason="fixture")];raw}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=helper(m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("13-local-alloc-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+@fn helper(value:NodeID)->u64{let p=try_alloc@(value.raw);if p==None{return 0;}let n=p.inner();let result=*n;~n;result}
+@fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=helper@(m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("14-stale-loan-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ let value=m.id;close_state(loan);state.raw=Option::Some(value);
+ state.hits=42;
+ 0
+}
+"###),
+        ("15-mutating-ordinary-reference-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn mutate(value:&mut NodeID){value.raw=7;}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ let mut val=m.id;mutate(&mut val);state.raw=Option::Some(val);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("16-warm-edit", true, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn helper(value:NodeID)->NodeID{value}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(helper(m.id));
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("17-unresolved-generic-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn copy<T:Copy>(value:T)->T{value}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(copy(m.id));
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("18-function-callback-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn callback(value:NodeID)->u64{value.raw}
+fn invoke(cb:fn(NodeID)->u64,arg:NodeID)->u64{cb(arg)}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=invoke(callback,m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("19-embedded-reference-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+struct RefBox{p:&u64}
+fn read_box(value:RefBox)->u64{*value.p}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let n:u64=42;let b=RefBox{p:&n};let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=read_box(b);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("20-foreign-callback-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+trusted ffi fn invoke(cb:fn(u64)->u64,value:u64)->u64 effects:[Call(cb)];
+fn callback(value:u64)->u64{value}
+fn helper(value:NodeID)->u64{invoke(callback,value.raw)}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.hits=helper(m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("21-indirect-nominal-negative", false, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn identity(value:NodeID)->NodeID{value}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let cb:fn(NodeID)->NodeID=identity;let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(cb(m.id));
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+        ("22-copy-plus-borrowed-reference", true, r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+#[abi(C)]
+struct State{hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn update(state:&mut State,id:NodeID){state.hits=id.raw;}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ update(state,m.id);
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###),
+    ];
+    for (name, accepted, source) in cases {
+        let result = check(source);
+        if accepted {
+            assert!(result.diagnostics.is_empty(), "{name}: {:#?}", result.diagnostics);
+        } else if name.starts_with("14-") {
+            assert!(result.diagnostics.iter().any(|d| d.code == "HUE-M003"), "{name}: {:#?}", result.diagnostics);
+        } else {
+            assert!(result.diagnostics.iter().any(|d| d.code == "HUE-M090"
+                && d.reason.iter().any(|r| r.contains("scoped native loan may call only independently verified"))),
+                "{name}: {:#?}", result.diagnostics);
+        }
+    }
+}
+
+#[test]
+fn native_scoped_loan_nominal_summary_edit_is_not_stale() {
+    let source = r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn helper(value:NodeID)->NodeID{value}
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(helper(m.id));
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###;
+    let directory = std::env::temp_dir().join(format!("hue-nominal-loan-edit-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("main.hue");
+    fs::write(&path, source).unwrap();
+    let mut session = Session::default();
+    assert!(session.check(&path, Settings::default()).diagnostics.is_empty());
+    let changed = source.replace("fn helper(value:NodeID)->NodeID{value}",
+        "trusted ffi fn native_id()->u64 effects:[]; fn helper(value:NodeID)->NodeID{NodeID{raw:native_id()}}");
+    assert_ne!(changed, source);
+    fs::write(&path, &changed).unwrap();
+    let warm = session.check(&path, Settings::default());
+    let cold = Session::one_shot().check(&path, Settings::default());
+    assert_eq!(warm.diagnostics, cold.diagnostics);
+    assert!(warm.diagnostics.iter().any(|d| d.code == "HUE-M090"
+        && d.reason.iter().any(|r| r.contains("scoped native loan may call only independently verified"))),
+        "{:#?}", warm.diagnostics);
+    fs::write(&path, source).unwrap();
+    assert!(session.check(&path, Settings::default()).diagnostics.is_empty());
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_dir(&directory);
+}
+
+// A generic phantom marker is nominal, not a runtime TypeParam. Type-driven
+// staged bodies have separate concrete identities; their actual proof must
+// decide eligibility, including after a warm substitution edit.
+#[test]
+fn native_scoped_loan_phantom_instantiation_controls() {
+    let source = r###"struct NodeID{raw:u64}
+struct NodeRef<T>{id:NodeID}
+struct Marker{unused:u8}
+impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}
+struct State{raw:Option<NodeID>,hits:u64}
+trusted ffi fn open_state(enabled:i32)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(state:^mut State) effects:[EndLoan(state)];
+fn main()->i32{
+ let m:NodeRef<Marker>=NodeRef{id:NodeID{raw:42}};
+ let loan=open_state(1);
+ if loan.is_null(){return 1;}
+ let state=loan.as_mut();
+ state.raw=Option::Some(m.id());
+ state.hits=42;
+ close_state(loan);
+ 0
+}
+"###;
+    let marker = source.replace("struct Marker{unused:u8}", "struct Marker{unused:u64}");
+    for good in [marker.as_str(), source] {
+        let result = check(good);
+        assert!(result.diagnostics.is_empty(), "{:#?}", result.diagnostics);
+    }
+    let bad_cases = [
+        source.replace("struct Marker{unused:u8}", "struct Marker{unused:^u64}"),
+        source.replace("struct Marker{unused:u8}", "struct Marker{unused:@u64}"),
+        source.replace("impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}",
+            "trusted ffi fn native_id()->u64 effects:[]; impl<T> NodeRef<T>{fn id(self)->NodeID{NodeID{raw:native_id()}}}"),
+        source.replace("impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}",
+            "static mut seen:bool=false; impl<T> NodeRef<T>{fn id(self)->NodeID{seen=true;self.id}}"),
+    ];
+    for (i,bad) in bad_cases.iter().enumerate() {
+        assert_ne!(*bad, source);
+        let result = check(bad);
+        // Pointer/owner markers may be rejected by generic type checking,
+        // before any callee proof. Otherwise demand the actual loan gate.
+        assert!(result.diagnostics.iter().any(|d|
+            (i < 2 && matches!(d.code.as_str(), "HUE-T015" | "HUE-T004")) ||
+            (d.code == "HUE-M090" && d.reason.iter().any(|r| r.contains("scoped native loan may call only independently verified")))),
+            "bad phantom {i}: {:#?}", result.diagnostics);
+    }
+
+    let staged = source.replace("impl<T> NodeRef<T>{fn id(self)->NodeID{self.id}}",
+        "trusted ffi fn native_id()->u64 effects:[]; impl<T> NodeRef<T>{fn id(self)->NodeID{#if size_of::<T>() == 1 {self.id} #else {NodeID{raw:native_id()}}}}");
+    assert_ne!(staged,source);
+    let directory = std::env::temp_dir().join(format!("hue-phantom-loan-edit-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("main.hue");
+    fs::write(&path,&staged).unwrap();
+    let mut session=Session::default();
+    let good=session.check(&path,Settings::default());
+    assert!(good.diagnostics.is_empty(), "{:#?}", good.diagnostics);
+    let changed=staged.replace("struct Marker{unused:u8}","struct Marker{unused:u64}");
+    assert_ne!(staged,changed);
+    fs::write(&path,&changed).unwrap();
+    let warm=session.check(&path,Settings::default());
+    let cold=Session::one_shot().check(&path,Settings::default());
+    assert_eq!(warm.diagnostics,cold.diagnostics);
+    assert!(warm.diagnostics.iter().any(|d| d.code=="HUE-M090" &&
+        d.reason.iter().any(|r|r.contains("scoped native loan may call only independently verified"))),
+        "{:#?}",warm.diagnostics);
+    fs::write(&path,&staged).unwrap();
+    assert!(session.check(&path,Settings::default()).diagnostics.is_empty());
+    let _=fs::remove_file(&path);let _=fs::remove_dir(&directory);
+}

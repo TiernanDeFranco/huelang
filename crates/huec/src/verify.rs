@@ -8696,7 +8696,25 @@ impl Checker<'_> {
             }
         }
         let within_loan = state.active_native_loan().is_some();
-        if within_loan && !(types.is_empty() && declared.is_none() && allocation == AllocationEffect::Free && loan_local_helper(signature)) {
+        // A completed direct ordinary body may use the additional closed
+        // Hue value shape. The original C-object reference gate stays exact.
+        let ordinary_verified = within_loan && direct
+            && self.verified_callees.get(id) == Some(&true)
+            && signature.foreign.is_none() && signature.ffi.is_none()
+            && signature.unavailable_effect_closers.is_empty()
+            && signature.body_allocation == AllocationEffect::Free;
+        let hue_values = ordinary_verified && types.is_empty() && signature.type_params == 0;
+        // A non-staged generic body is proved once for its pure Copy domain.
+        // Require that its original runtime interface already has closed
+        // by-value shapes: substitution must change only nominal identity,
+        // never admit a runtime TypeParam or reference. Staged generics
+        // instead lower to a distinct concrete function ID before this pass.
+        let phantom = ordinary_verified && !types.is_empty() && signature.dispatch_ready
+            && loan_phantom_interface(&self.signatures[id], signature, types);
+        if within_loan && !(declared.is_none() && allocation == AllocationEffect::Free
+            && ((types.is_empty() && loan_local_helper(signature, hue_values))
+                || (phantom && loan_local_helper(signature, true))))
+        {
             self.reached_calls.insert((span.file, span.start, span.end, id));
             self.unsupported(state, span, "A scoped native loan may call only independently verified allocation-free local helpers with closed arguments and result.");
             return Err(());
@@ -10621,12 +10639,108 @@ impl Checker<'_> {
     }
 }
 
-fn loan_local_helper(signature: &Signature) -> bool {
+// A by-value ordinary Hue record can contain only initialized plain data.
+// This is not a C ABI predicate and does not establish a reference, owner,
+// invariant or effect proof. Phantom type arguments are not runtime fields.
+fn loan_closed_hue_value(ty: &Type) -> bool {
+    fn plain(ty: &Type) -> bool {
+        match ty {
+            Type::Unit | Type::Bool | Type::Char => true,
+            Type::Int(_) | Type::CFloat(_) => true,
+            Type::Inline(element, count) => *count != 0 && plain(element),
+            Type::Record(record) => record.invariants.is_empty()
+                && record.prefix.is_none() && record.enum_payloads.is_none()
+                && record.enum_variant.is_none() && !record.unit_enum
+                && !record.scheduled_task && !record.fields.is_empty()
+                && record.fields.iter().all(|field| plain(&field.ty)),
+            _ => false,
+        }
+    }
+    matches!(ty, Type::Record(_)) && plain(ty) && ty.is_copy() && !ty.needs_drop()
+        && crate::layout::value(ty).is_some_and(|layout| layout.size > 0)
+}
+
+// The generic proof domain admits Copy arguments with no provenance or
+// destruction obligation. Here also reject unresolved nominal arguments
+// (including those only in phantom positions) and keep this first slice
+// to scalar/inline/plain-record markers.
+fn loan_concrete_marker(ty: &Type) -> bool {
+    fn closed(ty: &Type) -> bool {
+        match ty {
+            Type::Unit | Type::Bool | Type::Char | Type::Int(_) | Type::CFloat(_) => true,
+            Type::Inline(element, count) => *count != 0 && closed(element),
+            Type::Record(record) => record.invariants.is_empty()
+                && record.prefix.is_none() && record.enum_payloads.is_none()
+                && record.enum_variant.is_none() && !record.unit_enum
+                && !record.scheduled_task
+                && record.type_args.iter().all(closed)
+                && record.fields.iter().all(|field| closed(&field.ty)),
+            _ => false,
+        }
+    }
+    crate::generics::supported_argument(ty) && !ty.needs_drop() && closed(ty)
+}
+
+fn loan_phantom_interface(template: &Signature, instantiated: &Signature, types: &[Type]) -> bool {
+    // Both signatures are derived from the same statically selected callee.
+    // Do not admit a generic T argument/return merely because its particular
+    // substitution later happens to be Copy. Verify every original runtime
+    // field and its native layout. Only nominal phantom arguments may differ.
+    fn same_runtime_value(before: &Type, after: &Type) -> bool {
+        match (before, after) {
+            (Type::Record(a), Type::Record(b)) => {
+                a.module == b.module && a.name == b.name && a.fields.len() == b.fields.len()
+                    && a.native_layout().is_some() && a.native_layout() == b.native_layout()
+                    && a.fields.iter().zip(&b.fields).all(|(x,y)|
+                        x.name == y.name && same_runtime_value(&x.ty, &y.ty))
+            }
+            (Type::Inline(a,n), Type::Inline(b,m)) => n == m && *n != 0 && same_runtime_value(a,b),
+            (Type::Unit | Type::Bool | Type::Char | Type::Int(_) | Type::CFloat(_), _) => before == after,
+            _ => false,
+        }
+    }
+    // Count only parameters occurring in nominal arguments of closed
+    // runtime records. Require all generic parameters to be phantom in the
+    // selected interface, not an unrelated explicit generic argument.
+    fn marker_params(ty: &Type, used: &mut [bool]) {
+        match ty {
+            Type::TypeParam(id) => if let Some(slot) = used.get_mut(*id) { *slot = true; },
+            Type::Record(record) => {
+                for arg in &record.type_args { marker_params(arg, used); }
+                for field in &record.fields { marker_params(&field.ty, used); }
+            }
+            Type::Inline(inner, _) => marker_params(inner, used),
+            _ => {}
+        }
+    }
+    let mut used = vec![false; template.type_params];
+    for parameter in &template.params { marker_params(&parameter.ty, &mut used); }
+    marker_params(&template.ret, &mut used);
+    let closed = |ty: &Type| matches!(ty, Type::Unit | Type::Bool | Type::Char) || crate::ffi::c_scalar(ty)
+        || loan_closed_hue_value(ty);
+    let same = |before: &Type, after: &Type| closed(before) && closed(after)
+        && same_runtime_value(before, after)
+        && crate::layout::value(before).is_some()
+        && crate::layout::value(before) == crate::layout::value(after);
+    template.type_params == types.len() && !types.is_empty() && used.iter().all(|seen| *seen)
+        && types.iter().all(loan_concrete_marker)
+        && template.params.len() == instantiated.params.len()
+        && same(&template.ret, &instantiated.ret)
+        && template.params.iter().zip(&instantiated.params).all(|(a,b)| same(&a.ty,&b.ty))
+        && template.call_permissions.as_ref().is_some_and(|p| p.reads.is_empty() && !p.deallocates)
+        && template.call_write_footprint.as_ref().is_some_and(|w| w.is_empty())
+}
+
+fn loan_local_helper(signature: &Signature, hue_values: bool) -> bool {
     let closed = |ty: &Type| matches!(ty, Type::Unit | Type::Bool | Type::Char) || crate::ffi::c_lent_object(ty);
-    signature.dispatch_ready && closed(&signature.ret)
+    let by_value = |ty: &Type| closed(ty) || (hue_values && loan_closed_hue_value(ty));
+    // dispatch_ready is published from the completed independently verified
+    // summary, not the signature shape; preserve exact footprints and all
+    // ordinary argument/return/loan checks at the call site.
+    signature.dispatch_ready && by_value(&signature.ret)
         && signature.params.iter().all(|p| match &p.ty {
             Type::Ptr { inner, .. } => closed(inner),
-            ty => closed(ty),
+            ty => by_value(ty),
         })
         && signature.call_permissions.as_ref().is_some_and(|p| !p.reads.unknown && !p.deallocates)
         && signature.call_write_footprint.as_ref().is_some_and(|w| !w.unknown)
