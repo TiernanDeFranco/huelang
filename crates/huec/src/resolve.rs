@@ -34,6 +34,7 @@ mod modules;
 mod syntax_cache;
 pub use modules::PATH_ROOTS;
 mod scoped;
+pub(crate) use scoped::DotSelection;
 mod source;
 pub use modules::{
     ExportedItem, PACKAGE_MANIFEST, PackageExport, PackageGraph, PackageKind, SourcePackage,
@@ -105,12 +106,36 @@ pub(crate) struct BoundInstance {
     pub(crate) receiver_module: usize,
     pub(crate) methods: BTreeMap<String, usize>,
     pub(crate) implementation: usize,
+    /// Only method-bound specialization selects a non-first argument.
+    pub(crate) method_input: Option<usize>,
 }
 
 struct ResolvedImpl {
     receiver_key: String,
     instance: BoundInstance,
     associated_output: Option<Vec<syntax::Type>>,
+}
+
+/// The outer selector is not an executable function. Inner witnesses are
+/// chosen only after selecting the unique visible outer implementation.
+#[derive(Debug)]
+pub(crate) struct BoundMethodTemplate {
+    pub(crate) outer: usize,
+    pub(crate) receiver_key: String,
+    pub(crate) name: String,
+    pub(crate) visibility: Visibility,
+    pub(crate) owner: usize,
+    pub(crate) instances: BTreeMap<String, Vec<usize>>,
+}
+struct PendingBoundMethod {
+    template: usize,
+    module: usize,
+    function: Function,
+    span: Span,
+    trait_contract: Span,
+    trait_allocation: syntax::AllocationEffect,
+    trait_ensures: usize,
+    bound: usize,
 }
 
 #[derive(Debug)]
@@ -269,6 +294,7 @@ pub struct Project {
     macros: Vec<MacroEntry>,
     macro_role_alternates: BTreeMap<usize, usize>,
     trait_methods: BTreeMap<(usize, String), Vec<TraitMethod>>,
+    pub(crate) bound_methods: Vec<BoundMethodTemplate>,
     method_visibility: BTreeMap<usize, (usize, Visibility)>,
     declared_method_visibility: BTreeMap<usize, Visibility>,
     inherent_methods: inherent::Methods,
@@ -1024,6 +1050,11 @@ impl Project {
     ) -> Result<usize, TraitLookupError> {
         if let Some(reason) = self.trait_method_denial(module, trait_id, method) {
             return Err(format!("method '{}' {reason}", spelling()).into());
+        }
+        if self.traits[trait_id].declaration.methods.iter()
+            .any(|entry| entry.function.name==method && entry.function.trait_bound.is_some())
+        {
+            return Err("a method-bound trait method requires a direct dot call with its concrete input".to_owned().into());
         }
         let target_name = target_name.map(|name| {
             if traits::is_named_concrete(name) {
@@ -3601,7 +3632,10 @@ impl Loader<'_> {
         let mut coherence = coherence::Coherence::default();
         let mut lexical = BTreeMap::<usize, coherence::Coherence>::new();
         let mut instances = BTreeMap::<(usize, Vec<String>), Vec<ResolvedImpl>>::new();
-        let need_instances = !self.project.bound_functions.is_empty();
+        let mut pending_methods = Vec::new();
+        let need_instances = !self.project.bound_functions.is_empty()
+            || self.project.traits.iter().any(|entry| entry.declaration.methods.iter()
+                .any(|method| method.function.trait_bound.is_some()));
         let implementations: Vec<_> = std::mem::take(&mut self.impls)
             .into_iter()
             .flat_map(|(module, span, visibility, implementation)| {
@@ -3809,6 +3843,41 @@ impl Loader<'_> {
                         span,
                     ));
                 }
+                if function.trait_bound.is_some() {
+                    let bound_id = |module, bound: &syntax::Type| {
+                        let (path,args)=traits::trait_reference(bound)?;
+                        if !args.is_empty(){return None;}
+                        match self.project.lookup(module,path).ok()?.0 {
+                            Target::Trait(id) if self.project.traits[id].declaration.generics.is_empty()
+                                && self.project.traits[id].declaration.associated.is_none()
+                                && !traits::has_concrete_model_contracts(&self.project.traits[id].declaration)
+                                && self.project.traits[id].declaration.methods.iter()
+                                    .all(|method| method.function.generics.is_empty()) => Some(id),
+                            _=>None,
+                        }
+                    };
+                    let expected=declared.function.trait_bound.as_ref().and_then(|bound|bound_id(trait_entry.module,bound));
+                    let actual=function.trait_bound.as_ref().and_then(|bound|bound_id(module,bound));
+                    if expected.is_none() || expected!=actual
+                        || traits::method_bound_input(&function).is_none()
+                        || !matches!(&implementation.target.kind,syntax::TypeKind::Named(_) | syntax::TypeKind::Generic(..) | syntax::TypeKind::CapacityGeneric(..))
+                    {
+                        self.diagnostics.push(Diagnostic::error("HUE-R009",
+                            "bounded trait method needs the same resolved parameter-free interface bound and a concrete by-value receiver",
+                            span));
+                        continue;
+                    }
+                    let template=self.project.bound_methods.len();
+                    self.project.bound_methods.push(BoundMethodTemplate{
+                        outer:impl_id,receiver_key:target_key.clone(),name:name.clone(),
+                        owner:trait_entry.module,visibility:trait_visibility,instances:BTreeMap::new(),
+                    });
+                    pending_methods.push(PendingBoundMethod{
+                        template,module,function,span,trait_contract,trait_allocation,
+                        trait_ensures:declared.function.ensures.len(),bound:actual.expect("checked bound"),
+                    });
+                    continue;
+                }
                 self.project
                     .method_visibility
                     .insert(id, (trait_entry.module, trait_visibility));
@@ -3881,6 +3950,7 @@ impl Loader<'_> {
                             receiver_module: module,
                             methods,
                             implementation: impl_id,
+                            method_input: None,
                         },
                     });
             }
@@ -3890,8 +3960,46 @@ impl Loader<'_> {
             claims.report(&self.project, self.sources, &mut self.diagnostics);
         }
         self.resolve_impl_uses();
+        self.resolve_bound_methods(pending_methods, &instances);
         self.resolve_bound_functions(&instances);
         self.publish_bound_inherent_methods();
+    }
+
+    fn resolve_bound_methods(&mut self, pending: Vec<PendingBoundMethod>,
+        implementations: &BTreeMap<(usize, Vec<String>), Vec<ResolvedImpl>>) {
+        // Use the existing finite concrete witness registry; do not publish
+        // a polymorphic executable or make unbounded witness products.
+        let mut count=0usize;
+        for method in pending {
+            let Some(matches)=implementations.get(&(method.bound,Vec::new())) else {continue;};
+            let (owner,visibility)={
+                let template=&self.project.bound_methods[method.template];
+                (template.owner,template.visibility)
+            };
+            for choice in matches {
+                if count>=256 {
+                    self.diagnostics.push(Diagnostic::error("HUE-R009",
+                        "method-bound specialization exceeds the 256 instance budget",method.span));
+                    return;
+                }
+                let mut function=method.function.clone();
+                let mut witness=choice.instance.clone();
+                witness.method_input=Some(1);
+                // Unique identity includes the outer method and the exact
+                // selected inner implementation, not just its receiver.
+                function.name=format!("{}::<{}>@{}",function.name,choice.receiver_key,
+                    self.project.qualified_module(self.project.scoped.implementations[witness.implementation].module));
+                let id=self.project.functions.len();
+                self.project.method_visibility.insert(id,(owner,visibility));
+                self.project.functions.push(FunctionEntry{
+                    module:method.module,function,span:method.span,visibility:Visibility::Private,
+                    trait_contract:Some(method.trait_contract),trait_allocation:Some(method.trait_allocation),
+                    trait_ensures:Some(method.trait_ensures),bound_instance:Some(Box::new(witness)),
+                });
+                self.project.bound_methods[method.template].instances.entry(choice.receiver_key.clone()).or_default().push(id);
+                count+=1;
+            }
+        }
     }
 
     fn resolve_bound_functions(
@@ -3980,6 +4088,11 @@ impl Loader<'_> {
                 }
             };
             let declaration = &self.project.traits[trait_id];
+            if declaration.declaration.methods.iter().any(|method| method.function.trait_bound.is_some()) {
+                self.diagnostics.push(Diagnostic::error("HUE-R009",
+                    "a trait with method-bound inputs currently requires a concrete outer receiver",bound.span));
+                continue;
+            }
             if traits::has_concrete_model_contracts(&declaration.declaration) {
                 let mut diagnostic = Diagnostic::error(
                     "HUE-R010",

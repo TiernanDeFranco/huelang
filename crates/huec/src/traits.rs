@@ -256,6 +256,71 @@ pub(crate) fn typed_type_key(ty: &crate::ir::Type) -> Option<String> {
     })
 }
 
+/// First static method-bound subset: one interface-bound parameter, one
+/// direct by-value input after a by-value receiver, no dependent result type.
+pub(crate) fn method_bound_input(f: &Function) -> Option<usize> {
+    let [parameter] = f.generics.as_slice() else { return None; };
+    let [receiver, input] = f.params.as_slice() else { return None; };
+    if f.kind != FunctionKind::Runtime || f.trait_bound.is_none()
+        || !f.copy_generics.is_empty() || !f.value_params.is_empty()
+        || f.async_contract.is_some() || f.foreign.is_some() || f.ffi.is_some()
+        || receiver.name != "self" || receiver.mutable || input.mutable
+        || !matches!(&receiver.ty.kind, T::Named(_) | T::Generic(..) | T::CapacityGeneric(..))
+        || !matches!(&input.ty.kind, T::Named(path) if path.as_slice() == [parameter.as_str()])
+        || is_named_concrete(parameter) || matches!(parameter.as_str(),"Self"|"Option")
+    { return None; }
+    let mut dependent = false;
+    if let Some(mut ret) = f.ret.clone() {
+        visit_type(&mut ret, &mut |node| if let Node::Ty(ty) = node {
+            if matches!(&ty.kind,T::Named(path) if path.first()==Some(parameter)) { dependent=true; }
+        });
+    }
+    // The first slice does not claim an abstract predicate domain for the
+    // method-bound value. Receiver/returned scalar contracts still inherit
+    // exactly, but a contract mentioning I or its value needs a separate
+    // interface proof extension.
+    let mut input_contract=false;
+    for mut clause in f.requires.iter().chain(&f.ensures).cloned() {
+        visit_expr(&mut clause,&mut |node|match node {
+            Node::Expr(expr) if matches!(&expr.kind,E::Path(path) if path.as_slice()==[input.name.as_str()])=>input_contract=true,
+            Node::Ty(ty) if matches!(&ty.kind,T::Named(path) if path.first()==Some(parameter))=>input_contract=true,
+            _=>{}
+        });
+    }
+    (!dependent && !input_contract).then_some(1)
+}
+
+fn method_bound_body(f:&Function)->bool {
+    let Some(index)=method_bound_input(f) else{return false;};
+    let name=&f.params[index].name;
+    let parameter=&f.generics[0];
+    let path_is_input=|expr:&Expr| matches!(&expr.kind,E::Path(path) if path.as_slice()==[name.as_str()]);
+    let mut uses=0usize;
+    let mut projections=0usize;
+    let mut dependent_type=false;
+    let mut body=f.body.as_ref().clone();
+    visit_block(&mut body,&mut |node|match node {
+        Node::Expr(expr)=>{
+            if matches!(&expr.kind,E::StageInvoke{..}|E::Comptime(_)|E::ComptimeBlock(_)
+                |E::If{staged:true,..}|E::FieldsOf(_)|E::Layout(..)|E::ArrowClosure{..}
+                |E::InlineC(_)|E::Quote(_)|E::RepeatLocal(..)|E::ValuePath{..}
+                |E::MixedValuePath{..}|E::Await(_))
+            {dependent_type=true;}
+            if path_is_input(expr){uses+=1;}
+            if matches!(&expr.kind,E::Method(receiver,_,_,_) if path_is_input(receiver)){projections+=1;}
+        }
+        Node::Ty(ty)=>{
+            if matches!(&ty.kind,T::Named(path) if path.first()==Some(parameter)){dependent_type=true;}
+        }
+    });
+    // The first slice projects through a bound method on the original
+    // parameter itself. Do not erase generic provenance into same-typed
+    // aliases or locals; those require a separate tracked generic value lane.
+    uses==projections && !dependent_type
+}
+
+const METHOD_PARAMETER_KEY: &str = "<method-type-0>";
+
 pub(crate) fn validate_declaration(
     declaration: &TraitDecl,
     span: Span,
@@ -318,12 +383,19 @@ pub(crate) fn validate_declaration(
                 method.span,
             ));
         }
+        let mut method_generics = generics.clone();
         if !f.generics.is_empty() {
-            diagnostics.push(Diagnostic::error(
-                "HUE-R009",
-                "method-level generic parameters require generic dispatch support",
-                method.span,
-            ));
+            if method_bound_input(f).is_some() && !generics.contains_key(f.generics[0].as_str())
+                && !declaration.associated_names().any(|name| name == &f.generics[0])
+            {
+                method_generics.insert(f.generics[0].as_str(), METHOD_PARAMETER_KEY.into());
+            } else {
+                diagnostics.push(Diagnostic::error(
+                    "HUE-R009",
+                    "method-level generic parameters require generic dispatch support; only one directly passed interface-bound value after self is supported, without dependent result types or input-value contracts",
+                    method.span,
+                ));
+            }
         }
         let mut names = BTreeMap::new();
         for (index, parameter) in f.params.iter().enumerate() {
@@ -347,7 +419,7 @@ pub(crate) fn validate_declaration(
             }
         }
         for ty in f.params.iter().map(|p| &p.ty).chain(f.ret.iter()) {
-            if type_key(ty, &generics, record).is_none() {
+            if type_key(ty, &method_generics, record).is_none() {
                 diagnostics.push(Diagnostic::error(
                     "HUE-R009",
                     "trait method signatures currently require supported types, Self or a declared trait type parameter",
@@ -556,6 +628,12 @@ pub(crate) fn instantiate(
             diagnostics.push(diagnostic);
             continue;
         }
+        if function.trait_bound.is_some() && !method_bound_body(&function) {
+            diagnostics.push(Diagnostic::error("HUE-R009",
+                "a method-bound input currently supports direct calls on that input; generic copies, escapes, or local type-dependent values require generic provenance",
+                method.span));
+            continue;
+        }
         if is_model(contract) {
             let body = normalize_model_body(&function, &models, sealed_default);
             let Some(body) = body.filter(|_| {
@@ -703,8 +781,17 @@ fn same_signature(
     trait_record: &impl Fn(&[String]) -> Option<String>,
     impl_record: &impl Fn(&[String]) -> Option<String>,
 ) -> bool {
-    let expected_key = |ty: &Type| type_key(ty, arguments, trait_record);
-    let actual_key = |ty: &Type| concrete_type_key(ty, impl_record);
+    let mut expected_arguments=arguments.clone();
+    let mut actual_arguments=BTreeMap::new();
+    if !trait_fn.generics.is_empty() || !impl_fn.generics.is_empty() {
+        if method_bound_input(trait_fn).is_none() || method_bound_input(impl_fn).is_none()
+            || arguments.contains_key(trait_fn.generics[0].as_str())
+        {return false;}
+        expected_arguments.insert(trait_fn.generics[0].as_str(), METHOD_PARAMETER_KEY.into());
+        actual_arguments.insert(impl_fn.generics[0].as_str(), METHOD_PARAMETER_KEY.into());
+    }
+    let expected_key = |ty: &Type| type_key(ty, &expected_arguments, trait_record);
+    let actual_key = |ty: &Type| type_key(ty, &actual_arguments, impl_record);
     let matching_return = trait_fn
         .ret
         .as_ref()
@@ -717,8 +804,6 @@ fn same_signature(
         )
         .is_some_and(|(a, b)| a == b);
     matching_return
-        && trait_fn.generics.is_empty()
-        && impl_fn.generics.is_empty()
         && trait_fn.kind == impl_fn.kind
         && trait_fn.params.len() == impl_fn.params.len()
         && trait_fn.params.iter().zip(&impl_fn.params).all(|(a, b)| {

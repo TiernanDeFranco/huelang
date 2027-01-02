@@ -474,6 +474,12 @@ impl Loader<'_> {
         let label = head.display(&name, &generics);
         for method in methods {
             let mut function = method.function;
+            if function.trait_bound.is_some() {
+                self.diagnostics.push(Diagnostic::error("HUE-R009",
+                    "an inherent method-level interface bound requires generic method dispatch; use a concrete trait method for now",
+                    function.header));
+                continue;
+            }
             if !method.has_body || function.kind != FunctionKind::Runtime {
                 self.diagnostics.push(Diagnostic::error(
                     "HUE-R009",

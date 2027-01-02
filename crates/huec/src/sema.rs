@@ -117,6 +117,10 @@ enum CallPath {
         permutation: Vec<usize>,
         actual: Vec<Type>,
     },
+    MethodBound {
+        method: String, receiver: Box<Type>, input: Box<Type>,
+        outer: usize, inner: usize,
+    },
 }
 
 impl CallPath {
@@ -132,6 +136,16 @@ impl CallPath {
                 project.lookup_function(module, &selected).ok()
             }
             Self::Trait(path) => project.lookup_explicit_trait_method(module, path).ok(),
+            Self::MethodBound {method,receiver,input,outer,inner} => {
+                if !matches!(variant_methods::inherent_target(project,signatures,module,caller,receiver,method),Ok(None)){
+                    return None;
+                }
+                let Some(crate::resolve::DotSelection::Bound(template))=dot_selection(project,signatures,caller,receiver,method).ok()? else{return None;};
+                let selected=bound_method_instance(project,signatures,caller,template,receiver,input).ok()??;
+                let current=&project.bound_methods[template];
+                let witness=project.functions[selected].bound_instance.as_ref()?;
+                (current.outer==*outer && witness.implementation==*inner).then_some(selected)
+            }
             Self::AssociatedRecord {path,permutation,actual} => {
                 let (id,current)=project.inherent_generic_associated(module,caller,path,actual).ok()?;
                 (current==*permutation).then_some(id)
@@ -1541,26 +1555,36 @@ fn named_receiver_key(receiver: &Type) -> Option<Cow<'_, str>> {
     }
 }
 
-fn dot_call_target(
-    project: &Project,
-    signatures: &[Signature],
-    caller: usize,
-    receiver: &Type,
-    method: &str,
-) -> Result<Option<usize>, TraitLookupError> {
-    if method == "len" && text_view(receiver) {
-        return Ok(None);
+fn dot_selection(project: &Project, signatures: &[Signature], caller: usize,
+    receiver: &Type, method: &str) -> Result<Option<crate::resolve::DotSelection>,TraitLookupError> {
+    if method=="len" && text_view(receiver){return Ok(None);}
+    let Some(key)=named_receiver_key(receiver) else{return Ok(None);};
+    let module=project.functions[caller].module;
+    project.lookup_dot_selection(module,&key,None,method,|id|signatures[id].params.first().is_some_and(|param|&param.ty==receiver),
+        matches!(receiver,Type::Record(_)))
+}
+
+fn dot_call_target(project: &Project, signatures: &[Signature], caller: usize,
+    receiver: &Type, method: &str) -> Result<Option<usize>, TraitLookupError> {
+    match dot_selection(project,signatures,caller,receiver,method)? {
+        Some(crate::resolve::DotSelection::Ordinary(id))=>Ok(Some(id)),
+        Some(crate::resolve::DotSelection::Bound(_))=>Err("method-bound selector requires its concrete input".to_owned().into()),
+        None=>Ok(None),
     }
-    let Some(key) = named_receiver_key(receiver) else {
-        return Ok(None);
-    };
-    let module = project.functions[caller].module;
-    project.lookup_dot_method(module, &key, None, method, |id| {
-        signatures[id]
-            .params
-            .first()
-            .is_some_and(|param| &param.ty == receiver)
-    })
+}
+
+fn bound_method_instance(project: &Project, signatures:&[Signature], caller:usize,
+    template:usize, receiver:&Type, input:&Type)->Result<Option<usize>,TraitLookupError>{
+    if !generics::supported_argument(input) || !generics::supported_argument(receiver){return Ok(None);}
+    let Some(key)=crate::traits::typed_type_key(input) else{return Ok(None);};
+    let Some(candidates)=project.bound_methods[template].instances.get(&key) else{return Ok(None);};
+    // Select the inner witness using exact current input and caller scope.
+    // The outer selector was already resolved independently.
+    project.choose_bound_instance(project.functions[caller].module,
+        candidates.iter().copied().filter(|&id|{
+            let sig=&signatures[id];
+            sig.type_params==0 && sig.params.len()==2 && &sig.params[0].ty==receiver && &sig.params[1].ty==input
+        }),None)
 }
 
 fn bound_call_target(
@@ -3113,7 +3137,8 @@ impl<'a> Lower<'a> {
             .get(self.id)?
             .bound_instance
             .as_ref()?;
-        let ty = &self.signatures[self.id].params.first()?.ty;
+        let index=self.project.functions[self.id].bound_instance.as_ref()?.method_input.unwrap_or(0);
+        let ty = &self.signatures[self.id].params.get(index)?.ty;
         Some(match ty {
             Type::Ptr { inner, .. } if matches!(inner.as_ref(), Type::Slice(_)) => {
                 bound_view_element(ty)?
@@ -3124,6 +3149,7 @@ impl<'a> Lower<'a> {
     }
 
     fn bound_method_target(&self, receiver: &Type, name: &str) -> Option<usize> {
+        if self.project.functions[self.id].bound_instance.as_ref()?.method_input.is_some() {return None;}
         let bound = self.bound_receiver()?;
         if receiver != bound
             && !matches!(receiver, Type::Ptr { inner, .. } if inner.as_ref() == bound)
@@ -6198,6 +6224,11 @@ impl<'a> Lower<'a> {
                     .map(|field| field.ty.clone())
             }
             E::Method(receiver, name, _, _) => {
+                if let Some(witness)=self.project.functions[self.id].bound_instance.as_ref()
+                    && let Some(index)=witness.method_input
+                    && matches!(&receiver.kind,E::Path(path) if self.path_local(path)==Some(index))
+                    && let Some(id)=witness.methods.get(name)
+                {return Some(self.signatures[*id].ret.clone());}
                 if self
                     .project
                     .functions
@@ -9395,6 +9426,21 @@ impl<'a> Lower<'a> {
             self.error("HUE-T005", "a nested #if selects a value, not an implicit receiver place; bind the value or use an explicit reference", receiver.span);
             return error_expr(receiver.span);
         }
+        if let Some(witness)=self.project.functions[self.id].bound_instance.as_ref()
+            && let Some(index)=witness.method_input
+            && matches!(&value.kind,K::Local(local) if *local==index)
+        {
+            let Some(id)=witness.methods.get(name).copied() else{
+                self.error("HUE-T002",format!("method '{name}' is not declared by the selected input interface"),span);
+                return error_expr(span);
+            };
+            if let Some(reason)=self.project.method_denial(self.proof_scope_module(),id){
+                self.error("HUE-T002",format!("method '{name}' {reason}"),span);
+                return error_expr(span);
+            }
+            self.scoped_callees.push((CallPath::Witness(name.into()),id));
+            return self.direct_call_with_first(id,Some(value),args,marker,span);
+        }
         if let Some(inner) = self.exact_option_inner(&value, name, args, marker, span) {
             return inner;
         }
@@ -9586,8 +9632,36 @@ impl<'a> Lower<'a> {
             }
             Ok(None) => {}
         }
-        match dot_call_target(self.project, self.signatures, self.id, &value.ty, name) {
-            Ok(Some(id)) => {
+        match dot_selection(self.project, self.signatures, self.id, &value.ty, name) {
+            Ok(Some(crate::resolve::DotSelection::Bound(template))) => {
+                if self.proof_depth!=0 {
+                    self.error("HUE-T012","a proof expression cannot execute a runtime method; use a pure specification",span);
+                    return error_expr(span);
+                }
+                let [argument]=args else{
+                    self.error("HUE-T008","method-bound call takes exactly one input after self",span);
+                    return error_expr(span);
+                };
+                let input=self.expression(argument,None);
+                if input.ty==Type::Error{return error_expr(span);}
+                let id=match bound_method_instance(self.project,self.signatures,self.id,template,&value.ty,&input.ty) {
+                    Ok(Some(id))=>id,
+                    Ok(None)=>{
+                        self.error("HUE-T015",format!("method '{name}' requires a visible verified trait implementation for {}",input.ty),argument.span);
+                        return error_expr(span);
+                    }
+                    Err(error)=>{self.errors.push(self.project.trait_error(error,span));return error_expr(span);}
+                };
+                let allocation=self.signatures[id].allocation;
+                let result=self.signatures[id].ret.clone();
+                self.check_call_marker(marker,allocation,span,self.project.functions[id].trait_contract);
+                let selected=&self.project.bound_methods[template];
+                let inner=self.project.functions[id].bound_instance.as_ref().expect("bound method instance").implementation;
+                self.scoped_callees.push((CallPath::MethodBound{method:name.into(),receiver:Box::new(value.ty.clone()),
+                    input:Box::new(input.ty.clone()),outer:selected.outer,inner},id));
+                return ex(K::Call(id,vec![value,input],allocation,Vec::new()),result,span);
+            }
+            Ok(Some(crate::resolve::DotSelection::Ordinary(id))) => {
                 self.scoped_callees.push((
                     CallPath::Dot {
                         method: name.into(),

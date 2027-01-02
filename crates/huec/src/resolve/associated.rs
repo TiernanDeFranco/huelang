@@ -24,6 +24,7 @@ struct Specializations {
     repeated_locals: usize,
     reflected: Vec<(String,Type,usize)>,
     reflected_steps: usize,
+    method_bounds: bool,
     // Only actual projections through a selected layout contribute field names.
     // This path is diagnostic context, not part of specialization identity.
     layout_path: String,
@@ -42,7 +43,11 @@ pub(super) fn lower(loader: &mut Loader<'_>) {
     {
         return;
     }
-    let mut state = Specializations::default();
+    let mut state = Specializations {
+        method_bounds: loader.project.traits.iter().any(|entry| entry.declaration.methods.iter()
+            .any(|method| method.function.trait_bound.is_some())),
+        ..Specializations::default()
+    };
     let mut concrete = Vec::new();
     // Ordinary traits can use the same demand-materialized witnesses. No
     // synthetic associated output is introduced for a plain interface.
@@ -712,6 +717,30 @@ impl Specializations {
         for id in ids {self.project(loader,module,id,ty.clone(),span);}
     }
 
+    fn discover_method_bound(&mut self,loader:&mut Loader<'_>,module:usize,
+        receiver:&crate::syntax::Expr,name:&str,args:&[crate::syntax::Expr],
+        locals:&LocalTypes,span:Span) {
+        let [input]=args else{return;};
+        let Some(receiver)=self.local_type(loader,module,receiver,locals) else{return;};
+        if matches!(receiver.kind,T::Pointer{..}){return;}
+        let receiver=rebind(&mut loader.project,module,module,receiver);
+        let Some(receiver_key)=key(&loader.project,module,&receiver) else{return;};
+        let Some(input)=self.local_type(loader,module,input,locals) else{return;};
+        let mut bounds=BTreeSet::new();
+        for (owner,_,_,item) in &loader.impls {
+            if key(&loader.project,*owner,&item.target).as_ref()!=Some(&receiver_key){continue;}
+            for method in &item.methods {
+                let f=&method.function;
+                if f.name!=name || traits::method_bound_input(f).is_none(){continue;}
+                let Some((path,args))=f.trait_bound.as_ref().and_then(traits::trait_reference) else{continue;};
+                if !args.is_empty(){continue;}
+                let Ok((Target::Trait(id),_))=loader.project.lookup(*owner,path) else{continue;};
+                if self.patterns.contains_key(&id){bounds.insert(id);}
+            }
+        }
+        for id in bounds{self.demand_trait(loader,module,id,input.clone(),span);}
+    }
+
     fn reflected_type(&self,mut ty:Type)->Type {
         traits::visit_type(&mut ty,&mut |node| {
             if let Node::Ty(t)=node && let T::Named(path)=&t.kind
@@ -828,6 +857,7 @@ impl Specializations {
                 self.discover_expr(loader,module,receiver,locals);
                 for arg in args { self.discover_expr(loader,module,arg,locals); }
                 self.discover_method(loader,module,receiver,name,args.len(),locals,expr.span);
+                if self.method_bounds {self.discover_method_bound(loader,module,receiver,name,args,locals,expr.span);}
             }
             E::Block(block) => self.discover_block(loader,module,block,locals.clone()),
             E::If{staged:false,condition,then_block,else_expr} => {

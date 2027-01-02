@@ -4335,7 +4335,8 @@ impl<'a> Parser<'a> {
             self.error(self.previous, "Value parameters currently require an ordinary synchronous function with optional Copy type parameters");
             return Err(());
         }
-        if kind != FunctionContext::Free
+        if (!matches!(kind, FunctionContext::Free | FunctionContext::Trait | FunctionContext::Impl)
+            || kind!=FunctionContext::Free && (proof || async_contract.is_some()))
             && let Some(bound) = &trait_bound
         {
             self.error(
@@ -7616,7 +7617,7 @@ mod tests {
 
     #[test]
     fn lex_tracks_utf8_errors_and_nested_comments() {
-        let (tokens, diagnostics) = lex(3, "/*a /*b*/ c*/ café");
+        let (tokens, diagnostics) = lex(3, "/*a /*b*/ c*/ cafÃ©");
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(tokens[0].kind, TokenKind::Ident);
         assert_eq!(tokens[1].kind, TokenKind::Invalid);

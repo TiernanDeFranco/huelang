@@ -30,6 +30,9 @@ pub(super) struct Scopes {
     pub has_exports: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DotSelection { Ordinary(usize), Bound(usize) }
+
 pub(crate) struct LookupError {
     pub message: String,
     pub implementations: Vec<usize>,
@@ -238,6 +241,49 @@ impl Project {
         } else {
             Ok(Some(function))
         }
+    }
+
+    pub(crate) fn lookup_dot_selection(
+        &self, from: usize, receiver: &str, trait_filter: Option<usize>, method: &str,
+        matches_receiver: impl Fn(usize) -> bool, by_value: bool,
+    ) -> Result<Option<DotSelection>, LookupError> {
+        if !by_value || !self.bound_methods.iter().any(|template|template.receiver_key==receiver && template.name==method) {
+            return self.lookup_dot_method(from,receiver,trait_filter,method,matches_receiver)
+                .map(|choice|choice.map(DotSelection::Ordinary));
+        }
+        let ordinary=self.scoped.dot_methods.get(receiver).and_then(|methods|methods.get(method))
+            .into_iter().flatten().filter_map(|&(id,function)|
+                matches_receiver(function).then_some((id,DotSelection::Ordinary(function))));
+        let bounded=self.bound_methods.iter().enumerate().filter_map(|(index,template)|
+            (by_value && template.receiver_key==receiver && template.name==method)
+                .then_some((template.outer,DotSelection::Bound(index))));
+        let eligible=ordinary.chain(bounded).filter(|&(id,_)|
+            trait_filter.is_none_or(|trait_id|self.implementation_trait(id)==trait_id)
+                && self.implementation_visible(from,id,None)).collect::<Vec<_>>();
+        let selected=|id:usize|self.scoped.selections.get(&from)
+            .and_then(|keys|keys.get(&self.scoped.implementations[id].key))==Some(&id);
+        let prefer_selected=self.scoped.selections.contains_key(&from) && eligible.iter().any(|(id,_)|selected(*id));
+        let mut denied=None;
+        let mut applicable=eligible.into_iter().filter(|&(id,_)|!prefer_selected||selected(id))
+            .filter(|&(_,candidate)|{
+                let reason=match candidate {
+                    DotSelection::Ordinary(function)=>self.method_denial(from,function),
+                    DotSelection::Bound(index)=>{
+                        let template=&self.bound_methods[index];
+                        (!self.visible(from,template.owner,template.visibility)).then(||template.visibility.denial())
+                    }
+                };
+                if let Some(reason)=reason{denied=Some(reason);false}else{true}
+            });
+        let Some((id,choice))=applicable.next() else {
+            return match denied {
+                Some(reason)=>Err(format!("method '{method}' {reason}").into()),
+                None=>Ok(None),
+            };
+        };
+        if let Some((next,_))=applicable.next(){
+            Err(self.ambiguous(method,std::iter::once(id).chain(std::iter::once(next)).chain(applicable.map(|(id,_)|id)).collect()))
+        }else{Ok(Some(choice))}
     }
 
     pub(crate) fn implementation_trait(&self, implementation: usize) -> usize {
