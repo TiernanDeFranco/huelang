@@ -34,8 +34,14 @@ _Static_assert(sizeof(uint64_t)==8 && sizeof(int64_t)==8,
 _Static_assert(__BYTE_ORDER__==__ORDER_LITTLE_ENDIAN__, "Packed8 Metal byte ordering requires little endian");
 _Static_assert(sizeof(uint8_t)==1 && sizeof(int8_t)==1,
                "Packed8 GPU map requires exact byte host types");
+/* Exact nominal std::num::F16 C ABI is compiler-checked as one u16
+ * at offset zero, alignment2. This transport copies the representation,
+ * never evaluates it as a hardware float. */
+typedef struct { uint16_t raw; } HueGpuF16Bits;
+_Static_assert(sizeof(HueGpuF16Bits)==2 && _Alignof(HueGpuF16Bits)==2 && __builtin_offsetof(HueGpuF16Bits,raw)==0,
+               "F16 raw GPU transport requires exact C layout");
 static uint32_t resident_stride(uint32_t kind) {
-    return hue_gpu_map_packed8_kind(kind)?1u:hue_gpu_map_native64_kind(kind)?8u:hue_gpu_map_native16_kind(kind)?2u:hue_gpu_map_valid_kind(kind)?4u:0u;
+    return hue_gpu_map_packed8_kind(kind)?1u:hue_gpu_map_native64_kind(kind)?8u:(hue_gpu_map_native16_kind(kind)||hue_gpu_map_f16_bits_kind(kind))?2u:hue_gpu_map_valid_kind(kind)?4u:0u;
 }
 /* Conservative native capability profile for packed storage, not a claim
  * of support for every integrated/discrete Metal GPU. The checked shader
@@ -141,7 +147,8 @@ void *hue_gpu_resident_prepare(const uint8_t *bytes,uint64_t n,void *opaque,uint
         !((hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_PACKET&&hue_gpu_map_valid_kind(hue_gpu_map_read_word(bytes+4)))||
           (hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_PACKED16_PACKET&&hue_gpu_map_native16_kind(hue_gpu_map_read_word(bytes+4)))||
           (hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_NATIVE64_PACKET&&hue_gpu_map_native64_kind(hue_gpu_map_read_word(bytes+4)))||
-          (hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_PACKED8_PACKET&&hue_gpu_map_packed8_kind(hue_gpu_map_read_word(bytes+4))))||
+          (hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_PACKED8_PACKET&&hue_gpu_map_packed8_kind(hue_gpu_map_read_word(bytes+4)))||
+          (hue_gpu_map_read_word(bytes)==HUE_GPU_MAP_F16_BITS_PACKET&&hue_gpu_map_f16_bits_kind(hue_gpu_map_read_word(bytes+4))))||
         hue_gpu_map_read_word(bytes+8)!=n-16u||
         hue_gpu_map_read_word(bytes+12)!=width){
         *status=RHI_ERROR_INVALID_ARGUMENT;return NULL;
@@ -219,6 +226,7 @@ TRANSFER(u64,uint64_t,HUE_GPU_MAP_U64)
 TRANSFER(i64,int64_t,HUE_GPU_MAP_I64)
 TRANSFER(u8,uint8_t,HUE_GPU_MAP_U8)
 TRANSFER(i8,int8_t,HUE_GPU_MAP_I8)
+TRANSFER(f16,HueGpuF16Bits,HUE_GPU_MAP_F16_BITS)
 
 int32_t hue_gpu_resident_dispatch(void *kernel,void *input,void *output,uint32_t count){@autoreleasepool{
     ResidentKernel *k=kernel;ResidentBuffer *a=input,*b=output;

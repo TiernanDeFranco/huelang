@@ -7,7 +7,7 @@ use crate::{ir::{Expr, ExprKind, InstrKind, IntBitsOp, Terminator, Type, Int},
     syntax::{AllocationEffect, BinOp}};
 use naga::{BinaryOperator as Op, Block, Expression as E, Handle, Literal, Range,
     ScalarKind, Span, Statement as S, UnaryOperator};
-use super::{compute, text::Source};
+use super::{compute, f16_bits::Authority, text::Source};
 fn checked_profile(module:&naga::Module,source:&Source,element:Element)->Result<naga::valid::ModuleInfo,super::ShaderError>{
     let caps=if element.native16(){naga::valid::Capabilities::SHADER_INT16}else if element.native64(){naga::valid::Capabilities::SHADER_INT64}else{naga::valid::Capabilities::empty()};
     super::checked_profile(module,source,caps)
@@ -18,7 +18,7 @@ const MAX_NODES:usize=4096;
 fn is_u32(ty:&Type)->bool {matches!(ty,Type::Int(Int{signed:false,bits:32}))}
 fn is_i32(ty:&Type)->bool {matches!(ty,Type::Int(Int{signed:true,bits:32}))}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Element {U32=1,I32=2,F32=3,U16=4,I16=5,U64=6,I64=7,U8=8,I8=9}
+enum Element {U32=1,I32=2,F32=3,U16=4,I16=5,U64=6,I64=7,U8=8,I8=9,F16Bits=10}
 impl Element {
     fn of(ty:&Type)->Option<Self>{
         if is_u32(ty){Some(Self::U32)}
@@ -32,11 +32,11 @@ impl Element {
         else if matches!(ty,Type::Int(Int{signed:true,bits:8})){Some(Self::I8)}
         else{None}
     }
-    fn wgsl(self)->&'static str {match self{Self::U32=>"u32",Self::I32=>"i32",Self::F32=>"f32",Self::U16=>"u16",Self::I16=>"i16",Self::U64=>"u64",Self::I64=>"i64",Self::U8=>"u32",Self::I8=>"i32"}}
-    fn native16(self)->bool{matches!(self,Self::U16|Self::I16)}
+    fn wgsl(self)->&'static str {match self{Self::U32=>"u32",Self::I32=>"i32",Self::F32=>"f32",Self::U16=>"u16",Self::I16=>"i16",Self::U64=>"u64",Self::I64=>"i64",Self::U8=>"u32",Self::I8=>"i32",Self::F16Bits=>"u16"}}
+    fn native16(self)->bool{matches!(self,Self::U16|Self::I16|Self::F16Bits)}
     fn native64(self)->bool{matches!(self,Self::U64|Self::I64)}
     fn packed8(self)->bool{matches!(self,Self::U8|Self::I8)}
-    fn unsigned(self)->bool{matches!(self,Self::U16|Self::U32|Self::U64|Self::U8)}
+    fn unsigned(self)->bool{matches!(self,Self::U16|Self::U32|Self::U64|Self::U8|Self::F16Bits)}
 }
 
 struct TypedKernel {
@@ -44,13 +44,24 @@ struct TypedKernel {
     source:Source,
     width:u32,
 }
-fn scalar(ty:&Type)->bool {Element::of(ty).is_some()||*ty==Type::Bool}
+fn element_for(ty:&Type,authority:Option<&Authority>)->Option<Element>{
+    if authority.is_some_and(|a|&a.ty==ty){Some(Element::F16Bits)}else{Element::of(ty)}
+}
+fn scalar(ty:&Type,authority:Option<&Authority>)->bool {
+    if let Some(a)=authority{
+        // Narrow raw F16 profile, no arbitrary record/memory or
+        // floating-point/extended-width intermediates.
+        return ty==&a.ty||*ty==Type::Bool||is_u32(ty)||is_i32(ty);
+    }
+    Element::of(ty).is_some()||*ty==Type::Bool
+}
 
 struct Builder<'a> {
     function:&'a mut naga::Function,
     locals:Vec<Option<Handle<E>>>,
     remaining:usize,
     element:Element,
+    authority:Option<&'a Authority>,
 }
 impl Builder<'_> {
     fn spend(&mut self)->Result<(),String>{
@@ -59,7 +70,7 @@ impl Builder<'_> {
     }
     fn expr(&mut self,out:&mut Block,value:&Expr,depth:usize)->Result<Handle<E>,String>{
         self.spend()?;
-        if depth>64||!scalar(&value.ty){return Err("GPU scalar kernel only accepts supported scalar and boolean values".into());}
+        if depth>64||!scalar(&value.ty,self.authority){return Err("GPU scalar kernel only accepts supported scalar and boolean values".into());}
         if Element::of(&value.ty).is_some_and(Element::packed8)&&!self.element.packed8(){
             return Err("8-bit intermediates require an explicit packed8 resident GPU map".into());
         }
@@ -73,6 +84,13 @@ impl Builder<'_> {
             return Err("Floating intermediates require an f32 GPU map".into());
         }
         match &value.kind {
+            ExprKind::Call(id,args,AllocationEffect::Free,types) if self.authority.is_some_and(|a|a.neg==Some(*id)&&value.ty==a.ty)=>{
+                let [arg]=args.as_slice() else{return Err("F16 raw negation requires one nominal value".into());};
+                if !types.is_empty()||arg.ty!=value.ty{return Err("Invalid F16 raw negation call".into());}
+                let raw=self.expr(out,arg,depth+1)?;
+                let sign=self.function.expressions.append(E::Literal(Literal::U16(32768)),Span::UNDEFINED);
+                Ok(self.emit(out,E::Binary{op:Op::ExclusiveOr,left:raw,right:sign}))
+            }
             ExprKind::Local(id)=>self.locals.get(*id).and_then(|x|*x)
                 .ok_or_else(||"GPU scalar local is not initialized".into()),
             ExprKind::Int(n) if is_u32(&value.ty)=>Ok(self.function.expressions.append(
@@ -262,7 +280,7 @@ impl Builder<'_> {
             }
             match &block.end {
                 Terminator::Goto(next)=>index=*next,
-                Terminator::Return(value) if Element::of(&value.ty)==Some(self.element)=>{
+                Terminator::Return(value) if element_for(&value.ty,self.authority)==Some(self.element)=>{
                     let result=self.expr(&mut out,value,0)?;
                     out.push(S::Return{value:Some(result)},Span::UNDEFINED);
                     return Ok(out);
@@ -285,20 +303,20 @@ impl Builder<'_> {
     }
 }
 
-fn admit(f:&crate::ir::Function,width:u32)->Result<Element,String>{
+fn admit(f:&crate::ir::Function,width:u32,authority:Option<&Authority>)->Result<Element,String>{
     if !(1..=256).contains(&width){return Err("GPU workgroup size must be 1..256".into());}
     let sig=&f.signature;
-    let element=Element::of(&sig.ret);
+    let element=element_for(&sig.ret,authority);
     if sig.type_params!=0||sig.foreign.is_some()||sig.ffi.is_some()
         ||sig.allocation!=AllocationEffect::Free||sig.body_allocation!=AllocationEffect::Free
         ||!sig.requires.is_empty()||sig.inferred_requirement||!sig.ensures.is_empty()
-        ||sig.mutable_statics||f.has_staging||!f.callees.is_empty()||!f.address_taken.is_empty()
+        ||sig.mutable_statics||f.has_staging||f.callees.iter().any(|id|authority.and_then(|a|a.neg)!=Some(*id))||!f.address_taken.is_empty()
         ||sig.params.len()!=2||sig.params.iter().any(|p|p.mutable)
         ||element.is_none()||sig.params[0].ty!=sig.ret||!is_u32(&sig.params[1].ty)
         ||f.locals.len()>MAX_NODES||f.blocks.len()>MAX_NODES
-        ||!f.locals.iter().all(|p|scalar(&p.ty)&&!p.mutable)
+        ||!f.locals.iter().all(|p|scalar(&p.ty,authority)&&!p.mutable)
         ||f.effects!=crate::ir::Effects::default()||f.trait_contract.is_some()
-    {return Err("GPU scalar kernel requires independent effect-free (T,u32)->T proof without contracts or calls, where T is u32, i32, f32, u16, i16, native resident u64/i64 or explicit packed8 u8/i8".into());}
+    {return Err("GPU scalar kernel requires independent effect-free (T,u32)->T proof without contracts or calls, where T is u32, i32, f32, u16, i16, native resident u64/i64, explicit packed8 u8/i8, or explicit nominal F16 raw bits".into());}
     Ok(element.unwrap())
 }
 
@@ -320,10 +338,10 @@ fn lower(check:&Check,id:usize,width:u32)->Result<compute::LoweredKernel,String>
 
 #[cfg(test)]
 fn lower_body(f:&crate::ir::Function,width:u32)->Result<TypedKernel,String>{
-    lower_body_profile(f,width,false)
+    lower_body_profile(f,width,false,None)
 }
-fn lower_body_profile(f:&crate::ir::Function,width:u32,packed:bool)->Result<TypedKernel,String>{
-    let element=admit(f,width)?;
+fn lower_body_profile(f:&crate::ir::Function,width:u32,packed:bool,authority:Option<&Authority>)->Result<TypedKernel,String>{
+    let element=admit(f,width,authority)?;
     if packed&&!(element.native16()||element.native64()){return Err("Packed GPU storage requires native 16- or 64-bit integer elements".into());}
     if element.native64()&&!packed{return Err("Native64 GPU maps require resident prepare_fn and an independently verified effect-free kernel".into());}
 
@@ -434,7 +452,7 @@ fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
     target.local_variables=Default::default();
     target.named_expressions.clear();
     target.body=Block::new();
-    let mut b=Builder{function:target,locals:vec![None;f.locals.len()],remaining:MAX_NODES,element};
+    let mut b=Builder{function:target,locals:vec![None;f.locals.len()],remaining:MAX_NODES,element,authority};
     for i in 0..2 {
         let h=b.function.expressions.append(E::FunctionArgument(i as u32),Span::UNDEFINED);
         *b.locals.get_mut(i).ok_or("GPU parameter local missing")?=Some(h);
@@ -445,12 +463,34 @@ fn _huesl_dispatch(@builtin(global_invocation_id) id: vec3u) {{
     Ok(TypedKernel{module:kernel.module,source:kernel.source,width:kernel.width})
 }
 
+/// Independent report must be free of trust, unchecked operations, allocation
+/// and unknown static effects. The only allowed direct call is a previously
+/// structurally authenticated and independently verified F16 operator/helper.
+pub(super) fn clean_report(report:&crate::verify::Report,allowed:Option<usize>)->bool{
+    report.diagnostics.is_empty()&&report.allocation_assumptions.is_empty()&&
+    report.local_trust.is_empty()&&report.unchecked_bounds.is_empty()&&
+    !report.reached_allocating_call&&!report.assumes_foreign_contracts&&report.trusted_c.is_empty()&&
+    !report.reached_resize&&!report.reached_deallocation&&report.reached_calls.iter().all(|c|Some(c.callee)==allowed)&&
+    report.requirement_gaps.is_empty()&&report.static_reads().next().is_none()&&
+    report.static_writes().next().is_none()&&!report.unknown_static_effects()
+}
+
 /// Called only during the existing staged fold, before the complete normal
 /// project verification. Kernels are closed no-call bodies, so a strict local
 /// verifier with current signatures needs no callee authority or assumptions.
 pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature],
-    width:u32,backend:&super::ShaderBackend,packed:bool,packed8:bool)->Result<Vec<u8>,String>{
-    let element=admit(f,width)?;
+    width:u32,backend:&super::ShaderBackend,packed:bool,packed8:bool,f16_bits:bool,
+    functions:&[std::sync::Arc<crate::ir::Function>],project:&crate::resolve::Project)->Result<Vec<u8>,String>{
+    if f16_bits&&(!matches!(backend,super::ShaderBackend::Metal)||packed8){
+        return Err("F16 raw-bit GPU profile requires explicit Metal resident prepare_f16_bits_fn".into());
+    }
+    if !f16_bits&&super::f16_bits::nominal(project,&f.signature.ret){
+        return Err("Nominal F16 storage and raw negation require explicit #resident::prepare_f16_bits_fn; F16 arithmetic is not supported".into());
+    }
+    let auth=if f16_bits{Some(Authority::new(f,functions,signatures,project)?)}else{None};
+    let authority=auth.as_ref();
+    let packed=packed||f16_bits;
+    let element=admit(f,width,authority)?;
     if packed8!=element.packed8() || (packed8&&!matches!(backend,super::ShaderBackend::Metal)){
         return Err("Packed8 u8/i8 maps require explicit #resident::prepare_packed8_fn on Metal, with widened 32-bit arithmetic".into());
     }
@@ -466,17 +506,14 @@ pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature]
     if element.native64()&&(!packed||!matches!(backend,super::ShaderBackend::Metal)){
         return Err("Native64 GPU maps require the native Metal resident effect-free kernel profile".into());
     }
-    let report=crate::verify::verify_in_project(f,signatures,false,&[],crate::verify::HeapPolicy::Missing,true);
-    if !report.diagnostics.is_empty()||!report.allocation_assumptions.is_empty()||
-        !report.local_trust.is_empty()||!report.unchecked_bounds.is_empty()||
-        report.reached_allocating_call||report.assumes_foreign_contracts||!report.trusted_c.is_empty()||
-        report.reached_resize||report.reached_deallocation||!report.reached_calls.is_empty()||
-        !report.requirement_gaps.is_empty()||report.static_reads().next().is_some()||
-        report.static_writes().next().is_some()||report.unknown_static_effects(){
+    let proof_sigs=authority.and_then(|a|a.signatures.as_deref()).unwrap_or(signatures);
+    let verified=authority.map_or(&[][..],|a|a.verified.as_slice());
+    let report=crate::verify::verify_in_project(f,proof_sigs,false,verified,crate::verify::HeapPolicy::Missing,true);
+    if !clean_report(&report,authority.and_then(|a|a.neg)){
         return Err(format!("GPU kernel must independently verify for every input: {}",
             report.diagnostics.first().map_or("unsupported proof",|d|d.message.as_str())));
     }
-    let mut k=lower_body_profile(f,width,packed)?;
+    let mut k=lower_body_profile(f,width,packed,authority)?;
     if element!=Element::F32&&!element.native16()&&!element.native64()&&!element.packed8() {
         super::optimize::specialize(&mut k.module);
     }
@@ -497,7 +534,7 @@ pub(crate) fn artifact(f:&crate::ir::Function,signatures:&[crate::ir::Signature]
     if words.len()<5||words.len()>4*1024*1024-4{return Err("GPU kernel artifact exceeds 16 MiB or is malformed".into());}
     // HGM1 is consumed only by the typed map adapter. It binds exact
     // compiler-derived scalar kind and width to the unchanged native payload.
-    let magic=if packed8{0x354d4748u32}else if element.native64(){0x344d4748u32}else if packed{0x334d4748u32}else if element.native16(){0x324d4748u32}else{0x314d4748u32};
+    let magic=if f16_bits{0x364d4748u32}else if packed8{0x354d4748u32}else if element.native64(){0x344d4748u32}else if packed{0x334d4748u32}else if element.native16(){0x324d4748u32}else{0x314d4748u32};
     let header=[magic,element as u32,(words.len()*4) as u32,width];
     Ok(header.into_iter().chain(words).flat_map(u32::to_le_bytes).collect())
 }

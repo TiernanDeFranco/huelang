@@ -1951,10 +1951,14 @@ fn codegen(
                 match cache.restore(&key, &output) {
                     Ok(true) => {timing.hit=true;#[cfg(windows)]if let Some(fast)=fast{timing.fast_record=Some((fast,key));}timing.cache_lookup_ms=optional_elapsed(lookup_started);return Ok(timing);},
                     Ok(false) => {#[cfg(windows)]if let Some(fast)=fast{timing.fast_record=Some((fast,key.clone()));}Some((key, path))},
+                    #[cfg(windows)]
+                    Err(error) if sealed.is_some() => return Err(format!("hermetic C object cache restore failed: {error}")),
                     Err(_) if options.shared_cache.is_some() => None,
                     Err(error) => return Err(error.to_string()),
                 }
             }
+            #[cfg(windows)]
+            Err(error) if sealed.is_some() => return Err(format!("hermetic C object cache key failed: {error}")),
             Err(_) if options.shared_cache.is_some() => None,
             Err(error) => return Err(error.to_string()),
         }};

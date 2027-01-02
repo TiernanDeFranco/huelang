@@ -355,7 +355,7 @@ fn packed8_guarded_proof_and_wrong_profile_refusals(){
         ("fn kernel(value:u8,index:u32)->u8{value.shr(8)}","independently verify"),
         ("fn kernel(value:i8,index:u32)->i8{-value}","independently verify"),
         ("fn kernel(value:u32,index:u32)->u32{value}","prepare_packed8_fn"),
-        ("fn kernel(value:f16,index:u32)->f16{value}","effect-free"),
+        ("fn kernel(value:f16,index:u32)->f16{value}","prepare_f16_bits_fn"),
     ]{
         let c=check(&mut s,&p,&format!("use std::gpu::resident; {kernel} {main}"));
         assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains(why)),"{kernel}: {:#?}",c.diagnostics);
@@ -390,6 +390,90 @@ fn packed8_artifact_warm_edit_and_physical_wire_profile(){
     let root=Path::new(env!("CARGO_MANIFEST_DIR"));let exe=f.0.join("wire");
     let r=Command::new("/usr/bin/clang").args(["-O2","-fno-objc-arc"])
         .arg(root.join("tests/native/gpu_packed8_wire.m"))
+        .args(["-framework","Foundation","-framework","Metal","-o"]).arg(&exe).output().unwrap();
+    assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
+    assert_eq!(Command::new(&exe).arg(packet).status().unwrap().code(),Some(0));
+}
+
+#[test]
+#[cfg(target_os="macos")]
+fn f16_bits_wrong_profile_lookalike_and_arithmetic_refuse(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let main="@fn main()->i32{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){return 1;}let k=#resident::prepare_f16_bits_fn[d,kernel,7,&mut s];resident::close_device(d);if k.is_null(){return 2;}resident::close_kernel(k);0}";
+    for kernel in [
+        "#[abi(C)] struct Lookalike{raw:u16} fn kernel(value:Lookalike,index:u32)->Lookalike{value}",
+        "fn fake_neg(value:f16)->f16{value} fn kernel(value:f16,index:u32)->f16{fake_neg(value)}",
+        "fn kernel(value:u16,index:u32)->u16{value}",
+        "fn kernel(value:f16,index:u32)->f16{value+value}",
+        "fn kernel(value:f16,index:u32)->f16{value-value}",
+        "fn kernel(value:f16,index:u32)->f16{value*value}",
+        "fn kernel(value:f16,index:u32)->f16{value/value}",
+    ]{
+        let c=check(&mut s,&p,&format!("use std::gpu::resident; {kernel} {main}"));
+        assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("F16 raw-bit GPU profile")),"{kernel}: {:#?}",c.diagnostics);
+    }
+    let ordinary=main.replace("prepare_f16_bits_fn","prepare_fn");
+    let c=check(&mut s,&p,&format!("use std::gpu::resident; fn kernel(value:f16,index:u32)->f16{{value}} {ordinary}"));
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("prepare_f16_bits_fn")),"{:#?}",c.diagnostics);
+}
+
+#[test]
+#[cfg(target_os="macos")]
+fn f16_bits_altered_standard_helper_refuses(){
+    fn copy_dir(from:&Path,to:&Path){
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap(){
+            let entry=entry.unwrap();let dest=to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir(){copy_dir(&entry.path(),&dest);}else{fs::copy(entry.path(),dest).unwrap();}
+        }
+    }
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));
+    let snapshot=f.0.join("custom-std");
+    copy_dir(&root.join("std/src"),&snapshot);
+    let num=snapshot.join("num.hue");
+    let original=fs::read_to_string(&num).unwrap();
+    let old="pub fn neg(&self)->Self {F16{raw:self.raw.bit_xor(32768)}}";
+    assert_eq!(original.matches(old).count(),1);
+    fs::write(&p,"use std::gpu::resident; fn kernel(value:f16,index:u32)->f16{-value} @fn main()->i32{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){return 1;}let k=#resident::prepare_f16_bits_fn[d,kernel,7,&mut s];resident::close_device(d);if k.is_null(){return 2;}resident::close_kernel(k);0}").unwrap();
+    // A portable installation deliberately pins its shipped std and ignores
+    // HUE_STD_PATH. Use the exact native test build, not that package, to
+    // exercise the compiler’s supported custom-std path.
+    let cli=PathBuf::from(env!("CARGO_BIN_EXE_hue"));
+    let run=||Command::new(&cli).env("HUE_STD_PATH",&snapshot).args(["verify","--clean","--json"]).arg(&p).output().unwrap();
+    let unchanged=run();
+    assert!(unchanged.status.success(),"unchanged custom std failed: {}",String::from_utf8_lossy(&unchanged.stdout));
+    fs::write(num,original.replace(old,"pub fn neg(&self)->Self {F16{raw:self.raw.bit_xor(32767)}}")).unwrap();
+    let r=run();
+    assert!(!r.status.success(),"altered helper unexpectedly prepared");
+    let j:serde_json::Value=serde_json::from_slice(&r.stdout).unwrap();
+    assert!(j["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]=="HUE-R014"&&d["message"].as_str().unwrap_or("").contains("helper body shape differs")),"{j}");
+}
+
+#[test]
+#[cfg(target_os="macos")]
+#[ignore="requires real Apple7+ Metal GPU and installed Apple shader compiler"]
+fn f16_bits_artifact_warm_edit_and_nominal_wire_profile(){
+    let f=Scratch::new();let p=f.0.join("main.hue");
+    let mut s=Session::default();s.set_source_os(SourceOs::Macos);s.set_shader_backend(ShaderBackend::Metal);
+    let source=|body|format!("use std::gpu::resident; fn kernel(value:f16,index:u32)->f16{{{body}}} @fn main()->i32{{let mut s:i32=0;let d=resident::open@(&mut s);if d.is_null(){{return 1;}}let k=#resident::prepare_f16_bits_fn[d,kernel,64,&mut s];resident::close_device(d);if k.is_null(){{return 2;}}resident::close_kernel(k);0}}");
+    let bytes=|c:&hue::Check|{
+        let b=artifact_bytes(c);assert_eq!(&b[..4],b"HGM6");
+        assert_eq!(u32::from_le_bytes(b[4..8].try_into().unwrap()),10);
+        assert_eq!(u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize,b.len()-16);
+        assert_eq!(&b[16..20],b"HMC1");b
+    };
+    let a=bytes(&check(&mut s,&p,&source("-value")));
+    let b=bytes(&check(&mut s,&p,&source("value")));
+    assert_ne!(a,b);assert_eq!(a,bytes(&check(&mut s,&p,&source("-value"))));
+    let wrong=source("-value").replace("prepare_f16_bits_fn","prepare_fn");
+    let c=check(&mut s,&p,&wrong);
+    assert!(c.diagnostics.iter().any(|d|d.code=="HUE-R014"&&d.message.contains("prepare_f16_bits_fn")));
+    let packet=f.0.join("f16-bits.hgm6");fs::write(&packet,&a).unwrap();
+    let root=Path::new(env!("CARGO_MANIFEST_DIR"));let exe=f.0.join("wire");
+    let r=Command::new("/usr/bin/clang").args(["-O2","-fno-objc-arc"])
+        .arg(root.join("tests/native/gpu_f16_bits_wire.m"))
         .args(["-framework","Foundation","-framework","Metal","-o"]).arg(&exe).output().unwrap();
     assert!(r.status.success(),"{}",String::from_utf8_lossy(&r.stderr));
     assert_eq!(Command::new(&exe).arg(packet).status().unwrap().code(),Some(0));

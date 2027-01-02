@@ -2,6 +2,7 @@
 //! Recheck the import graph on every load. Cache only validated shader programs.
 mod compute;
 pub(crate) mod hue_map_ir;
+mod f16_bits;
 mod compact_builtin;
 mod constants;
 mod draw;

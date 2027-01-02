@@ -6,6 +6,8 @@
 //! conservative profile, with successful native pipeline creation. Unsupported devices reject allocation/preparation.
 //! u8/i8 require the explicit prepare_packed8_fn macro: four logical bytes
 //! share one physical u32 word, with widened 32-bit arithmetic, not native int8.
+//! f16 requires prepare_f16_bits_fn: exact nominal two-byte storage and
+//! bit-preserving sign negation only, not hardware or software float arithmetic.
 #[target(MacOS)]
 use C "native/resident_metal.m";
 pub use std::gpu::{ok,invalid_argument,invalid_state,unsupported,out_of_memory,limit,backend_error,invalid_handle};
@@ -46,6 +48,7 @@ pub fn element_kind<T:Copy>()->u32 {
     #else #if same_type::<T,i64>() { 7 }
     #else #if same_type::<T,u8>() { 8 }
     #else #if same_type::<T,i8>() { 9 }
+    #else #if same_type::<T,f16>() { 10 }
     #else { #[assert(false)]; 0 }
 }
 // Internal checked transport boundary: all other numeric tags fail closed.
@@ -87,6 +90,21 @@ pub macro prepare_fn {
 pub macro prepare_packed8_fn {
     ($device:expr,$function:expr,$status:expr) => {
         #std::gpu::resident::prepare_packed8_fn[$device,$function,64,$status]
+    };
+    ($device:expr,$function:expr,$width:expr,$status:expr) => { {
+        #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
+            std::gpu::resident::prepare_bytes@(#std::gpu::kernel_bytes[$function,$width],$device,$width,$status)
+        } #else {
+            #[assert(false)];
+        }
+    } }
+}
+/// Explicit nominal F16 raw-bit profile. Only identity and verified exact
+/// unary negation of std::num::F16 are admitted; signed NaN payloads, zeros
+/// and subnormals are preserved. No F16 floating-point arithmetic is exposed.
+pub macro prepare_f16_bits_fn {
+    ($device:expr,$function:expr,$status:expr) => {
+        #std::gpu::resident::prepare_f16_bits_fn[$device,$function,64,$status]
     };
     ($device:expr,$function:expr,$width:expr,$status:expr) => { {
         #if target_hosted() && target_os("macos") && target_shader_backend("metal") {
@@ -160,6 +178,14 @@ trusted ffi fn download_u8(buffer:Buffer,output:&mut [u8])->i32
 trusted ffi fn download_i8(buffer:Buffer,output:&mut [i8])->i32
     symbol:"hue_gpu_resident_download_i8" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
 
+#[target(MacOS)]
+trusted ffi fn upload_f16(buffer:Buffer,input:&[f16])->i32
+    symbol:"hue_gpu_resident_upload_f16" effects:[BorrowHandle(buffer,close_buffer),Read(input)];
+
+#[target(MacOS)]
+trusted ffi fn download_f16(buffer:Buffer,output:&mut [f16])->i32
+    symbol:"hue_gpu_resident_download_f16" effects:[BorrowHandle(buffer,close_buffer),Write(output)];
+
 /// Explicit synchronous upload into the initialized prefix of resident storage.
 #[target(MacOS)]
 pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
@@ -174,6 +200,7 @@ pub fn upload<T:Copy>(buffer:Buffer,input:&[T])->i32
     #else #if same_type::<T,u64>() { upload_u64(buffer,input) }
     #else #if same_type::<T,i8>() { upload_i8(buffer,input) }
     #else #if same_type::<T,u8>() { upload_u8(buffer,input) }
+    #else #if same_type::<T,f16>() { upload_f16(buffer,input) }
     #else { #[assert(false)]; invalid_argument() }
 }
 /// Explicit synchronous readback from initialized resident storage only.
@@ -190,6 +217,7 @@ pub fn download<T:Copy>(buffer:Buffer,output:&mut [T])->i32
     #else #if same_type::<T,u64>() { download_u64(buffer,output) }
     #else #if same_type::<T,i8>() { download_i8(buffer,output) }
     #else #if same_type::<T,u8>() { download_u8(buffer,output) }
+    #else #if same_type::<T,f16>() { download_f16(buffer,output) }
     #else { #[assert(false)]; invalid_argument() }
 }
 

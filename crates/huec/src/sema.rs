@@ -5259,7 +5259,7 @@ impl<'a> Lower<'a> {
             E::Bool(b) => ex(K::Bool(*b), Type::Bool, e.span),
             E::Char(c) => ex(K::Char(*c), Type::Char, e.span),
             E::AssetBytes { bytes, text } => ex(K::AssetBytes(bytes.clone()), if *text { Type::String } else { byte_view() }, e.span),
-            E::GpuKernelArtifact {path,width,resident,packed8}=>{
+            E::GpuKernelArtifact {path,width,resident,packed8,f16_bits}=>{
                 if self.proof_depth!=0||self.staged_block||self.proof_module.is_some()
                     ||self.signatures[self.id].type_params!=0||self.project.functions[self.id].bound_instance.is_some(){
                     self.error("HUE-R014","GPU preparation needs an ordinary runtime body",e.span);return error_expr(e.span);
@@ -5279,7 +5279,7 @@ impl<'a> Lower<'a> {
                 // Worklist IDs are check-local; never retain a partially staged body.
                 self.used_staged_specialization=true;
                 self.callees.insert(path.clone(),function);
-                ex(K::GpuKernelArtifact(ir::GpuKernelRequest{function,width:*width,resident:*resident,packed8:*packed8}),byte_view(),e.span)
+                ex(K::GpuKernelArtifact(ir::GpuKernelRequest{function,width:*width,resident:*resident,packed8:*packed8,f16_bits:*f16_bits}),byte_view(),e.span)
             },
             E::Text(text) => {
                 let ty = match hint {
@@ -8715,7 +8715,7 @@ impl<'a> Lower<'a> {
             &&matches!(self.project.qualified_module(entry.module).as_str(),"std::gpu::metal"|"std::gpu::vulkan"|"std::gpu::resident")
             &&(first.is_some()||!args.first().is_some_and(|arg|matches!(arg.kind,E::GpuKernelArtifact{resident,..}
                 if resident==(self.project.qualified_module(entry.module)=="std::gpu::resident")))) {
-            self.error("HUE-R014","Typed GPU artifact preparation is only available through #gpu::prepare_fn or #gpu::resident::prepare_fn / prepare_packed8_fn",span);
+            self.error("HUE-R014","Typed GPU artifact preparation is only available through #gpu::prepare_fn or #gpu::resident::prepare_fn / prepare_packed8_fn / prepare_f16_bits_fn",span);
             return error_expr(span);
         }
         let signature = &self.signatures[id];
