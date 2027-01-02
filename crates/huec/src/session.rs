@@ -912,28 +912,43 @@ impl Session {
         let cheap_count=skip_cheap.iter().filter(|&&skip|skip).count();
         let bypass_disk=cheap_count>0&&functions.iter().enumerate().all(|(id,f)|
             skip_cheap[id]||deferred.contains(&id)||unavailable.contains(&id)||f.signature.foreign.is_some());
-        let mut disk = self
-            .proof_cache_path
-            .as_deref()
-            .filter(|_| project.statics.is_empty()&&!bypass_disk)
-            .map(|path| {
-                let budget = self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES);
-                if self.shared_proof_cache {
-                    DiskCache::open_shared_jobs(path,budget,self.verification_jobs.unwrap_or(8))
-                } else {
-                    DiskCache::open_with_budget_jobs(path,budget,self.verification_jobs.unwrap_or(8))
-                }
-            });
-        let fingerprint_configuration = disk.as_ref().filter(|disk| disk.available()).map(|_| {
+        let disk_path = self.proof_cache_path.as_deref()
+            .filter(|_| project.statics.is_empty()&&!bypass_disk).map(Path::to_owned);
+        let budget = self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES);
+        let disk_jobs = self.verification_jobs.unwrap_or(8);
+        let shared = self.shared_proof_cache;
+        let open_disk = || disk_path.as_deref().map(|path| {
+            if shared {
+                DiskCache::open_shared_jobs(path, budget, disk_jobs)
+            } else {
+                DiskCache::open_with_budget_jobs(path, budget, disk_jobs)
+            }
+        });
+        // Only the automatic cache of an already-populated reusable Session
+        // may avoid touching disk. Every in-memory proof still goes through
+        // cache_invalidation, and a single miss opens the latest snapshot.
+        // Explicit cache paths/budgets/explanations retain normal behavior.
+        let mut deferred_disk = disk_path.is_some() && shared
+            && self.adaptive_default_shared && !self.one_shot
+            && !self.explain_cache && self.proof_cache_budget.is_none()
+            && !self.cache.is_empty();
+        let mut disk = if deferred_disk { None } else { open_disk() };
+        let mut fingerprint_active = deferred_disk
+            || disk.as_ref().is_some_and(DiskCache::available);
+        // Keep the usual exact fingerprints even for earlier memory hits.
+        // If a later layer misses, publication can merge all current reports
+        // using the same per-layer dependency summaries as an eager open.
+        let fingerprint_configuration = fingerprint_active.then(|| {
             let config = FingerprintConfiguration::new(settings, &heap, &self.externs);
-            if self.shared_proof_cache {
+            if shared {
                 config.shared(project, sources, functions)
             } else {
                 config
             }
         });
         let mut fingerprint_bytes = persistent::FingerprintBytes::default();
-        let mut fingerprints = disk.as_ref().map(|_| vec![None; functions.len()]);
+        let mut fingerprints = (disk.is_some() || deferred_disk)
+            .then(|| vec![None; functions.len()]);
         let mut cache_decisions = if self.explain_cache {
             vec![""; functions.len()]
         } else {
@@ -962,7 +977,7 @@ impl Session {
             // immutable until the whole layer has been looked up and verified.
             // Fingerprints do not access the mutable cache. Keep lookup and
             // policy decisions in the original layer order.
-            let parallel_fingerprints = if max_threads > 1
+            let parallel_fingerprints = if fingerprint_active && max_threads > 1
                 && layer.iter().map(Vec::len).sum::<usize>() >= 256
                 && let Some(configuration) = fingerprint_configuration.as_ref()
             {
@@ -1018,7 +1033,7 @@ impl Session {
                     continue;
                 }
                 let function = &functions[id];
-                let fingerprint = precomputed.unwrap_or_else(|| {
+                let fingerprint = if fingerprint_active { precomputed.unwrap_or_else(|| {
                     if skip_cheap.get(id).copied().unwrap_or(false){return None;}
                     fingerprint_configuration
                         .as_ref()
@@ -1033,7 +1048,7 @@ impl Session {
                                 eligible[id],
                             )
                         })
-                });
+                }) } else { None };
                 let previous = self.cache.get(&id);
                 let invalidation = previous.map_or(Some("cold"), |entry| {
                     cache_invalidation(
@@ -1048,6 +1063,11 @@ impl Session {
                     )
                 });
                 let hit = previous.filter(|_| invalidation.is_none());
+                if deferred_disk && hit.is_none() {
+                    disk = open_disk();
+                    deferred_disk = false;
+                    fingerprint_active = disk.as_ref().is_some_and(DiskCache::available);
+                }
                 let in_std = project.is_std_module(project.functions[id].module);
                 let decision = if let Some(entry) = hit {
                     cache.hits += 1;
@@ -1066,7 +1086,8 @@ impl Session {
                     imported.push((id, report, Vec::new()));
                     "portable_std_hit"
                 } else {
-                    let restore = if let (Some(disk), Some(fingerprint)) = (&mut disk, &fingerprint)
+                    let restore = if let (Some(disk), Some(fingerprint)) =
+                        (disk.as_mut().filter(|disk| disk.available()), &fingerprint)
                     {
                         disk.lookup(id, fingerprint, function, sources, eligible[id])
                     } else {
@@ -1357,7 +1378,15 @@ impl Session {
                 }
             }
             disk.finish()
-        }).or_else(|| bypass_disk.then(||PersistentCacheStats{
+        }).or_else(|| deferred_disk.then(|| PersistentCacheStats {
+            // No snapshot was observed or consumed, so bytes/retained entries
+            // are intentionally unobserved (zero), not a report of disk usage.
+            // Do not undo another process's publication or prune on a no-op.
+            status: "deferred_memory_only",
+            budget_bytes: budget.min(DEFAULT_PROOF_CACHE_BYTES),
+            fingerprint_workers,
+            ..PersistentCacheStats::default()
+        })).or_else(|| bypass_disk.then(||PersistentCacheStats{
             status:"bypassed_cheap",
             budget_bytes:self.proof_cache_budget.unwrap_or(DEFAULT_PROOF_CACHE_BYTES).min(DEFAULT_PROOF_CACHE_BYTES),
             skipped_cheap:cheap_count,

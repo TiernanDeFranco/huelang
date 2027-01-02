@@ -400,7 +400,11 @@ hosted allocator. On successful growth the replacement backing stays tied
 to the exact lender field and old views are invalidated; a new view dies
 at close. Refusal leaves the old value intact. A custom slot-provider loan
 is conservatively rejected. The owner record itself cannot be moved,
-destroyed, or replaced while loaned. Allocating scalar FFI exports remain
+destroyed, or replaced while loaned. Direct bounds-proven Copy element writes into an exact
+owned array field also preserve the lender descriptor and backing identity.
+Same-field UTF-8 views lose their proof after a write; disjoint sibling field
+views remain valid. This does not admit owner replacement, growth, indirect
+mutable escaping views, or nested loans. Allocating scalar FFI exports remain
 a separate obligation (ordinary `ffi export @fn` is rejected).
 
 ### Private native byte-span entry

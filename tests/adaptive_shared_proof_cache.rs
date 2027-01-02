@@ -87,3 +87,119 @@ fn cache_admission_never_accepts_invalid_constant_or_pointer_operation(){
         assert_eq!(default["verification"],clean["verification"]);
     }
 }
+
+#[test]
+fn automatic_repeat_defers_only_memory_only_passes() {
+    let f=Scratch::new();
+    let cache=f.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    let p=main_path(&f,"pkg fn read(items:&[i32],i:usize)->i32{if i<items.len(){return items[i];}0} fn main()->i32{0}");
+    let (ok,repeat)=check(&p,&cache,&["--repeat","3"]);
+    assert!(ok,"{repeat}");
+    let times=repeat["timings"].as_array().unwrap();
+    assert_eq!(times.len(),3);
+    assert_ne!(times[0]["persistent_cache"]["status"],"deferred_memory_only");
+    for t in &times[1..] {
+        assert_eq!(t["persistent_cache"]["status"],"deferred_memory_only");
+        assert_eq!(t["persistent_cache"]["snapshot_read_ms"],0.0);
+        assert_eq!(t["persistent_cache"]["bytes_before"],0);
+        assert_eq!(t["persistent_cache"]["bytes_after"],0);
+        assert_eq!(t["persistent_cache"]["hits"],0);
+        assert_eq!(t["persistent_cache"]["misses"],0);
+        assert_eq!(t["cache_misses"],0);
+        assert!(t["cache_hits"].as_u64().unwrap()>0);
+    }
+    let proof=cache.join("proofs-v1.json");
+    let snapshot=fs::read(&proof).unwrap();
+    let (ok,hot)=check(&p,&cache,&[]);assert!(ok);
+    assert!(stats(&hot)["hits"].as_u64().unwrap()>0);
+    let (ok,clean)=check(&p,&cache,&["--clean"]);assert!(ok);
+    assert_eq!(repeat["verification"],clean["verification"]);
+    assert_eq!(hot["verification"],clean["verification"]);
+    assert_eq!(fs::read(&proof).unwrap(),snapshot);
+    for args in [
+        vec!["--repeat","2","--shared-cache",cache.to_str().unwrap()],
+        vec!["--repeat","2","--proof-cache-budget","16777216"],
+        vec!["--repeat","2","--cache-explain"],
+    ] {
+        let (ok,r)=check(&p,&cache,&args);assert!(ok,"{r}");
+        assert_ne!(r["timings"][1]["persistent_cache"]["status"],"deferred_memory_only");
+    }
+}
+
+#[test]
+fn implicit_session_edits_observe_latest_snapshot_and_preserve_fresh_proof() {
+    use hue::{Session,Settings};
+    let f=Scratch::new();
+    let cache=f.0.join("cache");fs::create_dir(&cache).unwrap();
+    let proof=cache.join("proofs-v1.json");
+    let source="pkg fn read(items:&[i32],i:usize)->i32 req:[i<items.len()]{items[i]} fn main()->i32{let a=[7,8];read(&a,0)}";
+    let p=main_path(&f,source);
+    let mut session=Session::default();session.set_default_shared_proof_cache_path(proof.clone());
+    let run=|s:&mut Session|s.check(&p,Settings::default());
+    // This direct Session is compiled in the test profile. A separate CLI
+    // writer must use that exact verifier build, not an optional release
+    // portable compiler (PROFILE/OPT_LEVEL are part of the proof build key).
+    let check_writer=|path:&Path| {
+        let output=Command::new(env!("CARGO_BIN_EXE_hue"))
+            .arg("check").arg(path).args(["--json","--timings","--shared-cache"])
+            .arg(&cache).env("HUE_CACHE_DIR",&cache).output().unwrap();
+        let v:Value=serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(),v)
+    };
+    let seed=run(&mut session);assert!(seed.diagnostics.is_empty(),"{:?}",seed.diagnostics);
+    let original=fs::read(&proof).unwrap();
+
+    // A different cache writer commits a distinct valid proof between checks.
+    let other=f.0.join("other.hue");
+    fs::write(&other,"pkg fn independent(xs:&[i32],n:usize)->i32 req:[n<xs.len()]{xs[n]} fn main()->i32{0}").unwrap();
+    let (ok,writer)=check_writer(&other);assert!(ok,"{writer}");
+    let concurrent=fs::read(&proof).unwrap();assert_ne!(concurrent,original);
+    let noop=run(&mut session);
+    assert!(noop.diagnostics.is_empty());assert_eq!(noop.persistent_cache.unwrap().status,"deferred_memory_only");
+    assert_eq!(fs::read(&proof).unwrap(),concurrent);
+
+    // The no-op has no publication duty after a cooperative prune, either.
+    assert_eq!(hue::prune_proof_cache(&proof).unwrap().status,"missing");
+    let noop=run(&mut session);assert_eq!(noop.persistent_cache.unwrap().status,"deferred_memory_only");
+    assert!(!proof.exists());
+    // Another real process seeds the now-pruned epoch.
+    let (ok,_)=check_writer(&other);assert!(ok);
+    let concurrent=fs::read(&proof).unwrap();
+
+    // A real body edit must open the latest snapshot, not a previous epoch.
+    fs::write(&p,source.replace("read(&a,0)","read(&a,1)")).unwrap();
+    let edited=run(&mut session);assert!(edited.diagnostics.is_empty());
+    let opened=edited.persistent_cache.unwrap();assert_eq!(opened.status,"loaded");assert_eq!(opened.bytes_before,concurrent.len() as u64);
+    let fresh=Session::one_shot().check(&p,Settings::default());assert_eq!(edited.diagnostics,fresh.diagnostics);
+    let (ok,writer_hot)=check_writer(&other);assert!(ok);assert!(stats(&writer_hot)["hits"].as_u64().unwrap()>0);
+
+    // A held cooperative snapshot lock cannot block a memory-only pass.
+    // A changed body must try the current lock and prove independently if busy.
+    let lock=fs::read_dir(&cache).unwrap().filter_map(Result::ok)
+        .map(|e|e.path()).find(|p|p.extension().is_some_and(|x|x=="lock")).unwrap();
+    let held=fs::OpenOptions::new().read(true).write(true).open(lock).unwrap();
+    held.lock().unwrap();
+    let snapshot=fs::read(&proof).unwrap();
+    let noop=run(&mut session);assert_eq!(noop.persistent_cache.unwrap().status,"deferred_memory_only");
+    fs::write(&p,source).unwrap();
+    let busy=run(&mut session);assert!(busy.diagnostics.is_empty());
+    assert_eq!(busy.persistent_cache.unwrap().status,"busy");
+    assert_eq!(fs::read(&proof).unwrap(),snapshot);
+    held.unlock().unwrap();
+    // Changing an actual target selection clears the frontend session state,
+    // so even an equal source must not use the deferred-memory-only status.
+    session.set_shader_backend(hue::ShaderBackend::Metal);
+    let target=run(&mut session);assert!(target.diagnostics.is_empty());
+    assert_ne!(target.persistent_cache.unwrap().status,"deferred_memory_only");
+
+    // Corruption is not consumed by no-op; a contract edit invokes normal
+    // validation and cannot accept an invalid call because of an old proof.
+    fs::write(&proof,b"not a valid proof snapshot").unwrap();
+    let noop=run(&mut session);assert_eq!(noop.persistent_cache.unwrap().status,"deferred_memory_only");
+    assert_eq!(fs::read(&proof).unwrap(),b"not a valid proof snapshot");
+    fs::write(&p,source.replace("i<items.len()","i<0")).unwrap();
+    let bad=run(&mut session);assert!(!bad.diagnostics.is_empty());
+    let fresh=Session::one_shot().check(&p,Settings::default());assert_eq!(bad.diagnostics,fresh.diagnostics);
+    assert_ne!(bad.persistent_cache.unwrap().status,"deferred_memory_only");
+}

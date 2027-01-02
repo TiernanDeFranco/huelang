@@ -5619,7 +5619,25 @@ impl Checker<'_> {
             return Err(());
         }
         self.check_record_transfer(state, &target.ty, &value, span)?;
-        self.record_write_at(state, &place, span, None, index)?;
+        // A captured native-loan array destination can become stale while
+        // evaluating the RHS (including EndLoan in a call argument).
+        // Diagnose the original lifetime before any opaque-write invalidation
+        // can overwrite its provenance. The direct array bound was checked
+        // before RHS; no supported Loan operation can resize this owner.
+        if index.is_some() && matches!(&target.kind, ExprKind::Index(base, _) if matches!(base.ty, Type::HeapArray(_)))
+            && native_loan_root(state, &Value::Owned(place.root)).is_some()
+        {
+            self.live_storage(state, &place, span, None)?;
+        }
+        if let Some(index) = index
+            && let Some(origin) = loan_array_element_origin(state, &place, target)
+        {
+            // The exact current lender descriptor must still identify this
+            // same backing; the captured index cannot authorize a new owner.
+            self.record_loan_array_element_write(state, &place, &origin, span, index)?;
+        } else {
+            self.record_write_at(state, &place, span, None, index)?;
+        }
         state.forget_instances(&place);
         state.track_number(span, &mut value);
         let root = place.root;
@@ -6015,6 +6033,40 @@ impl Checker<'_> {
         self.prove("HUE-M098", span);
         Ok(())
     }
+}
+
+// A scoped native loan has a precise synthetic nonowning root for each
+// closed owned leaf. Only an actual direct indexed Copy store into a
+// still-live HeapArray field carries this special provenance. An optional
+// or otherwise ambiguous origin, pointer-based write, owner transfer,
+// resize, or stale/replaced field follows the original conservative path.
+fn loan_array_element_origin(state: &State, place: &Place, target: &Expr) -> Option<Place> {
+    let ExprKind::Index(base, _) = &target.kind else { return None; };
+    let Type::HeapArray(item) = &base.ty else { return None; };
+    if item.as_ref() != &target.ty || !item.is_copy() || !item.heap_payload()
+        || unknown(item).is_none() || place.window.is_some()
+        || place.selectors.len() != 1 || place.variant_guard().is_some()
+        || !state.native_loan_active
+    { return None; }
+    let leaf = &state.roots[place.root];
+    if leaf.heap || !leaf.may_alias_external || leaf.entry_parameter.is_some()
+        || leaf.owned_parameter.is_some() || leaf.handle.is_some()
+        || leaf.text_origin_only || state.statics.definition(place.root).is_some()
+        || leaf.initialization != prefix::Initialization::Ordinary
+        || !matches!(leaf.contents, Contents::Live(Value::AbstractArray(_) | Value::Array(_)))
+    { return None; }
+    let [origin] = leaf.text_backing.as_deref()? else { return None; };
+    if origin.window.is_some() || origin.selectors.is_empty()
+        || origin.selectors.iter().any(|s| s.tag.is_some() || s.exact().is_none())
+        || origin.root == place.root
+    { return None; }
+    let parent = &state.roots[origin.root];
+    if parent.heap || parent.may_alias_external || parent.entry_parameter.is_some()
+        || parent.owned_parameter.is_some() || state.statics.definition(origin.root).is_some()
+        || !parent.handle.as_deref().is_some_and(|h| h.loan && !h.borrowed && h.status == HandleStatus::Live)
+        || !matches!(peek_place(state, origin), Some(Value::Owned(id)) if *id == place.root)
+    { return None; }
+    Some(origin.clone())
 }
 
 fn write_projected(

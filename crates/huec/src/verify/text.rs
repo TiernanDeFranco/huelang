@@ -173,12 +173,18 @@ pub(super) fn separate_backing(state: &State, left: &Place, right: &Place) -> bo
 
 impl State {
     pub(super) fn invalidate_written_text(&mut self, written: &Place, span: Span) {
+        self.invalidate_written_text_except(written, span, None);
+    }
+
+    // An element overwrite changes UTF-8 proof content, not the identity
+    // of the independently proven exclusive native-loan owner backing.
+    pub(super) fn invalidate_written_text_except(&mut self, written: &Place, span: Span, preserved_owner: Option<usize>) {
         let invalid: Vec<_> = self
             .roots
             .iter()
             .enumerate()
             .filter_map(|(id, storage)| {
-                (matches!(storage.contents, Contents::Live(_))
+                (Some(id) != preserved_owner && matches!(storage.contents, Contents::Live(_))
                     && storage.text_backing.as_ref().is_some_and(|sources| {
                         if storage.text_origin_only && (self.roots[written.root].heap || self.roots[written.root].may_alias_external || self.statics.definition(written.root).is_some()) { return true; }
                         sources

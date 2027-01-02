@@ -1638,3 +1638,119 @@ fn fixed_set_does_not_allocate(){
 fn inline_arena_does_not_allocate(){
     observe_tracked(include_str!("fixtures/inline_arena_audit.hue"),0,0,"0");
 }
+
+// Exact native lender graph, with ordinary owned arrays represented by
+// private Hue descriptors. The C harness never manufactures the layout.
+const PRIVATE_LOAN_ARRAY: &str = r#"
+struct Detail { bytes:@[u8], sibling:@[u8] }
+struct State { detail:Detail, hits:i32 }
+trusted ffi export @fn make_owner()->Option<@State>{
+    let a=try_filled_array@(2,u8(65));if a==None{return None;}
+    let b=try_filled_array@(2,u8(66));if b==None{return None;}
+    try_alloc@(State{detail:Detail{bytes:a.inner(),sibling:b.inner()},hits:10})
+}
+trusted ffi export fn read_owner(p:^State,expected:u8)->i32 req:[Readable(p,1),Initialized(p,1)] {
+    let s=p.as_ref();
+    if s.detail.bytes.len()!=2||s.detail.sibling.len()!=2{return -1;}
+    if s.detail.bytes[0]!=expected||s.detail.bytes[1]!=65||s.detail.sibling[0]!=66||s.detail.sibling[1]!=66{return -2;}
+    s.hits
+}
+trusted ffi export fn destroy_owner(owner:@State){~owner;}
+trusted ffi fn open_state(token:u64)->^mut State effects:[Loan(close_state)];
+trusted ffi fn close_state(s:^mut State) effects:[EndLoan(s)];
+ffi export fn update_owner(token:u64,next:u8)->i32{
+    let loan=open_state(token);if loan.is_null(){return -3;}
+    let s=loan.as_mut();
+    if s.detail.bytes.len()!=2||s.detail.sibling.len()!=2{close_state(loan);return -4;}
+    let sibling=s.detail.sibling[0..1].to_string();if sibling==None{close_state(loan);return -5;}
+    let sibling=sibling.inner();
+    s.detail.bytes[0]=next;
+    // Repeated access through the same exact lender field is legal.
+    let observed=s.detail.bytes[0];
+    s.detail.bytes[0]=observed;
+    if sibling.bytes()[0]!=66||observed!=next{close_state(loan);return -6;}
+    let h=s.hits;if h<100{s.hits=h+1;}
+    let result=s.hits;close_state(loan);result
+}
+trusted ffi @fn native_test()->i32 effects:[Alloc,Dealloc];
+@fn main()->i32{native_test@()}
+"#;
+const PRIVATE_LOAN_ARRAY_C: &str = r#"
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+extern void *make_owner(void);
+extern void destroy_owner(void*);
+extern int32_t read_owner(const void*,uint8_t);
+extern int32_t update_owner(uint64_t,uint8_t);
+static void*ptr;static unsigned active,opened,closed;
+void *open_state(uint64_t token){if(token!=1||active||!ptr)return NULL;active=1;opened++;return ptr;}
+void close_state(void*s){if(!active||s!=ptr)abort();active=0;closed++;}
+int32_t native_test(void){
+ ptr=make_owner();if(!ptr)return 1;
+ if(read_owner(ptr,65)!=10||update_owner(0,255)!=-3||update_owner(1,255)!=11||read_owner(ptr,255)!=11||
+    update_owner(1,9)!=12||read_owner(ptr,9)!=12||active||opened!=2||closed!=2)return 2;
+ destroy_owner(ptr);ptr=NULL;puts("two balanced loan mutations preserve exact owned descriptors and sibling UTF8");return 0;
+}
+"#;
+
+#[test]
+fn private_native_loan_array_element_write_provenance_and_negatives() {
+    let fixture=Fixture::new();let entry=fixture.0.join("main.hue");
+    let prefix="struct State{bytes:@[u8],sibling:@[u8]} trusted ffi fn open_state(token:u64)->^mut State effects:[Loan(close_state)]; trusted ffi fn close_state(s:^mut State) effects:[EndLoan(s)];";
+    let make=|body:&str|format!("{prefix} fn run(token:u64,index:usize)->u8{{let loan=open_state(token);if loan.is_null(){{return 0;}}let s=loan.as_mut();\n{body}\nclose_state(loan);0}} fn main()->i32{{i32(run(1,0))}}");
+    for (body,expect) in [
+        ("if s.bytes.len()>0{s.bytes[0]=9;s.bytes[0]=s.bytes[0];}",None),
+        ("if index<s.bytes.len(){s.bytes[index]=9;let fresh=s.bytes[index];}",None),
+        ("if s.bytes.len()>0&&s.sibling.len()>0{let text=s.sibling[0..1].to_string();if text!=None{let t=text.inner();s.bytes[0]=255;let len=t.len();}}",None),
+        ("if s.bytes.len()>0{let text=s.bytes[0..1].to_string();if text!=None{let t=text.inner();s.bytes[0]=255;\nlet len=t.len();}}",Some("HUE-M003")),
+        ("if s.bytes.len()>0{let old=s.bytes[0];s.bytes[0]=9;#[assert(s.bytes[0]==old)];}",Some("HUE-M009")),
+        ("s.bytes[0]=9;",Some("HUE-M001")),
+        ("if s.bytes.len()>0{close_state(loan);return s.bytes[0];}",Some("HUE-M003")),
+        ("if s.bytes.len()>0{let p=&s.bytes[0];close_state(loan);return *p;}",Some("HUE-M003")),
+        ("let b=s.bytes;",Some("HUE-M090")),
+        ("let second=open_state(2);if !second.is_null(){close_state(second);}",Some("HUE-M090")),
+        ("let shared=&*s;if shared.bytes.len()>0{shared.bytes[0]=9;}",Some("HUE-T005")),
+    ]{
+        fs::write(&entry,make(body)).unwrap();let check=Session::default().check(&entry,Settings::default());
+        if let Some(code)=expect{
+            assert!(check.diagnostics.iter().any(|d|d.code==code),"{body}: {:#?}",check.diagnostics);
+            if body.contains("let len=t.len()") && code=="HUE-M003" {
+                assert!(check.diagnostics.iter().any(|d|d.code=="HUE-M003" &&
+                    d.related.iter().any(|r|r.message=="Writing the backing bytes invalidated this UTF-8 view")),"{:#?}",check.diagnostics);
+            }
+        }
+        else {assert!(check.diagnostics.is_empty(),"{body}: {:#?}",check.diagnostics);assert!(native::emit(&check).is_ok());#[cfg(all(target_arch="x86_64",any(windows,target_os="linux")))] assert!(native::emit_cranelift(&check,false,false).is_ok());}
+    }
+    // Closing the lender during RHS evaluation cannot authorize the captured
+    // destination after the close, even though the index was in bounds.
+    fs::write(&entry,format!("{prefix} fn rhs(x:())->u8{{9}} fn run(token:u64)->u8{{let loan=open_state(token);if loan.is_null(){{return 0;}}let s=loan.as_mut();if s.bytes.len()>0{{s.bytes[0]=rhs(close_state(loan));return 0;}}close_state(loan);0}} fn main()->i32{{i32(run(1))}}")).unwrap();
+    let check=Session::default().check(&entry,Settings::default());assert!(check.diagnostics.iter().any(|d|d.code=="HUE-M003" &&
+        d.related.iter().any(|r|r.message=="Scoped native loan ended")),"{:#?}",check.diagnostics);
+    fs::write(&entry,format!("{prefix} fn leak(token:u64)->&u8{{let loan=open_state(token);if loan.is_null(){{let x:u8=0;return &x;}}let s=loan.as_mut();if s.bytes.len()>0{{let p=&s.bytes[0];close_state(loan);return p;}}close_state(loan);let x:u8=0;&x}} fn main(){{}}")).unwrap();
+    let check=Session::default().check(&entry,Settings::default());assert!(check.diagnostics.iter().any(|d|d.code=="HUE-F024"),"{:#?}",check.diagnostics);
+    fs::write(&entry,format!("{prefix} @fn run(token:u64)->u8{{let loan=open_state(token);if loan.is_null(){{return 0;}}let s=loan.as_mut();if s.bytes.len()>0{{let p=&s.bytes[0];if s.bytes.try_push@(9){{let x=*p;}}}}close_state(loan);0}} fn main(){{}}")).unwrap();
+    let check=Session::default().check(&entry,Settings::default());assert!(check.diagnostics.iter().any(|d|d.code=="HUE-T005"),"{:#?}",check.diagnostics);
+}
+
+#[test]
+#[ignore="requires native host C compiler and supported Cranelift backend"]
+fn private_native_loan_array_executes_native_profiles(){
+    let cli=match env::var_os("HUE_TEST_PORTABLE_CLI"){
+        Some(path)=>fs::canonicalize(path).unwrap(),None if !cfg!(windows)=>PathBuf::from(env!("CARGO_BIN_EXE_hue")),None=>panic!("set HUE_TEST_PORTABLE_CLI"),
+    };
+    let fixture=Fixture::new();let entry=fixture.0.join("main.hue");fs::write(&entry,format!("use C \"harness.c\";\n{PRIVATE_LOAN_ARRAY}")).unwrap();fs::write(fixture.0.join("harness.c"),PRIVATE_LOAN_ARRAY_C).unwrap();
+    // Cranelift executable linking is tested where the existing host supports
+    // it; C remains the production Mac Perro backend.
+    let backends=if cfg!(all(target_arch="x86_64",any(windows,target_os="linux"))){&["c","cranelift"][..]}else{&["c"][..]};
+    for backend in backends {
+        for release in [false,true]{
+            let exe=fixture.0.join(if release{"release.exe"}else{"dev.exe"});
+            let mut cmd=Command::new(&cli);cmd.arg("build").arg(&entry).args(["--clean","--backend",backend,"--out"]).arg(&exe);
+            if release{cmd.arg("--release");}
+            let out=cmd.output().unwrap();assert!(out.status.success(),"{backend}: {} {}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+            let run=Command::new(&exe).current_dir(&fixture.0).output().unwrap();assert_eq!(run.status.code(),Some(0),"{backend}: {} {}",String::from_utf8_lossy(&run.stdout),String::from_utf8_lossy(&run.stderr));
+            assert!(String::from_utf8_lossy(&run.stdout).contains("two balanced loan mutations"));
+        }
+    }
+}

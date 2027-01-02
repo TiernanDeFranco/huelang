@@ -77,6 +77,31 @@ impl Checker<'_> {
         Ok(())
     }
 
+    // Only store_at's exact direct Copy element proof can enter here.
+    // Treat it as an acquisition-relative write, like a scalar field of a
+    // local Loan object, not an untracked caller-parameter write. The
+    // native contract promises the entire owned graph is exclusive.
+    pub(super) fn record_loan_array_element_write(
+        &mut self,
+        state: &mut State,
+        place: &Place,
+        origin: &Place,
+        span: Span,
+        index: &Number,
+    ) -> Checked<()> {
+        self.check_slice_write(state, Some(place), Some(index), span, None)?;
+        // Actual bytes and the field-relative text origin both matter:
+        // UTF-8 views flatten their backing to the lender field. Preserve
+        // ONLY this authenticated owner; invalidate derived text proofs.
+        state.invalidate_written_text_except(place, span, Some(place.root));
+        state.invalidate_written_text_except(origin, span, Some(place.root));
+        // A Copy element store cannot relocate descriptor/backing or alter
+        // length, but prior sampled element values must never be reused.
+        state.roots[place.root].stable_reads = false;
+        state.reads.retain(|sample| sample.array != place.root);
+        Ok(())
+    }
+
     pub(super) fn opaque_write(
         &mut self,
         state: &mut State,
