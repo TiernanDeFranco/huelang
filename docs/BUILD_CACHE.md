@@ -102,9 +102,11 @@ files retain their project-specific keys.
 The Cranelift cache is checked only after current source analysis, verification,
 specialization, and native planning succeed. It skips native object generation
 on a hit, not those gates or linking. Generated C units and their foreign
-dependencies can be reused independently. C preprocessing deliberately still
-runs so edited headers, defines and source inputs cannot silently reuse an
-old object. Small C inputs can be slower with caching because preprocessing
+dependencies can be reused independently. In the default mode, C preprocessing
+deliberately still runs so edited headers, defines and source inputs cannot
+silently reuse an old object. The explicitly enabled Windows hermetic mode
+below can skip that preprocessing only after validating a closed input snapshot.
+Small C inputs can be slower with caching because preprocessing
 and toolchain fingerprinting also cost time. The bundled tool fingerprint now
 hashes all `.exe`, `.dll` and `.cfg` contents independently, then hashes sorted
 names, lengths and full digests in canonical order. On a large toolset, if the
@@ -112,6 +114,60 @@ requested build job budget permits, one worker hashes the largest file while
 the caller hashes the remaining files. `--jobs 1` and tiny toolsets are
 serial. Both modes produce the same key; no timestamp-only reuse is allowed.
 The v6 C-object cache key cannot reuse older fingerprints.
+
+## Optional closed C preprocessing cache (Windows)
+
+For hosted builds using Hue's bundled Windows C toolchain and shared cache,
+`hue build … --c-hermetic-cache` enables a conservative fast lookup for
+foreign C translation units. Alternatively opt the project into this mode:
+
+```toml
+[build]
+c_hermetic_cache = true
+c_hermetic_roots = ["third_party/vendor_a", "third_party/vendor_b"]
+```
+
+Declare additional existing input directories with repeated
+`--c-hermetic-root DIR` or `c_hermetic_roots`. Manifest-relative roots resolve
+relative to the manifest, not the caller's directory. These declarations
+extend the closed input namespace, **not** Clang's include search order.
+Use the existing C include flags for include search. Roots must be explicit
+nonescaping directories; the root options require hermetic mode. Do not
+include generated build outputs or large unrelated directories.
+
+Hue captures the complete admitted namespace, including exact file names,
+contents and modification timestamps (for C's `__TIMESTAMP__`), plus compiler
+and command identity. It keeps actual Windows read handles open through
+C preprocessing/code generation to reject concurrent writes, replacement and
+redirected paths. Membership is checked again after capture. The actual
+compiler's redirect-only virtual filesystem excludes undeclared files, so
+an otherwise valid source may need another declared root. Direct inclusion
+of the current build's reserved output/workspace is rejected; optional include
+queries cannot observe those reserved files. Bounds, unsupported paths,
+volatile preprocessor date/time macros and unavailable locks can reject the
+build. The locks are released before output publication. Ordinary mode remains
+available for projects that need unrestricted input discovery.
+
+A matching snapshot and exact compiler/flags can use a reference to an existing
+validated object rather than spawn a C preprocessing process. A change to any
+captured file or directory membership invalidates this conservative fast key.
+Unrecognized inline assembler is not eligible for this fast reference or the
+object cache: it still runs sealed C preprocessing and compiles the result
+uncached, preserving external assembler inputs. The existing verifier and
+linker always run. `--clean` is incompatible with hermetic caching; it bypasses
+shared cache reads/writes as above. The closed-mode references are bounded and reuse the
+existing object budget; no duplicate source snapshots are retained.
+
+This is opt-in because capture itself costs time. In matched actual Windows
+PerroC engine+CLI development builds (299 foreign units), ordinary warm C
+builds took about 7.6 seconds total and hermetic warm builds about 2.9–3.1
+seconds. Cold development builds took about 14 seconds ordinary versus 23–25
+seconds hermetic. Executed outputs and archive member data matched; Windows
+PE comparisons normalize only actual linker timestamp fields. A changed file
+may also cost more than ordinary caching because the full closed namespace is
+conservatively invalidated. These are workload measurements, not a universal
+speedup. `--timings --json` reports `hermetic_preprocess_hits`,
+`hermetic_asm_fallbacks`, and the cache-identity and C-worker timings.
 
 On Apple Silicon, hosted C builds use the shared object cache only when
 eligible C source files and the generated header total at least 256 KiB.
